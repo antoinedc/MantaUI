@@ -116,6 +116,7 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
+import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { openPullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
 import { createContextWork } from "./work/contextWiring.mjs";
 import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
@@ -836,6 +837,9 @@ const { stop: stopSchedulePoller } = startSchedulePoller(
 // poller reconciles runs a previous process left in flight, then ticks (scheduling + the FIFO
 // queue); the opencode pump feeds the engine raw + lifecycle events (observeRaw /
 // observeLifecycle below); `routines:*` rpc channels and /api/routines* serve the UI and the AI.
+// set once the artifact record and the request store exist (work modes S2): a routine run's report as an artifact, and whether a failed run was picked up
+let routineReportSink = null;
+let routineFailuresSink = null;
 const routinesEngine = createRoutinesEngine({
   ...routinesStoreDeps,
   oc,
@@ -881,6 +885,16 @@ const routinesEngine = createRoutinesEngine({
   jobsOf: async (sessionId) => ((await delegateEngine.loadRecords()) ?? []).filter((j) => j.parentSessionID === sessionId),
   // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
   itemsOfRun: (runId) => trackerEngine.itemsOfRun(runId),
+  // work modes S2: a run's filed report becomes an artifact of its project; the Schedules count of failed runs asks whether the work store says one was picked up.
+  // Both are built once the request store exists: before that a call throws, which the engine logs and retries (a report) or counts as not picked up (a failure).
+  deliverReport: (a) => {
+    if (!routineReportSink) throw new Error("the artifact record isn't ready yet");
+    return routineReportSink(a);
+  },
+  failurePickedUp: (run) => {
+    if (!routineFailuresSink) throw new Error("the work store isn't ready yet");
+    return routineFailuresSink.pickedUpReason(run.jobId);
+  },
   // a delegate job record by id (null: gone; throws when the store can't be read): the refresh run's safety net reads it
   getJob: async (id) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === id) ?? null,
   publish: (evt) => bus.publish(evt),
@@ -3367,6 +3381,8 @@ const workStatus = { reads: workStatusReads, handle: requestsEngine.store.tracke
 startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
 pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
+routineReportSink = (a) => artifactWork.routineReports.deliver(a);
+routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 // the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute
 const contextWork = createContextWork({ store: requestsEngine.store, runner: knowledgeRunner, scanner: createSecretScanner(), publish: BUS_PUBLISH_DEPS.publish });

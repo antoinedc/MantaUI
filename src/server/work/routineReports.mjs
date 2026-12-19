@@ -1,0 +1,70 @@
+// A routine run's filed report as an artifact of its project (work modes S2, round 9 §2): a `report` artifact, "for you" (Ready), that opens as a
+// document. The engine (routines.mjs) asks for it when a run that filed a report ends, when a late report changes it, and from its 60 s sweep when an
+// earlier attempt failed; everything here is idempotent, so asking twice is harmless.
+//
+// What it records, and what it deliberately doesn't:
+//  - only a run that ENDED `done` with a report it FILED (`reportCount > 0`) whose outcome is `findings`. "Nothing to report" makes no artifact (it stays on the
+//    Schedules page), and a report the box made from the run's last message (the run never filed one) is a guess, not a report: it isn't one either;
+//  - the body is the report's summary and body, in a file (the row never holds it), written before the row; the row is one idempotent step on
+//    `routine-run:<run>:<report revision>`, so a late report (a newer revision) is a newer version of the same artifact and supersedes the first;
+//  - nothing here opens routines.json, delegate-jobs.json or the opencode database: the run record is handed in, the producer comes from the request store by key.
+import { randomUUID } from "node:crypto";
+
+export const PREVIEW_CHARS = 240;
+export const SOURCE = "routine";
+
+/** The text the artifact opens as: the summary, then the report's body. */
+export function bodyOf(report) {
+  return [report.summary, report.body].map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean).join("\n\n") || report.title;
+}
+
+/** Does this run's report become an artifact? A reason (the tests and the replay read it) when not. */
+export function artifactVerdict(run) {
+  if (!run || run.status !== "done") return { ok: false, reason: "not-done" };
+  const report = run.report;
+  if (!report || report.outcome !== "findings") return { ok: false, reason: report ? "nothing-to-report" : "no-report" };
+  if (!(run.reportCount > 0)) return { ok: false, reason: "synthesized" };
+  return { ok: true };
+}
+
+/**
+ * @param {{ book: { record: Function }, runs: { producerOf: Function }, writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>,
+ *   now?: () => number }} deps
+ * @returns {{ deliver(a: { run: object, routine: object, project: string }): Promise<{ status: "recorded"|"already"|"skipped", id?: string, reason?: string }> }}
+ */
+export function createRoutineReports({ book, runs, writeBody, removeBody, now = Date.now }) {
+  async function deliver({ run, routine, project }) {
+    const verdict = artifactVerdict(run);
+    if (!verdict.ok) return { status: "skipped", reason: verdict.reason };
+    if (typeof project !== "string" || !project) return { status: "skipped", reason: "no-project" };
+    const report = run.report;
+    const rev = run.reportRev ?? 1;
+    // the run's own item, agent and model (a job's session is found in the run table); a headless run has none
+    const who = (run.sessionID || run.jobId ? runs.producerOf(run.sessionID ?? null, { jobId: run.jobId ?? null }) : null) ?? {};
+    const text = bodyOf(report);
+    const id = `art_${randomUUID()}`;
+    await writeBody(id, text);
+    let out;
+    try {
+      out = book.record({
+        id, sourceKey: `routine-run:${run.id}:${rev}`, versionKey: `routine-run:${run.id}`,
+        project, itemId: who.itemId ?? null, requestId: who.requestId ?? null, jobId: who.jobId ?? run.jobId ?? null, sessionId: run.sessionID ?? null,
+        kind: "report", source: SOURCE, title: report.title, preview: text.replace(/\s+/g, " ").trim().slice(0, PREVIEW_CHARS),
+        payload: { bodyFile: `${id}.md`, chars: text.length, routineId: routine?.id ?? run.routineId, runId: run.id },
+        size: Buffer.byteLength(text, "utf8"), agent: who.agent ?? null, agentName: who.agentName ?? null, model: who.model ?? null, forUser: true,
+        // the first report is dated when the run ended (a repair days later keeps the honest time); a late one when it arrived
+        createdAt: rev > 1 ? now() : (run.endedAt ?? now()),
+      });
+    } catch (e) {
+      await removeBody(id).catch((r) => console.warn("[routine-reports] couldn't remove an unused body:", r?.message ?? r));
+      throw e;
+    }
+    // a retry made the same artifact already: the body this attempt wrote is not needed
+    if (!out.created) {
+      await removeBody(id).catch((r) => console.warn("[routine-reports] couldn't remove an unused body:", r?.message ?? r));
+      return { status: "already", id: out.row.id };
+    }
+    return { status: "recorded", id: out.row.id };
+  }
+  return { deliver };
+}

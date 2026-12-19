@@ -56,7 +56,7 @@ const DAY = 24 * HOUR;
 const at = (h, m = 0, s = 0, day = 30) => new Date(2026, 9, day, h, m, s).getTime();
 
 // (reads go through a frozen shared parse by default, so any reader that changes what it was given fails the whole suite)
-function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode = false, projectFolders = null } = {}) {
+function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode = false, projectFolders = null, delivery = false } = {}) {
   const w = {
     t: at(8, 0),
     sharedLoads: 0,
@@ -113,6 +113,11 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
     projectFolders,
     folderLookups: [],
     folderLookupFails: false,
+    // work modes S2 (only in a world made with `delivery`): the reports handed to the artifact book, and what says a failed run was picked up
+    delivered: [],
+    deliverFails: 0,
+    pickedUp: new Map(), // runId → the reason the request store gives
+    pickedUpThrows: false,
   };
   const oc = {
     createSession: async (input) => {
@@ -304,6 +309,22 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
           },
           jobsOf: async (sid) => [...w.jobsDb.values()].filter((j) => j.parentSessionID === sid),
           chatTail: async (sid) => w.tails.get(sid) ?? [],
+        }
+      : {}),
+    ...(delivery
+      ? {
+          deliverReport: async (a) => {
+            if (w.deliverFails > 0) {
+              w.deliverFails -= 1;
+              throw new Error("the artifact record isn't ready yet");
+            }
+            w.delivered.push({ runId: a.run.id, rev: a.run.reportRev, project: a.project, routineId: a.routine.id, title: a.run.report.title });
+            return { status: "recorded" };
+          },
+          failurePickedUp: (run) => {
+            if (w.pickedUpThrows) throw new Error("the work store isn't ready yet");
+            return w.pickedUp.get(run.id) ?? null;
+          },
         }
       : {}),
     ...(projectFolders
@@ -3497,4 +3518,220 @@ test("routinesWithoutProjectFolder: the ordinary routines on a folder no project
   ]);
   assert.deepEqual(w.folderLookups.sort(), [MANTA_HOME, "/proj", "/scratch"].sort(), "one lookup per folder");
   assert.equal(JSON.stringify(w.store), before, "the routines are only read");
+});
+
+// ---------------------------------------------------------------------------
+// work modes S2: a run's report is an artifact of its project; the count of failed runs nobody picked up
+// (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md S2, round 9 §2)
+// ---------------------------------------------------------------------------
+
+const deliveryRun = (extra = {}, opts = {}) => jobRun(extra, { delivery: true, ...opts });
+
+test("S2 a run that filed a report with findings hands it to the project's artifact book, once, when its task ends; the findings card still posts alongside", async () => {
+  const { w, r, run } = await deliveryRun();
+  assert.deepEqual(w.delivered, [], "nothing while the run is going");
+  const { verdict } = await endWithItems(w, run, [item("a")]);
+  assert.deepEqual(w.delivered, [{ runId: run.id, rev: 1, project: "ronda", routineId: r.id, title: "Signups up 18%" }]);
+  assert.equal(verdict.post, true, "the card to the project chat is decided exactly as before: the artifact does not replace it");
+  assert.equal(w.run(run.id).artifactRev, 1, "remembered, so the sweep never asks again");
+  assert.equal("artifactRev" in runWire(w.run(run.id)), false, "the marker stays on the box");
+  assert.equal("artifactRetry" in runWire({ ...w.run(run.id), artifactRetry: 1 }), false);
+  await w.engine.sweep();
+  assert.equal(w.delivered.length, 1, "the sweep does not deliver it a second time");
+});
+
+test("S2 a run that reports 'nothing', one that never filed a report (its last message stands in), and one that failed or was stopped make no artifact", async () => {
+  const { w, r, run } = await deliveryRun();
+  await endWithItems(w, run, undefined, { outcome: "nothing" });
+  const second = await nextJobRun(w, r);
+  await w.endJob(second.id); // no report filed: the box files the run's last message as one
+  assert.equal(w.run(second.id).report.outcome, "findings", "(a synthesized report is a finding)");
+  assert.equal(w.run(second.id).reportCount, 0);
+  const third = await nextJobRun(w, r);
+  await w.endJob(third.id, { status: "failed", error: "boom" });
+  const fourth = await nextJobRun(w, r);
+  await w.endJob(fourth.id, { status: "stopped" });
+  assert.deepEqual(w.delivered, []);
+  assert.deepEqual(w.runs(r.id).map((x) => x.status), ["done", "done", "failed", "cancelled"]);
+});
+
+test("S2 a routine in a folder that belongs to no project has nowhere to put its report: no artifact, and nothing to retry", async () => {
+  const w = makeWorld({ jobMode: true, delivery: true });
+  const r = await w.make({ directory: "/other" });
+  await w.tickAt(at(9, 0, 10));
+  const run = w.runs(r.id)[0];
+  assert.equal(w.run(run.id).via, undefined, "headless");
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.settle(run.sessionID);
+  assert.equal(w.run(run.id).status, "done");
+  assert.deepEqual(w.delivered, []);
+  assert.equal(w.run(run.id).artifactRev, 1, "decided once");
+  assert.equal(w.run(run.id).artifactRetry, undefined);
+});
+
+test("S2 a report that arrives late (within the grace window after the run ended) is delivered again as the newer version", async () => {
+  const { w, run } = await deliveryRun();
+  await w.report(run.sessionID, { outcome: "findings", title: "First" });
+  await w.endJob(run.id);
+  assert.deepEqual(w.delivered.map((d) => [d.rev, d.title]), [[1, "First"]]);
+  w.t += 10_000;
+  await w.report(run.sessionID, { outcome: "findings", title: "Second" });
+  assert.deepEqual(w.delivered.map((d) => [d.rev, d.title]), [[1, "First"], [2, "Second"]]);
+  assert.equal(w.run(run.id).artifactRev, 2);
+});
+
+test("S2 an artifact that couldn't be recorded never holds up the run's end; the sweep records it, then never again", async () => {
+  const { w, run } = await deliveryRun();
+  w.deliverFails = 1;
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.endJob(run.id);
+  assert.equal(w.run(run.id).status, "done", "the run still ends");
+  assert.deepEqual(w.delivered, []);
+  assert.match(w.logs.join("\n"), /couldn't record the report of run .* as an artifact/);
+  assert.equal(w.run(run.id).artifactRetry, 1);
+  await w.engine.sweep();
+  assert.equal(w.delivered.length, 1);
+  assert.equal(w.run(run.id).artifactRev, 1);
+  assert.equal(w.run(run.id).artifactRetry, undefined);
+  await w.engine.sweep();
+  assert.equal(w.delivered.length, 1);
+});
+
+test("S2 the sweep only repairs a failed attempt: a report of a run that ended before this existed is not turned into an artifact", async () => {
+  const { w, run } = await deliveryRun();
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.endJob(run.id);
+  // the run as an older box left it: done, a filed report, no marker, nothing delivered
+  delete w.store.runs.find((x) => x.id === run.id).artifactRev;
+  w.delivered.length = 0;
+  await w.engine.sweep();
+  assert.deepEqual(w.delivered, [], "no flood of old reports into Ready when the box is upgraded");
+});
+
+// ---- failedUnpicked ---------------------------------------------------------
+
+/** A run of `routine` that fails now (a task that ends failed in a job world). */
+async function failRun(w, r, { status = "failed", endReason } = {}) {
+  const run = await nextJobRun(w, r);
+  await w.endJob(run.id, { status, error: "boom", ...(endReason ? { endReason } : {}) });
+  return w.run(run.id);
+}
+
+test("S2 a routine whose latest run failed and that nothing has picked up counts once, for the routine and in total", async () => {
+  const { w, r, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  const s = await w.engine.summary();
+  assert.equal(s.failedUnpicked, 1);
+  assert.deepEqual(s.failedUnpickedBy, { [r.id]: 1 });
+});
+
+test("S2 a time-out counts as a failure; a stopped run does not", async () => {
+  const { w, r, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "x", endReason: "time-limit" });
+  assert.equal(w.run(run.id).status, "timed_out");
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+  const w2 = (await deliveryRun()).w;
+  const r2 = w2.store.routines[0];
+  await w2.endJob(w2.runs(r2.id)[0].id, { status: "stopped" });
+  assert.equal((await w2.engine.summary()).failedUnpicked, 0);
+});
+
+test("S2 a failure is picked up by a re-run: any newer run of the routine, whatever came of it; a skipped slot is not one", async () => {
+  const { w, r, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+  // a missed slot that was skipped is not a re-run
+  w.store.runs.push({ ...w.run(run.id), id: "skip000001", seq: 99, status: "skipped", endedAt: w.t, report: null });
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+  w.store.runs = w.store.runs.filter((x) => x.id !== "skip000001");
+  const again = await nextJobRun(w, r); // Run now: queued / running
+  assert.equal(again.status, "running");
+  const s = await w.engine.summary();
+  assert.equal(s.failedUnpicked, 0);
+  assert.deepEqual(s.failedUnpickedBy, {});
+  // and when that re-run fails too, it is the one that counts, not both
+  await w.endJob(again.id, { status: "failed", error: "again" });
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+});
+
+test("S2 a failure that was put in a chat (asked about) is not counted", async () => {
+  const { w, run } = await deliveryRun();
+  await w.report(run.sessionID, { outcome: "findings" });
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+  await w.engine.sendToChat({ runId: run.id, text: "why?" }, posting(w));
+  assert.equal((await w.engine.summary()).failedUnpicked, 0);
+});
+
+test("S2 a failure the work store says was picked up (its item closed, a newer run, held, a launch waiting) is not counted; one it knows nothing of is", async () => {
+  const { w, r, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  const asked = [];
+  const real = w.pickedUp;
+  w.pickedUp = { get: (id) => (asked.push(id), real.get(id)) };
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+  assert.deepEqual(asked, [run.id]);
+  for (const reason of ["item-closed", "newer-run", "held", "launch-waiting"]) {
+    real.set(run.id, reason);
+    const s = await w.engine.summary();
+    assert.equal(s.failedUnpicked, 0, reason);
+    assert.deepEqual(s.failedUnpickedBy, {}, reason);
+  }
+  assert.ok(r);
+});
+
+test("S2 the work store is only asked about a failed run of the last day that the cheap checks left open", async () => {
+  const { w, r, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  const next = await nextJobRun(w, r); // the first is now re-run: no question for it
+  await w.endJob(next.id, { status: "done", result: "ok" });
+  const asked = [];
+  w.pickedUp = { get: (id) => (asked.push(id), null) };
+  await w.engine.summary();
+  assert.deepEqual(asked, [], "a re-run failure and a finished run are settled from the store itself");
+});
+
+test("S2 a failure older than 24 hours stops counting", async () => {
+  const { w, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  w.t += 24 * HOUR - 1;
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+  w.t += 2;
+  assert.equal((await w.engine.summary()).failedUnpicked, 0);
+});
+
+test("S2 opening a failed run (it is marked read) does not pick it up", async () => {
+  const { w, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  await w.engine.markRead(run.id);
+  assert.notEqual(w.run(run.id).readAt, null);
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+});
+
+test("S2 when the work store can't be asked the failure still counts, and the log says why", async () => {
+  const { w, run } = await deliveryRun();
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  w.pickedUpThrows = true;
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
+  assert.match(w.logs.join("\n"), /couldn't tell whether the failed run .* was picked up \(counted as not\)/);
+});
+
+test("S2 two routines: the total is the sum and each routine has its own count; a routine that was deleted has none", async () => {
+  const w = makeWorld({ jobMode: true, delivery: true });
+  const a = await w.make({ name: "A" });
+  const b = await w.make({ name: "B" });
+  await w.tickAt(at(9, 0, 10));
+  for (const r of [a, b]) await w.endJob(w.runs(r.id)[0].id, { status: "failed", error: "boom" });
+  const s = await w.engine.summary();
+  assert.equal(s.failedUnpicked, 2);
+  assert.deepEqual(s.failedUnpickedBy, { [a.id]: 1, [b.id]: 1 });
+  await w.engine.remove(b.id);
+  const after = await w.engine.summary();
+  assert.deepEqual([after.failedUnpicked, after.failedUnpickedBy], [1, { [a.id]: 1 }]);
+});
+
+test("S2 a box without the work store still counts from the routines store alone", async () => {
+  const { w, run } = await jobRun(); // (no failurePickedUp dep)
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  assert.equal((await w.engine.summary()).failedUnpicked, 1);
 });
