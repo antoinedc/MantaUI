@@ -10,8 +10,9 @@
 // server is the read-only `agents:needs-you`, the same the sidebar makes; without it the statuses would read too calm, so a failure stops the run unless --no-needs.
 // --strict: exit 1 when fewer than 99 % of runs have an item, or a project had more filed items in a day than the topic baseline (for a daily routine).
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { statePath } from "../../src/shared/paths.mjs";
 import { agentModelsOf, copyStores, coverageReport, liveStores, renderReport } from "../../src/server/work/coverageGate.mjs";
 import { needsCountsOf } from "../../src/server/work/needsCounts.mjs";
 
@@ -23,7 +24,7 @@ for (const k of ["store", "jobs", "projects", "routines"]) if (flag(k)) live[k] 
 const server = process.env.MANTA_SERVER_URL || "http://127.0.0.1:8787";
 
 async function needsYou() {
-  const token = process.env.MANTA_BOX_TOKEN || JSON.parse(readFileSync(join(homedir(), ".manta/auth.json"), "utf8")).box_token;
+  const token = process.env.MANTA_BOX_TOKEN || JSON.parse(readFileSync(statePath("auth.json"), "utf8")).box_token;
   const res = await fetch(`${server}/rpc/agents%3Aneeds-you`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ args: [] }) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || body.error) throw new Error(`agents:needs-you refused (${res.status}): ${body.error ?? "no reason given"}. Run with --no-needs to leave Needs you out.`);

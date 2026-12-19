@@ -5,9 +5,9 @@
 // writes only the copy) and copies the three JSON files; everything after that opens the copy, in a temp folder the caller removes. The backfills and the
 // run table the live box doesn't have yet are made IN THE COPY. The live stores are only named in `copyStores`; no other function here takes their paths.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { statePath } from "../../shared/paths.mjs";
 import { statusSentence } from "../../shared/workWords.mjs";
 import { listOutbox } from "../outbox.mjs";
 import { createRequestStore } from "../requests/store.mjs";
@@ -26,11 +26,12 @@ const DAY = 86_400_000;
 export const FILED_PER_DAY_BASELINE = 24;
 export const COVERAGE_TARGET = 0.99;
 
-export const liveStores = (home = homedir()) => ({
-  store: join(home, ".manta/requests/state.sqlite"),
-  jobs: join(home, ".manta/delegate-jobs.json"),
-  projects: join(home, ".manta/knowledge/projects.json"),
-  routines: join(home, ".manta/routines.json"),
+/** Where the box keeps the stores this check copies (`statePath`: the box's own state folder, `MANTA_STATE_HOME` honoured). */
+export const liveStores = () => ({
+  store: statePath("requests", "state.sqlite"),
+  jobs: statePath("delegate-jobs.json"),
+  projects: statePath("knowledge", "projects.json"),
+  routines: statePath("routines.json"),
 });
 
 /**
@@ -56,7 +57,7 @@ const isDelegateRun = (j) => j?.origin === "delegate" && (j.completionOwner ?? "
 const pct = (n, d) => (d ? Math.round((n / d) * 1000) / 10 : null);
 
 /** Today's agents' configured models by slug (`model:` in each agent.md front matter), for the "next" rows. */
-export function agentModelsOf(agentsDir = join(homedir(), ".manta/agents")) {
+export function agentModelsOf(agentsDir = statePath("agents")) {
   const out = {};
   if (!existsSync(agentsDir)) return out;
   for (const slug of readdirSync(agentsDir)) {

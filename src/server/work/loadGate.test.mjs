@@ -138,11 +138,13 @@ test("the load world builds and every channel and writer answers once", async (t
 test(`A9.2 + A9.4 the load gate: every work-modes read and write at ten times today's volume (reads ≤ ${COLD_MS} ms p95 cold, ≤ ${WARM_MS} ms cached, writes ≤ ${WRITE_MS} ms)`, { skip: !MEASURE && "measured on a Freestyle VM: WORK_TIMING=1" }, async (t) => {
   const over = [];
   const lines = [];
-  for (const inWindow of [5_000, 20_000]) {
-    const w = buildLoadWorld({ now: NOW, runsInWindow: inWindow });
+  // (the live store has 48 % of its watched items chased within 48 h; 100 % is the worst case)
+  for (const { inWindow, chased } of [{ inWindow: 5_000, chased: 0.5 }, { inWindow: 20_000, chased: 0.5 }, { inWindow: 20_000, chased: 1 }]) {
+    const w = buildLoadWorld({ now: NOW, runsInWindow: inWindow, chased });
     try {
     await w.warmTracker();
-    const head = `[load ${inWindow} runs in the 7-day window of 50k · 157k+ events · 9k items · 10k artifacts]`;
+    const label = `${inWindow}, ${Math.round((w.chasedItems / w.watched) * 100)}% chased`;
+    const head = `[load ${inWindow} runs in the 7-day window of 50k · 157k+ events · 9k items (${w.watched} watched, ${w.chasedItems} chased in the last 48 h) · 10k artifacts]`;
     lines.push("", head);
 
     // ---- reads: p95 cold (each call after what a write would have moved) and cached (the same call again) ----
@@ -160,9 +162,9 @@ test(`A9.2 + A9.4 the load gate: every work-modes read and write at ten times to
         const warm = [];
         for (let i = 0; i < WARM_RUNS; i++) warm.push((await timed(() => r.call(1)))[0]);
         cachedText = ms(p95(warm)).padStart(7) + " ms";
-        if (p95(warm) > WARM_MS) over.push(`${inWindow}: ${r.name} cached p95 ${ms(p95(warm))} ms > ${WARM_MS} ms`);
+        if (p95(warm) > WARM_MS) over.push(`${label}: ${r.name} cached p95 ${ms(p95(warm))} ms > ${WARM_MS} ms`);
       }
-      if (p95(cold) > COLD_MS) over.push(`${inWindow}: ${r.name} cold p95 ${ms(p95(cold))} ms > ${COLD_MS} ms`);
+      if (p95(cold) > COLD_MS) over.push(`${label}: ${r.name} cold p95 ${ms(p95(cold))} ms > ${COLD_MS} ms`);
       lines.push(`${r.name.padEnd(40)} ${(`${ms(p95(cold))} ms`).padStart(9)} ${(`${ms(median(cold))} ms`).padStart(8)} ${(`${ms(Math.max(...cold))} ms`).padStart(8)} ${cachedText.padStart(11)}`);
     }
 
@@ -179,7 +181,7 @@ test(`A9.2 + A9.4 the load gate: every work-modes read and write at ten times to
       writes["run end"].push((await timed(() => w.writers.end()))[0]);
     }
     lines.push("", `${"write".padEnd(40)} ${"p95".padStart(9)} ${"median".padStart(8)} ${"max".padStart(8)}`);
-    for (const [name, xs] of Object.entries(writes)) if (p95(xs) > WRITE_MS) over.push(`${inWindow}: ${name} p95 ${ms(p95(xs))} ms > ${WRITE_MS} ms`);
+    for (const [name, xs] of Object.entries(writes)) if (p95(xs) > WRITE_MS) over.push(`${label}: ${name} p95 ${ms(p95(xs))} ms > ${WRITE_MS} ms`);
     for (const [name, xs] of Object.entries(writes)) lines.push(`${name.padEnd(40)} ${(`${ms(p95(xs))} ms`).padStart(9)} ${(`${ms(median(xs))} ms`).padStart(8)} ${(`${ms(Math.max(...xs))} ms`).padStart(8)}`);
 
     // ---- the main thread: event-loop delay while a burst of reads runs together ----
@@ -209,8 +211,8 @@ test(`A9.2 + A9.4 the load gate: every work-modes read and write at ten times to
     await sleep(1_200);
     const sent = (kind) => w.hints.filter((e) => e.kind === kind && (e.payload.project === target || e.payload.projects?.[0] === target)).length;
     lines.push("", `100 writes to ${target}: ${sent("work.changed")} work.changed hint(s), ${sent("artifacts.changed")} artifacts.changed hint(s) (at most 2 each)`);
-    if (sent("work.changed") > 2) over.push(`${inWindow}: 100 writes to one project sent ${sent("work.changed")} work.changed hints (> 2)`);
-    if (sent("artifacts.changed") > 2) over.push(`${inWindow}: 100 writes to one project sent ${sent("artifacts.changed")} artifacts.changed hints (> 2)`);
+    if (sent("work.changed") > 2) over.push(`${label}: 100 writes to one project sent ${sent("work.changed")} work.changed hints (> 2)`);
+    if (sent("artifacts.changed") > 2) over.push(`${label}: 100 writes to one project sent ${sent("artifacts.changed")} artifacts.changed hints (> 2)`);
     } finally { w.close(); }
   }
   console.log(lines.join("\n"));

@@ -29,10 +29,11 @@ const SETUP = { labels: [{ name: "L1", handlers: ["h1"], next: [], oneAtATime: f
 const NEEDS = { "proj-3": 2, "proj-11": 1 }; // a few projects with something waiting for the person (the box's real figure is 13 open asks)
 
 /**
- * @param {{ now: number, runsInWindow?: number }} o
+ * @param {{ now: number, runsInWindow?: number, chased?: number }} o
+ *   `chased`: the share of the watched items (those with a chase deadline) the chaser took in the last 48 hours. The live store has 48 % of them in that window.
  * @returns the world: `handlers` (the `/rpc` channel functions by name), `writers`, `book`, `versions`, `hints` (what the bus was told), `projects`, `close()`.
  */
-export function buildLoadWorld({ now, runsInWindow }) {
+export function buildLoadWorld({ now, runsInWindow, chased = 0.5 }) {
   const fx = buildScaleStore({ now, runsInWindow });
   const h = fx.handle;
   addFeedRows(h, { now });
@@ -57,6 +58,12 @@ export function buildLoadWorld({ now, runsInWindow }) {
 
   // every item the tracker watches has a chase deadline (an active item, an open one nobody has sorted yet): the fixture has none, and the tracker re-reads those rows after each write
   h.run(`UPDATE item SET deadline_at=${now} + 86400000 WHERE state_category='active' OR (state_category='open' AND priority IS NULL)`);
+
+  // ...and a share of them were chased lately (each at some hour of the last 48): the tracker's next-wake read has to take those one by one or in one statement, and the live store has half of its watched items there
+  const every = Math.max(1, Math.round(1 / chased));
+  h.run(`INSERT INTO item_event(item_id,kind,actor,data,at) SELECT id, 'chased', '{"kind":"chaser","id":"x"}', '{}', ${now} - (1 + rowid%47)*3600000 FROM item WHERE deadline_at IS NOT NULL AND rowid%${every}=0`);
+  const watched = Number(h.get("SELECT COUNT(*) AS n FROM item WHERE deadline_at IS NOT NULL").n);
+  const chasedItems = Number(h.get("SELECT COUNT(DISTINCT item_id) AS n FROM item_event WHERE kind='chased' AND at>?", now - 48 * 3_600_000).n);
 
   // the box's pieces, composed as index.mjs does
   const hints = [];
@@ -148,7 +155,7 @@ export function buildLoadWorld({ now, runsInWindow }) {
   const churn = (project) => { churned += 1; book.record({ sourceKey: `churn:${churned}`, versionKey: `churn:${churned}`, project, kind: "file", source: "send_file", title: "churn", payload: {}, forUser: false }); };
 
   return {
-    fx, handle: h, handlers, writers, book, versions, hints, projects, readyIds, churn, bodyDir, needsStamp, feed, reads,
+    fx, handle: h, watched, chasedItems, handlers, writers, book, versions, hints, projects, readyIds, churn, bodyDir, needsStamp, feed, reads,
     /** the first filing of a project sets the tracker up (labels, seats): done once per project, not counted in a timing */
     async warmTracker() { for (const p of projects) await engine.ensureProject(p.slug); },
     close() { versions.stop(); engine.stop(); fx.close(); },
