@@ -1166,7 +1166,9 @@ export interface Api {
   // rows and the Models list badges render). Never throws; both maps empty
   // when health isn't wired on the box (routing inert).
   accountHealth(): Promise<{
-    providers: Record<string, { state: string; retryInMs?: number | null }>;
+    // `hold` (#108): present only while the provider's whole plan is held until a
+    // stated reset (a "weekly limit reached" refusal); `window` is the limit it named.
+    providers: Record<string, { state: string; retryInMs?: number | null; hold?: { window: string | null } }>;
     endpoints: Record<
       string,
       {

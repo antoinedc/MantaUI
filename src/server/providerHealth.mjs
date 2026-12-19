@@ -49,7 +49,7 @@ export const MIN_FAILURES_TO_DEPRIORITIZE = 2;
  *   the last SUCCESSFUL credential recovery, in SECONDS (§4.5a), exposed by
  *   opencode.mjs. Reserved for the recovery evidence path.
  * @param {object} [deps.engine]  test seam — a pre-built engine to delegate to
- * @returns {{ state, all, retry, retryIn, deliverSnapshots, engine }}
+ * @returns {{ state, all, retry, retryIn, holdOf, deliverSnapshots, engine }}
  */
 export function createProviderHealth({
   now = Date.now,
@@ -83,6 +83,8 @@ export function createProviderHealth({
     retry: (providerID) => health.retry(providerID),
     /** Remaining ms of the provider's longest active rate-limit deadline. */
     retryIn: (providerID) => health.retryIn(providerID),
+    /** #108: `{window, resetInMs}` while the provider's whole plan is held until its stated reset, else null. */
+    holdOf: (providerID) => health.holdOf(providerID),
     /** Recovery path #4: a supported provider's reader reporting funds. */
     deliverSnapshots: (snapshots) => health.deliverSnapshots(snapshots),
   };

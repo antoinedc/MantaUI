@@ -830,3 +830,57 @@ test("deriveProviderState: a held account reads rate-limited until its deadline 
     PROVIDER_HEALTH_STATE.OUT_OF_CREDIT,
   );
 });
+
+// ---------------------------------------------------------------------------
+// #108: the Accounts row and the notification need to know the hold's window
+// ---------------------------------------------------------------------------
+
+test("holdOf names the window and time left of an active plan hold; null for a plain rate limit, a lapsed hold or a harder state", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    assert.equal(h.engine.holdOf("opencode-go"), null, "nothing recorded");
+    await h.record(goQuota(h));
+    assert.deepEqual(h.engine.holdOf("opencode-go"), { window: "weekly", resetInMs: 2 * DAY_MS });
+    h.clock.t += 3600_000;
+    assert.deepEqual(h.engine.holdOf("opencode-go"), { window: "weekly", resetInMs: 2 * DAY_MS - 3600_000 });
+    assert.equal(h.engine.holdOf("anthropic"), null, "another provider is not held");
+    h.clock.t += 2 * DAY_MS;
+    assert.equal(h.engine.holdOf("opencode-go"), null, "after the reset the hold is gone");
+  });
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(attempt({ endpointKey: GO_EP, httpStatus: 429 }));
+    assert.equal(h.engine.holdOf("opencode-go"), null, "a 429 that states no reset is a model rate limit, not a hold");
+  });
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(attempt({ endpointKey: GO_EP, httpStatus: 402, attemptId: "c-402" }));
+    await h.record(goQuota(h, { attemptId: "q-after-402" }));
+    assert.equal(h.engine.holdOf("opencode-go"), null, "out of credit outranks the hold");
+  });
+});
+
+test("a window the refusal did not name is a hold with a null window", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(goQuota(h, { quota: { resetsAt: h.clock.t + DAY_MS } }));
+    assert.deepEqual(h.engine.holdOf("opencode-go"), { window: null, resetInMs: DAY_MS });
+  });
+});
+
+test("the needs-attention event of a plan hold carries the hold; a plain rate limit's does not", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const published = [];
+    const h = makeHarness(dir, { publish: (evt) => published.push(evt) });
+    await h.record(goQuota(h));
+    const evt = published.find((e) => e?.kind === "provider-health.needs-attention");
+    assert.deepEqual(evt.payload, { providerID: "opencode-go", state: PROVIDER_HEALTH_STATE.RATE_LIMITED, hold: { window: "weekly", resetInMs: 2 * DAY_MS } });
+  });
+  await withTmpDir("ep-health-", async (dir) => {
+    const published = [];
+    const h = makeHarness(dir, { publish: (evt) => published.push(evt) });
+    await h.record(attempt({ endpointKey: GO_EP, httpStatus: 429 }));
+    const evt = published.find((e) => e?.kind === "provider-health.needs-attention");
+    assert.deepEqual(evt.payload, { providerID: "opencode-go", state: PROVIDER_HEALTH_STATE.RATE_LIMITED });
+  });
+});

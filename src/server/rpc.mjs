@@ -2155,7 +2155,10 @@ export function buildHandlers({
           state === "rate-limited" && typeof providerHealth.retryIn === "function"
             ? providerHealth.retryIn(providerID)
             : undefined;
-        out[providerID] = { state, retryInMs };
+        // #108: a plan held until its stated reset names the limit, so the row can
+        // say "Weekly limit used up" instead of a bare rate limit. Only when held.
+        const hold = state === "rate-limited" && typeof providerHealth.holdOf === "function" ? providerHealth.holdOf(providerID) : null;
+        out[providerID] = hold ? { state, retryInMs, hold: { window: hold.window } } : { state, retryInMs };
       }
       let endpoints = {};
       try {

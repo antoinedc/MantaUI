@@ -110,7 +110,7 @@ import { createViewWindowArmer, createViewWindowCloser } from "./sessionMaterial
 import { createSessionLinks, createSessionLinkActions } from "./sessionLinks.mjs";
 import { createQuestionsDecorator } from "./questionsDecorator.mjs";
 import { runBoundaryOf } from "./transcriptRuns.mjs";
-import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
+import { providerAttentionMessage } from "./accountsCopy.mjs";
 import { startOutboxPoller, createArtifactSweep } from "./outbox.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import {
@@ -1163,16 +1163,15 @@ const providerHealth = createProviderHealth({
   // wired to the renderer). Route the ONE transition event through the EXISTING
   // notification router (fireNotify — informational tier) instead of adding a
   // second delivery mechanism. The body names the provider + state in the same
-  // words as the Accounts row (shared providerStateLabel), so the two surfaces
+  // words as the Accounts row (accountsCopy: providerStateLabel / planHoldText), so the two surfaces
   // cannot disagree.
   publish: (evt) => {
     if (evt?.kind === "provider-health.needs-attention") {
-      const { providerID, state } = evt.payload ?? {};
-      const label = providerStateLabel(state);
-      if (providerID && label) {
+      const message = providerAttentionMessage(evt.payload ?? {});
+      if (message) {
         void push.fireNotify({
           title: "Provider needs attention",
-          message: `${providerID}: ${label}`,
+          message,
           urgent: false,
         });
         return;

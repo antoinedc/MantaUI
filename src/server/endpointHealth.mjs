@@ -457,7 +457,10 @@ export function createEndpointHealth({
     if (published.get(providerID) === newState) return;
     published.set(providerID, newState);
     try {
-      publish({ kind: "provider-health.needs-attention", payload: { providerID, state: newState } });
+      // #108: a plan hold travels with the event so the notification can word it
+      // the way the Accounts row does (which limit, when it resets).
+      const hold = newState === PROVIDER_HEALTH_STATE.RATE_LIMITED ? holdOf(providerID) : null;
+      publish({ kind: "provider-health.needs-attention", payload: { providerID, state: newState, ...(hold ? { hold } : {}) } });
     } catch { /* never break the write path on a publish */ }
   }
 
@@ -730,6 +733,20 @@ export function createEndpointHealth({
       }
     }
     return max != null && max > 0 ? max : null;
+  }
+
+  /**
+   * #108: the plan hold behind a provider's rate-limited state, `{window, resetInMs}`
+   * — the window the refusal named (null when it named none) and the time left — or
+   * null when the account is not held (no hold, a lapsed one, or a harder account
+   * state, which replaces it). The Accounts row and the notification word it.
+   */
+  function holdOf(providerID) {
+    const held = reg.accounts[providerID];
+    if (held?.state !== ACCOUNT_HEALTH_STATES.EXHAUSTED || typeof held.until !== "number") return null;
+    const resetInMs = held.until - now();
+    if (resetInMs <= 0) return null;
+    return { window: typeof held.window === "string" ? held.window : null, resetInMs };
   }
 
   // --- recovery (W8) ------------------------------------------------------
@@ -1025,6 +1042,7 @@ export function createEndpointHealth({
     endpointDetail,
     all,
     retryIn,
+    holdOf,
     retry,
     resetProvider,
     probeEndpoint,
