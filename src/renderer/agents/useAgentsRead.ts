@@ -32,10 +32,20 @@ const EMPTY = { data: null, error: null, refreshError: null, updatedAt: null, un
  * `read` is called for every (re)read and may be null while there is nothing to ask. `key` restarts the hook (another agent,
  * another connection): its data is dropped and the first read happens again.
  */
-export function useAgentsRead<T>(read: (() => Promise<T | null | undefined>) | null, key: unknown, { subscribe = true }: { subscribe?: boolean } = {}): AgentsRead<T> {
+export function useAgentsRead<T>(
+  read: (() => Promise<T | null | undefined>) | null,
+  key: unknown,
+  { subscribe = true, hints = null }: {
+    subscribe?: boolean;
+    /** Other hints to refetch on, instead of the agent screens' own (the work-modes reads: `work/useWorkRead.ts`). Each call returns the unsubscribe functions. */
+    hints?: ((fire: () => void) => unknown[]) | null;
+  } = {},
+): AgentsRead<T> {
   const [state, setState] = useState<State<T>>({ ...EMPTY, loading: read != null });
   const readRef = useRef(read);
   readRef.current = read;
+  const hintsRef = useRef(hints);
+  hintsRef.current = hints;
   const alive = useRef(true);
   const tickets = useRef({ issued: 0, applied: 0 });
 
@@ -78,9 +88,12 @@ export function useAgentsRead<T>(read: (() => Promise<T | null | undefined>) | n
     };
     const api = window.api as Partial<typeof window.api> | undefined;
     if (subscribe) {
-      keep(api?.onAgentFleet?.(hint));
-      keep(api?.onTaskQuestion?.(hint));
-      keep(api?.onAgentChange?.(hint));
+      if (hintsRef.current) hintsRef.current(hint).forEach(keep);
+      else {
+        keep(api?.onAgentFleet?.(hint));
+        keep(api?.onTaskQuestion?.(hint));
+        keep(api?.onAgentChange?.(hint));
+      }
       keep(
         api?.onStreamEvent?.((ev) => {
           if (ev.sub === "resync") hint();

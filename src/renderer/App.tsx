@@ -61,6 +61,7 @@ import { chooseUpdateSkewVariant, isTransientUpdateNetworkError, isUnknownChanne
 import { useCompatibilityCard } from "./hooks/useCompatibilityCard";
 import { useUpgradeGate } from "./hooks/useUpgradeGate";
 import { refreshBoxCapabilities, resetBoxCapabilities, useBoxCapability } from "./hooks/useBoxCapabilities";
+import { useWorkModesAttribute } from "./work/workModes";
 import { UpgradeGate } from "./UpgradeGate";
 import { boxNeedsMajorUpgrade } from "./upgradeGateLogic";
 import { UpdateBar } from "./UpdateBar";
@@ -238,6 +239,9 @@ function Shell() {
   // here — AppInner only mounts Shell when it is NOT showing onboarding —
   // so the name is kept to preserve the moved JSX verbatim.
   const showOnboarding = false;
+
+  // Work modes (UI build plan P0): `<html data-ui="wm">` while the switch is on AND the box has the reads. No shell hangs off it yet.
+  useWorkModesAttribute();
 
   const loaded = useStore((s) => s.loaded);
   const projects = useStore((s) => s.projects);
