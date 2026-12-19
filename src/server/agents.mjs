@@ -750,7 +750,7 @@ const HANDOFF_VERIFY = {
   tool: "agent_handoff",
   couldnt: "Couldn't verify this handoff; try again",
   notLead: "Only the lead can hand off work",
-  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item", "topic"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item", "topic", "base"].every((k) => same(given[k], b[k])),
 };
 // Topic tools (consolidated work, phase 3c): the four tools of Manta's topic rules, bound like `agent_handoff`. The fields each one
 // posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
@@ -2875,6 +2875,7 @@ export function createAgentsEngine({
       project: typeof input?.project === "string" ? input.project : "",
       item: typeof input?.item === "string" ? input.item.trim() : "",
       topic: typeof input?.topic === "string" ? input.topic.trim() : "",
+      base: typeof input?.base === "string" ? input.base.trim() : "",
     };
     // a refusal of a handoff to the Architect carries the "don't fall back" sentence (set once the agent is known)
     let architectNote = false;
@@ -2909,6 +2910,7 @@ export function createAgentsEngine({
     // continueJob: validated FIRST — its stored isolation drives the plan gate and admission
     let stored = null;
     if (b.continueJob) {
+      if (b.base) return refuse("A fix round keeps its task's branch; `base` only applies to a new task");
       const continuation = await continuationTask(b.continueJob, b.sessionID, slug);
       if (continuation.error) return refuse(continuation.error);
       stored = continuation.stored;
@@ -3014,6 +3016,8 @@ export function createAgentsEngine({
       agent: agentKey(slug),
       agentDir: agent.dir,
       isolation: writerIfNew ? "worktree" : "none",
+      // the branch the task stacks on, named by the lead; none: the remote's default branch
+      ...(b.base ? { base: b.base } : {}),
       ...(named.model || agent.meta.model ? { model: named.model ?? agent.meta.model } : {}),
       name,
       title,

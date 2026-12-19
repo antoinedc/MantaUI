@@ -99,7 +99,7 @@ let seq = 0;
 function hCall(f, over = {}, sessionID = LEAD_SES) {
   const n = ++seq;
   const body = { sessionID, messageID: `msg_${n}`, callID: `call_${n}`, agent: "dev", title: "Brand board mockups", brief: "Make three brand directions.", ...over };
-  const input = Object.fromEntries(["agent", "title", "brief", "project", "continueJob", "topic", "item"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+  const input = Object.fromEntries(["agent", "title", "brief", "project", "continueJob", "topic", "item", "base"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
   (f.world.messages[sessionID] ??= []).push({
     info: { id: body.messageID, role: "assistant", agent: "build", ...(body.parentID ? { parentID: body.parentID } : {}) },
     parts: [{ type: "tool", tool: "agent_handoff", callID: body.callID, state: { status: "running", input } }],
@@ -330,6 +330,23 @@ test("a fix round (continueJob) can name the topic too; a handoff naming a track
     assert.equal(again.ok, true, JSON.stringify(again));
     assert.equal(f.calls.continueJob[0].input.topicId, "t_logo");
     assert.equal(f.calls.continueJob[0].input.turnMessageId, "msg_user_2");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a handoff naming a base passes it to the launch; none names none; a fix round can't name one", async () => {
+  const f = await fixture();
+  try {
+    const plain = await f.engine.handoff(hCall(f, {}, PROJ_SES));
+    assert.equal(plain.ok, true, JSON.stringify(plain));
+    assert.equal("base" in started(f)[0], false, "no base named: the launch asks for the default");
+    const stacked = await f.engine.handoff(hCall(f, { base: "feature/stack-me", title: "Stacked work", brief: "Build on the feature branch." }, PROJ_SES));
+    assert.equal(stacked.ok, true, JSON.stringify(stacked));
+    assert.equal(started(f)[1].base, "feature/stack-me");
+    f.world.records[0].status = "done";
+    refused(await f.engine.handoff(hCall(f, { continueJob: plain.jobId, base: "other", brief: "Round 2." }, PROJ_SES)), "A fix round keeps its task's branch; `base` only applies to a new task");
+    assert.equal(f.calls.continueJob.length, 0, "nothing was continued");
   } finally {
     await f.cleanup();
   }

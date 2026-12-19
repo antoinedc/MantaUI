@@ -5461,3 +5461,73 @@ test("dedupe: with the approval card in play a duplicate is refused BEFORE any c
   assert.equal(again.code, "ALREADY_RUNNING");
   assert.equal(raised.some((e) => e.kind === "delegate.approval.requested"), false, "the user was not asked to approve work that is refused");
 });
+
+// ---------------------------------------------------------------------------
+// where a new job's branch starts (jobBase.mjs): the engine asks for the remote default branch, records it and says it in the first message
+// ---------------------------------------------------------------------------
+
+const SHA = "363048e8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+// what `gitAddWorktree` answers for a new job: the worktree and where its branch started (the real one is tested against real git in jobBase.test.mjs)
+function baseWorktree(w, base) {
+  const asked = [];
+  w.deps.gitAddWorktree = async (args) => {
+    asked.push(args);
+    return { path: `/wt/${args.name}`, branch: `job/${args.name}`, base: typeof base === "function" ? base(args) : base };
+  };
+  return asked;
+}
+
+test("a new job asks for the remote default branch, records where it started and opens its first message with it", async () => {
+  const w = world();
+  const asked = baseWorktree(w, { ref: "origin/main", sha: SHA, source: "remote-default" });
+  const id = await start(w);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].fromRemote, true, "a new job branches from the remote, not from the checkout's HEAD");
+  assert.equal("base" in asked[0], false, "no base named: the default");
+  assert.deepEqual(w.job(id).branchedFrom, { ref: "origin/main", sha: SHA, source: "remote-default" });
+  assert.ok(w.job(id).launch.text.startsWith("Based on origin/main @ 363048e8\n\nFix the bug in the parser"), w.job(id).launch.text.slice(0, 120));
+});
+
+test("a stale or fallback start is stated in the first message", async () => {
+  const w = world();
+  baseWorktree(w, { ref: "origin/main", sha: SHA, source: "cached-remote", note: "fetching origin/main failed (git fetch timed out after 30s); this is the last fetched copy and may be behind origin" });
+  const id = await start(w);
+  assert.match(w.job(id).launch.text, /^Based on origin\/main @ 363048e8\. Note: fetching origin\/main failed .*may be behind origin\.\n\nFix the bug/);
+  assert.equal(w.job(id).branchedFrom.source, "cached-remote");
+});
+
+test("an explicit base is handed to the worktree as named", async () => {
+  const w = world();
+  const asked = baseWorktree(w, (a) => ({ ref: a.base, sha: SHA, source: "explicit" }));
+  const id = await start(w, { base: "  job-earlier  " });
+  assert.equal(asked[0].base, "job-earlier");
+  assert.match(w.job(id).launch.text, /^Based on job-earlier @ 363048e8\n\n/);
+});
+
+test("a base that names nothing refuses the launch whatever the isolation, and nothing is created (no fall back to the repository)", async () => {
+  const w = world();
+  w.fail.addWorktree = Object.assign(new Error('base "nope" is not a branch, a remote branch or a commit in this repository'), { code: "BASE_NOT_FOUND" });
+  const res = await startJob(input({ base: "nope" }), w.deps); // (no isolationRequired: a plain worktree failure would run in the repository itself)
+  assert.equal(res.ok, false);
+  assert.equal(res.code, "base_not_found");
+  assert.match(res.error, /base "nope" is not a branch.*the job was not started/);
+  assert.deepEqual([w.calls.create, w.calls.move, w.calls.window, w.calls.send].map((c) => c.length), [0, 0, 0, 0]);
+  assert.equal(w.jobs.length, 0);
+});
+
+test("a follow-up round keeps its task's branch: no new worktree, no new base, the opening line is not repeated", async () => {
+  const w = liveWorld();
+  const asked = baseWorktree(w, { ref: "origin/main", sha: SHA, source: "remote-default" });
+  const id = await start(w);
+  const child = w.job(id).childSessionID;
+  w.finish(child, "succeeded", T0 + 1);
+  await w.engine.observeRaw(raw("session.execution.succeeded", child));
+  assert.equal(asked.length, 1);
+  const res = await continueJob(id, { prompt: "next round", sessionID: PARENT }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(asked.length, 1, "the round made no worktree");
+  assert.equal(res.job.branch, w.job(id).branch);
+  assert.equal(res.job.worktree, w.job(id).worktree);
+  assert.deepEqual(res.job.branchedFrom, { ref: "origin/main", sha: SHA, source: "remote-default" }, "the round still says where the branch started");
+  assert.equal(String(res.job.launch?.text ?? "").includes("Based on"), false);
+});

@@ -59,6 +59,23 @@ test("a delegate job that names a topic starts with it only when the calling cha
   assert.equal("topicId" in started[1], false, "no topic named, none carried");
 });
 
+test("a delegate job's `base` reaches the launch trimmed; an absent or blank one is not carried (the default branch applies)", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "request-registration-"));
+  const store = createRequestStore({ path: join(root, "state.sqlite") });
+  const core = createRequestsEngine({ store });
+  const started = [];
+  const delegate = { startJobWithApproval: async (input) => (started.push(input), { ok: true, job: { id: "job1" } }) };
+  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate });
+  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const body = { prompt: "Fix it", sessionID: "ses_chat", directory: "/p" };
+  await registration.launch.delegate({ ...body, base: " job-earlier " });
+  await registration.launch.delegate({ ...body, base: "  " });
+  await registration.launch.delegate(body);
+  assert.equal(started[0].base, "job-earlier");
+  assert.equal("base" in started[1], false);
+  assert.equal("base" in started[2], false);
+});
+
 /** Two overlapping human messages in a tracked chat: a delegate call made while answering the first, after the second had arrived. */
 async function overlappingMessages(t) {
   const root = await mkdtemp(join(tmpdir(), "request-registration-"));
