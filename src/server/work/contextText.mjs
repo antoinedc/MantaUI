@@ -79,6 +79,11 @@ export function raiseContext(handle, { key, itemId = null }, now = Date.now()) {
   handle.run(STATEMENTS.insert, key, kind, now, itemId);
 }
 
+/** The question was answered / dismissed, or the artifact seen / dismissed: the row is never written or shown again (a read of it is `pending`). Safe on a key with no row. */
+export function settleContext(handle, key, now = Date.now()) {
+  handle.run(STATEMENTS.settle, now, key);
+}
+
 /**
  * @param {{ handle: { get, all, run }, ask: (prompt: string, gate: object) => Promise<object>,
  *   gather: (row: object) => Promise<object|null>|object|null, scanner: { redact: (text: string) => Promise<{text: string, unavailable?: boolean}> },
@@ -110,10 +115,13 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
     return latest != null && latest > r.from_seq;
   };
 
-  /** The panel's read: the stored text, never a model call. `pending`: not written yet (the client shows the agent's own words at once). */
-  function read(key) {
+  /**
+   * The panel's read: the stored text, never a model call. `pending`: not written yet (the client shows the agent's own words at once).
+   * A settled question is never shown; an artifact's panel is opened after it was seen (`settled: true`), so it keeps showing what was written.
+   */
+  function read(key, { settled = false } = {}) {
     const r = handle.get(STATEMENTS.byKey, key);
-    if (!r || r.settled_at != null) return { state: "pending", text: null, sources: [], writtenAt: null, stale: false };
+    if (!r || (r.settled_at != null && !settled)) return { state: "pending", text: null, sources: [], writtenAt: null, stale: false };
     if (r.state === "written" || (r.state === "due" && r.written_at != null)) {
       return { state: "written", text: parse(r.text), sources: parse(r.sources) ?? [], writtenAt: r.written_at, stale: isStale(r) };
     }
@@ -122,9 +130,7 @@ export function createContextText({ handle, ask, gather, scanner, publish = () =
   }
 
   /** The question was answered / the artifact seen or dismissed: it is never shown or rewritten again, and is pruned 30 days on. */
-  function settle(key) {
-    handle.run(STATEMENTS.settle, now(), key);
-  }
+  function settle(key) { settleContext(handle, key, now()); }
 
   // ---- one row ----
   async function redacted(sc, text) {

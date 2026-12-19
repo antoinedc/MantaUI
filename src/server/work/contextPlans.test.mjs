@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { openFixture } from "./artifactFixture.mjs";
 import { STATEMENTS } from "./contextText.mjs";
+import { SQL as READER_SQL } from "./contextGatherers.mjs";
+import { KEY_STATEMENTS } from "./contextKeys.mjs";
 
 const planOf = (fx, sql) => {
   const args = Array.from({ length: (sql.match(/\?/g) ?? []).length }, () => 1);
@@ -35,9 +37,27 @@ test("A9.1 no context statement scans a table; the pass reads the partial due in
 });
 
 test("A9.3 the context modules import no job store, routines store or opencode database", () => {
-  for (const f of ["contextText.mjs", "contextSchema.mjs", "contextOutput.mjs", "contextFacts.mjs", "contextPrompt.mjs", "contextAsk.mjs", "contextWiring.mjs"]) {
+  for (const f of ["contextText.mjs", "contextSchema.mjs", "contextOutput.mjs", "contextFacts.mjs", "contextPrompt.mjs", "contextAsk.mjs", "contextWiring.mjs", "contextKeys.mjs", "contextGatherers.mjs", "contextRpc.mjs"]) {
     const src = readFileSync(new URL(`./${f}`, import.meta.url), "utf8");
     const imports = [...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1]);
     assert.deepEqual(imports.filter((m) => /delegate|routines|opencodeDb|dbTasks|jsonStore/.test(m)), [], `${f} imports`);
   }
+});
+
+test("A9.1 the readers' statements (W5b) answer from an index: no scan of the event log, items, runs, requests, sources, artifacts or the context table; the founder's-messages lookup reads the project's few enrollments, then sources by (enrollment, time)", () => {
+  const fx = openFixture();
+  try {
+    const busy = new Set(["item_event", "item", "item_run", "request", "source", "artifact", "context_text", "item_link"]);
+    const bad = [];
+    for (const [name, sql] of Object.entries({ ...READER_SQL, ...KEY_STATEMENTS })) {
+      const plan = planOf(fx, sql);
+      const scan = plan.filter((d) => /^SCAN (\w+)/.test(d) && busy.has(/^SCAN (\w+)/.exec(d)[1]));
+      if (scan.length) bad.push(`${name}: ${plan.join(" | ")}`);
+    }
+    assert.deepEqual(bad, []);
+    assert.match(planOf(fx, READER_SQL.events).join(" | "), /SEARCH item_event USING INDEX item_event_item \(item_id=\?\)/);
+    assert.match(planOf(fx, READER_SQL.naming).join(" | "), /SEARCH s USING INDEX source_enrollment \(enrollment_id=\? AND created_at>\?\)|SEARCH source AS s USING INDEX source_enrollment \(enrollment_id=\? AND created_at>\?\)/);
+    assert.match(planOf(fx, KEY_STATEMENTS.settleItemHolds).join(" | "), /SEARCH context_text USING INDEX sqlite_autoindex_context_text_\d \(key>\? AND key<\?\)/);
+    assert.match(planOf(fx, KEY_STATEMENTS.itemOfRun).join(" | "), /SEARCH item_run USING (COVERING )?INDEX sqlite_autoindex_item_run_\d \(job_id=\?\)/);
+  } finally { fx.close(); }
 });

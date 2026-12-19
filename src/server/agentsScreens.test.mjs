@@ -702,9 +702,10 @@ test("needs you: open questions, pending changes box-wide (not expired), and fin
     await f.engine.reviewDone("r2");
     const ny = await f.engine.needsYou();
     assert.deepEqual(ny.questions.map((q) => q.id), ["tq_1"]);
+    assert.deepEqual(ny.questions.map((q) => q.contextKey), ["q:chat:tq_1"], "a question no job owns is a chat's: the entry names the key its context text is read with");
     assert.deepEqual(ny.changes.map((c) => c.id), ["p2", "p1"]);
     assert.deepEqual(ny.reviews.map((r) => r.jobId), ["d1"], "r1..r5 are finished branches nobody merged: not items");
-    assert.deepEqual(ny.reviews[0], { jobId: "d1", agentSlug: "dev", project: SITE, name: "fix the build", finishedAt: T0 - 1000, filesChanged: 2, branch: "agent/dev-5", resultText: "Needs a choice.", reason: "Needs a decision", endedBlocked: true, decision: { questions: DECISION.questions } });
+    assert.deepEqual(ny.reviews[0], { jobId: "d1", agentSlug: "dev", project: SITE, name: "fix the build", finishedAt: T0 - 1000, filesChanged: 2, branch: "agent/dev-5", resultText: "Needs a choice.", reason: "Needs a decision", endedBlocked: true, decision: { questions: DECISION.questions }, contextKey: "q:review:d1" });
     assert.equal(ny.count, 4);
     assert.equal(f.w.branchCalls.length, 0, "Needs you never asks git");
     assert.ok(!("prior" in ny.changes[0]), "the wire shape");

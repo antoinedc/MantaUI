@@ -115,9 +115,11 @@ import { createQuestionsDecorator } from "./questionsDecorator.mjs";
 import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
-import { createArtifactWork } from "./work/wiring.mjs";
+import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
 import { openPullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
 import { createContextWork } from "./work/contextWiring.mjs";
+import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
+import { registerContextReaders } from "./work/contextGatherers.mjs";
 import { createBoxWorkFeed } from "./work/feedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
@@ -1438,6 +1440,7 @@ let architectJobEndedSink = null;
 let agentLearningSink = null; // set once the agents engine exists (Architect v2 §5.1)
 let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
 let runItemSink = null; // set once the work-item tracker exists: binds every run of a project to its item (src/server/work/runItem.mjs)
+let questionContext = null; // set once the request store exists (work modes W5b, work/contextKeys.mjs): the raise and settle sites of the questions' context text
 let pullArtifactsSink = null; // set once the artifact record exists (work modes W6): a task that ended may have left a PR to record
 let architectJobPausedSink = null;
 // Agents Phase 3 (src/server/autonomy.mjs): the user's CURRENT autonomy policy, read strictly from `~/.manta/config.json`
@@ -1491,6 +1494,7 @@ const delegateEngine = createDelegateEngine({
   afterJobEnded: async (job) => {
     bus.publish({ kind: "agentFleet", payload: {} });
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
+    questionContext?.raiseReview(job); // a task that ended on a decision for the user: its context text is queued (guarded: never throws)
     await routinesEngine.settleFromJob(job);
     // Architect v2 §5.1: a finished agent task is read for the user's corrections 30 minutes from now (never blocks, never throws)
     if (agentLearningSink) await Promise.resolve(agentLearningSink(job)).catch((e) => console.warn("[agent-learning] noting a finished task failed:", e?.message ?? e));
@@ -1643,6 +1647,8 @@ const taskQuestions = createTaskQuestions({
   },
   // the settle check (spec 2026-12-15 §5.4): wired once the settler exists (a question stored later than that is checked at once)
   afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
+  // the context text of a question (work modes W5b): queued when one is stored open, settled when it leaves the user's list
+  context: { raiseQuestion: (q) => questionContext?.raiseQuestion(q), settleQuestion: (q) => questionContext?.settleQuestion(q) },
 });
 const settleCapturedRef = { current: null };
 delegateEngine.setTaskQuestions(taskQuestions);
@@ -2920,6 +2926,7 @@ const agentsEngine = createAgentsEngine({
     lookup: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory)) ?? null,
   },
   taskQuestions,
+  onReviewed: (jobIds) => questionContext?.settleReviews(jobIds), // the user marked finished tasks Done: their decisions are answered (work modes W5b)
   routines: routinesEngine, // the monthly refresh routines (agent screens §5.4)
   // Fleet → Projects (§13.2): the enabled routines and scheduled tasks, each with its folder — a scheduled task's is its chat's (the cached session→directory lookup)
   scheduledWork: async () => {
@@ -3147,6 +3154,7 @@ requestsEngine = createRequestsEngine({
   hint: requestHint,
 });
 oc.setRequestObserver(requestsEngine);
+questionContext = createQuestionContext({ handle: requestsEngine.store.trackerHandle() }); // the context text's raise and settle sites of tasks', chats' and finished tasks' questions (work modes W5b)
 requestDeliveryRegistration = registerRequestDelivery({
   core: requestsEngine, oc, delegate: delegateEngine, agents: agentsEngine, configGet: () => local.configGet(),
   repositoryOf: (directory) => knowledgeEngine.registry.lookup(directory), hint: requestHint,
@@ -3336,6 +3344,7 @@ const artifactWork = createArtifactWork({
   findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
   endedRuns: async (a) => runItemSink.endedRuns(a), // the run table (one indexed read), not the job store
   onArtifactChange: (project) => workVersions.touch([project]), // Ready counts are part of the status reads
+  contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
   listFiles: () => listOutbox(),
   loadPages: () => loadPages(),
   pageUrl: (subdomain) => { const base = publicBaseUrl(); return base ? pageUrl(base, subdomain) : null; },
@@ -3358,6 +3367,13 @@ pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 // the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute
 const contextWork = createContextWork({ store: requestsEngine.store, runner: knowledgeRunner, scanner: createSecretScanner(), publish: BUS_PUBLISH_DEPS.publish });
+// what the writer reads for each kind of key: the request store's rows, the job's record and the stored questions through their own engines (work modes W5b)
+registerContextReaders(contextWork.gatherers, {
+  handle: requestsEngine.store.trackerHandle(),
+  jobOf: async (jobId) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === jobId) ?? null, // the job's own record (its report and its decision); null once it is pruned
+  questionOf: (id) => taskQuestions.get(id),
+  bodyOf: async (id) => { try { return (await readFile(artifactBodyPath(id), "utf-8")).slice(0, 2000); } catch (e) { if (e?.code === "ENOENT") return null; throw e; } },
+});
 startPoller(() => contextWork.text.pass(), { intervalMs: 60_000, label: "context-text", immediate: false });
 startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "context-text-prune", immediate: false });
 // the project feed (work modes W4): Earlier / Now / Next, the activity page and the task panel, read from the request store's indexes; the activity line,
@@ -3393,6 +3409,7 @@ rpcHandlers = buildHandlers({
   agents: agentsEngine,
   requests: requestsEngine,
   artifactBook: artifactWork.book,
+  contextText: contextWork.text,
   workFeed,
   workStatus,
   readNeedsYou: () => needsYouMemo.get(),

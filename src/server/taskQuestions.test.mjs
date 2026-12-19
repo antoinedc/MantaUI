@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
 import { PLACEHOLDER_ANSWER } from "./taskDecision.mjs";
 import { createTaskQuestions, QUESTIONS_OPEN_MAX, QUESTIONS_FILE, REPLY_RETRY_MS } from "./taskQuestions.mjs";
+import { openFixture } from "./work/artifactFixture.mjs";
+import { createQuestionContext } from "./work/contextKeys.mjs";
 
 const T0 = 1_700_000_000_000;
 const MIN = 60_000;
@@ -50,7 +52,7 @@ const JOB = (over = {}) => ({
   ...over,
 });
 
-async function rig({ jobs = [JOB()] } = {}) {
+async function rig({ jobs = [JOB()], context = null } = {}) {
   const root = await mkdtemp(join(tmpdir(), "task-questions-"));
   const state = { now: T0, inMutex: 0, violations: [] };
   const calls = { reply: [], deliver: [], milestone: [], publish: [], readMessage: [] };
@@ -146,6 +148,7 @@ async function rig({ jobs = [JOB()] } = {}) {
     sessions,
     schedule: (fn, ms) => timers.push({ fn, ms }),
     afterCapture: (q) => after.push(q.id),
+    context,
     log: { info: (l) => lines.info.push(l), warn: (l) => lines.warn.push(l) },
   });
   const file = join(root, QUESTIONS_FILE);
@@ -1452,4 +1455,53 @@ test("A8 sweep: a claim whose delivery this process is still running is not judg
   await reached.tq.sweep();
   assert.deepEqual((await reached.stored()).map((x) => [x.state, x.delivery, x.error]), [["answered", "steer", null]]);
   await reached.cleanup();
+});
+
+// ---- the context text of a question (work modes W5b, spec §5.2, A5.1): one due row when a question is stored open, settled when it leaves the user's list ----
+test("A5.1 a stored task question and a stored chat question each raise exactly one due context row; the same question asked again raises none; it is settled when answered, dismissed, settled by Manta or lapsed", async (t) => {
+  const fx = openFixture({ now: () => T0 });
+  t.after(() => fx.close());
+  const itemId = fx.addItem({ project: "manta" });
+  fx.linkJob(itemId, "job1");
+  fx.handle.run("INSERT INTO item_run (job_id,item_id,project_slug,kind,how,title,status,created_at) VALUES (?,?,?,?,?,?,?,?)", "job1", itemId, "manta", "task", "named", "pricing copy", "running", T0);
+  const r = await rig({ context: createQuestionContext({ handle: fx.handle, now: () => T0, warn: () => {} }) });
+  t.after(() => r.cleanup());
+  const rows = () => fx.handle.all("SELECT key, kind, state, item_id, settled_at FROM context_text ORDER BY key").map((x) => ({ ...x, settled: x.settled_at != null, settled_at: undefined }));
+  const task = await r.capture(FORM());
+  assert.deepEqual(rows(), [{ key: `q:task:${task.id}`, kind: "question", state: "due", item_id: itemId, settled: false, settled_at: undefined }], "a task's question: one row, on the item its run belongs to");
+  await r.capture(FORM()); // the same question again while it is open: no second card, no second row
+  assert.equal(rows().length, 1);
+  const chat = await r.tq.captureSession(CHATFORM(), chatCtx());
+  assert.deepEqual(rows().map((x) => [x.key, x.item_id]), [[`q:chat:${chat.id}`, null], [`q:task:${task.id}`, itemId]].sort(), "a chat's question: its own key, no item");
+  // answered (task), dismissed (chat): each leaves the list and its row is settled
+  await r.answered(task.id, [["a"]]);
+  assert.deepEqual(rows().map((x) => [x.key.slice(0, 7), x.settled]), [["q:chat:", false], ["q:task:", true]]);
+  await r.tq.dismiss(chat.id);
+  assert.deepEqual(rows().map((x) => x.settled), [true, true]);
+});
+
+test("a question Manta settled and one that lapsed are settled too; one whose answer failed to send stays unsettled (it is the user's again)", async (t) => {
+  const fx = openFixture({ now: () => T0 });
+  t.after(() => fx.close());
+  const r = await rig({ context: createQuestionContext({ handle: fx.handle, now: () => T0, warn: () => {} }) });
+  t.after(() => r.cleanup());
+  const settledOf = (id) => fx.handle.get("SELECT settled_at FROM context_text WHERE key=?", `q:task:${id}`).settled_at != null;
+  const sent = await r.capture(FORMN(1));
+  r.out.deliverResult = () => { throw new Error("the task is gone"); };
+  await r.answered(sent.id, [["a"]]);
+  assert.equal(settledOf(sent.id), false, "the answer wasn't delivered: the question is open again");
+  r.out.deliverResult = { delivery: "steer" };
+  const manta = await r.capture(FORMN(2));
+  await r.tq.settle(manta.id, { option: "Add to @conversion-cro", kind: "edit_code", level: "auto", why: "allowed" });
+  assert.equal(settledOf(manta.id), true, "settled by Manta");
+});
+
+test("a context that can't be queued never fails the question: it is stored, and the failure is said", async (t) => {
+  const warnings = [];
+  const r = await rig({ context: createQuestionContext({ handle: { run: () => { throw new Error("store is locked"); }, get: () => null }, warn: (m) => warnings.push(m) }) });
+  t.after(() => r.cleanup());
+  const q = await r.capture(FORM());
+  assert.equal(q.captured, true);
+  assert.equal((await r.stored()).length, 1);
+  assert.match(warnings.join("\n"), /couldn't queue the context of sq_.*store is locked/);
 });
