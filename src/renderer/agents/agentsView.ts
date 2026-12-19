@@ -38,9 +38,9 @@ const TAB_LABEL: Record<ProfileTab, string> = {
 /**
  * The tabs a profile shows, in this order: Overview, Conversations, Skills, Seats, Learned, History, Research, Settings. The Architect
  * works in every project, so it has no Seats and (it has no conversation of its own) no Conversations; Learned is shown when the box
- * sends the agent's rules (even none), never for the lead. Trial runs are part of History, so there is no Tests tab.
+ * sends the agent's rules (even none), never for the lead. Trial runs are part of History, so there is no Tests tab. In the new shell (`wm`) Conversations is called Past conversations.
  */
-export function profileTabs(profile: { learned?: ReadonlyArray<unknown>; info?: { role?: string } }): ReadonlyArray<{ id: ProfileTab; label: string }> {
+export function profileTabs(profile: { learned?: ReadonlyArray<unknown>; info?: { role?: string } }, { wm = false }: { wm?: boolean } = {}): ReadonlyArray<{ id: ProfileTab; label: string }> {
   const role = profile.info?.role;
   const ids: ProfileTab[] = ["overview"];
   if (role !== "architect") ids.push("conversations");
@@ -48,7 +48,8 @@ export function profileTabs(profile: { learned?: ReadonlyArray<unknown>; info?: 
   if (role !== "architect") ids.push("seats");
   if (Array.isArray(profile.learned) && role !== "lead") ids.push("learned");
   ids.push("history", "research", "settings");
-  return ids.map((id) => ({ id, label: TAB_LABEL[id] }));
+  // the new shell's agent page: conversations that already exist can be read, none can be started or continued
+  return ids.map((id) => ({ id, label: wm && id === "conversations" ? "Past conversations" : TAB_LABEL[id] }));
 }
 
 /** The tab a key press moves to (arrows wrap, Home / End jump); null for any other key. Selection follows focus. */

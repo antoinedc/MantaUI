@@ -1834,7 +1834,7 @@ describe("agent_start_task tool", () => {
 
   test("registered with the pinned input order: project, title, brief required; continuation and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "item", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
     assert.deepEqual([...tool.input.required].sort(), ["brief", "project", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.input.properties.project.description, /id from agent_projects \(not its name\)/);

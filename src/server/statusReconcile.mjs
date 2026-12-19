@@ -137,7 +137,7 @@ export function createStatusReconciler(d) {
 
   /** The periodic pass (unref'd, never re-entered). Returns `{ stop }`. */
   function start({ intervalMs = RECONCILE_INTERVAL_MS } = {}) {
-    return startPoller(() => run({ reason: "periodic" }), { intervalMs, label: "status-reconcile", immediate: false });
+    return startPoller(() => run({ reason: "periodic" }), { intervalMs, label: "status-reconcile", immediate: false, skip: d.skip ?? null });
   }
 
   return { run, afterTurnEnd, start };

@@ -12,18 +12,17 @@ const run = async (spec, fn) => {
 };
 const humans = (...rows) => (a) => (a.op === "humansBefore" ? { rows: rows.map(([id, at, text]) => ({ id, at, text })) } : {});
 
-test("a delegate job started from a project-chat turn creates exactly one topic on the message it answers; a second launch from the same message reuses it", async () => {
+test("a delegate job started from a project-chat turn creates NO topic: not on the message it answers, not for a second launch; it stays with the chat and is not looked at again", async () => {
   const jobs = [job("j1", { title: "Fix the exports" }), job("j2", { title: "Check the numbers", createdAt: NOW - 30 * 60_000 })];
   await run({ jobs, history: humans(["m_ask", NOW - 2 * HOUR, "Please fix the export of addresses"]) }, async (w) => {
-    assert.equal(await w.engine.floorSweep(), 2);
-    const topics = w.live.topicsOfThread("ses_chat");
-    assert.equal(topics.length, 1, "one topic for one message");
-    assert.deepEqual([topics[0].createdBy, topics[0].title], ["handoff", "Fix the exports"]);
-    assert.equal(w.live.row("ses_chat", "m_ask").topic_id, topics[0].id);
-    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff");
-    assert.equal(w.engine.topicOfJob("j1"), topics[0].id);
-    assert.equal(w.engine.topicOfJob("j2"), topics[0].id);
-    assert.equal(await w.engine.floorSweep(), 0, "idempotent: durable links say which jobs are placed");
+    assert.equal(await w.engine.floorSweep(), 0);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat"), [], "no topic made");
+    assert.equal(w.live.row("ses_chat", "m_ask"), null, "the launching message is not placed anywhere");
+    assert.equal(w.engine.topicOfJob("j1"), null);
+    assert.equal(w.engine.topicOfJob("j2"), null);
+    const reads = w.rec.history.length;
+    assert.equal(await w.engine.floorSweep(), 0);
+    assert.equal(w.rec.history.length, reads, "a job that belongs to no topic is not looked at again");
   });
 });
 
@@ -36,30 +35,36 @@ test("a launch from a message that is already in a topic just links the work", a
   });
 });
 
-test("the request the work ran for names the message (before any guess from the history)", async () => {
-  await run({ jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: "m_request" }, history: humans(["m_other", NOW - 3 * HOUR, "something else"]) }, async (w) => {
+test("the request the work ran for names the message (before any guess from the history): the job joins the topic that message is in, and makes none when it is in none", async () => {
+  const spec = { jobs: [job("j1", { childSessionID: "ses_c1" })], sourceMessages: { ses_c1: "m_request" }, history: humans(["m_other", NOW - 3 * HOUR, "something else"]) };
+  await run(spec, async (w) => {
+    w.topic("t_req", { messages: ["m_request"] });
+    w.topic("t_other", { messages: ["m_other"] });
     await w.engine.floorSweep();
-    assert.equal(w.live.row("ses_chat", "m_request").topic_id, w.engine.topicOfJob("j1"));
-    assert.equal(w.live.row("ses_chat", "m_other"), null);
+    assert.equal(w.engine.topicOfJob("j1"), "t_req");
     assert.equal(w.rec.history.length, 0, "no history read when the request says it");
   });
-});
-
-test("the newest message a PERSON typed before the launch is used: background messages are skipped", async () => {
-  await run({ jobs: [job("j1")], origins: { m_sched: "schedule" }, history: humans(["m_sched", NOW - 70 * 60_000, "check on it"], ["m_person", NOW - 2 * HOUR, "build it"]) }, async (w) => {
+  await run(spec, async (w) => {
     await w.engine.floorSweep();
-    assert.equal(w.live.row("ses_chat", "m_person").reason, "handoff");
-    assert.equal(w.live.row("ses_chat", "m_sched"), null);
+    assert.equal(w.engine.topicOfJob("j1"), null);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat"), []);
   });
 });
 
-test("a job whose message can't be found still gets a topic (without a member), titled from the job — never from its slug", async () => {
-  await run({ jobs: [job("j1", { title: "", name: "fix-cut-off-addresses", prompt: "Fix the cut-off addresses." })] }, async (w) => {
+test("the newest message a PERSON typed before the launch is the one used: background messages are skipped", async () => {
+  await run({ jobs: [job("j1")], origins: { m_sched: "schedule" }, history: humans(["m_sched", NOW - 70 * 60_000, "check on it"], ["m_person", NOW - 2 * HOUR, "build it"]) }, async (w) => {
+    w.topic("t_person", { messages: ["m_person"] });
+    w.topic("t_sched", { messages: ["m_sched"] });
     await w.engine.floorSweep();
-    const [t] = w.live.topicsOfThread("ses_chat");
-    assert.ok(t);
-    assert.doesNotMatch(t.title, /^[a-z]+(-[a-z]+)+$/);
-    assert.deepEqual(w.live.membersOfTopic(t.id), []);
+    assert.equal(w.engine.topicOfJob("j1"), "t_person");
+  });
+});
+
+test("a job whose message can't be found belongs to no topic: none is made from the job's title or its slug", async () => {
+  await run({ jobs: [job("j1", { title: "", name: "fix-cut-off-addresses", prompt: "Fix the cut-off addresses." })] }, async (w) => {
+    assert.equal(await w.engine.floorSweep(), 0);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat"), []);
+    assert.equal(w.engine.topicOfJob("j1"), null);
   });
 });
 
@@ -136,15 +141,17 @@ test("the named topic wins over the job it continues, the branch it is on and th
   });
 });
 
-test("a named topic of ANOTHER chat's thread (or one that is gone) is ignored: the job is placed by the other rules", async () => {
+test("a named topic of ANOTHER chat's thread (or one that is gone) is ignored: the job joins no topic (and none is made for it)", async () => {
   await run({ jobs: [job("j1", { topicId: "t_foreign" }), job("j2", { topicId: "t_gone" })], history: humans(["m_ask", NOW - 2 * HOUR, "build it"]) }, async (w) => {
     w.live.createThread({ project: "other", key: "ses_other_chat", liveSessionId: "ses_other_chat", createdBy: "migration" });
     w.live.createTopic({ id: "t_foreign", project: "other", threadKey: "ses_other_chat", title: "Theirs", createdBy: "manta", at: NOW - HOUR });
     await w.engine.floorSweep();
-    assert.notEqual(w.engine.topicOfJob("j1"), "t_foreign");
+    assert.equal(w.engine.topicOfJob("j1"), null, "not joined to the other chat's topic, and no topic made for it");
+    assert.equal(w.engine.topicOfJob("j2"), null);
     assert.equal(w.live.topicsOfThread("ses_other_chat").length, 1);
+    assert.deepEqual(w.live.topicsOfThread("ses_chat"), []);
     assert.equal(w.live.jobsOfTopic("t_foreign").length, 0);
-    assert.equal(w.live.row("ses_chat", "m_ask").reason, "handoff");
+    assert.equal(w.live.row("ses_chat", "m_ask"), null);
   });
 });
 
@@ -154,23 +161,25 @@ test("the launch's message is the user message its turn answered, not the newest
     : a.op === "humansBefore" ? { rows: [{ id: "m_dot", at: NOW - HOUR - 48_000, text: "yeah we'd need another plain dot for the map" }, { id: "m_pizza", at: NOW - HOUR - 96_000, text: "have the still version be without it being sliced" }] }
     : {};
   await run({ jobs: [job("j1", { turnMessageId: "m_pizza" })], history: hist }, async (w) => {
+    w.topic("t_pizza", { messages: ["m_pizza"] });
+    w.topic("t_dot", { messages: ["m_dot"] });
     await w.engine.floorSweep();
-    assert.equal(w.live.row("ses_chat", "m_pizza").topic_id, w.engine.topicOfJob("j1"));
-    assert.equal(w.live.row("ses_chat", "m_dot"), null, "the newer message is not the one answered");
+    assert.equal(w.engine.topicOfJob("j1"), "t_pizza", "the newer message is not the one answered");
   });
 });
 
 test("a turn message that is not found falls back to the newest person's message; the request's own message still comes first", async () => {
   const hist = (a) => (a.op === "texts" ? { texts: {} } : humans(["m_person", NOW - 2 * HOUR, "build it"])(a));
   await run({ jobs: [job("j2", { turnMessageId: "m_nowhere", createdAt: NOW - HOUR + 1 })], history: hist }, async (w) => {
+    w.topic("t_person", { messages: ["m_person"] });
     await w.engine.floorSweep();
-    assert.equal(w.live.row("ses_chat", "m_person").reason, "handoff");
-    assert.equal(w.live.row("ses_chat", "m_nowhere"), null);
+    assert.equal(w.engine.topicOfJob("j2"), "t_person");
   });
   await run({ jobs: [job("j1", { childSessionID: "ses_c1", turnMessageId: "m_reply" })], sourceMessages: { ses_c1: "m_request" }, history: (a) => (a.op === "texts" ? { texts: { m_reply: "go" } } : {}) }, async (w) => {
+    w.topic("t_request", { messages: ["m_request"] });
+    w.topic("t_reply", { messages: ["m_reply"] });
     await w.engine.floorSweep();
-    assert.equal(w.live.row("ses_chat", "m_request").topic_id, w.engine.topicOfJob("j1"));
-    assert.equal(w.live.row("ses_chat", "m_reply"), null);
+    assert.equal(w.engine.topicOfJob("j1"), "t_request");
   });
 });
 
@@ -186,12 +195,16 @@ test("a job that names a tracker item joins the topic of that item's earlier job
   });
 });
 
-test("ensureTopicForWork is the contract call: an unplaced session answers { topicId: null }; a message in a topic is reused", async () => {
+test("ensureTopicForWork is the contract call, and it never makes a topic: an unplaced session answers { topicId: null }; a message in a topic is reused; a message in none gets null", async () => {
   await run({}, async (w) => {
     assert.deepEqual(w.engine.ensureTopicForWork({ sessionId: "ses_nowhere", messageId: "m", kind: "delegate", title: "x", jobId: "j" }), { topicId: null });
-    const a = w.engine.ensureTopicForWork({ sessionId: "ses_chat", messageId: "m_1", kind: "handoff", title: "Do the thing", jobId: "j1", at: NOW });
-    const b = w.engine.ensureTopicForWork({ sessionId: "ses_chat", messageId: "m_1", kind: "task", title: "Do another", jobId: "j2", at: NOW });
-    assert.equal(a.topicId, b.topicId);
+    assert.deepEqual(w.engine.ensureTopicForWork({ sessionId: "ses_chat", messageId: "m_1", kind: "handoff", title: "Do the thing", jobId: "j1", at: NOW }), { topicId: null });
+    assert.deepEqual(w.live.topicsOfThread("ses_chat"), [], "no topic was made");
+    assert.equal(w.engine.topicOfJob("j1"), null);
+    w.topic("t_a", { messages: ["m_1"] });
+    const a = w.engine.ensureTopicForWork({ sessionId: "ses_chat", messageId: "m_1", kind: "task", title: "Do another", jobId: "j2", at: NOW });
+    assert.equal(a.topicId, "t_a");
+    assert.equal(w.engine.topicOfJob("j2"), "t_a");
     assert.equal(w.live.topicsOfThread("ses_chat").length, 1);
   });
 });
@@ -199,6 +212,7 @@ test("ensureTopicForWork is the contract call: an unplaced session answers { top
 test("at most ten jobs are placed per pass (the rest wait for the next)", async () => {
   const jobs = Array.from({ length: 13 }, (_, i) => job(`j${i}`, { createdAt: NOW - HOUR + i }));
   await run({ jobs, history: humans(["m_ask", NOW - 2 * HOUR, "go"]) }, async (w) => {
+    w.topic("t_a", { messages: ["m_ask"] });
     assert.equal(await w.engine.floorSweep(), 10);
     assert.equal(await w.engine.floorSweep(), 3);
   });
@@ -208,6 +222,7 @@ test("a pass made before any project chat exists finds nothing, and the next pas
   await run({ thread: false, jobs: [job("j1")], history: humans(["m_ask", NOW - 2 * HOUR, "go"]) }, async (w) => {
     assert.equal(await w.engine.floorSweep(), 0);
     w.live.createThread({ project: "envie", key: "ses_chat", liveSessionId: "ses_chat", createdBy: "migration" });
+    w.topic("t_a", { messages: ["m_ask"] });
     assert.equal(await w.engine.floorSweep(), 1, "the earlier pass left no stale guard behind");
   });
 });
@@ -218,13 +233,14 @@ test("the floor uses the one founder test: after recording began a message with 
   const ask = async (spec) => {
     let found;
     await run({ jobs: [job("j1")], history: rows, coverageStart: COVER, ...spec }, async (w) => {
+      for (const m of ["m_prog", "m_cmd", "m_old"]) w.topic(`t_${m}`, { messages: [m] });
       await w.engine.floorSweep();
-      found = w.live.membersOfTopic(w.engine.topicOfJob("j1")).map((m) => m.message_id);
+      found = w.engine.topicOfJob("j1");
     });
     return found;
   };
-  assert.deepEqual(await ask({ commands: { m_cmd: { name: "plan" } } }), ["m_cmd"], "the command is the person's; the program's message is skipped");
-  assert.deepEqual(await ask({}), ["m_old"], "with no command record, only the message from before recording began is the person's");
+  assert.equal(await ask({ commands: { m_cmd: { name: "plan" } } }), "t_m_cmd", "the command is the person's; the program's message is skipped");
+  assert.equal(await ask({}), "t_m_old", "with no command record, only the message from before recording began is the person's");
 });
 
 // ---------- live feedback, phase 1: agent work joins its topic; no "Untitled task" ----------
@@ -233,87 +249,82 @@ const untitled = (id, over = {}) => job(id, { title: "", name: `slug-${id}`, pro
 const topicsOf = (w) => w.live.topicsOfThread("ses_chat");
 
 test("a follow-up round joins the topic of the job it continues, whatever message it came from", async () => {
-  let rows = [["m_ask", NOW - 6 * HOUR, "build it"]];
-  await run({ jobs: [job("j1", { status: "done", finishedAt: NOW - 3 * HOUR, createdAt: NOW - 5 * HOUR })], history: (a) => humans(...rows)(a) }, async (w) => {
-    await w.engine.floorSweep();
-    const first = w.engine.topicOfJob("j1");
-    assert.ok(first);
-    // the person wrote something else in between ("send it to review again"): on its own that message would make a new topic
-    rows = [["m_again", NOW - 90 * 60_000, "send it to review again"]];
+  const rows = [["m_again", NOW - 90 * 60_000, "send it to review again"]];
+  await run({ jobs: [job("j1", { status: "done", finishedAt: NOW - 3 * HOUR, createdAt: NOW - 5 * HOUR })], history: humans(...rows) }, async (w) => {
+    w.topic("t_first", { messages: ["m_ask"] });
+    w.live.linkJob("j1", "t_first", NOW - 5 * HOUR);
     Object.assign(w.state.jobs[0], { supersededBy: "j2" });
     w.state.jobs.push(job("j2", { continues: "j1", createdAt: NOW - HOUR }));
     await w.engine.floorSweep();
-    assert.equal(w.engine.topicOfJob("j2"), first);
+    assert.equal(w.engine.topicOfJob("j2"), "t_first");
     assert.equal(topicsOf(w).length, 1);
     assert.equal(w.live.row("ses_chat", "m_again"), null, "no member was made for the follow-up");
   });
 });
 
 test("a job on a branch that already has a topic joins that topic; a job on another branch, or on none, does not", async () => {
-  let rows = [["m_ask", NOW - 6 * HOUR, "fix the exports"]];
-  await run({ jobs: [job("j1", { branch: "multica/fix-exports", createdAt: NOW - 5 * HOUR })], history: (a) => humans(...rows)(a) }, async (w) => {
-    await w.engine.floorSweep();
-    const topic = w.engine.topicOfJob("j1");
-    // each of these answers a later message of the person, which would make a topic of its own without the branch rule
-    rows = [["m_later", NOW - 90 * 60_000, "ok, review it"]];
+  await run({ jobs: [job("j1", { branch: "multica/fix-exports", createdAt: NOW - 5 * HOUR })], history: humans(["m_later", NOW - 90 * 60_000, "ok, review it"]) }, async (w) => {
+    w.topic("t_a", { messages: [] });
+    w.live.linkJob("j1", "t_a", NOW - 5 * HOUR);
     w.state.jobs.push(job("j2", { branch: "multica/fix-exports", createdAt: NOW - HOUR }));
     await w.engine.floorSweep();
-    assert.equal(w.engine.topicOfJob("j2"), topic, "same branch");
-    rows = [["m_other", NOW - 50 * 60_000, "and something else"]];
+    assert.equal(w.engine.topicOfJob("j2"), "t_a", "same branch");
     w.state.jobs.push(job("j3", { branch: "multica/other", createdAt: NOW - 40 * 60_000 }));
-    rows = [["m_none", NOW - 20 * 60_000, "and one more"]];
     w.state.jobs.push(job("j4", { branch: null, createdAt: NOW - 10 * 60_000 }));
     await w.engine.floorSweep();
-    assert.notEqual(w.engine.topicOfJob("j3"), topic, "another branch");
-    assert.notEqual(w.engine.topicOfJob("j4"), topic, "no branch is no evidence");
-  });
-});
-
-test("two jobs of one request record share a topic", async () => {
-  const jobs = [job("j1", { childSessionID: "ses_c1" }), job("j2", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000 })];
-  await run({ jobs, sourceMessages: { ses_c1: "m_req", ses_c2: "m_req" } }, async (w) => {
-    await w.engine.floorSweep();
-    assert.equal(w.engine.topicOfJob("j1"), w.engine.topicOfJob("j2"));
+    assert.equal(w.engine.topicOfJob("j3"), null, "another branch");
+    assert.equal(w.engine.topicOfJob("j4"), null, "no branch is no evidence");
     assert.equal(topicsOf(w).length, 1);
   });
 });
 
-test("a handoff topic is titled by the request record first, then the job's real title; 'Untitled task' and slugs are never a title", async () => {
-  await run({ jobs: [job("j1", { title: "Fix the exports", childSessionID: "ses_c1" })], requestTitles: { ses_c1: "Exports lose addresses" } }, async (w) => {
+test("two jobs of one request record share the topic that request's message is in", async () => {
+  const jobs = [job("j1", { childSessionID: "ses_c1" }), job("j2", { childSessionID: "ses_c2", createdAt: NOW - 30 * 60_000 })];
+  await run({ jobs, sourceMessages: { ses_c1: "m_req", ses_c2: "m_req" } }, async (w) => {
+    w.topic("t_req", { messages: ["m_req"] });
     await w.engine.floorSweep();
-    assert.equal(topicsOf(w)[0].title, "Exports lose addresses");
+    assert.equal(w.engine.topicOfJob("j1"), "t_req");
+    assert.equal(w.engine.topicOfJob("j2"), "t_req");
+    assert.equal(topicsOf(w).length, 1);
   });
-  const texts = (a) => (a.op === "texts" ? { texts: { m_ask: "Please fix the export of addresses. Thanks." } } : humans(["m_ask", NOW - 2 * HOUR, "x"])(a));
-  await run({ jobs: [untitled("j1")], history: texts }, async (w) => {
+});
+
+test("a placeholder topic is titled by the request record first, then the job's real title; 'Untitled task' and slugs are never a title", async () => {
+  await run({ jobs: [job("j1", { title: "Fix the exports", childSessionID: "ses_c1" })], requestTitles: { ses_c1: "Exports lose addresses" } }, async (w) => {
+    handoffTopic(w, "t_h", { jobId: "j1" });
     await w.engine.floorSweep();
-    assert.equal(topicsOf(w)[0].title, "Please fix the export of addresses.", "from the person's message that launched it");
+    assert.equal(w.live.topic("t_h").title, "Exports lose addresses");
+  });
+  await run({ jobs: [job("j1", { title: "Fix the exports" })] }, async (w) => {
+    handoffTopic(w, "t_h", { jobId: "j1" });
+    await w.engine.floorSweep();
+    assert.equal(w.live.topic("t_h").title, "Fix the exports", "the job's own title when no request names it");
   });
   await run({ jobs: [untitled("j1")] }, async (w) => {
+    handoffTopic(w, "t_h", { jobId: "j1" });
     await w.engine.floorSweep();
-    const [t] = topicsOf(w);
-    assert.doesNotMatch(t.title, /untitled|^slug-/i);
-    assert.equal(t.title, "New topic");
+    assert.doesNotMatch(w.live.topic("t_h").title, /^slug-/i);
+    assert.equal(w.live.topic("t_h").title, "Untitled task", "nothing real to rename it to");
   });
 });
 
 test("a topic made before its job had a title is renamed within one sweep when the title lands, and a person's own rename is left alone", async () => {
   await run({ jobs: [untitled("j1")] }, async (w) => {
+    handoffTopic(w, "t_h", { jobId: "j1" });
     await w.engine.floorSweep();
-    const [t] = topicsOf(w);
-    assert.equal(t.title, "New topic");
+    assert.equal(w.live.topic("t_h").title, "Untitled task");
     await w.engine.floorSweep();
-    assert.equal(w.live.topic(t.id).title, "New topic", "nothing to rename it to yet");
+    assert.equal(w.live.topic("t_h").title, "Untitled task", "nothing to rename it to yet");
     Object.assign(w.state.jobs[0], { title: "Fix the exports" });
     await w.engine.floorSweep();
-    assert.equal(w.live.topic(t.id).title, "Fix the exports");
+    assert.equal(w.live.topic("t_h").title, "Fix the exports");
   });
   await run({ jobs: [untitled("j1")] }, async (w) => {
-    await w.engine.floorSweep();
-    const [t] = topicsOf(w);
-    w.live.setTitle(t.id, "Untitled task", "user");
+    handoffTopic(w, "t_h", { jobId: "j1" });
+    w.live.setTitle("t_h", "Untitled task", "user");
     Object.assign(w.state.jobs[0], { title: "Fix the exports" });
     await w.engine.floorSweep();
-    assert.equal(w.live.topic(t.id).title, "Untitled task", "a title the person set is theirs");
+    assert.equal(w.live.topic("t_h").title, "Untitled task", "a title the person set is theirs");
   });
 });
 
@@ -399,11 +410,12 @@ test("a request title that is itself a placeholder is not used: the message's fi
   });
 });
 
-test("a new hand-off topic whose job has no title is titled by the request of the message that launched it", async () => {
+test("a placeholder topic whose job has no title is titled by the request of the message that launched it", async () => {
   const history = (a) => (a.op === "texts" ? { texts: { m_ask: reply } } : humans(["m_ask", NOW - 2 * HOUR, reply])(a));
   await run({ jobs: [untitled("j1")], history, messageRequestTitles: { m_ask: REQUEST_TITLE } }, async (w) => {
+    handoffTopic(w, "t_h", { jobId: "j1" });
     await w.engine.floorSweep();
-    assert.equal(topicsOf(w)[0].title, REQUEST_TITLE);
+    assert.equal(w.live.topic("t_h").title, REQUEST_TITLE);
   });
 });
 
@@ -411,12 +423,14 @@ test("the title order: the request through the child session, then the job's tit
   const history = humans(["m_ask", NOW - 2 * HOUR, reply]);
   const messageRequestTitles = { m_ask: REQUEST_TITLE };
   await run({ jobs: [job("j1", { title: "Fix the exports", childSessionID: "ses_c1" })], requestTitles: { ses_c1: "Exports lose addresses" }, history, messageRequestTitles }, async (w) => {
+    handoffTopic(w, "t_h", { jobId: "j1" });
     await w.engine.floorSweep();
-    assert.equal(topicsOf(w)[0].title, "Exports lose addresses", "the child session's request first");
+    assert.equal(w.live.topic("t_h").title, "Exports lose addresses", "the child session's request first");
   });
   await run({ jobs: [job("j1", { title: "Fix the exports" })], history, messageRequestTitles }, async (w) => {
+    handoffTopic(w, "t_h", { jobId: "j1" });
     await w.engine.floorSweep();
-    assert.equal(topicsOf(w)[0].title, "Fix the exports", "the job's own title before the launching message's request");
+    assert.equal(w.live.topic("t_h").title, "Fix the exports", "the job's own title before the launching message's request");
   });
 });
 
@@ -477,16 +491,24 @@ test("a scheduled turn's job that continues an earlier job still joins that job'
   });
 });
 
-test("a person's turn is unchanged: the work goes to the message that turn answers, not to an older human message", async () => {
+test("a person's turn: the work joins the topic of the message that turn answers, not of an older human message", async () => {
   await run({ jobs: [job("j1", { turnMessageId: "m_person" })], origins: { m_person: "user", m_old: "user" }, history: (a) => (a.op === "texts" ? { texts: { m_person: "now fix the menu round" } } : humans(["m_person", NOW - HOUR - 1000, "now fix the menu round"], ["m_old", NOW - 2 * HOUR, OLD_ASK])(a)) }, async (w) => {
+    w.topic("t_person", { messages: ["m_person"] });
+    w.topic("t_old", { messages: ["m_old"] });
     await w.engine.floorSweep();
-    assert.equal(w.live.row("ses_chat", "m_person").topic_id, w.engine.topicOfJob("j1"));
-    assert.equal(w.live.row("ses_chat", "m_old"), null);
+    assert.equal(w.engine.topicOfJob("j1"), "t_person");
   });
   // and the request's own message still comes first for a person's turn
   await run({ jobs: [job("j1", { childSessionID: "ses_c1", turnMessageId: "m_person" })], origins: { m_person: "user" }, sourceMessages: { ses_c1: "m_request" }, history: (a) => (a.op === "texts" ? { texts: { m_person: "go" } } : {}) }, async (w) => {
+    w.topic("t_request", { messages: ["m_request"] });
+    w.topic("t_person", { messages: ["m_person"] });
     await w.engine.floorSweep();
-    assert.equal(w.live.row("ses_chat", "m_request").topic_id, w.engine.topicOfJob("j1"));
-    assert.equal(w.live.row("ses_chat", "m_person"), null);
+    assert.equal(w.engine.topicOfJob("j1"), "t_request");
+  });
+  // with the message in no topic there is no topic for the work
+  await run({ jobs: [job("j1", { turnMessageId: "m_person" })], origins: { m_person: "user" }, history: (a) => (a.op === "texts" ? { texts: { m_person: "go" } } : {}) }, async (w) => {
+    await w.engine.floorSweep();
+    assert.equal(w.engine.topicOfJob("j1"), null);
+    assert.deepEqual(topicsOf(w), []);
   });
 });

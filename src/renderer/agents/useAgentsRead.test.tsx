@@ -161,15 +161,13 @@ describe("useAgentsRead", () => {
     expect(n).toBe(2);
   });
 
-  it("an older answer never rolls a newer one back", async () => {
+  it("an older answer never rolls a newer one back (the old key's read still running when another key starts)", async () => {
     const waiting: Array<(v: string) => void> = [];
-    h = mount(<Probe read={() => new Promise<string>((r) => waiting.push(r))} />);
+    const read = () => new Promise<string>((r) => waiting.push(r));
+    h = mount(<Probe read={read} k={1} />);
     await h.flush();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    act(() => hints.fleet?.());
-    await act(async () => {
-      vi.advanceTimersByTime(1100);
-    });
+    h.rerender(<Probe read={read} k={2} />);
+    await h.flush();
     expect(waiting).toHaveLength(2);
     await act(async () => {
       waiting[1]("new");
@@ -178,6 +176,59 @@ describe("useAgentsRead", () => {
       waiting[0]("old");
     });
     expect(p().textContent).toBe("new");
+  });
+
+  it("a burst of hints while a read is in flight gives that read plus at most one trailing read (F2)", async () => {
+    const waiting: Array<(v: string) => void> = [];
+    h = mount(<Probe read={() => new Promise<string>((r) => waiting.push(r))} />);
+    await h.flush();
+    expect(waiting).toHaveLength(1); // the first read is still running
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    for (let i = 0; i < 5; i++) {
+      act(() => {
+        hints.fleet?.();
+        hints.question?.();
+        hints.change?.();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1100); // each burst's debounce fires while the read is still running
+      });
+    }
+    expect(waiting).toHaveLength(1); // no second read started
+    await act(async () => {
+      waiting[0]("one");
+    });
+    expect(waiting).toHaveLength(2); // exactly one trailing read, started when the running one ended
+    await act(async () => {
+      waiting[1]("two");
+    });
+    expect(waiting).toHaveLength(2);
+    expect(p().textContent).toBe("two");
+  });
+
+  it("a poll or reload() during a running read shares the one trailing read", async () => {
+    const waiting: Array<(v: string) => void> = [];
+    let reload: (() => Promise<void>) | null = null;
+    function Grab() {
+      const r = useAgentsRead<string>(() => new Promise<string>((res) => waiting.push(res)), 0);
+      reload = r.reload;
+      return <div data-testid="p">{r.data ?? ""}</div>;
+    }
+    h = mount(<Grab />);
+    await h.flush();
+    const done = [reload!(), reload!(), reload!()];
+    await h.flush();
+    expect(waiting).toHaveLength(1);
+    await act(async () => {
+      waiting[0]("a");
+    });
+    expect(waiting).toHaveLength(2);
+    await act(async () => {
+      waiting[1]("b");
+    });
+    await Promise.all(done);
+    expect(waiting).toHaveLength(2);
+    expect(p().textContent).toBe("b");
   });
 
   it("another key starts over, dropping the old data", async () => {

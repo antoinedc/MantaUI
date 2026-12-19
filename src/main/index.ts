@@ -16,6 +16,7 @@ import { loadConfig, saveConfig } from "./config.js";
 import { claimPairing } from "./auth.js";
 import { unpairBox } from "./unpair.js";
 import {
+  setPresenceProject,
   startDesktopPresence,
   stopDesktopPresence,
 } from "./desktopPresence.js";
@@ -369,6 +370,9 @@ function registerHandlers(): void {
     }
     BrowserWindow.fromWebContents(e.sender)?.setTitleBarOverlay(overlay);
   });
+
+  // The project the window shows, for the presence beacon (work modes P9). Fire-and-forget by design: the next heartbeat repeats it.
+  ipcMain.on(IPC.presenceProject, (_e, slug: unknown) => setPresenceProject(slug));
 
   ipcMain.handle(IPC.openExternal, (_e, url: string) =>
     openExternalChecked(url, (href) => shell.openExternal(href)),

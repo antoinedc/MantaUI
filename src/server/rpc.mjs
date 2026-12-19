@@ -3,6 +3,10 @@
 
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
+import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
+import { buildFeedHandlers } from "./work/feedRpc.mjs";
+import { buildContextHandlers } from "./work/contextRpc.mjs";
+import { buildWorkStatusHandlers } from "./work/statusRpc.mjs";
 import { RequestError } from "./requests/errors.mjs";
 import { buildTopicChannels } from "./topics/channels.mjs";
 import { respondSafe500 } from "./safeApiError.mjs";
@@ -16,6 +20,9 @@ import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
+import { performance } from "node:perf_hooks";
+import { latency } from "./latencyStats.mjs";
+import { isInteractiveCall, runInteractive } from "./ocLane.mjs";
 import { transcribeAudio } from "../shared/groq.mjs";
 import { expandTilde } from "../shared/paths.mjs";
 import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
@@ -468,6 +475,8 @@ export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
 export async function dispatch(handlers, channel, args) {
   const fn = handlers[channel];
   if (!fn) throw new Error(`unknown rpc channel: ${channel}`);
+  // A person's send, answer, Stop or pending-ask read takes the interactive lane to opencode, never the main pool's queue (ocLane.mjs).
+  if (isInteractiveCall(channel, args)) return runInteractive(() => fn(...args));
   return fn(...args);
 }
 
@@ -617,6 +626,18 @@ export function buildHandlers({
   // Agents engine (src/server/agents.mjs). Null when not wired (tests): the `agents:*` channels then answer a sentence.
   agents = null,
   requests = null,
+  // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
+  artifactBook = null,
+  // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
+  contextText = null,
+  // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
+  workFeed = null,
+  // The work-modes status reads (src/server/work/statusRpc.mjs). Null when not wired (tests): its channels then answer 503.
+  workStatus = null,
+  // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
+  readNeedsYou = null,
+  // The box's keyed single-flight memo (src/server/work/needsMemo.mjs `createReadMemos`): `agents:conversations` and `agents:tasks` are read through it. Without it they are read directly.
+  agentReads = null,
   // The topic planner (src/server/topics/wiring.mjs). Null when not wired (tests): `topics:migration` answers 503.
   topics = null,
   // The box-wide research sources store (src/server/researchSources.mjs). Null when not wired (tests): the `research:sources-*` channels answer 503.
@@ -2812,6 +2833,14 @@ export function buildHandlers({
     // ---- shared knowledge (src/server/knowledge/; spec docs/superpowers/specs/2026-11-16-shared-knowledge.md §11.6) ----
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
+    // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
+    ...buildArtifactHandlers(artifactBook),
+    // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
+    ...buildContextHandlers(contextText),
+    // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
+    ...buildFeedHandlers(workFeed),
+    // ---- the project status reads (work modes): each project's status and counts, the Home read, and the per-project "last looked" mark ----
+    ...buildWorkStatusHandlers(workStatus),
 
     // ---- topics (consolidated work, phase 3a): the project chat's topics, a message's membership, moving a message, what was seen ----
     ...buildTopicChannels(topics?.live ?? null),
@@ -2850,8 +2879,18 @@ export function buildHandlers({
     "agents:chats": () => agentsCall("chats", (a) => a.chats()),
     // every conversation of every agent (the sidebar rows, the profile's Conversations tab, the Conversations page); `lines` adds each one's last line
     // delete a whole conversation (its live part and every earlier part of its handoff chain); a part that can't go is named in `failed`
-    "agents:delete-conversation": (input) => agentsCall("delete-conversation", (a) => a.deleteConversation(input)),
-    "agents:conversations": (input) => agentsCall("conversations", (a) => a.conversations({ lines: input?.lines === true })),
+    "agents:delete-conversation": (input) =>
+      agentsCall("delete-conversation", async (a) => {
+        try {
+          return await a.deleteConversation(input);
+        } finally {
+          agentReads?.invalidate(); // the list read right after a delete must not show the conversation (a partial delete changed it too)
+        }
+      }),
+    "agents:conversations": (input) => {
+      const lines = input?.lines === true;
+      return agentsCall("conversations", (a) => (agentReads ? agentReads.get(`agents:conversations:${lines}`, () => a.conversations({ lines })) : a.conversations({ lines })));
+    },
     "agents:approved-models": () => agentsCall("approved-models", (a) => a.approvedModels()),
     // Phase 4 (Manta creates and edits agents): the card's lookup and its three buttons. A refusal is a sentence (AgentError).
     "agents:change-for": (input) => agentsCall("change-for", (a) => a.forCall(input)),
@@ -2865,13 +2904,13 @@ export function buildHandlers({
     "agents:questions": (input) => agentsCall("questions", (a) => a.questions(input)),
     "agents:question-answer": (input) => agentsCall("question-answer", (a) => a.questionAnswer(input)),
     "agents:question-dismiss": (input) => agentsCall("question-dismiss", (a) => a.questionDismiss(input)),
-    "agents:needs-you": () => agentsCall("needs-you", (a) => a.needsYou()),
+    "agents:needs-you": () => agentsCall("needs-you", (a) => (readNeedsYou ? readNeedsYou() : a.needsYou())),
     // Needs you: a tracker question answered, dismissed or read as an item, in place. A refusal is returned as { ok:false, code, error } (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
     "agents:item-wait-answer": (input) => agentsCall("item-wait-answer", (a) => a.itemWaitAnswer(input)),
     "agents:item-wait-dismiss": (input) => agentsCall("item-wait-dismiss", (a) => a.itemWaitDismiss(input)),
     "agents:tracker-item": (input) => agentsCall("tracker-item", (a) => a.trackerItem(input)),
     // Fleet redesign (2026-11-28): the Fleet page's one read — running / paused-by-you tasks and today's ended ones
-    "agents:tasks": () => agentsCall("tasks", (a) => a.fleetTasks()),
+    "agents:tasks": () => agentsCall("tasks", (a) => (agentReads ? agentReads.get("agents:tasks", () => a.fleetTasks()) : a.fleetTasks())),
     // the Projects page's refresh icon: rewrite one project's summary now; resolves when the write has settled ({ok} or {ok:false, error})
     "agents:project-summary-refresh": (input) => agentsCall("project-summary-refresh", (a) => a.refreshProjectSummary(input)),
     // the Projects page tells the box a summary was on screen (or shown fresh after a refresh): {seen:[{slug, writtenAt, via}]} → {ok, recorded, ignored}
@@ -3375,6 +3414,10 @@ export async function handleRpcRequest(handlers, channel, req, res) {
   req.on("data", (c) => (body += c));
 
   req.on("end", async () => {
+    // handler entry -> response, per channel (`[latency] rpc` line, latencyStats.mjs). Only a channel the server has a handler for is a name:
+    // the rest is one "(unknown)" entry, so a client cannot mint names. Nothing of the body is recorded.
+    const t0 = performance.now();
+    const recordLatency = () => latency.observe("rpc", Object.hasOwn(handlers, channel) ? channel : "(unknown)", performance.now() - t0);
     try {
       const { args = [] } = body ? JSON.parse(body) : {};
       const result = await dispatch(handlers, channel, args);
@@ -3404,6 +3447,8 @@ export async function handleRpcRequest(handlers, channel, req, res) {
         return;
       }
       sendJson(500, { error: String(e?.message ?? e) });
+    } finally {
+      recordLatency();
     }
   });
 }

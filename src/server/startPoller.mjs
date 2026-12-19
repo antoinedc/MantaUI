@@ -7,6 +7,9 @@
 // The caller's `run` owns its I/O + its clock (injected deps); this wrapper
 // owns only the timer discipline: run once immediately, then on a cadence,
 // never re-entering an in-flight tick, never keeping the process alive.
+import { performance } from "node:perf_hooks";
+import { latency } from "./latencyStats.mjs";
+
 // setInterval/setTimeout store the delay as a signed 32-bit int: anything above
 // ~24.8 days is silently clamped to 1 ms (Node prints a TimeoutOverflowWarning).
 // A "monthly" 30-day poller therefore fired ~1000×/s and pinned the CPU. Long
@@ -14,17 +17,25 @@
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 export const LONG_INTERVAL_CHECK_MS = 60 * 60 * 1000;
 
-export function startPoller(run, { intervalMs, label = "poller", immediate = true, now = Date.now } = {}) {
+/**
+ * `skip` (optional): asked at the start of every tick, after the in-flight guard; a true answer skips this tick (the caller logs why:
+ * ocBackoff.mjs). The next tick asks again.
+ */
+export function startPoller(run, { intervalMs, label = "poller", immediate = true, now = Date.now, recorder = latency, skip = null } = {}) {
   let inFlight = false;
   const tick = async () => {
     if (inFlight) return;
+    if (skip?.()) return;
     inFlight = true;
+    const t0 = performance.now();
     try {
       await run();
     } catch (e) {
       console.warn(`[${label}] tick failed:`, e?.message ?? e);
     } finally {
       inFlight = false;
+      // how long this sweep took, failed or not: the `[latency] poller` line (latencyStats.mjs) is how a slow sweep is found
+      recorder.observe("poller", label, performance.now() - t0);
     }
   };
   if (immediate) void tick();

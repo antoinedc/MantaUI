@@ -133,7 +133,7 @@ Principle: **show the press at once, acknowledge once the intent is durable, do 
 
 ### 4.4 Main-thread blockers (box)
 
-1. **Attribution first:** an in-process CPU profile taken automatically when the `[mem]` gauge sees a block > 2 s (`node:inspector` session, 30 s sample, at most one per hour, at most 3 files kept in the existing `--diagnostic-dir`, the top 10 functions by self time logged on one line). Plus a per-poller duration log (`startPoller` already has a label) and per-route latency (channel, p50/p95/max per minute, one line).
+1. **Attribution first (built, step 2, as shipped in #1951):** a watchdog worker thread samples the frozen main thread from outside (a forward 30 s sample after the `[mem]` gauge fires would mostly miss a block that comes every 2–3 min). The main thread stamps a heartbeat every 200 ms; when it is 1.5 s stale the worker starts the V8 profiler through an inspector session on the main thread (2 ms sampling), and stops it when the heartbeat moves. A freeze of 2 s or more is kept: one `[cpu-profile]` line with the top 10 functions by self time, and a `.cpuprofile` file. Measured on Node 22 (Freestyle): starting the profiler is itself main-thread work, **about 0.5 s at a 470 MB heap** (start ack 488–565 ms), and V8 can take up to ~0.9 s to serve the first command inside a native-heavy freeze. So: at most one start per 5 minutes (kept or thrown away), the start cost is taken out of the reported freeze length, at most one kept profile per 30 minutes and 12 per day, at most 8 MiB per file, newest 12 kept, in `MANTA_PROFILE_DIR` (else `cpu-profiles` inside the config's `trialDir`, else `~/.manta`). With under 5 GiB free there, the sampling and the log line still happen and only the file is skipped. Plus per-poller durations and per-route latency, one `[latency] rpc|http|poller 60s | name n= p50= p95= max= sum= | ...` line per kind per minute (`docs/repo-notes/release-box-runtime.md`).
 2. **Job store churn:** stop rewriting the whole 3.4 MB job list for progress and activity updates (17 writes/min). Options for the builder: keep the churny fields (activity, progress, milestones) in their own small per-job files or a store off the main thread, and keep `delegate-jobs.json` for state changes only; and make readers use the shared parsed snapshot instead of `readFileSync` + `JSON.parse`. Target: ≤1 job-list write a minute in steady state, no main-thread block > 50 ms from it.
 3. **The top blockers the profile names**, fixed by the established rule (`docs/repo-notes/opencode-v2-upgrade.md`: a read that can't be answered in ~100 ms runs in `dbTasks` behind a time budget, never on the main thread); sync sqlite writes in the send path move off it.
 4. **Wasted opencode reads:** a read that answers `LocationNotFoundError` / `SessionNotFoundError` marks that session gone for the caller (negative cache) instead of "no pending items" forever; the log line names its caller.
@@ -141,7 +141,7 @@ Principle: **show the press at once, acknowledge once the intent is durable, do 
 
 ### 4.5 Restarts
 
-- manta-server handles SIGTERM: stop accepting, let in-flight requests finish (up to the unit's 10 s stop timeout), flush pending store writes, exit. Durable send queue (4.2) means a send acknowledged before the restart is delivered after it.
+- manta-server handles SIGTERM (built, step 7, `src/server/drain.mjs`): stop accepting (a new request gets a readable 503 + Retry-After + CORS), let in-flight requests finish for up to 6 s, end the `/events` streams and close every WebSocket with 1012 (up to 1 s), flush pending store writes (3 s cap), exit. 6 + 1 + 3 = 10 s fits the unit's existing 10 s stop timeout, so a box whose unit was never patched (updated by git and restart) still finishes its flush before systemd's SIGKILL. A crash does not drain. Durable send queue (4.2) means a send acknowledged before the restart is delivered after it.
 - Decouple the tunnel from server restarts (`Requires=` → `Wants=` or a `BindsTo`-free ordering) so a deploy doesn't also drop and re-establish the Cloudflare connections. The installer owns the unit file (`docs/repo-notes/release-box-install.md`); the change goes there, not by hand on the box.
 
 ## 5. Acceptance criteria
@@ -172,12 +172,12 @@ Measured on the live box at today's load (≥10 running jobs, daytime), over one
 ## 7. Build order (smallest, highest value first)
 
 1. **Question answers respond fast and show it.** `busy` on every `QuestionCard` host; `taskQuestions.answer` acknowledges after the claim and delivers after the response; form reply idempotent. Fixes the user's first complaint without touching the box's load.
-2. **See the box.** Auto CPU profile on > 2 s blocks, per-route and per-poller latency lines. Small, and it names the 5–7 s block for step 6.
+2. **See the box.** Auto CPU profile of freezes over 2 s (watchdog worker, one start per 5 min, ~0.5 s start cost at a 470 MB heap), per-route and per-poller latency lines. Small, and it names the 5–7 s block for step 6.
 3. **Reconcile instead of failing.** Client reconcile-by-id for messages, questions, voice; keep the optimistic row and the voice clip on an unknown outcome; client-minted voice note id; Groq deadline; catch write errors on send routes with a CORS-bearing JSON answer.
 4. **opencode pool and wasted reads.** Separate user lane, idle-socket timeout under 10 s, POST retry with id, negative cache for gone locations.
 5. **Chat message acknowledged once queued.** The durable send queue, delivery after the response, `delivered`/`failed` frames.
 6. **Main-thread blockers.** Job-store churn (≤1 write/min), then the top three from the profile.
-7. **Restarts.** SIGTERM drain, tunnel decoupled from the server unit.
+7. **Restarts.** SIGTERM drain (6 s deadline, inside the existing 10 s stop timeout), tunnel decoupled from the server unit.
 
 Steps 1, 3 and 4 are independent and can be built in parallel; 5 depends on 2's latency lines to prove A2; 6 depends on 2.
 
@@ -185,7 +185,7 @@ Steps 1, 3 and 4 are independent and can be built in parallel; 5 depends on 2's 
 
 - **Acknowledging before delivery moves failures later.** A send shown "sent" (box-accepted) can still fail at delivery. Mitigation: the `failed` frame and hint bring the card or draft back with the existing error; the acceptance test A8 covers it. The copy must say "sending" until delivered, never "delivered" on ack.
 - **A durable queue adds a second source of truth** next to opencode's message list. Keep it a delivery log keyed by message id, pruned once opencode has the message; opencode stays the record.
-- **Profiler overhead.** A 30 s sample on a saturated thread adds a few percent; capped at one per hour and only after a > 2 s block.
+- **Profiler overhead.** Starting the profiler is a pause of about 0.5 s on the main thread at a 470 MB heap (measured), taken inside a freeze that is already over 1.5 s; capped at one start per 5 minutes. Sampling itself (2 ms) adds a few percent while a freeze lasts, and nothing otherwise.
 - **Store change for jobs** touches the most-read file on the box; readers must keep the "unreadable is not empty" rule (`loadJobsStrict`).
 - **Opencode's idle limit is inferred** from Bun's default; whether opencode overrides `idleTimeout` is unverified. The reused-reset counter (2–10/min) is the live evidence; step 4 measures it before and after.
 - **Desktop path through the tunnel is assumed** for the "Failed to fetch" mechanism. A tailnet-direct client would see a reset instead of a CORS-less gateway page; the fixes are the same.

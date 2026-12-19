@@ -27,6 +27,8 @@
 //
 // Pure + dependency-injected. Tests: chatSupervisor.test.mjs.
 
+import { latency } from "./latencyStats.mjs";
+
 const MIN = 60_000;
 export const WAKE_DELAYS_MS = Object.freeze([1 * MIN, 5 * MIN, 30 * MIN]);
 export const MAX_WAKES_PER_INCIDENT = 3;
@@ -179,6 +181,8 @@ export function createChatSupervisor({
   clearTimeoutFn = (t) => clearTimeout(t),
   log = (l) => console.log(l),
   warn = (...a) => console.warn(...a),
+  /** Asked before each periodic sweep; true skips that tick (opencode's main pool has a queue: ocBackoff.mjs). */
+  skipTick = null,
 } = {}) {
   /** sessionId → what is running now: when it started, the last event, the tools running, the activity of the turn (a session of any kind). */
   const live = new Map();
@@ -820,7 +824,10 @@ export function createChatSupervisor({
     sweep,
     start({ everyMs = SWEEP_EVERY_MS } = {}) {
       if (timer) return;
-      timer = setInterval(() => void sweep(), everyMs);
+      timer = setInterval(() => {
+        if (skipTick?.()) return;
+        void latency.time("poller", "chat-supervisor", sweep);
+      }, everyMs);
       timer.unref?.();
     },
     stop() {

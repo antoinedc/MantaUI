@@ -1,0 +1,58 @@
+// Where a ping leads (UI build plan row 25, P9): a decision to its card on Home, an artifact to its Context panel, a failure to the task's panel. The same for the toast's action and for a click on the OS
+// banner. A link that can't be followed says why (a toast), never nothing.
+
+import type { PingTarget } from "../../shared/types";
+import { errText } from "../agents/agentsView";
+import { openArtifactContext } from "./artifactPanelStore";
+import { openWorkItem } from "./taskPanelStore";
+
+export type PingLinkDeps = {
+  goHome: () => void;
+  openProject: (slug: string) => void;
+  /** Says why a link couldn't be followed. */
+  report: (message: string) => void;
+};
+
+/** How long Home is given to draw (its read is out) before the card is looked for no more. */
+export const CARD_WAIT_MS = 2500;
+
+const cardOf = (key: string): HTMLElement | null => [...document.querySelectorAll<HTMLElement>('[data-testid="wm-decision"]')].find((el) => el.dataset.key === key) ?? null;
+
+/** Brings Home's decision card into view and puts focus on it, once it has drawn. Gives up quietly after CARD_WAIT_MS: Home itself is open, and that is where the card is meant to be. */
+export function revealDecisionCard(key: string, { raf = requestAnimationFrame, now = () => performance.now() }: { raf?: (cb: () => void) => unknown; now?: () => number } = {}): void {
+  const until = now() + CARD_WAIT_MS;
+  const look = () => {
+    const el = cardOf(key);
+    if (el) {
+      el.setAttribute("tabindex", "-1");
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.focus({ preventScroll: true });
+      return;
+    }
+    if (now() < until) raf(look);
+  };
+  raf(look);
+}
+
+export async function openPing(target: PingTarget | null, project: string | null, deps: PingLinkDeps): Promise<void> {
+  if (!target || target.kind === "decision") {
+    deps.goHome();
+    if (target?.key) revealDecisionCard(target.key);
+    return;
+  }
+  if (target.kind === "artifact") {
+    try {
+      openArtifactContext((await window.api.artifactsGet({ id: target.id })).row);
+    } catch (e) {
+      deps.report(`Couldn’t open the artifact: ${errText(e).replace(/[.\s]+$/, "")}.`);
+    }
+    return;
+  }
+  // a failure: the task's panel; with no task to open, the project's page (or Home)
+  if (target.itemId || target.number != null) {
+    openWorkItem({ item: target.itemId ?? (target.number as number), project: project ?? undefined, number: target.number });
+    return;
+  }
+  if (project) deps.openProject(project);
+  else deps.goHome();
+}

@@ -1,0 +1,140 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>Home: Needs you and projects — work modes mockup</title><style>:root{color-scheme:dark;
+--canvas:light-dark(#FAF9F7,#0B1020);--panel:light-dark(#F2F0EC,#0F1526);--card:light-dark(#FFFFFF,#151C33);--raised:light-dark(#EAE7E1,#1C2440);
+--bs:light-dark(#E8E4DD,#222C49);--bd:light-dark(#DAD5CC,#33406B);
+--tx1:light-dark(#33302B,#E3E8F2);--tx2:light-dark(#48433C,#BDC7DB);--tx3:light-dark(#665F55,#939FB8);--tx4:light-dark(#8A8275,#6B7690);
+--accent:light-dark(#2E6BFF,#5A88FF);--accent-tx:light-dark(#1F55D6,#7BA0FF);--accent-solid:light-dark(#1F55D6,#5A88FF);--on-accent:light-dark(#FFFFFF,#0B1020);
+--ok:light-dark(#0A7A53,#3DD9A4);--warn:light-dark(#6E6200,#FACC15);--danger:light-dark(#BE2F3C,#FF6B7A);--info:light-dark(#0B6E85,#49D7F5);
+--fill:light-dark(rgba(26,24,21,.035),rgba(255,255,255,.04));--fill-h:light-dark(rgba(26,24,21,.06),rgba(255,255,255,.07));
+--new:#C026D3;--new-bg:light-dark(#FAE8FF,#3B0A45);
+--sans:"Inter Variable",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:"JetBrains Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--canvas);color:var(--tx1);font:15px/1.45 var(--sans)}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+a{color:var(--accent-tx)}
+/* mock annotation bar: not product UI */
+.mockbar{position:sticky;top:0;z-index:5;display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:8px 14px;background:#111;color:#eee;font-size:12px;border-bottom:2px solid var(--new)}
+.mockbar b{color:#F0ABFC;font-weight:600}.mockbar a{color:#F0ABFC}
+.mockbar [role=tablist]{display:flex;gap:2px;background:#222;border-radius:8px;padding:2px}
+.mockbar [role=tab]{background:none;border:0;color:#bbb;padding:4px 10px;border-radius:6px;cursor:pointer;font-size:12px}
+.mockbar [role=tab][aria-selected=true]{background:#eee;color:#111}
+.new{display:inline-block;background:var(--new);color:#fff;font:600 10px/1 var(--sans);letter-spacing:.04em;padding:3px 5px;border-radius:4px;vertical-align:middle;margin-left:6px;text-transform:uppercase}
+.note{border-left:3px solid var(--new);background:var(--new-bg);color:var(--tx1);font-size:12.5px;padding:8px 10px;border-radius:0 6px 6px 0;margin:10px 0}
+/* app frame */
+.app{display:grid;grid-template-columns:236px 1fr;min-height:calc(100vh - 40px)}
+.side{background:var(--panel);border-right:1px solid var(--bs);padding:12px 8px;font-size:14px}
+.side h4{font-size:11px;color:var(--tx4);text-transform:uppercase;letter-spacing:.06em;margin:14px 8px 6px}
+.srow{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:6px 10px;border-radius:8px;border:0;background:none;text-align:left;cursor:pointer;color:var(--tx2)}
+.srow:hover{background:var(--fill-h)}.srow[aria-current=page]{background:var(--fill-h);color:var(--tx1);font-weight:500}
+.srow .n{margin-left:auto;font-size:11px;font-weight:600;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger);color:#fff;display:inline-flex;align-items:center;justify-content:center}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none;animation:pulse 1.6s infinite}
+.dot.idle{background:var(--tx4);animation:none;opacity:.5}
+@keyframes pulse{50%{opacity:.35}}@media (prefers-reduced-motion:reduce){.dot{animation:none}}
+.main{min-width:0;display:flex;flex-direction:column}
+.hdr{display:flex;align-items:center;gap:12px;padding:12px 24px;border-bottom:1px solid var(--bs)}
+.hdr h1{font-size:15px;margin:0;font-weight:600;letter-spacing:-.01em}
+.hdr .meta{color:var(--tx4);font-size:12px;margin-left:auto}
+.switch{display:inline-flex;background:var(--fill);border:1px solid var(--bs);border-radius:9px;padding:2px}
+.switch [role=tab]{border:0;background:none;padding:4px 12px;border-radius:7px;cursor:pointer;color:var(--tx3);font-size:13px;min-height:26px}
+.switch [role=tab][aria-selected=true]{background:var(--card);color:var(--tx1);box-shadow:0 0 0 1px var(--bd);font-weight:500}
+.page{padding:20px 24px 96px;max-width:960px;width:100%}
+.sec{margin:0 0 22px}
+.sec>h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--tx3);margin:0 0 8px;font-weight:600;display:flex;gap:8px;align-items:center}
+.sec>h2 .c{color:var(--tx4);font-weight:500}
+.card{background:var(--card);border:1px solid var(--bs);border-radius:12px}
+.need{border-left:3px solid var(--danger)}
+.row{display:grid;grid-template-columns:18px 1fr auto;gap:10px;align-items:start;padding:10px 14px;border-top:1px solid var(--bs)}
+.row:first-child{border-top:0}
+.row .t{font-weight:500}.row .s{color:var(--tx3);font-size:13px}.row .r{color:var(--tx4);font-size:12px;white-space:nowrap;text-align:right}
+.num{font-family:var(--mono);font-size:12px;color:var(--tx4);margin-right:6px}
+.who{display:inline-block;font-size:12px;color:var(--tx2);background:var(--fill-h);border-radius:5px;padding:1px 6px;margin-right:6px}
+.next{font-size:12.5px;color:var(--tx3);margin-top:3px}.next b{color:var(--tx2);font-weight:500}
+.btn{border:1px solid var(--bd);background:var(--card);border-radius:8px;padding:5px 10px;font-size:13px;cursor:pointer;min-height:28px}
+.btn:hover{background:var(--fill-h)}.btn.p{background:var(--accent-solid);color:var(--on-accent);border-color:transparent;font-weight:500}
+.btn.l{border-color:transparent;background:none;color:var(--accent-tx);padding:5px 6px}
+.ic{width:14px;height:14px;margin-top:4px;border-radius:50%;border:2px solid var(--tx4)}
+.ic.run{border-color:var(--accent);border-right-color:transparent;animation:spin 1.2s linear infinite}
+.ic.need{border:0;background:var(--danger)}.ic.done{border:0;background:var(--ok)}.ic.wait{border-style:dashed}.ic.block{border-color:var(--warn)}
+@keyframes spin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.ic.run{animation:none}}
+details>summary{cursor:pointer;list-style:none}details>summary::-webkit-details-marker{display:none}
+.runs{margin:6px 0 2px;padding:6px 0 0 0;border-top:1px dashed var(--bs);font-size:12.5px;color:var(--tx3)}
+.runs div{display:flex;gap:8px;padding:2px 0}.runs code{font-family:var(--mono);font-size:11.5px;color:var(--tx4)}
+.fold{padding:10px 14px;border-top:1px solid var(--bs);color:var(--tx3);font-size:13px}
+.tell{position:sticky;bottom:0;margin-top:auto;padding:10px 24px;background:linear-gradient(transparent,var(--canvas) 30%)}
+.tell form{display:flex;gap:8px;max-width:912px;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:6px 6px 6px 12px;align-items:center}
+.tell input{flex:1;border:0;background:none;color:var(--tx1);font:inherit;outline:none;min-height:28px}
+.ack{max-width:912px;font-size:13px;color:var(--tx2);margin:0 0 6px;padding:6px 10px;border-radius:8px;background:var(--fill-h)}
+.muted{color:var(--tx4)}.small{font-size:12.5px}
+.skel{height:14px;border-radius:5px;background:var(--fill-h);margin:8px 0}
+[hidden]{display:none!important}
+@media (max-width:760px){.app{grid-template-columns:1fr}.side{display:none}.page{padding:16px}.row{grid-template-columns:16px 1fr}.row .r{grid-column:2;text-align:left}}
+</style></head><body><!--title:Home: Needs you and projects--><!--side:home-->
+<div class="mockbar"><b>Home · all projects · 18 Dec ~10:15</b>
+<span>Option</span><div role="tablist" aria-label="Option"><button role="tab" data-show="optA" aria-selected="true">A · One Home page (recommended)</button><button role="tab" data-show="optB">B · Keep Needs you and Fleet apart</button></div>
+<span>State</span><div role="tablist" aria-label="State"><button role="tab" data-show="needs" aria-selected="true">Questions waiting</button><button role="tab" data-show="clear">All clear</button></div>
+<span>Theme</span><div role="tablist" aria-label="Theme"><button role="tab" data-theme="dark" aria-selected="true">Dark</button><button role="tab" data-theme="light">Light</button></div><a href="index.html">All screens</a></div>
+<div class="app"><nav class="side" aria-label="Projects">
+<button class="srow" data-k="home" aria-current="page">Home <span class="new">New</span><span class="n" title="2 questions wait for you">2</span></button>
+<h4>Projects</h4>
+<button class="srow" data-k="envie"><span class="dot" aria-label="work running"></span>Envie<span class="n" title="2 questions wait for you">2</span></button>
+<button class="srow" data-k="leasebot"><span class="dot" aria-label="work running"></span>Leasebot</button>
+<button class="srow" data-k="ronda"><span class="dot" aria-label="work running"></span>Ronda</button>
+<button class="srow" data-k="cantina"><span class="dot idle" aria-label="nothing running"></span>Cantina</button>
+<button class="srow" data-k="mantaui"><span class="dot" aria-label="work running"></span>MantaUI</button>
+<button class="srow" data-k="ethernal"><span class="dot idle" aria-label="nothing running"></span>Ethernal</button>
+<h4>Agents</h4>
+<button class="srow" data-k="agents">Team and agents</button>
+<p class="note" style="margin:14px 6px">Proposed sidebar: one row per project, red count = questions only you can answer, blue dot = something is running. Topic rows under projects are gone.</p>
+</nav>
+
+<main class="main">
+<header class="hdr"><h1>Home</h1><span class="new">New</span><span class="meta">6 projects · 8 running</span></header>
+
+<div class="page" id="optA">
+<p class="note">Home folds <b>Needs you</b> (exists, as its own page) and <b>Fleet</b> (exists) into one page. Needs you lists only questions you alone can answer, per the 17 Dec fix: of the 13 holds on the box today, 11 are bookkeeping and go to Manta, not here. Other projects' questions aren't drawn because none was verified as a real question today.</p>
+<section class="sec" id="needs"><h2>Needs you <span class="c">2</span></h2>
+<div class="card need">
+<div class="row"><span class="ic need"></span><div><div class="small muted">Envie · <span class="num">#13</span> · high</div><div class="t">Reels from other accounts on a place page: add a “Report reel” button, or hide them before outside testers join?</div>
+<div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap"><button class="btn p" data-say="Answered Envie #13">Add “Report reel”</button><button class="btn" data-say="Answered Envie #13: hide">Hide them</button><button class="btn l" data-say="Opens Envie in Work mode with #13 expanded">Open in Envie</button></div></div><span class="r">2 d</span></div>
+<div class="row"><span class="ic need"></span><div><div class="small muted">Envie · <span class="num">#74</span> · low</div><div class="t">Turn on the audio-vs-naming measurement in production?</div>
+<div style="display:flex;gap:6px;margin-top:8px"><button class="btn p" data-say="Answered Envie #74: ship">Ship it</button><button class="btn" data-say="Answered Envie #74: not yet">Not yet</button></div></div><span class="r">10 h</span></div>
+</div>
+<details style="margin-top:8px"><summary class="small muted">Manta is handling 11 stuck items without you (bookkeeping holds, failed tasks) — show <span class="new">New</span></summary><p class="small muted">Envie #99, #109 · Cantina #54, #27, #43, #11 · Leasebot #47, #33 · MantaUI #45 · Ethernal #4 · Ronda #84, #85, #78 (3 failed tasks, now with Manta).</p></details>
+<p class="muted small" id="toast" hidden></p></section>
+<section class="sec" id="clear" hidden><div class="card" style="padding:18px 16px"><b>Nothing needs you.</b> <span class="muted">8 things are running across 4 projects.</span></div></section>
+
+<section class="sec"><h2>Blocked <span class="c">1</span></h2>
+<div class="card"><div class="row"><span class="ic block"></span><div><div class="t">The Codex plan is at its limit until Mon 21 Dec 23:02</div><div class="s">16 Envie items wait for it. Manta can move them to another model.</div></div><span class="r"><button class="btn l" data-say="Opens Envie chat with the question prefilled">Ask Manta</button></span></div></div></section>
+
+<section class="sec"><h2>Projects</h2>
+<div class="card">
+<div class="row"><span class="dot" style="margin-top:7px"></span><div><div class="t">Envie <span class="n" style="background:var(--danger);color:#fff;border-radius:9px;font-size:11px;padding:1px 6px;margin-left:4px">2</span></div><div class="s">5 running · 9 done since 21:40 · next: #53 dish checker drops prices after a bullet (urgent)</div></div><span class="r"><button class="btn l" data-say="Opens Envie · Work">Open →</button></span></div>
+<div class="row"><span class="dot" style="margin-top:7px"></span><div><div class="t">Leasebot</div><div class="s">1 running (outreach C3 round 3) · 5 done today · next: #77 dev box root disk full (urgent)</div></div><span class="r"><button class="btn l">Open →</button></span></div>
+<div class="row"><span class="dot" style="margin-top:7px"></span><div><div class="t">Ronda</div><div class="s">1 running (#76 merge round) · 21 done today · next: #45 sitemap runbook</div></div><span class="r"><button class="btn l">Open →</button></span></div>
+<div class="row"><span class="dot" style="margin-top:7px"></span><div><div class="t">MantaUI</div><div class="s">1 running (needs-tech-check routing) · 4 done today · next: #87 dev box root disk at 99% (urgent)</div></div><span class="r"><button class="btn l">Open →</button></span></div>
+<div class="row"><span class="dot idle" style="margin-top:7px"></span><div><div class="t">Cantina</div><div class="s">nothing running · 8 done today · next: #47 platform DB volume 99% (urgent)</div></div><span class="r"><button class="btn l">Open →</button></span></div>
+<div class="row"><span class="dot idle" style="margin-top:7px"></span><div><div class="t">Ethernal</div><div class="s">nothing running · 8 done today · next: #31 “click the padlock” wording</div></div><span class="r"><button class="btn l">Open →</button></span></div>
+</div>
+<p class="note">One line per project, never more: the page's size depends on the number of projects, not on how much work exists (the rule Fleet's own spec set on 5 Dec). The summary paragraph Fleet shows today moves into each project's Work mode.</p>
+</section>
+</div>
+
+<div class="page" id="optB" hidden>
+<p class="note">Option B keeps today's two pages. Needs you shows the same two entries; Fleet keeps its decisions card and project blocks, and each block's title opens that project's Work mode. Less change, but two places answer “what needs me”.</p>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+<div><h2 class="small muted" style="text-transform:uppercase">Needs you (page)</h2><div class="card need"><div class="row"><span class="ic need"></span><div class="t">Envie #13 Report reel or hide?</div><span></span></div><div class="row"><span class="ic need"></span><div class="t">Envie #74 Ship the measurement?</div><span></span></div></div></div>
+<div><h2 class="small muted" style="text-transform:uppercase">Fleet (page)</h2><div class="card" style="padding:12px"><b>2 decisions are waiting for you</b><p class="small muted">Envie block · summary · working now (4) · Leasebot block · …</p></div></div>
+</div></div>
+</main></div>
+<script>// Mock behaviour only. Tablists: a button with data-show="id1 id2" shows those ids and hides its siblings' ids.
+document.querySelectorAll('[role=tablist]').forEach(list=>{
+  const tabs=[...list.querySelectorAll('[role=tab]')];
+  const ids=x=>(x.dataset.show||'').split(' ').filter(Boolean).map(id=>document.getElementById(id)).filter(Boolean);
+  const sel=t=>{tabs.forEach(x=>{const on=x===t;x.setAttribute('aria-selected',on);x.tabIndex=on?0:-1;if(!on)ids(x).forEach(el=>el.hidden=true)});ids(t).forEach(el=>el.hidden=false);
+    if(t.dataset.theme)document.documentElement.style.colorScheme=t.dataset.theme;if(t.dataset.fn&&window[t.dataset.fn])window[t.dataset.fn](t)};
+  tabs.forEach((t,i)=>{t.addEventListener('click',()=>sel(t));t.addEventListener('keydown',e=>{const d=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0;if(!d)return;e.preventDefault();const n=tabs[(i+d+tabs.length)%tabs.length];n.focus();sel(n)})});
+  const cur=tabs.find(t=>t.getAttribute('aria-selected')==='true')||tabs[0];sel(cur);
+});
+document.querySelectorAll('[data-say]').forEach(b=>b.addEventListener('click',()=>{const o=document.getElementById(b.dataset.out||'toast');if(o){o.textContent=b.dataset.say;o.hidden=false}}));
+document.querySelectorAll('form[data-ack]').forEach(f=>f.addEventListener('submit',e=>{e.preventDefault();const i=f.querySelector('input');const o=document.getElementById(f.dataset.ack);if(!i.value.trim()){i.focus();return}o.textContent='You: “'+i.value+'” — Manta: Got it. I\'ll add that to #210 and tell you when the counts reach PostHog.';o.hidden=false;i.value=''}));
+</script></body></html>

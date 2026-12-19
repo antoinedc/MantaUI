@@ -25,6 +25,7 @@
 
 import { execFile } from "node:child_process";
 import { readOpencodeMainPid } from "./upgradeV2Service.mjs";
+import { latency } from "./latencyStats.mjs";
 
 /** A serve younger than this is still starting: its own resume notices are its own, not a takeover. */
 export const SERVE_START_GRACE_MS = 120_000;
@@ -73,8 +74,9 @@ export async function readServeUptimeMs({ supervisor, readPid = readOpencodeMain
  * @param {(...a: any[]) => void} [deps.warn]
  * @param {number} [deps.graceMs]
  * @param {(sessionId: string) => unknown} [deps.onForeignResume]  told of each takeover it logs (the chat supervisor: a wake event and an incident)
+ * @param {() => boolean} [deps.skipTick]  asked before each periodic sweep; true skips that tick (opencode's main pool has a queue: ocBackoff.mjs)
  */
-export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynthetics, now = Date.now, log = (l) => console.log(l), warn = (...a) => console.warn(...a), graceMs = SERVE_START_GRACE_MS, onForeignResume = null }) {
+export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynthetics, now = Date.now, log = (l) => console.log(l), warn = (...a) => console.warn(...a), graceMs = SERVE_START_GRACE_MS, onForeignResume = null, skipTick = null }) {
   let connectedAt = null;
   const seen = new Set(); // record ids already judged (logged or taken for the serve's own start)
   let timer = null;
@@ -142,7 +144,10 @@ export function createForeignResumeWatch({ serveUptimeMs, listRunning, readSynth
     sweep,
     start({ everyMs = SWEEP_EVERY_MS } = {}) {
       if (timer) return;
-      timer = setInterval(() => void sweep(), everyMs);
+      timer = setInterval(() => {
+        if (skipTick?.()) return;
+        void latency.time("poller", "foreign-resume", sweep);
+      }, everyMs);
       timer.unref?.();
     },
     stop() {

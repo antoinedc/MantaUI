@@ -25,6 +25,7 @@ import { mapTimeline, sessionFromV2, errorFromV2, permissionFromV2, permissionKe
 import { readModalities, isDeprecated } from "../shared/modelGuide.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
+import { currentLane } from "./ocLane.mjs";
 import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
@@ -129,6 +130,40 @@ export function _getOcAgent() {
   return ocAgent;
 }
 
+// The INTERACTIVE lane (box saturation 2026-12-19, F3, ocLane.mjs): its own small pool, so a person's send, answer, Stop or the
+// pending-ask reads never wait in the main pool's queue behind sweeps and list reads. Same keep-alive settings; 8 sockets is room for
+// a few people's clicks at once and keeps the total to opencode at 24.
+const INTERACTIVE_MAX_SOCKETS = 8;
+const interactiveAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 10_000,
+  maxSockets: INTERACTIVE_MAX_SOCKETS,
+  maxFreeSockets: INTERACTIVE_MAX_SOCKETS,
+});
+
+/** Test-only accessor for the interactive lane's pool. */
+export function _getInteractiveAgent() {
+  return interactiveAgent;
+}
+
+function agentStats(agent) {
+  let queued = 0;
+  let busy = 0;
+  for (const list of Object.values(agent.requests)) queued += list.length;
+  for (const list of Object.values(agent.sockets)) busy += list.length;
+  return { queued, busy, max: agent.maxSockets };
+}
+
+/** Both lanes' pool state: requests waiting for a socket, sockets in use, socket cap. Read-only, cheap. */
+export function ocPoolStats() {
+  return { main: agentStats(ocAgent), interactive: agentStats(interactiveAgent) };
+}
+
+/** Requests waiting for a socket in the MAIN pool: what a sweep checks before it adds more (ocBackoff.mjs). */
+export function mainPoolQueued() {
+  return agentStats(ocAgent).queued;
+}
+
 // The transport ocFetch uses. Production = the pooled http.request impl below
 // (`pooledOcRequest`). Tests can swap in a `(url, init) => Promise<Response>`
 // stub via `_setOcTransport` so they intercept requests without a live server
@@ -203,7 +238,7 @@ function noteReuseReset(kind) {
   reuseResetTimer.unref?.();
 }
 
-function pooledOcRequest(url, init, retried = false) {
+function pooledOcRequest(url, init, retried = false, agent = currentLane() === "interactive" ? interactiveAgent : ocAgent) {
   return new Promise((resolve, reject) => {
     const method = (init?.method ?? "GET").toString();
     /** @type {Record<string, string>} */
@@ -212,7 +247,7 @@ function pooledOcRequest(url, init, retried = false) {
       for (const [k, v] of Object.entries(init.headers)) headers[k] = String(v);
     }
     let responded = false;
-    const req = http.request(url, { method, headers, agent: ocAgent, signal: init?.signal }, (msg) => {
+    const req = http.request(url, { method, headers, agent, signal: init?.signal }, (msg) => {
       responded = true;
       const body = new ReadableStream({
         start(controller) {
@@ -254,7 +289,7 @@ function pooledOcRequest(url, init, retried = false) {
       // on a different socket. A reset on a FRESH connection means opencode is down or dropping work: that still fails.
       if (!retried && isReusedSocketReset(err, req, responded, method, init?.signal)) {
         noteReuseReset("retried");
-        pooledOcRequest(url, init, true).then(resolve, (second) => {
+        pooledOcRequest(url, init, true, agent).then(resolve, (second) => {
           noteReuseReset("failed");
           reject(second);
         });
