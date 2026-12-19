@@ -439,8 +439,7 @@ The order Needs you > Failed is round 6 open question 1. The approved r7 mockup 
 StatusBlock   = { state: "needs-you"|"failed"|"blocked"|"on-track"|"quiet",
                   rule: [{ state, matched: boolean, counts: Record<string, number> }] }   // the pill's explanation table, with this project's counts
 SentenceFacts = { running, queued, finishedSinceLook, needs, ready, failedOpen,
-                  waits: [{ kind: "plan"|"budget"|"slots", provider?, count, until? }],
-                  nextUp: { itemId, number, title } | null }
+                  waits: [{ kind: "plan"|"budget"|"slots", provider?, count, until? }] }   // (the `nextUp` fact was dropped 2026-12-19)
 ```
 
 The sentence itself ("Work is moving as planned. 5 running…") is built on the client by `src/shared/workWords.mjs`. That is a pure function of `SentenceFacts` plus a locale time formatter, and the iOS app ports it. The server returns facts only, so times follow the system locale (round 7b).

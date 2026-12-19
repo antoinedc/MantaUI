@@ -39,7 +39,7 @@ export function needsClause(projects: ReadonlyArray<{ name: string; facts: Pick<
 
 /** Is there anything at all in these facts that a sentence would say? A quiet box says nothing (round 5 §2: absence is the calm state). */
 export function isQuiet(f: SentenceFacts): boolean {
-  return !(f.running > 0 || f.queued > 0 || (f.launchable ?? 0) > 0 || f.finishedSinceLook > 0 || f.failedOpen > 0 || f.waits.length > 0 || f.nextUp);
+  return !(f.running > 0 || f.queued > 0 || (f.launchable ?? 0) > 0 || f.finishedSinceLook > 0 || f.failedOpen > 0 || f.waits.length > 0);
 }
 
 /** The line under the greeting: the box's status sentence, then who needs you. null when there is nothing to say. */

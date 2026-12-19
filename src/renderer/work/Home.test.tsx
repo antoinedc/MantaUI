@@ -87,7 +87,7 @@ describe("Home", () => {
       expect(envie.querySelector(".wm-strip i:last-child")!.className).toBe("now");
       expect(envie.querySelector(".wm-axis")!.textContent).toBe("24 h5 running");
       expect(card("cantina").querySelector(".wm-axis")!.textContent).toBe("24 h"); // nothing running: no "0 running" line
-      expect(card("cantina").querySelector(".wm-sent")!.textContent).toContain("Next up: #88");
+      expect(card("cantina").querySelector(".wm-sent")!.textContent).toContain("1 task is ready to start");
     });
 
     it("a card opens the project's page (P2), by its slug", async () => {

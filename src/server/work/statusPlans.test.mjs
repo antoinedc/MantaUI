@@ -26,8 +26,6 @@ test("A9.1 each status statement starts from the index the spec names for it", (
   uses("strip", "COVERING INDEX item_run_strip"); // the 24-hour range is read from the index alone
   uses("doneSince", "COVERING INDEX item_run_done"); // one COUNT per project, from the index alone
   uses("launchable", "dispatch_state");
-  uses("nextUp", "item_project");
-  assert.match(planOf(h, SQL.nextUp).join(" | "), /SEARCH item USING INDEX item_project \(project_slug=\? AND state_category=\?\)/);
   assert.match(planOf(h, MARK_SQL.markOf).join(" | "), /SEARCH project_mark USING (COVERING )?INDEX sqlite_autoindex_project_mark_1 \(project_slug=\?\)/);
 });
 
@@ -40,7 +38,7 @@ test("A9.1 no status statement scans a table at all (the one SCAN is the project
 });
 
 test("A9.1 every statement is bounded: a LIMIT, a time window, a key, or the rows of waiting tasks", () => {
-  for (const name of ["failed", "nextUp"]) assert.match(SQL[name].replace(/\s+/g, " "), /LIMIT \d+/, name);
+  for (const name of ["failed"]) assert.match(SQL[name].replace(/\s+/g, " "), /LIMIT \d+/, name);
   assert.match(SQL.strip, /ended_at>=\?/);
   assert.match(SQL.doneSince, /ended_at >/);
   assert.match(SQL.strip, /GROUP BY project_slug, hour/, "counted in SQL, not read run by run");

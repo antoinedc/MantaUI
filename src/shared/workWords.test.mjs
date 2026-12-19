@@ -13,15 +13,15 @@ for (const c of fixture.cases) {
   });
 }
 
-test("the order is fixed: how it goes, what runs and finished, what waits and until when, what is next", () => {
-  const s = statusSentence({ running: 2, queued: 1, finishedSinceLook: 3, needs: 0, ready: 0, failedOpen: 0, waits: [{ kind: "plan", provider: "Codex", count: 5, until: 7 }], nextUp: { itemId: "i", number: 1, title: "x" } }, fmt);
+test("the order is fixed: how it goes, what runs and finished, what waits and until when", () => {
+  const s = statusSentence({ running: 2, queued: 1, finishedSinceLook: 3, needs: 0, ready: 0, failedOpen: 0, waits: [{ kind: "plan", provider: "Codex", count: 5, until: 7 }] }, fmt);
   const at = ["moving as planned", "are running", "queued", "waiting for the Codex plan"].map((p) => s.indexOf(p));
   assert.deepEqual([...at].sort((a, b) => a - b), at);
-  assert.doesNotMatch(s, /Next up/, "an item is next only when nothing waits");
+  assert.doesNotMatch(s, /Next up/, "the sentence never names a next item");
 });
 
 test("the time goes through the client's formatter, and the default one writes the system locale's weekday and time", () => {
-  assert.match(statusSentence({ running: 0, queued: 0, finishedSinceLook: 0, failedOpen: 0, waits: [{ kind: "plan", provider: "Codex", count: 1, until: 99 }], nextUp: null }, (ms) => `<${ms}>`), /until <99>;/);
+  assert.match(statusSentence({ running: 0, queued: 0, finishedSinceLook: 0, failedOpen: 0, waits: [{ kind: "plan", provider: "Codex", count: 1, until: 99 }] }, (ms) => `<${ms}>`), /until <99>;/);
   const monday2302 = Date.parse("2026-12-21T23:02:00");
   assert.equal(defaultTimeFormat(monday2302, "en-GB").replace(/,/g, ""), "Mon 23:02");
   assert.match(statusSentence({ waits: [{ kind: "plan", provider: "Codex", count: 1, until: monday2302 }] }), /until \w{3},? \d{2}:\d{2}/);

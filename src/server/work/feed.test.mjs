@@ -38,7 +38,7 @@ test("A3.1 Now: two running runs on one item make ONE row with runs: 2; a queued
 }));
 
 // ------------------------------------------------------------------------------------------------------------------------------------------- Next
-test("A3.1 Next comes in the order queued, waits, open, scheduled; waits are folded one row per provider or kind with a count", withFixture(async (w) => {
+test("A3.1 Next comes in the order queued, waits, scheduled; waits are folded one row per provider or kind with this project's count; open items with no step are not in it", withFixture(async (w) => {
   const q = w.item({ number: 1, title: "Queued run item", state: "active" });
   w.run({ job: "jq", item: q.id, status: "queued", agent: "dev", model: "openai/requested" });
   const d1 = w.item({ number: 2, title: "Waiting to launch", state: "active" });
@@ -48,50 +48,64 @@ test("A3.1 Next comes in the order queued, waits, open, scheduled; waits are fol
   for (const i of [7, 8]) w.waiting({ item: w.item({ number: i, state: "active" }).id, wait: "slots" });
   const d2 = w.item({ number: 9, title: "Waiting for another reason", state: "active" });
   w.waiting({ item: d2.id, handler: "reviewer", wait: "other" });
-  w.item({ number: 10, title: "Low one", priority: "low" });
-  w.item({ number: 11, title: "Urgent one", priority: "urgent" });
-  w.item({ number: 12, title: "Unsorted one" });
-  w.item({ number: 13, title: "Normal one", priority: "normal" });
-  w.item({ number: 14, title: "Later", priority: "urgent", notBefore: T + DAY }); // a dated follow-up stays hidden
-  w.item({ number: 15, title: "Other project", project: "other", priority: "urgent" });
+  for (const [n, priority] of [[10, "low"], [11, "urgent"], [12, null], [13, "normal"]]) { // no step label, nothing scheduled to launch them
+    const it = w.item({ number: n, title: `Open ${n}`, priority });
+    w.event({ item: it.id, kind: "created", at: T - n * MIN });
+  }
+  w.item({ number: 14, title: "Later", priority: "urgent", notBefore: T + DAY });
+  // another project's waits and runs are not counted here
+  w.waiting({ item: w.item({ number: 15, project: "other", state: "active" }).id, wait: "slots" });
   const feed = w.feed({
     scheduled: async () => [{ project: P, id: "r2", name: "Nightly checks", nextAt: T + 8 * HOUR }, { project: P, id: "r1", name: "Morning look", nextAt: T + 2 * HOUR }, { project: "other", id: "r3", name: "Not mine", nextAt: T + HOUR }, { project: P, id: "r4", name: "Paused", nextAt: null }],
     agentModels: async () => ({ dev: "anthropic/configured", reviewer: null }),
   });
   const { next } = await feed.project({ project: P });
   assert.deepEqual(next, [
-    { kind: "queued", itemId: q.id, number: 1, title: "Queued run item", agent: "dev", model: "openai/requested" }, // the record's requested model wins
-    { kind: "queued", itemId: d1.id, number: 2, title: "Waiting to launch", agent: "dev", model: "anthropic/configured" }, // else the agent's configured model
-    { kind: "queued", itemId: d2.id, number: 9, title: "Waiting for another reason", agent: "reviewer", model: null }, // else null = Auto; an `other` wait is not folded
-    { kind: "wait", waitKind: "plan", title: null, provider: "Codex", count: 3, at: T + 2 * DAY }, // one row; until the earliest reset
-    { kind: "wait", waitKind: "budget", title: null, count: 1 },
-    { kind: "wait", waitKind: "slots", title: null, count: 2 },
-    { kind: "open", itemId: "itm_envie_11", number: 11, title: "Urgent one" },
-    { kind: "open", itemId: "itm_envie_13", number: 13, title: "Normal one" },
-    { kind: "open", itemId: "itm_envie_10", number: 10, title: "Low one" },
-    { kind: "open", itemId: "itm_envie_12", number: 12, title: "Unsorted one" },
+    { kind: "queued", queuedFor: "slot", itemId: q.id, number: 1, title: "Queued run item", agent: "dev", model: "openai/requested" }, // a run that exists and has no slot; the record's requested model wins
+    { kind: "queued", queuedFor: "start", itemId: d1.id, number: 2, title: "Waiting to launch", agent: "dev", model: "anthropic/configured" }, // the tracker will start its step; else the agent's configured model
+    { kind: "queued", queuedFor: "start", itemId: d2.id, number: 9, title: "Waiting for another reason", agent: "reviewer", model: null }, // else null = Auto; an `other` wait is not folded
+    { kind: "wait", waitKind: "plan", scope: "project", project: P, title: null, provider: "Codex", count: 3, at: T + 2 * DAY }, // one row; until the earliest reset
+    { kind: "wait", waitKind: "budget", scope: "project", project: P, title: null, count: 1 },
+    { kind: "wait", waitKind: "slots", scope: "project", project: P, title: null, count: 2 }, // this project's two, not the box's three
     { kind: "scheduled", title: "Morning look", at: T + 2 * HOUR },
     { kind: "scheduled", title: "Nightly checks", at: T + 8 * HOUR },
   ]);
+  assert.equal(next.some((r) => r.kind === "open"), false);
+  // the open items are still readable: in the activity feed (created) and in the task panel
+  const created = (await feed.activity({ project: P, limit: 100 })).rows.filter((r) => r.kind === "created");
+  assert.deepEqual(created.map((r) => r.number), [10, 11, 12, 13].sort((a, b) => a - b), "newest first: #10 was created last");
+  assert.equal((await feed.item({ project: P, item: 11 })).item.title, "Open 11");
 }));
 
-test("A3.1 Next is at most 12 rows, and Open is the top 5 by priority, leaving out items already listed", withFixture(async (w) => {
-  for (let i = 1; i <= 7; i++) w.item({ number: i, title: `Open ${i}`, priority: i === 7 ? "urgent" : "normal" });
-  const listed = w.item({ number: 20, title: "Already waiting", priority: "urgent", state: "open" });
-  w.waiting({ item: listed.id });
-  for (let i = 30; i < 40; i++) w.waiting({ item: w.item({ number: i, state: "active" }).id });
+test("an item that is running is never also queued or waiting in Next (#235 twice), whatever its other rows say", withFixture(async (w) => {
+  const both = w.item({ number: 235, title: "Running and waiting", state: "active" });
+  w.run({ job: "go", item: both.id, status: "running", startedAt: T - HOUR });
+  w.run({ job: "second", item: both.id, status: "queued", agent: "dev" }); // a second run of the same item waits for a slot
+  w.waiting({ item: both.id, handler: "reviewer" }); // and its next step is waiting to start
+  const slot = w.item({ number: 236, title: "Waits for a slot", state: "active" });
+  w.waiting({ item: slot.id, wait: "slots" });
+  const running = w.item({ number: 237, title: "Running with a wait", state: "active" });
+  w.run({ job: "go2", item: running.id, status: "running", startedAt: T - HOUR });
+  w.waiting({ item: running.id, wait: "slots" });
+  const r = await w.feed().project({ project: P });
+  assert.deepEqual(r.now.map((x) => x.number).sort(), [235, 237]);
+  assert.deepEqual(r.next, [{ kind: "wait", waitKind: "slots", scope: "project", project: P, title: null, count: 1 }], "only #236 waits: the running items are in Now alone");
+}));
+
+test("a queued run and its item's waiting dispatch are one row, and an item with only a queued run is listed once", withFixture(async (w) => {
+  const it = w.item({ number: 5, title: "Queued twice over", state: "active" });
+  w.run({ job: "q", item: it.id, status: "queued", agent: "dev" });
+  w.waiting({ item: it.id });
   const { next } = await w.feed().project({ project: P });
+  assert.deepEqual(next.map((r) => [r.kind, r.queuedFor, r.number]), [["queued", "slot", 5]]);
+}));
+
+test("Next is at most 12 rows, queued first", withFixture(async (w) => {
+  for (let i = 1; i <= 7; i++) w.item({ number: i, title: `Open ${i}`, priority: "normal" });
+  for (let i = 30; i < 45; i++) w.waiting({ item: w.item({ number: i, state: "active" }).id });
+  const { next } = await w.feed({ scheduled: async () => [{ project: P, id: "r", name: "Nightly", nextAt: T + HOUR }] }).project({ project: P });
   assert.equal(next.length, 12);
-  assert.equal(next.filter((r) => r.kind === "queued").length, 11, "the 10 waiting launches and the open item that waits");
-  assert.deepEqual(next.filter((r) => r.kind === "open").map((r) => r.number), [7], "12 rows is the cap; the order puts queued first");
-  const fewer = feedFixture();
-  try {
-    for (let i = 1; i <= 7; i++) fewer.item({ number: i, title: `Open ${i}`, priority: i === 7 ? "urgent" : "normal" });
-    const wait = fewer.item({ number: 20, title: "Already waiting", priority: "urgent" });
-    fewer.waiting({ item: wait.id });
-    const rows = (await fewer.feed().project({ project: P })).next;
-    assert.deepEqual(rows.filter((r) => r.kind === "open").map((r) => r.number), [7, 1, 2, 3, 4], "the top 5 by priority, then oldest; #20 is listed as queued, not repeated");
-  } finally { fewer.close(); }
+  assert.ok(next.every((r) => r.kind === "queued"), "the 15 waiting launches fill the cap; the routine and the open items come after");
 }));
 
 // ------------------------------------------------------------------------------------------------------------------------------------------- Earlier
@@ -209,7 +223,8 @@ test("A3.4 every row with a run carries its model in the five cases of §3.4, fr
   // 2. ended (history): the model it ran on
   w.run({ job: "ended", item: it.id, status: "done", model: "openai/ended", createdAt: T - 3 * HOUR, endedAt: T - 2 * HOUR });
   // 3. queued (Next): the record's requested model, else the agent's configured model, else Auto
-  w.run({ job: "queued", item: it.id, status: "queued", model: "google/requested", agent: "dev", createdAt: T - 30 * MIN });
+  const asked = w.item({ number: 5, title: "Queued with a model", state: "active" });
+  w.run({ job: "queued", item: asked.id, status: "queued", model: "google/requested", agent: "dev", createdAt: T - 30 * MIN });
   const bare = w.item({ number: 3, title: "No model", state: "active" });
   w.run({ job: "queued2", item: bare.id, status: "queued", model: null, agent: "agent-dev", createdAt: T - 20 * MIN }); // a launched run names its agent by the opencode key
   const none = w.item({ number: 4, title: "Nobody configured", state: "active" });
@@ -221,7 +236,7 @@ test("A3.4 every row with a run carries its model in the five cases of §3.4, fr
   const feed = w.feed({ liveLine: () => null, agentModels: async () => ({ dev: "anthropic/configured" }), lastLooked: () => T - 6 * HOUR });
   const r = await feed.project({ project: P });
   assert.equal(r.now[0].model, "anthropic/running");
-  assert.deepEqual(r.next.filter((x) => x.kind === "queued").map((x) => [x.number, x.model]), [[1, "google/requested"], [3, "anthropic/configured"], [4, null]]);
+  assert.deepEqual(r.next.filter((x) => x.kind === "queued").map((x) => [x.number, x.model]), [[5, "google/requested"], [3, "anthropic/configured"], [4, null]]);
   const rows = (await feed.activity({ project: P, limit: 100 })).rows;
   const modelOf = (kind, pick) => rows.find((x) => x.kind === kind && pick(x))?.model;
   assert.equal(modelOf("run-ended", (x) => x.number === 1), "openai/ended");
@@ -231,6 +246,27 @@ test("A3.4 every row with a run carries its model in the five cases of §3.4, fr
   assert.deepEqual(panel.history.filter((h) => h.kind === "run-ended").map((h) => h.model), ["openai/ended"]);
   assert.equal(panel.now.model, "anthropic/running");
   assert.equal(panel.artifacts[0].model, "mistral/artifact");
+}));
+
+test("a run Auto routed carries the model that ran and an auto flag in Now, the activity feed and the task panel; a named model has no flag", withFixture(async (w) => {
+  const it = w.item({ number: 1, title: "Work", state: "active" });
+  w.run({ job: "auto-live", item: it.id, model: "anthropic/claude-sonnet-5-5", autoRouted: 1, startedAt: T - HOUR });
+  w.run({ job: "auto-done", item: it.id, status: "done", model: "openai/gpt-6-sol", autoRouted: 1, createdAt: T - 4 * HOUR, endedAt: T - 3 * HOUR });
+  w.run({ job: "named", item: it.id, status: "done", model: "openai/gpt-6-luna", autoRouted: 0, createdAt: T - 6 * HOUR, endedAt: T - 5 * HOUR });
+  w.run({ job: "unknown", item: it.id, status: "done", model: null, autoRouted: 1, createdAt: T - 8 * HOUR, endedAt: T - 7 * HOUR });
+  const feed = w.feed();
+  const r = await feed.project({ project: P });
+  assert.deepEqual([r.now[0].model, r.now[0].auto], ["anthropic/claude-sonnet-5-5", true]);
+  const rows = (await feed.activity({ project: P, limit: 100 })).rows.filter((x) => x.kind === "run-ended" || x.kind === "run-started");
+  const by = (job, kind) => rows.find((x) => x.jobId === job && x.kind === kind);
+  assert.deepEqual([by("auto-done", "run-ended").model, by("auto-done", "run-ended").auto, by("auto-live", "run-started").auto], ["openai/gpt-6-sol", true, true]);
+  assert.deepEqual([by("named", "run-ended").model, "auto" in by("named", "run-ended")], ["openai/gpt-6-luna", false]);
+  assert.deepEqual([by("unknown", "run-ended").model, by("unknown", "run-ended").auto], [undefined, true], "no model recorded: the client says Auto");
+  const panel = await feed.item({ item: it.id });
+  const hist = (kind, model) => panel.history.find((h) => h.kind === kind && h.model === model);
+  assert.equal(hist("run-ended", "openai/gpt-6-sol").auto, true);
+  assert.equal("auto" in hist("run-ended", "openai/gpt-6-luna"), false);
+  assert.deepEqual([panel.now.model, panel.now.auto], ["anthropic/claude-sonnet-5-5", true]);
 }));
 
 // ------------------------------------------------------------------------------------------------------------------------------------------- the activity page

@@ -44,12 +44,12 @@ type ProjectSeed = { slug: string; name: string; running: number; needs: number;
 const PLAN_RESET = NOW + 3 * 24 * HOUR;
 const PROJECTS: ProjectSeed[] = [
   { slug: "envie", name: "Envie", running: 5, needs: 2, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 4, 3, 1, 0, 0, 1, 0, 0, 1, 2, 1],
-    sentence: { finishedSinceLook: 4, waits: [{ kind: "plan", provider: "Codex", count: 16, until: PLAN_RESET }], nextUp: { itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped" } } },
+    sentence: { finishedSinceLook: 4, waits: [{ kind: "plan", provider: "Codex", count: 16, until: PLAN_RESET }], launchable: 1 } },
   { slug: "leasebot", name: "Leasebot", running: 1, needs: 0, strip: [0, 1, 0, 0, 2, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], sentence: { finishedSinceLook: 1 } },
   { slug: "ronda", name: "Ronda", running: 1, needs: 0, strip: [1, 2, 3, 2, 1, 2, 3, 1, 0, 2, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { finishedSinceLook: 21 } },
-  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], sentence: { nextUp: { itemId: "itm_301", number: 301, title: "Free space on the dev box disk" } } },
-  { slug: "cantina", name: "Cantina", running: 0, needs: 0, strip: [1, 1, 2, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_88", number: 88, title: "The pilot database volume is 99% full" } } },
-  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 2, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_410", number: 410, title: "The “click the padlock” wording for newer Chrome" } } },
+  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], sentence: { launchable: 1 } },
+  { slug: "cantina", name: "Cantina", running: 0, needs: 0, strip: [1, 1, 2, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { launchable: 1 } },
+  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 2, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { launchable: 1 } },
 ];
 
 // ---- artifacts ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -204,10 +204,10 @@ const subscribe = <T,>(set: Hear<T>) => (cb: (p: T) => void) => {
 
 // ---- the reads -------------------------------------------------------------------------------------------------------------------------------------------------
 
-const statusBlockOf = (p: ProjectSeed): StatusBlock => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.nextUp ? 1 : 0 });
+const statusBlockOf = (p: ProjectSeed): StatusBlock => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.launchable ?? 0 });
 
 const readyOf = (slug: string) => ARTIFACT_SEEDS.filter((a) => a.project === slug && isReady(a)).length;
-const factsOf = (p: ProjectSeed): SentenceFacts => ({ running: p.running, queued: 0, launchable: p.sentence.nextUp ? 1 : 0, finishedSinceLook: 0, needs: p.needs, ready: readyOf(p.slug), failedOpen: p.failed ?? 0, waits: [], nextUp: null, ...p.sentence });
+const factsOf = (p: ProjectSeed): SentenceFacts => ({ running: p.running, queued: 0, launchable: p.sentence.launchable ?? 0, finishedSinceLook: 0, needs: p.needs, ready: readyOf(p.slug), failedOpen: p.failed ?? 0, waits: [], ...p.sentence });
 const seedOf = (slug: string): ProjectSeed => {
   const p = PROJECTS.find((x) => x.slug === slug);
   if (!p) throw new Error("Project not found");
@@ -234,7 +234,7 @@ const homeState = async (): Promise<void> => {
 const workHome = async (): Promise<WorkHome> => (await homeState(), {
   version,
   box: { needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, facts: {
-    running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, failedOpen: 0, waits: [], nextUp: null } },
+    running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, failedOpen: 0, waits: [] } },
   projects: PROJECTS.map((p) => ({ slug: p.slug, name: p.name, status: statusBlockOf(p).state as WorkStatusState, facts: factsOf(p), strip: p.strip })),
 });
 
@@ -243,7 +243,7 @@ const workProject = async ({ project }: { project: string }): Promise<WorkProjec
   if (WM_PROJECT_STATE === "err") throw new Error("Couldn't load this project. Try again");
   const p = seedOf(project);
   const envie = p.slug === "envie" && WM_PROJECT_STATE !== "empty";
-  if (WM_PROJECT_STATE === "empty") return { project: p.slug, version, status: statusOf({ needs: 0, failed: 0, running: 0, queued: 0, waiting: 0, limits: 0, launchable: 0 }), facts: { running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null }, lastLookedAt: null, earlier: null, now: [], next: [] };
+  if (WM_PROJECT_STATE === "empty") return { project: p.slug, version, status: statusOf({ needs: 0, failed: 0, running: 0, queued: 0, waiting: 0, limits: 0, launchable: 0 }), facts: { running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [] }, lastLookedAt: null, earlier: null, now: [], next: [] };
   const shipped = EARLIER_ROWS.filter((r) => r.kind === "shipped");
   return {
     project: p.slug, version, status: statusBlockOf(p), facts: factsOf(p), lastLookedAt: envie ? ago(755) : null,
