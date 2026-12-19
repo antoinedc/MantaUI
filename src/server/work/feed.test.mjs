@@ -476,10 +476,10 @@ test("A9.3 with the job store, the routines store and the opencode database made
     const feed = createBoxWorkFeed({
       store: w.fx.store, versions: createWorkVersions({ publish: () => {} }), artifacts: w.fx.book, liveLine: () => null,
       scheduledWork: async () => { calls.scheduled++; return { routines: [] }; }, // the routines engine's own list: asked through the one-minute cache, never the file
-      projectOfDirectory: async () => null, listAgents: async () => { calls.agents++; return []; },
+      projectOfDirectory: async () => null, listAgents: async () => { calls.agents++; return []; }, now: () => T,
     });
     assert.equal((await feed.project({ project: P })).now.length, 1);
-    assert.equal((await feed.activity({ project: P })).rows.length, 3);
+    assert.deepEqual((await feed.activity({ project: P })).rows.map((r) => r.kind), ["shipped", "run-started"]);
     assert.equal((await feed.item({ item: it.id })).header.pill, "running");
     assert.equal((await feed.project({ project: "other" })).now.length, 0);
     assert.deepEqual(calls, { scheduled: 1, agents: 1 }, "the only reads outside the request store are the two engine lists, once a minute");

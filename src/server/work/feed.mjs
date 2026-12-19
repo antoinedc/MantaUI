@@ -258,7 +258,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     for (const s of SOURCES) {
       const relation = relationOf(s.rank, cursor);
       const args = [...s.params(slug, from, until), ...cursorParams(relation, cursor, s.numeric), limit + 1];
-      for (const r of handle.all(pageSql(s, relation), ...args)) candidates.push({ at: r.at, rank: s.rank, key: r.key, tag: s.tag, numeric: s.numeric, row: { at: r.at, ...rowOf[s.name](r) } });
+      for (const r of handle.all(pageSql(s, relation), ...args)) candidates.push({ at: r.at, rank: s.rank, key: r.key, tag: s.tag, numeric: s.numeric, source: s.name, raw: r });
     }
     if (capabilityJobs) {
       for (const c of capabilityJobs({ project: slug, from, until })) {
@@ -269,7 +269,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     candidates.sort(newest);
     const page = candidates.slice(0, limit);
     const last = page.at(-1);
-    return { rows: page.map((c) => c.row), nextCursor: candidates.length > limit && last ? `${last.at}:${last.tag}${last.key}` : null };
+    return { rows: page.map((c) => c.row ?? { at: c.at, ...rowOf[c.source](c.raw) }), nextCursor: candidates.length > limit && last ? `${last.at}:${last.tag}${last.key}` : null };
   }
   async function activity(input) {
     const f = parseActivity(input && typeof input === "object" ? input : {}, now());
