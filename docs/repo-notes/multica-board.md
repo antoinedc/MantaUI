@@ -141,10 +141,14 @@ there, leaving a green PR stuck as a draft). Two constraints on it:
   from the default branch) and checks out the default branch explicitly. The
   branch name reaches the shell only through `env`. Do not move the token or the
   script back under `on: push`; `scripts/agent-branch-pr-workflow.test.mjs`
-  fails if you do. Still open: a repo secret is readable by any workflow file
-  pushed to any branch, so the full fix is a GitHub Environment limited to
-  `main` holding `BUNDLE_PUSH_TOKEN` plus `environment:` on the job (repository
-  setting, not done from code).
+  fails if you do.
+- **The token lives in an Environment limited to `main` (item #129).** A repo
+  secret is readable by any workflow file pushed to any branch (including a
+  pre-#120 copy of this workflow), so the job names `environment: bundle-push`.
+  The code half is done; the repository half is the OWNER's and is listed, in
+  order, in the header of `agent-branch-pr.yml` (restrict the Environment to
+  `main`, add the secret to it, then delete the repo-level secret). Until the
+  repo-level secret is deleted the exposure is NOT closed.
 
 **The 15-minute schedule is fiction — assume hours.** GitHub throttles cron
 hard: ticks 58-202 minutes apart on 2026-08-01, and a 66-minute gap on

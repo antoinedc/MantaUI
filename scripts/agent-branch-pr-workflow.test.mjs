@@ -49,6 +49,33 @@ describe("BUNDLE_PUSH_TOKEN reaches only default-branch workflows", () => {
   }
 });
 
+/**
+ * Item #129: a repo-level secret is readable by a workflow file pushed to ANY
+ * branch (the branch adds its own `on: push` workflow that prints it). An
+ * Environment secret is only handed to a job that names the environment, and
+ * the Environment's deployment-branch rule (set to `main` by the owner) refuses
+ * every other ref. So each job that uses the token must name its Environment.
+ */
+describe("BUNDLE_PUSH_TOKEN is read only through an Environment", () => {
+  for (const w of TOKEN_USERS) {
+    test(`every job in ${w.file} that uses the token declares \`environment:\``, () => {
+      const text = withoutComments(w.text);
+      const jobsAt = text.search(/^jobs:/m);
+      assert.notEqual(jobsAt, -1, "workflow has no `jobs:`");
+      const jobs = text.slice(jobsAt).split(/^  (?=[A-Za-z0-9_-]+:\s*$)/m).slice(1);
+      const users = jobs.filter((j) => j.includes("BUNDLE_PUSH_TOKEN"));
+      assert.ok(users.length > 0, "no job found that uses the token");
+      for (const j of users) {
+        assert.match(
+          j,
+          /^    environment: [A-Za-z0-9_-]+\s*$/m,
+          `job ${j.split(":")[0]} reads BUNDLE_PUSH_TOKEN without an environment`,
+        );
+      }
+    });
+  }
+});
+
 describe("agent-branch-pr.yml runs main's copy of the script", () => {
   const w = workflows.find((x) => x.file === "agent-branch-pr.yml");
   const text = withoutComments(w.text);

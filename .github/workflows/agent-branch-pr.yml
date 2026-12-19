@@ -44,11 +44,28 @@
 # always loaded from the default branch, and the checkout below pins the default
 # branch too, so the script that sees the token is main's, reviewed, copy.
 #
-# Residual risk, not fixable in code: a repository secret is readable by ANY
-# workflow file pushed to ANY branch (a branch can add its own `on: push`
-# workflow that prints it). To close that too, move `BUNDLE_PUSH_TOKEN` into a
-# GitHub Environment whose deployment branches are limited to `main`, and add
-# `environment: <name>` to the job below. That is a repository setting.
+# WHY THE JOB NAMES AN ENVIRONMENT (item #129)
+# --------------------------------------------
+# A repository secret is readable by ANY workflow file pushed to ANY branch (a
+# branch can add its own `on: push` workflow that prints it, or keep a pre-#120
+# copy of this file). An Environment secret is only given to a job that names
+# the Environment, and the Environment's deployment-branch rule refuses every
+# ref but `main`. So the job below names `bundle-push`, and the OWNER must do
+# this once in the repository settings, IN THIS ORDER:
+#
+#   1. Merge the change that adds `environment: bundle-push` below. (GitHub
+#      creates the Environment, unrestricted, the first time a job names it.)
+#   2. Settings > Environments > bundle-push > Deployment branches and tags:
+#      "Selected branches and tags", add the rule `main` only.
+#   3. Add the secret `BUNDLE_PUSH_TOKEN` to that Environment (same PAT value).
+#   4. DELETE the repository-level `BUNDLE_PUSH_TOKEN`. An Environment secret
+#      only adds a second copy; while the repo-level one exists, a branch's own
+#      workflow can still read it. Deleting it before step 1 lands would make
+#      this job fall back to GITHUB_TOKEN (PRs without CI).
+#
+# Do not add other secrets-bearing jobs for agent branches outside this
+# Environment; `scripts/agent-branch-pr-workflow.test.mjs` fails if a job reads
+# the token without naming an Environment, but it cannot see the settings.
 #
 # GOTCHA — the signal workflow is still `on: push`, so a branch cut from a `main`
 # that predates `agent-branch-pr-signal.yml` does not trigger it, and its push is
@@ -92,6 +109,9 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
+    # The Environment that holds BUNDLE_PUSH_TOKEN (see the header). Its
+    # deployment branches are limited to `main` in the repository settings.
+    environment: bundle-push
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
