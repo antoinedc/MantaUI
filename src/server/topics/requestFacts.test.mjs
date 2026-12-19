@@ -5,10 +5,16 @@ import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { readRequestFacts, requestTitleOfChild, requestTitleOfMessage } from "./requestFacts.mjs";
+import { ATTACH_WHY } from "../requests/attachReasons.mjs";
+import { canonical } from "../requests/delivery.mjs";
+import { readRequestFacts, requestTitleOfChild, requestTitleOfMessage, sourceOfChild } from "./requestFacts.mjs";
 
 const NOW = Date.UTC(2026, 11, 10);
 const DAY = 24 * 3600_000;
+
+/** The durable record of how a launch was attached to its request (what the dispatch writes next to the operation, under the operation's own producer key). */
+const dispatch = (db, operationId, attachedBy, key = db.prepare("SELECT producer_key FROM operation WHERE id = ?").get(operationId).producer_key) =>
+  db.prepare("INSERT INTO request_delivery VALUES ('dispatch', ?, ?)").run(key, JSON.stringify({ key, operationId, ...(attachedBy ? { attachedBy } : {}) }));
 
 /** A real request store file (the schema the box really has), filled with rows by hand. */
 function seed() {
@@ -34,6 +40,8 @@ function seed() {
   db.exec("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,source_span,intent,agent,status,child_session_id,job_id) VALUES ('op1','p1','h','enr1','req_a','{}','{}','dev','done','ses_child1','job_1')");
   db.exec("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,source_span,intent,agent,status,child_session_id,job_id) VALUES ('op2','p2','h','enr1','req_b','{}','{}','dev','done','ses_child2','job_2')");
   db.exec("INSERT INTO attempt (id,operation_id,request_id,request_revision,session_id,agent,inputs,status,started_at) VALUES ('att1','op1','req_a',1,'ses_child1','dev','[\"ev_3\"]','done',1)");
+  dispatch(db, "op1", ATTACH_WHY.source);
+  dispatch(db, "op2", ATTACH_WHY.recentAsk);
   db.close();
   return { dir, path, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
@@ -70,6 +78,83 @@ test("reading never writes: the file's bytes, its version and its revision are e
 
 test("a box that never tracked requests has no file and no requests", () => {
   assert.deepEqual(readRequestFacts({ path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), { requests: [], schemaVersion: null });
+});
+
+test("the message a child session's work ran for comes back with whether the caller named it, null when nothing names it", () => {
+  const s = seed();
+  try {
+    assert.deepEqual(sourceOfChild("ses_child1", { path: s.path }), { messageId: "msg_a", guessed: false }, "the caller named the source");
+    // a request named by the caller with another source session
+    const db = new DatabaseSync(s.path);
+    db.prepare("INSERT INTO request (id,enrollment_id,project_slug,revision,record_revision,title,objective,source_span,source_session,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+      .run("req_e", "enr1", "envie", 1, 1, "Earlier part", "o", JSON.stringify({ start: 0, end: 3, quote: "abc", userMessageId: "msg_e" }), "ses_earlier_part", NOW, NOW);
+    db.exec("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,source_span,intent,agent,status,child_session_id,job_id) VALUES ('op3','p3','h','enr1','req_e','{}','{}','dev','done','ses_child3','job_3')");
+    dispatch(db, "op3", ATTACH_WHY.callerRequest);
+    db.close();
+    assert.deepEqual(sourceOfChild("ses_child3", { path: s.path }), { messageId: "msg_e", guessed: false });
+    assert.equal(sourceOfChild("ses_nobody", { path: s.path }), null);
+    assert.equal(sourceOfChild("", { path: s.path }), null);
+    assert.equal(sourceOfChild("ses_child1", { path: join(tmpdir(), "no-such-dir-topics", "state.sqlite") }), null);
+  } finally {
+    s.done();
+  }
+});
+
+test("a launch's attach record is found by the operation's own key, not by reading every dispatch record", () => {
+  const s = seed();
+  try {
+    const db = new DatabaseSync(s.path);
+    // a record under another launch's key that merely names op1 is not op1's record
+    db.exec("DELETE FROM request_delivery WHERE id = 'p1'");
+    dispatch(db, "op1", ATTACH_WHY.source, "some other launch's key");
+    db.close();
+    assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, true);
+  } finally {
+    s.done();
+  }
+});
+
+test("the delivery layer's dispatch key is the store's producer key for the same call", () => {
+  const call = ["ses_root", "msg_1", "call_1"];
+  assert.equal(canonical(call), JSON.stringify(call));
+});
+
+test("a pairing is guessed unless the CALLER named the message or the request when the work launched: the launch's own attach reason decides, nothing a later classification does to the request changes it", () => {
+  const s = seed();
+  try {
+    assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, false, "attached by the caller's source");
+    assert.equal(sourceOfChild("ses_child2", { path: s.path }).guessed, true, "attached to \"the most recent human ask\": a guess about which message");
+    // the request is classified later: its label flag flips (implicit -> 0) and its source is rewritten, but the launch was still attached by a guess
+    const db = new DatabaseSync(s.path);
+    db.exec("INSERT INTO request_label (request_id, implicit, project, explicit) VALUES ('req_a', 0, NULL, 0)");
+    db.exec("UPDATE request_label SET implicit = 0 WHERE request_id = 'req_b'");
+    db.exec("DELETE FROM request_delivery WHERE id = 'p1'");
+    dispatch(db, "op1", ATTACH_WHY.implicitNew);
+    db.close();
+    assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, true, "an implicit request made for the launch stays a guess after it is classified");
+    assert.equal(sourceOfChild("ses_child2", { path: s.path }).guessed, true, "clearing the request's flag proves nothing about the launch");
+    for (const why of [ATTACH_WHY.projectAsk, ATTACH_WHY.implicitLatest, ATTACH_WHY.recentAsk, ATTACH_WHY.implicitNew, "something nobody wrote", undefined]) {
+      const d = new DatabaseSync(s.path);
+      d.exec("DELETE FROM request_delivery WHERE id = 'p1'");
+      dispatch(d, "op1", why);
+      d.close();
+      assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, true, `guessed for ${why}`);
+    }
+    for (const why of [ATTACH_WHY.source, ATTACH_WHY.latestRevision, ATTACH_WHY.callerRequest]) {
+      const d = new DatabaseSync(s.path);
+      d.exec("DELETE FROM request_delivery WHERE id = 'p1'");
+      dispatch(d, "op1", why);
+      d.close();
+      assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, false, `confirmed for ${why}`);
+    }
+    // no record of how it was attached (an older box, or work started some other way): never read as confirmed
+    const d = new DatabaseSync(s.path);
+    d.exec("DELETE FROM request_delivery");
+    d.close();
+    assert.equal(sourceOfChild("ses_child1", { path: s.path }).guessed, true);
+  } finally {
+    s.done();
+  }
 });
 
 test("the title of the request a child session ran for comes from its operation or attempt; unknown sessions and a missing file give null", () => {

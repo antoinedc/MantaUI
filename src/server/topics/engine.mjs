@@ -52,7 +52,7 @@ export class TopicsError extends Error {
  * @param {() => number|null|Promise<number|null>} [d.coverageStart]  when the box began recording who sent each prompt (the founder test's)
  * @param {(sessionId: string, body: object) => Promise<unknown>} [d.postSynthetic]
  * @param {(a: { cwd: string, branch: string }) => Promise<object>} [d.forgePulls]
- * @param {(childSessionId: string) => Promise<string|null>|string|null} [d.sourceMessageOfChild]
+ * @param {(childSessionId: string) => Promise<{ messageId: string, guessed?: boolean }|null>|{ messageId: string, guessed?: boolean }|null} [d.sourceOfChild]
  * @param {(childSessionId: string) => Promise<string|null>|string|null} [d.requestTitleOfChild]
  * @param {(messageId: string) => Promise<string|null>|string|null} [d.requestTitleOfMessage]   the title of the request whose source message this is (by message id alone)
  * @param {(a: { title: string, input: string, sessionId: string|null }) => Promise<string>} [d.writer]
