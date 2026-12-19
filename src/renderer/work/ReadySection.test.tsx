@@ -8,6 +8,7 @@ import { act } from "react";
 import type { ArtifactRow, ArtifactsReady } from "../../shared/workTypes";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { useStore } from "../store";
+import { installDialogShim } from "./dialogShim";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { LEAVE_MS, ReadySection } from "./ReadySection";
 import { art } from "./homeFixtures";
@@ -22,17 +23,7 @@ const FILE = art({ id: "art_file", kind: "file", action: "download", title: "Tem
 const REPORT = art({ id: "art_report", kind: "report", action: "read", title: "Timeouts: round 2", createdAt: TEXT.createdAt - 3000 });
 
 // jsdom has no showModal / close (see Sheet.test.tsx): the panel Read opens needs what the browser does
-beforeAll(() => {
-  const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
-  proto.showModal = function (this: HTMLDialogElement) {
-    this.setAttribute("open", "");
-  };
-  proto.close = function (this: HTMLDialogElement) {
-    if (!this.hasAttribute("open")) return;
-    this.removeAttribute("open");
-    this.dispatchEvent(new Event("close"));
-  };
-});
+beforeAll(installDialogShim);
 
 describe("ReadySection", () => {
   let h: Harness | null = null;

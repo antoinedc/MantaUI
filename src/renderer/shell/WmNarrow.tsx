@@ -5,13 +5,10 @@
 //
 // The ≡ lives here, in the new shell's own wrapper (Home's top bar, or the thin bar above any other page), never in the chat header.
 
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useLightDismissFallback } from "../work/Sheet";
+import { useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useModalDialog } from "../work/Sheet";
 
 export const NARROW_QUERY = "(max-width: 760px)";
-const EXIT_MS = 300;
-
-const reduced = (): boolean => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /** Is the window narrow (≤ 760 px)? Follows the window as it is resized. */
 export function useNarrow(): boolean {
@@ -49,57 +46,16 @@ export function WmNarrowBar({ open, onOpen }: { open: boolean; onOpen: () => voi
 
 /** `onClose` is called when the PERSON closes it (Esc, the close button, a tap outside); closing it by setting `open` to false calls nothing. */
 export function WmDrawer({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const openRef = useRef(open);
-  openRef.current = open;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  // the content stays while the drawer slides out, then goes (a closed drawer runs no effects and reads nothing)
-  const kept = useRef<ReactNode>(children);
-  if (open) kept.current = children;
-  const [mounted, setMounted] = useState(open);
-  useEffect(() => {
-    if (open) {
-      setMounted(true);
-      return;
-    }
-    if (reduced()) {
-      setMounted(false);
-      return;
-    }
-    const t = setTimeout(() => setMounted(false), EXIT_MS);
-    return () => clearTimeout(t);
-  }, [open]);
-
-  useEffect(() => {
-    const dlg = ref.current;
-    if (!dlg) return;
-    if (open && !dlg.open) {
-      dlg.showModal();
-      // the close button takes focus (React draws no `autofocus` attribute, so the dialog's own focusing steps would not find it)
-      closeRef.current?.focus();
-    } else if (!open && dlg.open) dlg.close();
-  }, [open]);
-
-  useEffect(() => {
-    const dlg = ref.current;
-    if (!dlg) return;
-    const onNativeClose = () => {
-      if (openRef.current) onCloseRef.current();
-    };
-    dlg.addEventListener("close", onNativeClose);
-    return () => dlg.removeEventListener("close", onNativeClose);
-  }, []);
-  useLightDismissFallback(ref);
-
+  // the close button takes focus (React draws no `autofocus` attribute, so the dialog's own focusing steps would not find it)
+  const { ref, content } = useModalDialog(open, onClose, children, () => closeRef.current?.focus());
   return (
     <dialog ref={ref} id="wm-drawer" className="wm-drawer" aria-label="Navigation" data-testid="wm-drawer" {...({ closedby: "any" } as object)}>
       <div className="wm-drawer-body">
         <button ref={closeRef} type="button" className="wm-drawer-x" aria-label="Close menu" onClick={() => ref.current?.close()}>
           ×
         </button>
-        {open || mounted ? (open ? children : kept.current) : null}
+        {content}
       </div>
     </dialog>
   );

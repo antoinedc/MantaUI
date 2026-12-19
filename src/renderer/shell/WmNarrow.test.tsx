@@ -5,21 +5,11 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
+import { installDialogShim } from "../work/dialogShim";
 import { mount, type Harness } from "../testHarness";
 import { NARROW_QUERY, WmDrawer, WmMenuButton, WmNarrowBar, useNarrow } from "./WmNarrow";
 
-beforeAll(() => {
-  // jsdom has no showModal / close (see Sheet.test.tsx): what the browser does, so the component's own wiring is under test
-  const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
-  proto.showModal = function (this: HTMLDialogElement) {
-    this.setAttribute("open", "");
-  };
-  proto.close = function (this: HTMLDialogElement) {
-    if (!this.hasAttribute("open")) return;
-    this.removeAttribute("open");
-    this.dispatchEvent(new Event("close"));
-  };
-});
+beforeAll(installDialogShim);
 
 /** A matchMedia whose "narrow" answer the test controls and whose listeners it can fire. */
 function mockMedia(initial: boolean) {
