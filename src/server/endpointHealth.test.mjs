@@ -725,3 +725,108 @@ test("retryIn reports the provider's longest active deadline, null when none", a
     assert.ok(ms > 100_000 && ms <= 120_000, `the longest deadline wins (${ms})`);
   });
 });
+
+// ---------------------------------------------------------------------------
+// #98: a quota refusal that states its reset holds the WHOLE ACCOUNT until then
+// ---------------------------------------------------------------------------
+
+const DAY_MS = 24 * 3600 * 1000;
+const GO_EP = "opencode-go/kimi-k3.1-pro";
+const GO_OTHER = "opencode-go/qwen4-max";
+// A Go weekly refusal as attemptFromAssistantError folds it: 429 + quota.resetsAt.
+const goQuota = (h, over = {}) => attempt({
+  endpointKey: GO_EP,
+  httpStatus: 429,
+  quota: { resetsAt: h.clock.t + 2 * DAY_MS, window: "weekly" },
+  ...over,
+});
+
+test("a quota refusal holds the whole account until the stated reset, not for the 2-minute model limit", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    const resetsAt = h.clock.t + 2 * DAY_MS;
+    await h.record(goQuota(h));
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.RATE_LIMITED);
+    // Long after the per-model 2-minute limit, and with no attempt ever seen on
+    // the provider's other models, the account is STILL out: Auto keeps off all of Go.
+    h.clock.t += 2 * 3600 * 1000;
+    // The refused model's own 2-minute limit has lapsed: it is not what holds the account.
+    assert.notEqual(h.engine.endpointState(GO_EP), ENDPOINT_HEALTH_STATES.RATE_LIMITED);
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.RATE_LIMITED);
+    h.clock.t += 2 * DAY_MS - 2 * 3600 * 1000 - 1;
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.RATE_LIMITED, "one ms before the reset");
+    assert.equal(h.engine.retryIn("opencode-go"), 1);
+    // At the reset the account re-admits by itself.
+    h.clock.t = resetsAt + 1;
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.OK);
+    assert.equal(h.engine.retryIn("opencode-go"), null);
+  });
+});
+
+test("the held account is persisted: a restart (fresh engine over the same files) still holds it", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(goQuota(h));
+    const saved = JSON.parse(await readFile(h.regPath, "utf-8"));
+    assert.equal(saved.accounts["opencode-go"].until, h.clock.t + 2 * DAY_MS);
+    assert.equal(saved.accounts["opencode-go"].window, "weekly");
+
+    const h2 = makeHarness(dir, { now: h.clock.t + 3600_000 });
+    await h2.engine.reload();
+    assert.equal(h2.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.RATE_LIMITED);
+    assert.equal(h2.engine.all()["opencode-go"], PROVIDER_HEALTH_STATE.RATE_LIMITED);
+  });
+});
+
+test("a production success on the account lifts the hold; the Accounts reset does too", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(goQuota(h));
+    // Past the refused model's own 2-minute limit, so only the account hold is in play.
+    h.clock.t += 3 * 60_000;
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.RATE_LIMITED);
+    await h.record(attempt({ endpointKey: GO_OTHER, outcome: "success", attemptId: "ok-1" }));
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.OK);
+
+    await h.record(goQuota(h, { attemptId: "q-2" }));
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.RATE_LIMITED);
+    await h.engine.resetProvider("opencode-go");
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.OK);
+  });
+});
+
+test("a quota refusal never overwrites a harder account state (out-of-credit stays out-of-credit)", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(attempt({ endpointKey: GO_EP, httpStatus: 402, attemptId: "c-402" }));
+    await h.record(goQuota(h, { attemptId: "q-after-402" }));
+    assert.equal(h.engine.providerState("opencode-go"), PROVIDER_HEALTH_STATE.OUT_OF_CREDIT);
+    assert.equal(h.engine.register.accounts["opencode-go"].state, ACCOUNT_HEALTH_STATES.OUT_OF_CREDIT);
+  });
+});
+
+test("a refused provider does not park another provider's account", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(goQuota(h));
+    assert.equal(h.engine.providerState("anthropic"), PROVIDER_HEALTH_STATE.OK);
+  });
+});
+
+test("a 429 with no quota keeps the old behaviour: the account is not held", async () => {
+  await withTmpDir("ep-health-", async (dir) => {
+    const h = makeHarness(dir);
+    await h.record(attempt({ endpointKey: GO_EP, httpStatus: 429 }));
+    assert.equal(h.engine.register.accounts["opencode-go"], undefined);
+  });
+});
+
+test("deriveProviderState: a held account reads rate-limited until its deadline and ok after", () => {
+  const held = { state: ACCOUNT_HEALTH_STATES.EXHAUSTED, until: 5000 };
+  assert.equal(deriveProviderState({ account: held, endpointStates: [], nowMs: 1000 }), PROVIDER_HEALTH_STATE.RATE_LIMITED);
+  assert.equal(deriveProviderState({ account: held, endpointStates: [], nowMs: 5000 }), PROVIDER_HEALTH_STATE.OK);
+  assert.equal(
+    deriveProviderState({ account: { ...held, state: ACCOUNT_HEALTH_STATES.OUT_OF_CREDIT }, endpointStates: [], nowMs: 9000 }),
+    PROVIDER_HEALTH_STATE.OUT_OF_CREDIT,
+  );
+});
