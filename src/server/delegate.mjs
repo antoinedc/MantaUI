@@ -2382,6 +2382,7 @@ export async function tickActivity(deps) {
           console.warn(`[delegate] activity poll failed for ${job.id}:`, e?.message ?? e);
           return;
         }
+        deps.liveness?.setLine?.(job.id, activity); // the work screens read the line from memory (never from the job store)
         const modelChanged = model !== null && model !== job.model;
         if (activity === job.activity && !modelChanged) return;
         const next = { ...job, activity, ...(modelChanged ? { model } : {}) };
@@ -8072,6 +8073,8 @@ export function createDelegateEngine(baseDeps) {
     },
     recordDeployed: (info) => deps.livenessLog?.recordDeployed(info),
     liveness,
+    /** What a running job is doing this minute, from the live index (memory only, no store read): null when it isn't live or has no line yet. */
+    liveLine: (jobId) => liveness.lineOf(jobId),
     jobViews,
     /** The raw job records (no progress reads) — the cheap read behind the read-only-job guard. */
     // Read-only callers only (the shared, frozen snapshot): anything that mutates + saves must use its own fresh `load`.

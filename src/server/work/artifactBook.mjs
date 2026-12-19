@@ -44,6 +44,7 @@ export const STATEMENTS = Object.freeze({
   markSeen: "UPDATE artifact SET seen_at=? WHERE id=? AND seen_at IS NULL",
   markDismissed: "UPDATE artifact SET dismissed_at=? WHERE id=? AND dismissed_at IS NULL",
   readyCounts: `SELECT project_slug, COUNT(*) AS n FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} GROUP BY project_slug`,
+  ofItem: "SELECT * FROM artifact WHERE item_id=? AND superseded_by IS NULL ORDER BY created_at DESC, id DESC LIMIT ?",
   readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
   projectSlugs: "WITH RECURSIVE p(slug) AS (SELECT MIN(project_slug) FROM artifact UNION ALL SELECT (SELECT MIN(project_slug) FROM artifact WHERE project_slug>p.slug) FROM p WHERE slug IS NOT NULL) SELECT slug FROM p WHERE slug IS NOT NULL",
   chipCounts: "SELECT kind, COUNT(*) AS n FROM artifact INDEXED BY artifact_chips WHERE project_slug=? AND created_at>=? AND superseded_by IS NULL GROUP BY kind",
@@ -233,6 +234,11 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     });
   }
 
+  /** The newest artifacts of one item (the task panel): one lookup by `artifact_item`, at most `limit` rows, superseded ones left out. */
+  function ofItem(itemId, limit = 10) {
+    return wireAll(handle.all(STATEMENTS.ofItem, itemId, Math.min(Math.max(1, limit | 0), 50)));
+  }
+
   const found = (id) => {
     if (typeof id !== "string" || !/^art_[0-9a-f-]{36}$/.test(id)) throw bad("Invalid artifact id");
     const r = handle.get(STATEMENTS.byId, id);
@@ -311,7 +317,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, all, get, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, all, get, ofItem, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

@@ -41,7 +41,7 @@ test("the run table and its indexes are made once, survive a restart and leave t
   const w = runWorld(t);
   const h = w.store.trackerHandle();
   const indexes = () => h.all("SELECT name FROM sqlite_master WHERE type='index' AND (name LIKE 'item_run%' OR name='item_link_ref') ORDER BY name").map((r) => r.name);
-  assert.deepEqual(indexes(), ["item_link_ref", "item_run_branch", "item_run_done", "item_run_ended", "item_run_ended_at", "item_run_item", "item_run_live", "item_run_session", "item_run_strip"]);
+  assert.deepEqual(indexes(), ["item_link_ref", "item_run_branch", "item_run_done", "item_run_ended", "item_run_ended_at", "item_run_item", "item_run_live", "item_run_session", "item_run_started", "item_run_strip"]);
   assert.ok(h.get("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='work_meta'"));
   assert.equal(h.get("PRAGMA user_version").user_version, 4);
   h.run("INSERT INTO work_meta(key,value,at) VALUES ('k','v',1)");
@@ -50,5 +50,5 @@ test("the run table and its indexes are made once, survive a restart and leave t
   const reopened = createRequestStore({ path: w.path }).trackerHandle();
   assert.equal(reopened.get("SELECT value FROM work_meta WHERE key='k'").value, "v");
   assert.equal(reopened.get("PRAGMA user_version").user_version, 4);
-  assert.equal(reopened.all("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'item_run%'").length, 8);
+  assert.equal(reopened.all("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'item_run%'").length, 9);
 });

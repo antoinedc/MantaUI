@@ -28,6 +28,10 @@ const TRIGGERS = [
   ["wait_i", "INSERT", "tracker_wait", null, OF_DISPATCH("NEW.dispatch_id")],
   ["wait_u", "UPDATE", "tracker_wait", "OLD.kind IS NOT NEW.kind OR OLD.reason IS NOT NEW.reason", OF_DISPATCH("NEW.dispatch_id")],
   ["wait_d", "DELETE", "tracker_wait", null, OF_DISPATCH("OLD.dispatch_id")],
+  // the project feed (W4) shows runs and requests too: a run's start, end and model, and a request made
+  ["run_i", "INSERT", "item_run", null, "COALESCE(NEW.project_slug,'')"],
+  ["run_u", "UPDATE", "item_run", "OLD.status IS NOT NEW.status OR OLD.model IS NOT NEW.model OR OLD.started_at IS NOT NEW.started_at OR OLD.ended_at IS NOT NEW.ended_at OR OLD.item_id IS NOT NEW.item_id OR OLD.session_id IS NOT NEW.session_id", "COALESCE(NEW.project_slug,'')"],
+  ["request_i", "INSERT", "request", null, "COALESCE(NEW.project_slug,'')"],
   ["limit_i", "INSERT", "tracker_limit", null, "COALESCE(NEW.project_slug,'')"],
   ["limit_u", "UPDATE", "tracker_limit", "OLD.resets_at IS NOT NEW.resets_at OR OLD.provider IS NOT NEW.provider OR OLD.provider_label IS NOT NEW.provider_label OR OLD.project_slug IS NOT NEW.project_slug", "COALESCE(NEW.project_slug,'')"],
   ["limit_d", "DELETE", "tracker_limit", null, "COALESCE(OLD.project_slug,'')"],

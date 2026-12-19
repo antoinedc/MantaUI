@@ -25,10 +25,38 @@ export const WORK_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS item_run_branch  ON item_run(project_slug, branch) WHERE branch IS NOT NULL;
   CREATE INDEX IF NOT EXISTS item_run_session ON item_run(session_id);
   CREATE INDEX IF NOT EXISTS item_link_ref    ON item_link(kind, ref);
+  CREATE INDEX IF NOT EXISTS item_run_started ON item_run(project_slug, started_at); -- the project feed: runs that began in a time range (W4)
+  CREATE INDEX IF NOT EXISTS request_project  ON request(project_slug, created_at);  -- the project feed: requests in a time range (W4; spec §3.3)
   CREATE TABLE IF NOT EXISTS work_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS project_mark (project_slug TEXT PRIMARY KEY, last_looked_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);`;
 
-/** Creates the run table, its indexes and `work_meta` on an open request-store handle that is already at schema 4 (it needs `item_link`). */
+/**
+ * Creates the run table, its indexes and `work_meta` on an open request-store handle that is already at schema 4 (it needs `item_link`). The project feed (W4)
+ * reads item events by their project, so `item_event` gains a nullable `project_slug` (written with each event) and the index `item_event_feed (project, kind, at)`;
+ * an existing store is altered once (no rows are rewritten).
+ */
 export function ensureWorkSchema(db) {
   db.exec(WORK_SCHEMA_SQL);
+  if (!db.prepare("PRAGMA table_info(item_event)").all().some((c) => c.name === "project_slug")) db.exec("ALTER TABLE item_event ADD COLUMN project_slug TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS item_event_feed ON item_event(project_slug, kind, at)");
+}
+
+/** The kinds of item event the project feed reads (`feedSql.mjs`). */
+export const FEED_EVENT_KINDS = Object.freeze(["shipped", "answered", "held", "created", "state-set"]);
+/** The feed's window: nothing older is ever read. */
+const FEED_WINDOW_MS = 7 * 86_400_000;
+
+/**
+ * Gives the feed's recent events the project they were written without: events of before this column existed, of a build that was rolled back to, of an item
+ * that had no project yet. Bounded to the feed's own kinds and its 7-day window, one range of `item_event_feed` per kind (`project_slug IS NULL`), so it is cheap
+ * at every boot and leaves nothing a screen could miss. Returns how many events it settled.
+ */
+export function backfillEventProjects(handle, { now = Date.now() } = {}) {
+  let settled = 0;
+  handle.tx(() => {
+    for (const kind of FEED_EVENT_KINDS) {
+      settled += Number(handle.run("UPDATE item_event SET project_slug=(SELECT project_slug FROM item WHERE id=item_event.item_id) WHERE project_slug IS NULL AND kind=? AND at>=? AND (SELECT project_slug FROM item WHERE id=item_event.item_id) IS NOT NULL", kind, now - FEED_WINDOW_MS).changes);
+    }
+  });
+  return settled;
 }

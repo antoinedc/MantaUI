@@ -1,5 +1,5 @@
 {
-  "about": "Input facts → the status sentence. Shared by the server's tests and the iOS port. `until` times are written with the formatter `(ms) => \"@\" + ms`.",
+  "about": "Input facts → the status sentence. Shared by the server's tests and the iOS port. `until` times are written with the formatter `(ms) => \"@\" + ms`. `earlierCases`: the Earlier row's two lines from `work:project`'s `earlier` (time written with `(ms) => \"@\" + ms`). `modelCases`: a `provider/model` key and the client's catalogue → the label.",
   "cases": [
     {
       "name": "quiet, nothing waiting",
@@ -311,6 +311,253 @@
         "nextUp": null
       },
       "sentence": "Nothing is running. 2 tasks couldn’t start."
+    }
+  ],
+  "earlierCases": [
+    {
+      "name": "nothing since the last look: no row",
+      "earlier": null,
+      "lines": null
+    },
+    {
+      "name": "round 6 example: shipped, checks, decisions, a failure that then passed",
+      "earlier": {
+        "since": 1000,
+        "counts": {
+          "shipped": 4,
+          "checks": 2,
+          "decisions": 2,
+          "failed": 1,
+          "failedThenPassed": 1
+        },
+        "names": {
+          "kind": "shipped",
+          "items": [
+            {
+              "itemId": "itm_205",
+              "number": 205,
+              "title": "split words in PDFs"
+            },
+            {
+              "itemId": "itm_148",
+              "number": 148,
+              "title": "“waiting” label"
+            },
+            {
+              "itemId": "itm_82",
+              "number": 82,
+              "title": "Google matching"
+            },
+            {
+              "itemId": "itm_84",
+              "number": 84,
+              "title": "Google matching"
+            }
+          ],
+          "more": 0
+        },
+        "total": 20
+      },
+      "lines": {
+        "line1": "Since @1000 · 4 shipped · 2 checks ran · 2 decisions · 1 didn’t finish, then passed",
+        "line2": "Shipped #205 split words in PDFs, #148 “waiting” label, #82 Google matching, #84 Google matching"
+      }
+    },
+    {
+      "name": "a kind with nothing in it is left out; one of each reads singular; names end with and N more",
+      "earlier": {
+        "since": 5,
+        "counts": {
+          "checks": 1,
+          "decisions": 1
+        },
+        "names": {
+          "kind": "checks",
+          "items": [
+            {
+              "itemId": "itm_9",
+              "number": 9,
+              "title": "Nightly look"
+            }
+          ],
+          "more": 3
+        },
+        "total": 9
+      },
+      "lines": {
+        "line1": "Since @5 · 1 check ran · 1 decision",
+        "line2": "Checks ran #9 Nightly look, and 3 more"
+      }
+    },
+    {
+      "name": "failures only, some of them passed later",
+      "earlier": {
+        "since": 7,
+        "counts": {
+          "failed": 3,
+          "failedThenPassed": 2
+        },
+        "names": {
+          "kind": "failed",
+          "items": [
+            {
+              "itemId": "itm_3",
+              "number": 3,
+              "title": "Build"
+            },
+            {
+              "itemId": "itm_4",
+              "number": 4,
+              "title": "Deploy"
+            }
+          ],
+          "more": 1
+        },
+        "total": 6
+      },
+      "lines": {
+        "line1": "Since @7 · 3 didn’t finish, 2 then passed",
+        "line2": "Didn’t finish #3 Build, #4 Deploy, and 1 more"
+      }
+    },
+    {
+      "name": "decisions are the largest kind",
+      "earlier": {
+        "since": 8,
+        "counts": {
+          "decisions": 2
+        },
+        "names": {
+          "kind": "decisions",
+          "items": [
+            {
+              "itemId": "itm_1",
+              "number": 1,
+              "title": "Pick a colour"
+            }
+          ],
+          "more": 1
+        },
+        "total": 2
+      },
+      "lines": {
+        "line1": "Since @8 · 2 decisions",
+        "line2": "Decided #1 Pick a colour, and 1 more"
+      }
+    },
+    {
+      "name": "events but none of the counted kinds: the first line says how many",
+      "earlier": {
+        "since": 9,
+        "counts": {},
+        "names": null,
+        "total": 3
+      },
+      "lines": {
+        "line1": "Since @9 · 3 events",
+        "line2": null
+      }
+    },
+    {
+      "name": "an item with no number is named by its title alone",
+      "earlier": {
+        "since": 2,
+        "counts": {
+          "shipped": 1
+        },
+        "names": {
+          "kind": "shipped",
+          "items": [
+            {
+              "itemId": "itm_x",
+              "number": null,
+              "title": "Loose end"
+            }
+          ],
+          "more": 0
+        },
+        "total": 1
+      },
+      "lines": {
+        "line1": "Since @2 · 1 shipped",
+        "line2": "Shipped Loose end"
+      }
+    },
+    {
+      "name": "a kind sent with a zero count is left out as well",
+      "earlier": {
+        "since": 3,
+        "counts": {
+          "shipped": 0,
+          "checks": 0,
+          "decisions": 1,
+          "failed": 0,
+          "failedThenPassed": 0
+        },
+        "names": {
+          "kind": "decisions",
+          "items": [
+            {
+              "itemId": "itm_1",
+              "number": 1,
+              "title": "Pick"
+            }
+          ],
+          "more": 0
+        },
+        "total": 1
+      },
+      "lines": {
+        "line1": "Since @3 · 1 decision",
+        "line2": "Decided #1 Pick"
+      }
+    }
+  ],
+  "modelCases": [
+    {
+      "name": "a key the catalogue names (a Map or an object by key)",
+      "key": "anthropic/claude-sonnet-5-5",
+      "catalogue": {
+        "anthropic/claude-sonnet-5-5": "Sonnet 5.5"
+      },
+      "label": "Sonnet 5.5"
+    },
+    {
+      "name": "a list of entries with an id",
+      "key": "openai/gpt-6.2-sol",
+      "catalogue": [
+        {
+          "id": "openai/gpt-6.2-sol",
+          "name": "GPT-6.2 Sol"
+        }
+      ],
+      "label": "GPT-6.2 Sol"
+    },
+    {
+      "name": "no model is Auto",
+      "key": null,
+      "catalogue": {},
+      "label": "Auto"
+    },
+    {
+      "name": "an empty key is Auto",
+      "key": "",
+      "catalogue": {},
+      "label": "Auto"
+    },
+    {
+      "name": "a key the catalogue doesn't know shows the model part as it is",
+      "key": "google/gemini-9",
+      "catalogue": {
+        "anthropic/x": "X"
+      },
+      "label": "gemini-9"
+    },
+    {
+      "name": "no catalogue at all",
+      "key": "xai/grok-5",
+      "catalogue": null,
+      "label": "grok-5"
     }
   ]
 }

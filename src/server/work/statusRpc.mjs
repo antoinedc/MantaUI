@@ -5,7 +5,7 @@
 import { raiseMark } from "./projectMark.mjs";
 
 const UNAVAILABLE = "Couldn't load your projects. Try again";
-const SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+export const SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
 /** A refusal with a safe human sentence (rpc sends `rpcStatus` and the message to the client as is). */
 export class WorkError extends Error {

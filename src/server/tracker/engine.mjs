@@ -200,7 +200,7 @@ export function createTrackerEngine({
     run("UPDATE item SET deadline_at=?, chase_count=?, updated_at=? WHERE id=?", deadline, progress ? 0 : i.chase_count, now(), itemId);
   }
   function event(itemId, kind, actor, data = {}, cause = null) {
-    const { lastInsertRowid } = run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at) VALUES (?,?,?,?,?,?)", itemId, kind, json(actor), cause, json(data), now());
+    const { lastInsertRowid } = run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at,project_slug) VALUES (?,?,?,?,?,?,(SELECT project_slug FROM item WHERE id=?))", itemId, kind, json(actor), cause, json(data), now(), itemId); // (the project rides along: the work feed reads events by it)
     // the user's answer is progress too: it restarts the item's deadline and the chase count, so an answered item is not held "stuck" by the next chase
     touch(itemId, (PROGRESS_EVENTS.has(kind) || (kind === "answered" && actor?.kind === "you")) && !data.noop);
     return Number(lastInsertRowid);
@@ -893,6 +893,7 @@ export function createTrackerEngine({
     const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE project_slug=?", project).n);
     if (get("SELECT 1 AS x FROM item WHERE project_slug=? AND dedupe_key=? AND state_category IN ('open','active')", project, target.dedupe_key)) fail("INVALID", "The project already has an open item like this one. Merge them instead");
     run("UPDATE item SET project_slug=?, number=?, sort_due_at=? WHERE id=?", project, number, now(), target.id);
+    run("UPDATE item_event SET project_slug=? WHERE item_id=?", project, target.id); // the events it already has belong to its project now
     run("UPDATE tracker_note SET told_at=COALESCE(told_at,?) WHERE key=?", now(), `unplaced:${target.id}`);
     run("UPDATE item SET held=NULL WHERE id=? AND json_extract(held,'$.reason')='no-project'", target.id);
     event(target.id, "project-set", actor, { project });

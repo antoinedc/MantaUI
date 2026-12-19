@@ -51,3 +51,56 @@ export function statusSentence(facts, fmt = (ms) => defaultTimeFormat(ms)) {
   if (nextUp && allWaits.length === 0) parts.push(`Next up: #${nextUp.number} ${nextUp.title}.`);
   return parts.join(" ");
 }
+
+/** A time of day as the system locale writes it ("21:40" in en-GB): the Earlier row says when "since" was. */
+export function defaultClockFormat(ms, locale) {
+  return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(ms);
+}
+
+/**
+ * @typedef {{ since: number, counts: { shipped?: number, checks?: number, decisions?: number, failed?: number, failedThenPassed?: number },
+ *   names: { kind: "shipped" | "checks" | "decisions" | "failed", items: Array<{ number: number | null, title: string }>, more: number } | null, total: number }} Earlier
+ */
+const NAMES_LABEL = Object.freeze({ shipped: "Shipped", checks: "Checks ran", decisions: "Decided", failed: "Didn’t finish" });
+
+/**
+ * The Earlier summary row's two lines from `work:project`'s `earlier` (round 6 §2): line 1 counts, line 2 names the items of the largest kind and ends with
+ * "and N more". A kind with a zero count is left out; with nothing to count the first line says how many events there were. `null` (nothing since the last
+ * look) is no row.
+ * @param {Earlier | null | undefined} earlier
+ * @param {(ms: number) => string} [fmt] how the time of day is written (the client's locale)
+ * @returns {{ line1: string, line2: string | null } | null}
+ */
+export function earlierLines(earlier, fmt = (ms) => defaultClockFormat(ms)) {
+  if (!earlier) return null;
+  const c = earlier.counts ?? {};
+  const parts = [`Since ${fmt(earlier.since)}`];
+  if (c.shipped > 0) parts.push(`${c.shipped} shipped`);
+  if (c.checks > 0) parts.push(`${c.checks} ${c.checks === 1 ? "check" : "checks"} ran`);
+  if (c.decisions > 0) parts.push(`${c.decisions} ${c.decisions === 1 ? "decision" : "decisions"}`);
+  if (c.failed > 0) {
+    const passed = c.failedThenPassed > 0 ? (c.failedThenPassed >= c.failed ? ", then passed" : `, ${c.failedThenPassed} then passed`) : "";
+    parts.push(`${c.failed} didn’t finish${passed}`);
+  }
+  if (parts.length === 1 && earlier.total > 0) parts.push(`${earlier.total} ${earlier.total === 1 ? "event" : "events"}`);
+  const n = earlier.names;
+  const line2 = n && n.items.length > 0
+    ? `${NAMES_LABEL[n.kind] ?? "Items"} ${n.items.map((i) => `${i.number != null ? `#${i.number} ` : ""}${i.title}`).join(", ")}${n.more > 0 ? `, and ${n.more} more` : ""}`
+    : null;
+  return { line1: parts.join(" · "), line2 };
+}
+
+/**
+ * The name of a `provider/model` key as the client's model catalogue gives it (a Map, an object by key, or a list of `{ id | key, name }`). A task with no model
+ * is on Auto. A key the catalogue doesn't know shows its model part as it is: no name is guessed.
+ * @param {string | null | undefined} key
+ * @param {Map<string, string> | Record<string, string> | Array<{ id?: string, key?: string, name: string }> | null} [catalogue]
+ */
+export function modelLabel(key, catalogue = null) {
+  if (typeof key !== "string" || key === "") return "Auto";
+  const named = catalogue instanceof Map ? catalogue.get(key)
+    : Array.isArray(catalogue) ? catalogue.find((m) => (m.id ?? m.key) === key)?.name
+    : catalogue?.[key];
+  if (typeof named === "string" && named) return named;
+  return key.includes("/") ? key.slice(key.indexOf("/") + 1) : key;
+}

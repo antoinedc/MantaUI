@@ -118,6 +118,8 @@ import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs
 import { createArtifactWork } from "./work/wiring.mjs";
 import { openPullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
 import { createContextWork } from "./work/contextWiring.mjs";
+import { createBoxWorkFeed } from "./work/feedWiring.mjs";
+import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import {
@@ -3358,6 +3360,19 @@ startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS,
 const contextWork = createContextWork({ store: requestsEngine.store, runner: knowledgeRunner, scanner: createSecretScanner(), publish: BUS_PUBLISH_DEPS.publish });
 startPoller(() => contextWork.text.pass(), { intervalMs: 60_000, label: "context-text", immediate: false });
 startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "context-text-prune", immediate: false });
+// the project feed (work modes W4): Earlier / Now / Next, the activity page and the task panel, read from the request store's indexes; the activity line,
+// the routines' next runs and the agents' configured models come from memory (cached a minute), never from the job store or routines.json per request
+try { const settled = backfillEventProjects(requestsEngine.store.trackerHandle()); if (settled) console.log(`[work] gave ${settled} recent item events their project`); } catch (e) { console.warn("[work] couldn't settle the recent item events' projects; the feed may miss some until the next boot:", e?.message ?? e); }
+const workFeed = createBoxWorkFeed({
+  store: requestsEngine.store,
+  versions: workVersions,
+  statusReads: workStatusReads,
+  artifacts: artifactWork.book,
+  liveLine: (jobId) => delegateEngine.liveLine(jobId),
+  scheduledWork: () => routinesEngine.scheduledWork(),
+  projectOfDirectory: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory)) ?? null,
+  listAgents: () => agentsEngine.list(),
+});
 const requestArtifacts = registerRequestArtifacts({
   recorder: artifactWork.recorder, deliver: artifactWork.deliver,
   service: requestsEngine, oc, authEngine, getBaseUrl: publicBaseUrl,
@@ -3378,6 +3393,7 @@ rpcHandlers = buildHandlers({
   agents: agentsEngine,
   requests: requestsEngine,
   artifactBook: artifactWork.book,
+  workFeed,
   workStatus,
   readNeedsYou: () => needsYouMemo.get(),
   topics: topicsEngine,
