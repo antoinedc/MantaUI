@@ -10,6 +10,10 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
+import { openFixture } from "./work/artifactFixture.mjs";
+import { createRoutineReports } from "./work/routineReports.mjs";
+import { createRoutineFailures } from "./work/routineFailures.mjs";
+import { createRunLookup } from "./work/runLookup.mjs";
 import {
   createRoutinesEngine,
   startRoutinesPoller,
@@ -325,6 +329,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
             if (w.pickedUpThrows) throw new Error("the work store isn't ready yet");
             return w.pickedUp.get(run.id) ?? null;
           },
+          ...(typeof delivery === "object" ? delivery : {}), // (the real artifact book and work store, in the end-to-end test)
         }
       : {}),
     ...(projectFolders
@@ -3748,4 +3753,29 @@ test("S2 a box without the work store still counts from the routines store alone
   const { w, run } = await jobRun(); // (no failurePickedUp dep)
   await w.endJob(run.id, { status: "failed", error: "boom" });
   assert.equal((await w.engine.summary()).failedUnpicked, 1);
+});
+
+test("S2 end to end on a real artifact book and request store: a filed report is Ready for the project and opens as the report; a failed run counts until its item is picked up", async () => {
+  const fx = openFixture({ now: () => at(9, 5) });
+  try {
+    const bodies = new Map();
+    const reports = createRoutineReports({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), writeBody: async (id, text) => void bodies.set(id, text), removeBody: async (id) => void bodies.delete(id), now: () => at(9, 5) });
+    const failures = createRoutineFailures({ handle: fx.handle });
+    const { w, r, run } = await jobRun({}, { delivery: { deliverReport: (a) => reports.deliver(a), failurePickedUp: (x) => failures.pickedUpReason(x.jobId) } });
+    await endWithItems(w, run, [item("a")]);
+    const ready = fx.book.ready({ project: "ronda" });
+    assert.deepEqual(ready.rows.map((x) => [x.kind, x.title, x.ready, x.action]), [["report", "Signups up 18%", true, "read"]]);
+    assert.equal(ready.counts.total, 1);
+    assert.equal([...bodies.values()][0], "Two campaigns.\n\n- a\n- b");
+    // a failed run, with an item the work store knows: picked up once the item has a newer run
+    const failed = await nextJobRun(w, r);
+    await w.endJob(failed.id, { status: "failed", error: "boom" });
+    const itemId = fx.addItem({ project: "ronda" });
+    fx.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,ended_at) VALUES (?,?,?,?,?,?,?,?,?)", failed.jobId, itemId, "ronda", "routine", "filed", "Digest", "failed", at(9, 0), at(9, 1));
+    assert.equal((await w.engine.summary()).failedUnpicked, 1);
+    fx.handle.run("UPDATE item SET held=? WHERE id=?", "waiting for the founder", itemId);
+    assert.equal((await w.engine.summary()).failedUnpicked, 0);
+  } finally {
+    fx.close();
+  }
 });
