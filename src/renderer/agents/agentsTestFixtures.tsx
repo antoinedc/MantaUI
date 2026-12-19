@@ -4,7 +4,8 @@ import { act } from "react";
 import { expect } from "vitest";
 import type { AgentChange } from "../../shared/types";
 import { afterEach, beforeEach, vi, type Mock } from "vitest";
-import { resetStore, type Harness } from "../testHarness";
+import { resetStore, mount, type Harness } from "../testHarness";
+import { AgentProfile } from "./AgentProfile";
 
 /** An applied update of @seo by the Architect; each test overrides what it cares about. */
 export const changeRecord = (over: Partial<AgentChange> = {}): AgentChange => ({
@@ -70,4 +71,18 @@ export function useHarnessLifecycle(): { // eslint-disable-next-line @typescript
       return h;
     },
   };
+}
+
+/** The agent page mounted and read (two flushes), and the handles its tests use over the harness `h` (a getter: the test reassigns it). */
+export async function mountProfile(slug: string, onBack: () => void): Promise<Harness> {
+  const h = mount(<AgentProfile slug={slug} onBack={onBack} />);
+  await h.flush();
+  await h.flush();
+  return h;
+}
+export function profileDom(h: () => Harness | null) {
+  const q = (sel: string) => h()!.container.querySelector<HTMLElement>(sel);
+  const qa = (sel: string) => [...h()!.container.querySelectorAll<HTMLElement>(sel)];
+  const click = (el: Element | null | undefined) => clickEl(h()!, el);
+  return { q, qa, click };
 }

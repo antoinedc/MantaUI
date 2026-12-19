@@ -32,7 +32,7 @@ export const resetTranscriptMotion = (): void => {
 };
 
 /** Props for a bare `<Transcript>` over `messages`, which the caller has had annotated as the box would (`viewed`, in the test file: only tests may import the stamper). */
-export function transcriptProps(messages: OpencodeMessage[], running = false): TranscriptProps {
+export function transcriptProps(messages: OpencodeMessage[], running = false, over: Partial<TranscriptProps> = {}): TranscriptProps {
   return {
     messages,
     virtuosoRef: createRef<VirtuosoHandle>(),
@@ -62,6 +62,7 @@ export function transcriptProps(messages: OpencodeMessage[], running = false): T
     onRejectQuestion: () => {},
     motionStateRef,
     rowLocatorRef: { current: null },
+    ...over,
   };
 }
 

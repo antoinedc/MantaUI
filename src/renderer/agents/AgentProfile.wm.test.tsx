@@ -7,9 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentInfo, AgentProfile as Profile } from "../../shared/types";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { useStore } from "../store";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
-import { AgentProfile } from "./AgentProfile";
-import { buttonIn, clickEl } from "./agentsTestFixtures";
+import { installMockApi, resetStore, type Harness, type MockApi } from "../testHarness";
+import { buttonIn, mountProfile, profileDom } from "./agentsTestFixtures";
 
 const typeIn = vi.hoisted(() => vi.fn<(lead: string, text: string) => Promise<void>>());
 vi.mock("../work/updateAgent", async (importOriginal) => ({ ...(await importOriginal<typeof import("../work/updateAgent")>()), openMantaWith: typeIn }));
@@ -53,14 +52,10 @@ describe("AgentProfile in the new shell", () => {
       },
       { absent },
     ));
-    h = mount(<AgentProfile slug={slug} onBack={onBack} />);
-    await h.flush();
-    await h.flush();
+    h = await mountProfile(slug, onBack);
   }
-  const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
+  const { q, qa, click } = profileDom(() => h);
   const btn = (text: string) => buttonIn(h!.container, text);
-  const click = (el: Element | null | undefined) => clickEl(h!, el);
   const tab = (name: string) => qa('[role="tab"]').find((t) => (t.textContent ?? "").startsWith(name))!;
 
   it("the top bar says Team / Dev, and Team goes back to the Team page", async () => {

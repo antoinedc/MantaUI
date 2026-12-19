@@ -8,9 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import type { AgentChange, AgentFleet, AgentInfo, AgentProfile as Profile } from "../../shared/types";
 import { resetPackageAgentsForTest } from "../packageAgents";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
-import { AgentProfile } from "./AgentProfile";
-import { buttonIn, changeRecord, clickEl } from "./agentsTestFixtures";
+import { installMockApi, resetStore, type Harness, type MockApi } from "../testHarness";
+import { buttonIn, changeRecord, mountProfile, profileDom } from "./agentsTestFixtures";
 
 const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -88,14 +87,10 @@ describe("AgentProfile", () => {
       agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { learn_preference: "tell" } }),
       ...overrides,
     }));
-    h = mount(<AgentProfile slug={slug} onBack={onBack} />);
-    await h.flush();
-    await h.flush();
+    h = await mountProfile(slug, onBack);
   }
-  const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
+  const { q, qa, click } = profileDom(() => h);
   const btn = (text: string, scope: ParentNode = h!.container) => buttonIn(scope, text, true);
-  const click = (el: Element | null | undefined) => clickEl(h!, el);
   const tab = (name: string) => qa('[role="tab"]').find((t) => (t.textContent ?? "").startsWith(name))!;
   const panel = (name: string) => qa('[role="tabpanel"]').find((p) => p.getAttribute("aria-labelledby") === tab(name).id)!;
 

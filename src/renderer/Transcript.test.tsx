@@ -21,22 +21,15 @@
 // message sequence ChatPanel produces.
 
 import { describe, it, expect, afterEach } from "vitest";
-import { act, createRef } from "react";
-import type { VirtuosoHandle } from "react-virtuoso";
+import { act } from "react";
 import { mount, installMockApi, type Harness } from "./testHarness";
 import { resetGroupExpansion } from "./toolGroupExpansion";
 import { Transcript, TranscriptList, type TranscriptProps } from "./Transcript";
 import { TRANSCRIPT_TAIL_LIMIT } from "./hooks/useTranscriptState";
 import type { OpencodeMessage } from "../shared/types";
-import type { EntryMotionState } from "./chatUtils";
 import { viewed } from "./testRunViews";
+import { resetTranscriptMotion, transcriptProps } from "./work/conversationTestSupport";
 
-// Mirrors ChatPanel's SINGLE `motionStateRef`: one ref per mounted transcript.
-// `open()` resets it so each opened session starts a fresh gate; `render()`
-// reuses it so the gate persists across the re-render storm of a live turn
-// (the prime/sticky contract). Passing a fresh object per re-render would
-// reset the gate and break the sticky/prime assertions.
-let motionStateRef: React.MutableRefObject<EntryMotionState | null> = { current: null };
 // Transcript re-points this on every render; shared across tests, never replaced.
 const rowLocatorRef: NonNullable<TranscriptProps["rowLocatorRef"]> = { current: null };
 
@@ -48,46 +41,8 @@ function msg(id: string, role: "user" | "assistant", text: string): OpencodeMess
 }
 
 
-function props(messages: OpencodeMessage[], running = false): TranscriptProps {
-  return {
-    // What the box sends for these messages: run ids + wording stamped by the box's own module.
-    messages: viewed(messages, { running }),
-    virtuosoRef: createRef<VirtuosoHandle>(),
-    sessionId: "s1",
-    setMessages: () => {},
-    loadedAllRef: { current: false },
-    scrollerElRef: { current: null },
-    followingRef: { current: true },
-    onFollowingChange: () => {},
-    taskContextValue: {
-      childMessages: new Map(),
-      liveChildStatus: new Map(),
-      expandedTasks: new Set(),
-      toggleTask: () => {},
-    } as unknown as TranscriptProps["taskContextValue"],
-    showThinking: false,
-    running,
-    liveTurn: null,
-    progress: null,
-    // Entry-motion tests assume the panel is being watched (a hidden panel
-    // never animates — that is the session-switch fix).
-    isActive: true,
-    activeTodos: null,
-    questions: [],
-    turnInfo: new Map(),
-    finishByMessageId: new Map(),
-    userCommandInfo: new Map(),
-    voiceNoteByMessageId: new Map(),
-    mediaByMessageId: new Map(),
-    widgetsByMessageId: new Map(),
-    pendingVoiceNote: null,
-    onRetryVoiceNote: () => {},
-    onReplyQuestion: () => {},
-    onRejectQuestion: () => {},
-    motionStateRef,
-    rowLocatorRef,
-  };
-}
+/** A transcript over `messages` as the box stamps them (run ids and wording from its own module), entry motion gated by the shared ref. */
+const props = (messages: OpencodeMessage[], running = false): TranscriptProps => transcriptProps(viewed(messages, { running }), running, { rowLocatorRef });
 
 // `data-motion` is the framer-motion gate hook: "bubble" on a live user
 // bubble, "part" on a live assistant part (tool card, streaming text). Absent
@@ -102,7 +57,7 @@ const OPTIMISTIC = msg("optimistic-user-1", "user", "new");
 
 /** Mount an opened session, i.e. everything here counts as history. */
 function open(messages: OpencodeMessage[] = HISTORY): Harness {
-  motionStateRef = { current: null };
+  resetTranscriptMotion();
   return mount(<Transcript {...props(messages)} />);
 }
 
@@ -244,7 +199,7 @@ describe("Transcript follow state", () => {
     const scrollerElRef: React.MutableRefObject<HTMLElement | null> = { current: null };
     const followingRef = { current: true };
     const changes: boolean[] = [];
-    motionStateRef = { current: null };
+    resetTranscriptMotion();
     const h = mount(
       <Transcript
         {...props(HISTORY)}
@@ -515,7 +470,7 @@ describe("Transcript collapsed tool activity", () => {
 
 
   it("while the turn runs, the tail run is NOT drawn inline — the working line shows it", () => {
-    motionStateRef = { current: null };
+    resetTranscriptMotion();
     const running = [
       msg("u1", "user", "go"),
       asst("a1", [text("a1t", "a1", "Looking."), read("a1r", "a1", "a.ts")]),
@@ -540,7 +495,7 @@ describe("Transcript collapsed tool activity", () => {
 
 
   it("publishes a locator that maps absorbed messages onto the row that draws them", () => {
-    motionStateRef = { current: null };
+    resetTranscriptMotion();
     h = mount(<Transcript {...props(FINISHED)} />);
     const locate = rowLocatorRef.current!;
     expect(locate).toBeTypeOf("function");
@@ -554,7 +509,7 @@ describe("Transcript collapsed tool activity", () => {
   });
 
   it("the locator follows the live layout: a tail run in the working line maps to the last row", () => {
-    motionStateRef = { current: null };
+    resetTranscriptMotion();
     const running = runningTail();
     h = mount(<Transcript {...props(running, true)} />);
     expect(rowLocatorRef.current!("a2")).toEqual({ index: 1, rowId: "a1" });

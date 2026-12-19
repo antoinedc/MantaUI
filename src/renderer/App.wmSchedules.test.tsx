@@ -1,41 +1,30 @@
 // @vitest-environment jsdom
 //
-// P8, the sidebar and the page: with the work-modes layout on, Schedules opens the new Schedules page, its badge is the box's `failedUnpicked` (A8.2) and today's needs-you and unread badges of Routines
-// are not drawn; with the layout off Schedules is today's Routines pane, badges and all. Drives the real <App/>, like App.wmTeam.test.tsx.
+// P8, the sidebar and the page: Schedules opens the Schedules page, its badge is the box's `failedUnpicked` (A8.2) and the old needs-you and unread badges of Routines are not drawn.
+// Drives the real <App/>, like App.wmTeam.test.tsx.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import type { RoutinesSummary } from "../shared/routines";
-import { installCanvasStub, installMockApi, installDialogPolyfill, mount, resetStore, type Harness } from "./testHarness";
+import { installCanvasStub, installMockApi, mount, type Harness } from "./testHarness";
 import { useStore } from "./store";
+import { appDom, prepareApp } from "./work/appTestSupport";
 import { countsData, homeData } from "./work/homeFixtures";
 import { schedulesFixture } from "./work/schedulesFixtures";
-import { resetPackageAgentsForTest } from "./packageAgents";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).__MANTA_CHANNEL__ = "prod";
 installCanvasStub();
 const { App } = await import("./App");
 
-const VALID_BOX = "7f3a9c1e0b8d4a62f1c9e5b7d0a4f8c2";
 
 describe("App — Schedules (P8)", () => {
   let h: Harness | null = null;
 
-  beforeEach(() => {
-    installDialogPolyfill();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (window as any).__mantaPreload = null;
-    resetPackageAgentsForTest();
-    resetStore();
-    act(() => {
-      useStore.setState({ loaded: true, onboardingForced: false, serverUrl: `https://${VALID_BOX}.boxes.mantaui.com`, boxId: VALID_BOX, boxToken: VALID_BOX, projects: [{ tmuxSession: "envie", defaultCwd: "/x", attached: false, windows: [] }] as never, activeProjectName: null, activeWindowByProject: {} });
-    });
-  });
+  beforeEach(prepareApp);
   afterEach(() => {
     h?.unmount();
     h = null;
-    window.history.replaceState({}, "", "/");
   });
 
   const mountApp = async (summary: RoutinesSummary = { ...schedulesFixture().summary, needsYou: 2, unread: 4 }) => {
@@ -53,13 +42,7 @@ describe("App — Schedules (P8)", () => {
     h = mount(<App />);
     for (let i = 0; i < 4; i++) await h.flush();
   };
-  const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const press = async (el: HTMLElement) => {
-    await act(async () => void el.click());
-    await h!.flush();
-    await h!.flush();
-  };
-  const rail = (label: RegExp) => [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].find((b) => label.test(b.textContent ?? ""))!;
+  const { q, press, rail } = appDom(() => h);
 
   it("A8.2 the Schedules badge is the box's failed-and-unpicked count; the old needs-you and unread counts are not drawn", async () => {
     await mountApp(); // the summary also says 2 need you and 4 are unread

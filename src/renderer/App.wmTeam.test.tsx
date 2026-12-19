@@ -1,40 +1,26 @@
 // @vitest-environment jsdom
 //
-// P7, the sidebar: with the work-modes layout on, the Team row opens the new Team page (not today's Fleet), an agent's name opens the new agent page, and with the layout off Team is today's
-// Fleet. Drives the real <App/>, like App.test.tsx.
+// P7, the sidebar: the Team row opens the Team page, and an agent's name opens its page, which goes back to Team. Drives the real <App/>, like App.test.tsx.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act } from "react";
-import { installCanvasStub, installMockApi, installDialogPolyfill, mount, resetStore, type Harness } from "./testHarness";
-import { useStore } from "./store";
+import { installCanvasStub, installMockApi, mount, type Harness } from "./testHarness";
+import { appDom, prepareApp } from "./work/appTestSupport";
 import { countsData, homeData } from "./work/homeFixtures";
-import { resetPackageAgentsForTest } from "./packageAgents";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).__MANTA_CHANNEL__ = "prod";
 installCanvasStub();
 const { App } = await import("./App");
 
-const VALID_BOX = "7f3a9c1e0b8d4a62f1c9e5b7d0a4f8c2";
 const agent = (slug: string, name: string, role = "specialist") => ({ slug, name, role, description: `${name} works.`, isolation: "none", model: null, color: "#2f6bd8", builtIn: true, useWhen: null, notFor: null, notice: null, seats: [] });
 
 describe("App — the Team row (P7)", () => {
   let h: Harness | null = null;
 
-  beforeEach(() => {
-    installDialogPolyfill();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (window as any).__mantaPreload = null;
-    resetPackageAgentsForTest();
-    resetStore();
-    act(() => {
-      useStore.setState({ loaded: true, onboardingForced: false, serverUrl: `https://${VALID_BOX}.boxes.mantaui.com`, boxId: VALID_BOX, boxToken: VALID_BOX, projects: [{ tmuxSession: "envie", defaultCwd: "/x", attached: false, windows: [] }] as never, activeProjectName: null, activeWindowByProject: {} });
-    });
-  });
+  beforeEach(prepareApp);
   afterEach(() => {
     h?.unmount();
     h = null;
-    window.history.replaceState({}, "", "/");
   });
 
   const mountApp = async () => {
@@ -52,13 +38,7 @@ describe("App — the Team row (P7)", () => {
     await h.flush();
     await h.flush();
   };
-  const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const press = async (el: HTMLElement) => {
-    await act(async () => void el.click());
-    await h!.flush();
-    await h!.flush();
-  };
-  const rail = (label: RegExp) => [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].find((b) => label.test(b.textContent ?? ""))!;
+  const { q, press, rail } = appDom(() => h);
 
   it("Team opens the new Team page, and an agent's name opens the new agent page, which goes back to Team", async () => {
     await mountApp();
