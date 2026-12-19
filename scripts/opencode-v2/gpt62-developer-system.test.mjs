@@ -412,4 +412,224 @@ describe("the request hook", () => {
       });
     }
   });
+  // ── the endpoint refuses the rewritten body (tracker #35): resend the original once, then pause the rewrite for an hour ──────
+  describe("fallback: the endpoint refuses the rewritten body", { skip: !HAS_ZSTD }, () => {
+    const refusal = (status = 400) => new Response(JSON.stringify({ detail: "Instructions are not valid" }), { status, headers: { "content-type": "application/json" } });
+    const ok = (tag = "ok") => new Response(JSON.stringify({ tag }), { status: 200 });
+    /** An exchange with a recording `send` that answers from a queue, a movable clock and a log capture. */
+    const rig = (answer, env, queue = []) => {
+      const sends = [];
+      const logs = [];
+      const clock = { t: Date.now() };
+      const ex = make(answer, env, {
+        send: async (request) => (sends.push(request), queue.shift() ?? ok()),
+        now: () => clock.t,
+        log: (tag, f) => logs.push([tag, f]),
+      });
+      const lines = (tag) => logs.filter(([t]) => t === tag).map(([, f]) => f);
+      return { ex, sends, logs, clock, lines };
+    };
+    /** Run the request hook, then the response hook with `response`. Returns the event (its `response` is what OpenCode gets). */
+    const exchangeOnce = async (ex, request, response, extra = {}) => {
+      const event = await run(ex, request, extra);
+      const sentRequest = event.request;
+      event.response = response;
+      await ex.onResponse(event);
+      return { event, sentRequest };
+    };
+    const originalBytes = async () => await wireBytes(codexRequest(CODEX_BODY));
+    // zstd output is deterministic for the same input, so the bytes OpenCode built can be rebuilt for comparison
+    const sameBytes = (a, b) => assert.deepEqual(Array.from(a), Array.from(b));
+
+    test("live login: 400 → exactly one more request carrying the original wire bytes; the caller gets its 200; the next request is not rewritten; an hour later it is again", async () => {
+      const r = rig(null, ON, [ok("second")]);
+      const original = codexRequest(CODEX_BODY);
+      const wire = await wireBytes(original);
+      const { event, sentRequest } = await exchangeOnce(r.ex, original, refusal(400));
+      assert.notEqual(sentRequest, original, "the first request was the rewritten one");
+      assert.equal(developerText(await bodyOf(sentRequest)), CODEX_BODY.instructions);
+      assert.equal(r.sends.length, 1);
+      sameBytes(await wireBytes(r.sends[0]), wire);
+      assert.equal(r.sends[0].url, CODEX_URL);
+      assert.equal(r.sends[0].method, "POST");
+      assert.equal(r.sends[0].headers.get("authorization"), "Bearer opencode-own");
+      assert.equal(r.sends[0].headers.get("content-encoding"), "zstd");
+      assert.equal(r.sends[0].headers.get("content-length"), null);
+      assert.equal(event.response.status, 200);
+      assert.deepEqual(await event.response.json(), { tag: "second" });
+      const fb = r.lines("system_as_developer_fallback");
+      assert.equal(fb.length, 1);
+      assert.deepEqual(fb[0], { provider: "codex", via: "live", sessionID: "s1", model: "gpt-6.2-sol", status: 400, fallbackStatus: 200 });
+      const paused = r.lines("system_as_developer_paused");
+      assert.equal(paused.length, 1);
+      assert.equal(paused[0].until, new Date(r.clock.t + 60 * 60_000).toISOString());
+
+      // paused: the next GPT-6.2 request goes out exactly as OpenCode built it
+      const next = codexRequest(CODEX_BODY);
+      assert.equal((await run(r.ex, next)).request, next);
+      // 59 minutes later: still paused. Past the hour: rewritten again.
+      r.clock.t += 59 * 60_000;
+      const still = codexRequest(CODEX_BODY);
+      assert.equal((await run(r.ex, still)).request, still);
+      r.clock.t += 2 * 60_000;
+      const again = await run(r.ex, codexRequest(CODEX_BODY));
+      assert.equal(developerText(await bodyOf(again.request)), CODEX_BODY.instructions);
+    });
+
+    test("one resend per request, ever: the same request answered 400 again is not resent; its map entry is gone", async () => {
+      const r = rig(null, ON);
+      const { event, sentRequest } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), refusal(400));
+      assert.equal(r.sends.length, 1);
+      event.request = sentRequest;
+      event.response = refusal(400);
+      await r.ex.onResponse(event);
+      assert.equal(r.sends.length, 1);
+      assert.equal(event.response.status, 400, "left untouched");
+    });
+
+    test("422 is treated like 400", async () => {
+      const r = rig(null, ON);
+      const { event } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), refusal(422));
+      assert.equal(r.sends.length, 1);
+      assert.equal(event.response.status, 200);
+      assert.equal(r.lines("system_as_developer_fallback")[0].status, 422);
+    });
+
+    test("seat: 422 → the original is resent on the same seat identity and its 200 handed on; then a 429 on the resent request goes through the existing ladder WITH the original bytes", async () => {
+      const wire = await originalBytes();
+      const r = rig(seatAnswer(), ON, [new Response("{}", { status: 429, headers: { "retry-after": "0" } }), ok("last")]);
+      const { event } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), refusal(422));
+      assert.equal(r.sends.length, 2, "the original, then the ladder's own retry");
+      for (const sentOne of r.sends) {
+        sameBytes(await wireBytes(sentOne), wire);
+        assert.equal(sentOne.headers.get("authorization"), "Bearer CODEX-TOKEN");
+        assert.equal(sentOne.headers.get("ChatGPT-Account-Id"), "acct-9");
+        assert.equal(sentOne.headers.get("content-length"), null);
+      }
+      assert.equal(event.response.status, 200);
+      const fb = r.lines("system_as_developer_fallback");
+      assert.equal(fb.length, 1);
+      assert.deepEqual(fb[0], { provider: "codex", via: "seat", sessionID: "s1", model: "gpt-6.2-sol", status: 422, fallbackStatus: 429 });
+      assert.deepEqual(r.lines("system_as_developer_paused"), [], "the original did not succeed: nothing is latched");
+    });
+
+    test("seat: 400 then the original's 200 → handed on, and the rewrite pauses for later requests (seat and live alike)", async () => {
+      const r = rig(seatAnswer(), ON);
+      const { event } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), refusal(400));
+      assert.equal(r.sends.length, 1);
+      assert.equal(event.response.status, 200);
+      assert.equal(r.lines("system_as_developer_paused").length, 1);
+      const next = await run(r.ex, codexRequest(CODEX_BODY));
+      assert.equal(next.request.headers.get("authorization"), "Bearer CODEX-TOKEN");
+      sameBytes(await wireBytes(next.request), await originalBytes());
+    });
+
+    test("API key (explicit env): 400 → the original, with `instructions`, is resent with the same headers; the pause then leaves the API path unread", async () => {
+      const r = rig(null, ON);
+      const { event } = await exchangeOnce(r.ex, apiRequest(API_BODY), refusal(400));
+      assert.equal(r.sends.length, 1);
+      assert.deepEqual(JSON.parse(await r.sends[0].text()), API_BODY);
+      assert.equal(r.sends[0].url, API_URL);
+      assert.equal(r.sends[0].headers.get("authorization"), "Bearer sk-fake");
+      assert.equal(r.sends[0].headers.get("content-length"), null);
+      assert.equal(event.response.status, 200);
+      assert.deepEqual(r.lines("system_as_developer_fallback")[0], { provider: "openai-api", via: "api", sessionID: "s1", model: "gpt-6.2-sol", status: 400, fallbackStatus: 200 });
+      const apiReq = apiRequest(API_BODY);
+      assert.equal((await run(r.ex, apiReq)).request, apiReq);
+      assert.equal(apiReq.bodyUsed, false, "not even read while paused");
+    });
+
+    test("neighbours: GPT-6.1 Codex 400 (not rewritten) and an Anthropic 400 are not resent", async () => {
+      const r = rig(null, ON);
+      const old = codexRequest({ ...clone(CODEX_BODY), model: "gpt-6.1-sol" });
+      const a = await exchangeOnce(r.ex, old, refusal(400), { model: { id: "gpt-6.1-sol" } });
+      assert.equal(a.event.response.status, 400);
+      const claude = new Request("https://api.anthropic.com/v1/messages", { method: "POST", body: JSON.stringify({ model: "claude-haiku-5-5", system: [{ type: "text", text: "s" }], messages: [{ role: "user", content: "hi" }] }) });
+      const b = await exchangeOnce(r.ex, claude, new Response(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "bad" } }), { status: 400 }), { model: { id: "claude-haiku-5-5" } });
+      assert.equal(b.event.response.status, 400);
+      assert.equal(r.sends.length, 0);
+      assert.deepEqual(r.lines("system_as_developer_paused"), []);
+    });
+
+    test("neighbours: a rewritten request answered 401 / 429 / 529 is not a fallback (live login and seat)", async () => {
+      for (const answer of [null, seatAnswer()]) {
+        const r = rig(answer, ON);
+        for (const [status, headers] of [[401, {}], [429, { "retry-after": "999" }], [529, { "retry-after": "999" }]]) {
+          const { event } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), new Response("{}", { status, headers }));
+          assert.equal(event.response.status, status);
+        }
+        assert.equal(r.sends.length, 0, answer ? "seat" : "live");
+        assert.deepEqual(r.lines("system_as_developer_fallback"), []);
+      }
+    });
+
+    test("a live-login request answered 429 gets no seat ladder: nothing is retried", async () => {
+      const r = rig(null, ON);
+      const { event } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), new Response("{}", { status: 429, headers: { "retry-after": "0" } }));
+      assert.equal(r.sends.length, 0);
+      assert.equal(event.response.status, 429);
+    });
+
+    test("when the original is refused too: exactly two requests, the caller gets the second 400, nothing is latched (seat and live)", async () => {
+      for (const answer of [null, seatAnswer()]) {
+        const r = rig(answer, ON, [new Response(JSON.stringify({ detail: "other" }), { status: 400 })]);
+        const { event } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), refusal(400));
+        assert.equal(r.sends.length, 1, "one resend");
+        assert.equal(event.response.status, 400);
+        assert.deepEqual(await event.response.json(), { detail: "other" });
+        assert.deepEqual(r.lines("system_as_developer_paused"), []);
+        const next = await run(r.ex, codexRequest(CODEX_BODY));
+        assert.equal(developerText(await bodyOf(next.request)), CODEX_BODY.instructions, "still rewriting");
+      }
+    });
+
+    test("an aborted request is not resent (seat and live)", async () => {
+      for (const answer of [null, seatAnswer()]) {
+        const r = rig(answer, ON);
+        const ctl = new AbortController();
+        const bytes = zstd(JSON.stringify(CODEX_BODY));
+        const request = new Request(CODEX_URL, { method: "POST", headers: { authorization: "Bearer opencode-own", "content-encoding": "zstd" }, body: bytes, signal: ctl.signal });
+        const event = await run(r.ex, request);
+        ctl.abort();
+        event.response = refusal(400);
+        await r.ex.onResponse(event);
+        assert.equal(r.sends.length, 0);
+        assert.equal(event.response.status, 400);
+      }
+    });
+
+    test("a 200 changes nothing and sends nothing extra; a later 400 for the same request is left alone", async () => {
+      for (const answer of [null, seatAnswer()]) {
+        const r = rig(answer, ON);
+        const good = new Response("{}", { status: 200 });
+        const { event, sentRequest } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), good);
+        assert.equal(event.response, good);
+        assert.equal(r.sends.length, 0);
+        event.request = sentRequest;
+        event.response = refusal(400);
+        await r.ex.onResponse(event);
+        assert.equal(r.sends.length, 0, "the entry was removed by the first response");
+      }
+    });
+
+    test("env `off` or GPT-6.1 never registers a fallback: a 400 is just handed on", async () => {
+      const r = rig(null, OFF);
+      const { event } = await exchangeOnce(r.ex, codexRequest(CODEX_BODY), refusal(400));
+      assert.equal(event.response.status, 400);
+      assert.equal(r.sends.length, 0);
+    });
+
+    test("the two fallback tags print without MANTA_CLAUDE_MAX_DEBUG; ordinary tags still do not", () => {
+      for (const tag of ["system_as_developer_fallback", "system_as_developer_paused", "http_response_error"]) assert.equal(exchange.logsWithoutDebug(tag), true, tag);
+      for (const tag of ["system_as_developer", "signed", "unsigned", "system_as_developer_fallback_x"]) assert.equal(exchange.logsWithoutDebug(tag), false, tag);
+    });
+
+    test("a resend that itself throws leaves the refusal in place and logs the error (never thrown into OpenCode)", async () => {
+      const logs = [];
+      const ex = make(null, ON, { send: async () => { throw new Error("network down"); }, log: (tag, f) => logs.push([tag, f]) });
+      const { event } = await exchangeOnce(ex, codexRequest(CODEX_BODY), refusal(400));
+      assert.equal(event.response.status, 400);
+      assert.equal(logs.filter(([t]) => t === "http_response_error").length, 1);
+    });
+  });
 });
