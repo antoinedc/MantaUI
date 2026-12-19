@@ -1,0 +1,31 @@
+# Announce that an agent branch was pushed. Deliberately does nothing else.
+#
+# `on: push` loads the workflow file AND the checkout from the PUSHED BRANCH, so
+# whoever pushes `agent/**` controls everything this file runs. That is why it
+# holds no secret, no checkout and no permissions: there is nothing here to steal.
+#
+# The work happens in `agent-branch-pr.yml`, which GitHub starts from this run's
+# completion (`workflow_run`) and always loads from the default branch, so the
+# admin-owned `BUNDLE_PUSH_TOKEN` is only ever given to main's copy of the script.
+# See the header of agent-branch-pr.yml.
+#
+# Keep the `name:` below in step with the `workflows:` list in agent-branch-pr.yml
+# (scripts/agent-branch-pr-workflow.test.mjs checks it).
+name: Agent branch pushed
+
+on:
+  push:
+    branches:
+      - "agent/**"
+      - "multica/**"
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Signal an agent branch push
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Nothing to do here
+        run: echo "agent-branch-pr.yml (default branch) takes it from here."
