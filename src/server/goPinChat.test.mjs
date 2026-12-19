@@ -55,6 +55,30 @@ test("an agent's own conversation keeps its owner and agent on the question", as
   assert.deepEqual([w.owner, w.agentSlug, w.agentName], [{ kind: "agent-chat", agentSlug: "tech-lead" }, "tech-lead", "Tech lead"]);
 });
 
+test("an agent's own conversation on the agent's own pinned Go model (no pick of its own on the box) is asked; the question is the same one", async () => {
+  const r = askerRig({ agentModelOf: async (slug) => (slug === "tech-lead" ? GO : null) });
+  r.state.picked = null; // nobody picked a model in this conversation: it runs on the agent's model setting
+  r.state.ctx = CTX({ kind: "agent-chat", agentSlug: "tech-lead", agentName: "Tech lead" });
+  const out = await r.asker.onStopped(STOPPED());
+  assert.equal(out.asked, true);
+  const w = r.calls.asked[0];
+  assert.deepEqual([w.work, w.model, w.handPicked, w.conversation, w.owner], [{ kind: "chat", id: "ses_chat" }, GO, true, true, { kind: "agent-chat", agentSlug: "tech-lead" }]);
+  assert.equal((await r.asker.onStopped(STOPPED())).asked, false); // one question per episode
+  assert.equal(r.calls.asked.length, 1);
+});
+
+test("an agent's conversation with no pick is not asked when the agent has no model setting (Auto), another model, or the conversation isn't an agent's", async () => {
+  const auto = askerRig({ agentModelOf: async () => null });
+  const other = askerRig({ agentModelOf: async () => "anthropic/claude-sonnet-5-5" }); // Auto sent it to Go; the agent's own setting is another model
+  const plain = askerRig({ agentModelOf: async () => GO }); // a user's or lead's chat has no agent setting to read
+  const pickedElsewhere = askerRig({ agentModelOf: async () => GO }); // the user picked another model by hand in this conversation
+  for (const r of [auto, other, pickedElsewhere]) r.state.ctx = CTX({ kind: "agent-chat", agentSlug: "tech-lead", agentName: "Tech lead" });
+  for (const r of [auto, other, plain]) r.state.picked = null;
+  pickedElsewhere.state.picked = "anthropic/claude-sonnet-5-5";
+  for (const r of [auto, other, plain, pickedElsewhere]) assert.equal((await r.asker.onStopped(STOPPED())).asked, false);
+  assert.deepEqual([auto, other, plain, pickedElsewhere].map((r) => r.calls.asked.length), [0, 0, 0, 0]);
+});
+
 test("no question when the model wasn't picked by hand (Auto or the server's default leave no pick on the box), is another provider's, or isn't the picked one", async () => {
   const none = askerRig();
   none.state.picked = null;

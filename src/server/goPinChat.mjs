@@ -5,7 +5,8 @@
 //   - `createChatWork`: is the conversation still stopped, and continue it on the model the user picked ("Keep going" on that model, which then
 //     becomes the conversation's model as if picked in the model picker, and the conversation leaves the stopped list).
 // "Picked by hand" is read from the box's per-conversation model record (modelPrefs.mjs): the desktop writes it when the user picks a model and clears it
-// when the user picks Auto, so a conversation with no record, or a record naming another model, was not hand-picked. Nothing here switches a model unasked.
+// when the user picks Auto, so a record naming another model was not hand-picked. A conversation with no record that is an agent's own conversation runs on
+// the agent's model setting (spec FR-001): hand-picked when that setting is the Go model that stopped. Nothing here switches a model unasked.
 
 import { GO_PROVIDER, episodeOf } from "./goPinAsk.mjs";
 import { KEEP_GOING_PROMPT } from "./usageResume.mjs";
@@ -18,12 +19,13 @@ const MEMO_MAX = 500;
  * @param {(w: object) => Promise<{asked?: boolean, exists?: boolean, why?: string}>} deps.ask  `goPinAsk.ask`
  * @param {(model: string) => object} deps.limitOfModel  the shared limit fact for "provider/model"
  * @param {(sessionId: string) => Promise<string|null>} deps.pickedModelOf  the "provider/model" the user picked for this conversation (null: none)
+ * @param {(agentSlug: string) => Promise<string|null>} [deps.agentModelOf]  the "provider/model" in the agent's own model setting (null: none, i.e. Auto)
  * @param {(sessionId: string) => Promise<{kind: "chat"|"agent-chat"|"subagent", parentSessionID: string, agentSlug?: string, agentName?: string, project?: string|null}>} deps.contextOf  what kind of conversation it is
  * @param {(sessionId: string) => Promise<boolean>} deps.ownsSession  a background task's own session (asked about through the task, not here)
  * @param {() => number} [deps.now]
  * @param {{ warn?: Function }} [deps.log]
  */
-export function createConversationAsker({ ask, limitOfModel, pickedModelOf, contextOf, ownsSession, now = () => Date.now(), log = console }) {
+export function createConversationAsker({ ask, limitOfModel, pickedModelOf, agentModelOf = async () => null, contextOf, ownsSession, now = () => Date.now(), log = console }) {
   const looked = new Map(); // `${conversation}:${episode}` → when it may be looked at again (Infinity once asked)
 
   /**
@@ -42,11 +44,15 @@ export function createConversationAsker({ ask, limitOfModel, pickedModelOf, cont
       if (looked.size >= MEMO_MAX) looked.clear(); // (bounded: a forgotten entry only means one more look)
 
       let out;
-      if ((await pickedModelOf(record.conversation)) !== model) out = { asked: false, why: "the model wasn't picked by hand" };
+      const picked = await pickedModelOf(record.conversation);
+      if (picked !== null && picked !== model) out = { asked: false, why: "the model wasn't picked by hand" };
       else if (await ownsSession(record.conversation)) out = { asked: false, why: "a task's own session" };
       else {
         const ctx = await contextOf(record.conversation);
-        if (ctx.kind === "subagent") out = { asked: false, why: "a subagent's session" };
+        // no pick of its own: an agent's own conversation runs on the agent's model setting, which is a hand-picked model too (FR-001)
+        const onAgentsModel = picked === null && ctx.kind === "agent-chat" && !!ctx.agentSlug && (await agentModelOf(ctx.agentSlug)) === model;
+        if (picked === null && !onAgentsModel) out = { asked: false, why: "the model wasn't picked by hand" };
+        else if (ctx.kind === "subagent") out = { asked: false, why: "a subagent's session" };
         else {
           out = await ask({
             work: { kind: "chat", id: record.conversation },

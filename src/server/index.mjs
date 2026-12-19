@@ -3363,6 +3363,7 @@ settleCapturedRef.current = createCapturedSettler({
       const rec = loadModelPrefs().sessions?.[sid];
       return rec?.providerID && rec?.modelID ? `${rec.providerID}/${rec.modelID}` : null;
     },
+    agentModelOf: async (slug) => (await agentsEngine.list()).find((a) => a?.slug === slug)?.model ?? null,
     contextOf: (sid) => captureChatQuestion.contextOf(sid),
     ownsSession: async (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
     log: console,
