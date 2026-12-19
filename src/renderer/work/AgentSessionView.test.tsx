@@ -20,6 +20,7 @@ import { closeWorkItem } from "./taskPanelStore";
 import { WorkTaskPanel } from "./TaskPanel";
 import { itemData } from "./projectFixtures";
 import { rememberWorkspace, resetWorkspaces } from "./sessionsWorkspace";
+import { domOf } from "./conversationTestSupport";
 
 beforeAll(installDialogShim);
 
@@ -82,8 +83,7 @@ describe("an agent session view", () => {
     await h.flush();
     await h.flush();
   };
-  const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-  const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
+  const { q, qa } = domOf(() => h);
   const bar = () => q('[data-testid="wm-session-bar"]')!;
   const barButtons = () => [...bar().querySelectorAll("button")].map((b) => b.textContent);
   const press = (el: HTMLElement | null | undefined) => act(async () => void el!.click());
