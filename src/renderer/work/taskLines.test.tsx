@@ -15,7 +15,7 @@ import { refreshModelCatalog } from "../modelCatalog";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { resetGroupExpansion } from "../toolGroupExpansion";
 import { viewed } from "../testRunViews";
-import { asst, text, tool, user } from "./stepsFixtures";
+import { T as FIXTURE_T, asst, text, tool, user } from "./stepsFixtures";
 import { clearSwitch, domOf, installWithSwitch, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
 import { resetTaskRefsForTest } from "./chatRefs";
 import { closeWorkItem, useWorkItemRef } from "./taskPanelStore";
@@ -290,7 +290,7 @@ describe("the steps list names the agent and the model of a task it started (par
       asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "Fix the table", brief: "b", model: "anthropic/claude-sonnet-5-5", project: "envie-0a1b2c3d4e" }, "completed", QUEUED), text("a1", "Queued behind the others.")]),
     ];
     // another dev run started at the very moment the call ran: the feed has it, the queued job is not it
-    const rows = [{ ...FEED_ROW, at: queued[1].info.time!.created + 1_000, jobId: "job_0a1b2c3d-1111-4222-8333-777788889999" }];
+    const rows = [{ ...FEED_ROW, at: FIXTURE_T + 2_000, jobId: "job_0a1b2c3d-1111-4222-8333-777788889999" }];
     await installWithSwitch(true, { ...feedApi({ workActivity: () => Promise.resolve({ rows, nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith({ cards: [], messages: queued, job: null });
@@ -318,7 +318,7 @@ describe("a step row opens its run's tool output, in place", () => {
   it("each row is a disclosure on the run's id: its call's output shows under it, and closes again", async () => {
     await installWithSwitch(true, feedApi());
     await openAsProject("envie");
-    mountWith({ cards: [], messages: [user("u1", "look"), asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" }, "completed", "THE FILE BODY"), text("a1", "Read it.")])] });
+    mountWith({ cards: [], messages: [user("u1", "look"), asst("a1", [tool("a1", "bash", { command: "ls" }, "completed", "THE COMMAND OUTPUT"), text("a1", "Read it.")])] });
     await settle();
     press(q('[data-testid="wm-steps"] button'));
     const head = q(".wm-step-head")!;
@@ -326,7 +326,7 @@ describe("a step row opens its run's tool output, in place", () => {
     expect(q(".wm-step-out")!.textContent).toBe(""); // closed: nothing of the output is drawn
     press(head);
     expect(head.getAttribute("aria-expanded")).toBe("true");
-    expect(q(".wm-step-out")!.textContent).toContain("THE FILE BODY"); // the run's single call opens straight onto its output, as in the transcript's own tool-run line
+    expect(q(".wm-step-out")!.textContent).toContain("THE COMMAND OUTPUT"); // the run's single call opens straight onto its output, as in the transcript's own tool-run line
     press(head);
     await act(async () => { await new Promise((r) => setTimeout(r, 600)); }); // CardMount's exit
     expect(head.getAttribute("aria-expanded")).toBe("false");

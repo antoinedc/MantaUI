@@ -53,8 +53,9 @@ export function conversationJobIds(messages: readonly OpencodeMessage[], stored:
   const ids = new Set<string>(stored);
   for (const m of messages) {
     for (const p of m.parts) {
-      if (p.type === "background-result" && typeof (p as { jobId?: unknown }).jobId === "string") ids.add((p as { jobId: string }).jobId);
-      else if (p.type === "tool") {
+      const resultJob = p.type === "background-result" ? (p as unknown as { jobId?: unknown }).jobId : undefined;
+      if (typeof resultJob === "string") ids.add(resultJob);
+      if (p.type === "tool") {
         const tool = String((p as { tool?: unknown }).tool ?? "").replace(/^(?:mcp|manta)[_-]/, "");
         if (tool !== "agent_start_task" && tool !== "agent_handoff" && tool !== "delegate") continue;
         const out = (p as { state?: { output?: unknown } }).state?.output;

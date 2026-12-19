@@ -170,7 +170,7 @@ describe("stabilizeSteps", () => {
     const pending = asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" }, "running", ""), text("a1", "ok")]);
     const shownA = viewed([user("u1", "go"), pending]);
     const first = stabilizeSteps(null, stepsOfShown(shownA).steps);
-    const done = { ...shownA[1], parts: shownA[1].parts.map((p) => (p.type === "tool" ? ({ ...p, state: { ...(p as { state: object }).state, status: "completed", output: "OUT" } } as typeof p) : p)) };
+    const done = { ...shownA[1], parts: shownA[1].parts.map((p) => (p.type === "tool" ? ({ ...p, state: { ...(p as unknown as { state: object }).state, status: "completed", output: "OUT" } } as typeof p) : p)) };
     const next = stabilizeSteps(first, stepsOfShown([shownA[0], done]).steps);
     expect(next.get("a1")).not.toBe(first.get("a1"));
   });
