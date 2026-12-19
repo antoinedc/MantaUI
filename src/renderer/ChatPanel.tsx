@@ -2398,7 +2398,7 @@ export function ChatPanel({
   // the card is the unchanged QuestionCard, merged with the session's own questions, and its buttons are routed by the
   // id prefix to the agents channels. Both calls are awaited; a refusal goes on the same send-error line as every other
   // chat failure, and the card stays until the box's hint refetch no longer lists it.
-  const { questions: taskQuestions, refresh: refreshTaskQuestions } = useTaskQuestions(sessionId);
+  const { questions: taskQuestions, refresh: refreshTaskQuestions, drop: dropTaskQuestion } = useTaskQuestions(sessionId);
   const taskQuestionRequests = useMemo(() => taskQuestions.map(taskQuestionRequest), [taskQuestions]);
   const openQuestionsByJob = useMemo(() => openQuestionCounts(taskQuestions), [taskQuestions]);
 
@@ -2407,13 +2407,15 @@ export function ChatPanel({
       if (!isTaskQuestionId(q.id)) return replyQuestion(q, answers);
       try {
         await window.api.agentsQuestionAnswer({ id: q.id, answers });
+        // the box has the answer: the card is gone now, whether or not the refetch below succeeds (a failed one must not bring Submit back)
+        dropTaskQuestion(q.id);
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
       // awaited: the card keeps reading "Sending…" until the list no longer holds the question (the box lists it no more once it has the answer)
       await refreshTaskQuestions();
     },
-    [replyQuestion, setSendError, refreshTaskQuestions],
+    [replyQuestion, setSendError, refreshTaskQuestions, dropTaskQuestion],
   );
 
   const dismissAnyQuestion = useCallback(
