@@ -81,7 +81,7 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return {}; } };
  *   `handle` is the request store's `trackerHandle()`: the same connection, so a write here and a link there can share a transaction.
  *   `contextOf(id)` is the context text of an artifact for its panel (`artifacts:get`): the engine's stored block, never a model call.
  */
-export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, contextOf = null }) {
+export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, onRecorded = () => {}, contextOf = null }) {
   let version = 0;
   const cache = { version: -1, entries: new Map() };
   const memo = (key, fn) => {
@@ -154,8 +154,13 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       else handle.run(STATEMENTS.supersedeOlder, id, input.versionKey, id, createdAt);
       return { created: true, row: handle.get(STATEMENTS.byId, id) };
     });
-    if (out.created) changed(input.project);
-    return { created: out.created, row: wireAll([out.row])[0] };
+    const row = wireAll([out.row])[0];
+    if (out.created) {
+      changed(input.project);
+      // what the pings need (S3): the row and the facts it was recorded with (the request, the session, whether it is for the person and not already seen)
+      try { onRecorded({ row, requestId: input.requestId ?? null, sessionId: input.sessionId ?? null, forUser: !!input.forUser, seen: !!input.seen }); } catch (e) { warn("[artifacts] record hook failed:", e?.message ?? e); }
+    }
+    return { created: out.created, row };
   }
 
   function projectsWithRows() { return handle.all(STATEMENTS.projectSlugs).map((r) => r.slug); }
@@ -265,6 +270,12 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     });
   }
 
+  /** Does this artifact still wait unopened for the person (not seen, dismissed or superseded)? False for one that is gone. */
+  function isReady(id) {
+    const r = typeof id === "string" ? handle.get(STATEMENTS.byId, id) : null;
+    return !!r && !!r.for_user && r.seen_at == null && r.dismissed_at == null && r.superseded_by == null;
+  }
+
   /** The newest artifacts of one item (the task panel): one lookup by `artifact_item`, at most `limit` rows, superseded ones left out. */
   function ofItem(itemId, limit = 10) {
     return wireAll(handle.all(STATEMENTS.ofItem, itemId, Math.min(Math.max(1, limit | 0), 50)));
@@ -351,7 +362,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, all, get, ofItem, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, all, get, ofItem, isReady, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

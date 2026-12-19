@@ -1,16 +1,16 @@
 // push.mjs — native (APNs) push for the iOS client, fanned out via the hosted
 // gateway (BET-181, BET-199, BET-201).
 //
-// Sends notifications for the events a user can't otherwise see when the app
-// is backgrounded/closed:
-//   - permission.asked   → "Permission needed" (blocking; always notify)
-//   - question.asked     → "Question"          (blocking; always notify)
-//   - session.error      → "Error"             (always notify, EXCEPT a
-//                          MessageAbortedError, which is an intentional abort
-//                          — the user's Stop or an internal interrupt — and
-//                          must NOT push)
-//   - session.idle       → "Claude is done"    (only if the session was busy
-//                          AND the user isn't actively viewing that session)
+// Work modes S3 (round 9 §3): ONLY three things ping — a decision that needs the
+// person, an artifact they asked for that is ready, and a failure nobody picked
+// up after 10 minutes. The rules (grouping windows, the 10-minute wait, no ping
+// while that project is on screen) are src/server/work/pings.mjs; this file
+// routes what they decide. From the opencode event stream only
+//   - permission.asked / question.asked  → a DECISION candidate (held for the
+//     grouping window by pings.mjs, then one ping per project)
+// remain. "Claude is done" (session.idle) and per-session errors no longer ping
+// at all; a failed run pings through the failure rule. Everything else —
+// the `notify` tool, reminders, system notices — still goes through fireNotify.
 //
 // BET-559: the Web Push (VAPID) leg that served the retired mobile PWA was
 // removed along with the PWA itself. This file is APNs-only now.
@@ -40,6 +40,7 @@ import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { loadJobsShared as loadJobs } from "./delegate.mjs"; // read-only lookups: the shared snapshot
 import { createSeenIdFilter } from "./seenIds.mjs";
 import { isPlanExitQuestion } from "./questionsDecorator.mjs";
+import { createPings } from "./work/pings.mjs";
 
 const DIR = statePath();
 const APNS_TOKENS_PATH = join(DIR, "apns-tokens.json");
@@ -174,9 +175,13 @@ export const LOCK_AWAY_MS = 5 * 60_000;
 // above the desktop's 30s heartbeat interval.
 export const PRESENCE_TTL_MS = 90_000;
 
-let _desktop = { lastSeen: 0, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity };
-/** Record a presence heartbeat; detect "the user came back"; recompute awayAt. */
-export function setDesktopPresence({ idleSeconds, lockedSeconds } = {}, now = Date.now()) {
+let _desktop = { lastSeen: 0, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity, project: null };
+const PROJECT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+/**
+ * Record a presence heartbeat; detect "the user came back"; recompute awayAt. `project` is the slug of the project the person's window shows
+ * right now (null: none, or the window isn't the one in front); a malformed value reads as none.
+ */
+export function setDesktopPresence({ idleSeconds, lockedSeconds, project } = {}, now = Date.now()) {
   // Coerce defensively (a malformed body must never throw or poison the record).
   const idle =
     typeof idleSeconds === "number" && Number.isFinite(idleSeconds) && idleSeconds >= 0
@@ -195,8 +200,19 @@ export function setDesktopPresence({ idleSeconds, lockedSeconds } = {}, now = Da
     cancelAllDeferredMobile();
   }
 
-  _desktop = { lastSeen: now, idleSeconds: idle, lockedSeconds: locked, awayAt: computeAwayAt({ lastSeen: now, idleSeconds: idle, lockedSeconds: locked }) };
+  _desktop = {
+    lastSeen: now, idleSeconds: idle, lockedSeconds: locked, awayAt: computeAwayAt({ lastSeen: now, idleSeconds: idle, lockedSeconds: locked }),
+    project: typeof project === "string" && PROJECT_SLUG_RE.test(project) ? project : null,
+  };
   return _desktop;
+}
+
+/**
+ * Is the person looking at this project? The desk is present (not away, not gone) and its beacon says that project is on screen. A ping for it is not sent
+ * (S3): the card, the row and the task are already in front of them.
+ */
+export function isViewingProject(project, now = Date.now()) {
+  return typeof project === "string" && project !== "" && desktopState(_desktop, now) === "present" && _desktop.project === project;
 }
 
 export function getDesktopPresence() {
@@ -237,16 +253,14 @@ export function desktopState(desktop, now = Date.now()) {
 
 /**
  * Notification tier (Slack/Discord parity):
- *  - "blocking": permission/question/error, or an urgent notify → reaches
- *    every device immediately, never delayed or escalation-gated.
- *  - "informational": "done" / normal notify → desktop-first ladder.
+ *  - "blocking": an urgent notify → reaches every device immediately, never
+ *    delayed or escalation-gated.
+ *  - "informational": a decision, an artifact, a failure (S3: round 9 sends all
+ *    three by the desktop-first ladder) and a normal notify.
  * @param {{kind?: string, urgent?: boolean}} payload
  */
 export function notifTier(payload) {
-  const k = payload?.kind;
-  if (k === "permission" || k === "question" || k === "error") return "blocking";
-  if (k === "notify" && payload?.urgent) return "blocking";
-  return "informational";
+  return payload?.kind === "notify" && payload?.urgent ? "blocking" : "informational";
 }
 
 /**
@@ -293,7 +307,10 @@ const PLAN_READY_BODY =
  * what it says. Pure — all state comes in via `ctx`.
  *
  * @param {{type?: string, properties?: any}} evt
- * @param {{ focusSessionId: string|null, focusVisible: boolean, wasBusy: boolean, pendingAttention?: boolean }} ctx
+ * Only an ask that waits for the person produces one (S3): a permission or a question. A turn that ended, a session that errored and
+ * every other event produce nothing.
+ *
+ * @param {{ label?: string|null }} ctx
  * @returns {{ kind: string, title: string, body: string, sessionId: string|null, tag: string }|null}
  */
 export function classifyPushEvent(evt, ctx) {
@@ -397,71 +414,16 @@ export function classifyPushEvent(evt, ctx) {
       }
       return out;
     }
-    case "session.error": {
-      // A MessageAbortedError is NOT a failure — it's what the lifecycle
-      // adapter emits when V2 reports an interrupted turn
-      // (`session.execution.interrupted`): the user's Stop, or an internal
-      // interrupt (seat retry, delegate pause, usage stop). Neither flavour
-      // should ever notify, and the name is the server's only signal, so the
-      // push is dropped for ANY MessageAbortedError. The error name sits at
-      // properties.error.name.
-      const errName =
-        props.error && typeof props.error === "object"
-          ? props.error.name
-          : undefined;
-      if (errName === "MessageAbortedError") return null;
-      const msg =
-        typeof props.message === "string" && props.message
-          ? props.message
-          : typeof props.error === "string" && props.error
-            ? props.error
-            : "The turn failed.";
-      return {
-        kind: "error",
-        title: titleOr("Claude hit an error"),
-        // Prefix with "Error —" when the title is the session label, so the
-        // notification still reads as an error and not a normal message.
-        body: label ? `Error — ${msg.slice(0, 174)}` : msg.slice(0, 180),
-        sessionId,
-        tag: `error-${tagBase}`,
-      };
-    }
-    case "session.idle": {
-      // A turn that pauses on a Question/permission tool also emits idle —
-      // but it's NOT "done", it's blocked on the user. The question/permission
-      // push already covers it, so suppress the redundant "done".
-      if (ctx.pendingAttention) return null;
-      // Only notify if the session actually ran (avoids "done" pushes on a
-      // fresh connect that emits idle) AND the user isn't watching it.
-      if (!ctx.wasBusy) return null;
-      if (ctx.focusVisible && ctx.focusSessionId === sessionId) return null;
-      return {
-        kind: "done",
-        title: titleOr("Claude is done"),
-        body: "Your turn finished.",
-        sessionId,
-        tag: `done-${tagBase}`,
-      };
-    }
     default:
       return null;
   }
 }
 
 /**
- * Pure: should a push be dropped? Either of two reasons, both meaning "the user
- * is not watching this session and has nothing actionable to land on":
- *
- * 1. The session can't be resolved to a tmux chat window (null label). Such a
- *    session is a SUBAGENT child (it inherited the parent's directory, runs on
- *    the same scoped /event stream, but has no `@manta-session-id` of its own)
- *    or a stale orphan — there is no chat for the user to land on, and the push
- *    would be a nameless notification that deep-links nowhere. Covers `done`,
- *    `error`, `permission`, and `question`.
- * 2. The session is a BACKGROUND JOB's own child (isBackgroundJob). The parent
- *    transcript already receives the job's completion report, so a `done`/`error`
- *    push for it is pure duplicate noise — but a `permission`/`question` means
- *    the job is BLOCKED and will sit forever until the user acts, so those stay.
+ * Pure: should an ask's ping be dropped? When the session can't be resolved to a tmux chat window (null label): it is a SUBAGENT child (it inherited the
+ * parent's directory, runs on the same scoped /event stream, but has no `@manta-session-id` of its own) or a stale orphan — there is no chat for the user to
+ * land on, and the ping would be a nameless one that deep-links nowhere. A BACKGROUND JOB's own session is never dropped here: a permission/question there
+ * means the job is BLOCKED and will sit forever until the user acts.
  *
  * @param {{kind?: string}|null} payload  classifyPushEvent result
  * @param {string|null} label             resolved "workspace / session-name", or null
@@ -469,10 +431,8 @@ export function classifyPushEvent(evt, ctx) {
  * @returns {boolean}
  */
 export function shouldSuppressNotification(payload, label, isBackgroundJob) {
-  const k = payload?.kind;
-  if (isBackgroundJob === true) return k === "done" || k === "error";
-  if (!label) return k === "done" || k === "error" || k === "permission" || k === "question";
-  return false;
+  if (isBackgroundJob === true) return false;
+  return !label && (payload?.kind === "permission" || payload?.kind === "question");
 }
 
 /**
@@ -551,15 +511,8 @@ async function isBackgroundJobSession(sessionId) {
   }
 }
 
-// Sessions seen "busy" since their last idle — gates the "done" push so we
-// don't notify on spurious idles. Keyed by sessionID.
-const _busy = new Set();
 // De-dupes raw opencode events (each arrives on both streams) — see seenIds.mjs.
 const _seenEvents = createSeenIdFilter();
-// Sessions with an unanswered question/permission. While present, the session's
-// idle is "blocked on the user", not "done" — so the "done" push is suppressed
-// (the question/permission push already told them to act).
-const _pending = new Set();
 
 // ---------------------------------------------------------------------------
 // Desktop sink + deferred mobile delivery
@@ -661,6 +614,49 @@ async function dispatchNotification(payload, now = Date.now()) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The three pings (work modes S3). The rules live in work/pings.mjs; this is the glue to the router: what decides a ping is `_pings`, what carries it
+// to a device is `dispatchNotification`. A decision / artifact / failure is "informational" (desktop first, the phone when away): the router picks the device.
+// ---------------------------------------------------------------------------
+
+let _projectOf = null; // sessionID → { slug, name } | null, injected by index.mjs (the registry lookup)
+let _requestTitleOf = null; // request key → the words of the request, for "Ready: 6 files for …"
+
+/** Inject what the pings need from the box: where a session works, and what a request was called. Either may be omitted. */
+export function setPingSources({ projectOfSession, requestTitle } = {}) {
+  _projectOf = typeof projectOfSession === "function" ? projectOfSession : null;
+  _requestTitleOf = typeof requestTitle === "function" ? requestTitle : null;
+}
+
+// Best-effort: a session the box can't place (or one it couldn't ask about in time) is a decision of no project ("Manta needs you").
+async function resolveProject(sessionId) {
+  if (!sessionId || !_projectOf) return null;
+  try {
+    return (await _projectOf(sessionId)) ?? null;
+  } catch (e) {
+    console.warn("[push] couldn't place the session for its ping:", e?.message ?? e);
+    return null;
+  }
+}
+
+const _pings = createPings({
+  send: (payload) => dispatchNotification(payload),
+  viewing: (project) => isViewingProject(project),
+  requestTitle: (key) => _requestTitleOf?.(key) ?? null,
+  log: (line) => console.log(line),
+});
+
+/** A decision waits for the person (a Needs-you entry, or an ask in a chat). Idempotent per `id`. See `createPings`. */
+export const pingDecision = (decision) => _pings.decision(decision);
+/** That decision is answered, dismissed or settled: it will not ping. */
+export const pingWithdraw = (id) => _pings.withdraw(id);
+/** An artifact for the person was recorded. */
+export const pingArtifact = (artifact) => _pings.artifact(artifact);
+/** A failure nobody picked up for 10 minutes. */
+export const pingFailure = (failure) => _pings.failure(failure);
+/** Test hook: what the pings hold. */
+export const _pingsHeld = () => _pings.held();
+
 /**
  * AI-triggered notification — the manta-native `notify` opencode tool POSTs here
  * via POST /api/notify. Session-tied: carries the originating sessionID so it
@@ -681,8 +677,6 @@ async function dispatchNotification(payload, now = Date.now()) {
  *
  * @param {{message:string, title?:string, urgent?:boolean, sessionID?:string, tag?:string, routineRunId?:string}} args
  */
-let requestAttachmentReader = null;
-export function setRequestAttachmentReader(reader) { requestAttachmentReader = reader; }
 export async function fireNotify({ message, title, urgent, sessionID, tag, routineRunId } = {}) {
   const sid = typeof sessionID === "string" ? sessionID : null;
   const label = await resolveSessionLabel(sid);
@@ -896,97 +890,61 @@ export async function firePush(evt) {
     const props = evt?.properties ?? {};
     const sid = typeof props.sessionID === "string" ? props.sessionID : null;
 
-    // Track busy → idle transitions so "done" only fires after real work.
-    // Resuming work also clears any pending-attention flag (the user answered,
-    // or we missed the reply event — either way it's no longer blocked).
+    // The session resumed → the user is acting on it; cancel any parked
+    // desktop→mobile delivery for it (don't buzz the phone for work that's
+    // already moving again).
     if (type === "session.status") {
       const t = props.status?.type;
-      if ((t === "busy" || t === "retry") && sid) {
-        _busy.add(sid);
-        _pending.delete(sid);
-        // The session resumed → the user is acting on it; cancel any parked
-        // desktop→mobile delivery for it (don't buzz the phone for work
-        // that's already moving again).
-        cancelDeferredMobileForSession(sid);
-      }
+      if ((t === "busy" || t === "retry") && sid) cancelDeferredMobileForSession(sid);
       return;
     }
 
-    // Mark/clear pending attention so a paused-on-question idle isn't "done".
-    if (sid) {
-      if (type === "question.asked" || type === "permission.asked") {
-        _pending.add(sid);
-      } else if (
-        type === "question.replied" ||
-        type === "question.rejected" ||
-        type === "permission.replied" ||
-        type === "permission.rejected"
-      ) {
-        _pending.delete(sid);
-        // The ask was answered → cancel its parked delivery.
-        cancelDeferredMobileForSession(sid);
-      }
+    // The ask was answered or refused: it is not a decision waiting any more, so it never pings (S3).
+    if (
+      type === "question.replied" ||
+      type === "question.rejected" ||
+      type === "permission.replied" ||
+      type === "permission.rejected"
+    ) {
+      const askId = typeof props.requestID === "string" ? props.requestID : typeof props.id === "string" ? props.id : null;
+      if (askId) _pings.withdraw(askId);
+      if (sid) cancelDeferredMobileForSession(sid);
+      return;
     }
 
-    // Resolve the "workspace / session-name" label for every notifying event
-    // so ALL pushes show which chat they came from in the title. Only the four
-    // types that can produce a notification trigger the tmux lookup, so we
-    // never pay the query cost for the firehose of streaming events.
-    const NOTIFYING = new Set([
-      "permission.asked",
-      "question.asked",
-      "session.error",
-      "session.idle",
-    ]);
-    const label = NOTIFYING.has(type) ? await resolveSessionLabel(sid) : null;
-    const isJob = NOTIFYING.has(type) ? await isBackgroundJobSession(sid) : false;
+    // Only the two asks can ping from the event stream; resolve the "workspace / session-name" label
+    // (the tmux lookup is paid for these alone, never for the streaming firehose).
+    if (type !== "permission.asked" && type !== "question.asked") return;
+    const label = await resolveSessionLabel(sid);
+    const isJob = await isBackgroundJobSession(sid);
 
-    const payload = classifyPushEvent(evt, {
-      focusSessionId: _focus.sessionId,
-      focusVisible: _focus.visible,
-      wasBusy: sid ? _busy.has(sid) : false,
-      pendingAttention: sid ? _pending.has(sid) : false,
-      label,
-    });
-
-    // Clear the busy flag once the session settles or errors.
-    if ((type === "session.idle" || type === "session.error") && sid) {
-      _busy.delete(sid);
-    }
-    // An error clears any pending attention too (the ask won't be answered).
-    if (type === "session.error" && sid) _pending.delete(sid);
-
+    const payload = classifyPushEvent(evt, { label });
     if (!payload) return;
-    if (payload.kind === "done" && requestAttachmentReader) {
-      if (await requestAttachmentReader(sid)) return;
-    }
 
-    // Suppress an unresolvable notification: no tmux window stamps this
-    // sessionID (label is null), so it's a SUBAGENT child session (it inherited
-    // the parent's directory and runs on the same scoped /event stream) or a
-    // stale orphan — NOT a chat the user opened. Such a push has no workspace/
-    // name (generic "Claude is done" / "The turn failed" / "Permission needed"
-    // / "Claude has a question") and deep-links to a sessionId the app can't
-    // find, dumping the user on the session list. The desktop renderer hides
-    // subagent idles via its childSessionIds allowlist; the server pump has no
-    // parent/child awareness, so the null-label test is our proxy: if we can't
-    // name the chat, the user has nothing actionable to land on. This applies
-    // to done/error/permission/question — all are useless without a resolvable
-    // session label.
+    // Suppress an unresolvable ask: no tmux window stamps this sessionID (label is
+    // null), so it's a SUBAGENT child session (it inherited the parent's directory
+    // and runs on the same scoped /event stream) or a stale orphan — NOT a chat the
+    // user opened. Such a push deep-links to a sessionId the app can't find. The
+    // desktop renderer hides subagent idles via its childSessionIds allowlist; the
+    // server pump has no parent/child awareness, so the null-label test is our proxy.
     if (shouldSuppressNotification(payload, label, isJob)) {
-      console.log(
-        `[push] ${payload.kind} sid=${sid} ` +
-          (isJob
-            ? `suppressed=background-job (parent gets the completion report)`
-            : `suppressed=unresolvable-session (no tmux @manta-session-id → subagent/orphan)`),
-      );
+      console.log(`[push] ${payload.kind} sid=${sid} suppressed=unresolvable-session (no tmux @manta-session-id → subagent/orphan)`);
       return;
     }
 
-    // Route across devices (desktop / mobile / escalation). The router
-    // subsumes the old "suppress mobile done while active on desktop" rule and
-    // adds the desktop leg + desktop-first escalation. See routeNotification.
-    await dispatchNotification(payload);
+    // A decision: held for the grouping window with the project's others, then ONE ping
+    // routed across devices (desktop / mobile / escalation) by dispatchNotification.
+    const placed = await resolveProject(sid);
+    const workspace = typeof label === "string" ? label.split(" / ")[0] : "";
+    const { requestId, actions, answers } = payload;
+    _pings.decision({
+      id: requestId ?? `${payload.kind}:${sid}`,
+      project: placed?.slug ?? null,
+      projectName: placed?.name ?? (workspace || null),
+      text: classifyPushEvent(evt, {})?.body, // (without the session label's "header — " prefix: the ping's title names the project)
+      sessionId: sid,
+      extras: { ...(requestId ? { requestId } : {}), ...(actions ? { actions } : {}), ...(answers ? { answers } : {}) },
+    });
   } catch (e) {
     console.warn("[push] firePush error:", e?.message ?? e);
   }
@@ -994,11 +952,11 @@ export async function firePush(evt) {
 
 // Test hook.
 export function _resetPushState() {
-  _busy.clear();
-  _pending.clear();
   cancelAllDeferredMobile();
   _desktopSink = null;
   _sessionProjectsReader = null;
   _focus = { sessionId: null, visible: false };
-  _desktop = { lastSeen: 0, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity };
+  _desktop = { lastSeen: 0, idleSeconds: 0, lockedSeconds: null, awayAt: Infinity, project: null };
+  _pings.stop();
+  _projectOf = null;
 }
