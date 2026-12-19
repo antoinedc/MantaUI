@@ -54,8 +54,8 @@ const SESSION_GONE = /SessionNotFound|\b404\b/;
 
 const STORE_UNREADABLE = "Couldn't read the saved questions, so nothing was changed; try again";
 const ALREADY_SENDING = "Already sending your answer";
-/** An answer the box took in and then lost before it reached the asker (a restart, a crash): the question is the user's again, with this reason. */
-const ANSWER_LOST = "Your answer wasn't delivered (the box restarted before it was sent); submit it again";
+/** An answer the box took in and then lost before it reached the asker (a restart, a crash, a delivery cut off after INFLIGHT_MAX_MS): the question is the user's again, with this reason (it names no cause: the sweep can't tell which it was). */
+const ANSWER_LOST = "Your answer wasn't delivered; submit it again";
 /** A delivery this process still has in flight is never judged lost by the sweep, up to this long (a delivery that hangs longer is settled like a lost one). */
 const INFLIGHT_MAX_MS = 10 * 60_000;
 const NO_SUCH_QUESTION = "That question no longer exists.";
@@ -627,7 +627,7 @@ export function createTaskQuestions({
     return { ok: true, sending: true, question: sending, done: run };
   }
 
-  /** Every answer this process is still delivering has finished (a shutdown and a test wait on it). */
+  /** Every answer this process is still delivering has finished (only tests wait on it: the shutdown flush, shutdownFlush.mjs, doesn't, so a restart cuts a delivery short and the next boot's sweep settles its claim). */
   const idle = async () => {
     while (inflight.size > 0) await Promise.all([...inflight.values()].map((x) => x.run));
   };
@@ -810,8 +810,8 @@ export function createTaskQuestions({
 
   /** Is anything of this task still unresolved — waiting, being delivered, or answered but not yet sent? (open proposals never release meanwhile) */
   const hasOpen = (rootJobId) => primeSync().some((q) => q.rootJobId === rootJobId && isLive(q));
-  /** How many questions of this task are waiting for the user (a card each). */
-  const openCountFor = (rootJobId) => primeSync().filter((q) => q.rootJobId === rootJobId && q.state === "open").length;
+  /** How many questions of this task are waiting for the user (a card each: the same ones `listOpen` lists, so an answer being sent is not counted). */
+  const openCountFor = (rootJobId) => primeSync().filter((q) => q.rootJobId === rootJobId && q.state === "open" && !q.delivering).length;
 
   /**
    * The questions of this task still waiting for the user's answer — the first question of each card — as the result of a round that ended
