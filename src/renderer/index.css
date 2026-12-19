@@ -9,6 +9,7 @@
 @import "./work/settingsWm.css";
 @import "./work/wmShell.css";
 @import "./work/wmProject.css";
+@import "./work/wmTeam.css";
 @import "./work/workConversation.css";
 
 @tailwind base;

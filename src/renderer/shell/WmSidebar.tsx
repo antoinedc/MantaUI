@@ -2,7 +2,7 @@
 // ready in green) with "+" for a new one, then Team, Schedules and Settings. It is the rail of today's Sidebar shell (Sidebar.tsx keeps the search palette, the confirms and the keys); this
 // file only draws it, so nothing of the old rail is changed.
 //
-// Team and Schedules open today's pages and Settings today's panel until they are rebuilt (P7, P8, P10): no row leads nowhere. Artifacts has no row until its screen exists (P3), and Schedules
+// Team opens the new Team page (P7); Schedules opens today's Routines pane and Settings today's panel until they are rebuilt (P8, P10): no row leads nowhere. Artifacts has no row until its screen exists (P3), and Schedules
 // has no count until the box counts failed runs nobody picked up (S2, P8): a control or a number with nothing behind it is not drawn (UI build plan §0 rule 2).
 // A project's row opens the project's page (P2): its Overview.
 
@@ -17,7 +17,7 @@ import { railProjects } from "../work/homeView";
 import { useWorkRead } from "../work/useWorkRead";
 import { openFailure, openManta, useOpenedProject } from "./openProject";
 
-/** Which full-pane page is open (Home and a project's page are the new shell's own; Team and Schedules are today's pages; Settings today's panel); null when a conversation is on screen. */
+/** Which full-pane page is open (Home, Team and a project's page are the new shell's own; Schedules is today's page; Settings today's panel); null when a conversation is on screen. */
 export type RailPage = "home" | "project" | "team" | "schedules" | "settings" | null;
 
 const Icon = ({ d, extra }: { d: string; extra?: string }) => (
@@ -58,7 +58,7 @@ export function WmRail({ page, projectSlug = null, onHome, onOpenProject, onTeam
   const openedShowing = onScreen && opened != null && opened.tmuxSession === activeProjectName && opened.windowIndex === activeWindow;
   const mantaShowing = onScreen && !openedShowing && activeProjectName === AGENTS_TMUX_SESSION;
 
-  const run = async (key: string, name: string, go: () => Promise<void>) => {
+  const run = async (key: string, name: string, go: () => Promise<unknown>) => {
     if (opening) return;
     onNavigate?.();
     setOpening(key);

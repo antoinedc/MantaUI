@@ -120,7 +120,7 @@ import { Modal } from "./Modal";
 import { ConnectGithubPanel } from "./ConnectGithub";
 import { buildVoiceNoteMap, concatUserMessageText, uncertainChatSendCopy } from "./chatUtils";
 import { buildSourceNames } from "./backgroundMessages";
-import { FOCUS_COMPOSER_EVENT, type FocusComposerDetail } from "./composerFocus";
+import { FOCUS_COMPOSER_EVENT, withPrefill, type FocusComposerDetail } from "./composerFocus";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import type { RowLocation } from "./toolActivity";
@@ -2316,7 +2316,8 @@ export function ChatPanel({
   useEffect(() => {
     if (!seedPrompt || seedApplied.current) return;
     seedApplied.current = true;
-    setInput(seedPrompt.text);
+    const words = seedPrompt.text;
+    setInput((draft) => withPrefill(draft, words)); // a draft already in the box is kept
     const t = setTimeout(() => {
       useStore.getState().setSeedPrompt(null);
     }, 0);
