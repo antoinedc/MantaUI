@@ -25,7 +25,7 @@
   50% { opacity: 0.45; transform: scale(0.92); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .wm-logo[data-state="run"] { animation: wm-breathe 2.6s ease-in-out infinite; }
+  .wm-logo[data-state="run"]:not([data-still]) { animation: wm-breathe 2.6s ease-in-out infinite; }
 }
 @media (forced-colors: active) {
   .wm-logo { forced-color-adjust: none; }

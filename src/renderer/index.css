@@ -7,6 +7,7 @@
 @import "./work/workPrimitives.css";
 /* The work-modes Settings restyle and its neighbours (modals, gates): every selector is keyed on <html data-ui="wm"> too. */
 @import "./work/settingsWm.css";
+@import "./work/wmShell.css";
 @import "./work/workConversation.css";
 
 @tailwind base;
