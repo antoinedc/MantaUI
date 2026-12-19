@@ -9471,7 +9471,7 @@ export function createAgentsEngine({
     const blocked = await autonomyRefusal({ writer, handoff: true });
     if (blocked) return { ok: false, error: blocked };
     if (spec.background && backgroundGate) {
-      const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
+      const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: spec.model ?? agent.meta.model ?? null });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
     // where its window goes: the project's own workspace when one is open, else the server's hidden one
@@ -9501,7 +9501,8 @@ export function createAgentsEngine({
       agent: agentKey(spec.handler),
       agentDir: agent.dir,
       isolation: writer ? "worktree" : "none",
-      ...(agent.meta.model ? { model: agent.meta.model } : {}),
+      // `spec.model`: the model the user chose for this one launch when the handler's own plan was at its limit (the agent's setting is never written)
+      ...(spec.model ? { model: spec.model } : agent.meta.model ? { model: agent.meta.model } : {}),
       name: requestTitle(title, spec.handler),
       title,
       agentName: agent.meta.name,

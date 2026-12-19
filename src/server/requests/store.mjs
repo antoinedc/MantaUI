@@ -119,6 +119,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE TABLE IF NOT EXISTS tracker_note (project_slug TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY(project_slug, key));
         CREATE TABLE IF NOT EXISTS tracker_wait (dispatch_id TEXT PRIMARY KEY, kind TEXT NOT NULL, reason TEXT NOT NULL, since INTEGER NOT NULL, last_at INTEGER NOT NULL, noted_at INTEGER);
         CREATE TABLE IF NOT EXISTS tracker_limit (dispatch_id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, provider TEXT NOT NULL, provider_label TEXT NOT NULL, resets_at INTEGER NOT NULL, told_at INTEGER, parked_at INTEGER);
+        CREATE TABLE IF NOT EXISTS tracker_pin_ask (dispatch_id TEXT PRIMARY KEY, episode INTEGER, asked_at INTEGER, model TEXT);
         CREATE TABLE IF NOT EXISTS tracker_limit_post (project_slug TEXT NOT NULL, provider TEXT NOT NULL, resets_at INTEGER NOT NULL, provider_label TEXT NOT NULL, last_post_at INTEGER, posts INTEGER NOT NULL DEFAULT 0, items TEXT NOT NULL DEFAULT '[]', until_at INTEGER NOT NULL, reset_posted_at INTEGER, PRIMARY KEY(project_slug, provider, resets_at));
         CREATE TABLE IF NOT EXISTS tracker_lead_post (message_id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT, text TEXT NOT NULL, at INTEGER NOT NULL, sent_at INTEGER);
         CREATE TABLE IF NOT EXISTS request_checkpoint (session_id TEXT PRIMARY KEY, bookmark TEXT, coverage TEXT NOT NULL DEFAULT 'current');

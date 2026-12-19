@@ -143,6 +143,7 @@ export function createTrackerEngine({
   ask = async () => ({ ok: false, code: "unavailable" }),
   isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
   limitOfJob = () => null, // (job) → `{ provider, label, resetsAt }` when a failed task ended on its provider's plan limit with a known reset time (providerLimits.mjs), else null
+  askPinnedLimit = async () => null, // ({ work: {kind:"row", id}, handler, limit, project, number, title, parentSessionId }) → { asked, exists } : a row parked on a limit of the plan its handler's hand-picked model is on is put to the user (src/server/goPinAsk.mjs); never throws into a pass
   limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
   formatTime = (ms) => formatResetTime(ms), // (ms) → "Mon 21 Dec 23:02" in the box's time zone
   landed = null, // (project, versions[{commitSha, branch, directory}]) → are all of them in the project's default branch (squash merges included)
@@ -1123,7 +1124,8 @@ export function createTrackerEngine({
       return seen.get(key);
     };
     // every waiting row of a live item, whether it could start now or not (a held item, a hidden one or one behind a running task is parked too: when it is let go it is already waiting for the reset)
-    const waiting = all("SELECT d.* FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='waiting' AND d.handler<>'manta' AND i.state_category IN ('open','active') ORDER BY d.rowid LIMIT 2000");
+    // (a row the user chose another model for is not parked: it launches on that model now)
+    const waiting = all("SELECT d.* FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state='waiting' AND d.handler<>'manta' AND i.state_category IN ('open','active') AND d.id NOT IN (SELECT dispatch_id FROM tracker_pin_ask WHERE model IS NOT NULL) ORDER BY d.rowid LIMIT 2000");
     const onBook = all("SELECT d.*, tl.provider AS provider, tl.resets_at AS resetsAt, tl.parked_at AS parkedAt FROM tracker_limit tl JOIN dispatch d ON d.id=tl.dispatch_id WHERE d.state='waiting' AND d.handler<>'manta'");
     const limits = new Map(); // row id → its handler's limit now
     for (const d of waiting) if (d.handler !== "manta") limits.set(d.id, await limitOf(d.handler, null));
@@ -1136,6 +1138,7 @@ export function createTrackerEngine({
         if (fresh) limitBook.park(fresh, limit);
       }
       limitBook.sweepGone();
+      run("DELETE FROM tracker_pin_ask WHERE dispatch_id NOT IN (SELECT id FROM dispatch WHERE state IN ('waiting','claimed'))");
       // rows on the book whose wall is down: their stored reset time has passed, or a poller reading taken after they were parked says the plan has room.
       // They start again, spread over the next minutes. No reading (a restart loses the in-memory fact), an unreadable one or a limit still on: left as they are.
       for (const d of onBook) {
@@ -1146,6 +1149,57 @@ export function createTrackerEngine({
         limitBook.forget(d.id);
       }
     });
+    await askAboutPinnedLimits(waiting, limits, UNKNOWN);
+  }
+
+  /**
+   * A row parked on OpenCode Go's limit whose handler's own model is the Go model (limit read from the handler's pin, so it was chosen by hand) is put to the
+   * user: run it on another model now, or wait (spec 2026-12-18-pinned-go-model-at-limit-ask). Once per row and limit episode here; the question store
+   * keeps the rule across restarts. A failed ask is logged and the row simply waits, as it always did. Nothing here launches or switches anything.
+   */
+  const askedRows = new Set(); // `${dispatchId}:${episode}` asked in this process
+  async function askAboutPinnedLimits(waiting, limits, UNKNOWN) {
+    for (const d of waiting) {
+      const limit = limits.get(d.id);
+      if (!limit || limit === UNKNOWN || !limit.limited || limit.provider !== "opencode-go") continue;
+      const episode = Number.isFinite(limit.resetsAt) ? Math.round(limit.resetsAt / HOUR) : "unknown";
+      const key = `${d.id}:${episode}`;
+      if (askedRows.has(key)) continue;
+      try {
+        const i = itemRow(d.item_id);
+        const out = await askPinnedLimit({ work: { kind: "row", id: d.id }, handler: d.handler, limit, project: i.project_slug, number: i.number, title: i.title, label: labelRow(d.label_id).name, parentSessionId: await trackerSession(i.project_slug) });
+        if (out?.asked || out?.exists) {
+          askedRows.add(key);
+          h.tx(() => run("INSERT INTO tracker_pin_ask(dispatch_id, episode, asked_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM tracker_limit WHERE dispatch_id=?) ON CONFLICT(dispatch_id) DO UPDATE SET episode=excluded.episode, asked_at=excluded.asked_at", d.id, Number.isFinite(limit.resetsAt) ? limit.resetsAt : null, now(), d.id));
+        } else if (out && out.asked === false) askedRows.add(key); // (decided not to ask for this episode: not decided again every pass)
+      } catch (e) {
+        log.warn?.(`[tracker] couldn't ask about the plan limit of #${itemRow(d.item_id)?.number ?? "?"}: ${e?.message ?? e}`);
+      }
+    }
+  }
+
+  /** Where a limit-parked row stands for the question about it: still waiting on the plan's limit, running again by itself, or gone. */
+  function limitWorkState(dispatchId) {
+    const d = get("SELECT * FROM dispatch WHERE id=?", dispatchId);
+    if (!d || !itemRow(d.item_id) || !wantedEpisode(d)) return "gone";
+    return d.state === "waiting" && get("SELECT 1 AS x FROM tracker_limit WHERE dispatch_id=?", dispatchId) ? "stopped" : "moved-on";
+  }
+
+  /**
+   * The user chose another model for a row that waits on its plan's limit: it leaves the book and is launched now on that model (for this launch only: the
+   * handler's own model setting is never written, and the row isn't launched again at the reset).
+   * @returns {{ ok: true } | { ok: false, state: "gone" | "moved-on" }}
+   */
+  function launchOn(dispatchId, model) {
+    const state = limitWorkState(dispatchId);
+    if (state !== "stopped") return { ok: false, state };
+    h.tx(() => {
+      limitBook.forget(dispatchId);
+      run("INSERT INTO tracker_pin_ask(dispatch_id, model) VALUES (?,?) ON CONFLICT(dispatch_id) DO UPDATE SET model=excluded.model", dispatchId, model);
+      run("UPDATE dispatch SET next_at=? WHERE id=? AND state='waiting'", now(), dispatchId);
+    });
+    wrote();
+    return { ok: true };
   }
   /** The lead chats are told what waits for a limit, and when it has reset (limits.mjs). Never throws into a pass. */
   async function tellLeads() {
@@ -1167,6 +1221,8 @@ export function createTrackerEngine({
         tracker: { itemId: i.id, labelId: lab.id, label: lab.name, round: d.round, dispatchId: d.id, project: i.project_slug },
         // work for an item a person is behind is ordinary work; for one only agents and routines filed, background work (the budget may say wait)
         background: d.background === 1,
+        // the model the user chose for this launch when its handler's own plan was at its limit (never the handler's setting)
+        ...(chosenModel(d.id) ? { model: chosenModel(d.id) } : {}),
       };
     } catch (e) {
       return release(d, claim.jobId, `couldn't prepare the launch: ${e?.message ?? e}`); // release() logs it, once per reason
@@ -1236,12 +1292,15 @@ export function createTrackerEngine({
     return d ? { project: d.project, itemId: d.item_id, labelId: d.label_id, round: d.round } : null;
   }
 
+  const chosenModel = (dispatchId) => get("SELECT model FROM tracker_pin_ask WHERE dispatch_id=? AND model IS NOT NULL", dispatchId)?.model ?? null;
+
   /** The launch is confirmed (or found already made). Only the claim that made it can say so: a row that moved on (ended, relaunched with new ids) is left alone. */
   function started(dispatchId, jobId) {
     return h.tx(() => {
       const d = get("SELECT * FROM dispatch WHERE id=?", dispatchId);
       if (!d || d.state !== "claimed" || d.job_id !== jobId) return { dispatchId, state: d?.state ?? "gone", stale: true };
       run("UPDATE dispatch SET state='launched' WHERE id=?", dispatchId);
+      run("DELETE FROM tracker_pin_ask WHERE dispatch_id=?", dispatchId); // (a chosen model was used by this launch)
       lastWhy.delete(dispatchId); // a later refusal of this row is news again
       run("DELETE FROM tracker_wait WHERE dispatch_id=?", dispatchId);
       const i = itemRow(d.item_id);
@@ -2729,6 +2788,8 @@ export function createTrackerEngine({
     dispatchRows: (itemId) => all("SELECT * FROM dispatch WHERE (? IS NULL OR item_id=?) ORDER BY rowid", itemId ?? null, itemId ?? null),
     /** When the project's lead chat was last told about a plan limit (0: never), for any kind of post: the one hourly cap is shared. */
     lastLimitPostAt: (project) => limitBook.lastPostAt(project),
+    launchOn, // a row parked on a plan limit starts now on a model the user chose (src/server/goPinAsk.mjs)
+    limitWorkState,
     deadlineOf: (itemId) => itemRow(itemId)?.deadline_at ?? null,
     nextWake,
   };

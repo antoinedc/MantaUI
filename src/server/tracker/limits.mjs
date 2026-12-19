@@ -42,8 +42,17 @@ function itemsText(items) {
   return items.length > LISTED_MAX ? `${text}; and ${items.length - LISTED_MAX} more` : text;
 }
 
-export const limitPostText = ({ label, resetsAt, items }, formatTime) =>
-  `The ${label} plan is at its limit until ${formatTime(resetsAt)}. These items wait for it: ${itemsText(items)}. Relaunch any of them on another agent or model if they shouldn't wait.`;
+/** "#5, #7": the numbers of the items the user is being asked about (spec 2026-12-18-pinned-go-model-at-limit-ask FR-009). */
+const numbersText = (items) => items.map((it) => `#${it.number}`).join(", ");
+
+export const limitPostText = ({ label, resetsAt, items }, formatTime) => {
+  const head = `The ${label} plan is at its limit until ${formatTime(resetsAt)}. These items wait for it: ${itemsText(items)}.`;
+  const asked = items.filter((it) => it.asked);
+  // an item whose model the user picked by hand and who is being asked is not the lead's to move to another model
+  if (asked.length === 0) return `${head} Relaunch any of them on another agent or model if they shouldn't wait.`;
+  const rest = items.filter((it) => !it.asked);
+  return `${head} The user is asked whether to run ${numbersText(asked)} on another model; don't relaunch ${asked.length === 1 ? "it" : "them"} on another model yourself.${rest.length ? ` Relaunch any of the others on another agent or model if they shouldn't wait.` : ""}`;
+};
 export const resetPostText = ({ label, items }) =>
   `The ${label} plan limit has reset. These items no longer wait for it and start again: ${itemsText(items)}.`;
 
@@ -92,6 +101,7 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
   function forget(dispatchId) {
     run("DELETE FROM tracker_limit WHERE dispatch_id=?", dispatchId);
     run("DELETE FROM tracker_wait WHERE dispatch_id=? AND kind='limit'", dispatchId);
+    run("DELETE FROM tracker_pin_ask WHERE dispatch_id=? AND model IS NULL", dispatchId); // (the user is no longer being asked; a model they chose stays until the launch uses it)
   }
 
   /** Rows on the book whose launch row is no longer waiting have nothing left to wait for. */
@@ -102,13 +112,13 @@ export function createLimitBook({ h, now, formatTime, log = {} }) {
   /** Every row on the book that a post may name. */
   function parked() {
     return all(`SELECT tl.dispatch_id AS dispatchId, tl.parked_at AS parkedAt, tl.project_slug AS project, tl.provider AS provider, tl.provider_label AS label, tl.resets_at AS resetsAt, tl.told_at AS toldAt,
-        i.number AS number, l.name AS labelName, d.handler AS handler
-      FROM tracker_limit tl JOIN dispatch d ON d.id=tl.dispatch_id JOIN item i ON i.id=d.item_id JOIN label l ON l.id=d.label_id
+        i.number AS number, l.name AS labelName, d.handler AS handler, (pa.asked_at IS NOT NULL) AS asked
+      FROM tracker_limit tl JOIN dispatch d ON d.id=tl.dispatch_id JOIN item i ON i.id=d.item_id JOIN label l ON l.id=d.label_id LEFT JOIN tracker_pin_ask pa ON pa.dispatch_id=tl.dispatch_id
       WHERE d.state='waiting' AND i.state_category IN ('open','active') AND i.held IS NULL ORDER BY tl.project_slug, i.number`); // (an item held for the user is not waiting for the plan)
   }
 
   const messageId = (project, provider, episode, kind, seq) => `msg_${createHash("sha256").update(`limit-post|${project}|${provider}|${episode}|${kind}|${seq}`).digest("hex").slice(0, 32)}`;
-  const itemOf = (r) => ({ number: r.number, label: r.labelName, handler: r.handler, dispatchId: r.dispatchId });
+  const itemOf = (r) => ({ number: r.number, label: r.labelName, handler: r.handler, dispatchId: r.dispatchId, ...(r.asked ? { asked: true } : {}) });
 
   /**
    * The posts due now, through `postToManta` (the lead chat's ordinary tracker post, which wakes an idle lead and queues behind a busy one):

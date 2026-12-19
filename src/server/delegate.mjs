@@ -1412,6 +1412,65 @@ export function resolveNamedModel(model, catalog) {
   return { providerID: resolved.providerID, modelID: resolved.id };
 }
 
+/**
+ * The models Auto would choose for a background task if `excludeProvider` were not available: the router's best pick over the user's ticked, usable
+ * models with that provider left out, then its next pick, up to `count`. Used to offer a way out of a plan limit (a hand-picked OpenCode Go model);
+ * it only SUGGESTS: nothing here launches, and Auto routing itself is not changed. With Auto routing off the router names nothing, so the answer is `[]`.
+ * A routing failure (including a no-healthy-endpoint verdict) ends the list early. `names`: the display name of every routable model, "provider/model" → name.
+ * @returns {Promise<{ keys: string[], names: Record<string, string> }>}
+ */
+export async function suggestAlternativeModels({ excludeProvider, agent, count = 2 }, deps = {}) {
+  const { configGet = async () => ({}), listSnapshots = () => [] } = deps;
+  let cfg = {};
+  try {
+    cfg = (await configGet()) ?? {};
+  } catch {
+    cfg = {};
+  }
+  const all = await routableCatalog(deps);
+  const names = Object.fromEntries(all.filter((m) => m?.providerID && m?.id).map((m) => [`${m.providerID}/${m.id}`, typeof m.name === "string" && m.name ? m.name : m.id]));
+  let catalog = all.filter((m) => m.providerID !== excludeProvider);
+  let quota = [];
+  try {
+    quota = listSnapshots();
+    if (!Array.isArray(quota)) quota = [];
+  } catch {
+    quota = [];
+  }
+  const route = deps?.chooseSubagentModel ?? chooseSubagentModel;
+  const nowMs = Date.now();
+  let services = deps?.routingServices;
+  if (!services) {
+    try {
+      services = await buildRoutingServices(cfg, { catalogIndex: deps.catalogIndex, endpoints: catalog, snapshots: quota, providerHealthState: deps.providerHealthState, endpointHealthSnapshot: deps.endpointHealthSnapshot, endpointSummary: deps.endpointSummary, pacing: deps.pacing }, nowMs);
+    } catch (e) {
+      console.error(`[router] routing services degraded for the alternatives of a limited plan: ${e?.message ?? e}`);
+      services = null;
+    }
+  }
+  const keys = [];
+  while (keys.length < count && catalog.length > 0) {
+    let model = null;
+    try {
+      model = await route({ catalog, policy: cfg.modelRouting ?? {}, agent: resolveSubagentAgent(agent), nowMs, services });
+    } catch (e) {
+      console.warn(`[router] couldn't name an alternative to ${excludeProvider}: ${e?.message ?? e}`);
+      break;
+    }
+    if (!model?.providerID || !model?.modelID) break;
+    if (model.providerID === excludeProvider) break; // (a router that hands back what was taken out is not a choice)
+    keys.push(`${model.providerID}/${model.modelID}`);
+    catalog = catalog.filter((m) => !(m.providerID === model.providerID && m.id === model.modelID));
+  }
+  return { keys, names };
+}
+
+/** A model the user typed, matched (with the shared matcher) against the ticked, usable models: "provider/model". Throws the matcher's own sentence when nothing matches. */
+export async function resolveRoutableModel(text, deps = {}) {
+  const found = resolveNamedModel(text, await routableCatalog(deps));
+  return `${found.providerID}/${found.modelID}`;
+}
+
 // The closest models for a query that matched nothing. A whole "provider/model" key rarely appears inside an id, so when the plain
 // query finds nothing its own words (split at every non-alphanumeric) are tried before giving up.
 function closestModels(query, src) {
@@ -7963,6 +8022,9 @@ export function createDelegateEngine(baseDeps) {
     settleSeat: (id, opts) => settleSeat(id, opts, deps),
     /** The user's word to a task (an answer, or the news that its question was dismissed), by the task's root id: steered, continued or continue-pending. */
     deliverToTask: (rootJobId, text, opts) => deliverToTask(rootJobId, text, opts, deps),
+    /** Auto's choices for a task with one provider left out (an offer, never a launch), and a typed model name matched against the usable models. */
+    suggestAlternativeModels: (input) => suggestAlternativeModels(input, deps),
+    resolveRoutableModel: (text) => resolveRoutableModel(text, deps),
     rootJobOf,
     /** A milestone on the task's newest round (`rootJobId`). */
     addJobMilestone: (rootJobId, text) => addJobMilestone(rootJobId, text, deps),

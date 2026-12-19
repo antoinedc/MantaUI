@@ -420,3 +420,124 @@ test("a limit that is on again after its reset was told clears the told flag, so
   await w.engine.tick();
   assert.equal(w.posts.filter((p) => p.project === P && /has reset/.test(p.text)).at(-1).at, RESETS + 1);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// A handler pinned to OpenCode Go whose plan is at its limit: the user is asked, and the answer is carried out for that row only
+// (spec docs/superpowers/specs/2026-12-18-pinned-go-model-at-limit-ask.md FR-001, FR-002, FR-006, FR-009, FR-010; AC 1, 3, 4, 9, 11, 12).
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+const GO_LIMIT = { limited: true, provider: "opencode-go", label: "OpenCode Go", resetsAt: RESETS, source: "meter", window: "weekly" };
+
+test("a row parked before launch because its handler's pinned Go model is limited asks the user once; a later pass in the same episode asks nothing; the lead's post says the user is asked", async (t) => {
+  const asks = [];
+  const w = world(t, { askPinnedLimit: async (a) => { asks.push(a); return { asked: asks.length === 1, exists: asks.length > 1 }; } });
+  w.limits.set("h1", GO_LIMIT);
+  const id = await itemIn(w, P, "Plan the page");
+  await label(w, P, id);
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 0);
+  assert.equal(asks.length, 1, "one question for the row");
+  const row = w.engine.dispatchRows(id)[0];
+  assert.deepEqual([asks[0].work, asks[0].handler, asks[0].limit.resetsAt, asks[0].project, asks[0].number, asks[0].title, asks[0].parentSessionId], [{ kind: "row", id: row.id }, "h1", RESETS, P, 1, "Plan the page", `ses_tracker_${P}`]);
+  assert.ok(sql(w, "SELECT asked_at FROM tracker_pin_ask WHERE dispatch_id=?", row.id).asked_at != null, "the row is marked as asked about");
+  assert.equal(w.posts.length, 1);
+  assert.match(w.posts[0].text, /^The OpenCode Go plan is at its limit until .*\. These items wait for it: #1 \(L1, @h1\)\. The user is asked whether to run #1 on another model; don't relaunch it on another model yourself\.$/);
+  assert.doesNotMatch(w.posts[0].text, /Relaunch any of them/);
+  w.now += 5 * MIN;
+  await w.engine.tick();
+  await w.engine.dispatchDue();
+  assert.equal(asks.length, 1, "the same row in the same episode is not asked again");
+});
+
+test("a row on another provider's limit, or one the box decided not to ask about, never asks and the lead's post is the old one", async (t) => {
+  const asks = [];
+  const w = world(t, { askPinnedLimit: async (a) => { asks.push(a); return { asked: false, why: "no other model can run the work" }; } });
+  w.limits.set("h1", CODEX);
+  const a = await itemIn(w, P, "On Codex");
+  await label(w, P, a);
+  await w.engine.dispatchDue();
+  assert.equal(asks.length, 0, "a Codex limit behaves as before");
+  w.limits.set("h1", GO_LIMIT);
+  const b = await itemIn(w, P2, "On Go, nowhere else to go");
+  await label(w, P2, b);
+  await w.engine.dispatchDue();
+  assert.equal(asks.length, 1);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_pin_ask").n, 0, "nothing was asked, so nothing is marked");
+  assert.match(w.posts.find((p) => p.project === P2).text, /Relaunch any of them on another agent or model if they shouldn't wait\.$/);
+});
+
+test("a task that died on Go's limit and was parked asks at the next pass; a failing ask is logged and the row simply waits", async (t) => {
+  const asks = [];
+  const w = world(t, { limitOfJob: () => GO_LIMIT, askPinnedLimit: async (a) => { asks.push(a); throw new Error("boom"); } });
+  const id = await itemIn(w, P, "Builds");
+  await label(w, P, id);
+  await w.engine.dispatchDue();
+  const first = w.launches[0];
+  w.now += 10_000;
+  await w.engine.jobEnded(endJob(w, first, { status: "failed", error: "OpenCode Go usage limit reached (weekly)", jobProgress: { usage: { tokens: 0 } } }));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "waiting");
+  w.limits.set("h1", GO_LIMIT); // (the refusal is on record by now)
+  await w.engine.tick();
+  assert.equal(asks.length, 1);
+  assert.ok(w.warnings.some((m) => /couldn't ask about the plan limit of #1: boom/.test(m)));
+  assert.equal(w.engine.dispatchRows(id)[0].state, "waiting");
+  assert.equal(w.launches.length, 1, "nothing was launched on any model");
+});
+
+test("launchOn: a limit-parked row leaves the book and launches once, now, on the model the user chose; its next launch is the handler's own again", async (t) => {
+  const w = world(t, { askPinnedLimit: async () => ({ asked: true }) });
+  w.limits.set("h1", GO_LIMIT);
+  const id = await itemIn(w, P, "Plan the page");
+  await label(w, P, id);
+  await w.engine.dispatchDue();
+  const row = w.engine.dispatchRows(id)[0];
+  assert.equal(w.engine.limitWorkState(row.id), "stopped");
+  assert.deepEqual(w.engine.launchOn(row.id, "anthropic/claude-sonnet-5-5"), { ok: true });
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_limit").n, 0, "off the book");
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1, "launched now, while the plan is still at its limit");
+  assert.equal(w.launches[0].model, "anthropic/claude-sonnet-5-5");
+  assert.equal(w.launches[0].handler, "h1");
+  assert.equal(w.launches[0].ids.jobId, row.job_id, "the row's own task");
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_pin_ask").n, 0, "the chosen model was used by this launch only");
+  // the reset comes: the row is not launched a second time
+  w.limits.clear();
+  w.now = RESETS + LIMIT_JITTER_MAX_MS;
+  await w.engine.tick();
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1);
+  assert.equal(w.engine.limitWorkState(row.id), "moved-on");
+  // the agent's next new task is spec'd with no model of its own: the handler's setting decides
+  const next = await itemIn(w, P, "Next task");
+  await label(w, P, next);
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.at(-1).model, undefined);
+});
+
+test("launchOn: a row that isn't waiting on the limit any more, or doesn't exist, refuses and launches nothing", async (t) => {
+  const w = world(t, { askPinnedLimit: async () => ({ asked: true }) });
+  const id = await itemIn(w, P, "Starts at once");
+  await label(w, P, id);
+  await w.engine.dispatchDue(); // no limit on record: launched
+  const row = w.engine.dispatchRows(id)[0];
+  assert.deepEqual(w.engine.launchOn(row.id, "anthropic/claude-sonnet-5-5"), { ok: false, state: "moved-on" });
+  assert.deepEqual(w.engine.launchOn("dsp_nothing", "anthropic/claude-sonnet-5-5"), { ok: false, state: "gone" });
+  assert.equal(w.launches.length, 1);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_pin_ask").n, 0);
+});
+
+test("a row parked on Go's limit before this build (no question yet) gets its question on the first pass after the upgrade, with no other step", async (t) => {
+  const asks = [];
+  const w = world(t, { askPinnedLimit: async (a) => { asks.push(a.work.id); return { asked: true }; } });
+  w.limits.set("h1", GO_LIMIT);
+  const id = await itemIn(w, P, "Parked long ago");
+  await label(w, P, id);
+  await w.engine.dispatchDue();
+  const rowId = w.engine.dispatchRows(id)[0].id;
+  assert.deepEqual(asks, [rowId]);
+  // a restart: a new engine over the same store, the limit fact read again; the row is still parked and is asked about once more (the store dedupes)
+  exec(w, "DELETE FROM tracker_pin_ask");
+  const again = w.make();
+  t.after(() => { again.engine.stop(); again.store.close(); });
+  await again.engine.dispatchDue();
+  assert.deepEqual(asks, [rowId, rowId]);
+});

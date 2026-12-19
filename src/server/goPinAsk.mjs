@@ -93,7 +93,7 @@ export function createGoPinAsk({ questions, limitOfModel, suggest, nameOf, resol
   /**
    * The work stopped on Go's limit: ask, once. `w`: `{ work: {kind: "job"|"row", id}, model, handPicked, limit, who, agentSlug, agentName, taskTitle, project,
    * owner, rootJobId?, jobId?, parentSessionID }`. Never throws: a failure is a warning line and the work waits as it always did.
-   * @returns {Promise<{ asked: boolean, why?: string, id?: string }>}
+   * @returns {Promise<{ asked: boolean, exists?: boolean, why?: string, id?: string }>} `asked`: a question was written now; `exists`: one was already open for this work and episode
    */
   async function ask(w) {
     try {
@@ -133,7 +133,7 @@ export function createGoPinAsk({ questions, limitOfModel, suggest, nameOf, resol
         return { asked: false, why: out.error };
       }
       if (out.created) line(w.work, episode, "created", `model=${w.model}`);
-      return { asked: out.created, id: out.id, ...(out.created ? {} : { why: "already asked in this episode" }) };
+      return { asked: out.created, exists: !out.created, id: out.id, ...(out.created ? {} : { why: "already asked in this episode" }) };
     } catch (e) {
       log.warn?.(`[go-pin-ask] asking about ${w.work?.kind}:${w.work?.id} failed (the work waits for the reset as before): ${e?.message ?? e}`);
       return { asked: false, why: "the question couldn't be written" };
