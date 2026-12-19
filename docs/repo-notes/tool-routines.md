@@ -77,6 +77,15 @@ to/from routines. Key facts:
   card's entry is `via:"auto"` (`afterRoutineCard` records delivered / abandoned). `refreshSent` reads what followed the message (`answerSpanOf` over the
   chat's newest timeline page and the tasks `jobsOf` the chat) on `runGet` and, debounced, when a task starts or ends in that chat (`onJobEvent`).
   Keep-in-sidebar and Follow up are gone (the engine function, the rpc channel and the UI); the `keptInSidebar` field only protects old runs.
+- **Schedules delivery (work modes S2, round 9 §2)**: `work/routineReports.mjs`, `work/routineFailures.mjs`. A run that ended `done` with a report it FILED (`reportCount > 0`) whose outcome is `findings` becomes ONE `report` artifact of its project, "for you"
+  (Ready, opens as the summary and body; the body is a file). It SITS ALONGSIDE the findings card: the card (decided by `decideCard`, unchanged) is what wakes Manta, the artifact is the document to read. Not made for: `nothing`, a
+  report the box synthesized from the run's last message, a failed / stopped run, a report whose problems the chat was already told (`delivery.post === false`: the same open problem is not a second Ready item), a routine in no project, the team's refresh / check-up routines.
+  `afterFinal` asks (`deliverReportOf`, never throws, never holds the end); a late report (grace window) asks again as revision 2 (`routine-run:<run>:<rev>` is the source key, `routine-run:<run>` the version key, so the newer one supersedes). A failed attempt is remembered
+  (`artifactRetry`) and the 60 s sweep asks again; `artifactRev` marks what was handed over, so an older run is never turned into an artifact when the box upgrades. A question of a run reaches Needs you through the existing paths (a job's question is captured by
+  `taskQuestions` like any task's; a headless run's by the chat capture; both listed by `agents:needs-you`): nothing new.
+  `RoutinesSummary.failedUnpicked` / `failedUnpickedBy` (routine id → count): failed or timed-out runs of the last 24 h with no newer run of the routine (a `skipped` slot is not a run), never put in a chat, and that the request store doesn't say were picked up
+  (`item_run` → its item closed / held / a newer run / a launch waiting: four point statements by key, `routineFailures.mjs`). Opening a failed run (marking it read) does not count as picking it up. Counts every routine the page lists, the team's too.
+  Replay over the last 7 days of the real store (read-only copies): `scripts/work-modes/routine-delivery-replay.mjs`.
 - **Moved into a chat** (`routines:move-to-chat`): the routine becomes a `schedule.mjs`
   job carrying optional `routineId` + a one-shot `preamble` (its memory); moving back
   deletes the job. An orphaned moved routine (follow-up gone/disabled) is disabled by
