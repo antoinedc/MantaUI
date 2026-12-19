@@ -16,14 +16,14 @@ public chevigne `cloudflared` tunnels. 16 of the 18 have restart policy `no` and
 their own; step 5 restarts them from a list saved in step 1. Only `leasebot-redis-1` and
 `leasebot-postgres-1` (`unless-stopped`) restart by themselves.
 
-**Space:** the copy needs ~4 GB on the volume. On 2026-12-18 the volume had 17 GB free (92 % used),
-so it ends near 13 GB free (~94 %). `/` gains nothing until step 7 deletes the old copy.
+**Space:** the copy needs ~4 GB on the volume. On 2026-12-19 the volume had 16 GB free (92 % used),
+so it ends near 12 GB free (~94 %). (The free space shrinks over time: the preflight re-checks it.) `/` gains nothing until step 7 deletes the old copy.
 
 ## Steps
 
 Run as root. Save this block as `/root/move-containerd.sh` and run `bash -x /root/move-containerd.sh`
 (not pasted into a login shell: its `set -e` would close the shell on the first failure). It stops at
-the first failing command; then go to Rollback.
+the first failing command; then go to Rollback (it first checks whether the move already happened).
 
 ```bash
 set -euo pipefail
@@ -43,7 +43,7 @@ docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' | sort > /root/images-
 
 # 2. Stop everything that uses the store (stopping Docker stops the containers)
 systemctl stop docker.socket docker containerd
-! mount | grep -q ' /var/lib/containerd'        # no leftover overlay mounts, else stop and investigate
+if mount | grep -q '/var/lib/containerd'; then echo "leftover mounts under /var/lib/containerd"; exit 1; fi   # investigate before going on
 
 # 3. Copy (-H hard links, -A ACLs, -X xattrs: overlay whiteouts need them)
 rsync -aHAX --numeric-ids /var/lib/containerd/ "$V/containerd/"
@@ -98,22 +98,37 @@ df -h /          # expect about 4 GB more free
 
 ## Rollback
 
-Any time before step 7:
+Any time before step 7. Run as root; stop at any error and read it. It works whether the script
+failed before or after `mv /var/lib/containerd /var/lib/containerd.old`:
 
 ```bash
+set -eu
 systemctl stop docker.socket docker containerd
-cp -a /etc/containerd/config.toml.before-root-move /etc/containerd/config.toml
+if [ -d /var/lib/containerd.old ]; then
+  # AFTER the move: /var/lib/containerd is empty or freshly re-created; the old copy is the store.
+  rm -rf /var/lib/containerd
+  mv /var/lib/containerd.old /var/lib/containerd
+fi
+# BEFORE the move (no .old): /var/lib/containerd IS the store. Nothing is deleted or moved.
+
+# Undo the config changes (each only if step 4 got that far)
+if [ -f /etc/containerd/config.toml.before-root-move ]; then
+  cp -a /etc/containerd/config.toml.before-root-move /etc/containerd/config.toml
+fi
 rm -f /etc/systemd/system/containerd.service.d/wait-for-volume.conf
 systemctl daemon-reload
-rm -rf /var/lib/containerd            # only if it was re-created empty by a failed start
-mv /var/lib/containerd.old /var/lib/containerd
 systemctl start containerd docker
-xargs -r docker start < /root/running-before-containerd-move.txt
+if [ -f /root/running-before-containerd-move.txt ]; then
+  xargs -r docker start < /root/running-before-containerd-move.txt
+fi
 ```
 
-Rollback restores the state at step 2. Images pulled or containers created after the move live only
-in `$V/containerd` and are not in the old copy; re-pull or re-create them. Delete `$V/containerd`
-once you are back on the old root and sure you do not need it.
+Rollback restores the state at step 2. If the script failed during or after step 3, the volume holds
+a partial or full copy at `$V/containerd`: delete it once you are back on the old root
+(`rm -rf /mnt/HC_Volume_105783934/containerd`). Do NOT delete it if the script stopped at the
+preflight line `test ! -e "$V/containerd"`: that directory was there before and is not ours.
+Images pulled or containers created after the move live only in `$V/containerd` and are not in the
+old copy; re-pull or re-create them.
 
 ## Notes
 

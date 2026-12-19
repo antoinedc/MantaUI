@@ -16,7 +16,7 @@ Parent: #87 (root disk full). Sibling design: `2026-12-18-fix-design-root-disk-g
 - CONFIRMED cause: `/etc/docker/daemon.json` sets only `data-root` to the volume. Docker runs with the containerd image store (`driver-type: io.containerd.snapshotter.v1`), so images and every container's writable layer live under containerd's own root, which is still the default `/var/lib/containerd` on `/`. `/etc/containerd/config.toml` has no `root` setting (only `disabled_plugins = ["cri"]`). Every running container's overlay mount shows `lowerdir=/var/lib/containerd/...`.
 - The filer's "~8 GB unreadable" is containerd 4.0 G plus `/var/log`, `/root`, `/tmp` and system dirs. Moving containerd recovers **~4.0 G** (≈5 % of the disk; nearly doubles today's free space). It also stops future pulls/builds and containers' writable layers from landing on `/`.
 - Only 0.7 G of images is reclaimable by prune (Docker's own figure): pruning is not the fix.
-- Target has room: the volume is 197 G with 22 G free (89 %). After the move: ~18 G free (≈91 %). See decision 2.
+- Target has room: the volume is 197 G; free space was 22 G (89 %) on 2026-12-18 and 16 G (92 %) on 2026-12-19. After the move: ~12 G free (≈94 %). See decision 2.
 - Boot ordering: the volume is `nofail` in fstab. Docker already waits for it (`docker.service.d/wait-for-volume.conf`, `RequiresMountsFor=` the volume). containerd has no such drop-in; once its root is on the volume it needs one, or a boot where the volume is late would start containerd on an empty directory under the mount point on `/`.
 - Downtime impact: 18 containers running; **16 have restart policy `no`** (only `leasebot-redis-1` and `leasebot-postgres-1` are `unless-stopped`). A Docker/containerd restart leaves those 16 stopped unless restarted explicitly. Two are public `cloudflared` tunnels (chevigne web/preview): seconds-to-minutes of outage.
 
@@ -32,33 +32,11 @@ No code in this repo is involved: this is a one-time root-only change on the dev
 
 Option 1: same pattern as the existing `data-root` move, smallest change, fixes the class (all future image and container-layer bytes go to the volume), reversible (point `root` back, files kept until verified). Cost: one maintenance window of a few minutes.
 
-## Runbook (root, one window; keep the old copy until verified)
+## Runbook
 
-```bash
-V=/mnt/HC_Volume_105783934
-# 0. record what is running (16 of 18 won't come back on their own)
-docker ps --format '{{.Names}}' > /root/running-before-containerd-move.txt
-# 1. stop
-systemctl stop docker docker.socket containerd
-# 2. copy (hard links, ACLs, xattrs — overlay whiteouts need xattrs)
-rsync -aHAX --numeric-ids /var/lib/containerd/ $V/containerd/
-# 3. point containerd at it (top-level key, valid in containerd 2.2 config)
-sed -i '1i root = "'$V'/containerd"' /etc/containerd/config.toml
-mkdir -p /etc/systemd/system/containerd.service.d
-printf '[Unit]\nRequiresMountsFor=%s\n' $V > /etc/systemd/system/containerd.service.d/wait-for-volume.conf
-mv /var/lib/containerd /var/lib/containerd.old
-systemctl daemon-reload && systemctl start containerd docker
-# 4. bring back what was running
-xargs -r docker start < /root/running-before-containerd-move.txt
-```
+The runnable runbook (preflight, guarded steps, verify list, rollback) is `docs/runbooks/move-containerd-root-to-volume.md`. It is the only runnable version; this doc keeps the measurements and the reasoning.
 
-Verification (must all hold before deleting the old copy):
-- `docker images` lists the same 11 images; `docker ps` lists the same 18 names as the saved file.
-- `mount | grep overlay` shows `lowerdir=/mnt/HC_Volume_105783934/containerd/...`, none under `/var/lib/containerd`.
-- The tunnels serve, airtranscript/leasebot respond, a DB container accepts a connection.
-- Then `rm -rf /var/lib/containerd.old`; `df -h /` shows ~4 G more free (≈9 G free before the #87 git gc).
-
-Rollback: stop docker+containerd, remove the `root` line, `mv /var/lib/containerd.old /var/lib/containerd`, start.
+Verification it ends with (all must hold before deleting the old copy): same images and containers as before; every overlay mount reads from the volume; containerd reports the new root; the tunnels, airtranscript, leasebot and a database container answer.
 
 ## Build brief
 
@@ -67,7 +45,7 @@ No @dev build: nothing in the product changes and agents have no root. The "buil
 ## Decisions for the user (recommendation first)
 
 1. Run the runbook in a window where a few minutes of downtime of the dev containers and the two chevigne tunnels is acceptable. Recommended: yes, after #87's one-off git gc so both gains are measured separately.
-2. The volume will sit at ~91 %. Recommended: no action now (≈18 G headroom); a separate item tracks it.
+2. The volume will sit at ~94 %. Recommended: no action now (≈12 G headroom); a separate item tracks it.
 
 ## Unverified
 
