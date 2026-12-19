@@ -18,7 +18,6 @@ import {
   setPingSources,
   isViewingProject,
   setDesktopSink,
-  setRequestAttachmentReader,
   cancelDeferredMobileForSession,
   cancelAllDeferredMobile,
   _deferredMobileTags,
@@ -1372,6 +1371,7 @@ test("S3: a lone ask is named for its project, carries the question as the body,
   setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
   const seen = [];
   setDesktopSink((p) => seen.push(p));
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
   setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
   try {
     await firePush({ id: "e1", type: "question.asked", properties: { sessionID: "ses_lone", id: "que_lone", questions: [{ header: "Deploy?", question: "Ship it now?", options: [{ label: "Yes" }, { label: "No" }] }] } });

@@ -8,6 +8,9 @@
 //   - lockedSeconds: how long the screen has been locked (or null when unlocked)
 //   - timeZone:     the OS's IANA timezone, which the box adopts so the AI
 //                    speaks local time (src/server/boxTimeZone.mjs)
+//   - project:      the slug of the project the window shows right now, or left
+//                    out (work modes P9; the renderer says it through
+//                    `setPresenceProject`): the box sends no ping about it
 //
 // and it does so EVERY 30s while the app runs, unconditionally. Reporting
 // forever is the point: "app open but user idle" must never be
@@ -42,23 +45,43 @@ let started = false;
 // Recorded here so a lock→heartbeat reflects the total time locked even between
 // unlock edges, and cleared so an unlocked state reports lockedSeconds: null.
 let lockedAt: number | null = null;
+// The project the renderer says is on screen (null: none, or the window isn't in front).
+let viewedProject: string | null = null;
+
+/**
+ * The renderer's word on which project is on screen. It is sent at once when it changes (the box need not wait for the next beat to stop a ping about the project the
+ * person just opened, nor to start one about the project they just left); the same value again sends nothing.
+ */
+export function setPresenceProject(slug: unknown): void {
+  const next = cleanProject(slug);
+  if (next === viewedProject) return;
+  viewedProject = next;
+  if (started) report();
+}
 
 export interface PresenceBody {
   idleSeconds: number;
   lockedSeconds: number | null;
   timeZone?: string;
+  project?: string;
 }
+
+// A project slug, as the registry makes them; anything else is "no project" (the box checks the same shape).
+const PROJECT_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const cleanProject = (slug: unknown): string | null => (typeof slug === "string" && PROJECT_SLUG_RE.test(slug) ? slug : null);
 
 // The heartbeat payload. `timeZone` (the OS's IANA zone) lets the box state
 // times in the user's local time; it is left out when unknown so an empty
-// value never reaches the box.
+// value never reaches the box. `project` is left out unless a project is on
+// screen.
 export function buildPresenceBody(input: {
   idleSeconds: number;
   lockedSeconds: number | null;
   timeZone?: string | null;
+  project?: string | null;
 }): PresenceBody {
-  const { idleSeconds, lockedSeconds, timeZone } = input;
-  return timeZone ? { idleSeconds, lockedSeconds, timeZone } : { idleSeconds, lockedSeconds };
+  const { idleSeconds, lockedSeconds, timeZone, project } = input;
+  return { idleSeconds, lockedSeconds, ...(timeZone ? { timeZone } : {}), ...(cleanProject(project) ? { project: cleanProject(project) as string } : {}) };
 }
 
 // Read on every beat, never cached: Electron picks up an OS zone change on its
@@ -74,7 +97,7 @@ function currentTimeZone(): string | undefined {
 function postPresence(idleSeconds: number, lockedSeconds: number | null): void {
   const cfg = getConfig?.();
   if (!cfg) return;
-  sendHeartbeatHttp(cfg, buildPresenceBody({ idleSeconds, lockedSeconds, timeZone: currentTimeZone() }));
+  sendHeartbeatHttp(cfg, buildPresenceBody({ idleSeconds, lockedSeconds, timeZone: currentTimeZone(), project: viewedProject }));
 }
 
 function sendHeartbeatHttp(cfg: AppConfig, body: PresenceBody): void {

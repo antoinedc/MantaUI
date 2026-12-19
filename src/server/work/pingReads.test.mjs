@@ -41,31 +41,36 @@ test("A9.1 a run that failed pings only after 10 minutes, and once", async (t) =
 });
 
 test("A9.1 a failure a newer run, a hold or a waiting row picked up pings nothing", async (t) => {
+  // each case: the run failed 9 minutes ago, something picks it up, and 2 minutes later (11 after the failure) the scan looks
   // a newer run on the same item
   const a = scanWorld(t);
   await a.scanner.scan();
-  const failed = await a.ended("failed", { agoMs: 11 * MIN });
+  const failed = await a.ended("failed", { agoMs: 9 * MIN });
   await a.bind(a.job({ title: "Retry", createdAt: a.now - MIN }), { named: { item: itemOf(a, failed) } });
+  a.now += 2 * MIN;
   await a.scanner.scan();
   assert.equal(a.sent.length, 0, "retried");
   // a hold on the item: someone was asked
   const b = scanWorld(t);
   await b.scanner.scan();
-  const heldRun = await b.ended("failed", { agoMs: 11 * MIN });
+  const heldRun = await b.ended("failed", { agoMs: 9 * MIN });
   b.store.trackerHandle().run("UPDATE item SET held=? WHERE id=?", JSON.stringify({ reason: "x", text: "t", since: T0 }), itemOf(b, heldRun));
+  b.now += 2 * MIN;
   await b.scanner.scan();
   assert.equal(b.sent.length, 0, "asked about");
   // a row of the item waiting to start
   const c = scanWorld(t);
   await c.scanner.scan();
-  const queued = await c.ended("failed", { agoMs: 11 * MIN });
+  const queued = await c.ended("failed", { agoMs: 9 * MIN });
   await c.engine.label({ kind: "you", id: "user", project: P }, { item: itemOf(c, queued), add: ["L3"], note: "n" });
+  c.now += 2 * MIN;
   await c.scanner.scan();
   assert.equal(c.sent.length, 0, "picked up");
   // the control: the same failure with none of it
   const d = scanWorld(t);
   await d.scanner.scan();
-  await d.ended("failed", { agoMs: 11 * MIN });
+  await d.ended("failed", { agoMs: 9 * MIN });
+  d.now += 2 * MIN;
   await d.scanner.scan();
   assert.equal(d.sent.length, 1);
 });

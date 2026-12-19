@@ -1,0 +1,80 @@
+/* The toast region of the new shell (UI build plan P9; mockup `#toasts` / `.toast`). Only `wm-` classes of work/WmToasts.tsx, so nothing here matches until the shell renders.
+   The stack is a `popover="manual"` (top layer): it positions itself, so the region around it is a zero-size anchor for the label and the live text. */
+.wm-toasts { position: fixed; top: 0; right: 0; width: 0; height: 0; }
+.wm-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* the stack: the browser's own popover box is reset (it is centred, bordered and sized to its content), then placed top right under the title bar */
+.wm-toast-stack {
+  position: fixed;
+  inset: 64px 16px auto auto;
+  width: min(340px, calc(100vw - 32px));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+.wm-toast-stack:popover-open,
+.wm-toast-stack.wm-toast-fixed:not(:empty) {
+  display: grid;
+  gap: 8px;
+}
+.wm-toast-stack.wm-toast-fixed { z-index: 70; }
+.wm-toast-stack.wm-toast-fixed:empty { display: none; }
+
+.wm-toast {
+  display: grid;
+  grid-template-columns: 34px 1fr auto;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--tx1);
+  font-size: 13px;
+  line-height: 1.45;
+  box-shadow: 0 16px 36px -16px rgb(16 40 80 / 0.4);
+  transition: opacity 0.25s var(--ease-out);
+}
+/* entry: the toast fades in (and drops a few pixels unless motion is reduced) */
+@starting-style { .wm-toast { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .wm-toast { transition: opacity 0.25s var(--ease-out), transform 0.25s var(--ease-out); }
+  @starting-style { .wm-toast { transform: translateY(-6px); } }
+}
+.wm-toast-mk {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--sunk);
+}
+.wm-toast-b { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.wm-toast-b b { font-weight: 600; overflow-wrap: anywhere; }
+.wm-toast-t {
+  color: var(--tx2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.wm-toast-b .wm-btn { margin-top: 8px; }
+.wm-toast-x {
+  width: 28px;
+  height: 28px;
+  margin: -4px -6px 0 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--tx3);
+  font: 400 18px/1 var(--font-sans);
+  cursor: pointer;
+}
+.wm-toast-x:hover { background: var(--hover); color: var(--tx1); }
+.wm-toast-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
