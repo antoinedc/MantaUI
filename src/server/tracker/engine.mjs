@@ -13,6 +13,8 @@ import { LAUNCHES_PER_ROUND, LAUNCH_SPACING_MS, LIMIT_POST_EVERY_MS, createLimit
 import { LEAD_REMIND_AFTER_MS, leadAnswerMessageId, leadAnswerText, leadHoldsText, leadPostMessageId } from "./leadPost.mjs";
 import { formatResetTime } from "../providerLimits.mjs";
 import { createTouchLog } from "./touchLog.mjs";
+import { raiseContext } from "../work/contextText.mjs";
+import { holdKey, settleItemHolds } from "../work/contextKeys.mjs";
 import { ACT_KINDS, ASK_REASONS, BATCH_MAX, LEAD_HOLD_REASONS, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, TASK_FAILED, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
 
 /** The ids of the tasks that are live in the job store's records: running, or queued for a slot. A task a chat handed an item to counts from the moment it is queued. */
@@ -237,6 +239,8 @@ export function createTrackerEngine({
     else if (heldForManta(current)) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId); // the sorter's hold became the lead's: nothing is due for the sorter
     const seq = event(itemId, "held", actor, held, cause);
     if (handedAtOnce && !lead) event(itemId, "held-to-lead", { kind: "system", id: "tracker" }, { reason, why });
+    if (current) settleItemHolds(h, itemId, now()); // the question it replaces is no longer the open one
+    if (holdIsForUser(held)) raiseContext(h, { key: holdKey(itemId, seq), itemId }, now()); // the person is now asked: its context is written later, in the 60 s pass (a hold that is the settle check's or the lead's is no ask yet)
     return seq;
   }
   /**
@@ -262,6 +266,7 @@ export function createTrackerEngine({
   function clearHeld(row) {
     const mine = heldForManta(row.held ? parse(row.held) : null);
     run(`UPDATE item SET held=NULL${mine ? ", sort_due_at=NULL" : ""} WHERE id=?`, row.id);
+    settleItemHolds(h, row.id, now()); // answered, dismissed or lapsed: its context text is never written or shown again
   }
 
   /**
@@ -896,6 +901,7 @@ export function createTrackerEngine({
     run("UPDATE item_event SET project_slug=? WHERE item_id=?", project, target.id); // the events it already has belong to its project now
     run("UPDATE tracker_note SET told_at=COALESCE(told_at,?) WHERE key=?", now(), `unplaced:${target.id}`);
     run("UPDATE item SET held=NULL WHERE id=? AND json_extract(held,'$.reason')='no-project'", target.id);
+    if (!itemRow(target.id).held) settleItemHolds(h, target.id, now()); // (the "which project?" question was the one held: it is answered by this write)
     event(target.id, "project-set", actor, { project });
   }
 
@@ -2279,7 +2285,9 @@ export function createTrackerEngine({
       if (!row?.held || latestHeld(itemId)?.seq !== seq) return;
       const held = parse(row.held);
       if (!held.settle?.pending) return;
-      run("UPDATE item SET held=? WHERE id=?", json({ ...held, settle: { checked: true, ...(why ? { why: oneLine(why, 200) } : {}) } }), itemId);
+      const handed = { ...held, settle: { checked: true, ...(why ? { why: oneLine(why, 200) } : {}) } };
+      run("UPDATE item SET held=? WHERE id=?", json(handed), itemId);
+      if (holdIsForUser(handed)) raiseContext(h, { key: holdKey(itemId, seq), itemId }, now()); // the question reaches the person now (the hold's own `held` event is the key's seq)
     });
   }
 

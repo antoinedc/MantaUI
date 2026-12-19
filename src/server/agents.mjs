@@ -53,6 +53,7 @@ import { DECISION_MARKER } from "./taskDecision.mjs";
 import { SPECIALIST_RESEARCH_TOOLS } from "../shared/researchTools.mjs";
 import * as autonomy from "./autonomy.mjs";
 import { decisionQuestionsOf, isFinishedTask, isOpenDecision } from "./openDecision.mjs";
+import { holdKey, questionKey, reviewKey } from "./work/contextKeys.mjs";
 import { loadSecretsStrict } from "./secrets.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
 
@@ -1358,6 +1359,7 @@ export function createAgentsEngine({
   listApprovedModels = null,
   research = null,
   library = null,
+  onReviewed = () => {}, // (jobIds) → the user marked these finished tasks Done (or opened them): their decision is answered, its context text is settled (work modes W5b)
   taskQuestions = null, // agent screens: the open questions of tasks (`hasOpen`, `listOpen`, `openCountFor`, `answer`, `dismiss`)
   trials = null, // Architect v2: the trials module (`get(id)`, `transcript(id, case)`, `activeTrialKeys()`) — built after this engine, read at call time
   countProjectPages = null, // (projectSlug) → knowledge pages of that project (a count only); slow or failing reads as unknown
@@ -7554,7 +7556,9 @@ export function createAgentsEngine({
       }),
     );
     const itemWaits = await itemWaitsOf();
-    return { questions, changes, reviews, changeProjects, chatQuestions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + (itemWaits?.length ?? 0) };
+    // each entry that has a context text names its key (additive): the panel asks `needs:context` with it. A form nobody captured has none (no one raised it).
+    const withKey = (list, keyOf) => list.map((e) => ({ ...e, contextKey: keyOf(e) }));
+    return { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + (itemWaits?.length ?? 0) };
   }
 
   /**
@@ -7569,7 +7573,7 @@ export function createAgentsEngine({
     const agentNameOf = (slug) => entries.find((e) => e.slug === slug)?.info.name ?? slug;
     return tracked.waits.map((w) => {
       const { agents, next, ...rest } = w;
-      const out = { ...rest };
+      const out = { ...rest, ...(w.itemId && Number.isInteger(w.holdSeq) ? { contextKey: holdKey(w.itemId, w.holdSeq) } : {}) };
       if (next) out.next = { kind: next.kind, ...(next.agent ? { agentName: agentNameOf(next.agent) } : {}), ...(next.step ? { step: next.step } : {}), ...(next.how ? { how: next.how } : {}) };
       if (w.reason === "no-next-label") out.subject = agentNameOf(agents?.[0] ?? "");
       if (w.reason === "duty-conflict") {
@@ -7692,6 +7696,7 @@ export function createAgentsEngine({
     await mutateFleet((doc) => {
       doc.reviewed = [...doc.reviewed.filter((x) => x !== jobId), jobId].slice(-REVIEWED_MAX);
     });
+    onReviewed([jobId]);
     fleetChanged();
     return { ok: true };
   }
@@ -7713,7 +7718,7 @@ export function createAgentsEngine({
       doc.reviewed = [...doc.reviewed, ...fresh].slice(-REVIEWED_MAX);
       changed = true;
     });
-    if (changed) fleetChanged();
+    if (changed) { onReviewed(ids); fleetChanged(); }
     return { ok: true };
   }
 

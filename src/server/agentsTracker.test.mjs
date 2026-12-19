@@ -714,6 +714,11 @@ test("Needs you lists what the tracker asks, with names instead of slugs, the qu
   assert.equal(needs.count, 4);
 }, { extra: { trackerFleetView: () => VIEW } }));
 
+test("each Needs-you entry that has a context text names its key: a tracker hold by its hold, never a conflict (no item) or a hold with no number", () => run(async (f) => {
+  const waits = (await f.engine.needsYou()).itemWaits;
+  assert.deepEqual(waits.map((w) => w.contextKey), ["q:item:itm_9:42", undefined, undefined]);
+}, { extra: { trackerFleetView: () => ({ ...VIEW, waits: [{ ...VIEW.waits[0], holdSeq: 42 }, VIEW.waits[2], { ...VIEW.waits[3], holdSeq: undefined }] }) } }));
+
 test("Needs you counts only the tracker's real asks and the bookkeeping holds sent back after a day; the ones with Manta are not listed or counted", async () => {
   const dir = await mkdtemp(join(tmpdir(), "agents-tracker-holds-"));
   const clock = { now: 1_800_000_000_000 };
