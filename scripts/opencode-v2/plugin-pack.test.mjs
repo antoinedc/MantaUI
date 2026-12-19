@@ -289,6 +289,7 @@ const SCENARIOS = [
   ["delegate_send", { id: "abc12345", prompt: "fix the review findings" }],
   ["delegate_send", { id: "busy0000", prompt: "again" }],
   ["delegate", { prompt: "long job", maxDurationMinutes: 60 }],
+  ["delegate", { prompt: "stacked job", base: "job-earlier" }],
   ["delegate_list", {}, only("GET /api/delegate", { status: 200, body: { jobs: [
     { id: "abc12345", name: "bg-job", status: "running", branch: "delegate/x", worktree: "/w", view: {
       state: "working", headline: "running the tests", steps: { done: 3, total: 7 }, startedAt: 1_000_000, endedAt: null,
@@ -417,6 +418,23 @@ describe("session-link tools", () => {
       installFakeFetch(() => ({ status: 400, body: { ok: false, error: "This link would create a cycle." } }));
       await assert.rejects(() => tool.execute({ sessionId: "ses_driven" }, CTX), /cycle/);
     }
+  });
+});
+
+describe("delegate / agent_handoff `base`", () => {
+  const post = async (v, name, args) => {
+    const calls = installFakeFetch(() => ({ status: 200, body: { ok: true, job: { id: "job1", name: "n" }, jobId: "job1", agentName: "Dev" } }));
+    await (v === 1 ? v1.tools[name] : v2.allTools.find((t) => t.name === name)).execute(structuredClone(args), { ...CTX });
+    return calls[0].body;
+  };
+  test("a named base is posted (both generations); none posts none", async () => {
+    for (const v of [1, 2]) {
+      assert.equal((await post(v, "delegate", { prompt: "x", base: "job-earlier" })).base, "job-earlier");
+      assert.equal("base" in (await post(v, "delegate", { prompt: "x" })), false);
+    }
+    const handoff = { agent: "dev", title: "t", brief: "b" };
+    assert.equal((await post(2, "agent_handoff", { ...handoff, base: "feature/x" })).base, "feature/x");
+    assert.equal("base" in (await post(2, "agent_handoff", handoff)), false);
   });
 });
 

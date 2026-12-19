@@ -40,7 +40,7 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
       }
       const turnMessageId = turnMessageOf("delegate", body);
       const item = typeof body.item === "string" ? body.item.trim() : ""; // the item the work is for; its project is the one the job runs in (checked when the run is bound)
-      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), ...(item ? { itemRef: { item, project: null } } : {}), prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, trustMode: !!(await configGet())?.chatAutoAllow, queueIfFull: true });
+      return delegate.startJobWithApproval({ ...(topicId ? { topicId } : {}), ...(turnMessageId ? { turnMessageId } : {}), ...(item ? { itemRef: { item, project: null } } : {}), prompt: body.prompt, parentSessionID: body.sessionID, parentDirectory: body.directory, model: body.model, subagent_type: body.subagent_type, tools: body.tools, maxDurationMinutes: body.maxDurationMinutes, ...(typeof body.base === "string" && body.base.trim() ? { base: body.base.trim() } : {}), trustMode: !!(await configGet())?.chatAutoAllow, queueIfFull: true });
     },
     delegate_send: (body) => delegate.continueJob(body.id, { prompt: body.prompt, sessionID: body.sessionID }),
   };

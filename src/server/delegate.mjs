@@ -31,6 +31,7 @@
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
+import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -524,8 +525,9 @@ const DELIVER_LINE = "When the founder asks for text to paste or a document to r
  * omitted entirely when `worktree` is null (parent cwd was not a repo). Do not
  * add anything else and do not make it configurable.
  */
-export function buildJobPrompt({ prompt, worktree, branch, ceilingMs, readOnly = false, canRun = false, allowPr = true, autonomy = "", specialist = false }) {
-  const head = String(prompt ?? "").trim();
+export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilingMs, readOnly = false, canRun = false, allowPr = true, autonomy = "", specialist = false }) {
+  // a job in its own worktree opens with where its branch started (a stale or fallback start says so)
+  const head = (worktree && baseLine ? `${baseLine}\n\n` : "") + String(prompt ?? "").trim();
   const limit = formatDuration(Number.isFinite(ceilingMs) && ceilingMs > 0 ? ceilingMs : DEFAULT_CEILING_MS);
   // Only a job in its own worktree is told to commit: a read-only job changes nothing, and a job in a folder with no worktree
   // is told nothing about git (it works out for itself what the folder is).
@@ -1820,14 +1822,23 @@ async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }
   let worktree = null;
   let branch = null;
   let baseSha = null;
+  let branchedFrom = null;
   let cwd = parentDirectory;
+  // A new job's branch starts from the remote's default branch (freshly fetched), never from whatever the primary checkout has checked
+  // out. A request-bound fix round starts at its pinned commit; a caller that must stack on another branch names it as `base`.
+  const base = checkout?.commitSha ?? (typeof input?.base === "string" && input.base.trim() ? input.base.trim() : undefined);
   try {
     // created locked (one `git worktree add`, no gap): the run is in progress from the first moment, see "The lock a running job's worktree carries"
-    const wt = await gitAddWorktree({ cwd: parentDirectory, name, lockReason: jobLockReason(jobId) });
+    const wt = await gitAddWorktree({ cwd: parentDirectory, name, lockReason: jobLockReason(jobId), fromRemote: true, ...(base ? { base } : {}) });
     worktree = wt.path;
     branch = wt.branch;
+    branchedFrom = wt.base ?? null;
     cwd = wt.path;
   } catch (e) {
+    // a `base` that names nothing is the caller's mistake: refused whatever the isolation, never guessed around or run in the repository itself
+    if (e?.code === "BASE_NOT_FOUND") {
+      return { refusal: { ok: false, code: "base_not_found", error: `${e.message}; the job was not started` } };
+    }
     if (input?.isolationRequired || input?.isolation === "worktree") {
       return {
         refusal: {
@@ -1859,7 +1870,7 @@ async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }
       baseSha = null;
     }
   }
-  return { worktree, branch, baseSha, cwd };
+  return { worktree, branch, baseSha, branchedFrom, cwd };
 }
 
 /**
@@ -6599,7 +6610,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       ? { worktree: null, branch: null, baseSha: null, cwd: parentDirectory }
       : await prepareWorktree({ input, name, parentDirectory, checkout: tracked?.checkout, jobId }, deps);
     if (wt.refusal) return wt.refusal;
-    const { worktree, branch, baseSha, startedBare } = wt;
+    const { worktree, branch, baseSha, branchedFrom, startedBare } = wt;
     // an editing task never runs under Manta's own folders: in its worktree, or in the folder itself when it has no worktree
     const editsIn = worktree ?? (readOnly ? null : parentDirectory);
     if (specialist && editsIn && isInsideMantaFolders(resolvePath(editsIn), home)) {
@@ -6659,6 +6670,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       prompt,
       worktree,
       branch,
+      baseLine: describeBase(branchedFrom),
       ceilingMs,
       readOnly,
       canRun: !!routineRefOf(input),
@@ -6677,6 +6689,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       worktree,
       branch,
       baseSha,
+      // where the branch started and how that was decided (`{ ref, sha, source, note? }`): the first message says the same
+      ...(branchedFrom ? { branchedFrom } : {}),
       // the task works in a folder that had no commit to branch from: its first commit is its code version (`endHead`)
       ...(startedBare ? { startedBare: true } : {}),
       origin: "delegate",

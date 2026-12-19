@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { join, dirname, basename } from "node:path";
 import { statePath, expandTilde } from "../shared/paths.mjs";
 import { deriveWorktree, isWorktreeDirtyError } from "../shared/worktree.mjs";
+import { resolveJobBase, serialised } from "./jobBase.mjs";
 import { unlockMantaWorktree } from "./worktreeLock.mjs";
 import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { detectForge, repoKey } from "../shared/forge.mjs";
@@ -284,7 +285,12 @@ export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
 //
 // `lockReason` (a background job's worktree): the worktree is created LOCKED with that reason, in the same `git worktree add`, so there
 // is no moment between creating it and protecting it (see worktreeLock.mjs). Without it the worktree is an ordinary, unlocked one.
-export async function gitAddWorktree({ cwd, name, lockReason }, { git = gitRun } = {}) {
+//
+// `fromRemote: true` (a new background job) and/or `base` (a branch, remote branch, tag or commit) give the branch an explicit start point
+// instead of the primary checkout's current commit: `base` when named, else the remote's default branch, freshly fetched (see
+// jobBase.mjs for the fallbacks, which are returned in `base.note`, never silent). The result then also carries `base: { ref, sha,
+// source, note? }`. Without either, nothing changes (the renderer's own new-session worktrees keep branching from HEAD).
+export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun } = {}) {
   if (!cwd || !cwd.trim()) throw new Error("cwd is required");
   if (!name || !name.trim()) throw new Error("name is required");
   const { stdout: repoRootRaw } = await git([
@@ -292,30 +298,35 @@ export async function gitAddWorktree({ cwd, name, lockReason }, { git = gitRun }
   ]);
   const repoRoot = (repoRootRaw ?? "").trim();
   if (!repoRoot) throw new Error("not a git repository");
-  // Pre-resolve the full branch set so deriveWorktree's collision check
-  // matches reality in a single pass (avoids a per-candidate git fork).
-  const { stdout: branchesRaw } = await git([
-    "-C", repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads",
-  ]);
-  const branchSet = new Set(
-    (branchesRaw ?? "").split("\n").map((b) => b.trim()).filter(Boolean),
-  );
-  const { path, branch } = deriveWorktree({
-    repoRoot,
-    name,
-    dirExists: (p) => existsSync(p),
-    branchExists: (b) => branchSet.has(b),
+  // fetched OUTSIDE the add lock: a slow network must not hold up the other launches' branch names
+  const startsAt = fromRemote || (typeof base === "string" && base.trim()) ? await resolveJobBase({ repoRoot, base, git }) : null;
+  // One at a time per repository: the branch name is derived from the branches that exist, so two launches choosing at once would pick the same one.
+  return serialised(`add:${repoRoot}`, async () => {
+    // Pre-resolve the full branch set so deriveWorktree's collision check
+    // matches reality in a single pass (avoids a per-candidate git fork).
+    const { stdout: branchesRaw } = await git([
+      "-C", repoRoot, "for-each-ref", "--format=%(refname:short)", "refs/heads",
+    ]);
+    const branchSet = new Set(
+      (branchesRaw ?? "").split("\n").map((b) => b.trim()).filter(Boolean),
+    );
+    const { path, branch } = deriveWorktree({
+      repoRoot,
+      name,
+      dirExists: (p) => existsSync(p),
+      branchExists: (b) => branchSet.has(b),
+    });
+    try {
+      const lock = typeof lockReason === "string" && lockReason ? ["--lock", "--reason", lockReason] : [];
+      await git(["-C", repoRoot, "worktree", "add", ...lock, "-b", branch, path, ...(startsAt ? [startsAt.sha] : [])], { timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
+    } catch (err) {
+      // Re-throw with the git stderr in the message so the renderer can show
+      // it without having to inspect the raw error object.
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(msg);
+    }
+    return startsAt ? { path, branch, base: startsAt } : { path, branch };
   });
-  try {
-    const lock = typeof lockReason === "string" && lockReason ? ["--lock", "--reason", lockReason] : [];
-    await git(["-C", repoRoot, "worktree", "add", ...lock, "-b", branch, path], { timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
-  } catch (err) {
-    // Re-throw with the git stderr in the message so the renderer can show
-    // it without having to inspect the raw error object.
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(msg);
-  }
-  return { path, branch };
 }
 
 // gitRemoveWorktree({ path, force }) → { removed, reason? }

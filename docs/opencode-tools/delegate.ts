@@ -1,6 +1,6 @@
 // OpenCode V1 named tool exports. For a standalone copy, see INSTALL.md.
 import { tool } from "@opencode-ai/plugin";
-import { createTools } from "../opencode-plugins-v2/manta/tools/delegate.ts";
+import { createTools, BASE_DESCRIPTION } from "../opencode-plugins-v2/manta/tools/delegate.ts";
 import { call, serverUrl } from "../opencode-plugins-v2/manta/lib/server.ts";
 import { requestFields } from "./request-fields";
 
@@ -88,6 +88,7 @@ export const delegate = tool({
       .string()
       .optional()
       .describe("Optional: the tracker item (its id or #number) this job is for. Without one the box files an item from the job's title; give new work a title that names the deliverable."),
+    base: z.string().optional().describe(BASE_DESCRIPTION),
     ...requestFields(),
   },
   execute: (args, context) => {

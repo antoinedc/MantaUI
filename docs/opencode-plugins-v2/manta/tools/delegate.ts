@@ -18,6 +18,12 @@ export function queuedText(position: unknown, jobId: unknown): string {
   );
 }
 
+// The `base` argument of `delegate` (the V1 twin imports it, so the two never drift).
+export const BASE_DESCRIPTION =
+  "Optional: the branch (or commit) the job's branch starts from, only for a job that must stack on unmerged work, " +
+  "e.g. another job's branch from `delegate_list`. Omit it: a job then starts from the remote's default branch, freshly " +
+  "fetched, and its first message says which commit that was. A name that isn't a branch, remote branch or commit refuses the launch.";
+
 function humanMs(ms: number): string {
   const total = Math.max(0, Math.round(ms / 60_000));
   const h = Math.floor(total / 60);
@@ -143,9 +149,10 @@ export const createTools = (call = serverCall) => ({
         },
         topic: str("Optional: the id of an existing topic of this chat (from the topic note's list) whose work this job continues. The job then joins that topic. Leave it out otherwise: topics are retired and no new one is made."),
         item: str("Optional: the tracker item (its id or #number) this job is for. Without one the box files an item from the job's title; give new work a title that names the deliverable."),
+        base: str(BASE_DESCRIPTION),
         ...requestFields(),
       },
-      ["model", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", ...requestOptional],
+      ["model", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", "base", ...requestOptional],
     ),
     async execute(args, context) {
       const res = await call("POST", "/api/delegate", {
@@ -156,6 +163,7 @@ export const createTools = (call = serverCall) => ({
         maxDurationMinutes: args.maxDurationMinutes,
         ...(args.topic ? { topic: args.topic } : {}),
         ...(args.item ? { item: args.item } : {}),
+        ...(args.base ? { base: args.base } : {}),
         sessionID: context.sessionID,
         directory: context.directory,
         messageID: context.messageID,
