@@ -27,6 +27,8 @@ import { writeComposite } from "./composite.mjs";
 const OUT_DIR = join(ROOT, ".visual-out");
 const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
 const VIEWPORT = { width: 1300, height: 900 };
+/** The mockup hides every screen but the open one. */
+const MOCKUP_READY = "main.screen:not([hidden])";
 
 const log = (m) => process.stdout.write(`[visual:wm] ${m}\n`);
 const results = [];
@@ -237,7 +239,6 @@ const SPECS = [
     final: "dialog.wm-sheet[open]",
     region: "dialog.wm-sheet",
     mockupRegion: "#sheet",
-    mockupReady: "main.screen:not([hidden])",
     mockupActions: async (page) => {
       await mockupScheme(page);
       await page.evaluate(() => {
@@ -267,7 +268,7 @@ async function partB(browser, baseURL) {
         }
       };
       const app = await shoot(galleryUrl(baseURL, `&ui=wm${spec.query ?? ""}`), { ready: spec.ready, final: spec.final, region: spec.region });
-      const mock = await shoot(`${baseURL}/${MOCKUP}`, { ready: spec.mockupReady ?? "[data-screen]", final: spec.mockupReady ?? "[data-screen]", region: spec.mockupRegion, actions: spec.mockupActions });
+      const mock = await shoot(`${baseURL}/${MOCKUP}`, { ready: MOCKUP_READY, final: MOCKUP_READY, region: spec.mockupRegion, actions: spec.mockupActions });
       const stem = `wm-${spec.id}-${scheme}`;
       await writeFile(join(OUT_DIR, `${stem}.app.png`), app.png);
       await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock.png);
