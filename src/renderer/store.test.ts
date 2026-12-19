@@ -4,7 +4,7 @@
 // writeSavedActiveSession). The rest of the file doesn't care — the nodenv
 // differences are confined to the persistence helpers' try/catch.
 import { describe, it, expect, beforeEach } from "vitest";
-import { loadPersistedSnapshot, resolveSessionOwner, useStore } from "./store";
+import { forgetBackgroundSync, installBackgroundSyncReset, loadPersistedSnapshot, resolveSessionOwner, useStore } from "./store";
 import { writeSavedActiveSession } from "./chatShared";
 import type { AppConfig, Project } from "../shared/types";
 
@@ -686,8 +686,123 @@ describe("backfillLastMessageTimes", () => {
     };
     await expect(
       useStore.getState().backfillLastMessageTimes(),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual([]); // nothing finished: the next sync tries that session again
     expect(useStore.getState().status.manta?.[0]?.lastMessageAt).toBeUndefined();
+  });
+});
+
+// The startup/background fan-out runs when the set of chat sessions changes. Box saturation 2026-12-19 (F2): it never runs twice
+// at once, and a run reads only the sessions no earlier run finished reading.
+describe("runBackgroundSync", () => {
+  let calls: { q: string[]; p: string[]; list: string[] };
+  let gates: Array<() => void>;
+  let gated: boolean;
+
+  const win = (index: number, sid: string, dir: string) => ({ index, name: `w${index}`, active: false, paneCurrentPath: dir, opencodeSessionId: sid });
+  const setWindows = (...ws: ReturnType<typeof win>[]) =>
+    useStore.setState({ projects: [proj({ tmuxSession: "manta", windows: ws })], status: {}, activeProjectName: null, activeWindowByProject: {} });
+
+  beforeEach(() => {
+    forgetBackgroundSync();
+    calls = { q: [], p: [], list: [] };
+    gates = [];
+    gated = false;
+    const hold = () => (gated ? new Promise<void>((r) => gates.push(r)) : Promise.resolve());
+    (globalThis as unknown as { window: unknown }).window = {
+      api: {
+        opencodeQuestions: async (sid: string) => {
+          calls.q.push(sid);
+          await hold();
+          return [];
+        },
+        opencodePermissions: async (sid: string) => {
+          calls.p.push(sid);
+          return [];
+        },
+        opencodeListSessions: async (dir: string) => {
+          calls.list.push(dir);
+          return [];
+        },
+      },
+    };
+  });
+
+  it("a burst of session-set changes during a running sync gives that run plus ONE trailing run", async () => {
+    gated = true;
+    setWindows(win(0, "ses_a", "/a"));
+    const first = useStore.getState().runBackgroundSync();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.q).toEqual(["ses_a"]);
+    // ten more windows appear, each change firing a sync while the first is still running
+    const burst: Promise<void>[] = [];
+    for (let i = 1; i <= 10; i++) {
+      setWindows(win(0, "ses_a", "/a"), ...Array.from({ length: i }, (_, k) => win(k + 1, `ses_n${k + 1}`, `/n${k + 1}`)));
+      burst.push(useStore.getState().runBackgroundSync());
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.q).toEqual(["ses_a"]); // no second run started
+    gated = false;
+    gates.splice(0).forEach((g) => g());
+    await first;
+    await Promise.all(burst);
+    // the one trailing run read only the sessions the first did not
+    expect(calls.q.sort()).toEqual(["ses_a", ...Array.from({ length: 10 }, (_, k) => `ses_n${k + 1}`)].sort());
+    expect(calls.p.filter((s) => s === "ses_a")).toHaveLength(1);
+    expect(useStore.getState().backgroundSyncing).toBe(false);
+  });
+
+  it("a session set that changes later reads only the new session, not every session again", async () => {
+    setWindows(win(0, "ses_a", "/a"), win(1, "ses_b", "/b"));
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q.sort()).toEqual(["ses_a", "ses_b"]);
+    setWindows(win(0, "ses_a", "/a"), win(1, "ses_b", "/b"), win(2, "ses_c", "/c"));
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q.sort()).toEqual(["ses_a", "ses_b", "ses_c"]);
+    expect(calls.list.sort()).toEqual(["/a", "/b", "/c"]);
+    await useStore.getState().runBackgroundSync(); // nothing new: no reads at all
+    expect(calls.q).toHaveLength(3);
+    expect(calls.list).toHaveLength(3);
+  });
+
+  it("its permissions and questions reads are marked `background`, so the box keeps them off the interactive lane", async () => {
+    const seen: Array<[string, unknown]> = [];
+    const api = (globalThis as unknown as { window: { api: Record<string, unknown> } }).window.api;
+    api.opencodeQuestions = async (sid: string, opts: unknown) => (seen.push([`q:${sid}`, opts]), []);
+    api.opencodePermissions = async (sid: string, opts: unknown) => (seen.push([`p:${sid}`, opts]), []);
+    setWindows(win(0, "ses_a", "/a"));
+    await useStore.getState().runBackgroundSync();
+    expect(seen.sort()).toEqual([["p:ses_a", { background: true }], ["q:ses_a", { background: true }]]);
+  });
+
+  it("a new transport (the `manta-api-installed` event) clears the memory: the next sync reads every session again", async () => {
+    const target = new EventTarget();
+    const off = installBackgroundSyncReset(target);
+    setWindows(win(0, "ses_a", "/a"));
+    await useStore.getState().runBackgroundSync();
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q).toEqual(["ses_a"]); // read once
+    target.dispatchEvent(new Event("manta-api-installed"));
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q).toEqual(["ses_a", "ses_a"]);
+    off();
+    target.dispatchEvent(new Event("manta-api-installed"));
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q).toEqual(["ses_a", "ses_a"]); // unsubscribed: no longer clears
+  });
+
+  it("a session whose read failed is read again by the next sync", async () => {
+    setWindows(win(0, "ses_a", "/a"));
+    const api = (globalThis as unknown as { window: { api: Record<string, unknown> } }).window.api;
+    const ok = api.opencodeQuestions as (sid: string) => Promise<unknown[]>;
+    api.opencodeQuestions = async () => {
+      throw new Error("busy");
+    };
+    await useStore.getState().runBackgroundSync();
+    api.opencodeQuestions = ok;
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q).toEqual(["ses_a"]);
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q).toEqual(["ses_a"]); // read for good now
   });
 });
 

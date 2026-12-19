@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
 import { startBlockProfiler } from "./blockProfiler.mjs";
 import { resolveProfileDir } from "./cpuProfile.mjs";
-import { latency, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
+import { latency, startGaugeSampler, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { readFile, stat, mkdir, rm } from "node:fs/promises";
@@ -96,6 +96,7 @@ import {
 } from "./rpc.mjs";
 import { startStatusPoller } from "./status.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
+import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -1250,6 +1251,7 @@ const { stop: stopSeatRetrySweep } = startPoller(() => seatRetryWatch.sweep(), {
   intervalMs: 60_000,
   label: "seat-retry-sweep",
   immediate: false,
+  skip: backoffWhileOcQueued("seat-retry-sweep"),
 });
 
 // Provider health (W4/W5/W8, BET-1536): the TWO health registers — account
@@ -2732,7 +2734,7 @@ void stopTuner;
 // eslint-disable-next-line no-unused-vars
 const stopInternalSessionPruner = startPoller(
   () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 100 }),
-  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false },
+  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false, skip: backoffWhileOcQueued("internal-sessions-prune") },
 );
 void stopInternalSessionPruner;
 
@@ -2748,6 +2750,14 @@ void stopMemoryGauge;
 // trialDir, else ~/.manta), capped, rotated and written only when the disk has room (docs/repo-notes/release-box-runtime.md).
 // eslint-disable-next-line no-unused-vars
 const stopLatencyReporter = startLatencyReporter();
+// opencode's two pools in the same minute line (`[latency] gauge`): requests waiting for a socket and sockets in use, peak and latest.
+const stopPoolGauge = startGaugeSampler({
+  sample: () => {
+    const p = oc.ocPoolStats();
+    return { "oc-main-queue": p.main.queued, "oc-main-busy": p.main.busy, "oc-interactive-queue": p.interactive.queued, "oc-interactive-busy": p.interactive.busy };
+  },
+});
+void stopPoolGauge;
 void stopLatencyReporter;
 // eslint-disable-next-line no-unused-vars
 const stopBlockProfiler = startBlockProfiler({ dir: resolveProfileDir(process.env, await local.configGet()) });
@@ -3873,6 +3883,7 @@ const statusReconciler = createStatusReconciler({
   isAutoAnswered: (id) => autoAnsweredAsks.has(id),
   log: (...a) => console.log(...a),
   warn: (...a) => console.warn(...a),
+  skip: backoffWhileOcQueued("status-reconcile"),
 });
 const TURN_END_EVENTS = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 
@@ -3971,7 +3982,7 @@ const missedQuestions = createMissedQuestionSweep({
   },
   log: console,
 });
-startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false });
+startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false, skip: backoffWhileOcQueued("missed-question-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD }) });
 // Level 1 of the chat supervision tree (spec 2026-12-17 §4.C, src/server/chatSupervisor.mjs): a lead chat whose last turn ended abnormally and that still
 // has work in flight is woken (1, 5, 30 min; at its own plan's reset) or reported once to the user's Manta conversation. Reads only what the box holds;
 // never calls a model, never picks one.
@@ -4024,6 +4035,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
       mantaItemChats,
       liveEnd: (sid) => handoffEngine.resolveAdmissionTarget(sid).target,
     }),
+    skipTick: backoffWhileOcQueued("chat-supervisor"),
   });
   chatSupervisor.start();
 }
@@ -4034,6 +4046,7 @@ const foreignResume = createForeignResumeWatch({
   listRunning: () => oc.listActiveSessionIds(),
   readSynthetics: (sid) => oc.listRawTimeline(sid, { type: "synthetic", maxPages: 1, limit: 20 }),
   onForeignResume: (sid) => chatSupervisor?.noteForeignResume(sid), // a wake event and an incident for the chat supervisor
+  skipTick: backoffWhileOcQueued("foreign-resume"),
 });
 foreignResume.start();
 

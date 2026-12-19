@@ -47,7 +47,7 @@ import { SearchPalette } from "./SearchPalette";
 import { SETTING_SECTIONS, type SettingSectionId } from "../shared/settingsSchema";
 import { Onboarding } from "./Onboarding";
 import { NewSessionScreen } from "./NewSessionScreen";
-import { useStore, flatSessions, resolveSessionOwner } from "./store";
+import { useStore, flatSessions, resolveSessionOwner, installBackgroundSyncReset } from "./store";
 import { resolveTransportMode } from "../shared/transport.mjs";
 import { getMantaPreload } from "./preloadAccess";
 import { describe as describeConnection } from "../shared/net/state.js";
@@ -300,7 +300,11 @@ function Shell() {
   useEffect(() => {
     const bump = () => setApiGeneration((g) => g + 1);
     window.addEventListener("manta-api-installed", bump);
-    return () => window.removeEventListener("manta-api-installed", bump);
+    const offSyncReset = installBackgroundSyncReset(window); // a new transport: the background sync's "already read" memory is void
+    return () => {
+      window.removeEventListener("manta-api-installed", bump);
+      offSyncReset();
+    };
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Routines pane (spec §7): null = closed, else which page. Mutually exclusive with the Agents pane.
@@ -774,7 +778,8 @@ function Shell() {
     // runBackgroundSync fires replayChatAttention + backfillLastMessageTimes
     // together (unchanged behavior — both still run in parallel), bounding
     // each fan-out's concurrency and toggling `backgroundSyncing` for the
-    // sidebar's "Syncing…" indicator (BET-135).
+    // sidebar's "Syncing…" indicator (BET-135). A change of the session set
+    // reads only the sessions not read yet, one run at a time (F2, 2026-12-19).
     void useStore.getState().runBackgroundSync();
   }, [chatSessionKey]);
 

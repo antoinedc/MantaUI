@@ -17,10 +17,15 @@ import { latency } from "./latencyStats.mjs";
 export const MAX_TIMER_MS = 2 ** 31 - 1;
 export const LONG_INTERVAL_CHECK_MS = 60 * 60 * 1000;
 
-export function startPoller(run, { intervalMs, label = "poller", immediate = true, now = Date.now, recorder = latency } = {}) {
+/**
+ * `skip` (optional): asked at the start of every tick, after the in-flight guard; a true answer skips this tick (the caller logs why:
+ * ocBackoff.mjs). The next tick asks again.
+ */
+export function startPoller(run, { intervalMs, label = "poller", immediate = true, now = Date.now, recorder = latency, skip = null } = {}) {
   let inFlight = false;
   const tick = async () => {
     if (inFlight) return;
+    if (skip?.()) return;
     inFlight = true;
     const t0 = performance.now();
     try {
