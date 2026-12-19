@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
-import { createRoutineReports } from "./work/routineReports.mjs";
+import { createRoutineReports, readRunOnSeen } from "./work/routineReports.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { createRunLookup } from "./work/runLookup.mjs";
 import {
@@ -3804,17 +3804,24 @@ test("S2 a box without the work store still counts from the routines store alone
 });
 
 test("S2 end to end on a real artifact book and request store: a filed report is Ready for the project and opens as the report; a failed run counts until its item is picked up", async () => {
-  const fx = openFixture({ now: () => at(9, 5) });
+  let readRun = null; // the engine's markRead, once the engine exists (the artifact book is made first)
+  const fx = openFixture({ now: () => at(9, 5), onSeen: readRunOnSeen((ids) => readRun(ids)) });
   try {
     const bodies = new Map();
     const reports = createRoutineReports({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), writeBody: async (id, text) => void bodies.set(id, text), removeBody: async (id) => void bodies.delete(id), now: () => at(9, 5) });
     const failures = createRoutineFailures({ handle: fx.handle });
     const { w, r, run } = await jobRun({}, { delivery: { deliverReport: (a) => reports.deliver(a), failurePickedUp: (x) => failures.pickedUpReason(x.jobId) } });
+    readRun = (ids) => w.engine.markRead(ids);
     await endWithItems(w, run, [item("a")]);
     const ready = fx.book.ready({ project: "ronda" });
     assert.deepEqual(ready.rows.map((x) => [x.kind, x.title, x.ready, x.action]), [["report", "Signups up 18%", true, "read"]]);
     assert.equal(ready.counts.total, 1);
     assert.equal([...bodies.values()][0], "Two campaigns.\n\n- a\n- b");
+    // P8 (S2 review 5): opening the report (Read marks it seen) reads its run
+    assert.equal(w.run(run.id).readAt, null, "the run is unread until its report is opened");
+    await fx.book.get({ id: ready.rows[0].id, markSeen: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.notEqual(w.run(run.id).readAt, null, "opening the report read the run");
     // a failed run, with an item the work store knows: picked up once the item has a newer run
     const failed = await nextJobRun(w, r);
     await w.endJob(failed.id, { status: "failed", error: "boom" });

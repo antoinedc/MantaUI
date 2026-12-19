@@ -81,7 +81,7 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return {}; } };
  *   `handle` is the request store's `trackerHandle()`: the same connection, so a write here and a link there can share a transaction.
  *   `contextOf(id)` is the context text of an artifact for its panel (`artifacts:get`): the engine's stored block, never a model call.
  */
-export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, contextOf = null }) {
+export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, contextOf = null, onSeen = () => {} }) {
   let version = 0;
   const cache = { version: -1, entries: new Map() };
   const memo = (key, fn) => {
@@ -280,7 +280,12 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   function seen(id) {
     const before = found(id);
     const changes = handle.run(STATEMENTS.markSeen, now(), id).changes;
-    if (changes) { settleContext(handle, artifactKey(id), now()); changed(before.project_slug); } // (seen: its context is never written or rewritten; what was written stays readable)
+    if (changes) {
+      settleContext(handle, artifactKey(id), now());
+      changed(before.project_slug); // (seen: its context is never written or rewritten; what was written stays readable)
+      // the producer is told once, at the change itself (a routine run's report: its run is read). Never throws: the row is already seen.
+      try { onSeen({ id, source: before.source, project: before.project_slug, payload: parse(before.payload) }); } catch (e) { warn("[artifacts] seen hook failed:", e?.message ?? e); }
+    }
     return { ok: true, row: wireAll([handle.get(STATEMENTS.byId, id)])[0] };
   }
   function dismiss(id) {
