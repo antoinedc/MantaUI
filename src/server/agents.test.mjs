@@ -1459,6 +1459,8 @@ test("lead brief: says to leave the model empty by default and when to set one (
     assert.match(text, /Leave `model` empty on `agent_handoff` so the agent's own model is used\./);
     assert.match(text, /Set it .*when the user asks.*different model family.*independence.*checking work another model wrote.*usage limit/);
     assert.match(text, /A fix round keeps the model the task last ran on unless you set a new one/);
+    // an OpenCode Go model at Go's limit is the user's to switch (spec 2026-12-18-pinned-go-model-at-limit-ask FR-009)
+    assert.match(text, /usage limit \(not an OpenCode Go model: when that one is at Go's limit the box asks the user whether to switch, so never switch it yourself\)/);
   } finally {
     await f.cleanup();
   }

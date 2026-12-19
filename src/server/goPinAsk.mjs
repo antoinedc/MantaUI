@@ -53,7 +53,7 @@ export function buildQuestion({ who, taskTitle, project, conversation = false, m
   const model = `OpenCode Go · ${modelName}`;
   const text = conversation
     ? `This conversation's model, ${model}, is at ${limitWords} ${until}. Continue on another model now, or wait?`
-    : `${who}'s task “${oneLine(taskTitle)}”${project ? ` (${project})` : ""} stopped: its model, ${model}, is at ${limitWords} ${until}. Run it on another model now, or wait?`;
+    : `${who ? `${who}'s task` : "The task"} “${oneLine(taskTitle)}”${project ? ` (${project})` : ""} stopped: its model, ${model}, is at ${limitWords} ${until}. Run it on another model now, or wait?`;
   const waitLabel = reset ? `${WAIT_LABEL} (${reset})` : WAIT_LABEL;
   const recommendSwitch = !Number.isFinite(resetsAt) || resetsAt - now > DAY_MS;
   const choices = suggestions.map((s) => ({ label: `Run it on ${s.name}`, model: s.key }));

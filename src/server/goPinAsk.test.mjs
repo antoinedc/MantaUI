@@ -55,6 +55,7 @@ test("buildQuestion: a reset under 24 hours away recommends the wait; one sugges
   assert.match(unknown.questions[0].question, /is at Go's usage limit until Go's limit resets\. Run it on/);
   assert.equal(unknown.questions[0].options.at(-1).label, WAIT_LABEL);
   assert.equal(unknown.questions[0].options[0].label.endsWith("(Recommended)"), true);
+  assert.match(card({ who: null }).questions[0].question, /^The task “plan the pricing page” \(ronda\) stopped/, "a task no agent owns");
   assert.equal(card({ conversation: true }).questions[0].question, `This conversation's model, OpenCode Go · GPT-6 Luna, is at Go's weekly limit until T${MON}. Continue on another model now, or wait?`);
 });
 
