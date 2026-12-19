@@ -39,6 +39,8 @@ export function createWatchdog({
 }) {
   let lastAttemptAt = 0;
   let lastStartAt = null;
+  /** The daily cap has been said (once) since a profile was last allowed: a refusal repeats every few minutes of a bad day, and the line would too. */
+  let capSaid = false;
   /** The freeze being handled: { from (the stamp it froze at), closing, started: Promise<boolean>, noFile, postedNs, ackNs }. */
   let episode = null;
   const pending = new Set();
@@ -54,7 +56,16 @@ export function createWatchdog({
     if (lastStartAt !== null && nowMs() - lastStartAt < minGapMs) return false;
     lastStartAt = nowMs();
     const verdict = await may({ dir, now: nowMs(), lastAttemptAt, limits });
-    if (!verdict.ok && (verdict.reason === "cooldown" || verdict.reason === "daily-cap")) return false;
+    if (!verdict.ok && verdict.reason === "daily-cap") {
+      // (box saturation 2026-12-19, F5) This refusal used to be silent: a day of freezes left no profile and no line saying why.
+      if (!capSaid) {
+        capSaid = true;
+        warn(`[cpu-profile] a freeze was not profiled: the daily cap is reached (${verdict.detail}); freezes are profiled again once the oldest profile is 24h old`);
+      }
+      return false;
+    }
+    if (verdict.ok || verdict.reason !== "cooldown") capSaid = false;
+    if (!verdict.ok && verdict.reason === "cooldown") return false;
     // no room (or no usable directory): still sample and log, only the file is skipped
     ep.noFile = verdict.ok ? null : `${verdict.reason === "no-room" ? "no room" : "directory unusable"}: ${verdict.detail}`;
     // One batch, not three round trips: inside a native-heavy freeze (JSON.parse, a big sqlite read) V8 can take most of a second to serve the

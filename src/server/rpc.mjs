@@ -22,6 +22,7 @@ import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { latency } from "./latencyStats.mjs";
+import { INTERACTIVE_CHANNELS, runInteractive } from "./ocLane.mjs";
 import { transcribeAudio } from "../shared/groq.mjs";
 import { expandTilde } from "../shared/paths.mjs";
 import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
@@ -474,6 +475,8 @@ export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
 export async function dispatch(handlers, channel, args) {
   const fn = handlers[channel];
   if (!fn) throw new Error(`unknown rpc channel: ${channel}`);
+  // A person's send, answer, Stop or pending-ask read takes the interactive lane to opencode, never the main pool's queue (ocLane.mjs).
+  if (INTERACTIVE_CHANNELS.has(channel)) return runInteractive(() => fn(...args));
   return fn(...args);
 }
 
