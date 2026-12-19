@@ -7,7 +7,7 @@
 //   - tracker items still open or active, or
 //   - runs live now or ended within the last REAL_WINDOW_DAYS days.
 // And it is NOT real, whatever else is true, when its folder no longer exists, or when its folder is a linked git worktree of another repository (it is
-// folded into that repository's project: `foldedInto`, when the registry knows it). A hidden project keeps showing while a decision waits on the person
+// folded into that repository's project: `foldedInto`, when the registry knows it). A hidden project keeps showing while anything waits on the person in it (a decision, an unread Ready artifact, a failure nobody picked up)
 // (the status reads keep it then), and everything about it stays readable through `work:project`, `work:activity` and `work:item`.
 //
 // Load rule: the one statement (`SQL`) is one indexed seek per project (a covering item_project range, the partial item_run_live, item_run_ended); the folders

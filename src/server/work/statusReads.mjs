@@ -51,12 +51,6 @@ export const SQL = Object.freeze({
       AND NOT EXISTS (SELECT 1 FROM tracker_wait w WHERE w.dispatch_id=d.id) AND NOT EXISTS (SELECT 1 FROM tracker_limit tl WHERE tl.dispatch_id=d.id)
       AND NOT EXISTS (SELECT 1 FROM item_run r INDEXED BY item_run_live WHERE r.project_slug=i.project_slug AND r.status IN ('queued','running') AND r.item_id=d.item_id)
     GROUP BY i.project_slug`,
-  // the best open item of a project that has a step (an open label) and that nothing is already waiting to start: `item_project` is the project's items by
-  // state. An open item with no step label is nobody's next: it is on no screen's Next and the sentence never names it.
-  nextUp: `SELECT id, number, title FROM item WHERE project_slug=? AND state_category='open' AND held IS NULL AND (not_before IS NULL OR not_before<=?)
-      AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=item.id AND il.removed_at IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=item.id AND d.state IN ('waiting','claimed','launched'))
-    ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 4 ELSE 3 END, number LIMIT 1`,
 });
 
 const PROVIDER_WAIT = "plan";
@@ -69,40 +63,29 @@ const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", other: "othe
  * @param {{ box: () => number, of?: (project: string) => number }} deps.versions
  * @param {{ get: () => Promise<{ stamp: number, counts: { byProject: Record<string, number>, total: number } }> }} deps.needs
  * @param {() => { byProject: Record<string, number>, total: number }} deps.readyCounts
- * @param {() => Promise<Array<{ slug: string, name: string, real?: boolean }>>} deps.projects the registry's projects, in its order; `real: false` leaves one out (unless it needs you)
+ * @param {() => Promise<Array<{ slug: string, name: string, real?: boolean }>>} deps.projects the registry's projects, in its order; `real: false` leaves one out (unless it needs you, has an unread Ready artifact or an open failure)
  * @param {() => number} [deps.now]
  */
 export function createStatusReads({ handle, versions, needs, readyCounts, projects, now = Date.now }) {
   let kept = null; // { key, expiresAt, snapshot }
-  // "next up" is the one statement that runs once per project (it reads that project's open items), so it is kept per project, against that project's own version:
-  // a write in one project reads one project's items again, not all of them
-  const nextKept = new Map(); // slug → { version, until, value }
-  function nextUpOf(slug, t) {
-    const version = versions.of?.(slug);
-    const had = nextKept.get(slug);
-    if (version != null && had && had.version === version && t < had.until) return had.value;
-    const row = handle.get(SQL.nextUp, slug, t);
-    const value = row ? { itemId: row.id, number: row.number, title: row.title } : null;
-    if (version != null) nextKept.set(slug, { version, until: t + MAX_AGE_MS, value });
-    return value;
-  }
   let inflight = null;
 
   const by = (rows) => { const m = new Map(); for (const r of rows) { const k = r.project_slug; if (!m.has(k)) m.set(k, []); m.get(k).push(r); } return m; };
 
   async function build(needsNow, version) {
     const t = now();
-    // a project the registry marks not real (`real: false`, realProjects.mjs) is left out of the rail and Home, unless a decision waits on the person in it
-    const list = (await projects()).filter((p) => p.real !== false || (needsNow.counts.byProject[p.slug] ?? 0) > 0);
     const hourEnd = Math.floor(t / HOUR_MS) * HOUR_MS + HOUR_MS;
     const stripStart = hourEnd - 24 * HOUR_MS;
     const live = by(handle.all(SQL.live));
     const failed = by(handle.all(SQL.failed, t - FAILED_WINDOW_MS));
+    const ready = readyCounts();
+    // a project the registry marks not real (`real: false`, realProjects.mjs) is left out of the rail and Home, unless something waits on the person in it:
+    // a decision (needs), an unread Ready artifact, or a failure nobody picked up
+    const list = (await projects()).filter((p) => p.real !== false || (needsNow.counts.byProject[p.slug] ?? 0) > 0 || (ready.byProject[p.slug] ?? 0) > 0 || (failed.get(p.slug)?.length ?? 0) > 0);
     const doneSince = new Map(handle.all(SQL.doneSince, t - SINCE_LOOK_CAP_MS, t - DAY_MS, JSON.stringify(list.map((p) => p.slug))).map((r) => [r.project_slug, r.n]));
     const limits = by(handle.all(SQL.limits));
     const gates = by(handle.all(SQL.waits));
     const launchable = new Map(handle.all(SQL.launchable, t).map((r) => [r.project_slug, r.n]));
-    const ready = readyCounts();
     const count = (rows, status) => rows?.find((r) => r.status === status)?.n ?? 0;
 
     let oldestFailed = Infinity;
@@ -123,7 +106,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
         slug, name, status, running, needs: needsHere, ready: ready.byProject[slug] ?? 0,
         facts: {
           running, queued, launchable: launchable.get(slug) ?? 0, finishedSinceLook, needs: needsHere, ready: ready.byProject[slug] ?? 0, failedOpen: failedRuns.length,
-          waits: [...planWaits, ...gateWaits], nextUp: nextUpOf(slug, t),
+          waits: [...planWaits, ...gateWaits],
         },
       });
     }
@@ -136,7 +119,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     }
     const box = {
       needs: needsNow.counts.total, ready: ready.total,
-      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()], nextUp: null },
+      facts: { running: sum((p) => p.running), queued: sum((p) => p.facts.queued), launchable: sum((p) => p.facts.launchable), finishedSinceLook: sum((p) => p.facts.finishedSinceLook), needs: needsNow.counts.total, ready: ready.total, failedOpen: sum((p) => p.facts.failedOpen), waits: [...waits.values()] },
     };
     return {
       version, stripStart,

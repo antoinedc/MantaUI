@@ -8,7 +8,6 @@ export type SentenceFacts = {
   ready: number;
   failedOpen: number;
   waits: WorkWait[];
-  nextUp: { itemId: string; number: number; title: string } | null;
 };
 export function defaultTimeFormat(ms: number, locale?: string | string[]): string;
 export function statusSentence(facts: SentenceFacts, fmt?: (ms: number) => string): string;

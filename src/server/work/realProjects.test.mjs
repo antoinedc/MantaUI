@@ -133,6 +133,26 @@ test("the status reads leave a not-real project out of Home and the counts, unle
   assert.deepEqual(await home(), [P, "junk"], "a decision that waits keeps the project on screen");
 });
 
+test("a not-real project stays on Home and in the counts while an unread Ready artifact or an open failure waits on the person in it; it goes when that is gone", async (t) => {
+  const w = statusWorld(t, { projects: [{ slug: P, name: "One" }, { slug: Q, name: "Two" }, { slug: "junk", name: "Junk" }] });
+  w.projectList = [{ slug: P, name: "One", real: true }, { slug: Q, name: "Two", real: false }, { slug: "junk", name: "Junk", real: false }];
+  const home = async () => (await w.reads.home()).projects.map((p) => p.slug);
+  assert.deepEqual(await home(), [P]);
+  w.ready = { byProject: { [Q]: 1 }, total: 1 };
+  w.versions.bump(Q);
+  assert.deepEqual(await home(), [P, Q], "an unread Ready artifact keeps it");
+  assert.deepEqual(Object.keys((await w.reads.counts()).projects), [P, Q]);
+  const failed = await w.ended("failed", { project: "junk" });
+  w.versions.bump("junk");
+  assert.deepEqual(await home(), [P, Q, "junk"], "so does a failure nobody picked up");
+  assert.equal((await w.home("junk")).facts.failedOpen, 1);
+  w.ready = { byProject: {}, total: 0 };
+  w.store.trackerHandle().run("UPDATE item SET state_category='done' WHERE id=(SELECT item_id FROM item_run WHERE job_id=?)", failed.id); // closed: not a failure to look at
+  w.versions.bump(Q);
+  w.versions.bump("junk");
+  assert.deepEqual(await home(), [P], "nothing waits any more: both go");
+});
+
 test("A9.1 the evidence read is one covering seek per project: item_project, the live runs' partial index, item_run_ended; no table scan but the project list handed in", async (t) => {
   const w = statusWorld(t);
   const plan = planOf(w.store.trackerHandle(), SQL.evidence).join(" | ");

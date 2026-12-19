@@ -11,7 +11,6 @@
         "ready": 0,
         "failedOpen": 0,
         "waits": [],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Nothing is running or waiting."
@@ -33,7 +32,6 @@
             "until": 1000
           }
         ],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Work is moving as planned. 5 tasks are running and 9 finished since you last looked. 16 tasks are waiting for the Codex plan until @1000; nothing else is blocked."
@@ -48,48 +46,9 @@
         "ready": 0,
         "failedOpen": 0,
         "waits": [],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Work is moving as planned. 1 task is running."
-    },
-    {
-      "name": "running with a next item",
-      "facts": {
-        "running": 1,
-        "queued": 0,
-        "finishedSinceLook": 0,
-        "needs": 0,
-        "ready": 0,
-        "failedOpen": 0,
-        "waits": [],
-        "nextUp": {
-          "itemId": "itm_1",
-          "number": 205,
-          "title": "free space on the dev box disk"
-        },
-        "launchable": 0
-      },
-      "sentence": "Work is moving as planned. 1 task is running. Next up: #205 free space on the dev box disk."
-    },
-    {
-      "name": "nothing running, an item next",
-      "facts": {
-        "running": 0,
-        "queued": 0,
-        "finishedSinceLook": 0,
-        "needs": 0,
-        "ready": 0,
-        "failedOpen": 0,
-        "waits": [],
-        "nextUp": {
-          "itemId": "itm_2",
-          "number": 7,
-          "title": "the pilot database volume is 99% full"
-        },
-        "launchable": 0
-      },
-      "sentence": "Nothing is running. Next up: #7 the pilot database volume is 99% full."
     },
     {
       "name": "finished since the look, nothing running now",
@@ -101,7 +60,6 @@
         "ready": 0,
         "failedOpen": 0,
         "waits": [],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Nothing is running or waiting. 1 task finished since you last looked."
@@ -116,7 +74,6 @@
         "ready": 0,
         "failedOpen": 0,
         "waits": [],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Nothing is running. 3 tasks are queued for a free slot."
@@ -140,7 +97,6 @@
             "count": 61
           }
         ],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Nothing is running. 1 task is waiting for the background budget; 61 tasks are waiting for a free slot; nothing else is blocked."
@@ -161,7 +117,6 @@
             "count": 2
           }
         ],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Work is moving as planned. 2 tasks are running. 2 tasks are waiting for the Claude plan; nothing else is blocked."
@@ -176,7 +131,6 @@
         "ready": 0,
         "failedOpen": 1,
         "waits": [],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Work is moving, but 1 task didn’t finish and nothing has picked it up. 1 task is running."
@@ -191,7 +145,6 @@
         "ready": 0,
         "failedOpen": 2,
         "waits": [],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "2 tasks didn’t finish and nothing has picked them up."
@@ -212,7 +165,6 @@
             "reason": "couldn't prepare the launch: Box has no folder on this box"
           }
         ],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Nothing is running. 1 task couldn’t start: couldn't prepare the launch: Box has no folder on this box."
@@ -232,7 +184,6 @@
             "count": 4
           }
         ],
-        "nextUp": null,
         "launchable": 0
       },
       "sentence": "Work is moving as planned. 1 task is running. 1 task is queued for a free slot. 4 tasks are waiting for a free slot."
@@ -247,8 +198,7 @@
         "needs": 0,
         "ready": 0,
         "failedOpen": 0,
-        "waits": [],
-        "nextUp": null
+        "waits": []
       },
       "sentence": "Work is about to start. 3 tasks are ready to start."
     },
@@ -262,8 +212,7 @@
         "needs": 0,
         "ready": 0,
         "failedOpen": 0,
-        "waits": [],
-        "nextUp": null
+        "waits": []
       },
       "sentence": "Work is moving as planned. 2 tasks are running. 1 more task is ready to start."
     },
@@ -287,8 +236,7 @@
             "count": 2,
             "reason": "Couldn't attach notes to the task."
           }
-        ],
-        "nextUp": null
+        ]
       },
       "sentence": "Work is moving as planned. 1 task is running. 4 tasks are waiting for a free slot. 2 tasks couldn’t start: Couldn't attach notes to the task."
     },
@@ -307,8 +255,7 @@
             "kind": "other",
             "count": 2
           }
-        ],
-        "nextUp": null
+        ]
       },
       "sentence": "Nothing is running. 2 tasks couldn’t start."
     }
