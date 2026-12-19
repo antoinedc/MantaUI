@@ -15,6 +15,8 @@
 // (only one stamped as the job's: a window a person opened stays), checks that nothing live holds the folder, removes the worktree with
 // `git worktree remove` and marks the record `cleanedUp: true`, so retention prunes it next. The BRANCH is never touched: every commit survives.
 // A 14-day-old worktree with uncommitted changes is removed too (that is the point: those were the ones kept forever), and counted in the log.
+// A worktree folder that is missing is only treated as already removed when its parent folder exists; a missing parent too is a data volume
+// that did not mount, so the record stays (`parent-missing`) and the next run looks again.
 //
 // WHAT IT NEVER REMOVES. A folder that is not a linked worktree of a git repository (git itself must list it, and it must not be the repo's own
 // checkout); one that is not a sibling of that repository named `<repo>-…` (the shape `deriveWorktree` makes); a symlink; `/`, the home folder,
@@ -106,7 +108,7 @@ export async function sweepStaleWorktrees({
   fs = {},
   log = (l) => console.log(l),
 } = {}) {
-  const f = { lstat, realpath, ...fs };
+  const f = { lstat, realpath, stat, ...fs };
   const startedAt = now();
   const deadline = startedAt + maxRunMs;
   const res = { skippedRun: null, removed: 0, removedDirty: 0, skipped: {}, considered: 0, line: "" };
@@ -172,11 +174,17 @@ export async function sweepStaleWorktrees({
       try {
         st = await f.lstat(job.worktree);
       } catch (e) {
-        if (isGone(e)) {
-          ctx.gone = true;
-          return null;
+        if (!isGone(e)) throw e;
+        // A missing folder is only "already removed" when its parent folder exists. A missing parent is a data volume that did not mount: the
+        // worktree is still on it, and marking the record cleaned would let retention delete the only record of it (tracker #117).
+        try {
+          await f.stat(dirname(job.worktree));
+        } catch (pe) {
+          if (isGone(pe)) return "parent-missing";
+          throw pe;
         }
-        throw e;
+        ctx.gone = true;
+        return null;
       }
       if (!st.isDirectory()) return "not-a-folder"; // (lstat: a symlink is never a directory)
       ctx.real = await f.realpath(job.worktree);

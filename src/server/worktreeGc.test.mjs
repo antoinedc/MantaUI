@@ -387,6 +387,40 @@ test("a worktree folder that is already gone only has its record marked, so rete
   }
 });
 
+// A volume that did not mount: the folder is missing because its parent folder is, so the worktree is not known to be gone (tracker item #117).
+test("a worktree folder whose parent folder is also missing (an unmounted volume) keeps its record, window and git metadata; once the volume is back it is removed", async () => {
+  const s = await sandbox();
+  try {
+    // the whole project (repository and worktree, as siblings) lives on the volume
+    const vol = join(s.top, "vol");
+    const volRepo = join(vol, "repo");
+    await mkdir(volRepo, { recursive: true });
+    git(volRepo, "init", "-q", "-b", "main");
+    await writeFile(join(volRepo, "a.txt"), "a\n");
+    git(volRepo, "add", "a.txt");
+    git(volRepo, "commit", "-q", "-m", "init");
+    const onVolume = join(vol, "repo-vol");
+    git(volRepo, "worktree", "add", "-q", "-b", "vol", onVolume);
+    await rename(vol, join(s.top, "vol.unmounted"));
+    const j = job(onVolume);
+    const w = world([j]);
+    const r = await sweep(w);
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped["parent-missing"], 1);
+    assert.match(r.line, /parent-missing=1/);
+    assert.equal(w.rec(j.id).cleanedUp, false, "the record stays, so retention cannot delete it");
+    assert.deepEqual(w.state.killed, [], "the window is left alone");
+    // the volume comes back: the same record is reclaimed normally
+    await rename(join(s.top, "vol.unmounted"), vol);
+    const again = await sweep(w);
+    assert.equal(again.removed, 1);
+    assert.equal(existsSync(onVolume), false);
+    assert.equal(w.rec(j.id).cleanedUp, true);
+  } finally {
+    await s.done();
+  }
+});
+
 test("a worktree git refuses to remove (locked) is kept, counted as an error, and the run goes on", async () => {
   const s = await sandbox();
   try {
