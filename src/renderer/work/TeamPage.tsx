@@ -112,9 +112,9 @@ export function TeamPage({ needs, tasks, onOpenAgent, onOpenMenu, menuOpen = fal
                 {rows.map((r) => (
                   <tr key={r.slug} data-testid="wm-team-row" data-slug={r.slug}>
                     <td>
-                      <span className="wm-agent">
+                      <span className="wm-who">
                         <AgentBadge size="md" agent={{ name: r.name, slug: r.slug, color: r.color }} />
-                        <span className="wm-agent-t">
+                        <span className="wm-who-t">
                           {r.isLead ? (
                             <button type="button" className="wm-link" disabled={!canOpenManta || opening != null} onClick={() => void goToManta(`open:${r.slug}`, null)}>
                               {r.name}
