@@ -24,6 +24,8 @@ so it ends near 12 GB free (~94 %). (The free space shrinks over time: the prefl
 Run as root. Save this block as `/root/move-containerd.sh` and run `bash -x /root/move-containerd.sh`
 (not pasted into a login shell: its `set -e` would close the shell on the first failure). It stops at
 the first failing command; then go to Rollback (it first checks whether the move already happened).
+**If it stopped in step 0 (Preflight), nothing was changed — do not run Rollback; just fix what the
+preflight flagged and re-run.** Rollback is only for a failure at step 2 or later.
 
 ```bash
 set -euo pipefail
