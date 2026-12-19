@@ -4,21 +4,11 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const stub = (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`);
+import { loadManta } from "./manta-plugin-kit.mjs";
 
 const TOKEN = "9a8b".repeat(8);
-process.env.MANTA_SERVER_URL = "http://manta.test";
-process.env.MANTA_BOX_TOKEN = TOKEN;
-
-const tree = await transpileTree(MANTA_DIR, { rewrite: stub });
+const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
-const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { createWebGuard, guardedInput, CHECK_UNAVAILABLE, WEB_GUARD_TIMEOUT_MS } = await imp("lib/webGuard.mjs");
 const pluginDef = (await imp("index.mjs")).default;
 
@@ -143,17 +133,18 @@ describe("plugin entry: the execute.before hook", () => {
   test("registers ONE blocking `execute.before` hook; the default guard asks this box's manta-server and throws a refusal", async () => {
     const registered = [];
     await pluginDef.setup(ctxWith(async (name, fn) => void registered.push({ name, fn })));
-    assert.deepEqual(registered.map((r) => r.name), ["execute.before"]);
+    // the shell-output cap registers its own `execute.after` hook beside it (shell-cap.test.mjs); the guard is the ONE `execute.before`
+    assert.deepEqual(registered.map((r) => r.name).filter((name) => name.endsWith(".before")), ["execute.before"]);
     const seen = [];
     globalThis.fetch = async (url, init) => {
       seen.push({ url: String(url), body: JSON.parse(init.body), headers: init.headers });
       return new Response(JSON.stringify({ ok: false, error: REFUSAL }), { status: 200 });
     };
-    await assert.rejects(registered[0].fn({ tool: "websearch", sessionID: "ses_x", input: { query: "secret stuff" } }), { message: REFUSAL });
+    await assert.rejects(registered.find((r) => r.name === "execute.before").fn({ tool: "websearch", sessionID: "ses_x", input: { query: "secret stuff" } }), { message: REFUSAL });
     assert.equal(seen[0].url, "http://manta.test/api/research/outside-check");
     assert.equal(seen[0].headers.authorization, `Bearer ${TOKEN}`);
     // another tool passes straight through
-    await registered[0].fn({ tool: "read", sessionID: "ses_x", input: {} });
+    await registered.find((r) => r.name === "execute.before").fn({ tool: "read", sessionID: "ses_x", input: {} });
     assert.equal(seen.length, 1);
   });
 

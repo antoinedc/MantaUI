@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
 import { PLACEHOLDER_ANSWER } from "./taskDecision.mjs";
-import { createTaskQuestions, QUESTIONS_OPEN_MAX, QUESTIONS_FILE } from "./taskQuestions.mjs";
+import { createTaskQuestions, QUESTIONS_OPEN_MAX, QUESTIONS_FILE, REPLY_RETRY_MS } from "./taskQuestions.mjs";
+import { openFixture } from "./work/artifactFixture.mjs";
+import { createQuestionContext } from "./work/contextKeys.mjs";
 
 const T0 = 1_700_000_000_000;
 const MIN = 60_000;
@@ -50,11 +52,11 @@ const JOB = (over = {}) => ({
   ...over,
 });
 
-async function rig({ jobs = [JOB()] } = {}) {
+async function rig({ jobs = [JOB()], context = null } = {}) {
   const root = await mkdtemp(join(tmpdir(), "task-questions-"));
   const state = { now: T0, inMutex: 0, violations: [] };
   const calls = { reply: [], deliver: [], milestone: [], publish: [], readMessage: [] };
-  const fail = { reply: null, deliver: null, readMessage: null, strict: null };
+  const fail = { reply: null, replyFn: null, deliver: null, readMessage: null, strict: null, list: null };
   const mutex = createMutex();
   const guarded = {
     runExclusive: (fn) =>
@@ -78,6 +80,8 @@ async function rig({ jobs = [JOB()] } = {}) {
     replyQuestion: async (a) => {
       noMutex("replyQuestion");
       calls.reply.push(a);
+      const refused = fail.replyFn?.(a);
+      if (refused) throw refused;
       if (fail.reply) throw fail.reply;
     },
     readMessageStrict: async (sid, mid) => {
@@ -86,7 +90,10 @@ async function rig({ jobs = [JOB()] } = {}) {
       if (fail.readMessage) throw fail.readMessage;
       return { state: messages.has(`${sid}/${mid}`) ? "found" : "missing" };
     },
-    listQuestions: async (sid) => [...pendingForms].filter((f) => f.sessionID === sid).map((f) => ({ id: f.id, sessionID: f.sessionID })),
+    listQuestions: async (sid) => {
+      if (fail.list) throw fail.list;
+      return [...pendingForms].filter((f) => f.sessionID === sid).map((f) => ({ id: f.id, sessionID: f.sessionID }));
+    },
   };
   const delegate = {
     rootJobOf: (j) => j.rootJobId ?? j.architect?.rootJobId ?? j.id,
@@ -126,6 +133,10 @@ async function rig({ jobs = [JOB()] } = {}) {
     exists: async (sid) => !sess.gone.has(sid),
     liveEnd: async (sid) => sess.liveEnd.get(sid) ?? sid,
   };
+  // the reply retries wait on a timer: a test fires them by hand (`fire()` runs the next one and waits for it)
+  const timers = [];
+  const lines = { info: [], warn: [] };
+  const after = [];
   const tq = createTaskQuestions({
     root,
     now: () => state.now,
@@ -135,10 +146,19 @@ async function rig({ jobs = [JOB()] } = {}) {
     mutex: guarded,
     projectOf: () => "manta",
     sessions,
+    schedule: (fn, ms) => timers.push({ fn, ms }),
+    afterCapture: (q) => after.push(q.id),
+    context,
+    log: { info: (l) => lines.info.push(l), warn: (l) => lines.warn.push(l) },
   });
   const file = join(root, QUESTIONS_FILE);
   return {
     tq,
+    // an answer and its delivery: what `answer` settles with once the delivery that follows the response is over (a refusal has no delivery)
+    answered: async (id, a) => {
+      const ack = await tq.answer(id, a);
+      return ack.done ? ack.done : ack;
+    },
     sess,
     state,
     calls,
@@ -147,6 +167,15 @@ async function rig({ jobs = [JOB()] } = {}) {
     records,
     messages,
     pendingForms,
+    timers,
+    lines,
+    after,
+    fire: async () => {
+      const t = timers.shift();
+      assert.ok(t, "a retry is waiting");
+      await t.fn();
+      return t.ms;
+    },
     root,
     file,
     stored: async () => JSON.parse(await readFile(file, "utf-8")).questions,
@@ -167,7 +196,7 @@ async function inFlight(r) {
     await gate;
     return { delivery: "steer" };
   };
-  const pending = r.tq.answer(id, [["a"]]);
+  const pending = r.answered(id, [["a"]]);
   await new Promise((res) => setTimeout(res, 20));
   return { id, pending, release };
 }
@@ -256,13 +285,16 @@ test("capture: a form with no usable question falls back", async () => {
   await r.cleanup();
 });
 
-test("capture: a failed reply deletes the stored question (never left open) and falls back", async () => {
+test("capture: a reply refused because the form is no longer pending keeps the task's question open (a settled form is no reason to drop it)", async () => {
   const r = await rig();
-  r.fail.reply = new Error("opencode is down");
-  assert.deepEqual(await r.capture(), { captured: false, reason: "reply-failed" });
-  assert.deepEqual(await r.stored(), []);
-  assert.equal(r.tq.hasOpen("job1"), false);
-  assert.deepEqual(r.calls.milestone, []);
+  r.fail.reply = new Error("opencode is down"); // (the form is not among the pending ones: nothing is left to reply to)
+  const res = await r.capture();
+  assert.deepEqual(res, { captured: true, id: res.id });
+  const [q] = await r.stored();
+  assert.deepEqual([q.state, q.pendingReply], ["open", false]);
+  assert.equal(r.tq.hasOpen("job1"), true);
+  assert.equal(r.calls.milestone.length, 1, "asked-you milestone added");
+  assert.deepEqual(r.timers, [], "nothing to retry");
   assert.deepEqual(r.state.violations, []);
   await r.cleanup();
 });
@@ -309,7 +341,7 @@ test("answer: claim, then deliver (nothing held), then record — delivering is 
     return { delivery: "steer" };
   };
   r.state.now = T0 + 5000;
-  const res = await r.tq.answer(id, [["Add to @conversion-cro"]]);
+  const res = await r.answered(id, [["Add to @conversion-cro"]]);
   assert.equal(res.ok, true);
   assert.equal(seenWhileDelivering.state, "open");
   assert.match(seenWhileDelivering.delivering.messageID, /^msg_/);
@@ -337,7 +369,7 @@ test("answer: a refusal keeps the question open with the sentence as its error, 
   const r = await rig();
   const { id } = await r.capture();
   r.out.deliverResult = { error: "This task is paused; resume it first, then answer." };
-  const res = await r.tq.answer(id, [["x"]]);
+  const res = await r.answered(id, [["x"]]);
   assert.equal(res.ok, false);
   assert.equal(res.error, "This task is paused; resume it first, then answer.");
   const [q] = await r.stored();
@@ -349,7 +381,7 @@ test("answer: a refusal keeps the question open with the sentence as its error, 
   assert.ok(!r.calls.milestone.some((m) => /You answered/.test(m.text)));
   // pressing again works and clears the error
   r.out.deliverResult = { delivery: "continue" };
-  const again = await r.tq.answer(id, [["x"]]);
+  const again = await r.answered(id, [["x"]]);
   assert.equal(again.ok, true);
   assert.equal((await r.stored())[0].error, null);
   await r.cleanup();
@@ -359,7 +391,7 @@ test("answer: a delivery that throws is a refusal sentence too, and the question
   const r = await rig();
   const { id } = await r.capture();
   r.fail.deliver = new Error("fetch failed");
-  const res = await r.tq.answer(id, [["x"]]);
+  const res = await r.answered(id, [["x"]]);
   assert.equal(res.ok, false);
   assert.match(res.error, /Couldn't send your answer/);
   assert.equal((await r.stored())[0].state, "open");
@@ -372,7 +404,7 @@ test("answer: records every delivery — steer, continue, continue-pending", asy
     const r = await rig();
     const { id } = await r.capture();
     r.out.deliverResult = { delivery };
-    const res = await r.tq.answer(id, [["x"]]);
+    const res = await r.answered(id, [["x"]]);
     assert.equal(res.ok, true);
     const [q] = await r.stored();
     assert.equal(q.delivery, delivery);
@@ -385,12 +417,12 @@ test("answer: records every delivery — steer, continue, continue-pending", asy
 test("answer: a second press while the first is being delivered is refused ('Already sending your answer'); after it was answered the record comes back unchanged and nothing is sent", async () => {
   const r = await rig();
   const { id, pending: first, release } = await inFlight(r);
-  const second = await r.tq.answer(id, [["b"]]);
+  const second = await r.answered(id, [["b"]]);
   assert.equal(second.ok, false);
   assert.equal(second.error, "Already sending your answer");
   release();
   assert.equal((await first).ok, true);
-  const third = await r.tq.answer(id, [["c"]]);
+  const third = await r.answered(id, [["c"]]);
   assert.equal(third.ok, true);
   assert.equal(third.question.state, "answered");
   assert.equal(r.calls.deliver.length, 1, "exactly one delivery");
@@ -401,13 +433,13 @@ test("answer: a second press while the first is being delivered is refused ('Alr
 test("answer: every question needs an answer; an unknown id is a sentence; a dismissed question can't be answered", async () => {
   const r = await rig();
   const { id } = await r.capture();
-  assert.deepEqual((await r.tq.answer(id, [[]])).error, "Answer every question first.");
-  assert.deepEqual((await r.tq.answer(id, [])).error, "Answer every question first.");
-  assert.deepEqual((await r.tq.answer(id, "nope")).error, "Answer every question first.");
-  assert.deepEqual((await r.tq.answer(id, [["  "]])).error, "Answer every question first.");
-  assert.equal((await r.tq.answer("tq_ffffffffffffffff", [["x"]])).error, "That question no longer exists.");
+  assert.deepEqual((await r.answered(id, [[]])).error, "Answer every question first.");
+  assert.deepEqual((await r.answered(id, [])).error, "Answer every question first.");
+  assert.deepEqual((await r.answered(id, "nope")).error, "Answer every question first.");
+  assert.deepEqual((await r.answered(id, [["  "]])).error, "Answer every question first.");
+  assert.equal((await r.answered("tq_ffffffffffffffff", [["x"]])).error, "That question no longer exists.");
   await r.tq.dismiss(id);
-  assert.equal((await r.tq.answer(id, [["x"]])).error, "That question was dismissed.");
+  assert.equal((await r.answered(id, [["x"]])).error, "That question was dismissed.");
   assert.ok(r.calls.deliver.every((d) => d.steerOnly), "no answer was delivered (the dismissal's own steer is the only send)");
   await r.cleanup();
 });
@@ -416,7 +448,7 @@ test("answer: a multi-question form is delivered as one line per question", asyn
   const r = await rig();
   const form = FORM({ fields: [FORM().fields[0], { key: "b", title: "T", description: "Second?", type: "select", options: [{ label: "p" }] }] });
   const { id } = await r.capture(form);
-  await r.tq.answer(id, [["one"], ["two", "typed"]]);
+  await r.answered(id, [["one"], ["two", "typed"]]);
   const lines = r.calls.deliver[0].text.split("\n");
   assert.equal(lines.length, 2);
   assert.ok(lines[1].endsWith('"Second?": two, typed'));
@@ -427,7 +459,7 @@ test("answer: a task that no longer exists says so, and the question stays open"
   const r = await rig();
   const { id } = await r.capture();
   r.out.deliverResult = { error: "That task no longer exists; ask in a chat instead." };
-  const res = await r.tq.answer(id, [["x"]]);
+  const res = await r.answered(id, [["x"]]);
   assert.equal(res.error, "That task no longer exists; ask in a chat instead.");
   assert.equal((await r.stored())[0].state, "open");
   await r.cleanup();
@@ -667,7 +699,7 @@ test("sweep: a claim younger than the grace is left alone (it may be in flight);
 test("sweep: an answer in flight that finishes after the sweep cleared its claim is still recorded — the send itself decides", async () => {
   const r = await rig();
   const { id, pending, release } = await inFlight(r);
-  r.state.now = T0 + 5 * MIN;
+  r.state.now = T0 + 11 * MIN; // (a delivery this process still runs is left alone for 10 minutes; one that hangs longer is judged like a lost one)
   await r.tq.sweep(); // no trace of the message → cleared
   assert.equal((await r.stored())[0].delivering, null);
   release();
@@ -678,7 +710,7 @@ test("sweep: an answer in flight that finishes after the sweep cleared its claim
   await r.cleanup();
 });
 
-test("sweep: a capture whose reply never happened (the box restarted) is marked failed once the form is no longer ours to reply to; a reply that did happen is kept", async () => {
+test("sweep: a capture whose reply never happened (the box restarted) gets its reply again; a reply that did happen is kept; one that is too young is left", async () => {
   const r = await rig();
   await r.write([
     stored({ id: "tq_1111111111111111", pendingReply: true, formID: "frm_still", askedAt: T0 }),
@@ -687,12 +719,14 @@ test("sweep: a capture whose reply never happened (the box restarted) is marked 
   ]);
   r.pendingForms.add({ id: "frm_still", sessionID: CHILD });
   r.pendingForms.add({ id: "frm_young", sessionID: CHILD });
+  r.fail.replyFn = (a) => ([...r.pendingForms].some((f) => f.id === a.requestId) ? null : new Error("opencode replyQuestion 409: FormAlreadySettledError"));
   r.state.now = T0 + 5 * MIN + 5_000;
   await r.tq.sweep();
   const [a, b, c] = await r.stored();
-  assert.deepEqual([a.state, a.error], ["failed", "The task's question was lost in a restart"], "still pending: it was never replied to");
-  assert.deepEqual([b.state, b.pendingReply], ["open", false], "no longer pending: the reply went through, only the record was lost");
+  assert.deepEqual([a.state, a.pendingReply, a.error], ["open", false, null], "still pending: the placeholder is sent now and the question stays open");
+  assert.deepEqual([b.state, b.pendingReply], ["open", false], "no longer pending (its turn is over): the question stays open");
   assert.deepEqual([c.state, c.pendingReply], ["open", true], "too young to judge");
+  assert.deepEqual(r.calls.reply.map((x) => x.requestId).sort(), ["frm_gone", "frm_still"].sort());
   assert.equal(r.tq.hasOpen("job1"), true);
   await r.cleanup();
 });
@@ -736,7 +770,7 @@ test("sweep: an open question whose task no longer exists lapses — gone from t
   assert.deepEqual(await r.tq.listOpen({}), []);
   assert.equal(r.tq.hasOpen("job1"), false);
   assert.equal(r.calls.publish.filter((p) => p.state === "lapsed").length, 1);
-  const res = await r.tq.answer(q.id, [["a"]]);
+  const res = await r.answered(q.id, [["a"]]);
   assert.deepEqual([res.ok, res.error], [false, "Its task no longer exists"]);
   const dis = await r.tq.dismiss(q.id);
   assert.deepEqual([dis.ok, dis.error], [false, "Its task no longer exists"]);
@@ -756,7 +790,7 @@ test("sweep: a question whose task still exists — running or finished — stay
   await r.tq.sweep();
   assert.deepEqual((await r.stored()).map((q) => q.state), ["open", "open", "open"]);
   r.out.deliverResult = { delivery: "continue" };
-  const res = await r.tq.answer("tq_1111111111111111", [["a"]]);
+  const res = await r.answered("tq_1111111111111111", [["a"]]);
   assert.equal(res.ok, true);
   assert.equal(r.calls.deliver[0].root, "job1");
   assert.equal((await r.stored())[0].state, "answered");
@@ -861,7 +895,7 @@ test("store: every mutation reads strictly — an unreadable store is a sentence
   const r = await rig();
   const { id } = await r.capture();
   await writeFile(r.file, "{ broken");
-  const a = await r.tq.answer(id, [["x"]]);
+  const a = await r.answered(id, [["x"]]);
   assert.equal(a.ok, false);
   assert.match(a.error, /Couldn't read the saved questions/);
   const d = await r.tq.dismiss(id);
@@ -907,12 +941,12 @@ test("AC-1 chat: the same session asking the same question again while it is ope
   await r.cleanup();
 });
 
-test("a chat form the user answered while the box was capturing it: the reply is refused, nothing stays stored", async () => {
+test("a chat form that is no longer pending when its reply is refused (the user answered it, or its turn ended) stays stored open — never dropped", async () => {
   const r = await rig({ jobs: [] });
   r.fail.reply = new Error("opencode: no pending question frm_1");
   const res = await r.tq.captureSession(CHATFORM(), chatCtx());
-  assert.deepEqual(res, { captured: false, reason: "reply-failed" });
-  assert.equal((await r.stored()).length, 0);
+  assert.deepEqual(res, { captured: true, id: res.id });
+  assert.deepEqual((await r.stored()).map((q) => [q.state, q.pendingReply]), [["open", false]]);
   await r.cleanup();
 });
 
@@ -933,7 +967,7 @@ test("AC-2 chat: answered while the chat is idle → ONE user message with the a
   const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
   const [open] = await r.tq.listOpen({ sessionID: CHAT });
   assert.equal(open.id, id);
-  const res = await r.tq.answer(id, [["Create @pricing-copy"]]);
+  const res = await r.answered(id, [["Create @pricing-copy"]]);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(r.sess.sent.length, 1);
   const msg = r.sess.sent[0];
@@ -942,7 +976,7 @@ test("AC-2 chat: answered while the chat is idle → ONE user message with the a
   assert.equal(msg.origin, "user");
   assert.match(msg.text, /^Answer from the user to your question "Create @pricing-copy as its own agent\?[^"]*": Create @pricing-copy$/);
   assert.equal(res.question.delivery, "send");
-  const retried = await r.tq.answer(id, [["Create @pricing-copy"]]);
+  const retried = await r.answered(id, [["Create @pricing-copy"]]);
   assert.equal(retried.ok, true);
   assert.equal(r.sess.sent.length, 1, "nothing is sent twice");
   assert.deepEqual(r.calls.deliver, [], "a chat's answer never goes through a task");
@@ -953,7 +987,7 @@ test("AC-2 chat: answered while the chat's turn is running → the message is a 
   const r = await rig({ jobs: [] });
   const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
   r.sess.busy.add(CHAT);
-  const res = await r.tq.answer(id, [["Add to @conversion-cro"]]);
+  const res = await r.answered(id, [["Add to @conversion-cro"]]);
   assert.equal(res.ok, true);
   assert.equal(r.sess.sent[0].delivery, "steer");
   assert.equal(res.question.delivery, "steer");
@@ -964,12 +998,12 @@ test("AC-2 chat: a send that is refused leaves the question open with the reason
   const r = await rig({ jobs: [] });
   const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
   r.sess.failSend = new Error("opencode down");
-  const bad = await r.tq.answer(id, [["Create @pricing-copy"]]);
+  const bad = await r.answered(id, [["Create @pricing-copy"]]);
   assert.equal(bad.ok, false);
   assert.match(bad.error, /opencode down/);
   assert.equal((await r.stored())[0].state, "open");
   r.sess.failSend = null;
-  assert.equal((await r.tq.answer(id, [["Create @pricing-copy"]])).ok, true);
+  assert.equal((await r.answered(id, [["Create @pricing-copy"]])).ok, true);
   assert.equal(r.sess.sent.length, 1);
   await r.cleanup();
 });
@@ -1016,7 +1050,7 @@ test("AC-6 subagent: it is running → the answer is steered into the CHILD", as
   const ctx = chatCtx({ kind: "subagent", subagent: { title: "Check the roster", parentSessionID: CHAT } });
   const { id } = await r.tq.captureSession(FORM({ sessionID: "ses_kid" }), ctx);
   r.sess.busy.add("ses_kid");
-  assert.equal((await r.tq.answer(id, [["Create @pricing-copy"]])).ok, true);
+  assert.equal((await r.answered(id, [["Create @pricing-copy"]])).ok, true);
   assert.equal(r.sess.sent.length, 1);
   assert.equal(r.sess.sent[0].sessionId, "ses_kid");
   assert.equal(r.sess.sent[0].delivery, "steer");
@@ -1027,12 +1061,12 @@ test("AC-6 subagent: it ended before the answer → its PARENT gets exactly one 
   const r = await rig({ jobs: [] });
   const ctx = chatCtx({ kind: "subagent", subagent: { title: "Check the roster", parentSessionID: CHAT } });
   const { id } = await r.tq.captureSession(FORM({ sessionID: "ses_kid" }), ctx);
-  const res = await r.tq.answer(id, [["Create @pricing-copy"]]);
+  const res = await r.answered(id, [["Create @pricing-copy"]]);
   assert.equal(res.ok, true);
   assert.equal(r.sess.sent.length, 1);
   assert.equal(r.sess.sent[0].sessionId, CHAT);
   assert.equal(r.sess.sent[0].text, "Your subagent “Check the roster” asked: “Create @pricing-copy as its own agent? I recommend adding it to @conversion-cro.”. The user answered: “Create @pricing-copy”.");
-  await r.tq.answer(id, [["Create @pricing-copy"]]);
+  await r.answered(id, [["Create @pricing-copy"]]);
   assert.equal(r.sess.sent.length, 1, "exactly one");
   await r.cleanup();
 });
@@ -1046,7 +1080,7 @@ test("a job's own questions keep their delivery through the task and carry owner
   const old = { ...q, id: "tq_0123456789abcdef" };
   delete old.owner;
   await r.write([old]);
-  assert.equal((await r.tq.answer(old.id, [["Create @pricing-copy"]])).ok, true);
+  assert.equal((await r.answered(old.id, [["Create @pricing-copy"]])).ok, true);
   assert.equal(r.calls.deliver.length, 1, "no owner = a task's question");
   await r.cleanup();
 });
@@ -1064,7 +1098,7 @@ test("settle: the asker gets the pinned `settled` message instead of an answer; 
   assert.equal(q.state, "settled");
   assert.deepEqual({ ...q.settled, at: 0 }, { by: "manta", choice: "Yes, close all three", kind: "close-item", level: "tracker", why: "the work shipped", at: 0 });
   assert.equal((await r.tq.listOpen({})).length, 0);
-  const late = await r.tq.answer(id, [["x"]]);
+  const late = await r.answered(id, [["x"]]);
   assert.equal(late.ok, false);
   assert.equal(late.error, "Manta already settled it: the work shipped");
   await r.cleanup();
@@ -1088,4 +1122,387 @@ test("afterCapture runs once, after the reply, with the stored question (the set
   const { id } = await tq.captureSession(CHATFORM(), chatCtx());
   assert.deepEqual(seen, [["reply", "frm_1"], ["after", id, "open"]]);
   await r.cleanup();
+});
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Durable questions (spec 2026-12-17-unattended-work-reliability §4.D): the reply is retried, a question outlives its turn
+// ---------------------------------------------------------------------------------------------------------------------
+const HANGUP = () => new Error("socket hang up");
+// a chat's question whose first reply died ("socket hang up"): stored, the form still pending in opencode, the reply's retries armed
+async function hungUpCapture(r, { timersFail = true } = {}) {
+  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
+  r.fail.reply = HANGUP();
+  const res = await r.tq.captureSession(CHATFORM(), chatCtx());
+  if (timersFail) while (r.timers.length) await r.fire(); // every timed retry fails
+  return res;
+}
+
+test("AC-D1: a reply that fails twice ('socket hang up') never takes the blocking path — the question is stored open at once, the reply is retried at 2 s then 5 s, and the turn goes on", async () => {
+  const r = await rig({ jobs: [] });
+  r.pendingForms.add({ id: "frm_1", sessionID: CHAT });
+  let calls = 0;
+  r.fail.replyFn = () => (++calls <= 2 ? HANGUP() : null); // the first 2 calls fail
+  const res = await r.tq.captureSession(CHATFORM(), chatCtx());
+  assert.equal(res.captured, true, "captured: the caller does NOT fall back to leaving the form pending");
+  let [q] = await r.stored();
+  assert.equal(q.state, "open", "stored open in Needs you");
+  assert.equal(q.pendingReply, true, "…and still owed its reply");
+  assert.deepEqual((await r.tq.listOpen({ sessionID: CHAT })).map((x) => x.id), [res.id], "Needs you lists it while the reply is retried");
+  assert.deepEqual(r.after, [], "the settle check waits for the reply");
+  assert.deepEqual(r.timers.map((t) => t.ms), [REPLY_RETRY_MS[0]], "the first retry is armed");
+  assert.equal(await r.fire(), 2_000);
+  assert.deepEqual(r.timers.map((t) => t.ms), [5_000], "the second retry follows, 5 s later");
+  await r.fire();
+  [q] = await r.stored();
+  assert.equal(q.pendingReply, false, "the third call went through: the reply is recorded");
+  assert.equal(q.state, "open");
+  assert.equal(r.calls.reply.length, 3);
+  assert.deepEqual(r.calls.reply.at(-1), { requestId: "frm_1", sessionId: CHAT, answers: [[PLACEHOLDER_ANSWER]] });
+  assert.deepEqual(r.lines.info, ["[supervise] question-reply-retry form=frm_1 try=1", "[supervise] question-reply-retry form=frm_1 try=2"], "exactly 2 retry lines");
+  assert.deepEqual(r.after, [res.id], "the settle check ran once the reply went through");
+  assert.deepEqual(r.timers, [], "no more retries");
+  assert.deepEqual(r.state.violations, []);
+  await r.cleanup();
+});
+
+test("D1: opencode unable to say whether the form is pending (its own read fails too) is a hiccup, never a reason to drop the question", async () => {
+  const r = await rig({ jobs: [] });
+  r.fail.reply = HANGUP();
+  r.fail.list = HANGUP();
+  assert.equal((await r.tq.captureSession(CHATFORM(), chatCtx())).captured, true);
+  assert.equal((await r.stored()).length, 1);
+  assert.equal(r.timers.length, 1);
+  await r.cleanup();
+});
+
+test("D1: a retry that finds the form settled (its turn ended, or the first reply had gone through) stops retrying and leaves the question open — a question outlives its turn", async () => {
+  const r = await rig({ jobs: [] });
+  const res = await hungUpCapture(r, { timersFail: false });
+  r.pendingForms.clear(); // the turn died: opencode cancelled the form
+  r.fail.reply = new Error("opencode replyQuestion 409: FormAlreadySettledError");
+  await r.fire();
+  const [q] = await r.stored();
+  assert.deepEqual([q.id, q.state, q.pendingReply, q.error], [res.id, "open", false, null]);
+  assert.deepEqual(r.timers, [], "nothing more to retry");
+  assert.equal((await r.tq.listOpen({ sessionID: CHAT })).length, 1, "still in Needs you");
+  await r.cleanup();
+});
+
+test("AC-D3: a captured question whose turn died before its reply went through stays open in Needs you, and answering it delivers the answer to the chat", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await hungUpCapture(r, { timersFail: false });
+  r.pendingForms.clear();
+  r.fail.reply = new Error("opencode replyQuestion 409: FormAlreadySettledError");
+  await r.fire(); // the form is aborted with its turn
+  assert.deepEqual((await r.tq.listOpen({ sessionID: CHAT })).map((x) => [x.id, x.state]), [[id, "open"]]);
+  const res = await r.answered(id, [["Add to @conversion-cro"]]);
+  assert.equal(res.ok, true);
+  assert.equal(r.sess.sent.length, 1, "one message into the chat");
+  assert.equal(r.sess.sent[0].sessionId, CHAT);
+  assert.match(r.sess.sent[0].text, /Add to @conversion-cro/);
+  assert.equal(res.question.state, "answered");
+  await r.cleanup();
+});
+
+test("D1: after the timed retries the sweep goes on retrying, and the question is still waiting meanwhile", async () => {
+  const r = await rig({ jobs: [] });
+  await hungUpCapture(r);
+  assert.equal(r.lines.info.length, REPLY_RETRY_MS.length);
+  r.state.now = T0 + 2 * MIN;
+  await r.tq.sweep();
+  assert.equal(r.lines.info.length, REPLY_RETRY_MS.length + 1, "the sweep retried");
+  assert.equal((await r.stored())[0].state, "open", "…and the question is still waiting");
+  r.fail.reply = null;
+  r.state.now = T0 + 3 * MIN;
+  await r.tq.sweep();
+  assert.equal((await r.stored())[0].pendingReply, false, "the sweep's retry went through");
+  await r.cleanup();
+});
+
+test("D1: 15 minutes without a reply gives the record up as failed; Needs you then lists the pending form itself (the old path, as a backstop)", async () => {
+  const r = await rig({ jobs: [] });
+  await hungUpCapture(r);
+  r.state.now = T0 + 14 * MIN;
+  await r.tq.sweep();
+  assert.equal((await r.stored())[0].state, "open", "still inside the 15 minutes");
+  r.state.now = T0 + 16 * MIN;
+  await r.tq.sweep();
+  const [g] = await r.stored();
+  assert.deepEqual([g.state, g.error], ["failed", "The box couldn't answer the question's form for 15 minutes"]);
+  assert.deepEqual(await r.tq.listOpen({ sessionID: CHAT }), []);
+  await r.cleanup();
+});
+
+test("D1: a restart loses the timers, not the question: the sweep sends the reply that was owed", async () => {
+  const r = await rig({ jobs: [] });
+  await hungUpCapture(r, { timersFail: false });
+  r.timers.length = 0; // (the process restarted: its timers are gone)
+  r.fail.reply = null;
+  const again = createTaskQuestions({ root: r.root, now: () => r.state.now, publish: () => {}, delegate: { rootJobOf: (j) => j.id, loadRecords: async () => [], loadRecordsStrict: async () => [] }, oc: { replyQuestion: async (a) => r.calls.reply.push(a), listQuestions: async () => [{ id: "frm_1", sessionID: CHAT }] }, sessions: r.sess && { isBusy: async () => false, send: async () => {}, exists: async () => true }, schedule: () => {}, log: { info: () => {}, warn: () => {} } });
+  r.state.now = T0 + 2 * MIN;
+  await again.sweep();
+  assert.equal((await r.stored())[0].pendingReply, false);
+  assert.equal(r.calls.reply.length, 2);
+  await r.cleanup();
+});
+
+test("D3: a question the box could not capture and whose turn then died is kept from its form: stored open without any reply, even past the 3-open limit", async () => {
+  const r = await rig({ jobs: [] });
+  for (let i = 0; i < QUESTIONS_OPEN_MAX; i++) await r.tq.captureSession(CHATFORM({ id: `frm_${i}`, fields: [{ ...FORM().fields[0], description: `Question number ${i}?` }] }), chatCtx());
+  const before = r.calls.reply.length;
+  const dead = CHATFORM({ id: "frm_dead", fields: [{ ...FORM().fields[0], description: "Which database should we use?", custom: false }] });
+  assert.deepEqual(await r.tq.captureSession(dead, chatCtx()), { captured: false, reason: "free-text" }, "(the live capture refused it)");
+  const res = await r.tq.keepAborted(dead, chatCtx());
+  assert.equal(res.captured, true);
+  assert.equal(r.calls.reply.length, before, "its form is gone: nothing is replied to");
+  const kept = (await r.tq.listOpen({ sessionID: CHAT })).find((q) => q.id === res.id);
+  assert.equal(kept.state, "open");
+  assert.equal(kept.questions[0].question, "Which database should we use?");
+  assert.equal(r.timers.length, 0);
+  const answered = await r.answered(res.id, [["Add to @conversion-cro"]]);
+  assert.equal(answered.ok, true);
+  assert.equal(r.sess.sent.at(-1).sessionId, CHAT, "the answer reaches the chat");
+  await r.cleanup();
+});
+
+test("D2 support: hasForm tells a form that already has a stored question (in any state) from one that has none; pendingReplyFormIds lists the forms still owed a reply", async () => {
+  const r = await rig({ jobs: [] });
+  await hungUpCapture(r, { timersFail: false });
+  assert.equal(await r.tq.hasForm("frm_1"), true);
+  assert.equal(await r.tq.hasForm("frm_other"), false);
+  assert.deepEqual(await r.tq.pendingReplyFormIds(), ["frm_1"]);
+  await r.cleanup();
+});
+
+// the first reply "fails" but the form is already gone (spec 2026-12-17 §4.D1: only a store that can't be written may fall back)
+async function goneAtCapture(error, { listFails = false } = {}) {
+  const r = await rig({ jobs: [] });
+  r.fail.reply = error;
+  if (listFails) r.fail.list = HANGUP(); // (opencode can't be asked either: the error text alone says the form is settled)
+  const res = await r.tq.captureSession(CHATFORM(), chatCtx());
+  return { r, res };
+}
+
+test("D1 (a): the reply went through but the connection dropped before the response — the form is gone, and the question stays open, settle check run, nothing retried", async () => {
+  const { r, res } = await goneAtCapture(HANGUP()); // (no pending form: the placeholder had been taken)
+  assert.deepEqual(res, { captured: true, id: res.id });
+  const [q] = await r.stored();
+  assert.deepEqual([q.state, q.pendingReply], ["open", false]);
+  assert.deepEqual(r.after, [res.id], "finished like any capture");
+  assert.deepEqual(r.timers, []);
+  assert.equal((await r.tq.listOpen({ sessionID: CHAT })).length, 1, "in Needs you");
+  await r.cleanup();
+});
+
+test("D1 (b): the turn was aborted mid-capture (opencode answers FormAlreadySettled) — the question stays open and its answer reaches the chat", async () => {
+  const { r, res } = await goneAtCapture(new Error("opencode replyQuestion 409: FormAlreadySettledError"), { listFails: true });
+  assert.deepEqual(res, { captured: true, id: res.id });
+  assert.deepEqual((await r.stored()).map((q) => [q.state, q.pendingReply]), [["open", false]]);
+  const answered = await r.answered(res.id, [["Add to @conversion-cro"]]);
+  assert.equal(answered.ok, true);
+  assert.equal(r.sess.sent.at(-1).sessionId, CHAT);
+  await r.cleanup();
+});
+
+test("D1: the same question asked again while open, whose second form is already gone, is not a second card and is not dropped", async () => {
+  const r = await rig({ jobs: [] });
+  await r.tq.captureSession(CHATFORM(), chatCtx());
+  r.fail.reply = HANGUP();
+  const again = await r.tq.captureSession(CHATFORM({ id: "frm_2" }), chatCtx());
+  assert.equal(again.captured, true);
+  assert.equal((await r.stored()).length, 1);
+  await r.cleanup();
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Send responsiveness, step 1 (spec 2026-12-17-send-responsiveness §4.2): the box answers once the claim is written and delivers afterwards
+// ---------------------------------------------------------------------------------------------------------------------
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+/** the next delivery is held open until `release()`; `started()` tells it has begun */
+function holdDelivery(r, result = { delivery: "steer" }) {
+  let release = () => {};
+  const gate = new Promise((res) => (release = res));
+  let begun = false;
+  r.out.deliverResult = async () => {
+    begun = true;
+    await gate;
+    return typeof result === "function" ? result() : result;
+  };
+  return { release, started: () => begun };
+}
+/** `answer`'s own return, or "timeout" when it hasn't come back within `ms` (the old code answered only after the delivery) */
+const ackOf = (r, id, a, ms = 400) => Promise.race([r.tq.answer(id, a), sleep(ms).then(() => "timeout")]);
+
+test("A2 answer: the box responds as soon as the claim is stored, while the delivery is still out; the claim is durable and the card is hidden from the list", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  const held = holdDelivery(r);
+  r.calls.publish.length = 0;
+  const ack = await ackOf(r, id, [["Add to @conversion-cro"]]);
+  try {
+    assert.notEqual(ack, "timeout", "the response waited for the delivery");
+    assert.equal(ack.ok, true);
+    assert.equal(ack.sending, true);
+    assert.match(ack.question.delivering.messageID, /^msg_/);
+    // durable: the intent is in the store before anything is sent
+    const [q] = await r.stored();
+    assert.equal(q.state, "open");
+    assert.deepEqual(q.answer, [["Add to @conversion-cro"]]);
+    assert.equal(q.delivering.messageID, ack.question.delivering.messageID);
+    assert.equal(q.sent.messageID, q.delivering.messageID);
+    assert.deepEqual(await r.tq.listOpen({}), [], "a question whose answer is being sent is not on the user's list");
+    assert.deepEqual(r.calls.publish.map((p) => p.state), ["open"], "other windows are told at once");
+  } finally {
+    held.release();
+    await r.tq.idle();
+  }
+  // after the response: delivered once, recorded, hinted, milestone
+  assert.equal(r.calls.deliver.length, 1);
+  assert.equal(r.calls.deliver[0].messageID, ack.question.delivering.messageID);
+  const [done] = await r.stored();
+  assert.deepEqual([done.state, done.delivery, done.delivering, done.error], ["answered", "steer", null, null]);
+  assert.deepEqual(r.calls.publish.map((p) => p.state), ["open", "answered"]);
+  assert.deepEqual(r.calls.milestone.at(-1), { id: "job1", text: "You answered: Add to @conversion-cro" });
+  assert.deepEqual(r.state.violations, []);
+  await r.cleanup();
+});
+
+test("A2 answer: the delivery is not started before the response is out (it is deferred to after it)", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  const queued = [];
+  const tq = createTaskQuestions({ root: r.root, now: () => r.state.now, publish: () => {}, delegate: { rootJobOf: (j) => j.id, loadRecords: async () => [], loadRecordsStrict: async () => [], deliverToTask: async (...a) => (r.calls.deliver.push(a), { delivery: "steer" }) }, oc: {}, defer: (fn) => queued.push(fn), schedule: () => {}, log: { info() {}, warn() {} } });
+  const ack = await tq.answer(id, [["x"]]);
+  assert.equal(ack.ok, true);
+  assert.equal(r.calls.deliver.length, 0, "nothing was sent while the response was being made");
+  queued.shift()();
+  assert.equal((await ack.done).ok, true);
+  assert.equal(r.calls.deliver.length, 1);
+  await r.cleanup();
+});
+
+test("A8 answer: a delivery that fails after the response is not lost — the question is open again with the reason, listed, and the other windows are told", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  r.out.deliverResult = { error: "This task is paused; resume it first, then answer." };
+  r.calls.publish.length = 0;
+  const ack = await r.tq.answer(id, [["x"]]);
+  assert.equal(ack.ok, true, "the box took it in");
+  const outcome = await ack.done;
+  assert.deepEqual([outcome.ok, outcome.error], [false, "This task is paused; resume it first, then answer."]);
+  const [q] = await r.stored();
+  assert.deepEqual([q.state, q.delivering, q.answer, q.error], ["open", null, null, "This task is paused; resume it first, then answer."]);
+  assert.deepEqual((await r.tq.listOpen({})).map((x) => [x.id, x.error]), [[id, "This task is paused; resume it first, then answer."]]);
+  assert.deepEqual(r.calls.publish.map((p) => p.state), ["open", "open"], "once at the claim, once at the failure");
+  // and it can be answered again: Submit again
+  r.out.deliverResult = { delivery: "steer" };
+  assert.equal((await r.answered(id, [["x"]])).ok, true);
+  assert.equal((await r.stored())[0].state, "answered");
+  await r.cleanup();
+});
+
+test("A7 answer: the same answer pressed again while it is being sent, or after, is `unchanged` and delivered once; a different one is refused", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  const held = holdDelivery(r);
+  const first = await r.tq.answer(id, [["x"]]);
+  await sleep(20);
+  assert.equal(held.started(), true);
+  const same = await r.tq.answer(id, [["x"]]);
+  assert.deepEqual([same.ok, same.sending], [true, undefined], "the second press is acknowledged, never an error");
+  const other = await r.tq.answer(id, [["y"]]);
+  assert.deepEqual([other.ok, other.error], [false, "Already sending your answer"]);
+  held.release();
+  await first.done;
+  const after = await r.tq.answer(id, [["x"]]);
+  assert.equal(after.ok, true);
+  assert.equal(r.calls.deliver.length, 1, "delivered exactly once");
+  assert.equal((await r.stored())[0].state, "answered");
+  await r.cleanup();
+});
+
+test("A8 sweep: a claim whose delivery this process is still running is not judged lost, even past the grace; one a restart cut short is open again WITH a reason", async () => {
+  const r = await rig();
+  const { id } = await r.capture();
+  const held = holdDelivery(r);
+  const ack = await r.tq.answer(id, [["x"]]);
+  await sleep(20);
+  r.state.now = T0 + 5 * MIN; // far past the 90 s grace
+  await r.tq.sweep();
+  assert.equal((await r.stored())[0].delivering?.messageID, ack.question.delivering.messageID, "left to the delivery that is still running");
+  held.release();
+  assert.equal((await ack.done).ok, true);
+  assert.equal((await r.stored())[0].state, "answered");
+  await r.cleanup();
+
+  // a restart: the claim is in the store, no delivery is running, the asker never got the message
+  const lost = await rig();
+  await lost.write([stored({ delivering: { messageID: "msg_cut", at: T0 }, answer: [["x"]], sent: { messageID: "msg_cut", text: "x" } })]);
+  lost.state.now = T0 + 5 * MIN;
+  await lost.tq.sweep();
+  const [q] = await lost.stored();
+  assert.deepEqual([q.state, q.delivering, q.answer], ["open", null, null]);
+  assert.match(q.error, /wasn't delivered/, "the user sees why the question is back");
+  assert.deepEqual((await lost.tq.listOpen({})).map((x) => x.id), [q.id]);
+  await lost.cleanup();
+
+  // a restart after the message did reach the asker: answered, no error
+  const reached = await rig();
+  await reached.write([stored({ delivering: { messageID: "msg_cut", at: T0 }, answer: [["x"]], sent: { messageID: "msg_cut", text: "x" } })]);
+  reached.messages.add(`${CHILD}/msg_cut`);
+  reached.state.now = T0 + 5 * MIN;
+  await reached.tq.sweep();
+  assert.deepEqual((await reached.stored()).map((x) => [x.state, x.delivery, x.error]), [["answered", "steer", null]]);
+  await reached.cleanup();
+});
+
+// ---- the context text of a question (work modes W5b, spec §5.2, A5.1): one due row when a question is stored open, settled when it leaves the user's list ----
+test("A5.1 a stored task question and a stored chat question each raise exactly one due context row; the same question asked again raises none; it is settled when answered, dismissed, settled by Manta or lapsed", async (t) => {
+  const fx = openFixture({ now: () => T0 });
+  t.after(() => fx.close());
+  const itemId = fx.addItem({ project: "manta" });
+  fx.linkJob(itemId, "job1");
+  fx.handle.run("INSERT INTO item_run (job_id,item_id,project_slug,kind,how,title,status,created_at) VALUES (?,?,?,?,?,?,?,?)", "job1", itemId, "manta", "task", "named", "pricing copy", "running", T0);
+  const r = await rig({ context: createQuestionContext({ handle: fx.handle, now: () => T0, warn: () => {} }) });
+  t.after(() => r.cleanup());
+  const rows = () => fx.handle.all("SELECT key, kind, state, item_id, settled_at FROM context_text ORDER BY key").map((x) => ({ ...x, settled: x.settled_at != null, settled_at: undefined }));
+  const task = await r.capture(FORM());
+  assert.equal(fx.handle.get("SELECT next_at FROM context_text").next_at, T0 + 10 * MIN, "first due 10 minutes after it was asked");
+  assert.deepEqual(rows(), [{ key: `q:task:${task.id}`, kind: "question", state: "due", item_id: itemId, settled: false, settled_at: undefined }], "a task's question: one row, on the item its run belongs to");
+  await r.capture(FORM()); // the same question again while it is open: no second card, no second row
+  assert.equal(rows().length, 1);
+  const chat = await r.tq.captureSession(CHATFORM(), chatCtx());
+  assert.deepEqual(rows().map((x) => [x.key, x.item_id]), [[`q:chat:${chat.id}`, null], [`q:task:${task.id}`, itemId]].sort(), "a chat's question: its own key, no item");
+  // answered (task), dismissed (chat): each leaves the list and its row is settled
+  await r.answered(task.id, [["a"]]);
+  assert.deepEqual(rows().map((x) => [x.key.slice(0, 7), x.settled]), [["q:chat:", false], ["q:task:", true]]);
+  await r.tq.dismiss(chat.id);
+  assert.deepEqual(rows().map((x) => x.settled), [true, true]);
+});
+
+test("a question Manta settled and one that lapsed are settled too; one whose answer failed to send stays unsettled (it is the user's again)", async (t) => {
+  const fx = openFixture({ now: () => T0 });
+  t.after(() => fx.close());
+  const r = await rig({ context: createQuestionContext({ handle: fx.handle, now: () => T0, warn: () => {} }) });
+  t.after(() => r.cleanup());
+  const settledOf = (id) => fx.handle.get("SELECT settled_at FROM context_text WHERE key=?", `q:task:${id}`).settled_at != null;
+  const sent = await r.capture(FORMN(1));
+  r.out.deliverResult = () => { throw new Error("the task is gone"); };
+  await r.answered(sent.id, [["a"]]);
+  assert.equal(settledOf(sent.id), false, "the answer wasn't delivered: the question is open again");
+  r.out.deliverResult = { delivery: "steer" };
+  const manta = await r.capture(FORMN(2));
+  await r.tq.settle(manta.id, { option: "Add to @conversion-cro", kind: "edit_code", level: "auto", why: "allowed" });
+  assert.equal(settledOf(manta.id), true, "settled by Manta");
+});
+
+test("a context that can't be queued never fails the question: it is stored, and the failure is said", async (t) => {
+  const warnings = [];
+  const r = await rig({ context: createQuestionContext({ handle: { run: () => { throw new Error("store is locked"); }, get: () => null }, warn: (m) => warnings.push(m) }) });
+  t.after(() => r.cleanup());
+  const q = await r.capture(FORM());
+  assert.equal(q.captured, true);
+  assert.equal((await r.stored()).length, 1);
+  assert.match(warnings.join("\n"), /couldn't queue the context of sq_.*store is locked/);
 });

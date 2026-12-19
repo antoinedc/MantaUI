@@ -176,18 +176,24 @@ export function normalizeCacheControl(parsed: any): boolean {
 }
 
 /**
- * In-place on a parsed Anthropic Messages body: every block-level breakpoint gets `ttl`. Returns true when it changed.
- * Only OpenCode's own block-level breakpoints are touched: a body that still carries a top-level `cache_control` (an explicit
- * Settings choice, or automatic caching) is left alone, and so is a body with no breakpoints at all. All breakpoints end up
- * with the SAME ttl, so Anthropic's ordering rule (a 1h breakpoint must not follow a 5m one) holds, and the count is
- * unchanged (never more than the 4 Anthropic allows). Run it AFTER normalizeCacheControl.
+ * In-place on a parsed Anthropic Messages body: every block-level breakpoint gets `ttl` ("5m" is the default, written as no ttl at
+ * all). Returns true when it changed. Only OpenCode's own block-level breakpoints are touched: a body that still carries a
+ * top-level `cache_control` (automatic caching with no block-level breakpoint to fold it into) is left alone, and so is a body
+ * with no breakpoints at all. All breakpoints end up with the SAME ttl, so Anthropic's ordering rule (a 1h breakpoint must not
+ * follow a 5m one) holds, and the count is unchanged (never more than the 4 Anthropic allows). Run it AFTER normalizeCacheControl.
  */
 export function setBreakpointTtl(parsed: any, ttl: CacheTtl): boolean {
   if (!parsed || typeof parsed !== "object" || (parsed.cache_control && typeof parsed.cache_control === "object")) return false;
   let changed = false;
   for (const h of collectBreakpoints(parsed)) {
-    if (h.cache_control.ttl === ttl) continue;
-    h.cache_control = { ...h.cache_control, ttl };
+    if (ttl === "5m") {
+      if (h.cache_control.ttl === undefined) continue;
+      const { ttl: _old, ...rest } = h.cache_control;
+      h.cache_control = rest;
+    } else {
+      if (h.cache_control.ttl === ttl) continue;
+      h.cache_control = { ...h.cache_control, ttl };
+    }
     changed = true;
   }
   return changed;

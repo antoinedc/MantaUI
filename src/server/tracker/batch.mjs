@@ -10,14 +10,22 @@ export const MODEL_ASK_REASONS = Object.freeze(["scope", "priority", "user-visib
 export const BATCH_MAX = 10;
 /**
  * The holds that are the tracker's own bookkeeping: they can be settled by picking the item's next step, which the project's sorter may do, so
- * they go to the sorter first. Every other reason is a question only the user's authority can settle.
+ * they go to the sorter first, for one pass. Every other reason is a question only the user's authority can settle (or a task's failure, below).
  */
 export const MANTA_HOLD_REASONS = Object.freeze(["label-repeat", "no-next-label", "stuck", "no-handler"]);
+/** A task that kept dying (its retries or its launches in the round are used up): the box's own stop, written with the failure in words. */
+export const TASK_FAILED = "task-failed";
 /**
- * Does this hold (the parsed `held` of an item) wait for the user: a real ask, or a bookkeeping hold the sorter had its day with. A question the
- * settle check has not looked at yet (`settle.pending`, spec 2026-12-15 §5.4) is not yet the user's: Manta settles it or hands it over within minutes.
+ * The holds the project's lead owns, never the user's (spec 2026-12-17 needs-you-signal §4.1): the bookkeeping holds above, after the sorter's one
+ * pass (or at once when the sorter's own pick wrote them), and a task's failure at once. The lead closes, splits, relaunches or asks one real question.
  */
-export const holdIsForUser = (held) => (!MANTA_HOLD_REASONS.includes(held?.reason) || !!held?.manta?.escalatedAt) && !held?.settle?.pending;
+export const LEAD_HOLD_REASONS = Object.freeze([...MANTA_HOLD_REASONS, TASK_FAILED]);
+/**
+ * Does this hold (the parsed `held` of an item) wait for the user: a real ask. A bookkeeping hold or a task's failure never does, whatever it carries
+ * (the sorter, then the project's lead, own those). A question the settle check has not looked at yet (`settle.pending`, spec 2026-12-15 §5.4) is not
+ * yet the user's: Manta settles it or hands it over within minutes.
+ */
+export const holdIsForUser = (held) => !LEAD_HOLD_REASONS.includes(held?.reason) && !held?.settle?.pending;
 
 /**
  * What going with a question's recommendation DOES (spec 2026-12-15 §6): the settings' action kinds, or `close-item` / `wait` / `split` (tracker

@@ -84,23 +84,27 @@ export function createToolScope(deps: ToolScopeDeps) {
   }
 
   return {
-    /** The `context` hook. Mutates `event.tools`; never throws. */
-    async onContext(event: any): Promise<void> {
+    /**
+     * The `context` hook. Mutates `event.tools`; never throws. Resolves `true` when the box's answer for the session was applied (a cached
+     * one included), `false` when nothing was applied because no answer could be had (the request keeps every tool: lib/codemode.ts then
+     * keeps every tool direct too) or the request has no scoped tool to ask about.
+     */
+    async onContext(event: any): Promise<boolean> {
       try {
         const sessionID = event?.sessionID;
         const tools = event?.tools;
         // 2.0.30 gives an object keyed by tool name; anything else is not a shape this knows how to edit, so it is left alone
-        if (typeof sessionID !== "string" || !sessionID || !tools || typeof tools !== "object" || Array.isArray(tools)) return;
+        if (typeof sessionID !== "string" || !sessionID || !tools || typeof tools !== "object" || Array.isArray(tools)) return false;
         // none of the scoped tools is in this request (a task whose rules already removed them, a tool-less one-shot): nothing to remove, so don't ask the box
-        if (!SCOPED_NAMES.some((n) => n in tools)) return;
+        if (!SCOPED_NAMES.some((n) => n in tools)) return false;
         const kept = cache.get(sessionID);
         if (kept !== undefined) {
           remember(cache, sessionID, kept, MAX_TRACKED); // most recently used
           remove(tools, kept);
-          return;
+          return true;
         }
         const failed = failedAt.get(sessionID);
-        if (failed !== undefined && now() < failed + TOOL_SCOPE_FAIL_TTL_MS) return; // asked and failed a moment ago: keep every tool
+        if (failed !== undefined && now() < failed + TOOL_SCOPE_FAIL_TTL_MS) return false; // asked and failed a moment ago: keep every tool
         const before = forgets;
         let p = inflight.get(sessionID);
         if (!p) {
@@ -112,14 +116,16 @@ export function createToolScope(deps: ToolScopeDeps) {
         const answer = await p;
         if (!answer) {
           if (forgets === before) remember(failedAt, sessionID, now(), MAX_TRACKED);
-          return;
+          return false;
         }
         failedAt.delete(sessionID);
         // a compaction / deletion that landed while we were asking may have made this answer stale: use it, don't keep it
         if (answer.cache && forgets === before) remember(cache, sessionID, answer.drop, MAX_TRACKED);
         remove(tools, answer.drop);
+        return true;
       } catch {
         /* fail open: a scoping bug must degrade to "every tool", never a broken turn */
+        return false;
       }
     },
 

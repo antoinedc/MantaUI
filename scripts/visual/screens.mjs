@@ -168,7 +168,7 @@ async function bgOpenDetails(page, jobId) {
 }
 
 /** @type {Screen[]} */
-export const SCREENS = [
+const BASE_SCREENS = [
   {
     id: "welcome",
     title: "Welcome / new session composer (zero projects)",
@@ -994,7 +994,7 @@ export const SCREENS = [
   },
   {
     id: "topics-new",
-    title: "Project chat — a brand-new project (no topics yet: no status buttons, no All topics button)",
+    title: "Project chat — a brand-new project (no topics yet: no All topics button)",
     url: topicsUrl("new"),
     ready: '[data-screen="session"]',
     mockup: TOPICS_MOCKUP,
@@ -1008,7 +1008,7 @@ export const SCREENS = [
     title: "Project chat — two topics going, two plain-chat rounds, a 'This became a topic' line and a card",
     url: topicsUrl("two"),
     ready: '[data-screen="session"]',
-    final: '[data-testid="topic-status-bar"]',
+    final: '[data-testid="topic-card"]',
     mockup: TOPICS_MOCKUP,
     mockupActions: topicsMockup(2),
     mockupRegion: ".conv",
@@ -1017,12 +1017,12 @@ export const SCREENS = [
   },
   {
     id: "topics-back",
-    title: "Project chat — back after a week (waiting topic first, status buttons, cards, Since you were here)",
+    title: "Project chat — back after a week (cards, Since you were here)",
     url: topicsUrl("back"),
     ready: '[data-screen="session"]',
-    final: '[data-testid="topic-status-bar"]',
+    final: '[data-testid="topic-card"]',
     actions: async (page) => {
-      await page.locator('[data-testid="topic-status-bar"]').waitFor();
+      await page.locator('[data-testid="topic-card"]').first().waitFor();
       await page.mouse.move(0, 0);
     },
     mockup: TOPICS_MOCKUP,
@@ -1030,27 +1030,6 @@ export const SCREENS = [
     mockupRegion: ".conv",
     viewport: DESKTOP_VIEWPORT,
     surfacesClosed: topicsSurfaces(5),
-  },
-  {
-    id: "topics-focus",
-    title: "Project chat — one topic focused: its messages only, 'Replying in …' chip, the focus line",
-    url: topicsUrl("focus"),
-    ready: '[data-screen="session"]',
-    final: '[data-testid="topic-focus-line"]',
-    actions: async (page) => {
-      await page.locator('[data-testid="topic-status-button"][data-group="inProgress"]').click();
-      await page.locator('[data-testid="topic-status-row"][data-topic-id="t_quote"]').click();
-      await page.locator('[data-testid="topic-focus-line"]').waitFor();
-      await page.mouse.move(0, 0);
-    },
-    mockup: TOPICS_MOCKUP,
-    mockupActions: async (page) => {
-      await topicsMockup(3)(page);
-      await page.locator("#chips .chip").nth(2).click();
-    },
-    mockupRegion: ".conv",
-    viewport: DESKTOP_VIEWPORT,
-    surfacesClosed: topicsSurfaces(1),
   },
   {
     id: "topics-move",
@@ -1624,6 +1603,223 @@ export const SCREENS = [
     surfacesClosed: ["manta-effort-picker-btn", "manta-model-picker-btn", "manta-session-menu-trigger"],
   })),
 ];
+
+// ---- Work modes (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md): the new shell, against the round-9 mockup ----
+// Every row boots the demo box with the layout switched on (`ui=wm`; the demo box offers `work-reads-1`). The mockup is one file with hash routes, so `mockupActions` goes to the route and,
+// when the capture is dark, presses the mockup's own Dark button (it sets `color-scheme` itself). Layer 3 only (judgement): these rows have no recorded baseline until P11 (UI build plan §7).
+const WM_URL = "/app/index.html?demo&desktop&ui=wm";
+const WM_MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+/** A phone: under 760 px the sidebar is behind ≡ (plan row 27). */
+const WM_NARROW = { width: 390, height: 844 };
+const wmMockup = (route) => async (page) => {
+  await page.evaluate((r) => { location.hash = r; }, route);
+  // what the mockup's own Dark button does (that button is not shown under 760 px)
+  await page.evaluate(() => { if (matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.style.colorScheme = "dark"; });
+  await page.mouse.move(0, 0);
+};
+
+/** Home is where the new shell starts: press the rail's Team row (at 390 px, behind ≡ first). */
+const wmOpenTeam = async (page) => {
+  const menu = page.locator('.wm-top [aria-label="Menu"]');
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.locator('dialog.wm-drawer[open] nav.wm-side button', { hasText: /^Team/ }).click();
+  } else {
+    await page.locator("nav.wm-side button", { hasText: /^Team/ }).click();
+  }
+};
+
+/** Geometry, not just pixels: every Update the Team list draws is fully inside its card (a clipped one is a control the person can't press). Manta's row has none. */
+const wmTeamUpdatesInside = async (page) => {
+  const bad = await page.evaluate(() => {
+    const card = document.querySelector('[data-screen="wm-team"] .wm-tblwrap').getBoundingClientRect();
+    const rows = [...document.querySelectorAll('[data-testid="wm-team-row"]')];
+    const out = [];
+    for (const row of rows) {
+      const slug = row.getAttribute("data-slug");
+      const b = row.querySelector(".wm-upd button");
+      if (slug === "manta") { if (b) out.push("manta has an Update"); continue; }
+      if (!b) { out.push(`${slug}: no Update`); continue; }
+      const r = b.getBoundingClientRect();
+      if (r.width === 0 || r.left < card.left || r.right > card.right - 1 || r.top < card.top || r.bottom > card.bottom) out.push(`${slug}: Update at ${Math.round(r.left)}–${Math.round(r.right)}, card ${Math.round(card.left)}–${Math.round(card.right)}`);
+    }
+    return out;
+  });
+  if (bad.length) throw new Error(`Team: Update is clipped or missing: ${bad.join("; ")}`);
+};
+
+/** The new shell's rows (P1: Home and the sidebar; the P0 primitives). */
+const WM_SCREENS = [
+  {
+    id: "wm-home",
+    title: "Work modes — Home: greeting and sentence, Needs you (decision cards), Ready for you, project cards with the 24-hour strip",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-decision"]', { state: "visible" });
+      await page.waitForSelector('[data-testid="wm-artifact"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    mockupRegion: "#home",
+    region: '[data-screen="wm-home"]',
+    viewport: { width: DESKTOP_VIEWPORT.width, height: 1500 },
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-home-narrow",
+    title: "Work modes — Home at 390 px, drawer closed: the ≡ in the top bar, one column, no sidebar",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.waitForSelector('.wm-top [aria-label="Menu"]', { state: "visible" });
+      await page.waitForSelector('[data-testid="wm-decision"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    viewport: WM_NARROW,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-home-narrow-drawer",
+    title: "Work modes — Home at 390 px with the drawer open (≡ pressed): the rail in a modal drawer over a dimmed page",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.locator('.wm-top [aria-label="Menu"]').click();
+      await page.waitForSelector("dialog.wm-drawer[open]", { state: "visible" });
+      await page.waitForSelector('dialog.wm-drawer [data-testid="wm-rail-project"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup("#home")(page);
+      await page.locator("#home [data-menu]").click();
+    },
+    viewport: WM_NARROW,
+    surfacesClosed: [],
+  },
+  // Home's states (round 9 §4): the demo box's `wmstate` and the mockup's State select
+  ...[
+    { state: "load", id: "wm-home-loading", title: "Work modes — Home Loading: the greeting and the circling loader under it, after 300 ms", wait: ".wm-loader" },
+    { state: "err", id: "wm-home-error", title: "Work modes — Home Error: one calm line, “Couldn’t load your projects.” and Retry", wait: ".wm-read-error" },
+    { state: "empty", id: "wm-home-empty", title: "Work modes — Home Empty: no Needs you and no Ready for you, only the project cards", wait: '[data-testid="wm-project-card"]' },
+  ].map(({ state, id, title, wait }) => ({
+    id,
+    title,
+    url: `${WM_URL}&wmstate=${state}`,
+    ready: '[data-screen="session"]',
+    final: wait,
+    actions: async (page) => {
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup("#home")(page);
+      await page.selectOption("#mstate", state);
+    },
+    mockupRegion: "#home",
+    region: '[data-screen="wm-home"]',
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  })),
+  // Team and the agent page (P7): the demo's `wmteam` team, reached the way a person does, through the rail
+  ...[
+    {
+      id: "wm-team",
+      title: "Work modes — Team: Waiting for your click (the Architect's proposal and its trial), one row per agent with Update, no subheader",
+      route: "#team",
+      screenRoot: "wm-team",
+      final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+      checkUpdates: true,
+    },
+    {
+      id: "wm-agent",
+      title: "Work modes — the agent page: Update Dev…, Past conversations, today's tabs, no Chat",
+      route: "#agent",
+      screenRoot: "wm-agent",
+      final: '[data-screen="wm-agent"] [data-testid="profile-header"]',
+      openAgent: true,
+    },
+    {
+      id: "wm-agent-past",
+      title: "Work modes — the agent page, Past conversations tab (read-only rows)",
+      route: "#agent",
+      screenRoot: "wm-agent",
+      final: '[data-screen="wm-agent"] [data-testid="conversation-row"]',
+      openAgent: true,
+      tab: "cv",
+      tabName: /^Past conversations/,
+    },
+    {
+      id: "wm-team-narrow",
+      title: "Work modes — Team at 390 px: ≡ in the top bar, the agents as labelled cards",
+      route: "#team",
+      final: '[data-screen="wm-team"] [data-testid="wm-team-row"]',
+      narrow: true,
+    },
+  ].map(({ id, title, route, screenRoot, final, openAgent, tab, tabName, narrow, checkUpdates }) => ({
+    id,
+    title,
+    url: `${WM_URL}&wmteam`,
+    ready: '[data-screen="session"]',
+    final,
+    actions: async (page) => {
+      await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+      await wmOpenTeam(page);
+      await page.waitForSelector('[data-testid="wm-team-row"]', { state: "visible" });
+      if (openAgent) await page.locator('[data-testid="wm-team-row"][data-slug="dev"] .wm-link').click();
+      if (tabName) await page.getByRole("tab", { name: tabName }).click();
+      await page.waitForSelector(final, { state: "visible" });
+      if (checkUpdates) await wmTeamUpdatesInside(page);
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup(route)(page);
+      if (tab) await page.click(`${route} .tabs button[data-t="${tab}"]`);
+    },
+    ...(narrow ? { viewport: WM_NARROW } : { mockupRegion: route, region: `[data-screen="${screenRoot}"]`, viewport: DESKTOP_VIEWPORT }),
+    surfacesClosed: [],
+  })),
+  {
+    id: "wm-sidebar",
+    title: "Work modes — the sidebar: Home and Manta, projects with status logo, needs (blue) and ready (green), Team, Schedules, Settings",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-rail-project"]',
+    region: '[data-testid="sidebar"]',
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    mockupRegion: ".side",
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-primitives",
+    title: "Work modes — the P0 primitives page: StatusLogo in every state, the delayed loader, the read-error line, the side panel",
+    url: "/app/index.html?demo&desktop&gallery=wm-primitives&ui=wm",
+    ready: '[data-testid="wm-gallery"]',
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  },
+];
+
+export const SCREENS = [...BASE_SCREENS, ...WM_SCREENS];
 
 /** Look up one screen by id, or throw with the list of valid ids. */
 export function getScreen(id) {

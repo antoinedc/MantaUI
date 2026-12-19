@@ -18,6 +18,10 @@ import type { AgentChange, AgentProfile as Profile, AgentTrackerLine } from "../
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
 import { PageColumn } from "../RoutinesParts";
+import { WmMenuButton } from "../shell/WmNarrow";
+import { openFailure } from "../shell/openProject";
+import { updatePrompt } from "../work/teamRows";
+import { openMantaWith, useLeadSlug } from "../work/updateAgent";
 import { conversationsOf } from "../agentConversations";
 import { AgentConversationsTab } from "./AgentConversationsTab";
 import { AgentHistory } from "./AgentHistory";
@@ -86,12 +90,23 @@ export function AgentProfile({
   slug,
   onBack,
   onOpenWindow = openChatWindow,
+  wm = false,
+  onOpenMenu,
+  menuOpen = false,
 }: {
   slug: string;
-  /** Back to the Fleet page. */
+  /** Back to the Fleet page (the new shell: to Team). */
   onBack: () => void;
   /** Select an agent's chat window (the box made or found it). */
   onOpenWindow?: (tmuxSession: string, windowIndex: number) => Promise<void>;
+  /**
+   * The new shell's agent page (UI build plan row 20): the same tabs, but you talk to Manta, not to the agent. No Chat and no New conversation; **Update <name>…** types "Update <slug> to " into
+   * Manta's conversation; the conversations tab is "Past conversations", read-only. Off, this page is exactly today's.
+   */
+  wm?: boolean;
+  /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
+  onOpenMenu?: () => void;
+  menuOpen?: boolean;
 }) {
   const profile = useAgentsRead<Profile>(() => window.api.agentsProfile({ slug }), slug);
   const history = useAgentsRead<AgentChange[]>(() => window.api.agentsHistory({ slug }), slug);
@@ -103,6 +118,8 @@ export function AgentProfile({
   const [startingNew, setStartingNew] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [openingChat, setOpeningChat] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const leadSlug = useLeadSlug();
   const base = useId();
   const tabRefs = useRef<Partial<Record<ProfileTab, HTMLButtonElement | null>>>({});
 
@@ -123,7 +140,22 @@ export function AgentProfile({
 
   const p = profile.data;
   const name = p?.info.name || slug;
-  const shell = (body: ReactNode) => (
+  const shell = (body: ReactNode) =>
+    wm ? (
+      <div className="wm-screen wm-agent" data-screen="wm-agent">
+        <div className="wm-top">
+          {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+          <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="agents-crumbs">
+            <button type="button" className="wm-link wm-crumb" onClick={onBack}>
+              Team
+            </button>
+            <span aria-hidden="true">/</span>
+            <b aria-current="page">{name}</b>
+          </nav>
+        </div>
+        <div className="wm-page">{body}</div>
+      </div>
+    ) : (
     <div className="manta-agents-pane manta-agents-profile flex h-full w-full flex-col bg-bg" data-screen="agents-profile">
       <AgentsHeader>
         <Crumbs trail={[{ label: "Agents", onClick: onBack }]} current={name} />
@@ -132,7 +164,7 @@ export function AgentProfile({
         <PageColumn>{body}</PageColumn>
       </div>
     </div>
-  );
+    );
 
   if (!p) {
     return shell(
@@ -149,7 +181,7 @@ export function AgentProfile({
             Try again
           </Button>
           <Button tone="ghost" onClick={onBack}>
-            Back to the Fleet
+            {wm ? "Back to the Team" : "Back to the Fleet"}
           </Button>
         </div>
       ) : (
@@ -193,6 +225,56 @@ export function AgentProfile({
     }
   };
 
+  // the new shell's one way to change an agent: say it to Manta, in Manta's conversation, with the sentence started for you (nothing is sent)
+  const canUpdate = wm && !isLead && typeof window.api.agentsOpenChat === "function";
+  const update = async () => {
+    if (updating) return;
+    setUpdating(true);
+    setActionError(null);
+    try {
+      await openMantaWith(leadSlug, updatePrompt(slug));
+    } catch (e) {
+      setActionError(openFailure("Manta", e));
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const howTo = (
+    <section aria-label={`How to use ${info.name || slug}`} data-testid="profile-howto" className="grid grid-cols-1 gap-x-6 gap-y-4 rounded-lg bg-bg-elev p-4 [@container(min-width:640px)]:grid-cols-2 [[data-theme=dark]_&]:shadow-[inset_0_0_0_1px_var(--border-subtle)]">
+      <UseLine label="Use it when" icon={<Check size={14} aria-hidden="true" className="text-ok" />} text={info.useWhen} empty={p.info.role === "specialist" ? "Nothing written yet. Add it in Settings." : "Nothing written yet. Change it through Manta."} />
+      <UseLine label="Not for" icon={<Ban size={14} aria-hidden="true" className="text-text-faint" />} text={info.notFor} empty={p.info.role === "specialist" ? "Nothing written yet. Add it in Settings." : "Nothing written yet. Change it through Manta."} />
+    </section>
+  );
+
+  const wmHeader = (
+    <div className="flex flex-col gap-6">
+      <div data-testid="profile-header">
+        <h1 className="wm-agent-h1">
+          <AgentBadge size="lg" agent={{ name: info.name, slug: info.slug, color: info.color }} />
+          {info.name || slug}
+        </h1>
+        {!info.error && (
+          <div data-testid="profile-facts" className="wm-facts">
+            {factsLine(p).map((f) => (
+              <span key={f}>{f}</span>
+            ))}
+          </div>
+        )}
+        <p className="wm-lede">{info.description}</p>
+        {!info.error && <TrackerLine line={p.tracker} />}
+        {canUpdate && (
+          <div className="wm-btns">
+            <button type="button" className="wm-btn wm-btn-p" disabled={updating} aria-busy={updating || undefined} onClick={() => void update()}>
+              Update {info.name || slug}…
+            </button>
+          </div>
+        )}
+      </div>
+      {!info.error && howTo}
+    </div>
+  );
+
   const header = (
     <div className="flex flex-col gap-6">
       <div className="flex items-start gap-4" data-testid="profile-header">
@@ -231,12 +313,7 @@ export function AgentProfile({
           </div>
         )}
       </div>
-      {!info.error && (
-        <section aria-label={`How to use ${info.name || slug}`} data-testid="profile-howto" className="grid grid-cols-1 gap-x-6 gap-y-4 rounded-lg bg-bg-elev p-4 [@container(min-width:640px)]:grid-cols-2 [[data-theme=dark]_&]:shadow-[inset_0_0_0_1px_var(--border-subtle)]">
-          <UseLine label="Use it when" icon={<Check size={14} aria-hidden="true" className="text-ok" />} text={info.useWhen} empty={p.info.role === "specialist" ? "Nothing written yet. Add it in Settings." : "Nothing written yet. Change it through Manta."} />
-          <UseLine label="Not for" icon={<Ban size={14} aria-hidden="true" className="text-text-faint" />} text={info.notFor} empty={p.info.role === "specialist" ? "Nothing written yet. Add it in Settings." : "Nothing written yet. Change it through Manta."} />
-        </section>
-      )}
+      {!info.error && howTo}
     </div>
   );
 
@@ -249,7 +326,7 @@ export function AgentProfile({
   if (info.error) {
     return shell(
       <div className="flex flex-col gap-4">
-        {header}
+        {wm ? wmHeader : header}
         <p role="alert" className="m-0 break-words text-label text-danger" data-testid="profile-invalid">
           This agent can't be used: {info.error}
         </p>
@@ -257,7 +334,7 @@ export function AgentProfile({
     );
   }
 
-  const shownTabs = profileTabs(p);
+  const shownTabs = profileTabs(p, { wm });
   const live = history.data ? appliedHistory(history.data).length : null;
   const count: Partial<Record<ProfileTab, number | null>> = {
     conversations: conversationsOf(conversations.data, slug).length || null,
@@ -287,7 +364,7 @@ export function AgentProfile({
 
   return shell(
     <div className="flex flex-col gap-6 [container-type:inline-size]">
-      {header}
+      {wm ? wmHeader : header}
       {actionErrorLine}
       <div>
         <div role="tablist" aria-label={`${info.name || slug}`} className="manta-agents-tabs flex gap-5 overflow-x-auto border-b border-border text-label">
@@ -318,7 +395,7 @@ export function AgentProfile({
         </div>
         {panel("overview", <AgentOverview name={info.name || slug} instructions={p.instructions ?? ""} />)}
         {/* read only while this tab is showing: the list asks the box for each conversation's last line */}
-        {panel("conversations", tab === "conversations" ? <AgentConversationsTab agent={{ slug, name: info.name || slug, color: info.color }} /> : null)}
+        {panel("conversations", tab === "conversations" ? <AgentConversationsTab agent={{ slug, name: info.name || slug, color: info.color }} readOnly={wm} /> : null)}
         {panel("skills", <AgentSkills name={info.name || slug} skills={p.skills ?? []} />)}
         {panel("seats", <AgentSeats profile={p} projects={projects.data ?? null} fleet={fleet.data ?? null} onChanged={reloadAll} />)}
         {panel(

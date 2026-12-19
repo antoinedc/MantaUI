@@ -1,0 +1,26 @@
+# manta-tunnel.service — systemd --user unit for the Cloudflare named tunnel in front of manta-server.
+#
+# REFERENCE unit: the installer does not render it (a public-path box is fronted by Caddy, see scripts/install.sh); a box
+# that uses a named tunnel keeps its own copy at ~/.config/systemd/user/manta-tunnel.service. Boxes that already have one
+# are patched to this shape by ensure_tunnel_decoupled (scripts/lib/release.sh), which self-update runs before it restarts
+# manta-server. Replace the cloudflared path, the config path and the tunnel name with the box's own.
+#
+# The tunnel Wants= the server, it does not Require= it. `Requires=` made every `systemctl restart manta-server` restart
+# the tunnel too: cloudflared exited ("no more connections active"), every client saw Cloudflare errors for the
+# restart AND the tunnel's own re-connect. With Wants= the tunnel keeps its connections to Cloudflare through a server
+# restart, After= keeps the boot order (server first), and Restart=always still brings it back if cloudflared itself dies.
+
+[Unit]
+Description=manta cloudflare named tunnel
+After=manta-server.service network-online.target
+Wants=network-online.target
+Wants=manta-server.service
+
+[Service]
+Type=simple
+ExecStart=@@CLOUDFLARED_BIN@@ tunnel --config @@CLOUDFLARED_CONFIG@@ run @@TUNNEL_NAME@@
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

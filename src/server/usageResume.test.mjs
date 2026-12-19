@@ -19,6 +19,8 @@ import {
   providerState,
   createUsageResumeEngine,
 } from "./usageResume.mjs";
+import { opencodeGoAdapter } from "./usageAdapters/opencodeGo.mjs";
+import { providerIDForAdapter } from "./usage.mjs";
 
 const T0 = 1_000_000;
 
@@ -226,6 +228,44 @@ test("engine: recovered batch is sent staggered, on the pinned model, literal 'K
     assert.equal(d.text, KEEP_GOING_PROMPT);
     assert.deepEqual(d.model, { providerID: "anthropic", modelID: "claude-opus-4-7" });
   }
+});
+
+test("engine: a Go conversation stopped at the cap resumes ONCE, on the same Go model, only after every Go window is back under its limit (AC7)", async () => {
+  const goSnapshot = async (weekly) => ({
+    provider: "opencode-go",
+    providerIDs: ["opencode-go"],
+    ...(await opencodeGoAdapter.fetch({
+      readKey: async () => "k",
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          usage: {
+            rolling: { status: "ok", percent: 5, resetsAt: new Date(T0 + 3_600_000).toISOString() },
+            weekly: { ...weekly, resetsAt: new Date(T0 + 86_400_000).toISOString() },
+            monthly: { status: "ok", percent: 5, resetsAt: new Date(T0 + 9e9).toISOString() },
+          },
+        }),
+      }),
+    })),
+  });
+  const { engine, timers, called } = harness({
+    records: [armed("a", { provider: "opencode-go", model: "glm-5.3", window: "weekly" })],
+    over: { providerIDForAdapter },
+  });
+  // Go still blocks the weekly window although its percent reads lower: nothing is sent.
+  await engine.deliverSnapshots([await goSnapshot({ status: "rate-limited", percent: 62 })]);
+  timers.fireAll();
+  await flush();
+  assert.equal(called.deliver.length, 0);
+  // Recovered: one "Keep going", on the same model, under the opencode-go provider.
+  await engine.deliverSnapshots([await goSnapshot({ status: "ok", percent: 3 })]);
+  timers.fireAll();
+  await flush();
+  assert.equal(called.deliver.length, 1);
+  assert.equal(called.deliver[0].text, KEEP_GOING_PROMPT);
+  assert.deepEqual(called.deliver[0].model, { providerID: "opencode-go", modelID: "glm-5.3" });
 });
 
 test("engine: nothing sent while a window is at its limit, and a recheck is armed at the reset", async () => {

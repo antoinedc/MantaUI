@@ -91,6 +91,17 @@ export const SUBSCRIPTION_PROVIDERS = [
     console: "https://www.kimi.com/code/console",
     docs: "https://www.kimi.com/code/docs/en/third-party-tools/opencode.html",
   },
+  {
+    id: "opencode-go",
+    label: "OpenCode Go",
+    plan: "Go / Go Plus / Go Teams",
+    // opencode offers only a key (and env) method for this provider — no OAuth —
+    // so it takes the API-key form, like Kimi.
+    prefer: [],
+    detect: [],
+    console: "https://opencode.ai/console",
+    docs: "https://opencode.ai/docs/go",
+  },
 ];
 
 // Lookup by id. Mirrors findLauncher's shape exactly so the renderer can

@@ -1,7 +1,4 @@
-## bui inbound webhooks	## manta inbound webhooks
-## bui notifications	## manta notifications
-## bui peer-session awareness	## manta peer-session awareness
-## bui scheduled tasks	## manta scheduled tasks
-## bui secrets	## manta secrets
-## bui serve page	## manta serve page
-## bui subagent models	## manta subagent models
+# Renamed sections (old heading<TAB>new heading), one per line; other lines are ignored. See scripts/lib/release.sh.
+#
+# 2026-12-16: empty on purpose. The seven "bui ..." -> "manta ..." renames all pointed at sections that GUIDANCE.md no longer ships
+# (they repeated tool descriptions). A box that still has one of them keeps it exactly as it is: nothing refreshes or removes it.

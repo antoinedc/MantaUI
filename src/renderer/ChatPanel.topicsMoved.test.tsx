@@ -12,7 +12,7 @@ import { resetTopicsStore } from "./topics/topicsStore";
 import { resetSeenTracker } from "./topics/seenTracker";
 import { assistant, membership, T0, thread, topic, user } from "./topics/fixtures";
 import { resetExplorerStore } from "./explorer/explorerStore";
-import { installPopoverShim, pickTopic } from "./topics/statusBarTestUtil";
+import { installPopoverShim, pickTopic } from "./topics/topicsTestUtil";
 
 const SID = "ses_chat";
 const PROPS = { sessionId: SID, tmuxSession: "envie", windowIndex: 0, cwd: "/home/dev/projects/envie", isActive: true };
@@ -51,7 +51,7 @@ describe("a message sent into a topic and then moved", () => {
     await h.flush();
     await h.flush();
     const root = h.container;
-    await pickTopic(root, "A");
+    await pickTopic(SID, "A");
     await h.flush();
     const ta = root.querySelector("textarea") as HTMLTextAreaElement;
     await act(async () => {

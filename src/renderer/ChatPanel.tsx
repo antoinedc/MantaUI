@@ -120,13 +120,13 @@ import { Modal } from "./Modal";
 import { ConnectGithubPanel } from "./ConnectGithub";
 import { buildVoiceNoteMap, concatUserMessageText, uncertainChatSendCopy } from "./chatUtils";
 import { buildSourceNames } from "./backgroundMessages";
-import { FOCUS_COMPOSER_EVENT, type FocusComposerDetail } from "./composerFocus";
+import { FOCUS_COMPOSER_EVENT, withPrefill, type FocusComposerDetail } from "./composerFocus";
 import { useBoxCapability } from "./hooks/useBoxCapabilities";
 import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import type { RowLocation } from "./toolActivity";
 import type { OpencodeInboxItem, ScheduledJob, VoiceNoteRecord } from "../shared/types";
 import { planBusySend, shouldClearDraft } from "./inboxState";
-import { sendWithRetry, transientSendFailureCopy } from "./sendRetry";
+import { mintMessageId, sendWithRetry, transientSendFailureCopy } from "./sendRetry";
 import { pickAgentDispatch } from "./agentDispatch";
 import { usePackageAgents } from "./packageAgents";
 import { useAgentConversation } from "./useAgentConversation";
@@ -249,7 +249,6 @@ const IDLE_SEND_HIDE_MS = 5000;
 const SENT_ROW_LINGER_MS = 1500;
 /** After an idle send's request returns, how long new inbox items still count as that send's. */
 const IDLE_SEND_SETTLE_MS = 3000;
-const mintMessageId = () => `msg_${crypto.randomUUID().replaceAll("-", "")}`;
 
 const EMPTY_CONTEXT_BREAKDOWN: ContextBreakdown = {
   freshInput: 0, cacheRead: 0, cacheWrite: 0, totalInput: 0, pct: null, hasLimit: false, segments: [],
@@ -2317,7 +2316,8 @@ export function ChatPanel({
   useEffect(() => {
     if (!seedPrompt || seedApplied.current) return;
     seedApplied.current = true;
-    setInput(seedPrompt.text);
+    const words = seedPrompt.text;
+    setInput((draft) => withPrefill(draft, words)); // a draft already in the box is kept
     const t = setTimeout(() => {
       useStore.getState().setSeedPrompt(null);
     }, 0);
@@ -2410,7 +2410,8 @@ export function ChatPanel({
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
-      void refreshTaskQuestions();
+      // awaited: the card keeps reading "Sending…" until the list no longer holds the question (the box lists it no more once it has the answer)
+      await refreshTaskQuestions();
     },
     [replyQuestion, setSendError, refreshTaskQuestions],
   );
@@ -2423,7 +2424,7 @@ export function ChatPanel({
       } catch (e) {
         setSendError(String((e as Error)?.message ?? e));
       }
-      void refreshTaskQuestions();
+      await refreshTaskQuestions();
     },
     [rejectQuestion, setSendError, refreshTaskQuestions],
   );
@@ -3702,7 +3703,7 @@ export function ChatPanel({
   return (
     <RoutineRunContext.Provider value={routineCtx}>
     <div
-      className="h-full w-full flex flex-col bg-bg font-sans text-prose relative"
+      className="manta-chat-panel h-full w-full flex flex-col bg-bg font-sans text-prose relative"
       onDragEnter={onPanelDragEnter}
       onDragOver={onPanelDragOver}
       onDragLeave={onPanelDragLeave}
@@ -3925,12 +3926,6 @@ export function ChatPanel({
         />
       ) : (
       <>
-      {/* The topic chips (consolidated work, phase 3): one toggle per active topic; the selected one is the reply target. */}
-      {topics.chips && (
-        <div className="shrink-0">
-          <MeasureColumn>{topics.chips}</MeasureColumn>
-        </div>
-      )}
       <Composer
         {...composer.composerProps}
         showHandoffMode={!agentChat}

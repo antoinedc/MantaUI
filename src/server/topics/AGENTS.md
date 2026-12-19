@@ -1,5 +1,7 @@
 # Topics (consolidated work) — what to know before changing `src/server/topics/`
 
+**Topics are retired (work modes phase 0): no code path may create one.** The floor only links work to topics that already exist, `lead.start` / `topic_start` answer `TOPICS_RETIRED_START`, and the box's wiring turns the history sort off (`sortingRetired`; the sorting's own tests build the engine with it off). Existing topics stay readable and closable; nothing is deleted or migrated. The text below describes how topics were built; a rule about creating one no longer applies.
+
 Spec and contract: `docs/specs/consolidated-work/` (`spec.md`, `phase-3-4-contract.md` is binding for the wire shapes, `phase-3a-notes.md` records what 3a decided).
 
 - **One file, two layers.** `store.mjs` is the sorting plan's store (`topics/state.sqlite`, `user_version` 1); `liveStore.mjs` adds the live tables to the SAME file
