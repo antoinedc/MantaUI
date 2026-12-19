@@ -92,12 +92,12 @@ const SPECS = [
   },
   {
     id: "composer-idle",
-    app: { ready: ".manta-composer textarea", region: ".manta-composer" },
+    app: { ready: READY, actions: openChat, region: ".manta-composer" },
     mock: { hash: "#composer", ready: "main#composer:not([hidden]) #cmpStudy .box", region: "#cmpStudy" },
   },
   {
     id: "composer-slash",
-    app: { ready: ".manta-composer textarea", region: ".manta-composer", actions: (p) => typeInto(p, ".manta-composer textarea", "/re") },
+    app: { ready: READY, region: ".manta-composer", actions: async (p) => { await openChat(p); await typeInto(p, ".manta-composer textarea", "/re"); } },
     mock: { hash: "#composer", ready: "main#composer:not([hidden]) #cmpStudy .box", region: "#cmpStudy", actions: (p) => p.click('#cstates [data-s="slash"]') },
   },
 ];
