@@ -45,7 +45,8 @@ describe("useWorkRead", () => {
   const settle = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
 
   it("E2 reads once, and a screen left open for ten minutes asks nothing more", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] }); // before the mount: a timer it starts is then ours to advance
+    // before the mount, so any timer the hook starts is ours to advance; `shouldAdvanceTime` lets the harness's own flush (a setTimeout hop) run
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
     h = mount(<Probe read={read} hints={{ project: "envie" }} />);
     await h.flush();
     expect(reads).toBe(1);
