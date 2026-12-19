@@ -34,6 +34,7 @@ function makeFakePreload(): MantaPreload {
     // (Electron dialog) — here we only care about getMantaPreload's contract.
     dialogShowOpenFile: vi.fn(async () => ({ canceled: true as const })),
     getPathForFile: vi.fn((f: File) => f.name),
+    reportViewedProject: vi.fn(),
     onDesktopNotify: vi.fn((cb: (p: unknown) => void) => {
       cb({ kind: "test" });
       return vi.fn();

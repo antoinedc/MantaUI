@@ -1,14 +1,13 @@
-// floor.mjs — the handoff floor (consolidated work, spec §4): work that starts in a project chat always belongs to a topic. A delegate job (a handoff, an
-// agent's own task, a plain background job) made from a turn of the project chat joins the topic its launch named (`topicId`, checked by the lead guard), else
-// the topic of earlier work, else the topic of the message that turn answers; a message with no topic gets one (created_by "handoff"), a message already in
-// one just gains the work. A recurring schedule never makes a topic: it is linked to the topic its message already has, else it stays with the chat.
-// Deterministic: no model.
+// floor.mjs — the handoff floor. Topics are retired: NOTHING here makes a topic any more (the old rule "work that starts in a project chat always belongs to a
+// topic" made 284 of 567 topics, one per launching message). A delegate job (a handoff, an agent's own task, a plain background job) made from a turn of the
+// project chat still joins an EXISTING topic when the facts say so: the topic its launch named (`topicId`, checked by the lead guard), the topic of the job it
+// continues, of a job on the same branch or on the same tracker item, the topic its launching message is already in (a founder who picked a topic and wrote in
+// it), or the topic of the conversation it was launched from; otherwise it belongs to no topic. A recurring schedule is linked to the topic its message already
+// has, else it stays with the chat. Deterministic: no model.
 //
 // The floor is driven by facts the box already keeps, not by a hook inside the delegate engine: the sweep (and a debounced nudge on `delegate.updated`
 // / `schedule.updated`) lists jobs and schedules made in the last day, and a durable link row (`topic_job`, `topic_schedule`) says which ones are done.
-import { newTopicId } from "./liveStore.mjs";
 import { displayTitle } from "../jobTitle.mjs";
-import { sha } from "./unitPlan.mjs";
 import { isPlaceholderTitle } from "./titles.mjs";
 
 const DAY_MS = 24 * 3600_000;
@@ -41,25 +40,19 @@ export function createFloor({ core, d }) {
   let nudge = null;
 
   /**
-   * The contract's `engine.ensureTopicForWork` (§7).
+   * The contract's `engine.ensureTopicForWork` (§7). Retired as a maker: it only joins the work to a topic that already exists (the one named, the one the
+   * message is in, the topic of the conversation the work was launched from) and answers `{ topicId: null }` when there is none. It never creates one.
    * @returns {{ topicId: string|null }}
    */
-  function ensureTopicForWork({ sessionId, messageId = null, kind = "delegate", title, jobId = null, scheduleJobId = null, namedTopicId = null, at = core.now() }) {
+  function ensureTopicForWork({ sessionId, messageId = null, jobId = null, scheduleJobId = null, namedTopicId = null, at = core.now() }) {
     const where = core.threadOfSession(sessionId);
     if (!where) return { topicId: null };
-    const { thread } = where;
     const ofMessage = messageId ? core.topicOfMessage(sessionId, messageId) : null;
     let topicId = namedTopicId ?? ofMessage;
     // the work was named to a topic: the message it answers joins that topic too, unless it already has one
     if (namedTopicId && messageId && !ofMessage) live.setRow({ sessionId, messageId, topicId: namedTopicId, reason: "handoff", at });
     if (!topicId && where.role === "source") topicId = where.topicId;
-    if (!topicId) {
-      topicId = messageId ? `top_${sha("floor", thread.key, sessionId, messageId).slice(0, 24)}` : newTopicId();
-      const first = titleFromText(title, "");
-      const clean = first && !isPlaceholder(first) ? first : FALLBACK_TITLE;
-      if (!live.topic(topicId)) live.createTopic({ id: topicId, project: thread.project, threadKey: thread.key, title: clean, createdBy: "handoff", at });
-      if (messageId) live.setRow({ sessionId, messageId, topicId, reason: "handoff", at });
-    }
+    if (!topicId) return { topicId: null };
     if (jobId) live.linkJob(jobId, topicId, at);
     if (scheduleJobId) live.linkSchedule(scheduleJobId, topicId);
     return { topicId };
@@ -219,8 +212,6 @@ export function createFloor({ core, d }) {
     return renamed;
   }
 
-  const kindOfJob = (j) => (j.startedFrom === "agent-chat" ? "task" : j.agentName || j.specialist === true ? "handoff" : "delegate");
-
   async function floorJobs() {
     const idx = await core.jobIndex();
     const cutoff = core.now() - DAY_MS;
@@ -248,15 +239,20 @@ export function createFloor({ core, d }) {
       }
       let messageId = where.role === "source" ? null : await messageForLaunch({ sessionId: j.parentSessionID, childSessionId: j.childSessionID, turnMessageId: j.turnMessageId, at });
       if (messageId === BACKGROUND_TURN) {
-        // a program's turn started this work (a retry schedule, a peer, a webhook): with no topic named and none continued it belongs to no topic, as a schedule's work does
+        // a program's turn started this work (a retry schedule, a peer, a webhook): with no topic named and none continued it belongs to no topic
         if (!namedTopicId) {
           skipped.add(j.id);
           continue;
         }
         messageId = null;
       }
-      const title = namedTopicId ? null : await realTitle(j, { sessionId: j.parentSessionID, messageId });
-      ensureTopicForWork({ sessionId: j.parentSessionID, messageId, kind: kindOfJob(j), title, jobId: j.id, namedTopicId, at });
+      // joins the topic named, or the one the launching message is already in, or the one of the conversation it came from; with none of them it belongs to no topic
+      // (never a new one), and is not looked at again until the box restarts
+      const { topicId } = ensureTopicForWork({ sessionId: j.parentSessionID, messageId, jobId: j.id, namedTopicId, at });
+      if (!topicId) {
+        skipped.add(j.id);
+        continue;
+      }
       done++;
     }
     return done;

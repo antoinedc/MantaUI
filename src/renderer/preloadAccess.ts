@@ -79,6 +79,10 @@ export interface MantaPreload {
   onDesktopNotify(
     cb: (payload: DesktopNotifyPayload) => void,
   ): () => void;
+  // The project the window shows (a slug), or null when none is in front (another page, the window in the
+  // background): main puts it in the next presence heartbeat and sends one at once, so the box sends no
+  // ping about a project the person is looking at (work modes P9). Absent on mobile/web.
+  reportViewedProject(slug: string | null): void;
   // HTTP-mode peek: triggers the main process to fetch from /api/peek and
   // open the file locally. Only available when the desktop is in "http"
   // transport mode (paired to a manta-server). No-op on mobile/web.

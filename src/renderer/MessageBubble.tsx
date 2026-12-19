@@ -54,6 +54,8 @@ export function MessageBubble({
         // the history-still gate is assertable without depending on framer-
         // motion internals or a real CSS class.
         data-motion={entering ? "bubble" : undefined}
+        // Work modes: "Show where it started" rings the bubble itself, not its full-width row (work/workConversation.css).
+        data-user-bubble=""
         {...(entering ? MESSAGE_IN_ENTER : MESSAGE_IN_IDLE)}
       >
         {children}

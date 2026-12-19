@@ -35,8 +35,13 @@
 
 import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, WorktreeInfo, DirListing } from "../../shared/types.js";
-import { DEMO_T0, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
+import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { demoArtifactsList } from "./demoArtifacts.js";
+import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
+import { demoOnDesktopNotify } from "./demoPings.js";
+import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
+import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
+import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
 import { useStore } from "../store.js";
@@ -61,6 +66,7 @@ import { demoBackgroundJobs } from "./demoBackground.js";
 import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBackgroundMessagesVariant } from "./demoBackgroundMessages.js";
 import { createDemoTopicsApi, pickTopicsVariant, topicsProjects, topicsSessionList, topicsStatus, topicsTranscript } from "./demoTopics.js";
 import { demoAgentsApi } from "./demoAgents.js";
+import { workChatActivity, workChatArtifacts, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
 import { createDemoWorkspacesApi, pickWorkspacesVariant, workspacesProjects, workspacesStatus } from "./demoWorkspaces.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
@@ -111,6 +117,9 @@ const TOPICS_VARIANT = pickTopicsVariant(typeof window === "undefined" ? null : 
 // Background messages in a chat (docs/screens/background-messages): the default conversation's session answered with a transcript whose user messages carry
 // `info.origin`; `&variant=` picks which. Only this state serves it, so no other baseline moves.
 const IS_BGMSG = DEMO_STATE === "background-messages";
+
+// The work-modes conversation (UI build plan P6): the default conversation's session answered with the round-9 mockup's Envie transcript, no open permission or question.
+const IS_WORKCHAT = DEMO_STATE === "work-chat";
 const BGMSG_VARIANT = pickBackgroundMessagesVariant(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant"));
 
 // The sidebar's Projects list (docs/screens/consolidated-work, live feedback phase 3): this box's workspaces, one row each; `&variant=` picks the moment.
@@ -397,7 +406,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : IS_WORKSPACES ? workspacesProjects(WORKSPACES_VARIANT) : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : IS_WORKSPACES ? workspacesProjects(WORKSPACES_VARIANT) : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -475,7 +484,11 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
 };
 
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  IS_BGMSG
+  WM_SESSIONS && demoSessionMessages(sessionId)
+    ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(demoSessionMessages(sessionId)!))
+    : IS_WORKCHAT
+    ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(workChatTranscript()))
+    : IS_BGMSG
     ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(bgMessagesTranscript(BGMSG_VARIANT)))
     : IS_TOPICS
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []))
@@ -500,7 +513,7 @@ const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boo
 // grow one phase at a time. Served marks the phase as applied so the harness
 // knows not to screenshot while the splice debounce is still pending.
 const opencodeMessage = (sessionId: string, messageId: string, opts?: { view?: boolean }) => {
-  const list = IS_BGMSG ? bgMessagesTranscript(BGMSG_VARIANT) : IS_TOPICS ? (sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []) : IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
+  const list = IS_WORKCHAT ? workChatTranscript() : IS_BGMSG ? bgMessagesTranscript(BGMSG_VARIANT) : IS_TOPICS ? (sessionId === "ses_envie_chat" ? topicsTranscript(TOPICS_VARIANT) : []) : IS_ROUTINES ? routinesTranscript(sessionId) : IS_EXPLORER ? explorerTranscript(sessionId) : isStream ? revealedTranscript(streamStep) : demoState.messages;
   const hit = list.find((m) => m.info.id === messageId) ?? null;
   if (isStream && hit && !hit.info.time?.completed) {
     streamServed = true;
@@ -512,8 +525,8 @@ const opencodeMessage = (sessionId: string, messageId: string, opts?: { view?: b
 // The renderer fetches transcripts through `opencodeMessages` (with an
 // optional {limit} tail). There is no separate cached/reconcile channel.
 
-const opencodePermissions = (sessionId?: string) => forActiveSession(sessionId, IS_BGMSG ? [] : [demoState.permission]);
-const opencodeQuestions = (sessionId?: string) => forActiveSession(sessionId, IS_BGMSG ? [bgMessagesQuestion] : [demoState.question]);
+const opencodePermissions = (sessionId?: string) => forActiveSession(sessionId, IS_BGMSG || IS_WORKCHAT ? [] : [demoState.permission]);
+const opencodeQuestions = (sessionId?: string) => forActiveSession(sessionId, IS_WORKCHAT ? [] : IS_BGMSG ? [bgMessagesQuestion] : [demoState.question]);
 
 // Footer branch chip — single string for the active window's cwd.
 const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
@@ -523,10 +536,10 @@ const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
 // carries `time.updated` for each session; the renderer stamps that onto
 // the sidebar's age label so even idle windows show a sensible elapsed.
 const opencodeListSessions = (_directory?: string): Promise<typeof demoState.sessions> =>
-  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : IS_TOPICS ? topicsSessionList : demoState.sessions);
+  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : IS_TOPICS ? topicsSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
-  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : demoState.models);
+  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : WM_SESSIONS ? [...demoState.models, ...demoWmModels] : demoState.models);
 
 const opencodeDefaultModel = (): Promise<{ providerID: string; modelID: string } | null> =>
   Promise.resolve(demoState.config.defaultModel ?? null);
@@ -625,7 +638,7 @@ const getServerVersion = (): Promise<{ version: string; minClient: string; openc
     minClient: DEMO_STATE === "version-skew" ? "0.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).
-    capabilities: ["transcript-runs-1"],
+    capabilities: ["transcript-runs-1", "work-reads-1", "needs-context-1"],
   });
 
 // Box upgrade gate (OpenCode V2 cutover C4, contract K3). Every state but
@@ -768,6 +781,34 @@ export const explicitMethods = {
   ...(IS_ROUTINES ? { scheduleList: routinesStore.scheduleList } : {}),
   ...(IS_BGMSG ? { scheduleList: () => Promise.resolve(bgMessagesSchedules) } : {}),
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
+  // the three pings of the round-9 mockup's notify study, sent when the address says `?pings=…` (work modes P9); nothing otherwise
+  onDesktopNotify: demoOnDesktopNotify,
+  // Work modes: the r9 mockup's Envie state. Served in every state; nothing reads it unless the work-modes switch is on.
+  ...demoWorkApi,
+  // The work-modes conversation: the demo's active window is Envie's conversation, with the three tasks it started, the feed rows that say which tasks they are and the notes a build left.
+  ...(IS_WORKCHAT
+    ? {
+        agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "infra", windowIndex: 0 }),
+        delegateList: () => Promise.resolve(workChatJobs()),
+        workActivity: (input: { project: string }) => Promise.resolve({ rows: input.project === "envie" ? workChatActivity() : [], nextCursor: null }),
+        artifactsAll: (input?: { projects?: string[] }) => Promise.resolve({ rows: !input?.projects || input.projects.includes("envie") ? workChatArtifacts() : [], nextCursor: null, counts: { byProject: { envie: 1 }, byKind: { text: 1 } } }),
+        artifactsGet: () => Promise.resolve({ row: workChatArtifacts()[0], body: "What changed: …", context: null, availability: "available" as const }),
+        // "Show where it started" lands in this conversation: #210 began with the user's message about PostHog
+        workItem: async (input: { item: string | number; project?: string }) => {
+          const r = await demoWorkApi.workItem(input);
+          const from = r.header.startedFrom;
+          return from ? { ...r, header: { ...r.header, startedFrom: { ...from, sessionId: demoActiveSessionId, messageId: "wc_u3" } } } : r;
+        },
+      }
+    : {}),
+  // the work-modes Home (`?ui=wm`) shows the mockup's two Envie decisions instead of the fleet demo's
+  ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("ui") === "wm" ? demoWmNeedsApi : {}),
+  // the work-modes Team and agent pages (`&wmteam`): the mockup's team, its running counts and the Architect's proposal
+  ...(WM_TEAM ? demoWmTeamApi : {}),
+  // the work-modes Sessions tab (`&wmsessions`): the mockup's Envie sessions, the agent session's steps and a terminal
+  ...(WM_SESSIONS ? demoWmSessionsApi : {}),
+  // the work-modes Schedules (`&wmschedules`): the mockup's thirteen schedules, three of them failed
+  ...(WM_SCHEDULES ? demoWmSchedulesApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
   ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),

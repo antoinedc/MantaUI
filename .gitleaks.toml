@@ -114,4 +114,8 @@ regexes = [
   # blocked every PR. Exact shape only: a quoted lowercase provider/model id.
   # Audited 2026-10-28.
   '''(?i)key"?\s*:\s*\\?"(anthropic|openai|google)/[a-z][a-z0-9.\-]{0,40}\\?"''',
+  # The fake box token in the pairing-code test (branch 77-pairing-code-mint-requires-th,
+  # dde95389). The full-history scan reaches every fetched branch, so it blocked every PR.
+  # Exact value only. Audited 2026-12-18.
+  '''BOX_TOKEN = \\?"fedcba9876543210fedcba9876543210\\?"''',
 ]

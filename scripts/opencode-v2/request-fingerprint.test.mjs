@@ -4,18 +4,14 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
+import { pathToFileURL } from "node:url";
+import { fingerprintLines, loadClaudeMax } from "./claude-max-kit.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const PLUGIN = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-claude-max");
-const tree = await transpileTree(PLUGIN, {
-  rewrite: (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`),
-});
-const load = (n) => import(pathToFileURL(join(tree.dir, "lib", `${n}.mjs`)).href);
+const { tree, load } = await loadClaudeMax();
 const fp = await load("fingerprint");
 const exchange = await load("exchange");
 const creds = await load("creds");
@@ -47,11 +43,7 @@ const make = (over = {}) => {
   let t = 1_000;
   const logs = [];
   const f = fp.createFingerprinter({ dir: () => dir, now: () => (t += 10), log: (tag, fields) => logs.push([tag, fields]), ...over });
-  const lines = () => {
-    f.flushSync(); // the lines are written after the request has been handed off: work the queue off before reading
-    const file = join(dir, fp.FINGERPRINT_FILE);
-    return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-  };
+  const lines = () => fingerprintLines(f, dir, fp.FINGERPRINT_FILE); // the lines are written after the request has been handed off: the queue is worked off first
   return { f, dir, lines, logs };
 };
 
@@ -344,5 +336,517 @@ describe("the exchange's one call site", () => {
     const event = { request: req(), sessionID: "ses_x" };
     await ex.onRequest(event);
     assert.equal(event.request.headers.get("authorization"), "Bearer LIVE-TOKEN");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Token savings 7: attribution without an idle gap (docs/superpowers/specs/2026-12-16-token-savings-wave1.md). Observation only.
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+const toolResult = (id, t) => ({ role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [text(t)] }] });
+const toolUse = (id) => ({ role: "assistant", content: [{ type: "tool_use", id, name: "shell", input: {} }] });
+/** A history of `n` tool round trips after one user message. */
+const history = (n, outputOf = (i) => `output ${i}`) => [user("go"), ...Array.from({ length: n }, (_, i) => [toolUse(`t${i}`), toolResult(`t${i}`, outputOf(i))]).flat()];
+
+describe("AC7.1 a pruned tool output shows up with the message's index and as a tool output", () => {
+  const lineAfter = (first, second) => {
+    const { f, lines } = make();
+    f.record(input({ incoming: body({ messages: first }), outgoing: body({ messages: first }) }));
+    f.record(input({ incoming: body({ messages: second }), outgoing: body({ messages: second }) }));
+    return lines()[1];
+  };
+
+  test("the third-oldest tool output replaced by OpenCode's pruning: diff messages, its index, tool true", () => {
+    const before = history(5);
+    // tool outputs sit at indexes 2, 4, 6, 8, 10 → the third-oldest is index 6
+    const after = history(5, (i) => (i === 2 ? "[Old tool result content cleared]" : `output ${i}`));
+    const l = lineAfter(before, [...after, asst("next")]);
+    assert.equal(l.diff, "messages");
+    assert.equal(l.at, 6, "the number of messages before the first one that differs");
+    assert.equal(l.tool, true);
+  });
+
+  test("an edited message that is not a tool output says tool false", () => {
+    const before = history(3);
+    const after = before.map((m, i) => (i === 0 ? user("EDITED") : m));
+    const l = lineAfter(before, after);
+    assert.deepEqual([l.diff, l.at, l.tool], ["messages", 0, false]);
+  });
+
+  test("the OpenAI shape (function_call_output items) counts as a tool output", () => {
+    const items = (out) => [{ role: "user", content: "go" }, { type: "function_call", call_id: "c", name: "x", arguments: "{}" }, { type: "function_call_output", call_id: "c", output: out }];
+    const mk = (out) => JSON.stringify({ model: "gpt-6.2-sol", instructions: "i", input: items(out) });
+    const { f, lines } = make();
+    f.record(input({ provider: "codex", model: "gpt-6.2-sol", incoming: mk("a"), outgoing: mk("a") }));
+    f.record(input({ provider: "codex", model: "gpt-6.2-sol", incoming: mk("[cleared]"), outgoing: mk("[cleared]") }));
+    const l = lines()[1];
+    assert.deepEqual([l.diff, l.at, l.tool], ["messages", 2, true]);
+  });
+
+  test("growth and a moved breakpoint carry no tool field; the line stays small however long the history is (no per-message hashes on it)", () => {
+    const { f, lines } = make();
+    const long = history(300);
+    f.record(input({ incoming: body({ messages: long }), outgoing: body({ messages: long }) }));
+    f.record(input({ incoming: body({ messages: [...long, asst("x")] }), outgoing: body({ messages: [...long, asst("x")] }) }));
+    const [a, b] = lines();
+    assert.equal(b.diff, "none");
+    assert.equal("tool" in b, false);
+    assert.equal(a.msgs, 601);
+    assert.ok(JSON.stringify(a).length < 700 && JSON.stringify(b).length < 700, `a line is ${JSON.stringify(b).length} bytes`);
+  });
+});
+
+describe("what else a line says: effort, agent, process, parallel requests, compactions, the seat move", () => {
+  test("effort comes from the body (Anthropic output_config / thinking, OpenAI reasoning) or the variant; a change of it is named 'effort', after tools and system, before messages", () => {
+    const { f, lines } = make();
+    f.record(input({ incoming: body({ output_config: { effort: "high" } }), agent: "build" }));
+    f.record(input({ incoming: body({ output_config: { effort: "low" } }), agent: "build" }));
+    f.record(input({ incoming: body({ output_config: { effort: "low" }, messages: [user("different")] }), variant: "max" }));
+    const [a, b, c] = lines();
+    assert.deepEqual([a.eff, a.agent], ["high", "build"]);
+    assert.deepEqual([b.diff, b.eff], ["effort", "low"]);
+    assert.equal(c.diff, "messages", "same effort as before: the history change is what is named");
+    const t = make();
+    t.f.record(input({ incoming: body({ thinking: { type: "enabled", budget_tokens: 8000 } }) }));
+    t.f.record(input({ incoming: body({ thinking: { type: "enabled", budget_tokens: 16000 }, tools: [{ name: "x" }] }) }));
+    const [t1, t2] = t.lines();
+    assert.equal(t1.eff, "enabled:8000");
+    assert.equal(t2.diff, "tools", "a changed tool list is the first section in the order the cache reads");
+    const o = make();
+    const oa = JSON.stringify({ model: "gpt-6.2-sol", instructions: "i", input: [], reasoning: { effort: "medium" } });
+    o.f.record(input({ provider: "codex", incoming: oa, outgoing: oa }));
+    assert.equal(o.lines()[0].eff, "medium");
+    const v = make();
+    v.f.record(input({ variant: "high" }));
+    assert.equal(v.lines()[0].eff, "high");
+  });
+
+  test("effort and agent are short enumerations: anything else is cut and stripped, never free text", () => {
+    const { f, lines } = make();
+    f.record(input({ incoming: body({ output_config: { effort: `high ${PRIVATE_TEXT} ${"y".repeat(100)}` } }), agent: `agent with spaces ${"z".repeat(100)}` }));
+    const [l] = lines();
+    assert.ok(l.eff.length <= 24 && !/\s/.test(l.eff));
+    assert.ok(l.agent.length <= 40 && !/\s/.test(l.agent));
+  });
+
+  test("every line carries the process id and a counter that moves when the plugin is set up again (a reload)", () => {
+    const a = make({ proc: 4242 });
+    const b = make({ proc: 4242 });
+    a.f.record(input());
+    b.f.record(input());
+    const [la] = a.lines();
+    const [lb] = b.lines();
+    assert.equal(la.proc, 4242);
+    assert.equal(lb.gen, la.gen + 1);
+  });
+
+  test("compaction requests since the session's previous primary line are counted on that line", () => {
+    const { f, lines } = make();
+    f.record(input());
+    f.record(input({ kind: "compaction" }));
+    f.record(input({ kind: "compaction" }));
+    f.record(input({ incoming: body({ messages: [user("summary")] }) }));
+    f.record(input({ incoming: body({ messages: [user("summary"), asst("a")] }) }));
+    const out = lines();
+    assert.equal(out[3].cmp, 2);
+    assert.equal("cmp" in out[4], false, "counted once");
+  });
+
+  test("a request sent while another request of the same session still waits for its response says par", () => {
+    const { f, lines } = make();
+    f.record(input({ awaitResult: true }));
+    f.record(input({ awaitResult: true }));
+    f.record(input({ sessionID: "other", awaitResult: true }));
+    f.record(input({ kind: "title", awaitResult: true }));
+    const out = lines();
+    assert.equal("par" in out[0], false);
+    assert.equal(out[1].par, 1);
+    assert.equal("par" in out[2], false, "another session's request is not parallel");
+    assert.equal("par" in out[3], false, "nor is another kind of request of the same session (a title has its own prefix)");
+  });
+
+  test("AC7.3 a seat move: the second line names the seat, the seat it left and the move's reason; the first line names no move", () => {
+    const { f, lines } = make();
+    f.record(input({ seat: "seat-1" }));
+    f.record(input({ seat: "seat-2", moveReason: "exhausted" }));
+    f.record(input({ seat: "seat-2", moveReason: "exhausted" }));
+    f.record(input({ seat: "seat-3" }));
+    const [a, b, c, d] = lines();
+    assert.equal("from" in a && "mv" in a, false);
+    assert.deepEqual([b.diff, b.seat, b.from, b.mv], ["seat", "seat-2", "seat-1", "exhausted"]);
+    assert.equal("from" in c, false, "a reason is only recorded on the line where the seat changed");
+    assert.deepEqual([d.seat, d.from, "mv" in d], ["seat-3", "seat-2", false], "a move whose reason is not known says so by saying nothing");
+  });
+
+  test("an OpenAI frame that continues an earlier response carries only the new messages: inc, and the history is not compared", () => {
+    const full = (input_) => JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", instructions: "i", input: input_ });
+    const inc = JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", instructions: "i", input: [{ type: "function_call_output", call_id: "c", output: "o" }], previous_response_id: "resp_1" });
+    const { f, lines } = make();
+    const p = { provider: "codex", model: "gpt-6.2-sol", seat: "live" };
+    f.record(input({ ...p, incoming: full([{ role: "user", content: "go" }]), outgoing: full([{ role: "user", content: "go" }]) }));
+    f.record(input({ ...p, incoming: inc, outgoing: inc }));
+    f.record(input({ ...p, incoming: full([{ role: "user", content: "go" }, { type: "reasoning" }, { type: "function_call_output", call_id: "c", output: "o" }]), outgoing: "{}" }));
+    const [a, b, c] = lines();
+    assert.equal("inc" in a, false);
+    assert.deepEqual([b.inc, b.msgs, b.diff], [1, 1, "none"]);
+    assert.equal(c.diff, "none", "no false 'messages' diff after a continuation");
+  });
+});
+
+describe("the cache result on the line", () => {
+  const ok = { status: 200, read: 9000, write: 100, input: 5 };
+
+  test("the line waits for the response's result and is written with it: out {s, cr, cw, in}", async () => {
+    const { f, lines, dir } = make();
+    const id = f.record(input({ awaitResult: true }));
+    await new Promise((resolve) => setImmediate(resolve)); // the request is processed; its line waits
+    assert.equal(existsSync(join(dir, fp.FINGERPRINT_FILE)), false);
+    f.result(id, ok);
+    assert.deepEqual(lines()[0].out, { s: 200, cr: 9000, cw: 100, in: 5 });
+  });
+
+  test("a result that arrives before the request was processed still lands on its line", () => {
+    const { f, lines } = make({ schedule: () => {} });
+    const id = f.record(input({ awaitResult: true }));
+    f.result(id, ok);
+    assert.deepEqual(lines()[0].out, { s: 200, cr: 9000, cw: 100, in: 5 });
+  });
+
+  test("a response that never ended is written without a result: when flushed, once it is AWAIT_MS old, or when too many wait", async () => {
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+    const flushed = make();
+    flushed.f.record(input({ awaitResult: true }));
+    assert.equal("out" in flushed.lines()[0], false);
+
+    let t = 1_000;
+    const old = make({ now: () => t });
+    old.f.record(input({ sessionID: "x", awaitResult: true }));
+    await tick();
+    t += fp.AWAIT_MS + 1;
+    old.f.record(input({ sessionID: "y", awaitResult: true })); // processing it writes the old one
+    await tick();
+    const file = join(old.dir, fp.FINGERPRINT_FILE);
+    const onDisk = readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.deepEqual(onDisk.map((l) => l.sid), ["x"]);
+    assert.equal("out" in onDisk[0], false);
+
+    const many = make();
+    for (let i = 0; i < 130; i++) many.f.record(input({ sessionID: `s${i}`, awaitResult: true }));
+    for (let i = 0; i < 80; i++) await tick(); // drain the queue: 130 lines are now waiting for a response, 128 is the cap
+    const written = readFileSync(join(many.dir, fp.FINGERPRINT_FILE), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l).sid);
+    assert.deepEqual(written, ["s0", "s1"], "the two oldest were written without a result");
+  });
+
+  test("a plugin reload (a new fingerprinter in the same process) writes the lines the old one still held, without a result", () => {
+    const old = make();
+    old.f.record(input({ sessionID: "held", awaitResult: true }));
+    // process the request so its line is held (waiting for the response), then "reload"
+    return new Promise((resolve) =>
+      setImmediate(() => {
+        assert.equal(existsSync(join(old.dir, fp.FINGERPRINT_FILE)), false, "held, nothing on disk");
+        fp.createFingerprinter({ dir: () => freshDir() });
+        const written = readFileSync(join(old.dir, fp.FINGERPRINT_FILE), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+        assert.deepEqual(written.map((l) => [l.sid, "out" in l]), [["held", false]]);
+        resolve();
+      }),
+    );
+  });
+
+  test("a process that exits with lines held writes them, without a result", () => {
+    const dir = freshDir();
+    const script = `
+      import { pathToFileURL } from "node:url";
+      const fp = await import(pathToFileURL(${JSON.stringify(join(tree.dir, "lib", "fingerprint.mjs"))}).href);
+      const f = fp.createFingerprinter({ dir: () => ${JSON.stringify(dir)} });
+      f.record({ sessionID: "held-at-exit", kind: "primary", provider: "claude", model: "m", seat: "live", incoming: "{}", outgoing: "{}", awaitResult: true });
+      setImmediate(() => process.exit(0)); // the line is built and waiting for a response that never ends
+    `;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const written = readFileSync(join(dir, fp.FINGERPRINT_FILE), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    assert.deepEqual(written.map((l) => [l.sid, "out" in l]), [["held-at-exit", false]]);
+  });
+
+  test("a result for a line that was already written adds nothing", () => {
+    const { f, dir } = make();
+    const id = f.record(input({ awaitResult: true }));
+    f.flushSync();
+    f.result(id, ok);
+    assert.equal(readFileSync(join(dir, fp.FINGERPRINT_FILE), "utf8").split("\n").filter(Boolean).length, 1);
+  });
+});
+
+describe("usage tap and the response is untouched", () => {
+  const usage = load("usage");
+  const sse = (events) => events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+  const anthropic = sse([
+    ["message_start", { type: "message_start", message: { id: "m", usage: { input_tokens: 7, cache_creation_input_tokens: 300, cache_read_input_tokens: 90000, output_tokens: 1 } } }],
+    ["content_block_delta", { type: "content_block_delta", delta: { type: "text_delta", text: `secret ${PRIVATE_TEXT}` } }],
+    ["message_delta", { type: "message_delta", usage: { output_tokens: 55 } }],
+    ["message_stop", { type: "message_stop" }],
+  ]);
+
+  test("Anthropic: message_start's counts; a later message_delta without them changes nothing; one with them restates", async () => {
+    const m = await usage;
+    const results = [];
+    const res = m.tapResponse(new Response(anthropic, { status: 200 }), "claude", (r) => results.push(r));
+    assert.equal(await res.text(), anthropic, "the body is byte-identical");
+    assert.deepEqual(results, [{ status: 200, read: 90000, write: 300, input: 7 }]);
+    const tap = m.createUsageTap("claude");
+    tap.push(anthropic);
+    tap.push(sse([["message_delta", { type: "message_delta", usage: { input_tokens: 8, cache_read_input_tokens: 91000, output_tokens: 60 } }]]));
+    assert.deepEqual(tap.counts(), { read: 91000, write: 300, input: 8 });
+  });
+
+  test("a non-streamed JSON body (no event boundary) is read at the end; a body split anywhere is read the same", async () => {
+    const m = await usage;
+    const json = JSON.stringify({ id: "m", usage: { input_tokens: 3, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 } });
+    const tap = m.createUsageTap("claude");
+    tap.push(json);
+    assert.deepEqual(tap.counts(), { read: 10, write: 0, input: 3 });
+    const split = m.createUsageTap("claude");
+    for (let i = 0; i < anthropic.length; i += 7) split.push(anthropic.slice(i, i + 7));
+    assert.deepEqual(split.counts(), { read: 90000, write: 300, input: 7 });
+  });
+
+  test("OpenAI: response.completed's cached tokens, and the uncached input is the rest; no write is reported", async () => {
+    const m = await usage;
+    const done = sse([["response.output_text.delta", { type: "response.output_text.delta", delta: "hi" }], ["response.completed", { type: "response.completed", response: { usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 900 }, output_tokens: 5 } } }]]);
+    const tap = m.createUsageTap("codex");
+    tap.push(done);
+    assert.deepEqual(tap.counts(), { read: 900, write: null, input: 100 });
+  });
+
+  test("a response with no usage reports its status and null counts; a response with no body reports at once; a cancelled body reports what it had", async () => {
+    const m = await usage;
+    const none = [];
+    await m.tapResponse(new Response("{}", { status: 200 }), "claude", (r) => none.push(r)).text();
+    assert.deepEqual(none, [{ status: 200, read: null, write: null, input: null }]);
+    const nobody = [];
+    m.tapResponse(new Response(null, { status: 204 }), "claude", (r) => nobody.push(r));
+    assert.deepEqual(nobody, [{ status: 204, read: null, write: null, input: null }]);
+    const cut = [];
+    const enc = new TextEncoder();
+    const body = new ReadableStream({ start(c) { c.enqueue(enc.encode(anthropic.slice(0, anthropic.indexOf("event: content_block_delta")))); } });
+    const res = m.tapResponse(new Response(body, { status: 200 }), "claude", (r) => cut.push(r));
+    const reader = res.body.getReader();
+    await reader.read();
+    await reader.cancel("abort");
+    assert.deepEqual(cut, [{ status: 200, read: 90000, write: 300, input: 7 }]);
+  });
+
+  test("an observer that throws cannot touch the response", async () => {
+    const m = await usage;
+    const res = m.tapResponse(new Response(anthropic), "claude", () => {
+      throw new Error("boom");
+    });
+    assert.equal(await res.text(), anthropic);
+  });
+});
+
+describe("AC7.2 OpenAI requests are logged with the same fields and the response's cached / uncached tokens", () => {
+  const liveFile = join(scratch, "codex-live.json");
+  writeFileSync(liveFile, JSON.stringify({}));
+  /** An exchange wired to `f` (the fingerprinter), signing nothing: the live Codex login. */
+  const codexExchange = (f) =>
+    exchange.createExchange({
+      resolver: { seatFor: async () => ({ ok: true, result: { seatId: null, live: true } }), refresh: async () => null, limit: async () => null, forget() {}, remember() {} },
+      credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "codex-no-seats"), liveFile: () => liveFile }),
+      parentOf: async () => null,
+      send: async () => new Response("{}"),
+      env: {},
+      fingerprint: f.record,
+      fingerprintResult: f.result,
+    });
+  const setup = () => {
+    const dir = freshDir();
+    const f = fp.createFingerprinter({ dir: () => dir, now: (() => { let t = 5_000; return () => (t += 10); })() });
+    return { ex: codexExchange(f), lines: () => fingerprintLines(f, dir, fp.FINGERPRINT_FILE), dir };
+  };
+  const frame = (over = {}) => JSON.stringify({ type: "response.create", model: "gpt-6.2-sol", instructions: `system ${SECRET}`, input: [{ role: "user", content: `hi ${PRIVATE_TEXT}` }], tools: [{ type: "function", name: "x" }], reasoning: { effort: "high" }, ...over });
+  const completed = (cached, total) => JSON.stringify({ type: "response.completed", response: { id: "resp_1", usage: { input_tokens: total, input_tokens_details: { cached_tokens: cached }, output_tokens: 4 } } });
+  const ctx = { sessionID: "ses_o", agent: "build", kind: "primary", model: { providerID: "openai", id: "gpt-6.2-sol", variant: "high" } };
+
+  test("a WebSocket primary request: one line with the same fields and the response's counts, written when the response completes", () => {
+    const { ex, lines, dir } = setup();
+    const frameIn = frame();
+    const e = { ...ctx, frame: frameIn };
+    ex.onWsSend(e);
+    assert.equal(e.frame, frameIn, "the frame is never changed");
+    ex.onWsReceive({ ...ctx, frame: JSON.stringify({ type: "response.output_text.delta", delta: "x" }) });
+    ex.onWsReceive({ ...ctx, frame: completed(900, 1000) });
+    const [l] = lines();
+    assert.deepEqual([l.prov, l.model, l.seat, l.kind, l.agent, l.eff, l.msgs, l.diff], ["openai", "gpt-6.2-sol", "live", "primary", "build", "high", 1, "start"]);
+    assert.equal(l.sys.length, 1);
+    assert.match(l.tools, /^[0-9a-f]{10}$/);
+    assert.deepEqual(l.out, { s: null, cr: 900, cw: null, in: 100 });
+    const raw = readFileSync(join(dir, fp.FINGERPRINT_FILE), "utf8");
+    for (const leak of [SECRET, PRIVATE_TEXT, "system "]) assert.equal(raw.includes(leak), false, leak);
+  });
+
+  test("the next frame is compared with the previous one: a pruned tool output in a full frame is named", () => {
+    const { ex, lines } = setup();
+    const msgs = (out) => [{ role: "user", content: "go" }, { type: "function_call", call_id: "c", name: "x", arguments: "{}" }, { type: "function_call_output", call_id: "c", output: out }];
+    ex.onWsSend({ ...ctx, frame: frame({ input: msgs("full output") }) });
+    ex.onWsReceive({ ...ctx, frame: completed(0, 500) });
+    ex.onWsSend({ ...ctx, frame: frame({ input: msgs("[cleared]") }) });
+    const out = lines();
+    assert.deepEqual([out[1].diff, out[1].at, out[1].tool], ["messages", 2, true]);
+  });
+
+  test("a response that fails (response.failed) or a request whose next frame comes first is written, with no counts", () => {
+    const { ex, lines } = setup();
+    ex.onWsSend({ ...ctx, frame: frame() });
+    ex.onWsReceive({ ...ctx, frame: JSON.stringify({ type: "response.failed", response: { id: "r" } }) });
+    ex.onWsSend({ ...ctx, frame: frame() });
+    ex.onWsSend({ ...ctx, frame: frame() });
+    const out = lines();
+    assert.equal(out.length, 3);
+    assert.deepEqual(out[0].out, { s: null, cr: null, cw: null, in: null });
+    assert.deepEqual(out[1].out, { s: null, cr: null, cw: null, in: null });
+  });
+
+  test("AC7.5 the send hook does no parsing or hashing: a 4 MB frame costs the request under 5 ms", () => {
+    const calls = [];
+    const dir = freshDir();
+    const f = fp.createFingerprinter({ dir: () => dir, schedule: (fn) => calls.push(fn) });
+    const ex = codexExchange(f);
+    const big = frame({ input: Array.from({ length: 4000 }, (_, i) => ({ role: "user", content: `m${i} ${"x".repeat(900)}` })) });
+    const started = process.hrtime.bigint();
+    ex.onWsSend({ ...ctx, frame: big });
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.equal(calls.length, 1, "the work is handed to the scheduler");
+    assert.ok(ms < 5, `onWsSend took ${ms} ms`);
+  });
+
+  test("frames with no session, no text or unparseable never throw and never log a thing they cannot read", () => {
+    const { ex, lines } = setup();
+    ex.onWsSend({ frame: frame() });
+    ex.onWsSend({ ...ctx, frame: 42 });
+    ex.onWsReceive({ ...ctx, frame: completed(1, 2) });
+    ex.onWsReceive({});
+    ex.onWsSend({ ...ctx, frame: "not json" });
+    assert.equal(lines().length, 1);
+  });
+
+  test("the HTTP fallback (compaction / title on the Codex endpoint) gets its counts from the SSE response, which passes through unchanged", async () => {
+    const { ex, lines } = setup();
+    const req = new Request("https://chatgpt.com/backend-api/codex/responses", { method: "POST", headers: { "content-type": "application/json" }, body: frame() });
+    const event = { request: req, sessionID: "ses_h", kind: "compaction", agent: "compaction", model: { id: "gpt-6.2-sol" } };
+    await ex.onRequest(event);
+    const sseBody = `event: response.completed\ndata: ${completed(40, 100)}\n\n`;
+    const response = new Response(sseBody, { status: 200 });
+    const resEvent = { request: event.request, response };
+    await ex.onResponse(resEvent);
+    assert.equal(await resEvent.response.text(), sseBody);
+    const [l] = lines();
+    assert.deepEqual([l.prov, l.kind, l.agent], ["openai", "compaction", "compaction"]);
+    assert.deepEqual(l.out, { s: 200, cr: 40, cw: null, in: 60 });
+  });
+});
+
+describe("AC7.3/AC7.2 through the Anthropic exchange: the result and the move reason land on the line", () => {
+  const liveFile = join(scratch, "anth-live.json");
+  writeFileSync(liveFile, JSON.stringify({ claudeAiOauth: { accessToken: "LIVE-TOKEN", expiresAt: Date.now() + 3_600_000 } }));
+  const seatFile = (name) => {
+    const f = join(scratch, "anth-seats", "claude", name, ".credentials.json");
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, JSON.stringify({ claudeAiOauth: { accessToken: `TOKEN-${name}`, expiresAt: Date.now() + 3_600_000 } }));
+    return f;
+  };
+  const setup = (answers, send) => {
+    const dir = freshDir();
+    const f = fp.createFingerprinter({ dir: () => dir });
+    let i = 0;
+    const ex = exchange.createExchange({
+      resolver: { seatFor: async () => ({ ok: true, result: answers[Math.min(i++, answers.length - 1)] }), refresh: async () => null, limit: async () => answers[answers.length - 1], forget() {}, remember() {} },
+      credentials: creds.createCredentialReader({ rootDir: () => join(scratch, "anth-seats"), liveFile: () => liveFile }),
+      parentOf: async () => null,
+      send: send ?? (async () => new Response("{}")),
+      sleep: async () => {},
+      env: { ANTHROPIC_CLI_VERSION: "2.1.300" },
+      fingerprint: f.record,
+      fingerprintResult: f.result,
+    });
+    return { ex, lines: () => fingerprintLines(f, dir, fp.FINGERPRINT_FILE) };
+  };
+  const req = () => new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "content-type": "application/json" }, body: body() });
+  const sseOk = `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 5000 } } })}\n\n`;
+
+  test("the response's cache counts, the HTTP status of a refused request, and the server's reason for a seat move", async () => {
+    const s1 = seatFile("seat-1");
+    const s2 = seatFile("seat-2");
+    const { ex, lines } = setup([
+      { seatId: "seat-1", live: false, credentialFile: s1 },
+      { seatId: "seat-2", live: false, credentialFile: s2, moveReason: "load" },
+    ]);
+    const a = { request: req(), sessionID: "ses_m", kind: "primary", agent: "build", model: { id: "claude-opus-5-5" } };
+    await ex.onRequest(a);
+    a.response = new Response(sseOk, { status: 200 });
+    await ex.onResponse(a);
+    assert.equal(await a.response.text(), sseOk.replace(/mcp_/g, ""), "the response is delivered as before");
+    const b = { request: req(), sessionID: "ses_m", kind: "primary", agent: "build", model: { id: "claude-opus-5-5" } };
+    await ex.onRequest(b);
+    b.response = new Response(JSON.stringify({ error: { type: "overloaded_error" } }), { status: 500 });
+    await ex.onResponse(b);
+    await b.response.text();
+    const [l1, l2] = lines();
+    assert.deepEqual(l1.out, { s: 200, cr: 5000, cw: 0, in: 4 });
+    assert.deepEqual([l2.diff, l2.seat, l2.from, l2.mv], ["seat", "seat-2", "seat-1", "load"]);
+    assert.deepEqual(l2.out, { s: 500, cr: null, cw: null, in: null });
+  });
+
+  test("a 429 that moves the conversation to another seat: the next request's line says limit", async () => {
+    const s1 = seatFile("seat-1");
+    const s2 = seatFile("seat-2");
+    const sent = [];
+    const { ex, lines } = setup(
+      [
+        { seatId: "seat-1", live: false, credentialFile: s1 },
+        { seatId: "seat-2", live: false, credentialFile: s2 },
+      ],
+      async (r) => (sent.push(r), new Response(sseOk, { status: 200 })),
+    );
+    const a = { request: req(), sessionID: "ses_l", kind: "primary", model: { id: "claude-opus-5-5" } };
+    await ex.onRequest(a);
+    a.response = new Response(JSON.stringify({ error: { type: "rate_limit_error" } }), { status: 429, headers: { "retry-after": "86400" } });
+    await ex.onResponse(a);
+    await a.response.text();
+    const b = { request: req(), sessionID: "ses_l", kind: "primary", model: { id: "claude-opus-5-5" } };
+    await ex.onRequest(b);
+    const [, l2] = lines();
+    assert.deepEqual([l2.diff, l2.seat, l2.from, l2.mv], ["seat", "seat-2", "seat-1", "limit"]);
+  });
+});
+
+describe("the plugin entry registers the frame hooks, and an unknown hook never stops the plugin", () => {
+  const run = async (hookFails) => {
+    const m = await import(pathToFileURL(join(tree.dir, "index.mjs")).href);
+    const registered = [];
+    const ctx = {
+      session: {
+        hook: async (name, fn, opts) => {
+          if (hookFails && name.startsWith("experimental.ws.")) throw new Error(`unknown hook ${name}`);
+          registered.push([name, opts?.providerID ?? null]);
+        },
+        get: async () => ({}),
+      },
+      provider: { transform: async () => {} },
+    };
+    await m.default.setup(ctx);
+    return registered;
+  };
+
+  test("both frame hooks are registered for openai next to the http hooks", async () => {
+    const reg = await run(false);
+    assert.ok(reg.some(([n, p]) => n === "experimental.ws.send" && p === "openai"));
+    assert.ok(reg.some(([n, p]) => n === "experimental.ws.receive" && p === "openai"));
+    assert.ok(reg.some(([n, p]) => n === "http.request" && p === "anthropic"));
+  });
+
+  test("a frame hook that this OpenCode refuses leaves every other hook registered", async () => {
+    const reg = await run(true);
+    assert.ok(reg.some(([n, p]) => n === "http.request" && p === "openai"));
+    assert.ok(reg.some(([n]) => n === "context"));
   });
 });

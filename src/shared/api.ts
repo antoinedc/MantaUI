@@ -1,5 +1,9 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
 import type { ArtifactsListResult } from "./artifactsTypes.js";
+import type {
+  WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite,
+  WorkChangedHint, ArtifactsChangedHint, NeedsContextHint,
+} from "./workTypes.js";
 import type { TopicMembership, TopicMoveResult, TopicSummary, TopicThread } from "./topicsWire.js";
 import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
 import type {
@@ -1612,6 +1616,35 @@ export interface Api {
   onTaskQuestion(cb: (p: TaskQuestionEvent) => void): () => void;
   /** Bus kind `agentFleet`: jobs, changes, seats or questions changed (a hint: refetch, debounced). */
   onAgentFleet(cb: () => void): () => void;
+  // Work modes (backend spec §6; capability `work-reads-1`). Every read is one /rpc call; a refusal is a thrown sentence. A box without the channel
+  // answers "unknown channel" (the screens are not rendered then: see hooks/useWorkModes). They are refetched on the three hints below, never polled.
+  /** The sidebar's badges and project glyphs. */
+  workCounts(): Promise<WorkCounts>;
+  /** The Home cards. */
+  workHome(): Promise<WorkHome>;
+  /** The whole Overview of one project. */
+  workProject(input: { project: string }): Promise<WorkProject>;
+  /** "Show all" and the time-range filter: a keyset page of the merged feed. */
+  workActivity(input: WorkActivityInput): Promise<WorkActivity>;
+  /** The task panel: `item` is an id, or a number (`#n` or n) with `project`. */
+  workItem(input: { item: string | number; project?: string }): Promise<WorkItem>;
+  /** Write: the project's Overview has been on screen. Monotonic on the box. */
+  workLooked(input: { project: string; at: number }): Promise<{ lastLookedAt: number | null }>;
+  /** A decision's context (W5b; capability `needs-context-1`). `pending` = not written yet: the caller shows the fallback at once. */
+  needsContext(input: { key: string }): Promise<NeedsContext>;
+  artifactsReady(input?: { project?: string }): Promise<ArtifactsReady>;
+  artifactsAll(input?: ArtifactsAllInput): Promise<ArtifactsAll>;
+  artifactsGet(input: { id: string; markSeen?: boolean }): Promise<ArtifactGet>;
+  /** Write: the primary action (Copy, Open, Download, Read) succeeded. Idempotent. */
+  artifactsSeen(input: { id: string }): Promise<ArtifactWrite>;
+  /** Write: Dismiss. Idempotent. */
+  artifactsDismiss(input: { id: string }): Promise<ArtifactWrite>;
+  /** Bus kind `work.changed`: an item, run, mark or status of these projects (none = all) changed. A hint: refetch. */
+  onWorkChanged(cb: (p: WorkChangedHint) => void): () => void;
+  /** Bus kind `artifacts.changed`: an artifact of this project arrived, was seen or dismissed. A hint: refetch. */
+  onArtifactsChanged(cb: (p: ArtifactsChangedHint) => void): () => void;
+  /** Bus kind `needs.context`: a decision's context was written. A hint: refetch that key. */
+  onNeedsContext(cb: (p: NeedsContextHint) => void): () => void;
   // BET-414: the box publishes a `delegate.updated` bus event whenever a job's
   // status/activity changes (created, running, finished, stopped, deleted). The
   // sidebar subscribes so a new job nests under its parent within ~1s instead

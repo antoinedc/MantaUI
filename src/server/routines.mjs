@@ -29,6 +29,8 @@ import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
+import { artifactVerdict, isAlreadyOpen } from "./work/routineReports.mjs";
+import { failedUnpickedOf } from "./work/routineFailures.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
@@ -45,7 +47,11 @@ export const REFRESH_KIND = "agent-refresh";
 export const CHECKUP_KIND = "fleet-checkup";
 const CHECKUP_CHARTER = "Check the team: propose only changes the facts and your research support.";
 /** The kinds whose run is a task of the agents engine under a headless session that is never prompted. */
+/** What a routine in a folder that is no project's is told (an ordinary tool / editor error: it adds no control). */
+export const ROUTINE_FOLDER_REFUSAL = "Routines run in a project's folder. Name the project or its folder (for example /home/dev/projects/envie).";
 const isInternalKind = (kind) => kind === REFRESH_KIND || kind === CHECKUP_KIND;
+/** The sweep hands a finished run's report to the artifact book again (an earlier attempt failed) for this long after the run ended. */
+export const REPORT_REPAIR_WINDOW_MS = 7 * 24 * 60 * 60_000;
 export const ERROR_SETTLE_MS = 60_000;
 export const MIN_INTERVAL_MS = 15 * 60_000;
 export const CATCH_UP_GRACE_MS = 2 * 60_000;
@@ -99,7 +105,8 @@ const isLive = (run) => run?.status === "running" || run?.status === "needs_inpu
 // prompt it was sent, persisted BEFORE the session exists so a crash-resend repeats the original, not a rebuild.
 // `chat` / `delivery` (routine runs as background jobs): the project chat picked when the run started, and what the box decided about the run's
 // findings card (what was new, what was already open). Clients read the outcome through `sent` and `alreadyOpen`.
-const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery"];
+// `projectSlug` (S2): the project the run started in (a run as a job of its chat). `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
+const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "projectSlug"];
 // `openItems`: the findings a run already sent to the project chat and that are still open (§6.4 of the routines-as-jobs spec).
 const ROUTINE_SERVER_ONLY = ["disabledBy", "openItems"];
 
@@ -451,7 +458,7 @@ export function runWire(run, { memory = true } = {}) {
   for (const k of RUN_SERVER_ONLY) delete out[k];
   if (!memory) out.memoryAtStart = "";
   // A findings run whose problems were all already sent: nothing went to the chat, and the report says why (how many are still open).
-  if (run.delivery && run.delivery.post === false && run.delivery.stillOpen > 0 && !(run.sent?.length > 0)) out.alreadyOpen = run.delivery.stillOpen;
+  if (isAlreadyOpen(run)) out.alreadyOpen = run.delivery.stillOpen;
   return out;
 }
 export function routineWire(routine, projectName = null) {
@@ -891,8 +898,18 @@ export function createRoutinesEngine(deps) {
     // job records whose parent is that chat; `chatTail(sessionId)` → the newest records of a chat's timeline (what happened after a message).
     jobs = null,
     chats = null,
+    // `projectFolderOf(directory)` → the usable folder of the project that owns `directory`, or null (none): the resolver a launch uses. Creating a routine or
+    // moving it to another folder needs one (null dep: no check, the test worlds that don't care); a failure to tell is thrown.
+    projectFolderOf = null,
+    // `itemIdOf({ directory, item })` → the id of the tracker item (`#n` or `itm_…`) in the project that owns `directory`, or null when there is none (null dep: no check)
+    itemIdOf = null,
     jobsOf = async () => [],
     chatTail = async (sid) => oc.listRawTimeline(sid, { maxPages: 1 }),
+    // Work modes S2. `deliverReport({ run, routine, project })` records a run's filed report as a `report` artifact of its project (work/routineReports.mjs; idempotent;
+    // null: no artifacts, the test worlds that don't care). `failurePickedUp(run)` → a reason string when the request store says something picked a failed run up
+    // (its item was closed, has a newer run, is held, has a launch waiting), else null; it may throw (the run then counts as not picked up, and the log says why).
+    deliverReport = null,
+    failurePickedUp = null,
     itemsOfRun = null, // (runId) → [{ number, project, title }]: the work-tracker items this run filed (its report links them); a failure is logged and the report is filed without
     schedule = { listJobs: async () => [], createJob: async () => ({ ok: false, error: "follow-ups are unavailable" }), deleteJob: async () => ({ ok: true, deleted: false }) },
     log = (...a) => console.warn(...a),
@@ -1115,9 +1132,12 @@ export function createRoutinesEngine(deps) {
     const orphaned = jobs
       ? store.routines.filter((r) => r.destination?.type === "session" && !jobs.find((j) => j.id === r.destination.followupId && !j.disabled)).map((r) => routineWire(r, projectNameFor(projs, r)))
       : [];
+    const failed = failedUnpickedOf(store, t, { failurePickedUp, log });
     return {
       needsYou: needs.length,
       unread: unread.length,
+      failedUnpicked: failed.total,
+      failedUnpickedBy: failed.by,
       concurrency: slots,
       routines,
       lastRuns,
@@ -1348,7 +1368,39 @@ export function createRoutinesEngine(deps) {
     if (input && typeof input === "object" && ((input.kind !== undefined && input.kind !== "prompt") || input.agentSlug !== undefined)) {
       throw bad("Routines of that kind can't be made here.");
     }
-    return createRoutine(input, { runtimeSessionID });
+    if (projectFolderOf && input && typeof input === "object" && !(typeof input.directory === "string" && input.directory.trim())) throw refuseFolder("");
+    return createRoutine(input, { runtimeSessionID, checkFolder: true });
+  }
+
+  /** The refusal for a folder that is no project's: logged once (`[supervise] routine-refused`), nothing stored. */
+  function refuseFolder(directory) {
+    log(`[supervise] routine-refused folder=${directory || "(none)"}`);
+    return bad(ROUTINE_FOLDER_REFUSAL);
+  }
+  /** The id of the item a routine names (`item`), checked like a launch's: it must be one of the project that owns the routine's folder. */
+  async function resolveItem(directory, item) {
+    const ref = typeof item === "string" ? item.trim() : "";
+    if (!ref) throw bad("Name the item by its id or #number.");
+    if (!itemIdOf) throw bad("Items can't be checked on this box yet.", 500);
+    let id;
+    try {
+      id = await itemIdOf({ directory, item: ref });
+    } catch (e) {
+      throw bad(`Couldn't check that item: ${humanError(e)}`, 500);
+    }
+    if (!id) throw bad(`No item ${/^\d+$/.test(ref) ? `#${ref}` : ref} in this routine's project.`);
+    return id;
+  }
+  /** Throws unless `directory` belongs to a project that has a folder on this box (the same lookup a run's launch makes). */
+  async function requireProjectFolder(directory) {
+    if (!projectFolderOf) return;
+    let folder;
+    try {
+      folder = await projectFolderOf(directory);
+    } catch (e) {
+      throw bad(`Couldn't tell which project that folder belongs to: ${humanError(e)}`, 500);
+    }
+    if (!folder) throw refuseFolder(directory);
   }
 
   /**
@@ -1371,10 +1423,12 @@ export function createRoutinesEngine(deps) {
     return createRoutine({ ...rest, prompt: `Refresh @${slug}: check the research it rests on and propose only changes your research supports.` }, { extra: { kind: REFRESH_KIND, agentSlug: slug }, noAgent: true });
   }
 
-  async function createRoutine(input, { runtimeSessionID, extra = {}, noAgent = false } = {}) {
+  async function createRoutine(input, { runtimeSessionID, extra = {}, noAgent = false, checkFolder = false } = {}) {
     const t = now();
     const fields = cleanInput({ ...input, ...(input?.createdFrom === undefined && runtimeSessionID ? { createdFrom: { sessionID: runtimeSessionID } } : {}) }, { partial: false, isDirectory, now: t });
+    if (checkFolder) await requireProjectFolder(fields.directory);
     const agent = noAgent || input?.agent === undefined ? null : await checkAgent(input.agent);
+    const itemId = input?.item ? await resolveItem(fields.directory, input.item) : null;
     const projs = await projects();
     const routine = await txn(async (store, touch) => {
       let id = newId(4);
@@ -1401,6 +1455,7 @@ export function createRoutinesEngine(deps) {
         nextRunAt: enabled ? nextOccurrence(rest.cron, t) : null,
         memoryUpdatedByRunId: null,
         agent,
+        ...(itemId ? { itemId } : {}),
         ...extra,
       };
       if (memory) await writeMemory(id, memory);
@@ -1417,6 +1472,8 @@ export function createRoutinesEngine(deps) {
     const t = now();
     if (patch && typeof patch === "object" && patch.kind !== undefined) throw bad("A routine's kind can't be changed.");
     const fields = cleanInput(patch ?? {}, { partial: true, isDirectory, now: t });
+    // a NEW folder must be a project's (re-saving the current one is always accepted: a routine made before this rule can still be edited)
+    if (fields.directory !== undefined && projectFolderOf && (await readStore()).routines.find((x) => x.id === id)?.directory !== fields.directory) await requireProjectFolder(fields.directory);
     // omitted = unchanged, null = clear. Re-saving the routine's CURRENT agent is always accepted, even when that agent
     // has become unavailable since (the run then falls back with a note): editing another field must not be blocked.
     let agentPatch = {};
@@ -1427,6 +1484,12 @@ export function createRoutinesEngine(deps) {
       } catch (e) {
         agentError = e;
       }
+    }
+    // omitted = unchanged, "" or null = no item
+    let itemPatch = {};
+    if (patch?.item !== undefined) {
+      const current = (await readStore()).routines.find((x) => x.id === id);
+      if (current) itemPatch = { itemId: patch.item ? await resolveItem(fields.directory ?? current.directory, patch.item) : null };
     }
     const projs = await projects();
     const routine = await txn(async (store, touch) => {
@@ -1441,6 +1504,10 @@ export function createRoutinesEngine(deps) {
       }
       const { memory, ...rest } = fields;
       Object.assign(r, rest, agentPatch);
+      if ("itemId" in itemPatch) {
+        if (itemPatch.itemId) r.itemId = itemPatch.itemId;
+        else delete r.itemId;
+      }
       if (memory !== undefined) {
         await writeMemory(id, memory);
         r.memoryUpdatedByRunId = null;
@@ -1453,6 +1520,24 @@ export function createRoutinesEngine(deps) {
       return clone(r);
     });
     return routineWire(routine, projectNameFor(projs, routine));
+  }
+
+  /**
+   * The routines whose folder belongs to no project with a folder on this box (Manta's own folder is the common case): every run of one fails at the
+   * launch. Read-only; the team's own refresh / check-up routines (they live in agent homes and run headless) and routines moved into a chat are not
+   * listed. Throws when the lookup can't say (the caller tries again later).
+   * @returns {Promise<Array<{id: string, name: string, directory: string}>>}
+   */
+  async function routinesWithoutProjectFolder() {
+    if (!projectFolderOf) return [];
+    const known = new Map();
+    const out = [];
+    for (const r of (await readStore()).routines) {
+      if (isInternalKind(r.kind) || r.destination?.type === "session") continue;
+      if (!known.has(r.directory)) known.set(r.directory, Boolean(await projectFolderOf(r.directory)));
+      if (!known.get(r.directory)) out.push({ id: r.id, name: r.name, directory: r.directory });
+    }
+    return out;
   }
 
   async function remove(id) {
@@ -1854,7 +1939,7 @@ export function createRoutinesEngine(deps) {
       }
       const openingText = buildOpeningText(buildRunPrompt(routine, run.memoryAtStart, run), { seat, unavailable });
       const jobId = `job_${randomBytes(16).toString("hex")}`;
-      const saved = await patchRun(run.id, { agentKey, openingText, jobId, via: "job", chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });
+      const saved = await patchRun(run.id, { agentKey, openingText, jobId, via: "job", projectSlug: project.slug, chat: { sessionId: chat.sessionId, chatName: chat.chatName ?? project.name ?? "project" } });
       if (!saved) return;
       const res = await jobs.start({
         prompt: openingText,
@@ -1869,6 +1954,7 @@ export function createRoutinesEngine(deps) {
         maxDurationMinutes: RUN_JOB_MINUTES,
         queueIfFull: true,
         routine: { routineId: routine.id, runId: run.id },
+        ...(routine.itemId ? { itemRef: { item: routine.itemId, project: null } } : {}), // the item the routine's runs are for (else the box keeps one item per routine)
         premint: { jobId, childSessionId: run.sessionID, launchMessageId: `msg_${randomBytes(16).toString("hex")}`, completionMessageId: `msg_${randomBytes(16).toString("hex")}` },
       });
       // a start that was already made (a crash after the launch) is the same task: it is followed, not started twice
@@ -2267,15 +2353,56 @@ export function createRoutinesEngine(deps) {
       const res = await removeWorktreeIfClean(run.worktree);
       if (res !== "kept") await patchRun(run.id, { worktree: null }, { onlyLive: false });
     }
-    await notifyRun(run, routine, { terminal: true });
+    const viaArtifact = await deliverReportOf(run, routine);
+    await notifyRun(run, routine, { terminal: true, viaArtifact });
     track(dispatch());
+  }
+
+  // ---- the report as an artifact of the project (work modes S2) ---------------
+  const reportsInFlight = new Set();
+  /**
+   * A finished run's filed report becomes a `report` artifact of its project, "for you" (work/routineReports.mjs; it sits ALONGSIDE the findings card the
+   * project chat gets, which is still decided by `decideCard`: the card is what wakes Manta, the artifact is the document to read). It is also the run's ONE ping (S3):
+   * the artifact pings through the Ready rule, so `notifyRun` sends no notification of its own for it. Answers whether the artifact takes over the ping. Never throws: a run's end,
+   * its notification and the next launch don't wait on it. A failure is logged and remembered on the run (`artifactRetry`), so the sweep asks again; a run whose
+   * folder belongs to no project has nowhere to put it and is marked done (a headless run keeps its report on the Schedules page only).
+   */
+  async function deliverReportOf(run, routine) {
+    if (!deliverReport || !routine || isInternalKind(routine.kind) || !artifactVerdict(run).ok) return false;
+    const rev = run.reportRev ?? 1;
+    if ((run.artifactRev ?? 0) >= rev) return true;
+    const key = `${run.id}:${rev}`;
+    if (reportsInFlight.has(key)) return true;
+    reportsInFlight.add(key);
+    try {
+      // the project the run started in (recorded at start: the registry may be unreadable now, and the lookup answers "none" when it can't tell);
+      // a run with none recorded (a headless one, an older record) is asked, and a lookup that throws reaches the sweep's retry below
+      let slug = typeof run.projectSlug === "string" && run.projectSlug ? run.projectSlug : null;
+      if (!slug && chats) slug = (await chats.projectOf(routine.directory))?.slug ?? null;
+      // `ping`: the routine's notify setting for a run like this (`never` and `failures` make no Ready ping)
+      if (slug) await deliverReport({ run, routine, project: slug, ping: notifyDecision(routine.notify, run).send });
+      await txn(async (store, touch) => {
+        const r = store.runs.find((x) => x.id === run.id);
+        if (!r) return;
+        r.artifactRev = Math.max(r.artifactRev ?? 0, rev);
+        delete r.artifactRetry;
+        touch({ quiet: true }); // (saved, not announced: nothing on a page changes)
+      });
+      return slug != null;
+    } catch (e) {
+      log(`[routines] couldn't record the report of run ${run.id} as an artifact (the sweep tries again):`, e?.message ?? e);
+      await patchRun(run.id, { artifactRetry: rev }, { onlyLive: false }).catch(() => {});
+      return true; // (the sweep records it, and it pings then)
+    } finally {
+      reportsInFlight.delete(key);
+    }
   }
 
   /**
    * The needs_input ping decides from the record it was handed. The terminal one re-reads the run
    * (a late report may have changed what it is) and goes out at most once (`terminalNotified`).
    */
-  async function notifyRun(run, routine, { terminal = false } = {}) {
+  async function notifyRun(run, routine, { terminal = false, viaArtifact = false } = {}) {
     if (terminal) {
       const store = await readStore();
       run = store.runs.find((r) => r.id === run.id);
@@ -2285,6 +2412,9 @@ export function createRoutinesEngine(deps) {
     if (!routine) return;
     const d = notifyDecision(routine.notify, run);
     if (!d.send) return;
+    // a findings report that became an artifact pings as that artifact ("Ready: <routine>", S3): the routine sends no second one. A run whose report can't be one (no project, already sent,
+    // not filed) keeps its own notification.
+    if (viaArtifact && run.status === "done" && run.report?.outcome === "findings") return;
     const body = run.status === "needs_input" ? (run.question ?? "") : run.status === "failed" || run.status === "timed_out" ? (run.error ?? "") : (run.report?.title ?? "");
     try {
       await push.fireNotify({ title: notifyTitle(routine.name, d.kind), message: body, urgent: d.urgent, tag: `routine-${routine.id}`, routineRunId: run.id });
@@ -2529,6 +2659,11 @@ export function createRoutinesEngine(deps) {
         await serial(run.id, () => settleRun(run.id, { outcome: "failed" })).catch(() => {});
       }
     }
+    // a report whose artifact an earlier attempt failed to record (the box was starting, the registry or the store couldn't answer): asked again, nothing else
+    for (const run of store.runs) {
+      if (run.artifactRetry == null || run.artifactRetry !== run.reportRev || (run.artifactRev ?? 0) >= run.reportRev || t - (run.endedAt ?? 0) > REPORT_REPAIR_WINDOW_MS) continue;
+      await deliverReportOf(run, store.routines.find((r) => r.id === run.routineId));
+    }
     await prune();
   }
 
@@ -2585,7 +2720,8 @@ export function createRoutinesEngine(deps) {
     return `\n\n**Filed in the tracker:** ${shown.join("; ")}${items.length > 5 ? `; and ${items.length - 5} more` : ""}`;
   }
   async function report({ sessionID, outcome, title, summary: sum, body, memory, items } = {}) {
-    return txn(async (store, touch) => {
+    let late = null; // the report of a run that had already ended (within the grace window): its artifact is made again, as a newer version
+    const answer = await txn(async (store, touch) => {
       const run = typeof sessionID === "string" && sessionID ? store.runs.find((r) => r.sessionID === sessionID) : null;
       if (!run) throw bad("routine_report only works inside a routine run");
       const t = now();
@@ -2636,8 +2772,11 @@ export function createRoutinesEngine(deps) {
         }
       }
       touch({ routineId: run.routineId, runId: run.id });
+      if (graceful) late = { run: clone(run), routine: clone(routine) };
       return { ok: true };
     });
+    if (late) await deliverReportOf(late.run, late.routine);
+    return answer;
   }
 
   // ---- keep in sidebar / windows --------------------------------------------
@@ -2813,6 +2952,7 @@ export function createRoutinesEngine(deps) {
     runFacts,
     runSessionIds,
     create,
+    routinesWithoutProjectFolder,
     createInternal,
     update,
     remove,

@@ -1015,8 +1015,55 @@ export function createEndpointHealth({
     }
   }
 
+  /**
+   * A usage read of an opted-in provider (`reportsHealth`, usage.mjs `onReading`) as
+   * account evidence: a 401 or 403 makes the account `unauthorized` (the Accounts row
+   * and Auto already read it: the row shows the reconnect state, Auto skips every
+   * model of the provider), a good reading clears it. Only a state THIS path set
+   * (`source: "usage"`) is cleared by it, and a billing state is never overwritten.
+   * Any other failure (5xx, network) is no evidence either way.
+   */
+  async function noteUsageRead({ providerID, ok, status = null, message: providerMessage = null } = {}) {
+    let message = providerMessage;
+    if (typeof providerID !== "string" || !providerID) return;
+    const prev = reg.accounts[providerID];
+    const prevFromUsage = prev?.state === ACCOUNT_HEALTH_STATES.UNAUTHORIZED && prev.source === "usage";
+    if (ok ? !prevFromUsage : status !== 401 && status !== 403) return;
+    if (!ok && prevFromUsage && prev.reason?.httpStatus === status && prev.reason?.message === message) return;
+    if (!ok && prev?.state === ACCOUNT_HEALTH_STATES.OUT_OF_CREDIT) return;
+    // Only a 403 keeps the provider's sentence (it explains why: no Go subscription); a 401 reads as the
+    // shared reconnect words, whatever the provider called it ("Unauthorized").
+    if (status !== 403) message = null;
+    const at = now();
+    try {
+      await patchStore(store, (fresh) => {
+        const accounts = { ...fresh.accounts };
+        if (ok) {
+          if (accounts[providerID]?.source !== "usage") return {};
+          delete accounts[providerID];
+          return { accounts };
+        }
+        const cur = accounts[providerID];
+        accounts[providerID] = {
+          state: ACCOUNT_HEALTH_STATES.UNAUTHORIZED,
+          since: cur?.state === ACCOUNT_HEALTH_STATES.UNAUTHORIZED ? cur.since : at,
+          lastFailureAt: at,
+          reason: { httpStatus: status, errorName: null, message },
+          arming401: 0,
+          source: "usage",
+        };
+        return { accounts };
+      });
+      await reload();
+      refreshPublished(providerID);
+    } catch (e) {
+      await persistFailed("noteUsageRead", e);
+    }
+  }
+
   return {
     recordAttempt,
+    noteUsageRead,
     reload,
     tick,
     providerState,

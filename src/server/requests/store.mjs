@@ -10,6 +10,9 @@ import { SLUG_RE } from "../knowledge/identity.mjs";
 import { RequestError, refuse, requireObject, requireString } from "./errors.mjs";
 import { copyStoreBeforeV3, migrateEvidenceToV3, rebuildJournalV3 } from "./schema3.mjs";
 import { migrateToV4 } from "./schema4.mjs";
+import { ensureWorkSchema } from "../work/schema.mjs";
+import { ensureArtifactSchema } from "../work/artifactSchema.mjs";
+import { ensureContextSchema } from "../work/contextSchema.mjs";
 
 export const REQUEST_SCHEMA_VERSION = 4;
 /** The only kinds of evidence tracking records: plain facts, none of which unlocks, blocks or closes anything. */
@@ -115,6 +118,9 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE TABLE IF NOT EXISTS request_tracking (enrollment_id TEXT PRIMARY KEY, state TEXT NOT NULL, message TEXT);
         CREATE TABLE IF NOT EXISTS tracker_note (project_slug TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY(project_slug, key));
         CREATE TABLE IF NOT EXISTS tracker_wait (dispatch_id TEXT PRIMARY KEY, kind TEXT NOT NULL, reason TEXT NOT NULL, since INTEGER NOT NULL, last_at INTEGER NOT NULL, noted_at INTEGER);
+        CREATE TABLE IF NOT EXISTS tracker_limit (dispatch_id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, provider TEXT NOT NULL, provider_label TEXT NOT NULL, resets_at INTEGER NOT NULL, told_at INTEGER, parked_at INTEGER);
+        CREATE TABLE IF NOT EXISTS tracker_limit_post (project_slug TEXT NOT NULL, provider TEXT NOT NULL, resets_at INTEGER NOT NULL, provider_label TEXT NOT NULL, last_post_at INTEGER, posts INTEGER NOT NULL DEFAULT 0, items TEXT NOT NULL DEFAULT '[]', until_at INTEGER NOT NULL, reset_posted_at INTEGER, PRIMARY KEY(project_slug, provider, resets_at));
+        CREATE TABLE IF NOT EXISTS tracker_lead_post (message_id TEXT PRIMARY KEY, project_slug TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT, text TEXT NOT NULL, at INTEGER NOT NULL, sent_at INTEGER);
         CREATE TABLE IF NOT EXISTS request_checkpoint (session_id TEXT PRIMARY KEY, bookmark TEXT, coverage TEXT NOT NULL DEFAULT 'current');
         CREATE TABLE IF NOT EXISTS request_intake_fact (message_id TEXT PRIMARY KEY, positive_user INTEGER NOT NULL DEFAULT 0, acceptance TEXT NOT NULL DEFAULT 'reserved');
         CREATE TABLE IF NOT EXISTS request_extraction (job_key TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, input TEXT NOT NULL, output TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0);
@@ -136,12 +142,16 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         CREATE TABLE IF NOT EXISTS request_mutation (id TEXT PRIMARY KEY, input_hash TEXT NOT NULL, result TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS request_label (request_id TEXT PRIMARY KEY, implicit INTEGER NOT NULL DEFAULT 0, project TEXT, explicit INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS request_journal (seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(type,item_id));`);
+      ensureWorkSchema(d); // the work-modes run table (src/server/work): additive, after the tracker tables it points at
       // Older v1 checkpoints already contain immutable uncertain outputs. Add
       // server-issued selectors without rewriting their accepted JSON/hash.
       for (const s of d.prepare("SELECT s.enrollment_id,s.message_id,j.value AS intent FROM source s JOIN json_each(s.classification) j LEFT JOIN request_clarification c ON c.message_id=s.message_id AND c.start=json_extract(j.value,'$.span.start') AND c.end=json_extract(j.value,'$.span.end') WHERE json_extract(j.value,'$.kind')='uncertain' AND c.id IS NULL").all()) {
         const i = parse(s.intent);
         d.prepare("INSERT OR IGNORE INTO request_clarification(id,enrollment_id,message_id,start,end,quote) VALUES (?,?,?,?,?,?)").run(mint("intake"), s.enrollment_id, s.message_id, i.span.start, i.span.end, i.span.quote);
       }
+      if (!d.prepare("PRAGMA table_info(tracker_limit)").all().some((c) => c.name === "parked_at")) d.exec("ALTER TABLE tracker_limit ADD COLUMN parked_at INTEGER"); // (a store an earlier build of the plan-limit book made)
+      ensureArtifactSchema(d); // the work-modes artifact record (src/server/work): additive tables and indexes
+      ensureContextSchema(d); // the work-modes context text (src/server/work): additive table and indexes
       d.exec("PRAGMA journal_mode=WAL");
       chmodSync(path, 0o600);
       db = d;

@@ -79,7 +79,24 @@ function lockForPath(path) {
 // crash never overwrites a live `path`. When `mode` is supplied it is applied
 // to the temp file (and re-asserted via chmod, since writeFile's mode is only
 // honoured on create) so the renamed final file carries it.
-export async function writeJsonAtomic(path, data, { mode } = {}) {
+export function writeJsonAtomic(path, data, opts) {
+  const write = writeJsonAtomicNow(path, data, opts);
+  pendingWrites.add(write);
+  const done = () => pendingWrites.delete(write);
+  write.then(done, done);
+  return write;
+}
+
+// Writes started and not yet renamed into place. A shutdown waits for them (`settleJsonWrites`) so a background store write
+// queued just before the SIGTERM lands instead of being dropped with the process.
+const pendingWrites = new Set();
+
+/** Resolves once every write started so far has finished (or failed: a failed write is its caller's to report). */
+export async function settleJsonWrites() {
+  await Promise.allSettled([...pendingWrites]);
+}
+
+async function writeJsonAtomicNow(path, data, { mode } = {}) {
   await lockForPath(path).runExclusive(async () => {
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${(tmpSeq++).toString(36)}`;

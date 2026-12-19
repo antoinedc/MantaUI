@@ -53,7 +53,7 @@ import {
 } from "./backgroundRun";
 
 /** The "Open session" action for a job, with its own in-flight + error state. */
-function useOpenSession(jobId: string | null | undefined) {
+export function useOpenSession(jobId: string | null | undefined) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const open = useCallback(async () => {

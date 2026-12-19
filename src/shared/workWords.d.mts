@@ -1,0 +1,26 @@
+export type WorkWait = { kind: "plan" | "budget" | "slots" | "other"; provider?: string; count: number; until?: number; reason?: string };
+export type SentenceFacts = {
+  running: number;
+  queued: number;
+  launchable?: number;
+  finishedSinceLook: number;
+  needs: number;
+  ready: number;
+  failedOpen: number;
+  waits: WorkWait[];
+  nextUp: { itemId: string; number: number; title: string } | null;
+};
+export function defaultTimeFormat(ms: number, locale?: string | string[]): string;
+export function statusSentence(facts: SentenceFacts, fmt?: (ms: number) => string): string;
+export function defaultClockFormat(ms: number, locale?: string | string[]): string;
+export type EarlierInput = {
+  since: number;
+  counts: { shipped?: number; checks?: number; decisions?: number; failed?: number; failedThenPassed?: number };
+  names: { kind: string; items: Array<{ number: number | null; title: string }>; more: number } | null;
+  total: number;
+};
+export function earlierLines(earlier: EarlierInput | null | undefined, fmt?: (ms: number) => string): { line1: string; line2: string | null } | null;
+export function modelLabel(
+  key: string | null | undefined,
+  catalogue?: Map<string, string> | Record<string, string> | Array<{ id?: string; key?: string; name: string }> | null,
+): string;

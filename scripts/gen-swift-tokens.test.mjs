@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { generate, run } from "./gen-swift-tokens.mjs";
 
 // A minimal tokens.css covering every token the generator requires, for both
@@ -119,4 +121,25 @@ test("normal mode does not write when identical", () => {
   const code = h.run({ check: false });
   assert.equal(code, 0);
   assert.equal(h.writes.length, 0);
+});
+
+// ---- the work-modes palette must not reach the iOS theme (UI build plan A0.3) -----------------------------------------------------------------------------
+// The generator's theme regex is unanchored, so a `[data-ui="wm"][data-theme="dark"]` block inside tokens.css would be parsed as THE dark theme. The
+// work-modes values live in their own file, which the generator never reads: the committed Theme.swift is what tokens.css alone produces.
+const rendererFile = (name) => fileURLToPath(new URL(`../src/renderer/${name}`, import.meta.url));
+
+test("the committed Theme.swift is what tokens.css alone produces, with tokens-wm.css present", () => {
+  assert.ok(existsSync(rendererFile("tokens-wm.css")), "tokens-wm.css exists (the palette is in its own file)");
+  const committed = readFileSync(fileURLToPath(new URL("../generated/swift/Theme.swift", import.meta.url)), "utf8");
+  assert.equal(generate(readFileSync(rendererFile("tokens.css"), "utf8")), committed);
+});
+
+test("tokens.css carries no work-modes block (the generator would take it for the theme)", () => {
+  const css = readFileSync(rendererFile("tokens.css"), "utf8");
+  assert.doesNotMatch(css, /data-ui/);
+  const wm = readFileSync(rendererFile("tokens-wm.css"), "utf8");
+  // merged in, the wm blocks are parsed as the theme: the generator either emits other colours or stops for the tokens they don't carry
+  let merged = null;
+  try { merged = generate(css + "\n" + wm); } catch { /* it refused the incomplete block: also "not the same theme" */ }
+  assert.notEqual(merged, generate(css), "a wm block merged into tokens.css would move (or break) the generated theme");
 });

@@ -340,11 +340,13 @@ export function isRenderableRow(
     hasMedia: boolean;
     hasWidget: boolean;
     hasFooter: boolean;
+    /** The work-modes "N steps" line is drawn under this message (a reply whose tool runs are told by that line alone). */
+    hasSteps?: boolean;
   },
 ): boolean {
   if (msg.info.role === "user") return isRenderableMessage(msg);
   return (
-    (ctx.blocks?.length ?? 0) > 0 || ctx.hasMedia || ctx.hasWidget || ctx.hasFooter
+    (ctx.blocks?.length ?? 0) > 0 || ctx.hasMedia || ctx.hasWidget || ctx.hasFooter || ctx.hasSteps === true
   );
 }
 
