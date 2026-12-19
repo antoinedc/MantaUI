@@ -41,7 +41,7 @@ export function savedToastMessage(localPath: string): string | null {
  * saved, for the caller whose next step depends on it (a Ready row is only
  * marked seen once its download worked).
  */
-export async function saveToDownloads(remotePath: string): Promise<boolean> {
+export async function saveToDownloads(remotePath: string, { quietFailure = false }: { /** The caller shows the failure itself (a Ready row's own line): no error toast. */ quietFailure?: boolean } = {}): Promise<boolean> {
   if (!remotePath) return false;
   const { pushAppToast } = useStore.getState();
   try {
@@ -63,6 +63,7 @@ export async function saveToDownloads(remotePath: string): Promise<boolean> {
   } catch {
     // The source file stays on the box (downloads are non-destructive), so a
     // retry is always safe — say so instead of failing silently.
+    if (quietFailure) return false;
     pushAppToast({
       tone: "error",
       message: "Couldn’t save the file — it’s still on the server, try again.",

@@ -89,9 +89,12 @@ export function selectionStillValid(thread: SupportedThread, selectedId: string 
   return selectedId == null || selectableTopic(thread, older, selectedId) != null;
 }
 
-/** The header's "All topics" button: only for a done or older topic (every active topic is in one of the three status groups, however many there are). */
+/**
+ * The header's "All topics" button: whenever the chat has any topic. The status buttons above the composer were the way to a waiting, in-progress or open topic and are gone
+ * (work modes P1), so this panel is the only way to one; it lists every topic.
+ */
 export function showAllTopicsButton(thread: SupportedThread): boolean {
-  return thread.olderCount > 0 || thread.topics.some((t) => t.status === "done" || t.older);
+  return thread.topics.length > 0 || thread.olderCount > 0;
 }
 
 export type TopicSections = {

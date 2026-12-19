@@ -7,11 +7,41 @@
 //
 // `onClose` is called when the PERSON closes it (Esc, outside, ×). Closing it by setting `open` to false calls nothing.
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 
 const EXIT_MS = 300;
 
 const prefersReducedMotion = (): boolean => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/**
+ * Light dismiss (a click outside) is `closedby="any"`, which Chromium 126 (Electron 31) does not have: where the property is missing the guide's pointer-position fallback closes the
+ * dialog instead (press AND release outside it, so a text selection that ends on the backdrop doesn't). Shared by the side panel and the narrow layout's drawer.
+ */
+export function useLightDismissFallback(ref: RefObject<HTMLDialogElement>): void {
+  useEffect(() => {
+    const dlg = ref.current;
+    if (!dlg || "closedBy" in HTMLDialogElement.prototype) return;
+    // Test the pointer position, not event.target: the <dialog> is also the target for its own padding and the gaps between its children.
+    const outside = (e: MouseEvent) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    const down = (e: Event) => {
+      pressedOutside = outside(e as MouseEvent);
+    };
+    const up = (e: Event) => {
+      if (pressedOutside && outside(e as MouseEvent)) dlg.close();
+      pressedOutside = false;
+    };
+    dlg.addEventListener("pointerdown", down);
+    dlg.addEventListener("pointerup", up);
+    return () => {
+      dlg.removeEventListener("pointerdown", down);
+      dlg.removeEventListener("pointerup", up);
+    };
+  }, [ref]);
+}
 
 export function Sheet({ open, onClose, title, header, children, testId }: { open: boolean; onClose: () => void; title: ReactNode; /** Above the title: a status pill. */ header?: ReactNode; children: ReactNode; testId?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -56,34 +86,9 @@ export function Sheet({ open, onClose, title, header, children, testId }: { open
       if (openRef.current) onCloseRef.current();
     };
     dlg.addEventListener("close", onNativeClose);
-
-    let removeOutside = () => {};
-    if (!("closedBy" in HTMLDialogElement.prototype)) {
-      // Test the pointer position, not event.target: the <dialog> is also the target for its own padding and the gaps between its children.
-      const outside = (e: MouseEvent) => {
-        const r = dlg.getBoundingClientRect();
-        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-      };
-      let pressedOutside = false;
-      const down = (e: Event) => {
-        pressedOutside = outside(e as MouseEvent);
-      };
-      const up = (e: Event) => {
-        if (pressedOutside && outside(e as MouseEvent)) dlg.close();
-        pressedOutside = false;
-      };
-      dlg.addEventListener("pointerdown", down);
-      dlg.addEventListener("pointerup", up);
-      removeOutside = () => {
-        dlg.removeEventListener("pointerdown", down);
-        dlg.removeEventListener("pointerup", up);
-      };
-    }
-    return () => {
-      dlg.removeEventListener("close", onNativeClose);
-      removeOutside();
-    };
+    return () => dlg.removeEventListener("close", onNativeClose);
   }, []);
+  useLightDismissFallback(ref);
 
   return (
     <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} className="wm-sheet" {...({ closedby: "any" } as object)}>

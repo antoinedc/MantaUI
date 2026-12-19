@@ -83,6 +83,12 @@ describe("saveToDownloads", () => {
     expect(String(toasts()[0].message)).toContain("still on the server");
   });
 
+  it("a caller that shows the failure itself gets no error toast on top of it", async () => {
+    installApi({ agentPullFile: vi.fn(async () => { throw new Error("download failed"); }), revealInFolder: vi.fn() });
+    await expect(saveToDownloads("/home/dev/dog-running.mp4", { quietFailure: true })).resolves.toBe(false);
+    expect(toasts()).toHaveLength(0);
+  });
+
   it("no-ops on an empty path", async () => {
     const agentPullFile = vi.fn(async () => "/x/y");
     installApi({ agentPullFile, revealInFolder: vi.fn() });

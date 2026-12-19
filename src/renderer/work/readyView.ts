@@ -52,9 +52,9 @@ export async function perform(row: ArtifactRow): Promise<Performed> {
     case "download": {
       const got = await api.artifactsGet({ id: row.id });
       if (got.availability !== "available") throw new Error(got.availability === "expired" ? "This file has expired." : "The file isn’t there any more.");
-      if (!got.file?.sessionId || !got.file.name) throw new Error("The box didn’t say where this file is.");
-      // `saveToDownloads` reports the saved file itself (and says it failed); the row only needs to know whether it worked
-      if (!(await saveToDownloads(`~/.manta-outbox/${got.file.sessionId}/${got.file.name}`))) throw new Error("Couldn’t save the file. It’s still on the box: try again.");
+      if (!got.file?.path) throw new Error("The box didn’t say where this file is.");
+      // the box names the path; `saveToDownloads` confirms a save with a toast, and leaves a failure to the row's own line (one message, not two)
+      if (!(await saveToDownloads(got.file.path, { quietFailure: true }))) throw new Error("Couldn’t save the file. It’s still on the box: try again.");
       return { note: "" };
     }
     case "read": {

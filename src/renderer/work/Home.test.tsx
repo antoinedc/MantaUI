@@ -63,6 +63,20 @@ describe("Home", () => {
     expect(qa('[data-testid="wm-project-card"]').map((c) => c.getAttribute("data-slug"))).toEqual(["envie", "leasebot", "cantina"]);
   });
 
+  describe("the narrow layout's ≡", () => {
+    it("is in the top bar only when the shell asks for it, and opens the menu", async () => {
+      await open();
+      expect(q('.wm-top [aria-label="Menu"]')).toBeNull();
+      h!.unmount();
+      const onOpenMenu = vi.fn();
+      ({ api } = installMockApi({ workHome: () => Promise.resolve(homeData()), artifactsReady: () => Promise.resolve({ rows: [], counts: { byProject: {}, total: 0 } }), agentsList: () => Promise.resolve([]) }));
+      h = mount(<Home needs={needsRead(needsData())} onOpenNeedsPage={() => {}} onOpenMenu={onOpenMenu} />);
+      await h.flush();
+      await press(q('.wm-top [aria-label="Menu"]')!);
+      expect(onOpenMenu).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("a project card", () => {
     it("has its logo (named by its status, still), its sentence, chips only where there is something, the 24-hour strip and what runs", async () => {
       await open();

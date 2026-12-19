@@ -114,6 +114,20 @@ describe("WmRail", () => {
       }
     });
 
+    it("every row tells the narrow layout's drawer to close, whatever it opens", async () => {
+      const onNavigate = vi.fn();
+      ({ api } = installMockApi({ workCounts: () => Promise.resolve(countsData()), workHome: () => Promise.resolve(homeData()), agentsList: () => Promise.resolve([]) }));
+      h = mount(<WmRail page="home" {...cb} onNavigate={onNavigate} />);
+      await h.flush();
+      await h.flush();
+      for (const b of qa("nav button")) {
+        const before = onNavigate.mock.calls.length;
+        await press(b);
+        await h.flush();
+        expect(onNavigate.mock.calls.length, b.textContent || b.getAttribute("aria-label") || "button").toBeGreaterThan(before);
+      }
+    });
+
     it("a row for a screen that doesn't exist yet is not drawn: no Artifacts row, and no count on Schedules", async () => {
       await open();
       expect(row(/Artifacts/)).toBeUndefined();

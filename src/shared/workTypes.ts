@@ -159,13 +159,13 @@ export type ContextBlock<T = ArtifactContextText | QuestionContextText> = {
   stale: boolean;
 };
 
-/** `file`: a file artifact's place in the outbox (`~/.manta-outbox/<sessionId>/<name>`), which is what the download route serves; only on a `file` row. */
+/** `file`: a file artifact (only on a `file` row). `path` is the box path the download route serves (`/api/download?path=`), from the box's own record; null when the record has none. */
 export type ArtifactGet = {
   row: ArtifactRow;
   body?: string | null;
   context: ContextBlock<ArtifactContextText> | null;
   availability: ArtifactAvailability;
-  file?: { sessionId: string | null; name: string | null; mime: string | null };
+  file?: { sessionId: string | null; name: string | null; mime: string | null; path: string | null };
 };
 
 /** `artifacts:seen` / `artifacts:dismiss`. */

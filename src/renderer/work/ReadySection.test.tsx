@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act } from "react";
 import type { ArtifactRow, ArtifactsReady } from "../../shared/workTypes";
 import type { AgentsRead } from "../agents/useAgentsRead";
+import { useStore } from "../store";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { LEAVE_MS, ReadySection } from "./ReadySection";
 import { art } from "./homeFixtures";
@@ -58,7 +59,7 @@ describe("ReadySection", () => {
       artifactsGet: ({ id }: { id: string }) =>
         Promise.resolve(
           id === "art_text" ? { row: TEXT, body: "What changed: closed after Google’s closing time", context: null, availability: "available" }
-            : id === "art_file" ? { row: FILE, body: null, context: null, availability: "available", file: { sessionId: "ses_1", name: "templates.zip", mime: "application/zip" } }
+            : id === "art_file" ? { row: FILE, body: null, context: null, availability: "available", file: { sessionId: "ses_1", name: "templates.zip", mime: "application/zip", path: "/home/dev/.manta-outbox/ses_1/templates.zip" } }
               : { row: REPORT, body: "About 1 in 10 profile reads stall.", context: null, availability: "available" },
         ),
       artifactsSeen: ({ id }: { id: string }) => Promise.resolve({ ok: true, row: { ...TEXT, id } }),
@@ -156,7 +157,8 @@ describe("ReadySection", () => {
       await open(read([FILE]));
       await press(primary("art_file"));
       await settle();
-      expect(agentPullFile).toHaveBeenCalledWith("~/.manta-outbox/ses_1/templates.zip");
+      // the path is the box's own (artifacts:get), not built here
+      expect(agentPullFile).toHaveBeenCalledWith("/home/dev/.manta-outbox/ses_1/templates.zip");
       expect(seenCalls()).toHaveLength(1);
     });
 
@@ -170,10 +172,20 @@ describe("ReadySection", () => {
       expect(seenCalls()).toHaveLength(0);
       expect(row("art_file").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(true);
       expect(row("art_file").hasAttribute("data-unread")).toBe(true);
+      // one message, not two: the row's own line, and no error toast on top of it
+      expect(useStore.getState().appToasts).toHaveLength(0);
+    });
+
+    it("a file the box has no path for is not downloaded, and says so", async () => {
+      await open(read([FILE]), { artifactsGet: () => Promise.resolve({ row: FILE, body: null, context: null, availability: "available", file: { sessionId: "s", name: "n", mime: null, path: null } }) });
+      await press(primary("art_file"));
+      await settle();
+      expect(agentPullFile).not.toHaveBeenCalled();
+      expect(row("art_file").querySelector('[role="alert"]')!.textContent).toBe("The box didn’t say where this file is.");
     });
 
     it("a file that has expired is not downloaded", async () => {
-      await open(read([FILE]), { artifactsGet: () => Promise.resolve({ row: FILE, body: null, context: null, availability: "expired", file: { sessionId: "s", name: "n", mime: null } }) });
+      await open(read([FILE]), { artifactsGet: () => Promise.resolve({ row: FILE, body: null, context: null, availability: "expired", file: { sessionId: "s", name: "n", mime: null, path: "/p/n" } }) });
       await press(primary("art_file"));
       await settle();
       expect(agentPullFile).not.toHaveBeenCalled();

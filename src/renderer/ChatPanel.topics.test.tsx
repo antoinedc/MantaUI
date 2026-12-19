@@ -191,13 +191,13 @@ describe("ChatPanel — topics", () => {
       expect(owners).toEqual(["u1", "u2", "u3"]);
     });
 
-    it("the All topics button appears only for a done topic or older ones", async () => {
-      await open();
-      expect(q('[data-testid="all-topics-button"]')).toBeNull();
+    it("the All topics button is there when the chat has only active topics (the way to one, now the status bar is gone), and not when it has none", async () => {
+      await open(); // TOPICS: one in progress, one open: no done or older topic
+      expect(q('[data-testid="all-topics-button"]')).not.toBeNull();
       h!.unmount();
       resetTopicsStore();
-      await open({ topics: [...TOPICS, topic("D", { title: "Menu reader", status: "done", doneKind: "done" })] });
-      expect(q('[data-testid="all-topics-button"]')).not.toBeNull();
+      await open({ topics: [] });
+      expect(q('[data-testid="all-topics-button"]')).toBeNull();
     });
 
     it("a hint naming this session re-reads the thread; a stale answer for a session the panel left is not applied", async () => {

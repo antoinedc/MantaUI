@@ -11,6 +11,7 @@ import { nowMs } from "../clock";
 import { leadAgent } from "../agentDispatch";
 import { usePackageAgents } from "../packageAgents";
 import { openFailure, openProject } from "../shell/openProject";
+import { WmMenuButton } from "../shell/WmNarrow";
 import { useStore } from "../store";
 import { NeedsSection } from "./NeedsSection";
 import { ReadState } from "./ReadState";
@@ -19,7 +20,10 @@ import { StatusLogo } from "./StatusLogo";
 import { cardSentence, greeting, homeLede, logoForStatus, stripBars } from "./homeView";
 import { useWorkRead } from "./useWorkRead";
 
-export function Home({ needs, onOpenNeedsPage }: {
+export function Home({ needs, onOpenNeedsPage, onOpenMenu, menuOpen = false }: {
+  /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
+  onOpenMenu?: () => void;
+  menuOpen?: boolean;
   /** The box's Needs-you read (App keeps it fresh for the sidebar too). */
   needs: AgentsRead<NeedsYou>;
   /** Today's Needs you page, for what the decision card can't answer. */
@@ -59,6 +63,7 @@ export function Home({ needs, onOpenNeedsPage }: {
   return (
     <div className="wm-screen" data-screen="wm-home">
       <div className="wm-top">
+        {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
         <b>Home</b>
       </div>
       <div className="wm-page">

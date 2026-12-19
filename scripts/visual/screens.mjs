@@ -1609,6 +1609,8 @@ const BASE_SCREENS = [
 // when the capture is dark, presses the mockup's own Dark button (it sets `color-scheme` itself). Layer 3 only (judgement): these rows have no recorded baseline until P11 (UI build plan §7).
 const WM_URL = "/app/index.html?demo&desktop&ui=wm";
 const WM_MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+/** A phone: under 760 px the sidebar is behind ≡ (plan row 27). */
+const WM_NARROW = { width: 390, height: 844 };
 const wmMockup = (route) => async (page) => {
   await page.evaluate((r) => { location.hash = r; }, route);
   if (await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)) {
@@ -1639,6 +1641,69 @@ const WM_SCREENS = [
     viewport: { width: DESKTOP_VIEWPORT.width, height: 1500 },
     surfacesClosed: [],
   },
+  {
+    id: "wm-home-narrow",
+    title: "Work modes — Home at 390 px, drawer closed: the ≡ in the top bar, one column, no sidebar",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.waitForSelector('.wm-top [aria-label="Menu"]', { state: "visible" });
+      await page.waitForSelector('[data-testid="wm-decision"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: wmMockup("#home"),
+    viewport: WM_NARROW,
+    surfacesClosed: [],
+  },
+  {
+    id: "wm-home-narrow-drawer",
+    title: "Work modes — Home at 390 px with the drawer open (≡ pressed): the rail in a modal drawer over a dimmed page",
+    url: WM_URL,
+    ready: '[data-screen="session"]',
+    final: '[data-testid="wm-project-card"]',
+    actions: async (page) => {
+      await page.locator('.wm-top [aria-label="Menu"]').click();
+      await page.waitForSelector("dialog.wm-drawer[open]", { state: "visible" });
+      await page.waitForSelector('dialog.wm-drawer [data-testid="wm-rail-project"]', { state: "visible" });
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup("#home")(page);
+      await page.locator("#home [data-menu]").click();
+    },
+    viewport: WM_NARROW,
+    surfacesClosed: [],
+  },
+  // Home's states (round 9 §4): the demo box's `wmstate` and the mockup's State select
+  ...[
+    { state: "load", id: "wm-home-loading", title: "Work modes — Home Loading: the greeting and the circling loader under it, after 300 ms", wait: ".wm-loader" },
+    { state: "err", id: "wm-home-error", title: "Work modes — Home Error: one calm line, “Couldn’t load your projects.” and Retry", wait: ".wm-read-error" },
+    { state: "empty", id: "wm-home-empty", title: "Work modes — Home Empty: no Needs you and no Ready for you, only the project cards", wait: '[data-testid="wm-project-card"]' },
+  ].map(({ state, id, title, wait }) => ({
+    id,
+    title,
+    url: `${WM_URL}&wmstate=${state}`,
+    ready: '[data-screen="session"]',
+    final: wait,
+    actions: async (page) => {
+      await page.mouse.move(0, 0);
+    },
+    mockup: WM_MOCKUP,
+    mockupReady: "main.screen:not([hidden])",
+    mockupActions: async (page) => {
+      await wmMockup("#home")(page);
+      await page.selectOption("#mstate", state);
+    },
+    mockupRegion: "#home",
+    region: '[data-screen="wm-home"]',
+    viewport: DESKTOP_VIEWPORT,
+    surfacesClosed: [],
+  })),
   {
     id: "wm-sidebar",
     title: "Work modes — the sidebar: Home and Manta, projects with status logo, needs (blue) and ready (green), Team, Schedules, Settings",

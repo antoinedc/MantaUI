@@ -23,6 +23,12 @@ const HOUR = 3_600_000;
 const NOW = DEMO_T0;
 const ago = (minutes: number) => NOW - minutes * MIN;
 
+/**
+ * `?wmstate=` shows Home's states of the round-9 mockup (its State select): `load` and `err` leave the reads Home asks for after the sidebar's first (a pending read, a read that fails), `empty`
+ * has nothing waiting and nothing ready. Anything else is the live Envie state.
+ */
+export const WM_STATE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmstate")) || "";
+
 const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-opus-5-5", astra: "openai/gpt-6.2-astra", sol: "openai/gpt-6.2-sol" } as const;
 
 // ---- projects --------------------------------------------------------------------------------------------------------------------------------------------
@@ -65,7 +71,7 @@ const ARTIFACT_SEEDS: ArtifactSeed[] = [
 
 const nameOf = (slug: string) => PROJECTS.find((p) => p.slug === slug)?.name ?? slug;
 const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
-const isReady = (a: ArtifactSeed) => !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
+const isReady = (a: ArtifactSeed) => WM_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
   const { seen: _seen, body: _body, availability: _availability, ...rest } = a;
@@ -208,7 +214,18 @@ const workCounts = async (): Promise<WorkCounts> => ({
   projects: Object.fromEntries(PROJECTS.map((p) => [p.slug, { status: statusBlockOf(p).state as WorkStatusState, needs: p.needs, ready: readyOf(p.slug), running: p.running }])),
 });
 
-const workHome = async (): Promise<WorkHome> => ({
+if (WM_STATE === "empty") for (const p of PROJECTS) p.needs = 0;
+
+// the sidebar reads Home's projects first (its effect runs before Home's); the Loading and Error states are about the reads after it
+let homeReads = 0;
+const homeState = async (): Promise<void> => {
+  if (WM_STATE !== "load" && WM_STATE !== "err") return;
+  if (++homeReads <= 1) return;
+  if (WM_STATE === "load") await new Promise<never>(() => {});
+  throw new Error("Couldn't load your projects. Try again");
+};
+
+const workHome = async (): Promise<WorkHome> => (await homeState(), {
   version,
   box: { needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, facts: {
     running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, failedOpen: 0, waits: [], nextUp: null } },
@@ -292,7 +309,7 @@ const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }
   if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
   return {
     row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null,
-    ...(a.kind === "file" ? { file: { sessionId: "ses_demo_envie", name: a.title.replace(/[^\w.-]+/g, "-").toLowerCase() + ".zip", mime: "application/zip" } } : {}),
+    ...(a.kind === "file" ? (() => { const name = a.title.replace(/[^\w.-]+/g, "-").toLowerCase() + ".zip"; return { file: { sessionId: "ses_demo_envie", name, mime: "application/zip", path: `/home/demo/.manta-outbox/ses_demo_envie/${name}` } }; })() : {}),
   };
 };
 
@@ -341,7 +358,7 @@ const settled = new Set<string>();
 export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> = {
   agentsNeedsYou: async () => {
     const all = wmNeeds();
-    const questions = all.questions.filter((q) => !settled.has(q.id));
+    const questions = WM_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
     return { ...all, questions, count: questions.length };
   },
   agentsQuestionAnswer: async ({ id }) => {

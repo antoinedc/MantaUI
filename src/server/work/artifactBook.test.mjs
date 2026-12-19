@@ -255,7 +255,8 @@ test("get returns the row, a text body and availability; markSeen marks it", asy
     const file = fx.book.record(input({ kind: "file", payload: { path: join(dir, "nope.bin"), name: "nope.bin" }, sessionId: "ses_1" })).row;
     const f = await fx.book.get({ id: file.id });
     assert.equal(f.availability, "missing");
-    assert.deepEqual(f.file, { sessionId: "ses_1", name: "nope.bin", mime: null });
+    // the download route's path comes from the box's own record: the client never builds it
+    assert.deepEqual(f.file, { sessionId: "ses_1", name: "nope.bin", mime: null, path: join(dir, "nope.bin") });
     await assert.rejects(fx.book.get({ id: "art_00000000-0000-0000-0000-000000000000" }), { code: "not_found" });
   } finally { fx.close(); }
 });

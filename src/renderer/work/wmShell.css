@@ -327,3 +327,76 @@ button.wm-adis:focus-visible { outline: 2px solid var(--accent); outline-offset:
   .wm-done-row { animation: wm-fadein 0.35s var(--ease-out); }
   @keyframes wm-fadein { from { opacity: 0; transform: translateY(-3px); } }
 }
+
+/* ---- the narrow layout: ≡ and the drawer (shell/WmNarrow.tsx; plan row 27, guide `navigation-drawer`) ---------------------------------------------------- */
+.wm-menu-btn {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--tx2);
+  cursor: pointer;
+}
+.wm-menu-btn:hover { background: var(--hover); color: var(--tx1); }
+.wm-menu-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wm-narrow-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--canvas);
+}
+dialog.wm-drawer {
+  margin: 0;
+  padding: 0;
+  inset: 0 auto 0 0;
+  width: min(20em, 80dvw);
+  height: 100dvh;
+  max-height: 100dvh;
+  border: 0;
+  background: var(--sunk);
+  color: var(--tx1);
+  box-shadow: 20px 0 40px -20px rgb(0 0 0 / 0.4);
+  overflow: hidden;
+}
+dialog.wm-drawer:modal { overscroll-behavior: contain; }
+dialog.wm-drawer::backdrop { background: rgb(13 20 35 / 0.45); overscroll-behavior: contain; }
+.wm-drawer-body { position: relative; display: flex; flex-direction: column; height: 100%; padding-top: 12px; }
+.wm-drawer-x {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--tx3);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.wm-drawer-x:hover { background: var(--hover); color: var(--tx1); }
+.wm-drawer-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Slide in from the left; out the same way (guide `animate-to-from-top-layer`). Only where motion is allowed: under reduced motion it simply appears. */
+@media (prefers-reduced-motion: no-preference) {
+  dialog.wm-drawer {
+    opacity: 0;
+    transform: translateX(-24px);
+    transition: opacity 0.26s var(--ease-out), transform 0.26s var(--ease-out), display 0.26s, overlay 0.26s;
+    transition-behavior: allow-discrete;
+  }
+  dialog.wm-drawer[open] { opacity: 1; transform: none; }
+  @starting-style { dialog.wm-drawer[open] { opacity: 0; transform: translateX(-24px); } }
+  dialog.wm-drawer::backdrop { opacity: 0; transition: opacity 0.26s var(--ease-out), display 0.26s, overlay 0.26s; transition-behavior: allow-discrete; }
+  dialog.wm-drawer[open]::backdrop { opacity: 1; }
+  @starting-style { dialog.wm-drawer[open]::backdrop { opacity: 0; } }
+}
