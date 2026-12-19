@@ -108,6 +108,19 @@ test("A1.1 the branch of the folder a run starts from belongs to an earlier run 
   assert.deepEqual([howOf(w, lead), w.rows().at(-1).from_branch], ["branch", "job/fix-the-table"]);
 });
 
+test("a run whose title is longer than 70 characters files an item with a title cut at a word boundary and the full title in its why; the item is still shared by launches of the same title", async (t) => {
+  const w = runWorld(t);
+  const full = "Fix the table that lists every task of the project when more than fifty are open";
+  const a = await w.bind(w.job({ title: full }));
+  const row = w.item(a.item.id);
+  assert.equal(row.title, "Fix the table that lists every task of the project when more than…");
+  assert.ok(row.title.length <= 70);
+  assert.equal(row.why, `Filed for a task started without an item (Dev) (Full title: ${full})`);
+  assert.equal(w.events(row.id, "created")[0].data.title, row.title);
+  const b = await w.bind(w.job({ title: full }));
+  assert.equal(b.item.id, a.item.id, "the dedupe key is the full title's");
+});
+
 test("A1.2 the order holds when the rules disagree: dispatch > named > continues > branch > filing", async (t) => {
   const w = runWorld(t);
   const named = await w.file("Named");

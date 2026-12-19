@@ -151,7 +151,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
         } else {
           const filed = seam.insertItem({ project: p.project, title: p.file.title, why: p.file.why, filerKind: "box", filerId: "launch", key: p.file.key, suggested: { labels: [], priority: null } });
           itemId = filed.id;
-          seam.event(itemId, "created", LAUNCH_ACTOR, { title: p.file.title, why: p.file.why, suggested: { labels: [], priority: null }, parent: null, notBefore: null });
+          seam.event(itemId, "created", LAUNCH_ACTOR, { title: filed.title, why: filed.why, suggested: { labels: [], priority: null }, parent: null, notBefore: null });
         }
       }
       const inserted = run(SQL.insertRun, ...runValues(job, p, itemId));
