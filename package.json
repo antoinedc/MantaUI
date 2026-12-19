@@ -36,6 +36,7 @@
     "visual:wm-project": "npm run build && node scripts/visual/wm-project.mjs",
     "visual:wm-artifacts": "npm run build && node scripts/visual/wm-artifacts.mjs",
     "visual:wm-notify": "npm run build && node scripts/visual/wm-notify.mjs",
+    "visual:wm-sessions": "npm run build && node scripts/visual/wm-sessions.mjs",
     "routing:deck": "node scripts/routing/deck-a.mjs",
     "lint": "eslint ."
   },

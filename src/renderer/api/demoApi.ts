@@ -40,6 +40,7 @@ import { demoArtifactsList } from "./demoArtifacts.js";
 import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
+import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
 import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
@@ -405,7 +406,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : IS_WORKSPACES ? workspacesProjects(WORKSPACES_VARIANT) : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : IS_TOPICS ? topicsProjects : IS_WORKSPACES ? workspacesProjects(WORKSPACES_VARIANT) : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -483,7 +484,9 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
 };
 
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  IS_WORKCHAT
+  WM_SESSIONS && demoSessionMessages(sessionId)
+    ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(demoSessionMessages(sessionId)!))
+    : IS_WORKCHAT
     ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(workChatTranscript()))
     : IS_BGMSG
     ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(bgMessagesTranscript(BGMSG_VARIANT)))
@@ -533,10 +536,10 @@ const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
 // carries `time.updated` for each session; the renderer stamps that onto
 // the sidebar's age label so even idle windows show a sensible elapsed.
 const opencodeListSessions = (_directory?: string): Promise<typeof demoState.sessions> =>
-  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : IS_TOPICS ? topicsSessionList : demoState.sessions);
+  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : IS_TOPICS ? topicsSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
-  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : demoState.models);
+  Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : WM_SESSIONS ? [...demoState.models, ...demoWmModels] : demoState.models);
 
 const opencodeDefaultModel = (): Promise<{ providerID: string; modelID: string } | null> =>
   Promise.resolve(demoState.config.defaultModel ?? null);
@@ -802,6 +805,8 @@ export const explicitMethods = {
   ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("ui") === "wm" ? demoWmNeedsApi : {}),
   // the work-modes Team and agent pages (`&wmteam`): the mockup's team, its running counts and the Architect's proposal
   ...(WM_TEAM ? demoWmTeamApi : {}),
+  // the work-modes Sessions tab (`&wmsessions`): the mockup's Envie sessions, the agent session's steps and a terminal
+  ...(WM_SESSIONS ? demoWmSessionsApi : {}),
   // the work-modes Schedules (`&wmschedules`): the mockup's thirteen schedules, three of them failed
   ...(WM_SCHEDULES ? demoWmSchedulesApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),

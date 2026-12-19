@@ -5,9 +5,10 @@ export function installDialogShim(): void {
   proto.showModal = function (this: HTMLDialogElement) {
     this.setAttribute("open", "");
   };
-  proto.close = function (this: HTMLDialogElement) {
+  proto.close = function (this: HTMLDialogElement, value?: string) {
     if (!this.hasAttribute("open")) return;
     this.removeAttribute("open");
+    if (value !== undefined) this.returnValue = value;
     this.dispatchEvent(new Event("close"));
   };
 }

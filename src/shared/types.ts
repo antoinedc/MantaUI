@@ -4521,6 +4521,8 @@ export interface TaskQuestion {
   settled?: { by: "manta"; choice: string | null; kind: string; level: "auto" | "tell" | "tracker"; why: string; at: number }; // when state is "settled"
   delivering: { messageID: string; at: number } | null; // claim of an answer in flight
   error: string | null; // the last refusal, shown under the card
+  /** The key `needs:context` reads this question's context text with (W5b; added to the Needs-you read). Absent on an older box. */
+  contextKey?: string;
 }
 export interface TaskQuestionEvent {
   id: string;
@@ -4892,6 +4894,8 @@ export interface NeedsYouItemWait {
   surfacedAt?: number;
   /** How often the box re-checked the question and kept it (0..2). */
   refreshes?: number;
+  /** The key `needs:context` reads this question's context text with (W5b). Absent on an older box, and where nothing was raised for it. */
+  contextKey?: string;
 }
 /** Where an inline answer or dismissal goes (the box picks; the card words it). */
 export type ItemWaitRoute = "resume" | "manta-step" | "apply" | "sorter";
