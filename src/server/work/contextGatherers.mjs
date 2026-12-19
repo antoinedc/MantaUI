@@ -95,6 +95,14 @@ export function createContextReaders({ handle, jobOf = async () => null, questio
     return handle.all(SQL.naming, project, now - NAMING_WINDOW_MS, pattern).filter((m) => exact.test(m.text)).slice(0, NAMING_COUNT);
   }
 
+  /** A question of a task or a decision: the item its run belongs to (its events, linked items) and that item's request, when there is one. */
+  function addItem(parts, itemId) {
+    const item = itemId ? itemSources(itemId) : null;
+    if (item) { parts.blocks.push(...item.blocks); parts.sources.push(...item.sources); parts.seq = item.seq; }
+    const req = itemId ? requestOfItem(itemId) : null;
+    if (req) { parts.blocks.push(...req.blocks); parts.request = req.request; parts.sources.push(req.source); }
+  }
+
   const reportBlock = (text) => (text ? [{ label: "the task's final report", text, max: REPORT_MAX }] : []);
   const finish = (parts) => ({
     blocks: parts.blocks, sources: parts.sources, seq: parts.seq ?? undefined,
@@ -168,10 +176,7 @@ export function createContextReaders({ handle, jobOf = async () => null, questio
       sources: [{ kind: "question", ref: q.id, at: q.askedAt ?? null }], options: labelsOf(questions), agentOwn: oneLine(questions[0]?.question, OWN_WORDS_MAX),
     };
     const itemId = q.rootJobId ? itemOfRun(handle, q.jobId || q.rootJobId) : null;
-    const item = itemId ? itemSources(itemId) : null;
-    if (item) { parts.blocks.push(...item.blocks); parts.sources.push(...item.sources); parts.seq = item.seq; }
-    const req = itemId ? requestOfItem(itemId) : null;
-    if (req) { parts.blocks.push(...req.blocks); parts.request = req.request; parts.sources.push(req.source); }
+    addItem(parts, itemId);
     return finish(parts);
   }
 
@@ -186,10 +191,7 @@ export function createContextReaders({ handle, jobOf = async () => null, questio
       sources: [{ kind: "run-report", ref: jobId, at: job.finishedAt ?? null }], options: labelsOf(questions), agentOwn: oneLine(questions[0]?.question ?? report, OWN_WORDS_MAX),
     };
     const itemId = itemOfRun(handle, jobId);
-    const item = itemId ? itemSources(itemId) : null;
-    if (item) { parts.blocks.push(...item.blocks); parts.sources.push(...item.sources); parts.seq = item.seq; }
-    const req = itemId ? requestOfItem(itemId) : null;
-    if (req) { parts.blocks.push(...req.blocks); parts.request = req.request; parts.sources.push(req.source); }
+    addItem(parts, itemId);
     return finish(parts);
   }
 
