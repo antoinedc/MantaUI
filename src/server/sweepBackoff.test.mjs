@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { startPoller } from "./startPoller.mjs";
+import { PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { createForeignResumeWatch } from "./foreignResume.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
@@ -83,8 +84,12 @@ test("status reconcile: the periodic pass is skipped while the pool is queued (a
 test("index.mjs and delegate.mjs wire every sweep to the backoff", () => {
   const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
   const delegate = readFileSync(new URL("./delegate.mjs", import.meta.url), "utf8");
-  for (const label of ["seat-retry-sweep", "internal-sessions-prune", "missed-question-sweep", "status-reconcile", "foreign-resume", "chat-supervisor"]) {
+  for (const label of ["seat-retry-sweep", "internal-sessions-prune", "status-reconcile", "foreign-resume", "chat-supervisor"]) {
     assert.ok(index.includes(`backoffWhileOcQueued("${label}")`), `${label} in index.mjs`);
   }
-  for (const label of ["delegate-activity", "delegate-settle"]) assert.ok(delegate.includes(`backoffWhileOcQueued("${label}")`), `${label} in delegate.mjs`);
+  assert.ok(delegate.includes(`backoffWhileOcQueued("delegate-activity")`), "delegate-activity in delegate.mjs");
+  // the two sweeps that release work wait for a queue of more than 4, not the first waiting request
+  assert.ok(index.includes(`backoffWhileOcQueued("missed-question-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD })`), "missed-question-sweep");
+  assert.ok(delegate.includes(`backoffWhileOcQueued("delegate-settle", { threshold: PRIORITY_QUEUE_THRESHOLD })`), "delegate-settle");
+  assert.equal(PRIORITY_QUEUE_THRESHOLD, 4);
 });

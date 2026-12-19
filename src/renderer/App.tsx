@@ -45,7 +45,7 @@ import { SearchPalette } from "./SearchPalette";
 import { SETTING_SECTIONS, type SettingSectionId } from "../shared/settingsSchema";
 import { Onboarding } from "./Onboarding";
 import { NewSessionScreen } from "./NewSessionScreen";
-import { useStore, flatSessions, resolveSessionOwner } from "./store";
+import { useStore, flatSessions, resolveSessionOwner, installBackgroundSyncReset } from "./store";
 import { resolveTransportMode } from "../shared/transport.mjs";
 import { getMantaPreload } from "./preloadAccess";
 import { describe as describeConnection } from "../shared/net/state.js";
@@ -298,7 +298,11 @@ function Shell() {
   useEffect(() => {
     const bump = () => setApiGeneration((g) => g + 1);
     window.addEventListener("manta-api-installed", bump);
-    return () => window.removeEventListener("manta-api-installed", bump);
+    const offSyncReset = installBackgroundSyncReset(window); // a new transport: the background sync's "already read" memory is void
+    return () => {
+      window.removeEventListener("manta-api-installed", bump);
+      offSyncReset();
+    };
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Routines pane (spec §7): null = closed, else which page. Mutually exclusive with the Agents pane.

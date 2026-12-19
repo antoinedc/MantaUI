@@ -96,7 +96,7 @@ import {
 } from "./rpc.mjs";
 import { startStatusPoller } from "./status.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
-import { backoffWhileOcQueued } from "./ocBackoff.mjs";
+import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -3947,7 +3947,7 @@ const missedQuestions = createMissedQuestionSweep({
   },
   log: console,
 });
-startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false, skip: backoffWhileOcQueued("missed-question-sweep") });
+startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false, skip: backoffWhileOcQueued("missed-question-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD }) });
 // Level 1 of the chat supervision tree (spec 2026-12-17 §4.C, src/server/chatSupervisor.mjs): a lead chat whose last turn ended abnormally and that still
 // has work in flight is woken (1, 5, 30 min; at its own plan's reset) or reported once to the user's Manta conversation. Reads only what the box holds;
 // never calls a model, never picks one.

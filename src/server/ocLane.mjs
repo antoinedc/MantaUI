@@ -24,6 +24,17 @@ export const INTERACTIVE_CHANNELS = new Set([
   "opencode:question-reject",
 ]);
 
+/**
+ * Whether this call is a person's action. `opencode:permissions` / `opencode:questions` are also read by the app's own background sync
+ * (every chat session at start-up); that passes `{ background: true }` as the second argument and stays on the main pool, so a
+ * fan-out over hundreds of sessions can never fill the lane a click needs. Every other interactive channel is always a person's.
+ */
+export function isInteractiveCall(channel, args) {
+  if (!INTERACTIVE_CHANNELS.has(channel)) return false;
+  if (channel === "opencode:permissions" || channel === "opencode:questions") return !(args?.[1]?.background === true);
+  return true;
+}
+
 /** Run `fn` with every opencode request it makes (however deep) on the interactive lane. Returns what `fn` returns. */
 export function runInteractive(fn) {
   return lane.run("interactive", fn);

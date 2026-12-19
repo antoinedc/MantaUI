@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import * as oc from "./opencode.mjs";
-import { currentLane, INTERACTIVE_CHANNELS, runInteractive } from "./ocLane.mjs";
+import { currentLane, INTERACTIVE_CHANNELS, isInteractiveCall, runInteractive } from "./ocLane.mjs";
 import { dispatch } from "./rpc.mjs";
 import { backoffWhileOcQueued } from "./ocBackoff.mjs";
 
@@ -115,7 +115,7 @@ test("a sweep skips its tick while the main pool has a queue, logging one line; 
     const fillers = saturateMain(srv.base, 3);
     await sleep(100);
     assert.equal(skip(), true);
-    assert.deepEqual(lines, ["[backoff] missed-question-sweep: skipped this tick, 3 opencode requests queued in the main pool"]);
+    assert.deepEqual(lines, ["[backoff] missed-question-sweep: skipped this tick (1 in a row), 3 opencode requests queued in the main pool"]);
 
     // interactive traffic is not what a sweep waits for: a queue in the LANE alone does not skip it
     await drain(srv, fillers);
@@ -140,4 +140,21 @@ test("the rpc dispatcher puts exactly a person's send, answer, Stop and ask read
   assert.equal(seen["opencode:list-sessions"], "main");
   assert.equal(seen["agents:conversations"], "main");
   assert.equal(currentLane(), "main", "the lane does not leak out of the handler");
+});
+
+test("the app's background sync reads permissions and questions on the main pool: only a call without `background` takes the lane", async () => {
+  const seen = [];
+  const handlers = {
+    "opencode:permissions": async () => seen.push(currentLane()),
+    "opencode:questions": async () => seen.push(currentLane()),
+  };
+  for (const channel of Object.keys(handlers)) {
+    await dispatch(handlers, channel, ["ses_1"]); // a person looking at the chat
+    await dispatch(handlers, channel, ["ses_1", { background: true }]); // the start-up sync over every session
+    await dispatch(handlers, channel, ["ses_1", {}]);
+  }
+  assert.deepEqual(seen, ["interactive", "main", "interactive", "interactive", "main", "interactive"]);
+  // the flag means nothing on a channel that is always a person's action
+  assert.equal(isInteractiveCall("opencode:prompt", [{ sessionId: "s" }, { background: true }]), true);
+  assert.equal(isInteractiveCall("opencode:list-sessions", ["/x"]), false);
 });

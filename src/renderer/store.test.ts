@@ -4,7 +4,7 @@
 // writeSavedActiveSession). The rest of the file doesn't care — the nodenv
 // differences are confined to the persistence helpers' try/catch.
 import { describe, it, expect, beforeEach } from "vitest";
-import { forgetBackgroundSync, loadPersistedSnapshot, resolveSessionOwner, useStore } from "./store";
+import { forgetBackgroundSync, installBackgroundSyncReset, loadPersistedSnapshot, resolveSessionOwner, useStore } from "./store";
 import { writeSavedActiveSession } from "./chatShared";
 import type { AppConfig, Project } from "../shared/types";
 
@@ -762,6 +762,32 @@ describe("runBackgroundSync", () => {
     await useStore.getState().runBackgroundSync(); // nothing new: no reads at all
     expect(calls.q).toHaveLength(3);
     expect(calls.list).toHaveLength(3);
+  });
+
+  it("its permissions and questions reads are marked `background`, so the box keeps them off the interactive lane", async () => {
+    const seen: Array<[string, unknown]> = [];
+    const api = (globalThis as unknown as { window: { api: Record<string, unknown> } }).window.api;
+    api.opencodeQuestions = async (sid: string, opts: unknown) => (seen.push([`q:${sid}`, opts]), []);
+    api.opencodePermissions = async (sid: string, opts: unknown) => (seen.push([`p:${sid}`, opts]), []);
+    setWindows(win(0, "ses_a", "/a"));
+    await useStore.getState().runBackgroundSync();
+    expect(seen.sort()).toEqual([["p:ses_a", { background: true }], ["q:ses_a", { background: true }]]);
+  });
+
+  it("a new transport (the `manta-api-installed` event) clears the memory: the next sync reads every session again", async () => {
+    const target = new EventTarget();
+    const off = installBackgroundSyncReset(target);
+    setWindows(win(0, "ses_a", "/a"));
+    await useStore.getState().runBackgroundSync();
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q).toEqual(["ses_a"]); // read once
+    target.dispatchEvent(new Event("manta-api-installed"));
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q).toEqual(["ses_a", "ses_a"]);
+    off();
+    target.dispatchEvent(new Event("manta-api-installed"));
+    await useStore.getState().runBackgroundSync();
+    expect(calls.q).toEqual(["ses_a", "ses_a"]); // unsubscribed: no longer clears
   });
 
   it("a session whose read failed is read again by the next sync", async () => {

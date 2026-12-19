@@ -50,11 +50,17 @@ const OPENCODE_FANOUT_CONCURRENCY = 4;
 
 // The chat sessions a finished `runBackgroundSync` read to the end (attention replay AND last-message backfill). A later run reads
 // only the others: the key it runs on changes whenever a chat window appears or goes, and each change used to read every session
-// again (box saturation 2026-12-19, F2). A session id is the box's own, so another box's sessions are all new to it.
+// again (box saturation 2026-12-19, F2). Cleared when a new transport is installed (`installBackgroundSyncReset`).
 const syncedSessions = new Set<string>();
-/** For tests: start with nothing read. */
+/** Start with nothing read (a new transport, or a test). */
 export function forgetBackgroundSync(): void {
   syncedSessions.clear();
+}
+/** Forget what was read whenever a new transport is installed (another box, or a reconnect): the next run reads every session again.
+ *  `target` is the window; returns the unsubscribe. */
+export function installBackgroundSyncReset(target: EventTarget): () => void {
+  target.addEventListener("manta-api-installed", forgetBackgroundSync);
+  return () => target.removeEventListener("manta-api-installed", forgetBackgroundSync);
 }
 // One run at a time; calls during a run share ONE trailing run (which then reads just what the first one did not).
 const backgroundSync = singleFlight(async (): Promise<void> => {
@@ -1645,8 +1651,9 @@ export const useStore = create<State>((set, get) => ({
             return [];
           };
           const [questions, permissions] = await Promise.all([
-            window.api.opencodeQuestions?.(sid).catch(failed) ?? [],
-            window.api.opencodePermissions?.(sid).catch(failed) ?? [],
+            // `background`: the app's own sync, read on the box's shared pool; only a person's action takes its interactive lane (F3)
+            window.api.opencodeQuestions?.(sid, { background: true }).catch(failed) ?? [],
+            window.api.opencodePermissions?.(sid, { background: true }).catch(failed) ?? [],
           ]);
           // Belt-and-braces: server-side listQuestions/listPermissions now
           // filters by sessionId, but defensively scope here too so the
