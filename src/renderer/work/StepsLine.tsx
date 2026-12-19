@@ -21,7 +21,8 @@ const ICONS: Record<string, LucideIcon> = {
   delegate: Rocket,
 };
 
-function Row({ row }: { row: StepRow }) {
+/** One step of the list (also the agent session view's, `AgentSessionView.tsx`). */
+export function StepItem({ row }: { row: StepRow }) {
   const Icon = ICONS[row.kind] ?? Wrench;
   const at = formatClockTime(row.at);
   return (
@@ -50,7 +51,7 @@ export const StepsLine = memo(function StepsLine({ steps }: { steps: StepsSummar
       <CardMount show={open} k={slot}>
         <ol className="wm-step-list" aria-label="Steps of this reply">
           {steps.rows.map((r) => (
-            <Row key={r.key} row={r} />
+            <StepItem key={r.key} row={r} />
           ))}
         </ol>
       </CardMount>

@@ -11,6 +11,7 @@
 @import "./work/wmProject.css";
 @import "./work/wmTeam.css";
 @import "./work/wmArtifacts.css";
+@import "./work/wmSessions.css";
 @import "./work/workConversation.css";
 
 @tailwind base;

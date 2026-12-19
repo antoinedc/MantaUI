@@ -126,7 +126,7 @@ describe("a project's page in App", () => {
     expect(q('[data-screen="wm-project"]')).not.toBeNull();
     expect(q('[data-testid="wm-project-bar"] b')!.textContent).toBe("Envie");
     expect(selectedTab()).toBe("Overview");
-    expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "File explorer"]);
+    expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "Sessions", "File explorer"]);
     expect(panelOf("chat-ses_envie").style.display).toBe("none");
     expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0); // the Overview opens no window
     expect(api.calls.workProject[0][0]).toEqual({ project: "envie" });
@@ -344,7 +344,7 @@ describe("a project's page in App", () => {
       expect(rail(/^Artifacts/)).toBeUndefined();
       await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
       await h!.flush();
-      expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "File explorer"]);
+      expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Sessions", "File explorer"]);
     });
 
     it("with the switch off there is no Artifacts row, no screen and no panel, and nothing is read", async () => {
