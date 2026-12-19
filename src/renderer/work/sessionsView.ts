@@ -25,7 +25,7 @@ export type WindowRow = {
 };
 
 /** What a window is: the box's own role when its tree names one, else what the window itself says (a chat holds a session, a job's window is a job's). null: not for this tab (a job, a subagent, a routine run, an agent's own conversation). */
-function roleOf(p: Project, w: TmuxWindow, nodes: ReadonlyArray<SessionTreeNode> | null): "chat" | "terminal" | null {
+function roleOf(w: TmuxWindow, nodes: ReadonlyArray<SessionTreeNode> | null): "chat" | "terminal" | null {
   const role = nodes?.find((n) => n.kind === "window" && n.windowIndex === w.index)?.role;
   if (role) return role === "chat" || role === "terminal" ? role : null;
   if (w.job) return null;
@@ -38,7 +38,7 @@ export function windowRows(p: Project | null | undefined, mainIndex: number | nu
   if (!p) return out;
   const nodes = projectTreeRoots(p)?.flatMap((r) => [r, ...flattenDescendants(r)]) ?? null;
   for (const w of p.windows) {
-    const role = roleOf(p, w, nodes);
+    const role = roleOf(w, nodes);
     if (!role) continue;
     const row: WindowRow = { windowIndex: w.index, sessionId: w.opencodeSessionId, name: w.name, path: w.paneCurrentPath || p.defaultCwd };
     if (role === "terminal") out.terminals.push(row);

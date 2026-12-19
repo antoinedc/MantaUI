@@ -35,10 +35,10 @@ describe("the Sessions tab", () => {
     endVisit("envie");
   });
 
-  const open = async (tasks: AgentsRead<FleetTasks>, overrides: Record<string, unknown> = {}, absent: string[] = []) => {
+  const open = async (tasks: AgentsRead<FleetTasks>, overrides: Record<string, unknown> = {}, absent: string[] = [], project = workspace()) => {
     ({ api } = installMockApi({ agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }), agentsList: () => Promise.resolve([]), ...overrides }, { absent }));
     act(() => {
-      useStore.setState({ projects: [workspace()] as never, refresh: (() => Promise.resolve()) as never });
+      useStore.setState({ projects: [project] as never, refresh: (() => Promise.resolve()) as never });
     });
     h = mount(<SessionsTab slug="envie" name="Envie" tasks={tasks} actions={acts} />);
     await h.flush();
@@ -86,8 +86,7 @@ describe("the Sessions tab", () => {
     });
 
     it("a group with nothing in it is not drawn: no agent sessions, no terminals", async () => {
-      act(() => void useStore.setState({ projects: [workspace({ windows: workspace().windows.slice(0, 2) })] as never }));
-      await open(read(fleet([])));
+      await open(read(fleet([])), {}, [], workspace({ windows: workspace().windows.slice(0, 2) }));
       expect(groups().map((g) => g[0])).toEqual(["Conversations"]);
     });
 
@@ -181,14 +180,15 @@ describe("the Sessions tab", () => {
   });
 
   it("E2 no polling: ten minutes on the tab ask the box for nothing more", async () => {
+    await open(read(fleet([runTask()])));
+    const calls = () => Object.values(api.calls).reduce((n, c) => n + c.length, 0);
+    const before = calls();
     vi.useFakeTimers();
     try {
-      await open(read(fleet([runTask()])));
-      const before = Object.values(api.calls).reduce((n, c) => n + c.length, 0);
       await act(async () => void (await vi.advanceTimersByTimeAsync(10 * 60_000)));
-      expect(Object.values(api.calls).reduce((n, c) => n + c.length, 0)).toBe(before);
     } finally {
       vi.useRealTimers();
     }
+    expect(calls()).toBe(before);
   });
 });

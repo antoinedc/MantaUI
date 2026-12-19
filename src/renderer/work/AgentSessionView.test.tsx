@@ -3,7 +3,7 @@
 // An agent's session, read-only (UI build plan P5: A5.2, A5.3, row 13): Manta's brief, then the steps; Task #n, Terminal and Stop in its bar; ONE input, "Tell Manta about #n…", which sends to the
 // PROJECT's conversation (never to the agent's session) with the task's number in the text, by the same rules as the Overview's box; Stop opens today's stop dialog.
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { act } from "react";
 import type { FleetTasks } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
@@ -30,16 +30,18 @@ const TRANSCRIPT = () => viewed([user("u1", "Send the weekly duplicate-merge num
 describe("an agent session view", () => {
   let h: Harness | null = null;
   let api: MockApi;
-  let onBack: ReturnType<typeof vi.fn>;
-  let onOpenTerminal: ReturnType<typeof vi.fn>;
-  let streamHint: ((ev: { sub: string; sessionId: string; payload: object }) => void) | null;
+  let onBack: Mock<() => void>;
+  let onOpenTerminal: Mock<(tmuxSession: string, windowIndex: number) => void>;
+  type Frame = { sub: string; sessionId: string; payload: object };
+  let streams: Array<(ev: Frame) => void>;
+  const frame = (f: Frame) => streams.forEach((cb) => cb(f));
 
   beforeEach(() => {
     resetStore();
     resetPackageAgentsForTest();
-    onBack = vi.fn();
-    onOpenTerminal = vi.fn();
-    streamHint = null;
+    onBack = vi.fn<() => void>();
+    onOpenTerminal = vi.fn<(tmuxSession: string, windowIndex: number) => void>();
+    streams = [];
     useStore.setState({ liveRunning: {} });
   });
   afterEach(() => {
@@ -59,8 +61,8 @@ describe("an agent session view", () => {
         opencodePrompt: () => Promise.resolve({}),
         delegateStop: () => Promise.resolve({ ok: true }),
         workItem: () => Promise.resolve(itemData()),
-        onStreamEvent: (cb: typeof streamHint) => {
-          streamHint = cb;
+        onStreamEvent: (cb: (ev: Frame) => void) => {
+          streams.push(cb);
           return () => {};
         },
         ...overrides,
@@ -275,10 +277,10 @@ describe("an agent session view", () => {
       vi.useFakeTimers();
       await act(async () => void (await vi.advanceTimersByTimeAsync(10 * 60_000)));
       expect(api.calls.opencodeMessages).toHaveLength(1);
-      await act(async () => streamHint?.({ sub: "toolRuns", sessionId: "ses_other", payload: {} })); // another session
+      await act(async () => frame({ sub: "toolRuns", sessionId: "ses_other", payload: {} })); // another session
       await act(async () => void (await vi.advanceTimersByTimeAsync(1500)));
       expect(api.calls.opencodeMessages).toHaveLength(1);
-      await act(async () => streamHint?.({ sub: "toolRuns", sessionId: "ses_210", payload: {} }));
+      await act(async () => frame({ sub: "toolRuns", sessionId: "ses_210", payload: {} }));
       await act(async () => void (await vi.advanceTimersByTimeAsync(1500)));
       expect(api.calls.opencodeMessages).toHaveLength(2);
     });
