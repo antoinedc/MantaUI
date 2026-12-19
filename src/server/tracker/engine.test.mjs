@@ -135,7 +135,8 @@ test("a long title is cut to 70 characters at filing, the full text is kept in t
   const again = await w.engine.file(you, { title: full, why: "Because they keep failing" });
   assert.equal(again.deduped, true, "the dedupe key is the full title's");
   const short = await w.engine.file(you, { title: "A short one", why: "because" });
-  assert.deepEqual(sql(w, "SELECT title, why FROM item WHERE id=?", short.item.id), { title: "A short one", why: "because" }, "a short title and its why are untouched");
+  const kept = sql(w, "SELECT title, why FROM item WHERE id=?", short.item.id);
+  assert.deepEqual([kept.title, kept.why], ["A short one", "because"], "a short title and its why are untouched");
 });
 
 test("an item filed with no project is stored unplaced and is placed by the user's side only", async (t) => {
