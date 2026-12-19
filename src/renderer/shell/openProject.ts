@@ -47,20 +47,27 @@ export async function openProject(slug: string): Promise<void> {
   notify();
 }
 
-/** The window of the conversation `sessionId` (a message of it started a task): selected as the project's. Throws when it is not open any more. */
-export async function openSessionWindow(slug: string, sessionId: string): Promise<void> {
+/**
+ * The window of the conversation `sessionId` (a message of it started a task), selected. Returns whether it is the project's own conversation (the one the box names for it): only then is it
+ * remembered as the project's, so the project's page stays over it; another conversation closes the page like any window selected from outside. Throws when the conversation is not open any
+ * more, or when the box can't name the project's own.
+ */
+export async function openSessionWindow(slug: string, sessionId: string): Promise<{ own: boolean }> {
   await useStore.getState().refresh();
   const owner = resolveSessionOwner(useStore.getState().projects, sessionId);
   if (!owner) throw new Error("that conversation isn’t open any more");
+  const mine = await window.api.agentsOpenProjectChat({ project: slug });
+  const own = mine.tmuxSession === owner.tmuxSession && mine.windowIndex === owner.windowIndex;
   const before = opened;
-  opened = { slug, tmuxSession: owner.tmuxSession, windowIndex: owner.windowIndex };
+  if (own) opened = { slug, tmuxSession: owner.tmuxSession, windowIndex: owner.windowIndex };
   try {
     await useStore.getState().activateWindow(owner.tmuxSession, owner.windowIndex);
   } catch (e) {
     opened = before;
     throw e;
   }
-  notify();
+  if (own) notify();
+  return { own };
 }
 
 /** Manta's own conversation: its newest, or a first one (the lead's row of today's Agents section does the same). */

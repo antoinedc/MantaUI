@@ -18,6 +18,8 @@ import { installDialogShim } from "./dialogShim";
 import { LOADER_DELAY_MS } from "./DelayedLoader";
 import { art, facts, needsData, question } from "./homeFixtures";
 import { Overview, LOOKED_AFTER_MS } from "./Overview";
+import { resetInstructDrafts } from "./instructDraft";
+import { endVisit } from "./projectVisit";
 import { EARLIER, activity, ago, itemData, nowRow, projectData, status } from "./projectFixtures";
 import { WorkTaskPanel } from "./TaskPanel";
 import { closeWorkItem } from "./taskPanelStore";
@@ -50,6 +52,8 @@ describe("Overview", () => {
     h = null;
     closeWorkItem();
     vi.useRealTimers();
+    endVisit("envie");
+    resetInstructDrafts();
   });
 
   const open = async (overrides: Record<string, unknown> = {}, { needs = needsData(), absent = [] as string[] } = {}) => {
@@ -256,6 +260,30 @@ describe("Overview", () => {
       expect(q('[data-testid="wm-earlier-l1"]')!.textContent).toBe(before);
     });
 
+    it("the visit is the project's page, not the tab: coming back to the Overview from its Conversation tab keeps the boundary and marks nothing twice; leaving the page starts a new visit", async () => {
+      fakeTime();
+      let earlier: WorkProject["earlier"] = EARLIER;
+      const read = { workProject: () => Promise.resolve(projectData({ earlier })) };
+      await open(read);
+      const before = q('[data-testid="wm-earlier-l1"]')!.textContent;
+      await tick(LOOKED_AFTER_MS + 100);
+      expect(looked).toHaveBeenCalledTimes(1);
+      h!.unmount(); // the Conversation tab: the Overview is not drawn
+      h = null;
+      earlier = { ...EARLIER, since: ago(1), counts: { shipped: 1, checks: 0, decisions: 0, failed: 0, failedThenPassed: 0 }, names: { kind: "shipped", items: [], more: 0 }, total: 1 };
+      await open(read); // back on the Overview
+      expect(q('[data-testid="wm-earlier-l1"]')!.textContent).toBe(before);
+      await tick(LOOKED_AFTER_MS + 100);
+      expect(looked).toHaveBeenCalledTimes(1);
+      h!.unmount();
+      h = null;
+      endVisit("envie"); // the project's page was left
+      await open(read);
+      expect(q('[data-testid="wm-earlier-l1"]')!.textContent).not.toBe(before);
+      await tick(LOOKED_AFTER_MS + 100);
+      expect(looked).toHaveBeenCalledTimes(2);
+    });
+
     it("a mark the box did not take is a warning, not a broken page", async () => {
       fakeTime();
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -281,6 +309,18 @@ describe("Overview", () => {
       expect(rule.querySelector("tr[data-matched] td:last-child")!.textContent).toContain("✓");
       expect(rule.textContent).toContain("The first row that matches wins.");
       act(() => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+      expect(rule.hasAttribute("hidden")).toBe(true);
+    });
+
+    it("where the browser has no popover, a press outside the panel closes it (as its own text says), and a press inside or on the pill does not", async () => {
+      await open();
+      const rule = q('[data-testid="wm-rule"]')!;
+      await press(q(".wm-pillbtn")!);
+      expect(rule.hasAttribute("hidden")).toBe(false);
+      act(() => void rule.querySelector("td")!.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+      expect(rule.hasAttribute("hidden")).toBe(false);
+      expect(rule.textContent).toContain("Press Esc or click outside it to close.");
+      act(() => void document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
       expect(rule.hasAttribute("hidden")).toBe(true);
     });
   });

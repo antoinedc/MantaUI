@@ -10,6 +10,7 @@ import { errText } from "../agents/agentsView";
 import { setExpanded, setRightPanel, setTreeOpen } from "../explorer/explorerStore";
 import { useStore } from "../store";
 import { useWorkRead } from "../work/useWorkRead";
+import { endVisit } from "../work/projectVisit";
 import { requestShowWhere } from "../work/showWhere";
 import { openFailure, openProject, openSessionWindow, projectWindowIsActive } from "./openProject";
 import type { ProjectTab, WmView } from "./wmView";
@@ -66,14 +67,23 @@ export function useWmProject({ wm, wmView, setWmView, blocked, activeChatSession
     return () => setRightPanel(filesSession, "none");
   }, [filesSession]);
 
+  // the page is over until it is left: what a visit holds (`projectVisit.ts`) goes with it
+  useEffect(() => {
+    if (!slug) return;
+    return () => endVisit(slug);
+  }, [slug]);
+
+  // A task started in the project's own conversation shows it under the project's Conversation tab. One that started in another conversation (a chat the person opened) is not the project's
+  // Conversation: its window is selected and the project's page closes, as it does for any window chosen from outside.
   const showWhere = useCallback(
     async (project: string, from: { sessionId: string; messageId: string }) => {
+      let own: boolean;
       try {
-        await openSessionWindow(project, from.sessionId);
+        ({ own } = await openSessionWindow(project, from.sessionId));
       } catch (e) {
         throw new Error(`Couldn’t open the conversation: ${errText(e).replace(/[.\s]+$/, "")}.`);
       }
-      setWmView({ page: "project", slug: project, tab: "conversation" });
+      setWmView(own ? { page: "project", slug: project, tab: "conversation" } : null);
       requestShowWhere(from);
     },
     [setWmView],

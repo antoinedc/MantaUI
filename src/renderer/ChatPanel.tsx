@@ -126,7 +126,7 @@ import { UPDATE_BOX_NOTE_TEXT } from "./components/UpdateBoxNote";
 import type { RowLocation } from "./toolActivity";
 import type { OpencodeInboxItem, ScheduledJob, VoiceNoteRecord } from "../shared/types";
 import { planBusySend, shouldClearDraft } from "./inboxState";
-import { sendWithRetry, transientSendFailureCopy } from "./sendRetry";
+import { mintMessageId, sendWithRetry, transientSendFailureCopy } from "./sendRetry";
 import { pickAgentDispatch } from "./agentDispatch";
 import { usePackageAgents } from "./packageAgents";
 import { useAgentConversation } from "./useAgentConversation";
@@ -249,7 +249,6 @@ const IDLE_SEND_HIDE_MS = 5000;
 const SENT_ROW_LINGER_MS = 1500;
 /** After an idle send's request returns, how long new inbox items still count as that send's. */
 const IDLE_SEND_SETTLE_MS = 3000;
-const mintMessageId = () => `msg_${crypto.randomUUID().replaceAll("-", "")}`;
 
 const EMPTY_CONTEXT_BREAKDOWN: ContextBreakdown = {
   freshInput: 0, cacheRead: 0, cacheWrite: 0, totalInput: 0, pct: null, hasLimit: false, segments: [],

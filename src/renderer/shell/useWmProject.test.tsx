@@ -16,8 +16,10 @@ const PROJECTS = [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 0,
 
 let hook: ReturnType<typeof useWmProject>;
 let seen: ReturnType<typeof useShowWhere>;
+let moveTo: (v: WmView) => void;
 function Probe({ initial, wm = true }: { initial: WmView; wm?: boolean }) {
   const [view, setView] = useState<WmView>(initial);
+  moveTo = setView;
   hook = useWmProject({ wm, wmView: view, setWmView: setView, blocked: false, activeChatSessionId: null });
   seen = useShowWhere("ses_reader");
   return <span data-testid="v">{JSON.stringify(view)}</span>;
@@ -33,7 +35,7 @@ describe("the project page's windows", () => {
     resetStore();
     activate.mockClear();
     useStore.setState({ projects: PROJECTS, activeProjectName: "envie", activeWindowByProject: { envie: 0 }, refresh: (() => Promise.resolve()) as never, activateWindow: activate as never });
-    installMockApi({ workHome: () => Promise.resolve({ version: 1, box: { needs: 0, ready: 0, facts: {} }, projects: [{ slug: "envie", name: "Envie", status: "quiet", facts: {}, strip: [] }] }) });
+    installMockApi({ agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }), workHome: () => Promise.resolve({ version: 1, box: { needs: 0, ready: 0, facts: {} }, projects: [{ slug: "envie", name: "Envie", status: "quiet", facts: {}, strip: [] }] }) });
   });
   afterEach(() => {
     h?.unmount();
@@ -41,15 +43,22 @@ describe("the project page's windows", () => {
   });
   const view = () => JSON.parse(h!.container.querySelector('[data-testid="v"]')!.textContent!);
 
-  it("openSessionWindow selects the window of that conversation and remembers it as the project's; a conversation that is gone is an error and moves nothing", async () => {
-    await openSessionWindow("envie", "ses_reader");
+  it("openSessionWindow selects the window of that conversation and says whether it is the project's own; only the project's own is remembered as the project's", async () => {
+    expect(await openSessionWindow("envie", "ses_reader")).toEqual({ own: false }); // a chat the person opened
     expect(activate).toHaveBeenCalledWith("envie", 4);
+    expect(projectWindowIsActive("envie")).toBe(false);
+    expect(await openSessionWindow("envie", "ses_main")).toEqual({ own: true }); // the one the box names for the project
+    expect(activate).toHaveBeenLastCalledWith("envie", 0);
     expect(projectWindowIsActive("envie")).toBe(true);
     expect(projectWindowIsActive("ronda")).toBe(false);
-    activate.mockClear();
+  });
+
+  it("a conversation that is gone is an error and moves nothing; so is a box that can't name the project's own", async () => {
     await expect(openSessionWindow("envie", "ses_gone")).rejects.toThrow("that conversation isn’t open any more");
     expect(activate).not.toHaveBeenCalled();
-    expect(projectWindowIsActive("envie")).toBe(true); // still the last good one
+    installMockApi({ agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn't be found")) });
+    await expect(openSessionWindow("envie", "ses_main")).rejects.toThrow("its folder couldn't be found");
+    expect(activate).not.toHaveBeenCalled();
   });
 
   it("the page is kept when the selected window is the project's own, and closed when it is another one", async () => {
@@ -63,13 +72,22 @@ describe("the project page's windows", () => {
     expect(keepWmView(page)).toBeNull(); // another window of the project is on screen now
   });
 
-  it("Show where it started: the conversation's window is selected, the page goes to its Conversation tab and the message is published for the transcript", async () => {
+  it("Show where it started, from the project's own conversation: its window is selected, the page goes to its Conversation tab and the message is published for the transcript", async () => {
     h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "overview" }} />);
+    await h.flush();
+    await act(async () => hook.showWhere("envie", { sessionId: "ses_main", messageId: "msg_9" }));
+    expect(activate).toHaveBeenCalledWith("envie", 0);
+    expect(view()).toEqual({ page: "project", slug: "envie", tab: "conversation" });
+    expect(seen).toBeNull(); // published for ses_main, which this probe doesn't watch
+  });
+
+  it("from a conversation that is not the project's (a chat the person opened) its window is selected and the project's page closes: that is not the Conversation tab", async () => {
+    h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "conversation" }} />);
     await h.flush();
     await act(async () => hook.showWhere("envie", { sessionId: "ses_reader", messageId: "msg_9" }));
     expect(activate).toHaveBeenCalledWith("envie", 4);
-    expect(view()).toEqual({ page: "project", slug: "envie", tab: "conversation" });
-    expect(seen).toMatchObject({ sessionId: "ses_reader", messageId: "msg_9" });
+    expect(view()).toBeNull();
+    expect(seen).toMatchObject({ sessionId: "ses_reader", messageId: "msg_9" }); // the transcript still has the message to show
   });
 
   it("a conversation that can't be opened throws the sentence and leaves the page where it was", async () => {
@@ -77,6 +95,19 @@ describe("the project page's windows", () => {
     await h.flush();
     await expect(act(async () => hook.showWhere("envie", { sessionId: "ses_gone", messageId: "msg_9" }))).rejects.toThrow("Couldn’t open the conversation: that conversation isn’t open any more.");
     expect(view().tab).toBe("overview");
+  });
+
+  it("leaving the project's page ends its visit (what the Overview holds for it); moving between its tabs does not", async () => {
+    const { visitOf } = await import("../work/projectVisit");
+    h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "overview" }} />);
+    await h.flush();
+    const visit = visitOf("envie");
+    visit.lookedSent = true;
+    act(() => moveTo({ page: "project", slug: "envie", tab: "conversation" }));
+    expect(visitOf("envie")).toBe(visit); // the same page, another tab
+    h.unmount();
+    h = null;
+    expect(visitOf("envie")).not.toBe(visit); // the page was left
   });
 
   it("the switch comes on after the first render (the box's capabilities arrive): the name is read then, not never", async () => {

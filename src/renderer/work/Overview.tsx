@@ -3,9 +3,9 @@
 // not drawn; loading is the delayed loader under the title; a read that fails is one calm line with Retry, the title kept.
 //
 // `work:looked`: once the page has been on screen for about two seconds the project is marked as looked at. Earlier keeps the boundary it had when the visit began (the box moves its
-// own as soon as the mark is written).
+// own as soon as the mark is written), for as long as the project's page stays open: switching its tab does not start a new visit.
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import type { NeedsYou } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { nowMs } from "../clock";
@@ -17,6 +17,7 @@ import { NeedsSection } from "./NeedsSection";
 import { ReadState } from "./ReadState";
 import { ReadySection } from "./ReadySection";
 import { StatusPill } from "./StatusPill";
+import { visitOf } from "./projectVisit";
 import { TaskRefs } from "./TaskRefs";
 import { needsOfProject, statusSentence } from "./projectView";
 import { useWorkRead } from "./useWorkRead";
@@ -41,29 +42,28 @@ export function Overview({ slug, name, needs, onOpenNeedsPage }: {
   const lead = leadAgent(agents);
   const data = project.data;
 
-  // looked at: ~2 s after the page has something on screen, once per visit
-  const lookedSent = useRef(false);
+  // looked at: ~2 s after the page has something on screen, once per visit (the visit outlives the tab: `projectVisit.ts`)
+  const visit = visitOf(slug);
   const shown = data != null;
   useEffect(() => {
-    if (!shown || lookedSent.current) return;
+    if (!shown || visit.lookedSent) return;
     const t = setTimeout(() => {
-      lookedSent.current = true;
+      visit.lookedSent = true;
       // a bookkeeping write, not the person's action: nothing to tell them if the box didn't take it, so the next visit simply asks again
       window.api.workLooked({ project: slug, at: nowMs() }).catch((e: unknown) => console.warn("work:looked failed", e));
     }, LOOKED_AFTER_MS);
     return () => clearTimeout(t);
-  }, [shown, slug]);
+  }, [shown, slug, visit]);
 
-  // Earlier as the visit began: it follows the box until the mark is written, then stays
-  const boundary = useRef<{ earlier: NonNullable<typeof data>["earlier"] } | null>(null);
-  if (data && !lookedSent.current) boundary.current = { earlier: data.earlier };
-  const earlier = boundary.current ? boundary.current.earlier : (data?.earlier ?? null);
+  // Earlier as the visit began: it follows the box until the mark is written, then stays until the page is left
+  if (data && !visit.lookedSent) visit.earlier = data.earlier;
+  const earlier = visit.earlier !== undefined ? visit.earlier : (data?.earlier ?? null);
 
   const mine = needsOfProject(needs.data, slug);
   const mineRead: AgentsRead<NeedsYou> = { ...needs, data: mine };
 
   return (
-    <div className="wm-screen" data-screen="wm-project" role="tabpanel" aria-labelledby="wm-tab-overview">
+    <div className="wm-screen" data-screen="wm-project">
       <div className="wm-page">
         <div className="wm-titlerow">
           <h1>{name}</h1>

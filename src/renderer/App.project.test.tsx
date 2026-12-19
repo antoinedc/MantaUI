@@ -11,6 +11,8 @@ import { resetPackageAgentsForTest } from "./packageAgents";
 import { clearSwitch, installWithSwitch } from "./work/conversationTestSupport";
 import { installDialogShim } from "./work/dialogShim";
 import { closeWorkItem } from "./work/taskPanelStore";
+import { resetInstructDrafts } from "./work/instructDraft";
+import { endVisit } from "./work/projectVisit";
 import { countsData, homeData } from "./work/homeFixtures";
 import { itemData, projectData } from "./work/projectFixtures";
 
@@ -47,8 +49,9 @@ describe("a project's page in App", () => {
   let api: MockApi;
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
   const press = (b: HTMLElement | null) => act(async () => void b!.click());
-  const tab = (name: string) => [...h!.container.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent === name)!;
-  const selectedTab = () => [...h!.container.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.getAttribute("aria-selected") === "true")?.textContent ?? null;
+  const views = () => [...h!.container.querySelectorAll<HTMLElement>('nav[aria-label="Project view"] button')];
+  const tab = (name: string) => views().find((t) => t.textContent === name)!;
+  const selectedTab = () => views().find((t) => t.getAttribute("aria-current") === "page")?.textContent ?? null;
   /** The always-mounted wrapper App puts around a pane: its display says whether the pane is on screen. */
   const panelOf = (testid: string) => q(`[data-testid="${testid}"]`)!.closest<HTMLElement>("div.absolute.inset-0")!;
 
@@ -107,6 +110,8 @@ describe("a project's page in App", () => {
     h?.unmount();
     h = null;
     closeWorkItem();
+    endVisit("envie");
+    resetInstructDrafts();
     clearSwitch();
     vi.restoreAllMocks();
   });
@@ -119,7 +124,7 @@ describe("a project's page in App", () => {
     expect(q('[data-screen="wm-project"]')).not.toBeNull();
     expect(q('[data-testid="wm-project-bar"] b')!.textContent).toBe("Envie");
     expect(selectedTab()).toBe("Overview");
-    expect(["Overview", "Conversation", "File explorer"]).toEqual([...h!.container.querySelectorAll('[role="tab"]')].map((t) => t.textContent));
+    expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "File explorer"]);
     expect(panelOf("chat-ses_envie").style.display).toBe("none");
     expect(api.calls.agentsOpenProjectChat ?? []).toHaveLength(0); // the Overview opens no window
     expect(api.calls.workProject[0][0]).toEqual({ project: "envie" });
@@ -156,6 +161,34 @@ describe("a project's page in App", () => {
     await press(tab("Conversation"));
     await h!.flush();
     expect((q('[data-testid="draft-ses_envie"]') as HTMLTextAreaElement).value).toBe("a half-written message");
+  });
+
+  it("what was typed in the instruct box is still there after another tab, Home, or another project", async () => {
+    await mountApp();
+    const typeInto = (text: string) =>
+      act(() => {
+        const input = q('[data-testid="wm-instruct"] input') as HTMLInputElement;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const typed = () => (q('[data-testid="wm-instruct"] input') as HTMLInputElement | null)?.value ?? null;
+    await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
+    await h!.flush();
+    typeInto("tell Manta to move the waiting tasks to Sonnet");
+    await press(tab("Conversation"));
+    await h!.flush();
+    expect(typed()).toBeNull(); // the Overview (and its box) is not drawn on the Conversation tab
+    await press(tab("Overview"));
+    await h!.flush();
+    expect(typed()).toBe("tell Manta to move the waiting tasks to Sonnet");
+    await press([...h!.container.querySelectorAll<HTMLElement>("nav button")].find((b) => /^Home/.test(b.textContent ?? ""))!);
+    await h!.flush();
+    await press(q('[data-testid="wm-rail-project"][data-slug="leasebot"]'));
+    await h!.flush();
+    expect(typed()).toBe(""); // Leasebot's own line
+    await press(q('[data-testid="wm-rail-project"][data-slug="envie"]'));
+    await h!.flush();
+    expect(typed()).toBe("tell Manta to move the waiting tasks to Sonnet");
   });
 
   it("a Conversation that can't be opened says why in a toast and the page stays on the Overview", async () => {
