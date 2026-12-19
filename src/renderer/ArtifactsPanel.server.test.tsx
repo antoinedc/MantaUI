@@ -299,3 +299,60 @@ describe("ArtifactsPanel — states", () => {
     h.unmount();
   });
 });
+
+// ===== Which tabs a conversation has (UI build plan row 11, round 8 row 14) =====
+// A project's conversation keeps pasted links, images and plans here (its sent files and hosted pages are the project's Artifacts tab); a conversation of no project, whose box records
+// nothing for it, also lists its sent files (Files) and hosted pages (Pages).
+
+describe("ArtifactsPanel — tabs by where the conversation lives", () => {
+  const pasted = item({ id: "m1:p0.0", kind: "link", label: "docs.example.com", href: "https://docs.example.com" });
+  const page = item({ id: "page:live", kind: "link", label: "live page", href: "https://box/pages/live", isHosted: true, expiry: { state: "live", expiresAt: NOW + 3_600_000 } });
+  const pastedImage = item({ id: "m1:p1", kind: "image", label: "pasted.png", href: "/x/pasted.png", mime: "image/png" });
+  const sentImage = item({ id: "outbox:/o/sent.png", kind: "image", label: "sent.png", href: "/o/sent.png", mime: "image/png" });
+  const sentFile = item({ id: "outbox:/o/report.pdf", kind: "file", label: "report.pdf", href: "/o/report.pdf", mime: "application/pdf", size: 10 });
+  const ALL = [pasted, page, pastedImage, sentImage, sentFile, plan()];
+  const tabNames = (h: Harness) => Array.from(h.container.querySelectorAll('[role="tab"]')).map((t) => (t.textContent ?? "").replace(/\d+$/, ""));
+  const tabByName = (h: Harness, name: string) => Array.from(h.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((t) => (t.textContent ?? "").startsWith(name))!;
+
+  it("a project's conversation: Links, Images and Plans; pasted links and images are there, its sent files and hosted pages are not", async () => {
+    const { h } = await openPanel(vi.fn().mockResolvedValue(result(ALL, { project: "envie" })));
+    expect(tabNames(h)).toEqual(["Links", "Images", "Plans"]);
+    expect(h.text()).toContain("docs.example.com");
+    expect(h.text()).not.toContain("live page");
+    await click(h, tabByName(h, "Images"));
+    expect(buttonByLabel(h, "Open pasted.png")).not.toBeNull();
+    expect(buttonByLabel(h, "Open sent.png")).toBeNull();
+    expect(h.text()).not.toContain("report.pdf");
+    h.unmount();
+  });
+
+  it("a conversation of no project: Links, Images, Files, Pages and Plans, each with what belongs to it", async () => {
+    const { h } = await openPanel(vi.fn().mockResolvedValue(result(ALL, { project: null })));
+    expect(tabNames(h)).toEqual(["Links", "Images", "Files", "Pages", "Plans"]);
+    expect(h.text()).toContain("docs.example.com");
+    expect(h.text()).not.toContain("live page"); // a hosted page is under Pages, not Links
+    await click(h, tabByName(h, "Pages"));
+    expect(h.text()).toContain("live page");
+    await click(h, tabByName(h, "Files"));
+    expect(h.text()).toContain("report.pdf");
+    await click(h, tabByName(h, "Images"));
+    expect(buttonByLabel(h, "Open pasted.png")).not.toBeNull();
+    expect(buttonByLabel(h, "Open sent.png")).not.toBeNull();
+    h.unmount();
+  });
+
+  it("a box that does not say (older) keeps today's four tabs, hosted pages among the links", async () => {
+    const { h } = await openPanel(vi.fn().mockResolvedValue(result(ALL)));
+    expect(tabNames(h)).toEqual(["Links", "Images", "Files", "Plans"]);
+    expect(h.text()).toContain("live page");
+    h.unmount();
+  });
+
+  it("a badge counts what the tab lists, and an empty tab names the other tabs it has", async () => {
+    const { h } = await openPanel(vi.fn().mockResolvedValue(result([pastedImage], { project: "envie" })));
+    expect(tabByName(h, "Images").textContent).toContain("1");
+    expect(h.text()).toContain("No links yet");
+    expect(h.text()).toContain("1 images, 0 plans"); // not "files": a project's conversation has no Files tab
+    h.unmount();
+  });
+});

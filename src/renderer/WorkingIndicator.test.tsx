@@ -43,7 +43,7 @@ describe("WorkingIndicator", () => {
     // except where they are literal strings. Match on a normalized form.
     expect(h!.text().replace(/\s+/g, " ").trim()).toContain(expected);
     // The loader is still there (existing assertion).
-    expect(h!.container.querySelector("svg")).toBeTruthy();
+    expect(h!.container.querySelector('[role="img"][data-state="run"]')).toBeTruthy();
   });
 
   it("renders NO token segment when tokens is 0", () => {
@@ -58,7 +58,7 @@ describe("WorkingIndicator", () => {
   it("falls back to the loader + label when running but liveTurn is null", () => {
     h = mount(<WorkingIndicator running liveTurn={null} />);
     expect(h!.text()).toContain("Working…");
-    expect(h!.container.querySelector("svg")).toBeTruthy();
+    expect(h!.container.querySelector('[role="img"][data-state="run"]')).toBeTruthy();
     expect(h!.text()).not.toContain("NaN");
     expect(h!.text()).not.toContain("undefined");
   });

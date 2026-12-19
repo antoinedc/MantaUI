@@ -1,7 +1,7 @@
 // demoWork.ts — the work-modes reads of the demo transport (UI build plan §5 P0, backend spec §6).
 //
 // The content is the approved round-9 mockup's Envie state (docs/superpowers/specs/work-modes/r9/app.html, "data (Envie, 18 Dec 10:15)"): the same tasks, the same
-// two decisions, the same artifacts, so `?demo&ui=wm` and the mockup show the same words. Times are written as an offset from DEMO_T0, the anchor the demo clock is
+// two decisions, the same artifacts, so `?demo` and the mockup show the same words. Times are written as an offset from DEMO_T0, the anchor the demo clock is
 // pinned to, so a label never ages. Every read answers the box's wire shape (src/shared/workTypes.ts); the writes (`artifactsSeen`, `artifactsDismiss`, `workLooked`)
 // change this module's own state and publish the same hints the box does, so a screen refetches in the demo exactly as it does against a box.
 //
@@ -340,7 +340,7 @@ export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | 
 };
 
 
-// ---- Needs you, in the mockup's Envie state (`?demo&ui=wm`): the two decisions of r9 `#needs`, asked by the tech lead and the product manager. ----------------------------------
+// ---- Needs you, in the mockup's Envie state (`?demo`): the two decisions of r9 `#needs`, asked by the tech lead and the product manager. ----------------------------------
 
 /** `contextKey`: the key the demo's `needs:context` answers (`CONTEXTS`), so the question opens the mockup's Context panel. */
 const question = (id: string, agentSlug: string, agentName: string, text: string, options: Array<[string, string]>, askedMinutesAgo: number, contextKey: string): TaskQuestion => ({

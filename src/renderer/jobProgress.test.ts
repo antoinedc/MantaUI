@@ -1,20 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { DelegateJob, DelegateJobProgressView } from "../shared/types";
 import {
-  barFraction,
   boxNow,
-  detailsModel,
   elapsedMs,
-  filesLabel,
   isNewerRev,
-  jobRowHint,
   mergeJobList,
   patchJobFromEvent,
   plainLine,
   planGrewActive,
   quietMs,
-  runCardView,
-  stepsChip,
   stepsChipTitle,
   timeLeftMs,
   toolAgeMs,
@@ -257,16 +251,6 @@ describe("plain text", () => {
 });
 
 describe("display models", () => {
-  it("chip and bar come from the view's steps; the bar prefers the box's value", () => {
-    expect(stepsChip(view({ steps: steps() }))).toBe("3/7");
-    expect(stepsChip(view())).toBeNull();
-    expect(stepsChip(undefined)).toBeNull();
-    expect(barFraction(view({ steps: steps(), bar: 0.5 }))).toBe(0.5);
-    expect(barFraction(view({ steps: steps(), bar: null }))).toBeCloseTo(3 / 7);
-    expect(barFraction(view({ steps: steps({ total: 0 }), bar: null }))).toBe(0);
-    expect(barFraction(view())).toBeNull();
-    expect(barFraction(view({ steps: steps(), bar: 7 }))).toBe(1);
-  });
 
   it("chip title carries the current step and 'plan grew' while it holds", () => {
     const v = view({ steps: steps({ grewAt: T0 - 10_000 }) });
@@ -274,59 +258,8 @@ describe("display models", () => {
     expect(stepsChipTitle(v, T0 + 200_000)).toBe("3 of 7 steps done · now: Wire the route");
   });
 
-  it("run-card content: headline, needs-decision, elapsed", () => {
-    const c = runCardView(view({ steps: steps(), bar: 0.4 }), T0);
-    expect(c).toMatchObject({ headline: "Reading the config loader", needsDecision: false, chip: "3/7", bar: 0.4, elapsed: "12m" });
-    expect(runCardView(view({ state: "needs-decision" }), T0).needsDecision).toBe(true);
-    expect(runCardView(view({ headline: "", startedAt: null }), T0)).toMatchObject({ headline: "", elapsed: null });
-  });
-
-  it("details: checklist marks, milestones newest first with age, tool, quiet, files, usage, time left", () => {
-    const v = view({
-      steps: steps(),
-      milestones: [
-        { at: T0 - 20_000, text: "found the bug" },
-        { at: T0 - 8 * MIN, text: "opened the file" },
-      ],
-      live: { tool: "bash", target: "npm test", startedAt: T0 - 95_000 },
-      lastProgressAt: T0 - 5 * MIN,
-      ceilingAt: T0 + 12 * MIN,
-      files: { changed: 3 },
-      usage: { tokens: 12_345, costUsd: 0.42, costPartial: true },
-    });
-    const m = detailsModel(v, T0);
-    expect(m.items.map((i) => i.mark)).toEqual(["✓", "▸", "○"]);
-    expect(m.milestones).toEqual([
-      { text: "found the bug", ago: "20s ago" },
-      { text: "opened the file", ago: "8m ago" },
-    ]);
-    expect(m.tool).toEqual({ label: "bash: npm test", age: "1m" });
-    expect(m.quiet).toBe("Quiet for 5 min");
-    expect(m.timeLeft).toBe("time left 12m");
-    expect(m.files).toBe("3 files changed");
-    expect(m.usage).toBe("12.3k tokens · $0.42+");
-    expect(m.planGrew).toBe(false);
-  });
-
-  it("details: reported steps summarize in one line; null files are 'unknown', never 0", () => {
-    const v = view({ steps: steps({ source: "reported", items: [], done: 2, total: 5 }), files: { changed: null } });
-    const m = detailsModel(v, T0);
-    expect(m.items).toEqual([]);
-    expect(m.reportedLine).toBe("2 of 5 steps done (reported by the job)");
-    expect(m.files).toBe("Files changed: unknown");
-    expect(filesLabel({ changed: 1 })).toBe("1 file changed");
-    expect(filesLabel(null)).toBeNull();
-  });
-
   it("usage: unpriced shows tokens only; absent shows nothing", () => {
     expect(usageLabel({ tokens: 900, costUsd: null, costPartial: false })).toBe("900 tokens");
     expect(usageLabel(null)).toBeNull();
-  });
-
-  it("sidebar hint prefers the headline, falls back to the activity line", () => {
-    expect(jobRowHint({ activity: "editing", view: view({ headline: "Reading" }) })).toBe("Reading");
-    expect(jobRowHint({ activity: "editing", view: view({ headline: "" }) })).toBe("editing");
-    expect(jobRowHint({ activity: "editing" })).toBe("editing");
-    expect(jobRowHint({ activity: null })).toBeNull();
   });
 });

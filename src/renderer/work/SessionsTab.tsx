@@ -1,6 +1,7 @@
 // The project's Sessions tab (UI build plan row 12, P5; round 9 §3, mockup `#sessions`): what used to sit under the project in the sidebar, in three groups. Conversations: the project's own,
 // marked "Main", then the chats you started. Agent sessions: the running ones first, each with the breathing logo, then the finished ones folded under "N finished since …". Terminals.
-// New chat and New terminal are in the header. A row that has nothing to open is not a button. A group with nothing in it is not drawn (Conversations always has Main).
+// New chat and New terminal are in the header. A chat's or terminal's row has Close, Rename and Pin on its context menu (right-click, Shift+F10 or the menu key with the row focused): the actions of
+// the old sidebar; a pinned row is listed first in its group and says so. A row that has nothing to open is not a button. A group with nothing in it is not drawn (Conversations always has Main).
 //
 // Reads: the workspace (`sessionsWorkspace.ts`), the windows (the store), the box's `agents:tasks` (App's one read, fresh by the box's hints). No polling: "running for 28 min" moves on the
 // clock tick, which is a render and never a read.
@@ -10,13 +11,16 @@ import type { FleetTasks } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { errText } from "../agents/agentsView";
 import { Button } from "../Button";
+import { windowPinId } from "../chatUtils";
 import { useStore } from "../store";
+import { useContextMenu, type MenuAction, type MenuTriggers } from "./ContextMenu";
 import { ReadState } from "./ReadState";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 import { visitOf } from "./projectVisit";
 import { newChat, newTerminal } from "./sessionsActions";
 import { activeText, agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
 import { useProjectWorkspace, useSessionWords } from "./sessionsWorkspace";
+import { useSessionManage } from "./useSessionManage";
 
 export type SessionsActions = {
   /** The project's own conversation (its Conversation tab). */
@@ -29,7 +33,7 @@ export type SessionsActions = {
   back: () => void;
 };
 
-function Row({ logo, tico, title, tag, sub, onOpen, name }: { logo?: LogoState; tico?: boolean; title: ReactNode; tag?: string; sub?: ReactNode; onOpen: (() => void) | null; name: string }) {
+function Row({ logo, tico, title, tag, sub, onOpen, name, menu }: { logo?: LogoState; tico?: boolean; title: ReactNode; tag?: string; sub?: ReactNode; onOpen: (() => void) | null; name: string; menu?: MenuTriggers }) {
   const body = (
     <>
       {tico ? (
@@ -47,11 +51,11 @@ function Row({ logo, tico, title, tag, sub, onOpen, name }: { logo?: LogoState; 
     </>
   );
   return onOpen ? (
-    <button type="button" className="wm-srow" data-testid="wm-session-row" data-name={name} onClick={onOpen}>
+    <button type="button" className="wm-srow" data-testid="wm-session-row" data-name={name} onClick={onOpen} {...menu}>
       {body}
     </button>
   ) : (
-    <div className="wm-srow wm-srow-still" data-testid="wm-session-row" data-name={name}>
+    <div className="wm-srow wm-srow-still" data-testid="wm-session-row" data-name={name} tabIndex={menu ? 0 : undefined} {...menu}>
       {body}
     </div>
   );
@@ -79,6 +83,11 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
   const { project } = ws;
   const { catalogue, agentName, now } = useSessionWords();
   const [terminal, setTerminal] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  const manage = useSessionManage();
+  const ctx = useContextMenu();
+  const pinned = useStore((s) => s.pinnedWindows);
+  const togglePin = useStore((s) => s.togglePin);
+  const pushAppToast = useStore((s) => s.pushAppToast);
 
   const statuses = useStore((s) => (ws.workspace ? s.status[ws.workspace.tmuxSession] : undefined));
   const wins = useMemo(() => windowRows(project, ws.workspace?.mainIndex ?? null, statuses), [project, ws.workspace?.mainIndex, statuses]);
@@ -98,6 +107,21 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
     } catch (e) {
       setTerminal({ busy: false, error: errText(e) });
     }
+  };
+
+  // a window's menu: Rename, Pin / Unpin, Close; a pinned row is first in its group and tagged
+  const tmux = ws.workspace?.tmuxSession ?? null;
+  const isPinned = (index: number) => tmux != null && pinned.includes(windowPinId(tmux, index));
+  const pinnedFirst = <T extends { windowIndex: number }>(rows: T[]): T[] => [...rows].sort((a, b) => Number(isPinned(b.windowIndex)) - Number(isPinned(a.windowIndex)));
+  const menuOf = (kind: "chat" | "terminal", w: { windowIndex: number; name: string }): MenuTriggers | undefined => {
+    if (tmux == null) return undefined;
+    const on = isPinned(w.windowIndex);
+    const actions: MenuAction[] = [
+      { key: "rename", label: "Rename", onSelect: () => manage.renameWindow(tmux, w.windowIndex, w.name) },
+      { key: "pin", label: on ? "Unpin" : "Pin", onSelect: () => void togglePin(windowPinId(tmux, w.windowIndex)).catch((e: unknown) => pushAppToast({ tone: "error", message: `Couldn’t ${on ? "unpin" : "pin"} ${w.name}: ${errText(e)}` })) },
+      { key: "close", label: kind === "chat" ? "Close chat" : "Close terminal", danger: true, onSelect: () => manage.closeWindow(tmux, w.windowIndex, w.name) },
+    ];
+    return ctx.bind(`${w.name} actions`, actions);
   };
 
   const failed = ws.error ?? (tasks.error != null && tasks.data == null ? tasks.error : null);
@@ -151,8 +175,8 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
                     onOpen={actions.openMain}
                   />
                 )}
-                {wins.chats.map((c) => (
-                  <Row key={c.windowIndex} logo="idle" name={c.name} title={<b>{c.name}</b>} sub={["you started it", lastActive(c.at)].filter(Boolean).join(" · ")} onOpen={c.sessionId ? () => actions.openChat(c.sessionId as string) : null} />
+                {pinnedFirst(wins.chats).map((c) => (
+                  <Row key={c.windowIndex} logo="idle" name={c.name} tag={isPinned(c.windowIndex) ? "Pinned" : undefined} menu={menuOf("chat", c)} title={<b>{c.name}</b>} sub={["you started it", lastActive(c.at)].filter(Boolean).join(" · ")} onOpen={c.sessionId ? () => actions.openChat(c.sessionId as string) : null} />
                 ))}
               </div>
             </section>
@@ -182,8 +206,8 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
               <section aria-labelledby="wm-ses-term">
                 <h2 id="wm-ses-term">Terminals</h2>
                 <div className="wm-card">
-                  {wins.terminals.map((t) => (
-                    <Row key={t.windowIndex} tico name={t.name} title={
+                  {pinnedFirst(wins.terminals).map((t) => (
+                    <Row key={t.windowIndex} tico name={t.name} tag={isPinned(t.windowIndex) ? "Pinned" : undefined} menu={menuOf("terminal", t)} title={
                         <>
                           <b>{t.name}</b> <span className="wm-muted">· {t.path}</span>
                         </>
@@ -196,6 +220,8 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
           </div>
         )}
       </div>
+      {ctx.menu}
+      {manage.dialogs}
     </div>
   );
 }

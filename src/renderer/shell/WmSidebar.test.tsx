@@ -200,4 +200,90 @@ describe("WmRail", () => {
     await open("home");
     expect(row(/^Settings/).querySelector('[aria-label="Update available"]')).toBeNull();
   });
+  describe("P11: Rename and Close project on a project's context menu", () => {
+    const rightClick = (el: HTMLElement) => act(() => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 90 })));
+    const menuItems = () => qa('[data-testid="wm-context-menu"] [role="menuitem"]');
+    const choose = async (label: string) => {
+      await press(menuItems().find((b) => b.textContent === label)!);
+      await h!.flush();
+      await h!.flush();
+    };
+    const CAPS = (...ids: string[]) => ({ getServerVersion: () => Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: ids }) });
+    const dialogButton = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent === label);
+    const preview = { title: "Close Envie?", body: "Its chats and terminals end.", confirmLabel: "Close project", runningCount: 0, worktrees: [] };
+
+    it("right-click names the project's actions: Rename and Close project, and nothing else on the other rows", async () => {
+      await open();
+      rightClick(projectRow("envie"));
+      expect(q('[data-testid="wm-context-menu"]')!.getAttribute("aria-label")).toBe("Envie actions");
+      expect(menuItems().map((b) => b.textContent)).toEqual(["Rename", "Close project"]);
+      await act(async () => void document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      rightClick(row(/^Team/));
+      expect(q('[data-testid="wm-context-menu"]')).toBeNull();
+    });
+
+    it("Shift+F10 on the focused project row opens the same menu", async () => {
+      await open();
+      const envie = projectRow("envie");
+      envie.focus();
+      act(() => void envie.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true })));
+      expect(menuItems().map((b) => b.textContent)).toEqual(["Rename", "Close project"]);
+    });
+
+    it("Rename: the project's workspace is asked of the box, then renamed with the name typed (tmux:rename-session), and the open project follows the name the box gave", async () => {
+      await open("home", { agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie-ws", windowIndex: 0 }), tmuxRenameSession: () => Promise.resolve({ name: "envie-app" }) });
+      act(() => void useStore.setState({ refresh: (() => Promise.resolve()) as never, projects: [{ tmuxSession: "envie-ws", defaultCwd: "/x", attached: true, windows: [] }] as never, activeProjectName: "envie-ws" }));
+      rightClick(projectRow("envie"));
+      await choose("Rename");
+      expect(api.calls.agentsOpenProjectChat).toEqual([[{ project: "envie" }]]);
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="New name"]')!;
+      expect(input.value).toBe("envie-ws");
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "envie app");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => void document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+      expect(api.calls.tmuxRenameSession).toEqual([[{ oldName: "envie-ws", newName: "envie app", returnName: true }]]);
+      expect(useStore.getState().activeProjectName).toBe("envie-app");
+    });
+
+    it("Close project: the box words the confirm for that workspace; nothing closes until it is confirmed, then the whole project is closed", async () => {
+      await open("home", { ...CAPS("sessions-close-1"), agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie-ws", windowIndex: 0 }), sessionsClosePreview: () => Promise.resolve(preview), sessionsClose: () => Promise.resolve({ ok: true, removed: [], kept: [], failed: [], warnings: [], notice: null }) });
+      act(() => void useStore.setState({ refresh: (() => Promise.resolve()) as never }));
+      rightClick(projectRow("envie"));
+      await choose("Close project");
+      expect(api.calls.sessionsClosePreview).toEqual([[{ project: "envie-ws" }]]);
+      expect(api.calls.sessionsClose ?? []).toHaveLength(0);
+      expect(document.body.textContent).toContain("Close Envie?");
+      await press(dialogButton("Close project")!);
+      await h!.flush();
+      expect(api.calls.sessionsClose).toEqual([[{ project: "envie-ws" }]]);
+    });
+
+    it("a project whose conversation lives in Manta's own space has no workspace to close: a sentence says so and no dialog opens", async () => {
+      await open("home", { ...CAPS("sessions-close-1"), agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 3 }), sessionsClosePreview: () => Promise.resolve(preview) });
+      rightClick(projectRow("envie"));
+      await choose("Close project");
+      expect(api.calls.sessionsClosePreview ?? []).toHaveLength(0);
+      expect(document.body.textContent).not.toContain("Close Envie?");
+      expect(useStore.getState().appToasts.at(-1)?.message).toMatch(/Manta’s own space/);
+    });
+
+    it("when the box can't name the workspace, a toast says why and nothing opens", async () => {
+      await open("home", { agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn’t be found")) });
+      rightClick(projectRow("envie"));
+      await choose("Rename");
+      expect(useStore.getState().appToasts.at(-1)?.message).toBe("Couldn’t find Envie’s workspace: its folder couldn’t be found.");
+      expect(document.querySelector('input[aria-label="New name"]')).toBeNull();
+    });
+
+    it("a box without the close flow says to update instead of asking", async () => {
+      await open("home", { ...CAPS(), agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie-ws", windowIndex: 0 }), sessionsClosePreview: () => Promise.resolve(preview) });
+      rightClick(projectRow("envie"));
+      await choose("Close project");
+      expect(api.calls.sessionsClosePreview ?? []).toHaveLength(0);
+      expect(useStore.getState().appToasts.at(-1)?.message).toBe("Update your box to use this");
+    });
+  });
+
 });

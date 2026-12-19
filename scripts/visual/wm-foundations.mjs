@@ -5,8 +5,7 @@
  *   npm run visual:wm            (builds the renderer first; run it on a Freestyle VM, not on the dev box)
  *
  * Part A, behaviour (exit 1 on any failure). jsdom has no cascade, no animation engine and no top layer, so what only a browser can say is said here:
- *   A0.1  switch off: <html> has no data-ui, and the OLD palette and no `color-scheme` are in force
- *   A0.2  switch on (?ui=wm): data-ui="wm"; the canvas is #F3F6FA / #0D1118; `color-scheme` follows the RESOLVED theme in all three preferences
+ *   A0.2  the canvas is #F3F6FA / #0D1118; `color-scheme` follows the RESOLVED theme in all three preferences
  *         (system, light, dark), not only the OS
  *   A0.5  StatusLogo `run` has a running animation, and under `prefers-reduced-motion: reduce` none and full opacity
  *   Sheet focus goes to the heading; Esc, ×, and an outside click (native `closedby` AND the fallback, forced by removing the property) close it;
@@ -15,30 +14,16 @@
  *
  * `--only-a` / `--only-b` run one part.
  *
- * Part B, conformance (layer 3, judgement): each primitive, light and dark, from the app (the primitives page, ?demo&gallery=wm-primitives&ui=wm) beside the
+ * Part B, conformance (layer 3, judgement): each primitive, light and dark, from the app (the primitives page, ?demo&gallery=wm-primitives) beside the
  * round-9 mockup (docs/superpowers/specs/work-modes/r9/app.html) driven to the same state. Composites go to .visual-out/wm-<id>-<scheme>.compare.png. The mockup
  * is a different DOM, so the pair is the same specimen drawn by each: the mockup's own classes on its own tokens against the component on the app's.
  */
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { writeComposite } from "./composite.mjs";
+import { MOCKUP_R9, MOCKUP_READY, main, preparePage, resultReporter, withBrowser, writeHalves } from "./wmPairs.mjs";
 
-const OUT_DIR = join(ROOT, ".visual-out");
-const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+const MOCKUP = MOCKUP_R9;
 const VIEWPORT = { width: 1300, height: 900 };
-/** The mockup hides every screen but the open one. */
-const MOCKUP_READY = "main.screen:not([hidden])";
-
-const log = (m) => process.stdout.write(`[visual:wm] ${m}\n`);
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok });
-  log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
-};
+const { log, check, finish } = resultReporter("wm");
 
 const galleryUrl = (base, query = "") => `${base}/app/index.html?demo&desktop&gallery=wm-primitives${query}`;
 const READY = '[data-testid="wm-gallery"]';
@@ -59,7 +44,6 @@ const rootState = (page) =>
   page.evaluate(() => {
     const cs = getComputedStyle(document.documentElement);
     return {
-      ui: document.documentElement.getAttribute("data-ui"),
       theme: document.documentElement.getAttribute("data-theme"),
       colorScheme: cs.colorScheme,
       canvas: cs.getPropertyValue("--canvas").trim(),
@@ -71,27 +55,16 @@ const rootState = (page) =>
 const settled = (page) => page.evaluate(async () => { await window.api.apiVersion(); await new Promise((r) => setTimeout(r, 150)); });
 
 async function partA(browser, baseURL) {
-  // ---- A0.1 switch off
-  for (const scheme of ["light", "dark"]) {
-    const { context, page } = await open(browser, galleryUrl(baseURL), { context: { colorScheme: scheme } });
-    await settled(page);
-    const s = await rootState(page);
-    check(`A0.1 switch off (${scheme}): no data-ui`, s.ui === null, `data-ui=${s.ui}`);
-    check(`A0.1 switch off (${scheme}): the old palette and no color-scheme`, s.canvas === (scheme === "dark" ? "#0B1020" : "#FAF9F7") && s.colorScheme === "normal", `${s.canvas} ${s.colorScheme}`);
-    await context.close();
-  }
-
-  // ---- A0.2 switch on, three preferences
-  const on = "&ui=wm";
+  // ---- A0.2 three preferences (the layout is always on)
   const want = { light: { canvas: "#F3F6FA", body: "rgb(243, 246, 250)" }, dark: { canvas: "#0D1118", body: "rgb(13, 17, 24)" } };
   for (const os of ["light", "dark"]) {
-    const { context, page } = await open(browser, galleryUrl(baseURL, on), { context: { colorScheme: os } });
-    await page.waitForSelector('html[data-ui="wm"]', { state: "attached" });
+    const { context, page } = await open(browser, galleryUrl(baseURL), { context: { colorScheme: os } });
+    await page.waitForSelector("html[data-theme]", { state: "attached" });
     const cases = [["system", os], ["light", "light"], ["dark", "dark"]];
     for (const [pref, resolved] of cases) {
       await page.evaluate((p) => window.__wmGallery.applyTheme(p), pref);
       const s = await rootState(page);
-      check(`A0.2 switch on, OS ${os}, preference ${pref}: color-scheme is ${resolved}`, s.colorScheme === resolved && s.theme === resolved, `${s.colorScheme} / data-theme ${s.theme}`);
+      check(`A0.2 OS ${os}, preference ${pref}: color-scheme is ${resolved}`, s.colorScheme === resolved && s.theme === resolved, `${s.colorScheme} / data-theme ${s.theme}`);
       check(`A0.2 …and --canvas resolves to ${want[resolved].canvas}, the page paints it`, s.canvas === want[resolved].canvas && s.body === want[resolved].body, `${s.canvas} / ${s.body}`);
     }
     await context.close();
@@ -99,7 +72,7 @@ async function partA(browser, baseURL) {
 
   // ---- A0.5 the breathing logo
   for (const motion of ["no-preference", "reduce"]) {
-    const { context, page } = await open(browser, galleryUrl(baseURL, on), { context: { reducedMotion: motion } });
+    const { context, page } = await open(browser, galleryUrl(baseURL), { context: { reducedMotion: motion } });
     await page.waitForSelector('.wm-logo[data-state="run"]');
     const r = await page.evaluate(() => {
       const run = document.querySelector('.wm-logo[data-state="run"]');
@@ -120,7 +93,7 @@ async function partA(browser, baseURL) {
 
   // ---- the loader appears after its delay, and Retry works
   {
-    const { context, page } = await open(browser, galleryUrl(baseURL, on));
+    const { context, page } = await open(browser, galleryUrl(baseURL));
     await page.waitForSelector('[data-gallery="loader"] .wm-loader', { state: "visible", timeout: 5000 });
     check("loader: the circling loader shows once its 300 ms have passed", true);
     await page.getByRole("button", { name: "Retry" }).click();
@@ -130,7 +103,7 @@ async function partA(browser, baseURL) {
 
   // ---- Sheet, native `closedby` and the fallback
   const native = await (async () => {
-    const { context, page } = await open(browser, galleryUrl(baseURL, on));
+    const { context, page } = await open(browser, galleryUrl(baseURL));
     const v = await page.evaluate(() => ({ closedBy: "closedBy" in HTMLDialogElement.prototype, chrome: navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1] }));
     await context.close();
     return v;
@@ -139,7 +112,7 @@ async function partA(browser, baseURL) {
   for (const forceFallback of [false, true]) {
     const label = forceFallback ? "fallback (closedby removed)" : "native";
     if (!forceFallback && !native.closedBy) continue;
-    const { context, page } = await open(browser, galleryUrl(baseURL, on), {
+    const { context, page } = await open(browser, galleryUrl(baseURL), {
       context: { reducedMotion: "reduce" },
       // a Chromium that has no `closedby`: no property, and the attribute does nothing (here: it is never set), so only the component's own fallback can close it
       init: forceFallback
@@ -153,7 +126,7 @@ async function partA(browser, baseURL) {
           }
         : undefined,
     });
-    await page.waitForSelector('html[data-ui="wm"]', { state: "attached" });
+    await page.waitForSelector("html[data-theme]", { state: "attached" });
     const invoker = page.getByTestId("wm-open-sheet");
     const dlg = page.locator("dialog.wm-sheet");
     const isOpen = () => dlg.evaluate((d) => d.open);
@@ -197,7 +170,7 @@ const SPECS = [
     id: "status-logo",
     title: "Status logo: run · ok · you · wait · bad · queued · idle",
     ready: '[data-gallery="logos"]',
-    final: '[data-testid="wm-gallery"][data-switch="on"]',
+    final: '[data-testid="wm-gallery"]',
     region: '[data-gallery="logos"]',
     mockupRegion: "#wmspec-logos",
     mockupActions: async (page) => {
@@ -264,8 +237,6 @@ const SPECS = [
 ];
 
 async function partB(browser, baseURL) {
-  mkdirSync(OUT_DIR, { recursive: true });
-  if (!existsSync(join(ROOT, MOCKUP))) throw new Error(`missing mockup ${MOCKUP}`);
   for (const scheme of ["light", "dark"]) {
     for (const spec of SPECS) {
       const shoot = async (url, o) => {
@@ -280,42 +251,24 @@ async function partB(browser, baseURL) {
           await context.close();
         }
       };
-      const app = await shoot(galleryUrl(baseURL, `&ui=wm${spec.query ?? ""}`), { ready: spec.ready, final: spec.final, region: spec.region });
+      const app = await shoot(galleryUrl(baseURL, `${spec.query ?? ""}`), { ready: spec.ready, final: spec.final, region: spec.region });
       const mock = await shoot(`${baseURL}/${MOCKUP}`, { ready: MOCKUP_READY, final: MOCKUP_READY, region: spec.mockupRegion, actions: spec.mockupActions });
       const stem = `wm-${spec.id}-${scheme}`;
-      await writeFile(join(OUT_DIR, `${stem}.app.png`), app.png);
-      await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock.png);
-      await writeComposite(app.png, mock.png, join(OUT_DIR, `${stem}.compare.png`));
+      await writeHalves(stem, app.png, mock.png);
       const d = (a, b) => `${b - a > 0 ? "+" : ""}${Math.round(b - a)}`;
       log(`${stem}: app ${Math.round(app.box.width)}×${Math.round(app.box.height)} · mockup ${Math.round(mock.box.width)}×${Math.round(mock.box.height)} (width ${d(app.box.width, mock.box.width)}, height ${d(app.box.height, mock.box.height)})  → .visual-out/${stem}.compare.png`);
     }
   }
 }
 
-async function main() {
-  if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
-  const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
-  try {
+main("wm", async () => {
+  await withBrowser(MOCKUP, async (browser, baseURL) => {
     if (process.argv.includes("--only-b")) await partB(browser, baseURL);
     else if (process.argv.includes("--only-a")) await partA(browser, baseURL);
     else {
       await partA(browser, baseURL);
       await partB(browser, baseURL);
     }
-  } finally {
-    await browser.close();
-    server.close();
-  }
-  const failed = results.filter((r) => !r.ok);
-  log(`${results.length - failed.length}/${results.length} checks passed`);
-  if (failed.length) {
-    for (const f of failed) log(`FAILED: ${f.name}`);
-    process.exit(1);
-  }
-}
-
-main().catch((e) => {
-  process.stderr.write(`[visual:wm] FAILED: ${e?.stack ?? e}\n`);
-  process.exit(1);
+  });
+  finish();
 });

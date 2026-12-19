@@ -234,10 +234,10 @@ describe("ChatPanel — task questions", () => {
     expect(api.calls.agentsQuestionDismiss ?? []).toHaveLength(0);
   });
 
-  it("the task's run card shows how many questions it has open", async () => {
+  it("the task's status line says how many questions it has open", async () => {
     await open({}, { jobs: { ses_c1: seoJob() } });
-    const chip = h!.container.querySelector('[data-testid="background-questions"]');
-    expect(chip?.textContent).toBe("· 1 question");
+    const line = h!.container.querySelector(".wm-st-text");
+    expect(line?.textContent).toContain("· 1 question waiting");
   });
 
   it("nothing is asked of the box in a chat that has no open task question", async () => {

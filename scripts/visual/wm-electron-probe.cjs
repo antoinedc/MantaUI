@@ -3,8 +3,8 @@
 //   xvfb-run -a <electron binary> --no-sandbox scripts/visual/wm-electron-probe.cjs      (after `npm run build`; on a Freestyle VM)
 //   The VM's `npm ci` does not download the Electron binary; the base snapshot carries 31.7.7 at /root/repo/node_modules/electron/dist/electron.
 //
-// Prints which of the features the plan's guides lean on exist in THIS Chromium, then drives the built primitives page (?demo&gallery=wm-primitives&ui=wm) with
-// real input events: the switch sets data-ui, color-scheme follows the theme, the side panel opens with focus on its heading and closes on Esc, on ×, and — where
+// Prints which of the features the plan's guides lean on exist in THIS Chromium, then drives the built primitives page (?demo&gallery=wm-primitives) with
+// real input events: color-scheme follows the theme, the side panel opens with focus on its heading and closes on Esc, on ×, and — where
 // Chromium has no `closedby` — on an outside click through the fallback. Exits 1 on any failed check.
 
 const { app, BrowserWindow } = require("electron");
@@ -25,8 +25,8 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, width: 1300, height: 900, webPreferences: { sandbox: false, contextIsolation: true } });
   const wc = win.webContents;
   const js = (code) => wc.executeJavaScript(code);
-  await win.loadFile(path.join(__dirname, "../../out/renderer/index.html"), { search: "demo&desktop&gallery=wm-primitives&ui=wm" });
-  await js(`new Promise((ok) => { const t = setInterval(() => { if (document.documentElement.getAttribute("data-ui") === "wm") { clearInterval(t); ok(); } }, 50); })`);
+  await win.loadFile(path.join(__dirname, "../../out/renderer/index.html"), { search: "demo&desktop&gallery=wm-primitives" });
+  await js(`new Promise((ok) => { const t = setInterval(() => { if (document.documentElement.getAttribute("data-theme")) { clearInterval(t); ok(); } }, 50); })`);
 
   const features = await js(`(() => ({
     chromium: navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1],
@@ -51,9 +51,8 @@ app.whenReady().then(async () => {
   // the guides' premises for Chromium 126: what the plan says is there must be there
   for (const need of ["popover", "@starting-style", "transition-behavior", "overlay", "light-dark()", "color-scheme", "mask (unprefixed)", "document.startViewTransition"]) check(`Chromium ${features.chromium} has ${need}`, features[need] === true);
 
-  // the switch and color-scheme, in the real shell's browser
-  const root = await js(`(() => { const cs = getComputedStyle(document.documentElement); return { ui: document.documentElement.getAttribute("data-ui"), scheme: cs.colorScheme, theme: document.documentElement.getAttribute("data-theme"), canvas: cs.getPropertyValue("--canvas").trim() }; })()`);
-  check("switch on: data-ui=wm", root.ui === "wm");
+  // color-scheme, in the real shell's browser
+  const root = await js(`(() => { const cs = getComputedStyle(document.documentElement); return { scheme: cs.colorScheme, theme: document.documentElement.getAttribute("data-theme"), canvas: cs.getPropertyValue("--canvas").trim() }; })()`);
   check("color-scheme follows the resolved theme", root.scheme === root.theme, `${root.scheme} / ${root.theme}`);
   check("--canvas is the approved value for that theme", root.canvas === (root.theme === "dark" ? "#0D1118" : "#F3F6FA"), root.canvas);
   for (const pref of ["light", "dark"]) {

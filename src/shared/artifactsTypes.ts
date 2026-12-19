@@ -54,4 +54,10 @@ export type ArtifactsListResult = {
   items: ArtifactItem[];
   counts: ArtifactCounts;
   degraded: ArtifactDegraded[];
+  /**
+   * The registry slug of the project this conversation belongs to, null when it belongs to none (Manta's own conversation, a chat opened by hand). Absent on an older box.
+   * The box records a conversation's sent files and hosted pages as the project's artifacts only when it has a project (work/artifactRecorder.mjs), so the panel lists them
+   * itself only when this is null.
+   */
+  project?: string | null;
 };

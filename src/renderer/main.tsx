@@ -13,7 +13,6 @@ import { initRendererLogging } from "./log";
 import { desktopHttpClientSeed } from "../shared/transport.mjs";
 import { installHttpTransport, setWindowApi } from "./transportInstall";
 import { applyTheme } from "./theme";
-import { setWorkModesConfig, workModesConfigFlag } from "./work/workModes";
 import { pinDemoClock } from "./clock";
 import { loadPersistedSnapshot } from "./store";
 import { migrateModelPrefs } from "./modelPrefs";
@@ -132,8 +131,6 @@ async function chooseDesktopTransport(realPreload: PreloadApi): Promise<void> {
     // applyConfig re-applies on subsequent config refreshes; this call wins
     // the first paint.
     applyTheme(config.theme);
-    // The work-modes switch lives in this desktop's own config.json (the box's config, which window.api returns once paired, never carries it).
-    setWorkModesConfig(workModesConfigFlag(config));
     const seed = desktopHttpClientSeed(config);
     if (seed) {
       // Sole transport-install path (BET-254) — also called from PairStep on

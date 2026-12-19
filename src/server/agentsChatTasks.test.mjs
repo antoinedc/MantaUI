@@ -42,6 +42,7 @@ async function fixture(extra = {}) {
     messages: {},
     sessions: { [SES]: { id: SES, directory: join(root, "dev", "home") } },
     questions: {},
+    permissions: {}, // session id → pending permission requests (opencode's own shape)
     questionsFail: new Set(),
     approvedModels: ["anthropic/claude-sonnet-5-5", "openai/gpt-6-sol"],
     cfg: { chatAutoAllow: true },
@@ -132,6 +133,7 @@ async function fixture(extra = {}) {
         world.sessions[id] = { id, directory: i.directory };
         return { id };
       },
+      listPermissions: async (sid) => (sid === undefined ? Object.values(world.permissions).flat() : (world.permissions[sid] ?? [])),
       listQuestions: async (sid) => {
         if (sid === undefined) return Object.values(world.questions).flat(); // every pending form on the box
         if (world.questionsFail.has(sid)) throw new Error("opencode down");
@@ -1024,6 +1026,28 @@ test("AC-3 needsYou lists a form still pending in a chat Manta leads (one the bo
     assert.equal(n.chatQuestions.filter((q) => q.id === "form_1").length, 1, "an agent conversation's form is listed once");
     assert.equal(n.chatQuestions.some((q) => q.id === "form_job"), false, "a job never keeps a question pending");
     assert.equal(n.count, n.questions.length + n.changes.length + n.reviews.length + n.chatQuestions.length, "the count includes it");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("needsYou lists a chat waiting for a permission (its project, what it asks, when first seen) and counts it; a job's or a trial's session is not a chat; answered, it leaves", async () => {
+  const f = await fixture({ trials: { ownsSession: (sid) => sid === "ses_trial" } });
+  try {
+    f.world.sessions.ses_wait = { id: "ses_wait", title: "Ship the reels fix", directory: f.folders[RONDA] };
+    f.world.sessions.ses_nowhere = { id: "ses_nowhere", title: "Scratch", directory: "/tmp/not-a-project" };
+    f.world.permissions.ses_wait = [{ id: "per_1", sessionID: "ses_wait", permission: "bash", patterns: ["npm test"], always: [], metadata: { command: "npm test" } }];
+    f.world.permissions.ses_nowhere = [{ id: "per_2", sessionID: "ses_nowhere", permission: "edit", patterns: ["/tmp/x.txt"], always: [], metadata: {} }];
+    f.world.permissions.ses_trial = [{ id: "per_3", sessionID: "ses_trial", permission: "bash", patterns: ["rm"], always: [], metadata: {} }];
+    const n = await f.engine.needsYou();
+    assert.deepEqual(n.chatPermissions.map((p) => [p.id, p.sessionId, p.project, p.chatTitle, p.permission, p.target]), [
+      ["per_1", "ses_wait", RONDA, "Ship the reels fix", "bash", "npm test"],
+      ["per_2", "ses_nowhere", null, "Scratch", "edit", "/tmp/x.txt"],
+    ]);
+    assert.equal(typeof n.chatPermissions[0].askedAt, "number");
+    assert.equal(n.count, n.questions.length + n.changes.length + n.reviews.length + n.chatQuestions.length + 2, "the count includes them");
+    f.world.permissions.ses_wait = []; // allowed in the chat
+    assert.deepEqual((await f.engine.needsYou()).chatPermissions.map((p) => p.id), ["per_2"]);
   } finally {
     await f.cleanup();
   }

@@ -1,4 +1,4 @@
-// The work-modes Schedules in the demo (`?demo&desktop&ui=wm&wmschedules`): the mockup's thirteen schedules in five projects with the three failed daily checks, and the page of the first (r9 `#routines`,
+// The work-modes Schedules in the demo (`?demo&desktop&wmschedules`): the mockup's thirteen schedules in five projects with the three failed daily checks, and the page of the first (r9 `#routines`,
 // `#schedule`). Served only with `wmschedules`, so no other capture moves. Active and Run now work on the in-memory copy, like every demo control.
 
 import type { Api } from "../../shared/api.js";

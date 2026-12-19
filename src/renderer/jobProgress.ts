@@ -176,13 +176,6 @@ export function plainLine(s: string | null | undefined, max = 120): string {
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
 
-// ===== Display models =====
-
-export function stepsChip(view: JobView | undefined | null): string | null {
-  const s = view?.steps;
-  return s && s.total > 0 ? `${s.done}/${s.total}` : null;
-}
-
 /** The chip's tooltip: the current step, and "plan grew" while that holds. */
 export function stepsChipTitle(view: JobView, box: number): string {
   const s = view.steps;
@@ -199,29 +192,6 @@ export function barFraction(view: JobView): number | null {
   if (!view.steps) return null;
   const v = view.bar ?? (view.steps.total > 0 ? view.steps.done / view.steps.total : 0);
   return Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0));
-}
-
-export type RunCardView = {
-  /** Row 2 text, without the "Needs a decision:" prefix. "" reserves the row. */
-  headline: string;
-  needsDecision: boolean;
-  chip: string | null;
-  chipTitle: string;
-  bar: number | null;
-  elapsed: string | null;
-};
-
-/** What rows 1–3 of the parent card show for a view at box time `box`. */
-export function runCardView(view: JobView, box: number): RunCardView {
-  const e = elapsedMs(view, box);
-  return {
-    headline: plainLine(view.headline),
-    needsDecision: view.state === "needs-decision",
-    chip: stepsChip(view),
-    chipTitle: stepsChipTitle(view, box),
-    bar: barFraction(view),
-    elapsed: e == null ? null : formatTimerDuration(e),
-  };
 }
 
 /** "time left 12m" / "time left 1h5m" (the compact timer ladder). */
@@ -266,39 +236,6 @@ export type DetailsModel = {
 };
 
 export const STEP_MARK = { done: "✓", current: "▸", pending: "○" } as const;
-
-/** Everything the "Details" disclosure shows, at box time `box`. Cancelled items never reach a view. */
-export function detailsModel(view: JobView, box: number): DetailsModel {
-  const steps = view.steps;
-  const items = (steps?.items ?? []).map((i) => ({
-    text: plainLine(i.text),
-    status: i.status,
-    mark: STEP_MARK[i.status] ?? STEP_MARK.pending,
-  }));
-  const age = toolAgeMs(view, box);
-  const quiet = quietMs(view, box);
-  const left = timeLeftMs(view, box);
-  return {
-    items,
-    reportedLine: steps && steps.source === "reported" && steps.total > 0 ? `${steps.done} of ${steps.total} steps done (reported by the job)` : null,
-    milestones: (view.milestones ?? []).map((m) => ({ text: plainLine(m.text, 160), ago: relativeAgo(box - m.at) })),
-    tool:
-      view.live && age != null
-        ? { label: plainLine(`${view.live.tool}${view.live.target ? `: ${view.live.target}` : ""}`, 120), age: formatTimerDuration(age) }
-        : null,
-    quiet: quiet == null ? null : quietLabel(quiet),
-    files: filesLabel(view.files),
-    usage: usageLabel(view.usage),
-    timeLeft: left == null ? null : timeLeftLabel(left),
-    planGrew: planGrewActive(view, box),
-  };
-}
-
-/** The sidebar row's tooltip piece: the headline when the box sent one, else the legacy activity line. */
-export function jobRowHint(job: Pick<DelegateJob, "activity" | "view">): string | null {
-  const h = plainLine(job.view?.headline);
-  return h || job.activity || null;
-}
 
 /** The job with this id in the child-keyed slice (a handful of entries: a scan is fine). */
 export function findJobById(jobs: Record<string, DelegateJob>, id: string | null | undefined): DelegateJob | undefined {
