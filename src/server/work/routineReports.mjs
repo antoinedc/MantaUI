@@ -40,6 +40,17 @@ export function artifactVerdict(run) {
 }
 
 /**
+ * What the artifact book does when a report artifact is first seen: the run it came from is read (work modes P8, S2 review). The Schedules page and the report
+ * then agree, and the old Unread list does not keep what the person already read. Other artifacts are none of its business. The person's action has succeeded
+ * by then, so a failure is warned about and nothing else.
+ * @param {(runIds: string[]) => Promise<unknown>} markRead the routines engine's `markRead`
+ */
+export const readRunOnSeen = (markRead, warn = console.warn) => ({ source, payload }) => {
+  if (source !== SOURCE || typeof payload?.runId !== "string") return;
+  Promise.resolve(markRead([payload.runId])).catch((e) => warn("[routines] couldn't mark a run read after its report was opened:", e?.message ?? e));
+};
+
+/**
  * @param {{ book: { record: Function }, runs: { producerOf: Function }, writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>,
  *   now?: () => number }} deps
  * @returns {{ deliver(a: { run: object, routine: object, project: string }): Promise<{ status: "recorded"|"already"|"skipped", id?: string, reason?: string }> }}

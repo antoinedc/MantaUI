@@ -3,15 +3,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, existsSync, writeFileSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { openFixture } from "./artifactFixture.mjs";
+import { openFixture, input } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
-import { artifactVerdict, bodyOf, createRoutineReports, isAlreadyOpen } from "./routineReports.mjs";
+import { artifactVerdict, bodyOf, createRoutineReports, isAlreadyOpen, readRunOnSeen } from "./routineReports.mjs";
 
 const T0 = 1_800_000_000_000;
 
-function rig({ recordFails = false } = {}) {
+function rig({ recordFails = false, onSeen } = {}) {
   let bodies;
-  const fx = openFixture({ now: () => T0, bodyPath: (id) => join(bodies, `${id}.md`) });
+  const fx = openFixture({ now: () => T0, bodyPath: (id) => join(bodies, `${id}.md`), onSeen });
   bodies = join(fx.dir, "bodies");
   mkdirSync(bodies);
   const removed = [];
@@ -150,4 +150,36 @@ test("S2 a store that can't record the row leaves no stray body file and the err
 test("S2 bodyOf: summary then body; the title when the report has neither", () => {
   assert.equal(bodyOf({ title: "T", summary: " S ", body: " B " }), "S\n\nB");
   assert.equal(bodyOf({ title: "T", summary: "", body: "" }), "T");
+});
+
+test("P8 opening a report reads its run, once: Read (get with markSeen) and the seen call both do it; a second open and an artifact of another source do not", async () => {
+  const marked = [];
+  const r = rig({ onSeen: readRunOnSeen(async (ids) => void marked.push(ids)) });
+  try {
+    const a = await r.reports.deliver({ run: r.run(), routine: r.routine, project: "envie" });
+    assert.deepEqual(marked, [], "recorded, not opened: nothing is read");
+    await r.fx.book.get({ id: a.id, markSeen: true });
+    await r.fx.book.get({ id: a.id, markSeen: true });
+    r.fx.book.seen(a.id);
+    assert.deepEqual(marked, [["run00000001"]], "once, with the run's own id");
+    const b = await r.reports.deliver({ run: r.run({ id: "run00000002", reportRev: 1 }), routine: r.routine, project: "envie" });
+    r.fx.book.seen(b.id);
+    assert.deepEqual(marked.at(-1), ["run00000002"], "seen straight away works too (Open, Copy)");
+    const other = r.fx.book.record({ ...input({ sourceKey: "file:s:m:c" }), forUser: true });
+    r.fx.book.seen(other.row.id);
+    assert.equal(marked.length, 2, "a file artifact is not a run's report");
+  } finally { r.close(); }
+});
+
+test("P8 a run that can't be marked read is warned about; opening the report still succeeds", async () => {
+  const warned = [];
+  const r = rig({ onSeen: readRunOnSeen(async () => { throw new Error("the store is locked"); }, (...a) => warned.push(a.join(" "))) });
+  try {
+    const a = await r.reports.deliver({ run: r.run(), routine: r.routine, project: "envie" });
+    const opened = await r.fx.book.get({ id: a.id, markSeen: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(opened.row.ready, false, "the report is seen");
+    assert.equal(warned.length, 1);
+    assert.match(warned[0], /couldn't mark a run read.*the store is locked/);
+  } finally { r.close(); }
 });
