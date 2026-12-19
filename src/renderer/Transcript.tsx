@@ -24,10 +24,11 @@ import { Virtuoso, type ListProps, type VirtuosoHandle } from "react-virtuoso";
 import { TaskContext, type TaskContextValue, presentVerbFor } from "./chatShared";
 import { ActiveTodos, MessageRow } from "./MessageRow";
 import { MantaLoader } from "./MantaLoader";
+import { useStore } from "./store";
 import { StatusLogo } from "./work/StatusLogo";
 import { WorkChatProvider, useProjectArtifacts } from "./work/WorkChatProvider";
 import { ChatArtifactCards } from "./work/ChatArtifactCard";
-import { NO_ARTIFACTS, matchArtifacts, stabilizeArtifacts, type ArtifactsByMessage } from "./work/artifactMatch";
+import { NO_ARTIFACTS, conversationJobIds, matchArtifacts, stabilizeArtifacts, type ArtifactsByMessage } from "./work/artifactMatch";
 import { RunStatusLines } from "./work/TaskStatusLine";
 import { useWorkModes } from "./work/workModes";
 import { NO_STEPS, computeSteps, stabilizeSteps, withoutToolBlocks, type StepsByMessage } from "./work/stepSummary";
@@ -689,11 +690,14 @@ function TranscriptBody({
   // Work modes: the compact artifact card under the reply that delivers it (work/artifactMatch.ts). Stable by content, and drawn beside the memoized row (like a background card), never as one of its props.
   const projectArtifacts = useProjectArtifacts();
   const artifactsRef = useRef<ArtifactsByMessage | null>(null);
+  // the jobs of this conversation in the job store, as one primitive (a poll that changes nothing here changes nothing)
+  const storedJobIds = useStore((s) => (workModes ? Object.values(s.jobs).filter((j) => j.parentSessionID === sessionId).map((j) => j.id).sort().join(",") : ""));
   const artifactsByMessage = useMemo<ArtifactsByMessage>(() => {
     if (!workModes) return NO_ARTIFACTS;
-    artifactsRef.current = stabilizeArtifacts(artifactsRef.current, matchArtifacts(messages, projectArtifacts));
+    const jobIds = conversationJobIds(messages, storedJobIds ? storedJobIds.split(",") : []);
+    artifactsRef.current = stabilizeArtifacts(artifactsRef.current, matchArtifacts(messages, projectArtifacts, { sessionId, jobIds }));
     return artifactsRef.current;
-  }, [workModes, messages, projectArtifacts]);
+  }, [workModes, messages, projectArtifacts, sessionId, storedJobIds]);
 
   // Every live media handle in the session: a canonical card for the same handle is not drawn a second time.
   const liveMediaHandles = useMemo(() => {

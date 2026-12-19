@@ -119,6 +119,9 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       action: ACTION_OF_KIND[r.kind], createdAt: r.created_at, ready: !!r.for_user && r.seen_at == null && r.dismissed_at == null && r.superseded_by == null,
     };
     if (r.item_id) { row.itemId = r.item_id; const n = numbers.get(r.item_id); if (n != null) row.number = n; }
+    // where it was made: the run that made it and the session that run (or Manta itself) was in. A conversation matches its own artifacts on these (UI build plan §1.1 S4).
+    if (r.job_id) row.jobId = r.job_id;
+    if (r.session_id) row.sessionId = r.session_id;
     if (r.preview) row.preview = r.preview;
     if (r.kind === "link" && typeof payload.url === "string") row.url = payload.url;
     if (r.size != null) row.size = r.size;

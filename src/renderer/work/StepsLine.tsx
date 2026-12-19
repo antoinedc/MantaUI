@@ -6,12 +6,14 @@
 // "Started 3 tasks · #202 dev · Sonnet 5.5" does. Where the call does not say (a task an agent starts names no agent and no model), the job store and the project's feed answer;
 // what neither knows is left out, never guessed (work/StartedTask below).
 //
-// NOT built, on purpose: opening a call's own output from a step row (the person has not decided whether a row should open today's tool output view). A row is one `Row` component, which
-// is the only place a press target for it would go.
+// Each row is a disclosure (`aria-expanded`, on the row's head): it opens today's tool output view for that run in place (`ToolActivityList`, the very list a run's own line opens), so the output
+// and diffs of a finished reply are reachable from its steps. Its open state is the run's, keyed by the run's id (`toolGroupExpansion`), as in the transcript's own tool-run lines. No new kind
+// of control: the head is the same chevron-and-text disclosure the line above it is.
 
 import { memo, useContext } from "react";
 import { ChevronRight, FileText, Globe, List, Pencil, Rocket, Search, Terminal, Wrench, type LucideIcon } from "lucide-react";
 import { CardMount } from "../components/CardMount";
+import { DisclosureChevron, ToolActivityList } from "../ToolGroup";
 import { formatClockTime } from "../chatUtils";
 import { usePackageAgents } from "../packageAgents";
 import { packageAgentDisplayName } from "../agentDispatch";
@@ -43,7 +45,8 @@ function StartedTask({ task }: { task: StepTask }) {
   const job = useStore((s) => findJobById(s.jobs, task.jobId));
   const { agents } = usePackageAgents();
   const agentKey = task.agent ?? job?.agent?.replace(/^agent-/, "") ?? null;
-  const facts = useTaskFacts({ kind: "start", jobId: task.jobId, at: task.at, agent: agentKey, title: task.title });
+  // a queued task with no id in its answer has not started: no run that started in the window is its run
+  const facts = useTaskFacts({ kind: "start", jobId: task.jobId, at: task.queued ? null : task.at, agent: agentKey, title: task.title });
   const model = useTaskModelLabel(task.model ?? job?.modelUsed ?? job?.model ?? facts?.model);
   const agentName = job?.agentName ?? facts?.agentName ?? (agentKey ? packageAgentDisplayName(`agent-${agentKey}`, agents) : null);
   const who = whoRanIt(agentName, model);
@@ -62,16 +65,20 @@ function StartedTask({ task }: { task: StepTask }) {
   );
 }
 
-function Row({ row }: { row: StepRow }) {
+function Row({ row, showThinking }: { row: StepRow; showThinking: boolean }) {
   const Icon = ICONS[row.kind] ?? Wrench;
   const at = formatClockTime(row.at);
+  const [open, toggle] = useGroupExpanded(row.group.id);
   return (
     <li className="wm-step">
       <Icon size={14} aria-hidden="true" className="wm-step-ic" />
       <span className="wm-step-text">
-        <b>{row.title}</b>
-        {row.failed > 0 && <span className="wm-step-failed"> · {row.failed} failed</span>}
-        {row.detail && <span className="wm-step-detail"> · {row.detail}</span>}
+        <button type="button" className="wm-step-head" aria-expanded={open} onClick={toggle}>
+          <b>{row.title}</b>
+          {row.failed > 0 && <span className="wm-step-failed"> · {row.failed} failed</span>}
+          {row.detail && <span className="wm-step-detail"> · {row.detail}</span>}
+          <DisclosureChevron open={open} />
+        </button>
         {row.tasks.length > 0 && (
           <ul className="wm-step-tasks">
             {row.tasks.map((t) => (
@@ -81,11 +88,16 @@ function Row({ row }: { row: StepRow }) {
         )}
       </span>
       {at && <span className="wm-step-tm">{at}</span>}
+      <div className="wm-step-out">
+        <CardMount show={open} k={`step:${row.group.id}`}>
+          <ToolActivityList group={row.group} showThinking={showThinking} />
+        </CardMount>
+      </div>
     </li>
   );
 }
 
-export const StepsLine = memo(function StepsLine({ steps }: { steps: StepsSummary }) {
+export const StepsLine = memo(function StepsLine({ steps, showThinking = false }: { steps: StepsSummary; showThinking?: boolean }) {
   const slot = `steps:${steps.key}`;
   const [open, toggle] = useGroupExpanded(slot);
   return (
@@ -98,7 +110,7 @@ export const StepsLine = memo(function StepsLine({ steps }: { steps: StepsSummar
       <CardMount show={open} k={slot}>
         <ol className="wm-step-list" aria-label="Steps of this reply">
           {steps.rows.map((r) => (
-            <Row key={r.key} row={r} />
+            <Row key={r.key} row={r} showThinking={showThinking} />
           ))}
         </ol>
       </CardMount>

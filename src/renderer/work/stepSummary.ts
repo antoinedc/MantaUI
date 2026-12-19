@@ -28,6 +28,8 @@ export type StepTask = {
   jobId: string | null;
   /** When the call ran, ms since the epoch. */
   at: number | null;
+  /** The answer says the task is queued ("Queued: all background slots are busy…"): it has not started, so no run that started in the window is its run. */
+  queued: boolean;
 };
 
 export type StepRow = {
@@ -44,6 +46,8 @@ export type StepRow = {
   kind: string;
   /** The tasks this run started, each with who ran it as far as the call says. Their labels are not repeated in `detail`. */
   tasks: StepTask[];
+  /** The run itself (its id is `key`): the row opens today's tool output view for it (`ToolActivityList`). */
+  group: ToolGroup;
 };
 
 export type StepsSummary = {
@@ -90,8 +94,8 @@ function startedATask(p: OpencodePart): boolean {
   return true;
 }
 
-/** "(job 1a2b3c4d)", "(task 1a2b3c4d," and "(id 1a2b3c4d)": how the start tools state the job's id in their answer. */
-const JOB_ID = /\b(?:job|task|id) ([0-9a-f]{8})\b/;
+/** "(job job_0a1b…)", "(task job_0a1b…,", "(id 1a2b3c4d)" and the older 8-hex ids: how the start tools state the job's id in their answer (agent_handoff, agent_start_task, delegate, the queued text). */
+const JOB_ID = /\b(?:job|task|id) (job_[0-9A-Za-z-]+|[0-9a-f]{8})\b/;
 
 function taskOf(p: OpencodePart, messageTime: number | null): StepTask {
   const input = ((p as { state?: { input?: Record<string, unknown> } }).state?.input ?? {}) as Record<string, unknown>;
@@ -105,6 +109,7 @@ function taskOf(p: OpencodePart, messageTime: number | null): StepTask {
     model: text("model") || null,
     jobId: JOB_ID.exec(outputOf(p))?.[1] ?? null,
     at: typeof start === "number" ? start : messageTime,
+    queued: /^Queued:/.test(outputOf(p)),
   };
 }
 
@@ -139,6 +144,7 @@ function rowOfGroup(g: ToolGroup, messageTime: number | null): StepRow {
     tasks: started.map((p) => taskOf(p, messageTime)),
     at: typeof start === "number" ? start : messageTime,
     failed: g.view.failed,
+    group: g,
     kind: onlyTasks ? "delegate" : (counted.map((p) => view(p)?.activity?.kind).find(Boolean) ?? "other"),
   };
 }
@@ -231,10 +237,13 @@ export function computeSteps(
   return out;
 }
 
-const sameTask = (a: StepTask, b: StepTask): boolean => a.key === b.key && a.title === b.title && a.agent === b.agent && a.model === b.model && a.jobId === b.jobId && a.at === b.at;
+const sameTask = (a: StepTask, b: StepTask): boolean => a.key === b.key && a.title === b.title && a.agent === b.agent && a.model === b.model && a.jobId === b.jobId && a.at === b.at && a.queued === b.queued;
+
+/** The same run, drawing the same parts (a part keeps its identity until it changes, so a call whose output arrived is a change). */
+const sameGroup = (a: ToolGroup, b: ToolGroup): boolean => a.id === b.id && a.items.length === b.items.length && a.items.every((p, i) => p === b.items[i]);
 
 const sameRow = (a: StepRow, b: StepRow): boolean =>
-  a.key === b.key && a.title === b.title && a.detail === b.detail && a.at === b.at && a.failed === b.failed && a.kind === b.kind && a.tasks.length === b.tasks.length && a.tasks.every((t, i) => sameTask(t, b.tasks[i]));
+  sameGroup(a.group, b.group) && a.key === b.key && a.title === b.title && a.detail === b.detail && a.at === b.at && a.failed === b.failed && a.kind === b.kind && a.tasks.length === b.tasks.length && a.tasks.every((t, i) => sameTask(t, b.tasks[i]));
 
 const sameSteps = (a: StepsSummary, b: StepsSummary): boolean =>
   a.key === b.key && a.steps === b.steps && a.failed === b.failed && a.line === b.line && a.rows.length === b.rows.length && a.rows.every((r, i) => sameRow(r, b.rows[i]));

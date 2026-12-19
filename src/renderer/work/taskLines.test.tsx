@@ -252,7 +252,7 @@ describe("the steps list names the agent and the model of a task it started (par
     press(q('[data-testid="wm-steps"] button'));
     const row = q('[data-testid="wm-step-task"]')!;
     expect(row.textContent).toBe("#53 Dev · Sonnet 5.5 · Fix the table");
-    press(row.querySelector("button"));
+    press(row.querySelector("button.wm-ref"));
     expect(shown).toMatchObject({ item: "itm_53", number: 53, project: "envie" });
   });
 
@@ -281,5 +281,69 @@ describe("the steps list names the agent and the model of a task it started (par
     press(q('[data-testid="wm-steps"] button'));
     await settle();
     expect(q('[data-testid="wm-step-task"]')!.textContent).toBe("Fix the table");
+  });
+
+  it("a queued task has no number, even when another run of the same agent started inside the window (it is not that run)", async () => {
+    const QUEUED = "Queued: all background slots are busy. It is number 2 in line and starts by itself when a slot frees; its result comes back to this chat like any task. Do not schedule a retry and do not hand it off again. To cancel it, stop it like a running task. (job job_0a1b2c3d-1111-4222-8333-444455556666)";
+    const queued = [
+      user("u1", "have dev fix the table"),
+      asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "Fix the table", brief: "b", model: "anthropic/claude-sonnet-5-5", project: "envie-0a1b2c3d4e" }, "completed", QUEUED), text("a1", "Queued behind the others.")]),
+    ];
+    // another dev run started at the very moment the call ran: the feed has it, the queued job is not it
+    const rows = [{ ...FEED_ROW, at: queued[1].info.time!.created + 1_000, jobId: "job_0a1b2c3d-1111-4222-8333-777788889999" }];
+    await installWithSwitch(true, { ...feedApi({ workActivity: () => Promise.resolve({ rows, nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    mountWith({ cards: [], messages: queued, job: null });
+    await settle();
+    press(q('[data-testid="wm-steps"] button'));
+    await settle();
+    expect(q('[data-testid="wm-step-task"]')!.textContent).toBe("Dev · Sonnet 5.5 · Fix the table");
+    expect(q('[data-testid="wm-step-task"] button')).toBeNull();
+  });
+
+  it("the same call whose job IS the run in the feed shows its number", async () => {
+    const JOB = "job_0a1b2c3d-1111-4222-8333-777788889999";
+    const msgs = [user("u1", "go"), asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "Fix the table", brief: "b" }, "completed", `Handed to Dev (job ${JOB}). Its result will arrive as a later message.`), text("a1", "ok")])];
+    await installWithSwitch(true, { ...feedApi({ workActivity: () => Promise.resolve({ rows: [{ ...FEED_ROW, jobId: JOB, at: T0 + 999_000 }], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    mountWith({ cards: [], messages: msgs, job: null });
+    await settle();
+    press(q('[data-testid="wm-steps"] button'));
+    await settle();
+    expect(q('[data-testid="wm-step-task"]')!.textContent).toBe("#53 Dev · Sonnet 5.5 · Fix the table"); // far from the call in time: the job id is what says it
+  });
+});
+
+describe("a step row opens its run's tool output, in place", () => {
+  it("each row is a disclosure on the run's id: its call's output shows under it, and closes again", async () => {
+    await installWithSwitch(true, feedApi());
+    await openAsProject("envie");
+    mountWith({ cards: [], messages: [user("u1", "look"), asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" }, "completed", "THE FILE BODY"), text("a1", "Read it.")])] });
+    await settle();
+    press(q('[data-testid="wm-steps"] button'));
+    const head = q(".wm-step-head")!;
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(q(".wm-step-out")!.textContent).toBe(""); // closed: nothing of the output is drawn
+    press(head);
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(q(".wm-step-out")!.textContent).toContain("THE FILE BODY"); // the run's single call opens straight onto its output, as in the transcript's own tool-run line
+    press(head);
+    await act(async () => { await new Promise((r) => setTimeout(r, 600)); }); // CardMount's exit
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(q(".wm-step-out")!.textContent).toBe("");
+  });
+
+  it("a row that started tasks keeps its task buttons outside the head (no button inside a button) and opens the run's cards", async () => {
+    await installWithSwitch(true, feedApi());
+    await openAsProject("envie");
+    const msgs = [user("u1", "go"), asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "Fix the table", brief: "b" }, "completed", "Handed to Dev (job 1a2b3c4d). ok"), text("a1", "ok")])];
+    mountWith({ cards: [], messages: msgs });
+    await settle();
+    press(q('[data-testid="wm-steps"] button'));
+    await settle();
+    expect(q(".wm-step-head button")).toBeNull();
+    expect(q('[data-testid="wm-step-task"] button.wm-ref')).not.toBeNull();
+    press(q(".wm-step-head"));
+    expect(q(".wm-step-out")!.children.length).toBeGreaterThan(0);
   });
 });

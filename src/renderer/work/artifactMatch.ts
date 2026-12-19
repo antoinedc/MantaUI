@@ -1,6 +1,9 @@
-// Which reply delivers an artifact (UI build plan row 15 and §1.1 S4). The box lists a project's artifacts (`artifacts:all {projects:[slug]}`); none says which message announced it (S4, the
-// exact match, is not built). Matched here by time, and only on what the two sides record: the artifact's `createdAt` and the reply's own times. The conversation is the project's (the card is
-// drawn only where the project is known), because an artifact row carries no session.
+// Which reply delivers an artifact (UI build plan row 15 and §1.1 S4). The box lists a project's artifacts (`artifacts:all {projects:[slug]}`); none says which message announced it.
+//
+// Two steps, and the first is not time. (1) WHOSE: only an artifact made from this conversation is a candidate: made in this very session (`row.sessionId`, Manta itself) or by a run this
+// conversation started (`row.jobId` among its jobs: the job store's, the results in the transcript, the ids the start tools answered). A scheduled check's report (`source: "routine"`) is not,
+// even though its run is a job of the project's chat; a row that says neither (an older box) is not drawn. (2) WHICH REPLY: by time, on what the two sides record: the artifact's `createdAt` and
+// the reply's own times (S4's exact message match is not built).
 //
 // The delivering reply is the EARLIEST reply with text that either was running when the artifact was made (Manta made it itself) or began shortly after (a task made it, and its result
 // reached the conversation next): within `LAG_MS`. An artifact with no such reply is not drawn in the conversation: it is still in Ready and in the Artifacts list. Pure, no React.
@@ -32,8 +35,40 @@ function replies(messages: readonly OpencodeMessage[]): Reply[] {
   return out.sort((a, b) => a.from - b.from);
 }
 
-/** Artifact rows by the id of the message that delivers each, oldest artifact first within a message. */
-export function matchArtifacts(messages: readonly OpencodeMessage[], rows: readonly ArtifactRow[]): ArtifactsByMessage {
+/** What makes an artifact this conversation's: its own session, and the runs it started. */
+export type Conversation = { sessionId: string; jobIds: ReadonlySet<string> };
+
+/** The sources of artifacts that belong to a schedule, not to whoever happens to have the project's chat open. */
+const NOT_FROM_A_CONVERSATION = new Set(["routine"]);
+
+export function isFromConversation(row: ArtifactRow, own: Conversation): boolean {
+  if (NOT_FROM_A_CONVERSATION.has(row.source)) return false;
+  return row.sessionId === own.sessionId || (row.jobId != null && own.jobIds.has(row.jobId));
+}
+
+const JOB_IN_ANSWER = /\b(?:job|task|id) (job_[0-9A-Za-z-]+|[0-9a-f]{8})\b/;
+
+/** The ids of the runs this conversation started: the job store's (`stored`), the finished results in the transcript, and what the start tools answered. */
+export function conversationJobIds(messages: readonly OpencodeMessage[], stored: Iterable<string>): Set<string> {
+  const ids = new Set<string>(stored);
+  for (const m of messages) {
+    for (const p of m.parts) {
+      if (p.type === "background-result" && typeof (p as { jobId?: unknown }).jobId === "string") ids.add((p as { jobId: string }).jobId);
+      else if (p.type === "tool") {
+        const tool = String((p as { tool?: unknown }).tool ?? "").replace(/^(?:mcp|manta)[_-]/, "");
+        if (tool !== "agent_start_task" && tool !== "agent_handoff" && tool !== "delegate") continue;
+        const out = (p as { state?: { output?: unknown } }).state?.output;
+        const id = typeof out === "string" ? JOB_IN_ANSWER.exec(out)?.[1] : undefined;
+        if (id) ids.add(id);
+      }
+    }
+  }
+  return ids;
+}
+
+/** Artifact rows by the id of the message that delivers each, oldest artifact first within a message. Only this conversation's own artifacts (see the top). */
+export function matchArtifacts(messages: readonly OpencodeMessage[], allRows: readonly ArtifactRow[], own: Conversation): ArtifactsByMessage {
+  const rows = allRows.filter((r) => isFromConversation(r, own));
   if (rows.length === 0 || messages.length === 0) return NO_ARTIFACTS;
   const list = replies(messages);
   if (list.length === 0) return NO_ARTIFACTS;

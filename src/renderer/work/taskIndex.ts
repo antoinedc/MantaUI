@@ -1,13 +1,16 @@
-// Which task of the project a line in the conversation is about (UI build plan row 15). The conversation knows a run by its job (`jobId`) and by when it started or ended; the task has a number
-// and an id, and the box has no read that turns one into the other. This is the client's match over two reads it already makes for the screen (`work:project`, `work:activity`), and it
-// never guesses: a line is matched exactly by the live run's job, or by the one run of this agent that started (or ended) in the same two minutes; two candidates that can't be told apart match
-// nothing, and the line then carries no number.
+// Which task of the project a line in the conversation is about (UI build plan row 15). The conversation knows a run by its job (`jobId`); the task has a number and an id. Two reads the screen
+// already makes join them (`work:project`, `work:activity`), and nothing here guesses.
+//
+//   The line's job is known   exact: the live run with that job (`now`), or the feed's run row for that job (`activity`, which carries `jobId`). A job in neither list (queued, a box whose rows carry
+//                             no `jobId`, older than the window) matches NOTHING: it is never matched to a started run by time, since another run of the same agent may be the one in the window.
+//   No job known              the one run of that agent that started (or ended) within two minutes of the line. Two different tasks in the window match nothing (title can tell them apart only
+//                             when exactly the line's own title is one of them).
 //
 // Pure, no React.
 
 import type { ActivityRow, NowRow } from "../../shared/workTypes";
 
-/** How close a run's start (or end) on the box's clock must be to the moment the conversation saw it. */
+/** How close a run's start (or end) on the box's clock must be to the moment the conversation saw it, for a line with no job. */
 export const MATCH_WINDOW_MS = 120_000;
 
 export type TaskQuery = {
@@ -39,19 +42,21 @@ export function resolveTask(index: TaskIndex, q: TaskQuery): TaskFacts | null {
   if (q.jobId) {
     const live = index.now.find((r) => r.jobId === q.jobId);
     if (live) return factsOfNow(live);
+    // the run's own rows: started and ended name the same item; the newest of them carries the agent and model of the run
+    const rows = index.activity.filter((r) => r.jobId === q.jobId);
+    const best = rows.reduce<ActivityRow | null>((a, b) => (a && a.at >= b.at ? a : b), null);
+    return best ? factsOfRow(best) : null;
   }
   if (q.at == null) return null;
   const kind = q.kind === "start" ? "run-started" : "run-ended";
   const agent = agentSlug(q.agent);
   let near = index.activity.filter((r) => r.kind === kind && r.itemId && r.number != null && Math.abs(r.at - q.at!) <= MATCH_WINDOW_MS);
   if (agent) near = near.filter((r) => !r.agent || agentSlug(r.agent) === agent);
-  const items = new Set(near.map((r) => r.itemId));
-  if (items.size > 1 && q.title) {
+  if (new Set(near.map((r) => r.itemId)).size > 1 && q.title) {
     const titled = near.filter((r) => norm(r.title) === norm(q.title));
-    if (new Set(titled.map((r) => r.itemId)).size >= 1) near = titled;
+    if (titled.length > 0) near = titled;
   }
-  const distinct = new Set(near.map((r) => r.itemId));
-  if (distinct.size !== 1) return null;
+  if (new Set(near.map((r) => r.itemId)).size !== 1) return null;
   // the closest of that item's rows in time carries the agent and model of the run
   const best = near.reduce((a, b) => (Math.abs(b.at - q.at!) < Math.abs(a.at - q.at!) ? b : a));
   return factsOfRow(best);

@@ -98,6 +98,7 @@ function remarkLinkPaths() {
 
 // Work modes: `#n` in prose (a reply in a project's conversation). Each becomes a `manta-task:` link; the anchor override draws it as a button to the task panel only once the box says `n` is a
 // task of the conversation's project (work/chatRefs.tsx), otherwise as the text it was. Only when a project is provided (TaskProjectContext), so every other surface is untouched.
+const FORGE_WORD_BEFORE = /\b(?:PRs?|pull requests?|issues?)\s+$/i;
 const linkTaskRefs = (node: MdNode): void =>
   rewriteTextNodes(node, (text) => {
     const found: TextSplit[] = [];
@@ -105,7 +106,8 @@ const linkTaskRefs = (node: MdNode): void =>
     for (const p of splitRefs(text)) {
       if ("ref" in p) {
         const raw = /^#\d+/.exec(text.slice(at))![0]; // as written (`#007`), not as a number
-        found.push({ start: at, end: at + raw.length, url: `${TASK_SCHEME}${p.ref}`, text: raw });
+        // "PR #12" and "issue #5" name a pull request or an issue (a forge's numbers), not a task
+        if (!FORGE_WORD_BEFORE.test(text.slice(0, at))) found.push({ start: at, end: at + raw.length, url: `${TASK_SCHEME}${p.ref}`, text: raw });
         at += raw.length;
       } else at += p.text.length;
     }

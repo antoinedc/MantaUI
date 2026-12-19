@@ -17,7 +17,7 @@ import { resetTaskRefsForTest } from "./chatRefs";
 const T = 1_800_000_000_000;
 const user = (id: string, body: string, t: number): OpencodeMessage => ({ info: { id, sessionID: "s1", role: "user", time: { created: t } }, parts: [{ id: `${id}-t`, messageID: id, type: "text", text: body }] }) as unknown as OpencodeMessage;
 const reply = (id: string, body: string, t: number): OpencodeMessage => ({ info: { id, sessionID: "s1", role: "assistant", time: { created: t, completed: t + 2_000 } }, parts: [{ id: `${id}-t`, messageID: id, type: "text", text: body }] }) as unknown as OpencodeMessage;
-const NOTES: ArtifactRow = { id: "art_1", project: "envie", projectName: "Envie", kind: "text", source: "deliver", title: "TestFlight “What to test” notes, build 0.9.14", action: "copy", createdAt: T + 100_000, ready: true, agent: "dev", agentName: "Dev", model: null };
+const NOTES: ArtifactRow = { id: "art_1", project: "envie", projectName: "Envie", kind: "text", source: "deliver", title: "TestFlight “What to test” notes, build 0.9.14", action: "copy", createdAt: T + 100_000, ready: true, sessionId: "s1", agent: "dev", agentName: "Dev", model: null };
 const CONVO = [user("u1", "also mac is now up", T), reply("a1", "Thanks. The iOS build passed; the tester notes are ready.", T + 99_000)];
 
 let h: Harness | null = null;
@@ -60,6 +60,7 @@ describe("the artifact card under the reply that delivers it", () => {
     expect(card.querySelectorAll("button.wm-abtn")).toHaveLength(1);
     expect(card.querySelector("button.wm-abtn")!.textContent).toBe("Copy");
     expect(card.querySelector(".wm-aproj")).toBeNull(); // the conversation is the project's
+    expect(card.querySelector(".wm-adis")).toBeNull(); // no Dismiss, and no slot for one
   });
 
   it("its primary does what it says and is followed by marking it seen (Copy: the text reaches the clipboard, then artifacts:seen)", async () => {
@@ -89,6 +90,15 @@ describe("the artifact card under the reply that delivers it", () => {
     await openAsProject("envie", "another-session"); // the project's own conversation is another one
     h = mount(<Transcript {...bareProps(viewed(CONVO), false)} />);
     await settle();
+    expect(q(".wm-chatart")).toBeNull();
+  });
+
+  it("does not hang a scheduled check's report under the reply made in the same minute, nor an artifact of another session", async () => {
+    const rows = [
+      { ...NOTES, id: "art_routine", title: "Weekly check report", source: "routine", jobId: "job_check", sessionId: "ses_run" },
+      { ...NOTES, id: "art_other", title: "Someone else's notes", sessionId: "ses_other" },
+    ];
+    await show(true, { artifactsAll: () => Promise.resolve({ rows, nextCursor: null, counts: { byProject: {}, byKind: {} } }) });
     expect(q(".wm-chatart")).toBeNull();
   });
 

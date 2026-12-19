@@ -141,7 +141,7 @@ export function workChatResultMessage(): OpencodeMessage {
 
 /** The feed's rows for those runs: which task each one is (work/taskIndex.ts matches them to the conversation by agent and time). */
 export function workChatActivity(): ActivityRow[] {
-  return TASKS.map((t) => ({ at: t.at + 2_000, kind: "run-started", itemId: t.itemId, number: t.n, title: t.title, agent: t.agent, agentName: t.agentName, model: t.model }) as ActivityRow);
+  return TASKS.map((t) => ({ at: t.at + 2_000, kind: "run-started", jobId: t.id, itemId: t.itemId, number: t.n, title: t.title, agent: t.agent, agentName: t.agentName, model: t.model }) as ActivityRow);
 }
 
 /** The notes the iOS build left, made while the last reply was running. */
@@ -159,6 +159,7 @@ export function workChatArtifacts(): ArtifactRow[] {
       agentName: "Dev",
       model: MODEL.sonnet,
       createdAt: at(9, 58),
+      sessionId: demoActiveSessionId, // made in this conversation (work/artifactMatch.ts)
       ready: true,
     },
   ];

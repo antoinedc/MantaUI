@@ -79,6 +79,15 @@ describe("A6.2 #n in a reply", () => {
     expect(workItem).not.toHaveBeenCalled();
   });
 
+  it("leaves a number after “PR” or “issue” as text (a forge's numbers, not tasks), and still links the others", async () => {
+    await installWithSwitch(true, { ...projectApi("envie"), workItem });
+    await openAsProject("envie");
+    h = mount(<Transcript {...transcriptProps(reply("See PR #210, issue #211, pull request #210 and PRs #211. Task #210 is the real one."))} />);
+    await settle();
+    expect(refs().map((b) => b.textContent)).toEqual(["#210"]); // only the last
+    expect(h.text()).toContain("See PR #210, issue #211, pull request #210 and PRs #211. Task #210");
+  });
+
   it("makes no link, and asks the box nothing, in a conversation that is not a project's", async () => {
     await installWithSwitch(true, { ...projectApi("envie"), workItem });
     await openAsProject("envie", "someone-else"); // the project's own conversation is another session
