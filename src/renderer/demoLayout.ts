@@ -69,6 +69,8 @@
 // "workspaces"    — the sidebar's Projects list (live feedback, phase 3; docs/screens/consolidated-work/mockup-r4.html `renderSb`): this box's real
 //                  workspaces, one row each, answered by demoWorkspaces.ts. `&variant=` picks the moment: running (default), waiting,
 //                  terminal, transient, manta, oldbox, mixed.
+// "work-chat"     — the work-modes conversation (UI build plan P6, docs/superpowers/specs/work-modes/r9/app.html `#chat`): the default session answered with
+//                  the mockup's Envie transcript (tool calls included, for the "N steps" line), answered by demoWorkChat.ts. Use with `&ui=wm`.
 export const DEMO_STATES = [
   "full",
   "empty",
@@ -89,6 +91,7 @@ export const DEMO_STATES = [
   "topics",
   "workspaces",
   "background-messages",
+  "work-chat",
 ] as const;
 export type DemoState = (typeof DEMO_STATES)[number];
 
