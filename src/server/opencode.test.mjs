@@ -118,6 +118,8 @@ import { createExaKeySync } from "./exaKeySync.mjs";
 // ---------------------------------------------------------------------------
 
 import { opencodeGoAdapter } from "./usageAdapters/opencodeGo.mjs";
+import { kimiAdapter } from "./usageAdapters/kimi.mjs";
+import { readerFromDescriptor } from "./accountReaders.mjs";
 
 const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
 const withMockFetch = (handler, fn) => {
@@ -241,6 +243,44 @@ test("opencode-go usage adapter: a failed credential read throws (a failed poll)
   });
   await withV2({ "GET /api/credential": { data: [{ id: "c1", integrationID: "opencode-go", active: true, value: { type: "key", key: "k" } }] } }, async () => {
     assert.equal(await opencodeGoAdapter.detect(), true);
+  });
+});
+
+// #102: the same rule for Kimi and the descriptor-backed readers.
+test("kimi usage adapter: a failed credential read throws (a failed poll), no stored key is simply not connected", async () => {
+  await withV2({ "GET /api/credential": () => new Response("boom", { status: 500 }) }, async () => {
+    await assert.rejects(kimiAdapter.detect(), "an unreadable credential store is not 'not connected'");
+    await assert.rejects(kimiAdapter.fetch(), "a failed credential read must not become 'no key'");
+    // Not a poll: its callers do not all catch, so it answers null instead of rejecting.
+    assert.equal(await kimiAdapter.connectedProviderID(), null);
+  });
+  await withV2({ "GET /api/credential": { data: [] } }, async () => {
+    assert.equal(await kimiAdapter.detect(), false);
+  });
+  for (const region of ["kimi-code-plan-global", "kimi-code-plan-cn"]) {
+    await withV2({ "GET /api/credential": { data: [{ id: "c1", integrationID: region, active: true, value: { type: "key", key: "k" } }] } }, async () => {
+      assert.equal(await kimiAdapter.detect(), true);
+    });
+  }
+});
+
+test("descriptor-backed usage reader: a failed credential read throws (a failed poll), no stored key is simply not connected", async () => {
+  const reader = readerFromDescriptor({
+    id: "samplecredits",
+    providerIDs: ["samplecredits"],
+    url: "https://example.com/credits",
+    auth: "bearer",
+    balance: { path: "account.balance", units: "dollars", sign: "positive-is-credit" },
+  });
+  await withV2({ "GET /api/credential": () => new Response("boom", { status: 500 }) }, async () => {
+    await assert.rejects(reader.detect(), "an unreadable credential store is not 'not connected'");
+    await assert.rejects(reader.fetch(), "a failed credential read must not become 'no key'");
+  });
+  await withV2({ "GET /api/credential": { data: [] } }, async () => {
+    assert.equal(await reader.detect(), false);
+  });
+  await withV2({ "GET /api/credential": { data: [{ id: "c1", integrationID: "samplecredits", active: true, value: { type: "key", key: "k" } }] } }, async () => {
+    assert.equal(await reader.detect(), true);
   });
 });
 

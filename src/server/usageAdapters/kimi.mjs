@@ -5,11 +5,11 @@
 // rpc.mjs) stores it in opencode's OWN credential store under the region's
 // integration (src/server/opencode.mjs `setProviderApiKey`). This adapter is a READER
 // of that connection, not a second place to enter it — no config field, no
-// secrets-store entry, no new file (`readProviderApiKey`, also in
-// opencode.mjs, resolves the store path and returns "" on any read/parse
-// failure or a missing entry — never throws). If the user hasn't connected
-// Kimi, `detect()` is simply false: a silent, correct inactive state, not an
-// error.
+// secrets-store entry, no new file (`readProviderApiKeyOrThrow`, also in
+// opencode.mjs, returns "" for a missing entry and throws when the store
+// cannot be read). If the user hasn't connected Kimi, `detect()` is simply
+// false: a silent, correct inactive state, not an error. An unreadable store
+// throws, so the poller carries the last reading instead of dropping it.
 //
 // Absolutes ARE available here (unlike claude/codex) — `used`/`limit` are
 // populated so the popover can show "139 / 200 requests"; normalizeWindow
@@ -27,16 +27,18 @@
 // holds both, e.g. one filled by hand in opencode, reads kimi.ai's first, the
 // same order a key is tried at connect.)
 
-import { readProviderApiKey } from "../opencode.mjs";
+import { readProviderApiKey, readProviderApiKeyOrThrow } from "../opencode.mjs";
 import { normalizeWindow, usageWindowLabel } from "./normalizeWindow.mjs";
 import { httpError } from "./httpError.mjs";
 import { isUsageAtLimit } from "../usageStopper.mjs";
 import { KIMI_REGIONS } from "../kimiRegion.mjs";
 
 // Default I/O — overridable per-call so tests never touch opencode's real
-// auth store or the network.
+// auth store or the network. Throws when the credential store cannot be read:
+// that is a failed poll (the poller keeps the last reading), not "no key"
+// (which drops it).
 async function defaultReadKey(providerID) {
-  return readProviderApiKey(providerID);
+  return readProviderApiKeyOrThrow(providerID);
 }
 
 // The first region with a non-empty key, or null.
@@ -80,8 +82,10 @@ export const kimiAdapter = {
   windowed: true,
 
   // The opencode providerID that currently holds the key (what a "Keep going"
-  // resume must pin its model to), or null when Kimi isn't connected.
-  async connectedProviderID({ readKey = defaultReadKey } = {}) {
+  // resume must pin its model to), or null when Kimi isn't connected. Not a
+  // poll, so it keeps the reader that answers "" on a failed read: the server
+  // calls this from places that do not catch.
+  async connectedProviderID({ readKey = readProviderApiKey } = {}) {
     return (await connectedRegion(readKey))?.providerID ?? null;
   },
 
