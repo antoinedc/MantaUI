@@ -23,14 +23,15 @@
 // nothing — it never guesses.
 //
 // WEEKLY PRUNE. About once a week (and once shortly after boot) `git worktree prune --expire=14.days.ago` runs in each repository a job record or
-// a project names: it forgets the metadata of worktree folders that no longer exist (never a locked one, never a recent one).
+// a project names: it forgets the metadata of worktree folders that no longer exist (never a locked one, never a recent one). A dry run comes
+// first: when a folder it would forget has no parent folder either (the data volume did not mount), that repository is skipped this run.
 //
 // BOUNDS. Per run: a time limit and a removal count; git runs as child processes, so the server's main thread is never held. What a run
 // does not finish is done by the next one. ONE LOG LINE per run. No setting, no UI.
 
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseWorktrees } from "./local.mjs";
 import { isWorktreeDirtyError } from "../shared/worktree.mjs";
 import { scanHeldPaths } from "./tempFolderGc.mjs";
@@ -235,6 +236,24 @@ export async function sweepStaleWorktrees({
 }
 
 /**
+ * Reads `git worktree prune --dry-run --verbose` output (stdout + stderr) (`Removing worktrees/<id>: <reason>`). True when a worktree it would forget because
+ * its folder is gone also has no parent folder: that is a volume that is not mounted, not a deleted worktree. Throws when the gitdir file of
+ * such an entry cannot be read: the caller then does not prune (it cannot tell).
+ */
+async function wouldForgetUnmountedWorktrees(gitDir, dryRunOutput) {
+  for (const m of dryRunOutput.matchAll(/^Removing (worktrees\/[^\n:]+): gitdir file points to non-existent location$/gm)) {
+    const target = (await readFile(join(gitDir, m[1], "gitdir"), "utf8")).trim().replace(/\/\.git$/, "");
+    try {
+      await stat(dirname(target));
+    } catch (e) {
+      if (isGone(e)) return true;
+      throw e;
+    }
+  }
+  return false;
+}
+
+/**
  * `git worktree prune --expire` in each repository the given folders belong to (a folder in the repository is enough; each repository once).
  * Never throws. @returns {Promise<{pruned: number, failed: number, line: string}>}
  */
@@ -248,7 +267,7 @@ export async function pruneWorktreeMetadata({
   log = (l) => console.log(l),
 } = {}) {
   const startedAt = now();
-  const res = { pruned: 0, failed: 0, line: "" };
+  const res = { pruned: 0, failed: 0, skipped: 0, line: "" };
   const common = new Set();
   let firstError = null;
   for (const dir of new Set((folders ?? []).filter((d) => typeof d === "string" && isAbsolute(d)))) {
@@ -262,15 +281,22 @@ export async function pruneWorktreeMetadata({
   }
   for (const gitDir of common) {
     if (now() > startedAt + maxRunMs) break;
+    const expire = `--expire=${dayCount(maxAgeMs)}.days.ago`;
     try {
-      await git(["-C", gitDir, "worktree", "prune", `--expire=${dayCount(maxAgeMs)}.days.ago`]);
+      // Dry run first: a data volume that did not mount makes every worktree on it look gone, and a real prune would forget them all.
+      const dry = await git(["-C", gitDir, "worktree", "prune", "--dry-run", "--verbose", expire]); // git reports on stderr
+      if (await wouldForgetUnmountedWorktrees(gitDir, `${dry.stdout ?? ""}\n${dry.stderr ?? ""}`)) {
+        res.skipped++;
+        continue;
+      }
+      await git(["-C", gitDir, "worktree", "prune", expire]);
       res.pruned++;
     } catch (e) {
       res.failed++;
       firstError ??= `${gitDir}: ${e?.message ?? e}`;
     }
   }
-  res.line = `[worktree-gc] prune: ${res.pruned} repositories pruned, ${res.failed} failed, ${now() - startedAt} ms${firstError ? ` [first error: ${firstError}]` : ""}`;
+  res.line = `[worktree-gc] prune: ${res.pruned} repositories pruned, ${res.failed} failed, ${res.skipped} skipped (parent folder missing), ${now() - startedAt} ms${firstError ? ` [first error: ${firstError}]` : ""}`;
   try {
     log(res.line);
   } catch {

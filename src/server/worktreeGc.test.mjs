@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reclaimStaleWorktree } from "./delegate.mjs";
@@ -489,6 +489,35 @@ test("prune never removes a live worktree or a locked one", async () => {
     await rm(lockedGone, { recursive: true });
     await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, maxAgeMs: 0, log: () => {} });
     assert.deepEqual(worktreesOf(s.repo).sort(), [s.repo, live, lockedGone].sort());
+  } finally {
+    await s.done();
+  }
+});
+
+// A volume that did not mount: the worktrees' whole parent folder is missing, not just one worktree (tracker item #86).
+test("prune skips a repository whose gone worktrees' parent folder is also missing (an unmounted volume), and counts it", async () => {
+  const s = await sandbox();
+  try {
+    const vol = join(s.top, "vol");
+    await mkdir(vol);
+    const onVolume = join(vol, "repo-vol");
+    git(s.repo, "worktree", "add", "-q", "-b", "vol", onVolume);
+    const gone = await s.addWorktree("gone"); // its parent folder (p) exists: this one alone would be pruned
+    await rm(gone, { recursive: true });
+    await rename(vol, join(s.top, "vol.unmounted"));
+    const lines = [];
+    const r = await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, maxAgeMs: 0, log: (l) => lines.push(l) });
+    assert.deepEqual(worktreesOf(s.repo).sort(), [s.repo, gone, onVolume].sort(), "nothing was forgotten, not even the one whose parent exists");
+    assert.equal(r.pruned, 0);
+    assert.equal(r.skipped, 1);
+    assert.match(lines[0], /^\[worktree-gc\] prune: 0 repositories pruned, 0 failed, 1 skipped \(parent folder missing\)/);
+    // the volume comes back: its worktree is a working checkout again
+    await rename(join(s.top, "vol.unmounted"), vol);
+    assert.match(git(onVolume, "status", "--short", "--branch"), /## vol/);
+    // and with the parent folder present the same repository is pruned again
+    const again = await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, maxAgeMs: 0, log: () => {} });
+    assert.equal(again.pruned, 1);
+    assert.deepEqual(worktreesOf(s.repo).sort(), [s.repo, onVolume].sort());
   } finally {
     await s.done();
   }
