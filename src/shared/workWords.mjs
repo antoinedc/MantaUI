@@ -15,10 +15,13 @@ export function defaultTimeFormat(ms, locale) {
   return new Intl.DateTimeFormat(locale, { weekday: "short", hour: "2-digit", minute: "2-digit" }).format(ms);
 }
 
+/** The one way a missing free slot is worded as a phrase, wherever it shows (a card, a Next row): never two variants ("queued" beside "waiting"). The sentence adds the verb. */
+export const slotsText = (n) => `${tasks(n)} waiting for a free slot (the box is busy)`;
+
 function waitText(w, fmt) {
   if (w.kind === "plan") return `${tasks(w.count)} ${areIs(w.count)} waiting for the ${w.provider || "provider"} plan${w.until != null ? ` until ${fmt(w.until)}` : ""}`;
   if (w.kind === "budget") return `${tasks(w.count)} ${areIs(w.count)} waiting for the background budget`;
-  return `${tasks(w.count)} ${areIs(w.count)} waiting for a free slot`;
+  return `${tasks(w.count)} ${areIs(w.count)} waiting for a free slot (the box is busy)`;
 }
 
 /** A task the box couldn't start is a fault, not a wait: it says so, with the box's own reason, and no "nothing else is blocked" after it. */
@@ -45,8 +48,16 @@ export function statusSentence(facts, fmt = (ms) => defaultTimeFormat(ms)) {
   else if (running > 0) parts.push(`${tasks(running)} ${areIs(running)} running.`);
   else if (finishedSinceLook > 0) parts.push(`${tasks(finishedSinceLook)} finished since you last looked.`);
   if (launchable > 0) parts.push(running > 0 ? `${launchable} more ${launchable === 1 ? "task is" : "tasks are"} ready to start.` : `${tasks(launchable)} ${areIs(launchable)} ready to start.`);
-  if (queued > 0) parts.push(`${tasks(queued)} ${areIs(queued)} queued for a free slot.`);
-  if (waits.length > 0) parts.push(`${waits.map((w) => waitText(w, fmt)).join("; ")}${queued > 0 || faults.length > 0 ? "" : "; nothing else is blocked"}.`);
+  // a task queued for a slot and a task waiting for one are the same thing to the person: one count and one phrase, at the slot wait's place in the list (first when there is none)
+  const slotWait = waits.find((w) => w.kind === "slots");
+  const slotCount = queued + waits.filter((w) => w.kind === "slots").reduce((n, w) => n + w.count, 0);
+  const phrases = [];
+  if (queued > 0 && !slotWait) phrases.push(waitText({ kind: "slots", count: queued }, fmt));
+  for (const w of waits) {
+    if (w.kind !== "slots") phrases.push(waitText(w, fmt));
+    else if (w === slotWait) phrases.push(waitText({ ...w, count: slotCount }, fmt));
+  }
+  if (phrases.length > 0) parts.push(`${phrases.join("; ")}${queued > 0 || faults.length > 0 ? "" : "; nothing else is blocked"}.`);
   for (const w of faults) parts.push(faultText(w));
   if (nextUp && allWaits.length === 0) parts.push(`Next up: #${nextUp.number} ${nextUp.title}.`);
   return parts.join(" ");
@@ -103,4 +114,31 @@ export function modelLabel(key, catalogue = null) {
     : catalogue?.[key];
   if (typeof named === "string" && named) return named;
   return key.includes("/") ? key.slice(key.indexOf("/") + 1) : key;
+}
+
+/**
+ * A project card's one line: the single most relevant fact (round 9 §4, the person's call: "a one-liner of what's the most relevant thing"). The order is fixed:
+ * failed, then what needs you, then blocked (nothing running and something waits: a task the box couldn't start, a plan, the background budget, a free slot),
+ * then running ("3 running · next #234"), then work that is about to start, then quiet ("Quiet since Tue 14:00" when the box says when it last did something).
+ * Pure, from the same facts as the sentence; the iOS app ports it with `workWords.fixture.json`'s `cardCases`.
+ * @param {SentenceFacts} facts
+ * @param {{ fmt?: (ms: number) => string, lastActiveAt?: number | null }} [opts] `fmt` writes a time; `lastActiveAt` is when the project last finished something (ms)
+ * @returns {string}
+ */
+export function cardLine(facts, { fmt = (ms) => defaultTimeFormat(ms), lastActiveAt = null } = {}) {
+  const { running = 0, queued = 0, launchable = 0, needs = 0, failedOpen = 0, waits = [], nextUp = null } = facts ?? {};
+  if (failedOpen > 0) return `${tasks(failedOpen)} failed`;
+  if (needs > 0) return `${needs} ${needs === 1 ? "decision needs" : "decisions need"} you`;
+  if (running === 0) {
+    const fault = waits.find((w) => w.kind === "other");
+    if (fault) return `${tasks(fault.count)} couldn’t start`;
+    const plan = waits.find((w) => w.kind === "plan");
+    if (plan) return `Waiting for the ${plan.provider || "provider"} plan${plan.until != null ? ` until ${fmt(plan.until)}` : ""}`;
+    if (waits.some((w) => w.kind === "budget")) return "Waiting for the background budget";
+    const slots = queued + waits.filter((w) => w.kind === "slots").reduce((n, w) => n + w.count, 0);
+    if (slots > 0) return slotsText(slots);
+  }
+  if (running > 0) return `${running} running${nextUp ? ` · next #${nextUp.number}` : ""}`;
+  if (launchable > 0) return `${launchable} ready to start`;
+  return lastActiveAt != null ? `Quiet since ${fmt(lastActiveAt)}` : "Quiet";
 }

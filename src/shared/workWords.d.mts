@@ -19,6 +19,8 @@ export type EarlierInput = {
   names: { kind: string; items: Array<{ number: number | null; title: string }>; more: number } | null;
   total: number;
 };
+export const slotsText: (n: number) => string;
+export function cardLine(facts: SentenceFacts, opts?: { fmt?: (ms: number) => string; lastActiveAt?: number | null }): string;
 export function earlierLines(earlier: EarlierInput | null | undefined, fmt?: (ms: number) => string): { line1: string; line2: string | null } | null;
 export function modelLabel(
   key: string | null | undefined,
