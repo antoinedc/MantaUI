@@ -46,7 +46,7 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
     if (noProjects && !hasProjectDraft) createDraft("new-project");
   }, [noProjects, hasProjectDraft, createDraft]);
 
-  const lede = data ? homeLede(data) : null;
+  const lede = data ? homeLede(data) : [];
 
   return (
     <div className="wm-screen" data-screen="wm-home">
@@ -64,7 +64,13 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
           <ReadState loading={home.loading} error={null} subject="your projects" onRetry={() => void home.reload()} />
         ) : (
           <>
-            {lede && <p className="wm-lede">{lede}</p>}
+            {lede.length > 0 && (
+              <ul className="wm-lede wm-lede-list" data-testid="wm-lede">
+                {lede.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            )}
             <NeedsSection needs={needs} projectName={(slug) => (slug ? (names.get(slug) ?? null) : null)} leadName={lead?.name || "Manta"} onOpenNeed={onOpenNeed} />
             <ReadySection ready={ready} showProject />
             {data.projects.length > 0 && (
@@ -72,7 +78,7 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
                 <h2 id="wm-projects-h">Projects</h2>
                 <div className="wm-grid">
                   {data.projects.map((p) => {
-                    const sentence = cardSentence(p.facts);
+                    const line = cardSentence(p, nowMs());
                     return (
                       <button key={p.slug} type="button" className="wm-card wm-pc" data-testid="wm-project-card" data-slug={p.slug} onClick={() => onOpenProject(p.slug)}>
                         <span className="wm-pc-h">
@@ -85,7 +91,9 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
                             </span>
                           )}
                         </span>
-                        {sentence && <span className="wm-sent">{sentence}</span>}
+                        <span className="wm-sent" title={line}>
+                          {line}
+                        </span>
                         <span className="wm-strip" aria-hidden="true">
                           {stripBars(p.strip).map((b, i) => (
                             <i key={i} className={b.zero ? "zero" : b.now ? "now" : undefined} style={{ height: `${b.height}%` }} />

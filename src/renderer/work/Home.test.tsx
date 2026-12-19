@@ -10,7 +10,6 @@ import type { NeedsYou } from "../../shared/types";
 import type { AgentsRead } from "../agents/useAgentsRead";
 import { useStore } from "../store";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
-import { statusSentence } from "../../shared/workWords.mjs";
 
 import { Home } from "./Home";
 import { LOADER_DELAY_MS } from "./DelayedLoader";
@@ -44,10 +43,17 @@ describe("Home", () => {
   const card = (slug: string) => q(`[data-testid="wm-project-card"][data-slug="${slug}"]`)!;
   const press = (b: HTMLElement) => act(async () => void b.click());
 
-  it("says good morning, afternoon or evening, then how the work is going and who needs you", async () => {
+  it("says good morning, afternoon or evening, then a short list of how the work is going", async () => {
     await open();
     expect(q("h1")!.textContent).toMatch(/^Good (morning|afternoon|evening)$/);
-    expect(q(".wm-lede")!.textContent).toBe(`${statusSentence(homeData().box.facts)} 2 decisions on Envie need you.`);
+    // the box's facts: 8 running, 55 finished since the look, 2 decisions waiting
+    expect(qa(".wm-lede li").map((li) => li.textContent)).toEqual(["2 decisions need you", "8 running", "55 finished since you last looked"]);
+    expect(q("ul.wm-lede")).not.toBeNull();
+  });
+
+  it("the lede hides a line whose count is zero", async () => {
+    await open({ workHome: () => Promise.resolve(homeData({ box: { needs: 0, ready: 0, facts: facts({ running: 0, failedOpen: 2, finishedSinceLook: 0 }) } })) }, needsData());
+    expect(qa(".wm-lede li").map((li) => li.textContent)).toEqual(["2 failures to look at"]);
   });
 
   it("draws Needs you, Ready for you and the projects, in that order", async () => {
@@ -80,14 +86,16 @@ describe("Home", () => {
       expect(card("leasebot").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Running");
       expect(card("leasebot").querySelector('[role="img"]')!.hasAttribute("data-still")).toBe(true); // Home cards don't animate
       expect(card("cantina").querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Idle");
-      expect(envie.querySelector(".wm-sent")!.textContent).toBe(statusSentence(facts({ running: 5, needs: 2, ready: 2 })));
+      expect(envie.querySelector(".wm-sent")!.textContent).toBe("2 decisions need you"); // one line: the most relevant fact
       expect([...envie.querySelectorAll(".wm-chip")].map((c) => c.textContent)).toEqual(["2 need you", "2 ready"]);
       expect(card("leasebot").querySelector(".wm-chip")).toBeNull();
       expect(envie.querySelectorAll(".wm-strip i")).toHaveLength(24);
       expect(envie.querySelector(".wm-strip i:last-child")!.className).toBe("now");
       expect(envie.querySelector(".wm-axis")!.textContent).toBe("24 h5 running");
       expect(card("cantina").querySelector(".wm-axis")!.textContent).toBe("24 h"); // nothing running: no "0 running" line
-      expect(card("cantina").querySelector(".wm-sent")!.textContent).toContain("Next up: #88");
+      expect(card("cantina").querySelector(".wm-sent")!.textContent).toBe("Quiet"); // its strip is empty: nothing to say since when
+      expect(card("leasebot").querySelector(".wm-sent")!.textContent).toBe("1 running");
+      expect(envie.querySelector(".wm-sent")!.getAttribute("title")).toBe("2 decisions need you"); // clamped to one line by CSS: the tooltip has the whole text
     });
 
     it("a card opens the project's page (P2), by its slug", async () => {
