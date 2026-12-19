@@ -107,7 +107,7 @@ export function WorkTaskPanel({ onShowWhere }: {
                   </span>
                   <div className="wm-b wm-b-still">
                     <span className="wm-hl">
-                      <span className="wm-t wm-1line" title={h.label}>
+                      <span className="wm-t wm-clamp" title={h.label}>
                         {h.label}
                       </span>
                       {(h.agent || h.model) && (

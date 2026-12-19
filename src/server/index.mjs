@@ -97,6 +97,7 @@ import {
 import { startStatusPoller } from "./status.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
 import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
+import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting } from "./ocSource.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -279,12 +280,13 @@ import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
 import { createDeliveryBridge, registerRequestDelivery } from "./requests/registration.mjs";
 import { createHandoffHandler } from "./handoffRoute.mjs";
-import { createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
+import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
 import { createReadMemos } from "./work/needsMemo.mjs";
 import { createStatusReads } from "./work/statusReads.mjs";
+import { createRealProjects, workspaceFoldersOf } from "./work/realProjects.mjs";
 import { seedProjectMarks } from "./work/projectMark.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
 import { createAgentLearning, createLearningStore, createUserCommitReader } from "./agentLearning.mjs";
@@ -607,7 +609,7 @@ syncTimer.unref();
 // publish `agentFile` bus events so connected devices show a "Save" toast
 // (parity with the desktop outbox poller; see src/server/outbox.mjs).
 // eslint-disable-next-line no-unused-vars
-const { stop: stopOutboxPoller } = startOutboxPoller(bus, { intervalMs: 3000 });
+const { stop: stopOutboxPoller } = startOutboxPoller(bus, { intervalMs: 3000, skip: backoffWhileOcQueued("outbox") });
 
 // Upload cleanup (BET-427): hourly sweep of ~/.manta-uploads/ that deletes
 // per-batch <ts> dirs older than `uploadCleanupHours` (box config, default
@@ -2750,11 +2752,12 @@ void stopMemoryGauge;
 // trialDir, else ~/.manta), capped, rotated and written only when the disk has room (docs/repo-notes/release-box-runtime.md).
 // eslint-disable-next-line no-unused-vars
 const stopLatencyReporter = startLatencyReporter();
-// opencode's two pools in the same minute line (`[latency] gauge`): requests waiting for a socket and sockets in use, peak and latest.
+// opencode's two pools in the same minute line (`[latency] gauge`): requests waiting for a socket and sockets in use, peak and latest; plus the
+// requests held back by their own source's cap (`oc-source-waiting`, ocSource.mjs). Who asked for how many: `[latency] oc-req` (n= per source).
 const stopPoolGauge = startGaugeSampler({
   sample: () => {
     const p = oc.ocPoolStats();
-    return { "oc-main-queue": p.main.queued, "oc-main-busy": p.main.busy, "oc-interactive-queue": p.interactive.queued, "oc-interactive-busy": p.interactive.busy };
+    return { "oc-main-queue": p.main.queued, "oc-main-busy": p.main.busy, "oc-interactive-queue": p.interactive.queued, "oc-interactive-busy": p.interactive.busy, "oc-source-waiting": ocSourceWaiting() };
   },
 });
 void stopPoolGauge;
@@ -3155,9 +3158,9 @@ startPoller(() => agentTrials.sweep(), { intervalMs: 60 * 60_000, label: "agent-
 // held proposals whose round ended while nobody was looking (a stop, a crash, a restart) are released every minute; the
 // research store drops what is older than 30 days or over its cap every five
 startPoller(() => agentsEngine.reconcile(), { intervalMs: 60_000, label: "agents-reconcile", immediate: false });
-startPoller(() => researchEngine.sweep(), { intervalMs: 5 * 60_000, label: "research-sweep", immediate: false });
+startPoller(() => researchEngine.sweep(), { intervalMs: 5 * 60_000, label: "research-sweep", immediate: false, skip: backoffWhileOcQueued("research-sweep") });
 // what each task relied on (the side panel's list) is kept 30 days
-startPoller(() => researchLibrary.sweepUsed(), { intervalMs: 5 * 60_000, label: "research-used-sweep", immediate: false });
+startPoller(() => researchLibrary.sweepUsed(), { intervalMs: 5 * 60_000, label: "research-used-sweep", immediate: false, skip: backoffWhileOcQueued("research-used-sweep") });
 
 // Issue #1684: the live Claude Code version claim — manta-claude-max re-reads
 // this file per request, so a CLI update never needs an opencode restart.
@@ -3360,7 +3363,7 @@ void (async () => {
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));
-startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false });
+startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false, skip: backoffWhileOcQueued("tracker-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD }) }); // (it launches the work the people are waiting for: like the delegate settle pass, it waits for a real queue)
 // a project's display name (a ping's title names the project in the person's words); null when the registry doesn't know it
 const projectDisplayName = async (slug) => {
   await knowledgeEngine.ready?.();
@@ -3403,10 +3406,20 @@ const workStatusProjects = async () => {
   await knowledgeEngine.ready?.();
   return ((await knowledgeEngine.registry?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug }));
 };
+// the projects the rail, Home and the counts show: the registry's, minus the junk (a folder that is gone, a worktree of another project, nothing alive in it)
+const workRealProjects = createRealProjects({
+  list: async () => {
+    await knowledgeEngine.ready?.();
+    return ((await knowledgeEngine.registry?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug, paths: p.paths ?? [] }));
+  },
+  handle: requestsEngine.store.trackerHandle(),
+  workspaceFolders: async () => workspaceFoldersOf(await tmux.listProjects(), { agentsSession: AGENTS_TMUX_SESSION }),
+  slugOfFolder: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory))?.slug ?? null,
+});
 const needsCounts = createNeedsCounts({ read: () => needsYouMemo.get(), onChange: (projects) => workVersions.touch(projects) });
 bus.subscribe((evt) => needsCounts.hint(evt?.kind));
 try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPath: statePath("topics", "state.sqlite") }); } catch (e) { console.warn("[work] couldn't carry the topics' last-seen times over; it will try again at the next boot:", e?.message ?? e); }
-const workStatusReads = createStatusReads({ handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workStatusProjects });
+const workStatusReads = createStatusReads({ handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workRealProjects });
 const workStatus = { reads: workStatusReads, handle: requestsEngine.store.trackerHandle(), versions: workVersions, projects: workStatusProjects };
 // the one-time 7-day backfill runs off the request path and asks again each minute until the box knows its public address and every session is placed
 startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
@@ -3468,7 +3481,7 @@ const requestArtifacts = registerRequestArtifacts({
 });
 startPoller(() => requestArtifacts.sweep(), { intervalMs: 5 * 60_000, label: "request-artifacts-sweep" });
 process.once("exit", () => requestArtifacts.dispose());
-startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false });
+startPoller(() => requestsEngine.reconnect(), { intervalMs: 60_000, label: "requests-reconcile", immediate: false, skip: backoffWhileOcQueued("requests-reconcile") });
 rpcHandlers = buildHandlers({
   // the user's Stop is recorded before the interrupt is sent: the end that follows is theirs, never woken (chatSupervisor.mjs)
   noteUserStop: async (sid) => {
@@ -4052,7 +4065,8 @@ const foreignResume = createForeignResumeWatch({
 foreignResume.start();
 
 // eslint-disable-next-line no-unused-vars
-const stopOpencodePump = oc.subscribeEvents((raw) => {
+// (every opencode request an event causes is counted under "event-pump" in `[latency] oc-req`, ocSource.mjs)
+const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump", () => {
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
@@ -4104,7 +4118,7 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     return;
   }
   pumpRest(raw);
-}, {
+}), {
   // Enqueues may have been missed: open command windows can no longer prove
   // anything, and an in-flight inbox hydration is stale.
   onDisconnect: () => {
@@ -4112,7 +4126,9 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     commandCorrelator.noteDisconnect();
     streamInterp.inboxDisconnected();
   },
-  onConnect: ({ reconnect }) => {
+  // A (re)connect starts several re-reads at once (resync, requests, supervisor, reconcile, hydrate, delegate, routines): together they get a
+  // few requests in flight, not one burst of everything the box knows (ocSource.mjs).
+  onConnect: ({ reconnect }) => runAsOcSource("opencode-reconnect", () => {
     foreignResume.onConnect();
     void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
@@ -4133,7 +4149,7 @@ const stopOpencodePump = oc.subscribeEvents((raw) => {
     delegateEngine.reconcileV2().catch((e) => console.warn("[delegate] reconnect reconciliation failed:", e?.message ?? e));
     // Same for routine runs (their execution outcome may have been missed).
     routinesEngine.onReconnect().catch((e) => console.warn("[routines] reconnect reconciliation failed:", e?.message ?? e));
-  },
+  }, { cap: DEFAULT_POLLER_CAP }),
 });
 
 statusReconciler.start();

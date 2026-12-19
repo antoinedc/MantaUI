@@ -355,9 +355,9 @@ describe("Overview", () => {
     const opened = () => panel().hasAttribute("open");
     const heading = () => panel().querySelector("h1")!.textContent;
 
-    it("opens from a Now row, a Next row, an expanded Earlier row and a #n in the sentence, each with its own task", async () => {
+    it("opens from a Now row, a Next row and an expanded Earlier row, each with its own task", async () => {
       await open(
-        { workProject: () => Promise.resolve(projectData({ facts: facts({ nextUp: { itemId: "itm_53", number: 53, title: "Prices after a bullet" } }) })), workActivity: () => Promise.resolve({ rows: [activity()], nextCursor: null }), workItem: ({ item }: { item: string | number }) => Promise.resolve(itemData({ item: { id: String(item), number: 7, title: `Task ${item}`, state: "active", priority: "normal" } })) },
+        { workActivity: () => Promise.resolve({ rows: [activity()], nextCursor: null }), workItem: ({ item }: { item: string | number }) => Promise.resolve(itemData({ item: { id: String(item), number: 7, title: `Task ${item}`, state: "active", priority: "normal" } })) },
       );
       const via = async (button: HTMLElement) => {
         await press(button);
@@ -370,7 +370,6 @@ describe("Overview", () => {
       };
       expect(await via(rows("now")[0].querySelector("button")!)).toEqual({ item: "itm_210", project: "envie" });
       expect(await via(rows("next")[0].querySelector("button")!)).toEqual({ item: "itm_53", project: "envie" });
-      expect(await via(q('[data-testid="wm-sentence"] .wm-ref')!)).toEqual({ item: 53, project: "envie" });
       await press(qa("button").find((b) => /^Show all/.test(b.textContent ?? ""))!);
       await h!.flush();
       expect(await via(rows("earlier")[0].querySelector("button")!)).toEqual({ item: "itm_82", project: "envie" });
@@ -406,6 +405,9 @@ describe("Overview", () => {
       expect([...panel().querySelectorAll(".wm-kv-row")].map((r) => r.textContent)).toEqual(["NowDev is running the tests", "WhoDev", "Modelclaude-sonnet-5-5", "Running for28 min"]);
       const history = [...panel().querySelectorAll(".wm-sb .wm-row")];
       expect(history.map((r) => r.querySelector(".wm-t")!.textContent)).toEqual(["Added", "Design", "Build and tests"]);
+      // a long label is clamped to two lines (not one), so most of it can be read without a hover; the facts' value is clamped the same way
+      expect(history.map((r) => r.querySelector(".wm-t")!.className)).toEqual(["wm-t wm-clamp", "wm-t wm-clamp", "wm-t wm-clamp"]);
+      expect([...panel().querySelectorAll(".wm-kv dd .wm-clamp")]).toHaveLength(4);
       // who did it and on what are parts of their own, under the label: the agent secondary, the model muted
       expect(history.map((r) => [r.querySelector(".wm-ha")?.textContent ?? null, r.querySelector(".wm-hm")?.textContent ?? null])).toEqual([[null, null], ["Product designer", "gpt-6.2-astra"], ["Dev", "claude-sonnet-5-5"]]);
       expect(history.map((r) => r.querySelector(".wm-logo")!.getAttribute("data-state"))).toEqual(["queued", "ok", "run"]); // the run still going is the one that breathes

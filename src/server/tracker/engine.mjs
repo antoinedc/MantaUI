@@ -13,6 +13,7 @@ import { LAUNCHES_PER_ROUND, LAUNCH_SPACING_MS, LIMIT_POST_EVERY_MS, createLimit
 import { LEAD_REMIND_AFTER_MS, leadAnswerMessageId, leadAnswerText, leadHoldsText, leadPostMessageId } from "./leadPost.mjs";
 import { formatResetTime } from "../providerLimits.mjs";
 import { createTouchLog } from "./touchLog.mjs";
+import { capTitle, whyWithFullTitle } from "./titleCap.mjs";
 import { raiseContext } from "../work/contextText.mjs";
 import { holdKey, settleItemHolds } from "../work/contextKeys.mjs";
 import { ACT_KINDS, ASK_REASONS, BATCH_MAX, LEAD_HOLD_REASONS, MANTA_HOLD_REASONS, MODEL_ASK_REASONS, TASK_FAILED, PRIORITIES, buildChasePrompt, buildRecheckPrompt, buildSortPrompt, holdIsForUser, parseBatchReply, renderLimits, replyExcerpt } from "./batch.mjs";
@@ -715,14 +716,18 @@ export function createTrackerEngine({
   }
 
   /** A new open item (inside a transaction): its number is the project's next, and it is due for sorting unless it is dated or has no project. */
-  function insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId = null, notBefore = null }) {
+  function insertItem({ project, title: filedTitle, why: filedWhy, filerKind, filerId, key, suggested, parentId = null, notBefore = null }) {
+    // a long title is cut at a word boundary (ITEM_TITLE_MAX); what it said in full is kept at the end of the why
+    const capped = capTitle(filedTitle);
+    const title = capped.title;
+    const why = capped.cut ? whyWithFullTitle(filedWhy, String(filedTitle).replace(/\s+/g, " ").trim()) : filedWhy;
     const t = now();
     const hiddenNow = notBefore != null && notBefore > t;
     const id = mint("itm");
     const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'')", project).n);
     run("INSERT INTO item(id,project_slug,number,title,why,filer_kind,filer_id,state_category,suggested,parent_id,not_before,dedupe_key,sort_due_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
       id, project, number, title, why, filerKind, filerId, "open", json(suggested), parentId, notBefore, key, hiddenNow || project == null ? null : t, t, t);
-    return { id, number };
+    return { id, number, title, why };
   }
 
   async function file(caller, input = {}) {
@@ -761,12 +766,12 @@ export function createTrackerEngine({
         parentId = parent.id;
       }
       const suggested = { labels: Array.isArray(input.suggestLabels) ? input.suggestLabels.slice(0, 5).map((l) => oneLine(l, 80)) : [], priority: input.suggestPriority ?? null };
-      const { id } = insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId, notBefore });
+      const { id, title: storedTitle, why: storedWhy } = insertItem({ project, title, why, filerKind, filerId, key, suggested, parentId, notBefore });
       if (caller.jobId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)", id, caller.jobId);
       if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", id, caller.runId);
-      event(id, "created", actor, { title, why, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(project == null ? { unplaced: true } : {}) });
+      event(id, "created", actor, { title: storedTitle, why: storedWhy, suggested, parent: input.parent ?? null, notBefore: input.notBefore ?? null, ...(project == null ? { unplaced: true } : {}) });
       // an item with no project: Manta places it (or asks) in whatever chat it is next in
-      if (project == null) queueNote("", `unplaced:${id}`, "unplaced", `An item has no project: "${oneLine(title, 100)}" (item ${id}). If it plainly belongs to this chat's project, place it yourself with tracker_set (item "${id}", project "{project}"); if you can't tell, ask the user in one line which project it is for.`, { itemId: id });
+      if (project == null) queueNote("", `unplaced:${id}`, "unplaced", `An item has no project: "${oneLine(storedTitle, 100)}" (item ${id}). If it plainly belongs to this chat's project, place it yourself with tracker_set (item "${id}", project "{project}"); if you can't tell, ask the user in one line which project it is for.`, { itemId: id });
       return { ok: true, deduped: false, item: view(itemRow(id)) };
     });
   }

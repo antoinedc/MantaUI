@@ -44,12 +44,12 @@ type ProjectSeed = { slug: string; name: string; running: number; needs: number;
 const PLAN_RESET = NOW + 3 * 24 * HOUR;
 const MIXED_PROJECTS: ProjectSeed[] = [
   { slug: "envie", name: "Envie", running: 5, needs: 2, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 4, 3, 1, 0, 0, 1, 0, 0, 1, 2, 1],
-    sentence: { finishedSinceLook: 4, waits: [{ kind: "plan", provider: "Codex", count: 16, until: PLAN_RESET }], nextUp: { itemId: "itm_53", number: 53, title: "Prices after a bullet (“Dish • 18€”) are dropped" } } },
+    sentence: { finishedSinceLook: 4, waits: [{ kind: "plan", provider: "Codex", count: 16, until: PLAN_RESET }], launchable: 1 } },
   { slug: "leasebot", name: "Leasebot", running: 1, needs: 0, strip: [0, 1, 0, 0, 2, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], sentence: { finishedSinceLook: 1 } },
   { slug: "ronda", name: "Ronda", running: 1, needs: 0, strip: [1, 2, 3, 2, 1, 2, 3, 1, 0, 2, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { finishedSinceLook: 21 } },
-  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], sentence: { nextUp: { itemId: "itm_301", number: 301, title: "Free space on the dev box disk" } } },
-  { slug: "cantina", name: "Cantina", running: 0, needs: 0, strip: [1, 1, 2, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_88", number: 88, title: "The pilot database volume is 99% full" } } },
-  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 2, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { nextUp: { itemId: "itm_410", number: 410, title: "The “click the padlock” wording for newer Chrome" } } },
+  { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0], sentence: { launchable: 1 } },
+  { slug: "cantina", name: "Cantina", running: 0, needs: 0, strip: [1, 1, 2, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { launchable: 1 } },
+  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 2, 1, 0, 1, 2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], sentence: { launchable: 1 } },
 ];
 
 
@@ -57,17 +57,17 @@ const MIXED_PROJECTS: ProjectSeed[] = [
 const LIVE = WM_STATE === "live";
 const LIVE_PROJECTS: ProjectSeed[] = [
   { slug: "cantina", name: "Cantina", running: 2, needs: 0, failed: 2, strip: [3, 0, 1, 1, 4, 0, 2, 2, 6, 4, 1, 7, 4, 9, 8, 5, 3, 1, 2, 5, 5, 4, 3, 0],
-    sentence: { waits: [{ kind: "slots", count: 10 }], nextUp: { itemId: "itm_64", number: 64, title: "Remove orphaned dev-cantina review VM after Freestyle API recovers" } } },
+    sentence: { launchable: 1, waits: [{ kind: "slots", count: 10 }] } },
   { slug: "leasebot", name: "Leasebot", running: 2, needs: 0, strip: [0, 0, 0, 1, 0, 2, 0, 1, 1, 4, 3, 4, 4, 1, 2, 6, 1, 1, 2, 7, 6, 6, 7, 0],
-    sentence: { finishedSinceLook: 26, launchable: 0, waits: [{ kind: "slots", count: 11 }], nextUp: { itemId: "itm_76", number: 76, title: "Rent: TurboTenant payout for a tenancy's first month, deposited before the start date, is never auto-placed" } } },
+    sentence: { finishedSinceLook: 26, launchable: 0, waits: [{ kind: "slots", count: 11 }] } },
   { slug: "mantaui", name: "MantaUI", running: 1, needs: 0, strip: [0, 1, 1, 2, 5, 7, 0, 3, 3, 10, 11, 8, 15, 13, 8, 6, 1, 4, 4, 9, 5, 6, 3, 0],
-    sentence: { waits: [{ kind: "plan", provider: "Codex", count: 1, until: NOW + 2 * 24 * HOUR }, { kind: "slots", count: 18 }], nextUp: { itemId: "itm_5", number: 5, title: "Composer: retry sends on connection reset, never lose the message" } } },
+    sentence: { waits: [{ kind: "plan", provider: "Codex", count: 1, until: NOW + 2 * 24 * HOUR }, { kind: "slots", count: 18 }] } },
   { slug: "envie", name: "Envie", running: 3, needs: 0, strip: [0, 0, 0, 0, 2, 0, 0, 2, 0, 5, 2, 2, 2, 4, 5, 3, 3, 3, 1, 5, 4, 3, 6, 0],
-    sentence: { finishedSinceLook: 1, waits: [{ kind: "slots", count: 10 }], nextUp: { itemId: "itm_234", number: 234, title: "Triage 3 stale “ready to ship” menu items (#53, #48, #72)…" } } },
+    sentence: { finishedSinceLook: 1, waits: [{ kind: "slots", count: 10 }] } },
   { slug: "ronda", name: "Ronda", running: 0, needs: 0, strip: [0, 0, 0, 2, 2, 2, 0, 0, 2, 1, 2, 1, 2, 5, 0, 1, 0, 1, 4, 4, 3, 2, 2, 0],
-    sentence: { finishedSinceLook: 1, launchable: 0, waits: [{ kind: "slots", count: 8 }], nextUp: { itemId: "itm_92", number: 92, title: "Create the P+7 routine that measures run_one_off (#76) when ChatGPT 1.5.0 is published" } } },
+    sentence: { finishedSinceLook: 1, launchable: 0, waits: [{ kind: "slots", count: 8 }] } },
   { slug: "box", name: "Box", running: 0, needs: 0, strip: Array(24).fill(0), sentence: { waits: [{ kind: "other", count: 1, reason: "couldn't prepare the launch: Box has no folder on this box" }] } },
-  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], sentence: { finishedSinceLook: 2, launchable: 0, nextUp: { itemId: "itm_55", number: 55, title: "Local block explorer comparison page: Anvil trace claim gate now has live evidence (from #54)" } } },
+  { slug: "ethernal", name: "Ethernal", running: 0, needs: 0, strip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], sentence: { finishedSinceLook: 2, launchable: 0 } },
   { slug: "airtranscript", name: "Airtranscript", running: 0, needs: 0, strip: Array(24).fill(0), sentence: {} },
   { slug: "parcel-otc", name: "Parcel OTC", running: 0, needs: 0, strip: Array(24).fill(0), sentence: {} },
 ];
@@ -175,14 +175,14 @@ const ITEMS: Record<number, { title: string; pill: WorkItem["header"]["pill"]; s
     { at: ago(125), kind: "run-ended", agent: "dev", agentName: "Dev", model: MODEL.sonnet, status: "done", text: "Build" },
   ] },
   236: { title: "Location checks: judge “same area” by geocoded distance, not town or street names (suburbs, neighbouring streets)", pill: "running", state: "active", priority: "high", startedFrom: true, history: [
-    { at: ago(125), kind: "request", text: "the location check says two places are the same area when they only share a town name" },
-    { at: ago(122), kind: "run-ended", agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, status: "done", text: "Wrote the root-cause spec: compare geocoded distance, keep the town name only as a tiebreak when one place has no coordinates" },
     { at: ago(117), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.sonnet, auto: true, text: "Build and tests" },
+    { at: ago(122), kind: "run-ended", agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, status: "done", text: "Wrote the root-cause spec: compare geocoded distance, keep the town name only as a tiebreak when one place has no coordinates" },
+    { at: ago(125), kind: "request", text: "the location check says two places are the same area when they only share a town name" },
   ] },
   235: { title: "Menu recognition: fix the root causes behind every open menu miss (one combined task)", pill: "running", state: "active", priority: "normal", history: [
-    { at: ago(90), kind: "run-started", agent: "product-manager", agentName: "Product manager", model: null, text: "Spec" },
-    { at: ago(75), kind: "run-ended", agent: "product-manager", agentName: "Product manager", model: null, status: "done", text: "Spec" },
     { at: ago(52), kind: "run-started", agent: "dev", agentName: "Dev", model: MODEL.opus, text: "Build" },
+    { at: ago(75), kind: "run-ended", agent: "product-manager", agentName: "Product manager", model: null, status: "done", text: "Spec" },
+    { at: ago(90), kind: "run-started", agent: "product-manager", agentName: "Product manager", model: null, text: "Spec" },
   ] },
   53: { title: "Prices after a bullet (“Dish • 18€”) are dropped", pill: "next", state: "open", priority: "urgent", history: [{ at: ago(300), kind: "created" }] },
 };
@@ -251,10 +251,10 @@ const subscribe = <T,>(set: Hear<T>) => (cb: (p: T) => void) => {
 
 // ---- the reads -------------------------------------------------------------------------------------------------------------------------------------------------
 
-const statusBlockOf = (p: ProjectSeed): StatusBlock => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.nextUp ? 1 : 0 });
+const statusBlockOf = (p: ProjectSeed): StatusBlock => statusOf({ needs: p.needs, failed: p.failed ?? 0, running: p.running, queued: 0, waiting: p.sentence.waits?.length ?? 0, limits: p.sentence.waits?.some((w) => w.kind === "plan") ? 1 : 0, launchable: p.sentence.launchable ?? 0 });
 
 const readyOf = (slug: string) => ARTIFACT_SEEDS.filter((a) => a.project === slug && isReady(a)).length;
-const factsOf = (p: ProjectSeed): SentenceFacts => ({ running: p.running, queued: 0, launchable: p.sentence.nextUp ? 1 : 0, finishedSinceLook: 0, needs: p.needs, ready: readyOf(p.slug), failedOpen: p.failed ?? 0, waits: [], nextUp: null, ...p.sentence });
+const factsOf = (p: ProjectSeed): SentenceFacts => ({ running: p.running, queued: 0, launchable: p.sentence.launchable ?? 0, finishedSinceLook: 0, needs: p.needs, ready: readyOf(p.slug), failedOpen: p.failed ?? 0, waits: [], ...p.sentence });
 const seedOf = (slug: string): ProjectSeed => {
   const p = PROJECTS.find((x) => x.slug === slug);
   if (!p) throw new Error("Project not found");
@@ -282,7 +282,7 @@ const workHome = async (): Promise<WorkHome> => (await homeState(), {
   version,
   box: { needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, facts: {
     running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: LIVE ? PROJECTS.reduce((n, p) => n + (p.sentence.finishedSinceLook ?? 0), 0) : 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length,
-    failedOpen: PROJECTS.reduce((n, p) => n + (p.failed ?? 0), 0), waits: [], nextUp: null } },
+    failedOpen: PROJECTS.reduce((n, p) => n + (p.failed ?? 0), 0), waits: [] } },
   projects: PROJECTS.map((p) => ({ slug: p.slug, name: p.name, status: statusBlockOf(p).state as WorkStatusState, facts: factsOf(p), strip: p.strip })),
 });
 
@@ -291,7 +291,7 @@ const workProject = async ({ project }: { project: string }): Promise<WorkProjec
   if (WM_PROJECT_STATE === "err") throw new Error("Couldn't load this project. Try again");
   const p = seedOf(project);
   const envie = p.slug === "envie" && WM_PROJECT_STATE !== "empty";
-  if (WM_PROJECT_STATE === "empty") return { project: p.slug, version, status: statusOf({ needs: 0, failed: 0, running: 0, queued: 0, waiting: 0, limits: 0, launchable: 0 }), facts: { running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [], nextUp: null }, lastLookedAt: null, earlier: null, now: [], next: [] };
+  if (WM_PROJECT_STATE === "empty") return { project: p.slug, version, status: statusOf({ needs: 0, failed: 0, running: 0, queued: 0, waiting: 0, limits: 0, launchable: 0 }), facts: { running: 0, queued: 0, finishedSinceLook: 0, needs: 0, ready: 0, failedOpen: 0, waits: [] }, lastLookedAt: null, earlier: null, now: [], next: [] };
   const shipped = EARLIER_ROWS.filter((r) => r.kind === "shipped");
   return {
     project: p.slug, version, status: statusBlockOf(p), facts: factsOf(p), lastLookedAt: envie ? ago(755) : null,

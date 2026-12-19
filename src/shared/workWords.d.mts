@@ -1,4 +1,4 @@
-export type WorkWait = { kind: "plan" | "budget" | "slots" | "other"; provider?: string; count: number; until?: number; reason?: string };
+export type WorkWait = { kind: "plan" | "budget" | "slots" | "other"; /** whose tasks `count` counts: one project's, or the whole box's (the box facts of `work:home`) */ scope?: "project" | "box"; provider?: string; count: number; until?: number; reason?: string };
 export type SentenceFacts = {
   running: number;
   queued: number;
@@ -8,7 +8,6 @@ export type SentenceFacts = {
   ready: number;
   failedOpen: number;
   waits: WorkWait[];
-  nextUp: { itemId: string; number: number; title: string } | null;
 };
 export function defaultTimeFormat(ms: number, locale?: string | string[]): string;
 export function statusSentence(facts: SentenceFacts, fmt?: (ms: number) => string): string;
@@ -20,6 +19,8 @@ export type EarlierInput = {
   total: number;
 };
 export const slotsText: (n: number) => string;
+export const failedText: (n: number) => string;
+export const needsText: (n: number) => string;
 export function cardLine(facts: SentenceFacts, opts?: { fmt?: (ms: number) => string; lastActiveAt?: number | null }): string;
 export function earlierLines(earlier: EarlierInput | null | undefined, fmt?: (ms: number) => string): { line1: string; line2: string | null } | null;
 export function modelLabel(

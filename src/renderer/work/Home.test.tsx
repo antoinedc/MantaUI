@@ -53,7 +53,7 @@ describe("Home", () => {
 
   it("the lede hides a line whose count is zero", async () => {
     await open({ workHome: () => Promise.resolve(homeData({ box: { needs: 0, ready: 0, facts: facts({ running: 0, failedOpen: 2, finishedSinceLook: 0 }) } })) }, needsData());
-    expect(qa(".wm-lede li").map((li) => li.textContent)).toEqual(["2 failures to look at"]);
+    expect(qa(".wm-lede li").map((li) => li.textContent)).toEqual(["2 tasks failed"]);
   });
 
   it("draws Needs you, Ready for you and the projects, in that order", async () => {
@@ -93,7 +93,7 @@ describe("Home", () => {
       expect(envie.querySelector(".wm-strip i:last-child")!.className).toBe("now");
       expect(envie.querySelector(".wm-axis")!.textContent).toBe("24 h5 running");
       expect(card("cantina").querySelector(".wm-axis")!.textContent).toBe("24 h"); // nothing running: no "0 running" line
-      expect(card("cantina").querySelector(".wm-sent")!.textContent).toBe("Quiet"); // its strip is empty: nothing to say since when
+      expect(card("cantina").querySelector(".wm-sent")!.textContent).toBe("1 ready to start"); // quiet, but something is launchable: the one line says so
       expect(card("leasebot").querySelector(".wm-sent")!.textContent).toBe("1 running");
       expect(envie.querySelector(".wm-sent")!.getAttribute("title")).toBe("2 decisions need you"); // clamped to one line by CSS: the tooltip has the whole text
     });

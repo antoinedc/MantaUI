@@ -1,7 +1,7 @@
 // Home and the sidebar, as words and numbers (UI build plan rows 1–2; round 5 §2, round 9 §4). Pure: no DOM, no reads. The sentences come from
 // src/shared/workWords.mjs, which the iOS app ports; this file only decides which of them Home shows and how a project's figures read.
 
-import { cardLine } from "../../shared/workWords.mjs";
+import { cardLine, failedText, needsText } from "../../shared/workWords.mjs";
 import type { WorkCounts, WorkHome, WorkStatusState } from "../../shared/workTypes";
 import { timeText } from "./projectView";
 import type { LogoState } from "./StatusLogo";
@@ -35,8 +35,8 @@ export function logoForStatus(status: WorkStatusState): LogoState {
 export function homeLede(home: Pick<WorkHome, "box">): string[] {
   const { needs, facts } = home.box;
   const lines: string[] = [];
-  if (needs > 0) lines.push(`${needs} ${needs === 1 ? "decision needs" : "decisions need"} you`);
-  if (facts.failedOpen > 0) lines.push(`${facts.failedOpen} ${facts.failedOpen === 1 ? "failure" : "failures"} to look at`);
+  if (needs > 0) lines.push(needsText(needs));
+  if (facts.failedOpen > 0) lines.push(failedText(facts.failedOpen));
   if (facts.running > 0) lines.push(`${facts.running} running`);
   if (facts.finishedSinceLook > 0) lines.push(`${facts.finishedSinceLook} finished since you last looked`);
   return lines;
@@ -45,14 +45,15 @@ export function homeLede(home: Pick<WorkHome, "box">): string[] {
 const HOUR_MS = 3_600_000;
 
 /**
- * When a project last finished something, from its 24-hour strip: the start of the last hour that has a finished run (the strip's last bucket is the hour `now` is in). `null` when the strip is
- * empty: `work:home` carries nothing older than that.
+ * When a project last finished something, from its 24-hour strip: the END of the last hour that has a finished run (the hour's start plus an hour), never later than `now`: "quiet since"
+ * is when the last thing ended, not when its hour began (the strip's last bucket is the hour `now` is in). `null` when the strip is empty: `work:home` carries nothing older than that.
+ * The strip counts every run that ended and wasn't lost (a failed or stopped one too): `work:home` doesn't say which finished well, so neither can this.
  */
 export function lastActiveFromStrip(strip: ReadonlyArray<number>, now: number): number | null {
   const last = strip.reduce((at, n, i) => (n > 0 ? i : at), -1);
   if (last < 0) return null;
   const hourStart = Math.floor(now / HOUR_MS) * HOUR_MS;
-  return hourStart - (strip.length - 1 - last) * HOUR_MS;
+  return Math.min(now, hourStart - (strip.length - 1 - last) * HOUR_MS + HOUR_MS);
 }
 
 /** A project card's one line (the most relevant fact: failed, needs you, blocked, running, quiet). */

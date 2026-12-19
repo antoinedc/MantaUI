@@ -87,6 +87,11 @@ test("index.mjs and delegate.mjs wire every sweep to the backoff", () => {
   for (const label of ["seat-retry-sweep", "internal-sessions-prune", "status-reconcile", "foreign-resume", "chat-supervisor"]) {
     assert.ok(index.includes(`backoffWhileOcQueued("${label}")`), `${label} in index.mjs`);
   }
+  for (const label of ["research-sweep", "research-used-sweep", "requests-reconcile", "outbox"]) {
+    assert.ok(index.includes(`backoffWhileOcQueued("${label}")`), `${label} in index.mjs`);
+  }
+  // the tracker's sweep launches work people wait for: it skips only above a queue of 4, like the settle pass
+  assert.ok(index.includes(`backoffWhileOcQueued("tracker-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD })`), "tracker-sweep");
   assert.ok(delegate.includes(`backoffWhileOcQueued("delegate-activity")`), "delegate-activity in delegate.mjs");
   // the two sweeps that release work wait for a queue of more than 4, not the first waiting request
   assert.ok(index.includes(`backoffWhileOcQueued("missed-question-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD })`), "missed-question-sweep");

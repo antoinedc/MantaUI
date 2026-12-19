@@ -19,7 +19,7 @@ test("A9.1 the feed statements start from the indexes the design names", () => w
   const plan = (name) => planOf(h, all()[name]).join(" | ");
   assert.match(plan("liveRuns"), /SEARCH r USING INDEX item_run_live \(project_slug=\? AND status=\?\)/);
   assert.match(plan("waitingDispatches"), /SEARCH d USING INDEX dispatch_state \(state=\?\)/);
-  assert.match(plan("openItems"), /SEARCH item USING INDEX item_project \(project_slug=\? AND state_category=\?\)/);
+  assert.equal(all().openItems, undefined, "no read of a project's open items is left: Next never lists them");
   // the feed's event kinds: a range of (project, kind, at) of the project's own events, never another project's and never the busy kinds
   for (const name of ["shippedCount", "shippedNames", "decisionsCount", "decisionsNames"]) assert.match(plan(name), /SEARCH e USING (COVERING )?INDEX item_event_feed \(project_slug=\? AND kind=\? AND at>\? AND at<\?\)/, name);
   for (const name of ["checksCount", "checksNames", "failedCount", "failedNames", "failedThenPassedCount"]) assert.match(plan(name), /item_run_ended \(project_slug=\? AND ended_at>\? AND ended_at<\?\)/, name);
@@ -42,7 +42,7 @@ test("A9.1 every page of every source is an index range already in order: no sor
   }
 }));
 
-test("A9.1 the only sorts are over the live runs, one project's open items, one item's own labels and request links, and the distinct tasks of one project in one window: all small by design", () => withStore((h) => {
+test("A9.1 the only sorts are over the live runs, one item's own labels and request links, and the distinct tasks of one project in one window: all small by design", () => withStore((h) => {
   const sorting = Object.keys(all()).filter((name) => planOf(h, all()[name]).some((d) => /TEMP B-TREE/.test(d)) && !name.endsWith(":count"));
-  assert.deepEqual(sorting.sort(), ["checksItems", "decisionsItems", "failedItems", "itemRequest", "liveRuns", "openItems", "openLabelOf", "shippedItems"]);
+  assert.deepEqual(sorting.sort(), ["checksItems", "decisionsItems", "failedItems", "itemRequest", "liveRuns", "openLabelOf", "shippedItems"]);
 }));

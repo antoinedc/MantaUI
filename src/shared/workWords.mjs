@@ -2,10 +2,10 @@
 // the sentence is built here, on the client, so times follow the system locale (round 7b) and no model is ever asked. Pure, no DOM, no I/O.
 // The iOS app ports this function; `workWords.fixture.json` (input → expected output) is shared by both and pins the port.
 //
-// The order is fixed (round 6 §1): how the work is going, what runs and what finished since the last look, what waits and until when, then what is next.
+// The order is fixed (round 6 §1): how the work is going, what runs and what finished since the last look, and what waits and until when.
 
-/** @typedef {{ kind: "plan" | "budget" | "slots" | "other", provider?: string, count: number, until?: number, reason?: string }} WorkWait */ // "other": the box couldn't start them, with the box's own sentence as `reason`
-/** @typedef {{ running: number, queued: number, launchable?: number, finishedSinceLook: number, needs: number, ready: number, failedOpen: number, waits: WorkWait[], nextUp: { itemId: string, number: number, title: string } | null }} SentenceFacts */
+/** @typedef {{ kind: "plan" | "budget" | "slots" | "other", scope?: "project" | "box", provider?: string, count: number, until?: number, reason?: string }} WorkWait */ // `scope`: whose tasks `count` counts: one project's (`work:home` projects, `work:project`) or the box's (`work:home`'s box facts) // "other": the box couldn't start them, with the box's own sentence as `reason`
+/** @typedef {{ running: number, queued: number, launchable?: number, finishedSinceLook: number, needs: number, ready: number, failedOpen: number, waits: WorkWait[] }} SentenceFacts */
 
 const tasks = (n) => `${n} ${n === 1 ? "task" : "tasks"}`;
 const areIs = (n) => (n === 1 ? "is" : "are");
@@ -34,7 +34,7 @@ const faultText = (w) => `${tasks(w.count)} couldn’t start${w.reason ? `: ${St
  * @returns {string}
  */
 export function statusSentence(facts, fmt = (ms) => defaultTimeFormat(ms)) {
-  const { running = 0, queued = 0, launchable = 0, finishedSinceLook = 0, failedOpen = 0, waits: allWaits = [], nextUp = null } = facts ?? {};
+  const { running = 0, queued = 0, launchable = 0, finishedSinceLook = 0, failedOpen = 0, waits: allWaits = [] } = facts ?? {};
   const waits = allWaits.filter((w) => w.kind !== "other");
   const faults = allWaits.filter((w) => w.kind === "other");
   const waiting = queued > 0 || allWaits.length > 0;
@@ -43,7 +43,7 @@ export function statusSentence(facts, fmt = (ms) => defaultTimeFormat(ms)) {
   if (failedOpen > 0) parts.push(running > 0 ? `Work is moving, but ${failed}.` : `${failed[0].toUpperCase()}${failed.slice(1)}.`);
   else if (running > 0) parts.push("Work is moving as planned.");
   else if (launchable > 0) parts.push("Work is about to start.");
-  else parts.push(waiting || nextUp ? "Nothing is running." : "Nothing is running or waiting.");
+  else parts.push(waiting ? "Nothing is running." : "Nothing is running or waiting.");
   if (running > 0 && finishedSinceLook > 0) parts.push(`${tasks(running)} ${areIs(running)} running and ${finishedSinceLook} finished since you last looked.`);
   else if (running > 0) parts.push(`${tasks(running)} ${areIs(running)} running.`);
   else if (finishedSinceLook > 0) parts.push(`${tasks(finishedSinceLook)} finished since you last looked.`);
@@ -59,7 +59,6 @@ export function statusSentence(facts, fmt = (ms) => defaultTimeFormat(ms)) {
   }
   if (phrases.length > 0) parts.push(`${phrases.join("; ")}${queued > 0 || faults.length > 0 ? "" : "; nothing else is blocked"}.`);
   for (const w of faults) parts.push(faultText(w));
-  if (nextUp && allWaits.length === 0) parts.push(`Next up: #${nextUp.number} ${nextUp.title}.`);
   return parts.join(" ");
 }
 
@@ -116,29 +115,33 @@ export function modelLabel(key, catalogue = null) {
   return key.includes("/") ? key.slice(key.indexOf("/") + 1) : key;
 }
 
+/** The one way failed tasks and decisions waiting are worded, on Home's list and on a project's card: one phrase per fact. */
+export const failedText = (n) => `${tasks(n)} failed`;
+export const needsText = (n) => `${n} ${n === 1 ? "decision needs" : "decisions need"} you`;
+
 /**
  * A project card's one line: the single most relevant fact (round 9 §4, the person's call: "a one-liner of what's the most relevant thing"). The order is fixed:
- * failed, then what needs you, then blocked (nothing running and something waits: a task the box couldn't start, a plan, the background budget, a free slot),
- * then running ("3 running · next #234"), then work that is about to start, then quiet ("Quiet since Tue 14:00" when the box says when it last did something).
+ * failed, then what needs you, then blocked, then running ("3 running"), then work that is ready to start, then quiet ("Quiet since Tue 14:00" when the caller knows when).
+ * Blocked is a task the box couldn't start, a plan limit or the background budget: it beats the running count and keeps it after it ("Waiting for the Codex plan · 1 running");
+ * waiting for a free slot is the box being busy, so it only says so when nothing runs.
  * Pure, from the same facts as the sentence; the iOS app ports it with `workWords.fixture.json`'s `cardCases`.
  * @param {SentenceFacts} facts
  * @param {{ fmt?: (ms: number) => string, lastActiveAt?: number | null }} [opts] `fmt` writes a time; `lastActiveAt` is when the project last finished something (ms)
  * @returns {string}
  */
 export function cardLine(facts, { fmt = (ms) => defaultTimeFormat(ms), lastActiveAt = null } = {}) {
-  const { running = 0, queued = 0, launchable = 0, needs = 0, failedOpen = 0, waits = [], nextUp = null } = facts ?? {};
-  if (failedOpen > 0) return `${tasks(failedOpen)} failed`;
-  if (needs > 0) return `${needs} ${needs === 1 ? "decision needs" : "decisions need"} you`;
-  if (running === 0) {
-    const fault = waits.find((w) => w.kind === "other");
-    if (fault) return `${tasks(fault.count)} couldn’t start`;
-    const plan = waits.find((w) => w.kind === "plan");
-    if (plan) return `Waiting for the ${plan.provider || "provider"} plan${plan.until != null ? ` until ${fmt(plan.until)}` : ""}`;
-    if (waits.some((w) => w.kind === "budget")) return "Waiting for the background budget";
-    const slots = queued + waits.filter((w) => w.kind === "slots").reduce((n, w) => n + w.count, 0);
-    if (slots > 0) return slotsText(slots);
-  }
-  if (running > 0) return `${running} running${nextUp ? ` · next #${nextUp.number}` : ""}`;
+  const { running = 0, queued = 0, launchable = 0, needs = 0, failedOpen = 0, waits = [] } = facts ?? {};
+  if (failedOpen > 0) return failedText(failedOpen);
+  if (needs > 0) return needsText(needs);
+  const alongside = running > 0 ? ` · ${running} running` : "";
+  const fault = waits.find((w) => w.kind === "other");
+  if (fault) return `${tasks(fault.count)} couldn’t start${alongside}`;
+  const plan = waits.find((w) => w.kind === "plan");
+  if (plan) return `Waiting for the ${plan.provider || "provider"} plan${plan.until != null ? ` until ${fmt(plan.until)}` : ""}${alongside}`;
+  if (waits.some((w) => w.kind === "budget")) return `Waiting for the background budget${alongside}`;
+  if (running > 0) return `${running} running`;
+  const slots = queued + waits.filter((w) => w.kind === "slots").reduce((n, w) => n + w.count, 0);
+  if (slots > 0) return slotsText(slots);
   if (launchable > 0) return `${launchable} ready to start`;
   return lastActiveAt != null ? `Quiet since ${fmt(lastActiveAt)}` : "Quiet";
 }
