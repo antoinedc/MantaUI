@@ -143,7 +143,9 @@ finishing merges nothing, so the merge-event trigger never fires for it and the
 throttled cron was the only thing left. Paired with `MULTICA_UNSTICK_PR_GRACE_MIN`
 (3 min when the issue has a live PR, vs the 30 the no-PR case still gets, since
 a terminal run plus a published PR is unambiguous), a dropped hand-off now
-routes in minutes. Fork PRs carry no secrets, so the job skips them.
+routes in minutes. Fork PRs carry no secrets, so the job skips them. The job checks
+out the default branch, never the PR merge ref, so a PR can't edit the script that
+runs with `MULTICA_TOKEN` (guarded by `scripts/multica-unstick-workflow.test.mjs`).
 
 **These are backstops, not the mechanism.** Agents are still required to hand
 off explicitly (`.multica/skills/manta-pr-workflow/SKILL.md` step 10); the sweep
