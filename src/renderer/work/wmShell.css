@@ -244,7 +244,7 @@
   color: var(--tx1);
   font: 500 12.5px var(--font-sans);
 }
-.wm-aproj i { width: 8px; height: 8px; border-radius: 2px; background: var(--line2); }
+.wm-aproj i { width: 8px; height: 8px; border-radius: 2px; background: var(--pc, var(--line2)); }
 .wm-atitle { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.4; font-weight: 500; }
 .wm-atitle.unread { font-weight: 650; }
 .wm-am { margin-top: 3px; font-size: 12.5px; color: var(--tx3); }
@@ -282,7 +282,9 @@ button.wm-adis:focus-visible { outline: 2px solid var(--accent); outline-offset:
 /* ---- the project cards ---------------------------------------------------------------------------------------------------------------------------------- */
 .wm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 14px; }
 .wm-pc {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
   box-sizing: border-box;
   padding: 18px 18px 14px;
   text-align: left;
@@ -299,7 +301,11 @@ button.wm-adis:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .wm-chip { padding: 2px 9px; border-radius: 99px; background: var(--accent-bg); color: var(--accent); font: 550 12px var(--font-sans); }
 .wm-chip.wm-chip-ok { background: var(--ok-bg); color: var(--ok); }
 .wm-sent { display: block; margin: 6px 0 0; color: var(--tx2); font-size: 13.5px; }
-.wm-strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; align-items: end; height: 34px; margin-top: 14px; }
+.wm-strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; align-items: end; height: 34px; margin-top: auto; }
+.wm-sent + .wm-strip, .wm-pc-h + .wm-strip { margin-top: auto; }
+.wm-sent { margin-bottom: 14px; }
+.wm-pc-h { margin-bottom: 0; }
+.wm-pc-h + .wm-strip { margin-top: 14px; }
 .wm-strip i { display: block; border-radius: 2px; background: color-mix(in srgb, var(--accent) 24%, var(--border-subtle)); }
 .wm-strip i.now { background: var(--brand-grad); }
 .wm-strip i.zero { background: var(--border-subtle); }

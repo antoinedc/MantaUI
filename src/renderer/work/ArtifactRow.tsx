@@ -7,6 +7,7 @@
 import { useState } from "react";
 import type { ArtifactRow as Row } from "../../shared/workTypes";
 import { errText } from "../agents/agentsView";
+import { projectHue } from "../../shared/projectHue.mjs";
 import { useTaskModelLabel } from "../taskModel";
 import { nowMs } from "../clock";
 import { ACTION_LABEL, KIND_LABEL, actOn, artifactSub, type Performed } from "./readyView";
@@ -73,7 +74,7 @@ export function ArtifactRow({ row, projectName, acted, onActed, onDismiss, onRea
       <div className="wm-abody">
         <div className="wm-tline">
           {projectName && (
-            <span className="wm-aproj">
+            <span className="wm-aproj" style={{ ["--pc" as string]: projectHue(row.project) }}>
               <i />
               {projectName}
             </span>
