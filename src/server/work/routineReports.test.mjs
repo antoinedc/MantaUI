@@ -44,7 +44,7 @@ test("S2 a filed findings report is one `report` artifact of the project, for th
     assert.equal(opened.availability, "available");
     assert.equal(opened.body, "Two campaigns.\n\n- a\n- b");
     const stored = r.fx.handle.get("SELECT payload, for_user, source_key, version_key FROM artifact WHERE id=?", out.id);
-    assert.deepEqual([stored.for_user, stored.source_key, stored.version_key], [1, "routine-run:run00000001:1", "routine-run:run00000001"]);
+    assert.deepEqual([stored.for_user, stored.source_key, stored.version_key], [1, "routine-run:run00000001:1", "routine:rtn00001"]);
     assert.deepEqual(JSON.parse(stored.payload), { bodyFile: `${out.id}.md`, chars: 23, routineId: "rtn00001", runId: "run00000001" });
     assert.deepEqual(r.files(), [`${out.id}.md`], "the body is in a file, the row holds none");
   } finally { r.close(); }
