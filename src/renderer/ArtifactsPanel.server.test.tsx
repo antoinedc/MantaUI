@@ -2,7 +2,7 @@
 //
 // The Artifacts panel renders what the box's `artifacts:list` sends — it derives
 // nothing. These tests drive the panel with box-shaped results through the mock
-// api and assert on the DOM: per-tab rows, badges from `counts`, expiry pills,
+// api and assert on the DOM: the plan rows,
 // the plan row (page URL / failure copy / file action), the transcript-driven
 // refetch, and the unsupported / error states. Derivation itself is pinned by
 // src/server/artifacts.test.mjs.
@@ -80,14 +80,6 @@ async function openPanel(list: (...a: unknown[]) => unknown, extra: Record<strin
   return { h, api };
 }
 
-function tab(h: Harness, name: string): HTMLButtonElement {
-  const btn = Array.from(h.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((b) =>
-    b.textContent?.startsWith(name),
-  );
-  expect(btn, `tab ${name}`).toBeDefined();
-  return btn!;
-}
-
 async function click(h: Harness, el: Element) {
   await act(async () => {
     (el as HTMLElement).click();
@@ -104,53 +96,28 @@ describe("ArtifactsPanel — renders the box's artifacts:list", () => {
     vi.restoreAllMocks();
   });
 
-  it("asks the box for this session's list and shows the Links tab rows + badges from counts", async () => {
+  it("asks the box for this session's list and shows its plans only: the sent files and hosted pages are the project's Artifacts tab, and there is no tab bar", async () => {
     const list = vi.fn().mockResolvedValue(SAMPLE);
     const { h, api } = await openPanel(list);
     expect(api.calls.artifactsList[0]).toEqual([{ sessionId: SID }]);
-    expect(tab(h, "Links").textContent).toContain("4");
-    expect(tab(h, "Images").textContent).toContain("2");
-    expect(tab(h, "Files").textContent).toContain("1");
-    expect(tab(h, "Plans").textContent).toContain("1");
     const text = h.text();
-    for (const l of ["live", "soon", "dead", "forever"]) expect(text).toContain(l);
+    expect(text).toContain("ship it");
+    for (const gone of ["live", "soon", "report.pdf"]) expect(text).not.toContain(gone);
+    expect(h.container.querySelectorAll('[role="tab"]')).toHaveLength(0);
     // the panel does not call the old per-source reads any more
     expect(api.calls.servePageList).toBeUndefined();
     expect(api.calls.outboxList).toBeUndefined();
     h.unmount();
   });
 
-  it("renders an expiry pill per box state: live/soon/expired tones, 'no expiry' for never", async () => {
-    const { h } = await openPanel(vi.fn().mockResolvedValue(SAMPLE));
-    const pills = Array.from(h.container.querySelectorAll("span")).filter((s) => /rounded-full/.test(s.className));
-    const byText = (t: string) => pills.find((p) => p.textContent === t);
-    expect(byText("20h")?.className).toContain("text-ok");
-    expect(byText("2h")?.className).toContain("text-warn");
-    expect(byText("expired")?.className).toContain("text-danger");
-    expect(byText("no expiry")?.className).toContain("text-ok");
-    h.unmount();
-  });
-
-  it("Files / Images tabs show the box's rows", async () => {
-    const { h } = await openPanel(vi.fn().mockResolvedValue(SAMPLE));
-    await click(h, tab(h, "Files"));
-    expect(h.text()).toContain("report.pdf");
-    await click(h, tab(h, "Images"));
-    expect(buttonByLabel(h, "Open shot.png")).not.toBeNull();
-    expect(buttonByLabel(h, "Open two.png")).not.toBeNull();
-    h.unmount();
-  });
-
-  it("empty tab uses the box's counts for the other tabs", async () => {
+  it("a conversation with no plan says so", async () => {
     const { h } = await openPanel(vi.fn().mockResolvedValue(result([item({ id: "f1", kind: "file", label: "a.txt", href: "/a.txt" })])));
-    expect(h.text()).toContain("No links yet");
-    expect(h.text()).toContain("0 images, 1 files, 0 plans");
+    expect(h.text()).toContain("No plans yet");
     h.unmount();
   });
 
   it("plan row opens plan.pageUrl; shows status and step count", async () => {
     const { h, api } = await openPanel(vi.fn().mockResolvedValue(SAMPLE));
-    await click(h, tab(h, "Plans"));
     expect(h.text()).toContain("ship it");
     expect(h.text()).toContain("draft");
     expect(h.text()).toContain("3 steps");
@@ -163,7 +130,6 @@ describe("ArtifactsPanel — renders the box's artifacts:list", () => {
   it("plan with no page url shows 'Couldn't open the plan page.' and navigates nowhere", async () => {
     const list = vi.fn().mockResolvedValue(result([plan({ pageUrl: null, pageUrlReason: "no-public-address" })]));
     const { h, api } = await openPanel(list);
-    await click(h, tab(h, "Plans"));
     await click(h, buttonByLabel(h, "Open published page")!);
     expect(h.container.querySelector(".manta-artifacts-plan-error")?.textContent).toContain("Couldn't open the plan page.");
     expect(api.calls.openExternal).toBeUndefined();
@@ -173,7 +139,6 @@ describe("ArtifactsPanel — renders the box's artifacts:list", () => {
   it("plan page collision names the other conversation", async () => {
     const list = vi.fn().mockResolvedValue(result([plan({ pageUrl: null, pageUrlReason: "other-session" })]));
     const { h, api } = await openPanel(list);
-    await click(h, tab(h, "Plans"));
     await click(h, buttonByLabel(h, "Open published page")!);
     const err = h.container.querySelector(".manta-artifacts-plan-error")?.textContent ?? "";
     expect(err).toContain("Couldn't open the plan page.");
@@ -185,7 +150,6 @@ describe("ArtifactsPanel — renders the box's artifacts:list", () => {
   it("'Open plan file' is hidden when the box doesn't know the session folder", async () => {
     const list = vi.fn().mockResolvedValue(result([plan({ fileAvailable: false })]));
     const { h } = await openPanel(list);
-    await click(h, tab(h, "Plans"));
     expect(buttonByLabel(h, "Open plan file")).toBeNull();
     expect(buttonByLabel(h, "Open published page")).not.toBeNull();
     h.unmount();
@@ -193,7 +157,6 @@ describe("ArtifactsPanel — renders the box's artifacts:list", () => {
 
   it("'Open plan file' is offered when the folder is known", async () => {
     const { h } = await openPanel(vi.fn().mockResolvedValue(result([plan()])));
-    await click(h, tab(h, "Plans"));
     expect(buttonByLabel(h, "Open plan file")).not.toBeNull();
     h.unmount();
   });
@@ -216,17 +179,18 @@ describe("ArtifactsPanel — renders the box's artifacts:list", () => {
     h.unmount();
   });
 
-  it("searching filters the current tab client-side and badges follow", async () => {
-    const { h } = await openPanel(vi.fn().mockResolvedValue(SAMPLE));
+  it("searching filters the plans client-side", async () => {
+    const { h } = await openPanel(vi.fn().mockResolvedValue(result([plan(), { ...plan(), id: "plan:b", label: "other plan" }])));
+    expect(h.text()).toContain("other plan");
     await click(h, buttonByLabel(h, "Search artifacts")!);
     const input = h.container.querySelector<HTMLInputElement>("input")!;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      setter.call(input, "soon");
+      setter.call(input, "ship");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(tab(h, "Links").textContent).toContain("1");
-    expect(tab(h, "Images").textContent).toContain("0");
+    expect(h.text()).toContain("ship it");
+    expect(h.text()).not.toContain("other plan");
     h.unmount();
   });
 
@@ -255,7 +219,7 @@ describe("ArtifactsPanel — states", () => {
     const { h } = await openPanel(list);
     expect(h.text()).toContain("Update your box to use this");
     expect(h.text()).toContain("Artifacts need a newer box version.");
-    expect(h.text()).not.toContain("No links yet");
+    expect(h.text()).not.toContain("No plans yet");
     // Review mode (same panel) is unaffected
     expect(
       Array.from(h.container.querySelectorAll("button[aria-pressed]")).some((b) => b.textContent?.trim() === "Review"),
@@ -274,14 +238,13 @@ describe("ArtifactsPanel — states", () => {
     expect(banner?.textContent).toContain("Couldn't read this conversation's artifacts");
     expect(banner?.textContent).not.toContain("Couldn't load artifacts.");
     // a list that never arrived is not presented as an empty one
-    expect(h.text()).not.toContain("No links yet");
-    expect(h.text()).not.toContain("0 images");
+    expect(h.text()).not.toContain("No plans yet");
     expect(h.container.querySelector(".manta-artifacts-loading")).toBeNull();
     const retry = Array.from(banner!.querySelectorAll("button")).find((b) => b.textContent === "Retry")!;
     await click(h, retry);
     expect(api.calls.artifactsList).toHaveLength(2);
     expect(h.container.querySelector(".manta-artifacts-load-error")).toBeNull();
-    expect(h.text()).toContain("forever");
+    expect(h.text()).toContain("ship it");
     h.unmount();
   });
 
@@ -295,7 +258,7 @@ describe("ArtifactsPanel — states", () => {
     const list = vi.fn().mockReturnValue(new Promise(() => {}));
     const { h } = await openPanel(list);
     expect(h.text()).toContain("Loading artifacts…");
-    expect(h.text()).not.toContain("No links yet");
+    expect(h.text()).not.toContain("No plans yet");
     h.unmount();
   });
 });
