@@ -2301,6 +2301,8 @@ test("placing an item the tracker escalated for having no project clears that qu
   assert.equal(w.engine.item(a.id).held, null, "the no-project hold went with the placement");
   assert.equal(w.engine.item(b.id).held.reason, "scope", "an unrelated hold stays");
   assert.deepEqual(w.engine.fleetView().waits.map((x) => [x.itemId, x.reason]), [[b.id, "scope"]], "the decision for the placed item disappears");
+  const settledOf = (id) => contextRows(w).filter((r) => r.item_id === id).map((r) => r.settled_at != null);
+  assert.deepEqual([settledOf(a.id), settledOf(b.id)], [[true], [true, false]], "the 'which project?' question's context is settled by the placement; the other question's is not");
   // and it sorts like any other item
   w.now += SORT_DEBOUNCE_MS + 1;
   w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: w.engine.item(a.id).number, priority: "high" }]) });
@@ -4160,7 +4162,7 @@ test("needs-you cleanup: the holds the old rules sent to the user are the lead's
 // ---------------------------------------------------------------------------------------------------------------------------
 // the context text of a question (work modes W5b, spec §5.2, A5.1): raised in the transaction that makes the question the user's, settled when it leaves
 // ---------------------------------------------------------------------------------------------------------------------------
-const contextRows = (w) => w.store.trackerHandle().all("SELECT key, kind, state, item_id, settled_at FROM context_text ORDER BY key");
+const contextRows = (w) => w.store.trackerHandle().all("SELECT key, kind, state, item_id, settled_at FROM context_text ORDER BY key").map((r) => ({ ...r }));
 const dueRow = (id, holdSeq) => ({ key: `q:item:${id}:${holdSeq}`, kind: "question", state: "due", item_id: id, settled_at: null });
 
 test("A5.1 a hold that is the user's raises exactly one due context row keyed by its hold; a hold of the lead's raises none", async (t) => {
@@ -4191,7 +4193,7 @@ test("A5.1 a hold the settle check is looking at raises none; the pass that hand
 });
 
 test("a question's context is settled when it is answered or dismissed, when the item closes, and the replaced question's when the next one is raised", async (t) => {
-  const w = world(t);
+  const w = world(t, noChatPosts());
   const answered = await idOf(w, "Answered");
   await w.engine.set(you, { item: answered, ask: { reason: "scope", text: "Which part?" } });
   await w.engine.answerWait(answerOf(w, answered, { answer: "Only the API" }));

@@ -47,6 +47,9 @@ test("A5.1 an artifact recorded for the person raises exactly one due row, in th
     r.fx.book.record(input({ forUser: false }));
     r.fx.book.record(input({ forUser: true, seen: true, source: "backfill" }));
     assert.equal(r.rows().length, 1);
+    // dismissed (the other way an artifact leaves Ready): its row is settled too, and a second call changes nothing
+    r.fx.book.dismiss(first.row.id); r.fx.book.dismiss(first.row.id);
+    assert.deepEqual(r.rows().map((x) => x.settled), [true]);
   } finally { r.close(); }
   // one transaction: when the context row can't be inserted, the artifact isn't recorded either
   const fx = openFixture({ wrapHandle: (h) => ({ ...h, run: (sql, ...a) => { if (/INTO context_text/.test(sql)) throw new Error("context store failed"); return h.run(sql, ...a); } }) });
@@ -102,15 +105,15 @@ test("an artifact's context is written from its sources with task numbers as #N 
 });
 
 test("a number or date the sources don't state is rejected; the same reply written the sources' way passes", async () => {
-  const wrong = { ...ARTIFACT_REPLY, what: "Notes for task 1 on 15 Jan" }; // "1" and the date are in the sources, so it passes ...
-  const invented = { ...ARTIFACT_REPLY, what: "Notes for #7" }; // ... a task number that was never shown does not
+  const sourced = { ...ARTIFACT_REPLY, request: null, what: "Notes for #1 made on 15 Jan" }; // #1 and the date are in the sources, so it passes ...
+  const invented = { ...sourced, what: "Notes for #7" }; // ... a task number that was never shown does not
   const r = rig({ replies: [invented, invented] });
   try {
     r.event("created", { text: "Release notes" }, T0 - 3 * HOUR);
     const { row } = r.fx.book.record(input({ forUser: true, itemId: r.itemId, title: "Notes" }));
     await r.engine.pass();
     assert.deepEqual([r.model.dispatched, r.engine.read(artifactKey(row.id)).state], [2, "fallback"], "asked twice, then the agent's own words");
-    const ok = rig({ replies: [wrong] });
+    const ok = rig({ replies: [sourced] });
     try {
       ok.event("created", { text: "Release notes" }, T0 - 3 * HOUR);
       const a = ok.fx.book.record(input({ forUser: true, itemId: ok.itemId, title: "Notes" }));

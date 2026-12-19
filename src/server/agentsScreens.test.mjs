@@ -1288,7 +1288,8 @@ test("fleetTasks: an unreadable session tree gives job rows, never an error", as
 });
 
 test("opening a task's session counts as looking at it: every round of the task leaves Needs you, and only specialist tasks are recorded", async () => {
-  const f = await fixture();
+  const told = [];
+  const f = await fixture({ extra: { onReviewed: (ids) => told.push(ids) } });
   try {
     await f.engine.init();
     f.w.jobs = [
@@ -1305,6 +1306,9 @@ test("opening a task's session counts as looking at it: every round of the task 
     await f.engine.openedTask("");
     const reviewed = JSON.parse(await readFile(join(f.root, ".fleet.json"), "utf-8")).reviewed;
     assert.deepEqual([...reviewed].sort(), ["a1", "a2"]);
+    assert.deepEqual(told, [["a1", "a2"]], "the decisions' context text is settled once, when the rounds were first looked at");
+    await f.engine.reviewDone("z");
+    assert.deepEqual(told.at(-1), ["z"], "marked Done: settled too");
   } finally {
     await f.cleanup();
   }
