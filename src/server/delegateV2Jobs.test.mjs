@@ -448,14 +448,19 @@ test("buildReadOnlyAgentRuleset: no agent folder grant without agentDir; the fol
   assert.deepEqual(withDir.at(-1), { permission: "external_directory", pattern: "/h/.manta/agents/a/**", action: "allow" });
 });
 
+/** A refused launch made no session, move, window or message and left no job record. */
+function assertNothingCreated(w) {
+  assert.deepEqual([w.calls.create, w.calls.move, w.calls.window, w.calls.send].map((c) => c.length), [0, 0, 0, 0]);
+  assert.equal(w.jobs.length, 0);
+}
+
 test("C1 startJob: isolationRequired + a worktree failure refuses BEFORE anything is created", async () => {
   const w = world();
   w.fail.addWorktree = new Error("fatal: a branch named 'job/fix-the-bug' already exists");
   const res = await startJob(input({ isolationRequired: true }), w.deps);
   assert.equal(res.ok, false);
   assert.equal(res.code, "worktree_failed");
-  assert.deepEqual([w.calls.create, w.calls.move, w.calls.window, w.calls.send].map((c) => c.length), [0, 0, 0, 0]);
-  assert.equal(w.jobs.length, 0);
+  assertNothingCreated(w);
 });
 
 test("C1 startJob: a forge/inbox style call without an actor is V2 too", async () => {
@@ -5542,8 +5547,7 @@ test("a base that names nothing refuses the launch whatever the isolation, and n
   assert.equal(res.ok, false);
   assert.equal(res.code, "base_not_found");
   assert.match(res.error, /base "nope" is not a branch.*the job was not started/);
-  assert.deepEqual([w.calls.create, w.calls.move, w.calls.window, w.calls.send].map((c) => c.length), [0, 0, 0, 0]);
-  assert.equal(w.jobs.length, 0);
+  assertNothingCreated(w);
 });
 
 test("a follow-up round keeps its task's branch: no new worktree, no new base, the opening line is not repeated", async () => {

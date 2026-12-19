@@ -39,12 +39,18 @@ test("a launch is never held while tracking is still starting: the bridge starts
   assert.throws(() => bridge.report({}), { code: "unavailable" });
 });
 
-test("a delegate job that names a topic starts with it only when the calling chat's topic check accepts it; a refused topic starts nothing", async (t) => {
+/** A request store and engine in a scratch folder, and a delegate that records the input each job is started with. */
+async function delegateHarness() {
   const root = await mkdtemp(join(tmpdir(), "request-registration-"));
   const store = createRequestStore({ path: join(root, "state.sqlite") });
   const core = createRequestsEngine({ store });
   const started = [];
   const delegate = { startJobWithApproval: async (input) => (started.push(input), { ok: true, job: { id: "job1" } }) };
+  return { root, store, core, started, delegate };
+}
+
+test("a delegate job that names a topic starts with it only when the calling chat's topic check accepts it; a refused topic starts nothing", async (t) => {
+  const { root, store, core, started, delegate } = await delegateHarness();
   const topicInChat = (sessionId, topicId) => (sessionId === "ses_chat" && topicId === "t_logo" ? { ok: true, topicId } : { ok: false, error: "That topic isn't in this chat." });
   const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, topicInChat });
   const bare = registerRequestDelivery({ core: createRequestsEngine({ store }), path: join(root, "state2.sqlite"), oc: {}, delegate });
@@ -63,11 +69,7 @@ test("a delegate job that names a topic starts with it only when the calling cha
 });
 
 test("a delegate job's `base` reaches the launch trimmed; an absent or blank one is not carried (the default branch applies)", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "request-registration-"));
-  const store = createRequestStore({ path: join(root, "state.sqlite") });
-  const core = createRequestsEngine({ store });
-  const started = [];
-  const delegate = { startJobWithApproval: async (input) => (started.push(input), { ok: true, job: { id: "job1" } }) };
+  const { root, store, core, started, delegate } = await delegateHarness();
   const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate });
   t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
   const body = { prompt: "Fix it", sessionID: "ses_chat", directory: "/p" };
