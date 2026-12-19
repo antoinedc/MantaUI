@@ -459,7 +459,12 @@ test("work:item shows one landing once: a done state-set right after shipped is 
   w.event({ item: later.id, kind: "handler-report", at: T - 3 * HOUR, data: { note: "a" } });
   w.event({ item: later.id, kind: "handler-report", at: T - 2 * HOUR - 30 * MIN, data: { note: "b" } });
   w.event({ item: later.id, kind: "state-set", at: T - 2 * HOUR, data: { state: "done", reason: "closed by the lead" } });
+  const between = w.item({ number: 3, title: "One event between", state: "done" });
+  w.event({ item: between.id, kind: "shipped", at: T - 6 * HOUR });
+  w.event({ item: between.id, kind: "handler-report", at: T - 6 * HOUR, data: { note: "c" } });
+  w.event({ item: between.id, kind: "state-set", at: T - 6 * HOUR, data: { state: "done" } }); // two sequence numbers after `shipped`: still its closing half
   const feed = w.feed();
+  assert.deepEqual((await feed.item({ item: between.id })).history.map((h) => h.kind), ["report", "shipped"]);
   assert.deepEqual((await feed.item({ item: landed.id })).history.map((h) => h.kind), ["shipped", "created"]);
   assert.deepEqual((await feed.item({ item: later.id })).history.map((h) => h.kind), ["closed", "report", "report", "shipped"], "three events apart: a closing of its own");
   // the activity feed says the same of the same two tasks
