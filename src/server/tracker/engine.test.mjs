@@ -1406,6 +1406,10 @@ test("the next wake is the earliest chase time: a deadline, or one window after 
   assert.equal(w.engine.nextWake(), w.now + 40 * HOUR);
   h.run("UPDATE item SET priority='low' WHERE id=?", c);
   assert.equal(w.engine.nextWake(), w.now - HOUR + UNSORTED_MS, "the chase an hour ago pushes A's next time past its own deadline");
+  const e = await idOf(w, "E");
+  h.run("UPDATE item SET sort_due_at=NULL, state_category='active', deadline_at=? WHERE id=?", w.now - HOUR, e); // an active item has the 24 h window
+  chased(e, w.now - 10 * HOUR);
+  assert.equal(w.engine.nextWake(), w.now - 10 * HOUR + ACTIVE_MS, "an active item is due one active window after its last chase");
 });
 
 test("a sweep or recovery pass that runs while a launch is still in flight never launches it a second time", async (t) => {

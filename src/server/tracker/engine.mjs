@@ -658,14 +658,14 @@ export function createTrackerEngine({
     const handed = get(`SELECT MIN(json_extract(held,'$.manta.since')) AS at FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL AND ${HELD_FOR_MANTA}`)?.at;
     if (handed != null) wakes.push(handed + MANTA_HOLD_DAYS_MS);
     for (const d of launchable(100, { onlyDue: false })) wakes.push(d.next_at);
-    // The chase wake: the earliest `chaseAt` of the items a chase pass may take. This runs after EVERY write, so it must not read every watched item: an item not chased within
-    // its own window is due at its deadline (a chase older than one window is over by now, so it adds nothing to the deadline), one aggregate that stops at the first
-    // eligible deadline; only the few items chased within a window are read one by one. (At ten times today's items, reading each of them cost ~100 ms per write.)
-    const chasedLately = all("SELECT item_id, MAX(at) AS at FROM item_event WHERE kind='chased' AND at>? GROUP BY item_id", t - Math.max(ACTIVE_MS, UNSORTED_MS)).map((r) => r.item_id);
-    const chaseable = `state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND project_slug IS NOT NULL AND ${NOT_LIMIT_WAITING}`;
-    const deadline = get(`SELECT MIN(deadline_at) AS at FROM item WHERE ${chaseable} AND id NOT IN (SELECT value FROM json_each(?))`, JSON.stringify(chasedLately))?.at;
-    if (deadline != null) wakes.push(deadline);
-    if (chasedLately.length) for (const i of all(`SELECT * FROM item WHERE ${chaseable} AND id IN (SELECT value FROM json_each(?))`, JSON.stringify(chasedLately))) wakes.push(chaseAt(i));
+    // The chase wake: the earliest `chaseAt` (max(deadline, last chase + window)) of the items a chase pass may take, in ONE statement. This runs after EVERY write, so it reads no item
+    // one by one: each item joins its latest chase from a single grouped read of the chases of the last window (a chase older than one window is over by now, so it adds nothing to
+    // the deadline). The window is the item's own (`windowFor`): 24 h active, 48 h unsorted.
+    const chase = get(`SELECT MIN(MAX(item.deadline_at, COALESCE(c.last + CASE item.state_category WHEN 'active' THEN ? ELSE ? END, 0))) AS at
+      FROM item LEFT JOIN (SELECT item_id, MAX(at) AS last FROM item_event WHERE kind='chased' AND at>? GROUP BY item_id) c ON c.item_id=item.id
+      WHERE state_category IN ('open','active') AND deadline_at IS NOT NULL AND held IS NULL AND (priority IS NULL OR priority<>'low') AND project_slug IS NOT NULL AND ${NOT_LIMIT_WAITING}`,
+    ACTIVE_MS, UNSORTED_MS, t - Math.max(ACTIVE_MS, UNSORTED_MS))?.at;
+    if (chase != null) wakes.push(chase);
     return wakes.length ? Math.min(...wakes) : null;
   }
   function rearm() {
