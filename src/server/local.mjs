@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { join, dirname, basename } from "node:path";
 import { statePath, expandTilde } from "../shared/paths.mjs";
 import { deriveWorktree, isWorktreeDirtyError } from "../shared/worktree.mjs";
+import { unlockMantaWorktree } from "./worktreeLock.mjs";
 import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { detectForge, repoKey } from "../shared/forge.mjs";
 import { runLoginShell } from "./launchers.mjs";
@@ -280,7 +281,10 @@ export async function gitListWorktrees(cwd) {
 // injection seam for tests.
 export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
 
-export async function gitAddWorktree({ cwd, name }, { git = gitRun } = {}) {
+//
+// `lockReason` (a background job's worktree): the worktree is created LOCKED with that reason, in the same `git worktree add`, so there
+// is no moment between creating it and protecting it (see worktreeLock.mjs). Without it the worktree is an ordinary, unlocked one.
+export async function gitAddWorktree({ cwd, name, lockReason }, { git = gitRun } = {}) {
   if (!cwd || !cwd.trim()) throw new Error("cwd is required");
   if (!name || !name.trim()) throw new Error("name is required");
   const { stdout: repoRootRaw } = await git([
@@ -303,7 +307,8 @@ export async function gitAddWorktree({ cwd, name }, { git = gitRun } = {}) {
     branchExists: (b) => branchSet.has(b),
   });
   try {
-    await git(["-C", repoRoot, "worktree", "add", "-b", branch, path], { timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
+    const lock = typeof lockReason === "string" && lockReason ? ["--lock", "--reason", lockReason] : [];
+    await git(["-C", repoRoot, "worktree", "add", ...lock, "-b", branch, path], { timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
   } catch (err) {
     // Re-throw with the git stderr in the message so the renderer can show
     // it without having to inspect the raw error object.
@@ -320,8 +325,12 @@ export async function gitAddWorktree({ cwd, name }, { git = gitRun } = {}) {
 // retrying with --force. Any OTHER error rethrows so the renderer can show
 // it verbatim. The renderer MUST NOT string-match git output — all of it
 // lives in isWorktreeDirtyError (src/shared/worktree.mjs).
-export async function gitRemoveWorktree({ path: wtPath, force }, { git = gitRun } = {}) {
+//
+// `unlockManta` (set only by the background-job engine, for a run that has ended): lift Manta's own lock ("manta job <id> running")
+// before removing. Any other lock, and every caller that does not set it (the renderer, a person), meets git's refusal.
+export async function gitRemoveWorktree({ path: wtPath, force }, { git = gitRun, unlockManta = false } = {}) {
   if (!wtPath || !wtPath.trim()) throw new Error("path is required");
+  if (unlockManta) await unlockMantaWorktree(git, wtPath, wtPath);
   // Resolve branch BEFORE removal: after `worktree remove` the worktree
   // directory is gone and `git -C <wt>` would fail. Best-effort branch
   // delete — a non-clean branch with `-d` will refuse, and that's fine

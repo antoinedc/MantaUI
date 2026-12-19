@@ -103,6 +103,7 @@ import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
+import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
 
@@ -1767,13 +1768,53 @@ async function startsInFolder(directory, { gitRun }) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The lock a running job's worktree carries (worktreeLock.mjs)
+//
+// "This worktree belongs to a running job" used to exist only in this registry, so a cleanup that did not read it removed a live
+// job's working directory (2026-12-16, #78). While a run is in progress its worktree is LOCKED in git with the reason
+// "manta job <id> running": a first launch creates it locked (`prepareWorktree`), a resumed or continued run locks it again, and the
+// lock is lifted when the run ends (finishV2Job, stopJob, a released launch) — a finished job's kept worktree is NOT locked, so the
+// retention sweep can age it out. `reconcileWorktreeLocks` (boot and every settle pass) repairs whatever a crash or an unusual path
+// left: a lock whose job is not running is lifted, a running job without one gets it, and a running job whose directory is gone is
+// put back from its branch and says so. Manta only ever lifts a lock with its own reason.
+// ---------------------------------------------------------------------------
+
+/** Does this record's worktree take Manta's lock? A session Manta only observes keeps whatever it had: its worktree is not a job's. */
+const lockable = (job, deps) => !!job?.worktree && !!job.parentDirectory && typeof deps.gitRun === "function" && job.origin !== "observed" && completionOwnerOf(job) === "manta";
+
+const gitFor = (deps) => (args, opts) => deps.gitRun(args, opts);
+
+/**
+ * Lock the worktree of a run that starts (a resume, a continuation). Never throws: a run must not fail to start for want of a safety
+ * mark, and the next settle pass locks it again (`reconcileWorktreeLocks`); the failure is logged there and here.
+ */
+async function lockRunWorktree(job, deps) {
+  if (!lockable(job, deps)) return;
+  try {
+    await lockJobWorktree(gitFor(deps), job.parentDirectory, job.worktree, job.id);
+  } catch (e) {
+    console.warn(`[delegate] locking the worktree of ${job.id} failed (the next settle pass retries):`, e?.message ?? e);
+  }
+}
+
+/** Lift Manta's lock on the worktree of a run that ended (any other lock stays). Never throws: the next settle pass retries. */
+async function unlockRunWorktree(job, deps) {
+  if (!lockable(job, deps)) return;
+  try {
+    await unlockMantaWorktree(gitFor(deps), job.parentDirectory, job.worktree);
+  } catch (e) {
+    console.warn(`[delegate] unlocking the worktree of ${job.id} failed (the next settle pass retries):`, e?.message ?? e);
+  }
+}
+
 // Create the job's worktree + record its baseSha. A folder with no commit to branch
 // from (see `startsInFolder`) runs in place. Otherwise a worktree failure continues
 // with worktree = branch = baseSha = null and cwd = parentDirectory — UNLESS the
 // caller demands isolation (§8.1: for implementation work, isolationRequired is
 // true and a worktree failure must fail BEFORE prompting, never fall back to the
 // original repository directory), which returns `{ refusal }`.
-async function prepareWorktree({ input, name, parentDirectory, checkout }, deps) {
+async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }, deps) {
   const { gitAddWorktree, gitRun } = deps;
   if (await startsInFolder(parentDirectory, deps)) return { worktree: null, branch: null, baseSha: null, cwd: parentDirectory, startedBare: true };
   let worktree = null;
@@ -1781,7 +1822,8 @@ async function prepareWorktree({ input, name, parentDirectory, checkout }, deps)
   let baseSha = null;
   let cwd = parentDirectory;
   try {
-    const wt = await gitAddWorktree({ cwd: parentDirectory, name });
+    // created locked (one `git worktree add`, no gap): the run is in progress from the first moment, see "The lock a running job's worktree carries"
+    const wt = await gitAddWorktree({ cwd: parentDirectory, name, lockReason: jobLockReason(jobId) });
     worktree = wt.path;
     branch = wt.branch;
     cwd = wt.path;
@@ -2993,6 +3035,7 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
     return { ok: true, deliver: updated.completionDelivery === "pending", stopped: updated };
   }, { allowPaused: true });
   if (stopped?.stopped) {
+    await unlockRunWorktree(stopped.stopped, deps);
     await notifyJobEnded(stopped.stopped, deps);
     if (stopped.deliver) await deliverJobResult(id, deps);
     await finishV2Cleanup(stopped.stopped, deps);
@@ -3368,6 +3411,7 @@ export async function resumeJob(id, deps = {}) {
   if (!reg.ok) return reg;
   // (the same record, so its run is already bound; a record from before runs had items is bound now)
   reg.job = await bindRunFor(reg.job, deps, { named: reg.job.itemRef });
+  await lockRunWorktree(reg.job, deps); // the parked worktree is in use again
   // Fresh child the same way a first launch makes one (create → move → window →
   // prompt); the job id, result id and worktree are unchanged.
   try {
@@ -4149,6 +4193,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   if (guardSkipped) return { ok: true, skipped: "guard" };
   if (paused) {
     pauseInterrupts.delete(paused.id);
+    await unlockRunWorktree(paused, deps); // a parked run is not in progress; resuming it locks the worktree again
     // an Architect's round that is parked stops the trial runs it started (they cost money and hold a copy of a project), as when it ends
     if (paused.architect && typeof deps.onJobPaused === "function") {
       try {
@@ -4160,6 +4205,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     return { ok: true, paused: true, status: "paused" };
   }
   if (!updated) return { ok: true, alreadyTerminal: true };
+  await unlockRunWorktree(updated, deps); // the run is over: before anything that reads, posts or cleans up
   const endedAs = updated.status;
   // Everything after the terminal write (the hooks, the post to the parent, the cleanup) can wait on a parent that never answers.
   // The slot is already free; a caller that settles many jobs in one pass (`detachTail`) must not hold the next job behind that wait.
@@ -5134,6 +5180,7 @@ async function releaseLaunch(job, message, deps) {
     { onlyIf: (j) => isFirstLaunch(j, ["uncertain", "submitting"]) && j.submittedAt === job.submittedAt }, // the LIVE record, atomically with the write (`submitting`: a reconcile that claimed the send and was refused before it went out)
   );
   if (!released) return false;
+  await unlockRunWorktree(released, deps); // its worktree is kept, but nothing runs in it
   deps.liveness?.drop(job.id);
   abandonRequestOf(released, message, deps);
   return true;
@@ -5172,6 +5219,94 @@ async function settleUnadmitted(job, deps) {
 }
 
 /**
+ * Boot and every settle pass: make the worktree locks match the registry (see "The lock a running job's worktree carries").
+ *   - a running (launched) job's worktree that is on disk and not locked gets Manta's lock (a lock that failed to be taken, a record from before locks);
+ *   - a RUNNING job's worktree that is gone from disk (something removed it behind the run's back) is put back from the job's branch,
+ *     locked, and the job says so (`restoreRemovedWorktree`);
+ *   - a worktree that carries Manta's lock but belongs to no running job (a crash between the end and the unlock) is unlocked.
+ * One `git worktree list` per repository. Never throws: one repository's trouble is logged and the pass goes on.
+ */
+export async function reconcileWorktreeLocks(deps = {}) {
+  if (typeof deps.gitRun !== "function") return;
+  let jobs;
+  try {
+    jobs = ((await peekJobs(deps)) ?? []).filter((j) => lockable(j, deps));
+  } catch (e) {
+    console.warn("[delegate] reading the jobs to check their worktree locks failed:", e?.message ?? e);
+    return;
+  }
+  // (a run still being launched or recovered is locked, or restored locked, by that path itself: only a launched run is checked here)
+  const running = jobs.filter((j) => j.status === "running" && j.launchState === "running" && !inLaunch.has(j.id) && !resuming.has(j.id));
+  const held = new Set(jobs.filter((j) => j.status === "running").map((j) => canonicalPath(j.worktree)));
+  // an ended run's worktree that is still on disk (kept) may still carry a stale lock; one whose cleanup ran is gone
+  const ended = jobs.filter((j) => !["running", "queued"].includes(j.status) && j.cleanedUp !== true && !held.has(canonicalPath(j.worktree)));
+  const locksOf = new Map(); // repository directory → { locks } | { error }
+  const locksIn = async (dir) => {
+    if (!locksOf.has(dir)) {
+      try {
+        locksOf.set(dir, { locks: parseWorktreeLocks((await deps.gitRun(["-C", dir, "worktree", "list", "--porcelain"]))?.stdout) });
+      } catch (e) {
+        console.warn(`[delegate] listing the worktrees of ${dir} to check their locks failed:`, e?.message ?? e);
+        locksOf.set(dir, { error: e });
+      }
+    }
+    return locksOf.get(dir).locks ?? null;
+  };
+  for (const job of running) {
+    const locks = await locksIn(job.parentDirectory);
+    if (!locks) continue;
+    if (!(await pathExistsVia(deps, job.worktree))) {
+      await restoreRemovedWorktree(job, deps);
+    } else if (!locks.has(canonicalPath(job.worktree))) {
+      await lockRunWorktree(job, deps);
+    }
+  }
+  const seen = new Set();
+  for (const job of ended) {
+    const key = canonicalPath(job.worktree);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const locks = await locksIn(job.parentDirectory);
+    if (!locks || jobLockJobId(locks.get(key)) === null) continue;
+    console.warn(`[delegate] the worktree ${job.worktree} still carried Manta's lock for ${job.id}, which is not running: lifting it`);
+    await unlockRunWorktree(job, deps);
+  }
+}
+
+/**
+ * A running job's worktree directory is gone — something removed it (a cleanup, a person, a script) while the run was in progress. Put it back
+ * from the job's branch (locked, so the next cleanup meets the lock), and say so where the job is read: a milestone on the job (it is in the job's
+ * progress and in its result) and one log line naming the path and the job. Only what was committed on the branch comes back: changes that
+ * were not committed went with the directory, and the milestone says so. If the branch cannot be put back the failure is recorded once on the job.
+ */
+async function restoreRemovedWorktree(job, deps) {
+  if (job.worktreeRestoreFailed) return; // already told; the record says why
+  const { load = loadJobs } = deps;
+  await withSessionResources(job.childSessionID, async () => {
+    const live = ((await load()) ?? []).find((j) => j.id === job.id);
+    if (!live || live.status !== "running" || live.worktreeRestoreFailed || !live.worktree || (await pathExistsVia(deps, live.worktree))) return;
+    const at = (deps.now ?? (() => Date.now()))();
+    const restored = await restoreWorktree(live, deps);
+    if (!restored.ok) {
+      const why = restored.error ?? "its branch or repository is not available";
+      console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed and could not be restored: ${why}`);
+      const note = `Worktree ${live.worktree} was removed mid-run and could not be put back: ${why}`;
+      await patchJob(live.id, (j) => ({ worktreeRestoreFailed: why, jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }), deps, { onlyIf: (j) => j.status === "running" });
+      return;
+    }
+    console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed while it ran; restored from branch ${live.branch}`);
+    const note = `Worktree ${live.worktree} was removed mid-run; put back from ${live.branch}. Uncommitted work is gone.`;
+    const next = await patchJob(
+      live.id,
+      (j) => ({ worktreeRestoredAt: [...(Array.isArray(j.worktreeRestoredAt) ? j.worktreeRestoredAt : []), at], jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }),
+      deps,
+      { onlyIf: (j) => j.status === "running" },
+    );
+    if (next) deps.jobViews?.notify(next.id);
+  });
+}
+
+/**
  * Re-check every unfinished job (boot, reconnect, each sweep).
  * At most SETTLE_CONCURRENCY jobs at a time: a box with a handful of background rows must not fan out reads, but the jobs behind a few
  * hung reads (15 s each) are not made to wait for them one after another either.
@@ -5181,6 +5316,7 @@ export async function reconcileV2Jobs(deps = {}) {
   // A pre-C2 record is settled before anything reads the store as V2 (the boot call
   // and the sweeper's first tick can overlap; whichever comes first does it, once).
   await reconcileJobsOnBoot(deps);
+  await reconcileWorktreeLocks(deps);
   if (typeof deps.listActiveIds !== "function") return 0;
   // (a paused job has no run to re-check: it is parked until someone resumes it)
   const targets = (await peekJobs(deps)).filter((j) => j.status === "running" && j.childSessionID);
@@ -5378,17 +5514,24 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
 // session is never deleted. Everything from the record write through its window step (and any
 // undo) runs inside `sessionResources(childSessionID)`.
 
-// A `git worktree add` for a worktree a finished run's cleanup removed (its branch survives).
+// A `git worktree add` for a worktree a finished run's cleanup removed, or one removed behind a running job's back (its branch
+// survives). It is for a run that starts or is in progress, so the worktree comes back LOCKED. A removed directory keeps its locked
+// registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and the registration pruned first.
 async function restoreWorktree(job, deps) {
   const dir = job.parentDirectory;
   if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false };
   try {
     try {
+      await unlockMantaWorktree(gitFor(deps), dir, job.worktree);
+    } catch (e) {
+      console.warn(`[delegate] reading the lock of the missing worktree of ${job.id} failed (the add below says if it matters):`, e?.message ?? e);
+    }
+    try {
       await deps.gitRun(["-C", dir, "worktree", "prune"]);
     } catch {
       /* best-effort: a stale registration would make the add refuse */
     }
-    await deps.gitRun(["-C", dir, "worktree", "add", job.worktree, job.branch]);
+    await deps.gitRun(["-C", dir, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), job.worktree, job.branch]);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e?.message ?? e) };
@@ -5413,6 +5556,8 @@ async function rollbackContinuation(job, deps, { createdWindow = null, worktreeR
     } catch (e) {
       console.warn(`[delegate] removing the re-added worktree of ${job.id} failed:`, e?.message ?? e);
     }
+  } else if (job.worktree) {
+    await unlockRunWorktree(job, deps); // the worktree was there already: no run is going to happen in it
   }
   await jobsLock.runExclusive(async () => {
     const jobs = await load();
@@ -5718,6 +5863,8 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
           return { ok: false, status: 409, error: `that job's branch ${job.branch} no longer exists` };
         }
         undo.worktreeRestored = true;
+      } else {
+        await lockRunWorktree(job, deps); // a kept worktree: the new round is in progress in it
       }
       // 2. its window
       let placed;
@@ -5878,6 +6025,8 @@ async function recoverContinuation(job, deps) {
           await finishV2Job(live, "failed", `its branch ${live.branch} no longer exists`, deps, held);
           return;
         }
+      } else {
+        await lockRunWorktree(live, deps);
       }
 
       // (c) the window — found by the session's stamp; the recorded index proves nothing
@@ -6442,11 +6591,13 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       await save(jobs);
       reserved.id = reservation.id;
     } else if (!queuedStub) currentUntrackedLaunch()?.beginLaunch?.();
+    // (minted before the worktree: the lock the worktree is created with names the job)
+    const jobId = tracked?.operation.jobId ?? preminted?.jobId ?? genId();
     // An agent with isolation "none" works read-only in the parent's own folder: no worktree is made at all.
     const readOnly = input?.isolation === "none";
     const wt = readOnly
       ? { worktree: null, branch: null, baseSha: null, cwd: parentDirectory }
-      : await prepareWorktree({ input, name, parentDirectory, checkout: tracked?.checkout }, deps);
+      : await prepareWorktree({ input, name, parentDirectory, checkout: tracked?.checkout, jobId }, deps);
     if (wt.refusal) return wt.refusal;
     const { worktree, branch, baseSha, startedBare } = wt;
     // an editing task never runs under Manta's own folders: in its worktree, or in the folder itself when it has no worktree
@@ -6516,7 +6667,6 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       specialist,
     }) + (tracked ? `\n\nRequest-bound attempt ${tracked.requestTracking.attemptId}.\nrequest_context lists this request's scoped inputs. Output that isn't committed is not recorded as a code version. This binding grants no permissions and never authorizes publication or deployment.\n` : "");
     const contextReport = await taskContextReport({ input, prompt, launchText, directory: executionDirectory, now: t, deps });
-    const jobId = tracked?.operation.jobId ?? preminted?.jobId ?? genId();
     const job = {
       ...askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }),
       parentSessionID,
