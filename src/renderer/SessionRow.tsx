@@ -19,3 +19,8 @@ const DOT: Record<SessionStatus, string> = {
   // (`bg-danger` + pulse) dots — it waits on a clock, not on the user.
   halted: "bg-transparent border border-warn",
 };
+
+/** The status dot on its own: Fleet's conversation table draws its states with it. `run` is blue, ringed and pulsing (the global reduced-motion rule stops `animate-pulse`). */
+export function SessionDot({ status, title }: { status: SessionStatus; title?: string }) {
+  return <span data-testid="session-dot" data-status={status} className={`${DOT_BASE} ${DOT[status]}`} title={title} aria-hidden="true" />;
+}

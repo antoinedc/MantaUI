@@ -76,6 +76,7 @@ import {
   visibleAssistantParts,
   isRenderableMessage,
   windowPinId,
+  expiryLabel,
   parsePinId,
   fuzzySessionScore,
   shortModelName,
@@ -4683,5 +4684,34 @@ describe("uncertainChatSendCopy", () => {
     expect(uncertainChatSendCopy(new TypeError("Failed to fetch"))).toBe("Couldn't confirm this was sent — check pending messages");
     expect(uncertainChatSendCopy(new DOMException("deadline", "TimeoutError"))).toBe("Couldn't confirm this was sent — check pending messages");
     expect(uncertainChatSendCopy(new Error("Permission denied"))).toBeNull();
+  });
+});
+
+// ===== expiryLabel =====
+
+describe("expiryLabel", () => {
+  const NOW = 1_700_000_000_000;
+  const HOUR = 3_600_000;
+
+  it("returns empty for null / non-finite / NaN expiry", () => {
+    expect(expiryLabel(null, NOW)).toBe("");
+    expect(expiryLabel(undefined, NOW)).toBe("");
+    expect(expiryLabel(NaN, NOW)).toBe("");
+  });
+
+  it("returns empty when already expired", () => {
+    expect(expiryLabel(NOW, NOW)).toBe("");
+    expect(expiryLabel(NOW - 1000, NOW)).toBe("");
+  });
+
+  it("floors to whole hours, never below 1h", () => {
+    expect(expiryLabel(NOW + 23 * HOUR, NOW)).toBe("23h");
+    expect(expiryLabel(NOW + 2 * HOUR, NOW)).toBe("2h");
+    expect(expiryLabel(NOW + 30 * 60 * 1000, NOW)).toBe("1h");
+    expect(expiryLabel(NOW + 100 * 1000, NOW)).toBe("1h");
+  });
+
+  it("floors a fractional remaining hour to the whole hour", () => {
+    expect(expiryLabel(NOW + (23 * HOUR + 30 * 60 * 1000), NOW)).toBe("23h");
   });
 });
