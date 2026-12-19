@@ -755,7 +755,8 @@ function Shell() {
     // runBackgroundSync fires replayChatAttention + backfillLastMessageTimes
     // together (unchanged behavior — both still run in parallel), bounding
     // each fan-out's concurrency and toggling `backgroundSyncing` for the
-    // sidebar's "Syncing…" indicator (BET-135).
+    // sidebar's "Syncing…" indicator (BET-135). A change of the session set
+    // reads only the sessions not read yet, one run at a time (F2, 2026-12-19).
     void useStore.getState().runBackgroundSync();
   }, [chatSessionKey]);
 
