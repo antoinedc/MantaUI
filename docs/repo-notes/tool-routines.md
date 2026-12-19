@@ -97,4 +97,4 @@ to/from routines. Key facts:
   `docs/opencode-plugins-v2/manta/tools/routines.ts` (V2-only; no V1 twin — listed in
   `V2_ONLY` in `scripts/opencode-v2/plugin-pack.test.mjs`).
 - Tests: `src/server/routines.test.mjs` (injected fakes; never live opencode/tmux).
-
+- **Opening a report reads its run (work modes P8, S2 review 5)**: the artifact book calls `onSeen({ id, source, project, payload })` once, when a row first becomes seen (`seen`, which `get {markSeen}` also goes through). `index.mjs` wires it to `readRunOnSeen(markRead)` (`work/routineReports.mjs`): only `source: "routine"` rows, by `payload.runId`. A failure is warned about, never thrown: the person's action has succeeded.

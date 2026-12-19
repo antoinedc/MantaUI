@@ -40,6 +40,7 @@ import { demoArtifactsList } from "./demoArtifacts.js";
 import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
 import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
+import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
 import { useStore } from "../store.js";
@@ -803,6 +804,8 @@ export const explicitMethods = {
   ...(WM_TEAM ? demoWmTeamApi : {}),
   // the work-modes Sessions tab (`&wmsessions`): the mockup's Envie sessions, the agent session's steps and a terminal
   ...(WM_SESSIONS ? demoWmSessionsApi : {}),
+  // the work-modes Schedules (`&wmschedules`): the mockup's thirteen schedules, three of them failed
+  ...(WM_SCHEDULES ? demoWmSchedulesApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
   ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),

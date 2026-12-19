@@ -31,9 +31,9 @@ describe("WmRail", () => {
     h = null;
   });
 
-  const open = async (page: RailPage = "home", overrides: Record<string, unknown> = {}, projectSlug: string | null = null) => {
+  const open = async (page: RailPage = "home", overrides: Record<string, unknown> = {}, projectSlug: string | null = null, failedSchedules?: number) => {
     ({ api } = installMockApi({ workCounts: () => Promise.resolve(countsData()), workHome: () => Promise.resolve(homeData()), agentsList: () => Promise.resolve([{ slug: "manta", name: "Manta", role: "lead", description: "", isolation: "none", model: null, color: null, builtIn: true }]), ...overrides }));
-    h = mount(<WmRail page={page} projectSlug={projectSlug} {...cb} />);
+    h = mount(<WmRail page={page} projectSlug={projectSlug} failedSchedules={failedSchedules} {...cb} />);
     await h.flush();
     await h.flush();
   };
@@ -130,6 +130,21 @@ describe("WmRail", () => {
     it("a row for a screen that doesn't exist yet is not drawn: no Artifacts row, and no count on Schedules", async () => {
       await open();
       expect(row(/Artifacts/)).toBeUndefined();
+      expect(row(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
+    });
+
+    it("A8.2 Schedules carries one count, red: the failed runs nobody has picked up, absent at 0", async () => {
+      await open("home", {}, null, 3);
+      const badge = row(/^Schedules/).querySelector(".wm-cnt")!;
+      expect(badge.textContent).toBe("3");
+      expect(badge.classList.contains("wm-cnt-bad")).toBe(true);
+      expect(badge.getAttribute("aria-label")).toBe("3 failed runs nobody has picked up");
+      expect(row(/^Schedules/).querySelectorAll(".wm-cnt")).toHaveLength(1);
+      h!.unmount();
+      await open("home", {}, null, 1);
+      expect(row(/^Schedules/).querySelector(".wm-cnt")!.getAttribute("aria-label")).toBe("1 failed run nobody has picked up");
+      h!.unmount();
+      await open("home", {}, null, 0);
       expect(row(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
     });
 

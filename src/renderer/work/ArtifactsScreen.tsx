@@ -8,34 +8,15 @@
 // primary acts, and there is no Dismiss here (it belongs to Ready for you). Nothing shows when there is nothing to show: with no artifact at all the filters and the list are absent, only the heading (and
 // the lede) stay; loading is the delayed loader; a read that failed is "Couldn't load artifacts. Retry". A page of rows is about 50: the next is read when the end of the list scrolls into view (a sentinel after the last card; no control).
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ArtifactKind, ArtifactRow as Row, ArtifactsAll } from "../../shared/workTypes";
 import { WmMenuButton } from "../shell/WmNarrow";
 import { nowMs } from "../clock";
 import { ArtifactRow } from "./ArtifactRow";
-import { dayCards, isFiltered, kindChips, loadArtifacts, projectChips, toggled, type Chip, type Filter } from "./artifactsView";
+import { dayCards, isFiltered, kindChips, loadArtifacts, projectChips, toggled, type Filter } from "./artifactsView";
+import { FilterRow } from "./FilterRow";
 import { ReadState } from "./ReadState";
 import { useWorkRead } from "./useWorkRead";
-
-function FilterRow({ label, chips, onPick, children }: { label: string; chips: Chip[]; onPick: (value: string) => void; children?: ReactNode }) {
-  const id = useId();
-  return (
-    <div className="wm-frow">
-      <span className="wm-flab" id={id}>
-        {label}
-      </span>
-      <div className="wm-fchips" role="group" aria-labelledby={id}>
-        {chips.map((c) => (
-          <button key={c.value} type="button" aria-pressed={c.on} onClick={() => onPick(c.value)}>
-            {c.label}
-            <span className="wm-fn">{c.count}</span>
-          </button>
-        ))}
-      </div>
-      {children}
-    </div>
-  );
-}
 
 export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
   /** A project's own tab; left out for the global screen. */
