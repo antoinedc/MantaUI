@@ -84,7 +84,7 @@ async function browserChecks(browser, baseURL, scheme) {
   check("each has one action and a Close", shape.every((s) => s.actions === 1 && s.close === 1), JSON.stringify(shape));
   check("nothing took focus", await page.evaluate(() => !document.activeElement?.closest?.('[role="region"]')));
   const kinds = shape.map((s) => s.kind);
-  check("newest on top: the decision is last of the three of four", kinds.join(",") === "artifact,failure,decision", kinds.join(","));
+  check("newest on top (the decision, sent last), the oldest of the four dropped", kinds.join(",") === "decision,artifact,failure", kinds.join(","));
 
   await page.waitForTimeout(8600);
   const left = await page.locator(TOASTS).evaluateAll((els) => els.map((e) => e.dataset.kind));
