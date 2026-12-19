@@ -4,7 +4,7 @@
  *
  *   npm run visual:wm-chat       (builds the renderer first; run it on a Freestyle VM, not on the dev box)
  *
- * Each pair is the app (`?demo&desktop&state=work-chat&ui=wm`: the mockup's Envie conversation as a demo transcript) and `docs/superpowers/specs/work-modes/r9/app.html`
+ * Each pair is the app (`?demo&desktop&state=work-chat`: the mockup's Envie conversation as a demo transcript) and `docs/superpowers/specs/work-modes/r9/app.html`
  * driven to the same state, at 1300 × 900. Composites go to .visual-out/wm-chat-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   chat, chat-open   the conversation as Envie's project page opens it (so `#n` links, status lines and the artifact card are live), the "N steps" line closed and opened (`#chat`, option A)
@@ -17,24 +17,13 @@
  * Also records, per scheme, the geometry the checks in the PR description quote.
  */
 
-import { chromium } from "playwright";
-import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { LAUNCH_OPTIONS, RENDERER_DIR, ROOT, preparePage, startStaticServer } from "./harness.mjs";
-import { writeComposite } from "./composite.mjs";
+import { MOCKUP_R9, appUrl, main, mockupScheme, reporter, shootPage, withBrowser, writePair } from "./wmPairs.mjs";
 
-const OUT_DIR = join(ROOT, ".visual-out");
-const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
+const MOCKUP = MOCKUP_R9;
 const VIEWPORT = { width: 1300, height: 900 };
-const log = (m) => process.stdout.write(`[visual:wm-chat] ${m}\n`);
+const { log } = reporter("wm-chat");
 
-const appUrl = (base) => `${base}/app/index.html?demo&desktop&state=work-chat&ui=wm`;
-/** The mockup is drawn light-dark() under a fixed `color-scheme: light`; follow the capture's scheme like its own toggle does. */
-const mockupScheme = (page) =>
-  page.evaluate(() => {
-    document.documentElement.style.colorScheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  });
+const chatUrl = (base) => appUrl(base, "&state=work-chat");
 
 /** What the project's page does when its Conversation tab is chosen, so the conversation knows its project: the rail's Envie, then the tab. */
 const openChat = async (page) => {
@@ -102,62 +91,15 @@ const SPECS = [
   },
 ];
 
-async function main() {
-  if (!existsSync(join(RENDERER_DIR, "index.html"))) throw new Error(`no built renderer at ${RENDERER_DIR}: run \`npm run build\` first`);
-  if (!existsSync(join(ROOT, MOCKUP))) throw new Error(`missing mockup ${MOCKUP}`);
-  mkdirSync(OUT_DIR, { recursive: true });
-  const { server, baseURL } = await startStaticServer({ "/app": RENDERER_DIR, "/": ROOT });
-  const browser = await chromium.launch(LAUNCH_OPTIONS);
-  try {
+main("wm-chat", () =>
+  withBrowser(MOCKUP, async (browser, baseURL) => {
     for (const scheme of ["light", "dark"]) {
       for (const spec of SPECS) {
-        const shoot = async (url, o, isMock) => {
-          const context = await browser.newContext({ viewport: spec.viewport ?? VIEWPORT, deviceScaleFactor: 1, reducedMotion: "reduce", colorScheme: scheme });
-          const page = await context.newPage();
-          const errors = [];
-          page.on("pageerror", (e) => errors.push(String(e)));
-          page.on("console", (m) => m.type() === "error" && errors.push(`console: ${m.text()}`));
-          try {
-            await preparePage(page, {
-              url,
-              readySelector: o.ready,
-              actions: async (p) => {
-                if (isMock) await mockupScheme(p);
-                if (o.actions) await o.actions(p);
-                await p.waitForTimeout(250);
-              },
-            });
-            if (typeof o.region !== "string") {
-              const boxes = await Promise.all(o.region.union.map((sel) => page.locator(sel).first().boundingBox()));
-              const x = Math.min(...boxes.map((b) => b.x));
-              const y = Math.min(...boxes.map((b) => b.y));
-              const clip = { x, y, width: Math.max(...boxes.map((b) => b.x + b.width)) - x, height: Math.max(...boxes.map((b) => b.y + b.height)) - y };
-              return { png: await page.screenshot({ clip }), box: clip };
-            }
-            const loc = page.locator(o.region);
-            return { png: await loc.screenshot(), box: await loc.boundingBox() };
-          } catch (e) {
-            throw new Error(`${e?.message ?? e}\n  page errors: ${errors.join(" | ") || "none"}`);
-          } finally {
-            await context.close();
-          }
-        };
-        const app = await shoot(appUrl(baseURL), spec.app, false);
-        const mock = await shoot(`${baseURL}/${MOCKUP}${spec.mock.hash}`, spec.mock, true);
-        const stem = `wm-chat-${spec.id}-${scheme}`;
-        await writeFile(join(OUT_DIR, `${stem}.app.png`), app.png);
-        await writeFile(join(OUT_DIR, `${stem}.mockup.png`), mock.png);
-        await writeComposite(app.png, mock.png, join(OUT_DIR, `${stem}.compare.png`));
-        log(`${stem}: app ${Math.round(app.box.width)}×${Math.round(app.box.height)} · mockup ${Math.round(mock.box.width)}×${Math.round(mock.box.height)}  → .visual-out/${stem}.compare.png`);
+        const viewport = spec.viewport ?? VIEWPORT;
+        const app = await shootPage(browser, { url: chatUrl(baseURL), viewport, scheme, ready: spec.app.ready, actions: spec.app.actions, region: spec.app.region });
+        const mock = await shootPage(browser, { url: `${baseURL}/${MOCKUP}${spec.mock.hash}`, viewport, scheme, ready: spec.mock.ready, before: mockupScheme, actions: spec.mock.actions, region: spec.mock.region });
+        await writePair(log, `wm-chat-${spec.id}-${scheme}`, app, mock);
       }
     }
-  } finally {
-    await browser.close();
-    server.close();
-  }
-}
-
-main().catch((e) => {
-  process.stderr.write(`[visual:wm-chat] FAILED: ${e?.stack ?? e}\n`);
-  process.exit(1);
-});
+  }),
+);

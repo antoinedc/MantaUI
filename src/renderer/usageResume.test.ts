@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StoppedRecord } from "../shared/types";
-import { reconcileResumeSelection, shouldShowStoppedMarker, unarmedStoppedCount } from "./usageResume";
+import { reconcileResumeSelection, unarmedStoppedCount } from "./usageResume";
 
 const rec = (partial: Partial<StoppedRecord> = {}): StoppedRecord => ({
   workspace: "manta",
@@ -19,14 +19,6 @@ describe("unarmedStoppedCount", () => {
   it("counts only conversations still waiting on a decision", () => {
     expect(unarmedStoppedCount([])).toBe(0);
     expect(unarmedStoppedCount([rec(), rec({ conversation: "b", armed: true }), rec({ conversation: "c" })])).toBe(2);
-  });
-});
-
-describe("shouldShowStoppedMarker", () => {
-  it("a pending question or permission outranks the stopped marker", () => {
-    expect(shouldShowStoppedMarker(true, false)).toBe(true);
-    expect(shouldShowStoppedMarker(true, true)).toBe(false);
-    expect(shouldShowStoppedMarker(false, false)).toBe(false);
   });
 });
 

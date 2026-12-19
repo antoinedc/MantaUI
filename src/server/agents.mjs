@@ -7499,7 +7499,7 @@ export function createAgentsEngine({
   async function needsYou() {
     const t = now();
     // the reads are independent: they go out together (on a busy box each waits its turn, so one after another they add up)
-    const [questions, allChanges, fleetDoc, jobs, chatQuestions] = await Promise.all([
+    const [questions, allChanges, fleetDoc, jobs, chatQuestions, chatPermissions] = await Promise.all([
       (async () => {
         try {
           return (await taskQuestions?.listOpen?.()) ?? [];
@@ -7512,6 +7512,7 @@ export function createAgentsEngine({
       readFleet(),
       readSpecialistJobs(),
       openChatQuestions(),
+      openChatPermissions(),
     ]);
     const changes = allChanges
       .filter((r) => r.state === "pending" && !isExpiredAt(r, t))
@@ -7559,7 +7560,7 @@ export function createAgentsEngine({
     const itemWaits = await itemWaitsOf();
     // each entry that has a context text names its key (additive): the panel asks `needs:context` with it. A form nobody captured has none (no one raised it).
     const withKey = (list, keyOf) => list.map((e) => ({ ...e, contextKey: keyOf(e) }));
-    return { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + (itemWaits?.length ?? 0) };
+    return { questions: withKey(questions, questionKey), changes, reviews: withKey(reviews, (r) => reviewKey(r.jobId)), changeProjects, chatQuestions, chatPermissions, ...(itemWaits ? { itemWaits } : {}), count: questions.length + changes.length + reviews.length + chatQuestions.length + chatPermissions.length + (itemWaits?.length ?? 0) };
   }
 
   /**
@@ -7689,6 +7690,51 @@ export function createAgentsEngine({
     } catch (err) {
       log.warn?.(`[agents] couldn't read the agents' conversations: ${err?.message ?? err}`);
     }
+    return out;
+  }
+
+  /** When each pending permission was first seen: opencode doesn't say when it was asked, so the row's age starts at the first read that found it (dropped once it is answered). */
+  const permissionSeenAt = new Map();
+
+  /**
+   * The chats waiting for a permission (a tool the user must allow): one entry per pending request, with the project owning the chat's folder. It waits like a question does,
+   * so it counts. A job's or a trial's session is not listed (its permission is the task's, not a chat's). A read that fails is logged and lists none (never an error).
+   */
+  async function openChatPermissions() {
+    const out = [];
+    try {
+      const pending = (await oc.listPermissions?.()) ?? [];
+      const projectOf = projectCache();
+      for (const p of pending) {
+        if (!p?.id || !p.sessionID || delegate?.ownsSession?.(p.sessionID) || trials?.ownsSession?.(p.sessionID)) continue;
+        let directory = null;
+        let title = "";
+        try {
+          const read = await oc.readSession(p.sessionID);
+          if (read?.state === "found") {
+            directory = read.session?.directory ?? null;
+            title = typeof read.session?.title === "string" ? read.session.title : "";
+          }
+        } catch (err) {
+          log.warn?.(`[agents] couldn't read the chat waiting for a permission (${p.sessionID}): ${err?.message ?? err}`);
+        }
+        const id = String(p.id);
+        if (!permissionSeenAt.has(id)) permissionSeenAt.set(id, now());
+        out.push({
+          id,
+          sessionId: p.sessionID,
+          project: await projectOf(directory),
+          chatTitle: title,
+          permission: String(p.permission ?? ""),
+          target: String(p.patterns?.[0] ?? p.metadata?.command ?? p.metadata?.filepath ?? ""),
+          askedAt: permissionSeenAt.get(id),
+        });
+      }
+    } catch (err) {
+      log.warn?.(`[agents] couldn't read the chats waiting for a permission: ${err?.message ?? err}`);
+    }
+    const live = new Set(out.map((x) => x.id));
+    for (const id of permissionSeenAt.keys()) if (!live.has(id)) permissionSeenAt.delete(id);
     return out;
   }
 

@@ -1,6 +1,6 @@
 // PrimitivesGallery — the work-modes primitives on one page, for the visual check against the round-9 mockup (scripts/visual/wm-foundations.mjs).
 // Reachable only in demo mode (`?demo&gallery=wm-primitives`), the same dev/visual-harness door as the demo states: it is not a screen of the app and has no
-// route. It goes through the REAL switch (`?ui=wm` + the demo box's `work-reads-1`), so the page also shows what the switch does; `?sheet=open` opens the panel on load.
+// route. `?sheet=open` opens the panel on load.
 
 import { useEffect, useState } from "react";
 import { applyTheme, type ThemePref } from "../theme";
@@ -9,7 +9,6 @@ import { DelayedLoader } from "./DelayedLoader";
 import { ReadState } from "./ReadState";
 import { Sheet } from "./Sheet";
 import { LOGO_WORDS, StatusLogo, type LogoState } from "./StatusLogo";
-import { useWorkModesAttribute } from "./workModes";
 
 const STATES = Object.keys(LOGO_WORDS) as LogoState[];
 
@@ -21,7 +20,6 @@ declare global {
 }
 
 export function PrimitivesGallery() {
-  const on = useWorkModesAttribute();
   const [sheet, setSheet] = useState(() => new URLSearchParams(window.location.search).get("sheet") === "open");
   const [retries, setRetries] = useState(0);
 
@@ -35,7 +33,7 @@ export function PrimitivesGallery() {
   }, []);
 
   return (
-    <div data-testid="wm-gallery" data-switch={on ? "on" : "off"} style={{ maxWidth: 880, margin: "0 auto", padding: "36px 32px" }}>
+    <div data-testid="wm-gallery" style={{ maxWidth: 880, margin: "0 auto", padding: "36px 32px" }}>
       <h2 style={{ margin: "0 0 10px", fontSize: 13, fontWeight: 600, color: "var(--tx2)" }}>Status logo</h2>
       <section
         data-gallery="logos"

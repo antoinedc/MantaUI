@@ -1,4 +1,4 @@
-// An agent's session, read-only (UI build plan row 13, P5; round 9 §3, mockup `#session`): Manta's brief, then the steps, under a top bar of Task #n (the task panel), Terminal and Stop, and ONE
+// An agent's session, read-only (UI build plan row 13, P5; round 9 §3, mockup `#session`): Manta's brief, then the steps, under a top bar of Task #n (the task panel), Terminal, Resume (a paused task) and Stop, and ONE
 // input, "Tell Manta about #n…". There is no composer bound to the agent's session: what is typed goes to the PROJECT's conversation, framed with the task's number, by the same send the Overview's
 // box makes (`InstructBox`, `instruct.ts`: a running turn takes it as a steer, the draft is kept on a failure). "Agents are steered through Manta."
 //
@@ -77,6 +77,25 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
     }
   };
 
+  // Resume: a task the user paused goes on (the box refuses with a sentence when it can't: the cap is full, say)
+  const canResume = typeof window.api.delegateResume === "function";
+  const [resume, setResume] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  const doResume = async () => {
+    if (!head) return;
+    setResume({ busy: true, error: null });
+    try {
+      const res = await window.api.delegateResume(head.jobId);
+      if (!res?.ok) {
+        setResume({ busy: false, error: res?.error || "The box refused to resume it." });
+        return;
+      }
+      setResume({ busy: false, error: null });
+      await tasks.reload();
+    } catch (e) {
+      setResume({ busy: false, error: errText(e) });
+    }
+  };
+
   const about = head ? aboutSession(head) : null;
   const title = head ? `${head.number != null ? `#${head.number} ` : ""}${head.title}` : "Session";
 
@@ -91,6 +110,11 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
         {terminal && ws.workspace && (
           <Button tone="ghost" onClick={() => onOpenTerminal(ws.workspace!.tmuxSession, terminal.windowIndex)}>
             Terminal
+          </Button>
+        )}
+        {head?.paused && head.isTask && canResume && !stop.done && (
+          <Button tone="ghost" onClick={() => void doResume()} disabled={resume.busy}>
+            {resume.busy ? "Resuming…" : "Resume"}
           </Button>
         )}
         {head?.running && head.isTask && canStop && !stop.done && (
@@ -122,6 +146,11 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
             {stop.error && (
               <p className="wm-err" role="alert">
                 Couldn’t stop it: {stop.error.replace(/[.\s]+$/, "")}.
+              </p>
+            )}
+            {resume.error && (
+              <p className="wm-err" role="alert">
+                Couldn’t resume it: {resume.error.replace(/[.\s]+$/, "")}.
               </p>
             )}
             {read.error != null ? (

@@ -36,12 +36,12 @@ describe("SettingsRow", () => {
 
   it("renders the exact row + label + name + control chrome", () => {
     h = mount(<SettingsRow name="Name"><button /></SettingsRow>);
-    expect(rowEl(h).className).toBe(ROW);
+    expect(rowEl(h).className).toBe(`wm-srow ${ROW}`);
     const lab = rowEl(h).children[0] as HTMLElement;
     const ctl = rowEl(h).children[1] as HTMLElement;
-    expect(lab.className).toBe(LAB);
-    expect(lab.firstElementChild?.className).toBe(NAME);
-    expect(ctl.className).toBe(CTL);
+    expect(lab.className).toBe(`wm-slab ${LAB}`);
+    expect(lab.firstElementChild?.className).toBe(`wm-sname ${NAME}`);
+    expect(ctl.className).toBe(`wm-sctl ${CTL}`);
   });
 
   it("renders the name and the children control", () => {
@@ -64,7 +64,7 @@ describe("SettingsRow", () => {
     );
     const helpEl = rowEl(h).querySelector("span[class*='text-[12.5px]']") as HTMLElement;
     expect(helpEl).toBeTruthy();
-    expect(helpEl.className).toBe(HELP);
+    expect(helpEl.className).toBe(`wm-shelp ${HELP}`);
     expect(helpEl.textContent).toBe("Must match what opencode sends.");
   });
 

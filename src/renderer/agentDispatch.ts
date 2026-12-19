@@ -26,17 +26,6 @@ export function leadAgent(agents: ReadonlyArray<AgentInfo> | null | undefined): 
   return (agents ?? []).find((a) => a.role === "lead" && !a.error) ?? null;
 }
 
-/** The lead's display name for "<Lead> asked: …" lines; "Manta" until the list loads or when the box has no lead. */
-export function leadDisplayName(agents: ReadonlyArray<AgentInfo> | null | undefined): string {
-  const lead = leadAgent(agents);
-  return lead?.name || lead?.slug || "Manta";
-}
-
-/** The agents a routine can run as (Agents Phase 2): valid specialists. */
-export function routineAgents(agents: ReadonlyArray<AgentInfo> | null | undefined): AgentInfo[] {
-  return (agents ?? []).filter((a) => !a.error && a.role === "specialist");
-}
-
 export type AgentDispatchPick = null | { slug: string } | { error: string };
 
 /**
@@ -116,37 +105,9 @@ export function rootJobOf(job: Pick<TaskJobFields, "id" | "rootJobId" | "archite
   return job.rootJobId || job.architect?.rootJobId || job.id;
 }
 
-/** Is this job a task for a package agent (its OpenCode agent key is `agent-<slug>`)? Other background jobs keep the inline details. */
-export function isAgentTask(job: Pick<TaskJobFields, "agent"> | null | undefined): boolean {
-  return !!job?.agent && job.agent.startsWith(PACKAGE_AGENT_PREFIX);
-}
-
 /** The package agent's slug behind an `agent-<slug>` key, else null. */
 export function agentSlugOf(opencodeAgent: string | null | undefined): string | null {
   return opencodeAgent && opencodeAgent.startsWith(PACKAGE_AGENT_PREFIX) ? opencodeAgent.slice(PACKAGE_AGENT_PREFIX.length) : null;
-}
-
-/**
- * The record the task panel shows for a job id: the NEWEST round of the same task (same root, not superseded). `jobs` is
- * the store's child-keyed slice. A job id the store no longer holds still finds a round that names it as its root.
- */
-export function resolveTaskJob<T extends TaskJobFields>(jobs: Readonly<Record<string, T>>, jobId: string | null | undefined): T | undefined {
-  if (!jobId) return undefined;
-  const all = Object.values(jobs);
-  const given = all.find((j) => j.id === jobId);
-  const root = given ? rootJobOf(given) : jobId;
-  const rounds = all.filter((j) => j.id === jobId || rootJobOf(j) === root);
-  if (rounds.length === 0) return undefined;
-  const live = rounds.filter((j) => !j.supersededBy);
-  const pool = live.length > 0 ? live : rounds;
-  return pool.reduce((best, j) => ((j.attempt ?? 0) > (best.attempt ?? 0) || ((j.attempt ?? 0) === (best.attempt ?? 0) && (j.createdAt ?? 0) >= (best.createdAt ?? 0)) ? j : best));
-}
-
-/** The request as Manta wrote it: the dispatch prompt up to the project brief / chat excerpt the server appends. */
-export function taskBriefOf(job: { prompt?: string | null; request?: string | null }): string {
-  const prompt = typeof job.prompt === "string" ? job.prompt : "";
-  const head = prompt.split("\n\n---\n")[0].trim();
-  return head || (job.request ?? "").trim();
 }
 
 /** The prefix of a captured question's id (`sq_<16 hex>`; `tq_…` before 15 Dec 2026): how the chat tells it from OpenCode's own `que_…` questions. */

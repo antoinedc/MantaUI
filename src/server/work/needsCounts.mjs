@@ -5,7 +5,7 @@
 // question or a change moved (`taskQuestion`, `agentChange`). The noisy `agentFleet` hint only brings the next read forward to the end of the window, and
 // only while someone has read these counts lately: an idle box asks nothing.
 //
-// The count of a project is its decisions (`decisionsOf`, the same rule as the sidebar and the Fleet overview) plus its open task questions: a project with
+// The count of a project is its decisions (`decisionsOf`, the same rule as the sidebar and the Fleet overview) plus its open task questions and the chats waiting for a permission: a project with
 // one needs the person (round 6: "at least one open real question"). A decision tied to no project is in the box total only.
 import { decisionsOf } from "../../shared/fleetProjects.mjs";
 
@@ -23,6 +23,7 @@ export function needsCountsOf(needs) {
   const add = (project) => { total += 1; if (project) byProject[project] = (byProject[project] ?? 0) + 1; };
   for (const d of decisionsOf(needs, () => "")) add(d.project);
   for (const q of needs?.questions ?? []) if (q?.state === "open") add(q.project);
+  for (const c of needs?.chatPermissions ?? []) add(c.project); // a chat waiting for a permission waits like a question does
   return { byProject, total };
 }
 

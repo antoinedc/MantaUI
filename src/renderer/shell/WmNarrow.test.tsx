@@ -7,7 +7,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { act } from "react";
 import { installDialogShim } from "../work/dialogShim";
 import { mount, type Harness } from "../testHarness";
-import { NARROW_QUERY, WmDrawer, WmMenuButton, WmNarrowBar, useNarrow } from "./WmNarrow";
+import { NARROW_QUERY, WmDrawer, WmMenuButton, WmNarrowBar, WmNavButton, useNarrow } from "./WmNarrow";
+import { getAppState, resetExplorerStore, setSidebarHidden } from "../explorer/explorerStore";
 
 beforeAll(installDialogShim);
 
@@ -143,5 +144,43 @@ describe("narrow layout", () => {
       await act(async () => void vi.advanceTimersByTime(400));
       expect(h.container.querySelector('[data-testid="rail"]')).toBeNull();
     });
+  });
+});
+
+describe("what a page's top bar carries at its left (WmNavButton)", () => {
+  let h: Harness | null = null;
+  beforeEach(() => {
+    localStorage.clear();
+    resetExplorerStore();
+  });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    resetExplorerStore();
+  });
+  const show = () => h!.container.querySelector<HTMLButtonElement>('button[aria-label="Show sidebar"]');
+
+  it("is nothing while the sidebar is beside the page", () => {
+    h = mount(<WmNavButton />);
+    expect(h.container.innerHTML).toBe("");
+  });
+
+  it("is the existing Show sidebar button while ⌘B has hidden the sidebar, and pressing it brings the sidebar back", () => {
+    act(() => setSidebarHidden(true));
+    h = mount(<WmNavButton />);
+    expect(show()).not.toBeNull();
+    expect(show()!.title).toMatch(/Show sidebar/);
+    act(() => show()!.click());
+    expect(getAppState().sidebarHidden).toBe(false);
+    expect(show()).toBeNull(); // and it goes again once the sidebar is back
+  });
+
+  it("under 760 px it is the ≡ instead, whether or not the sidebar is hidden (the sidebar is behind the ≡ there)", () => {
+    act(() => setSidebarHidden(true));
+    const onOpenMenu = vi.fn();
+    h = mount(<WmNavButton onOpenMenu={onOpenMenu} />);
+    expect(show()).toBeNull();
+    act(() => h!.container.querySelector<HTMLButtonElement>('button[aria-label="Menu"]')!.click());
+    expect(onOpenMenu).toHaveBeenCalledTimes(1);
   });
 });

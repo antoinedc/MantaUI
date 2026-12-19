@@ -2,7 +2,7 @@
 // tab) and the buttons at the right. The agent session's are Task #n, Terminal and Stop; the terminal's are Chat and Close. A button is drawn only where it can do its work.
 
 import type { ReactNode } from "react";
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 
 export function SessionBar({ project, title, subtitle, onBack, onOpenMenu, menuOpen = false, children }: {
   project: string;
@@ -17,7 +17,7 @@ export function SessionBar({ project, title, subtitle, onBack, onOpenMenu, menuO
 }) {
   return (
     <div className="wm-top wm-top-session" data-testid="wm-session-bar">
-      {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+      <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
       <nav aria-label="Breadcrumbs" className="wm-trail">
         <ol>
           <li>

@@ -12,14 +12,12 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../Button";
-import { Card } from "../Card";
-import { INPUT_BASE, LABEL_CLS } from "../Field";
+import { INPUT_BASE } from "../Field";
 import { Segmented } from "../Segmented";
 import { UpdateBoxNote } from "../components/UpdateBoxNote";
 import type { BackgroundWorkLevel, BudgetStatus } from "../../shared/api";
 import { Checkbox } from "../Checkbox";
 import { SettingsRow } from "../SettingsRow";
-import { useWorkModes } from "../work/workModes";
 import { Meter } from "../work/settingsParts";
 import {
   CAP_HELP,
@@ -52,10 +50,7 @@ const ROW_CLS = { info: "text-text-muted", warn: "text-warn" } as const;
 const errText = (e: unknown): string => String((e as Error)?.message ?? e ?? "").trim() || "Something went wrong.";
 
 export function BackgroundWorkCard() {
-  // Work modes (P10): the same controls drawn as rows of the settings pattern inside the section's card, with today's spend as a meter. Off: today's card.
-  const wm = useWorkModes();
-  const wmRef = useRef(wm);
-  wmRef.current = wm;
+  // The controls are rows of the settings pattern inside the section's card, with today's spend as a meter.
   const { state, refresh, adopt } = useBackgroundStatus(true);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [saving, setSaving] = useState(false);
@@ -72,7 +67,6 @@ export function BackgroundWorkCard() {
   const capId = useId();
   const capHelpId = useId();
   const busyId = useId();
-  const busyHelpId = useId();
   const capErrorId = useId();
   useEffect(() => {
     alive.current = true;
@@ -83,8 +77,8 @@ export function BackgroundWorkCard() {
 
   // "Change" links elsewhere open Settings here: scroll the card into view and move focus to its heading.
   const reveal = useCallback(() => {
-    // With the switch on the card's wrapper is `display: contents` (no box to scroll to), so the heading is the anchor.
-    (wmRef.current ? heading : root).current?.scrollIntoView?.({ block: "start" });
+    // The card's wrapper is `display: contents` (no box to scroll to), so the heading is the anchor.
+    heading.current?.scrollIntoView?.({ block: "start" });
     heading.current?.focus();
   }, []);
   useEffect(() => {
@@ -98,21 +92,16 @@ export function BackgroundWorkCard() {
   }, [reveal]);
 
   const header = (
-    <span ref={heading} id={wm ? BACKGROUND_WORK_ANCHOR_ID : undefined} tabIndex={-1} className={`${wm ? "sr-only " : ""}text-micro uppercase text-text-faint focus:outline-none focus-visible:outline-2 focus-visible:outline-accent`}>
+    <span ref={heading} id={BACKGROUND_WORK_ANCHOR_ID} tabIndex={-1} className="sr-only text-micro uppercase text-text-faint focus:outline-none focus-visible:outline-2 focus-visible:outline-accent">
       Background work
     </span>
   );
-  const wrap = (children: React.ReactNode) =>
-    wm ? (
-      <div ref={root} data-testid="background-work-card" className="wm-flat">
-        {header}
-        {children}
-      </div>
-    ) : (
-      <div id={BACKGROUND_WORK_ANCHOR_ID} ref={root} data-testid="background-work-card">
-        <Card header={header}>{children}</Card>
-      </div>
-    );
+  const wrap = (children: React.ReactNode) => (
+    <div ref={root} data-testid="background-work-card" className="wm-flat">
+      {header}
+      {children}
+    </div>
+  );
 
   if (state.kind === "loading") return wrap(<div className="text-meta text-text-faint">Reading the background work budget…</div>);
   if (state.kind === "unsupported") return wrap(<UpdateBoxNote />);
@@ -296,95 +285,48 @@ export function BackgroundWorkCard() {
   );
   const limitsEl = (showLevel || showCap) && <div className="text-meta text-text-faint max-w-[62ch]">{LEVEL_LIMITS_HELP}</div>;
 
-  if (wm) {
-    const cap = status.dailyCapUsd;
-    return wrap(
-      <>
-        {intro}
-        {noticeEl}
-        {emptyEl}
-        {showLevel && (
-          <SettingsRow name="Background work on plans" help={`${planNames} · ${LEVEL_HELP}`}>
-            <div aria-busy={saving || undefined}>{levelControl}</div>
-          </SettingsRow>
-        )}
-        {showRunWhenBusy && (
-          <SettingsRow name={RUN_WHEN_BUSY_LABEL} help={runWhenBusyHelp(level === "light" ? "light" : "normal")}>
-            <Checkbox id={busyId} checked={runWhenBusy} onChange={pickRunWhenBusy} disabled={saving} ariaLabel={RUN_WHEN_BUSY_LABEL} />
-          </SettingsRow>
-        )}
-        {showCap && (
-          <SettingsRow
-            name={<label htmlFor={capId}>API keys: daily cap</label>}
-            help={
-              <span id={capHelpId}>
-                {paygNames ? `${paygNames} · ` : ""}
-                {CAP_HELP}
-              </span>
-            }
-          >
-            <form onSubmit={onCapSubmit} noValidate aria-label="API-key daily cap">
-              {capField}
-            </form>
-          </SettingsRow>
-        )}
-        {capErrorEl}
-        {showCap && (cap > 0 && status.payg.providers.length > 0 ? (
-          <div>
-            <Meter label="Budget today" pct={(status.payg.usdToday / cap) * 100} note={paygUsageText(status)} />
-          </div>
-        ) : (
-          // no meter to draw (a $0 cap has no share to fill): the same spend line the card shows today
-          paygUsageEl && <div>{paygUsageEl}</div>
-        ))}
-        {statusRowsEl}
-        {limitsEl}
-      </>,
-    );
-  }
-
+  const cap = status.dailyCapUsd;
   return wrap(
-    <div className="space-y-5">
+    <>
       {intro}
       {noticeEl}
       {emptyEl}
-
       {showLevel && (
-        <div className="space-y-2" aria-busy={saving || undefined}>
-          <div>
-            <span className={LABEL_CLS}>Background work on plans</span>
-            <div className="text-meta text-text-faint">{planNames}</div>
-          </div>
-          {levelControl}
-          <div className="text-meta text-text-faint max-w-[62ch]">{LEVEL_HELP}</div>
-          {showRunWhenBusy && (
-            <div className="space-y-1 pt-1">
-              <Checkbox id={busyId} checked={runWhenBusy} onChange={pickRunWhenBusy} disabled={saving} label={RUN_WHEN_BUSY_LABEL} describedBy={busyHelpId} />
-              <div id={busyHelpId} className="text-meta text-text-faint max-w-[62ch]">
-                {runWhenBusyHelp(level === "light" ? "light" : "normal")}
-              </div>
-            </div>
-          )}
-        </div>
+        <SettingsRow name="Background work on plans" help={`${planNames} · ${LEVEL_HELP}`}>
+          <div aria-busy={saving || undefined}>{levelControl}</div>
+        </SettingsRow>
       )}
-
+      {showRunWhenBusy && (
+        <SettingsRow name={RUN_WHEN_BUSY_LABEL} help={runWhenBusyHelp(level === "light" ? "light" : "normal")}>
+          <Checkbox id={busyId} checked={runWhenBusy} onChange={pickRunWhenBusy} disabled={saving} ariaLabel={RUN_WHEN_BUSY_LABEL} />
+        </SettingsRow>
+      )}
       {showCap && (
-        <form onSubmit={onCapSubmit} noValidate className="space-y-1" aria-label="API-key daily cap">
-          <label htmlFor={capId} className={LABEL_CLS}>
-            API keys: daily cap
-          </label>
-          {paygNames && <div className="text-meta text-text-faint">{paygNames}</div>}
-          {capField}
-          <div id={capHelpId} className="text-meta text-text-faint max-w-[62ch]">
-            {CAP_HELP}
-          </div>
-          {capErrorEl}
-          {paygUsageEl}
-        </form>
+        <SettingsRow
+          name={<label htmlFor={capId}>API keys: daily cap</label>}
+          help={
+            <span id={capHelpId}>
+              {paygNames ? `${paygNames} · ` : ""}
+              {CAP_HELP}
+            </span>
+          }
+        >
+          <form onSubmit={onCapSubmit} noValidate aria-label="API-key daily cap">
+            {capField}
+          </form>
+        </SettingsRow>
       )}
-
+      {capErrorEl}
+      {showCap && (cap > 0 && status.payg.providers.length > 0 ? (
+        <div>
+          <Meter label="Budget today" pct={(status.payg.usdToday / cap) * 100} note={paygUsageText(status)} />
+        </div>
+      ) : (
+        // no meter to draw (a $0 cap has no share to fill): the same spend line the card shows today
+        paygUsageEl && <div>{paygUsageEl}</div>
+      ))}
       {statusRowsEl}
       {limitsEl}
-    </div>,
+    </>,
   );
 }

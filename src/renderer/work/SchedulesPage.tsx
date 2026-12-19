@@ -8,7 +8,7 @@ import { useState } from "react";
 import type { RoutinesSummary } from "../../shared/routines";
 import { nowMs } from "../clock";
 import { openFailure } from "../shell/openProject";
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 import { useStore } from "../store";
 import { FilterRow } from "./FilterRow";
 import { ReadState } from "./ReadState";
@@ -50,7 +50,7 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
   return (
     <div className="wm-screen wm-schedules" data-screen="wm-schedules">
       <div className="wm-top">
-        {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+        <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
         <b>Schedules</b>
         {canOpenManta && (
           <div className="wm-top-end">

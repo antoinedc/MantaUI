@@ -188,6 +188,18 @@
      per-theme values, so nothing is needed in the theme blocks. */
   --page-col-max-w: 960px;
   --need-edge-w: 3px;       /* needs-you card left edge */
+
+  /* Type: the heading scale of the work-modes mockup (h1 27px, 23px on a narrow window; see the @media below). */
+  --font-size-h1: 27px;
+  --font-size-h2: 13px;
+  --weight-heading: 620;
+  --tracking-heading: -0.018em;
+}
+
+@media (max-width: 760px) {
+  :root {
+    --font-size-h1: 23px;
+  }
 }
 
 /* Density scope (BET-544). Session-row metrics live on [data-density], NOT
@@ -224,6 +236,10 @@
    use in hand-written CSS (e.g. the scrollbar below) and are the substrate
    sub-issue 04 will split. */
 [data-theme="dark"] {
+  color-scheme: dark; /* scrollbars, form controls and the canvas follow the resolved theme, not only the OS */
+  /* The work-modes palette (UI build plan §2.2; round-9 mockup docs/superpowers/specs/work-modes/r9/app.html) is merged into this block; the older
+     contrast notes below describe the values it replaced. src/shared/contrast.mjs still gates every pair. Two departures from the mockup, both for
+     contrast: the light --tx3 is #5F6D80 (the mockup's #687587 is 4.1:1 on the sidebar surface) and the border-strong / tx4 tiers are derived. */
   /* Contrast pass (BET-410): values retuned to the verified WCAG-AA block.
      The prior values collapsed tx3/tx4 to #5C6578 (3.23:1 on canvas — below
      AA for text) and border-strong to #33406B (1.88:1 — below the 3:1
@@ -231,14 +247,14 @@
      quiet text; tx4 (#6B7690) is the single sub-AA tier, reserved for
      decorative text only (text-text-quiet). border-strong is now #5E6C9B
      (3.69:1). See src/shared/contrast.mjs for the gate that pins these. */
-  --canvas: #0B1020;
-  --panel: #0F1526;
-  --card: #151C33;
-  --raised: #1C2440;
-  --inset: #070B16;
-  --border-subtle: #222C49;
-  --border: #33406B;
-  --border-strong: #5E6C9B;
+  --canvas: #0D1118;
+  --panel: #111620;
+  --card: #151A23;
+  --raised: #1B212C;
+  --inset: #111620;
+  --border-subtle: #252C38;
+  --border: #323B49;
+  --border-strong: #627086;
   /* --tx1 is INK, not white. It was #F2F5FA (17.3:1 on canvas) — a hair off
      pure white on a near-black canvas, which is the classic dark-theme
      halation setup: the glyphs bloom and the copy reads as harsh rather than
@@ -246,31 +262,31 @@
      the pure value for exactly this reason. #E3E8F2 is ~15:1 — still far
      above the 4.5:1 the gate enforces and above AAA — with the glare gone.
      The lighter tiers are unchanged; only the top tier was overdriven. */
-  --tx1: #E3E8F2;
-  --tx2: #BDC7DB;
-  --tx3: #939FB8;
-  --tx4: #6B7690;
-  --accent: #5A88FF;
-  --accent-tx: #7BA0FF;
-  --accent-solid: #5A88FF;
-  --on-accent: #0B1020;
-  --accent-soft: #1740AE;
+  --tx1: #E7ECF3;
+  --tx2: #AAB4C3;
+  --tx3: #8590A1;
+  --tx4: #6B7789;
+  --accent: #5AA2FF;
+  --accent-tx: #5AA2FF;
+  --accent-solid: #5AA2FF;
+  --on-accent: #0D1118;
+  --accent-soft: #14243F;
 
   /* Semantic tokens (BET-408). The -bg variants are pre-alpha'd fills; the
      base ok/warn/danger/info colours carry -rgb channel vars so Tailwind
      alpha modifiers (border-danger/30) and inline rgb(var(--tok-rgb)/<a>)
      work. ok/warn/danger/info retuned in BET-410 to clear 4.5:1 on canvas
      and panel (verified by the contrast gate). */
-  --ok: #3DD9A4;
-  --warn: #FACC15;
-  --danger: #FF6B7A;
+  --ok: #4FCB91;
+  --warn: #E5B85C;
+  --danger: #F17D72;
   --info: #49D7F5;
   --cache-read: #0ea5a4;
   --cache-write: #f59e0b;
-  --ok-bg: #3DD9A41f;
-  --warn-bg: #FACC151f;
-  --danger-bg: #FF6B7A1f;
-  --accent-bg: #5A88FF1f;
+  --ok-bg: #132A20;
+  --warn-bg: #2B2414;
+  --danger-bg: #2E1715;
+  --accent-bg: #14243F;
   --fill: rgba(255, 255, 255, .04);
   --fill-hover: rgba(255, 255, 255, .07);
   --fill-active: rgba(255, 255, 255, .10);
@@ -281,18 +297,38 @@
   --diff-add: #12351f;
   --diff-del: #3a1720;
 
-  --ok-rgb: 61 217 164;
-  --warn-rgb: 250 204 21;
-  --danger-rgb: 255 107 122;
+  --ok-rgb: 79 203 145;
+  --warn-rgb: 229 184 92;
+  --danger-rgb: 241 125 114;
   --info-rgb: 73 215 245;
 
-  --canvas-rgb: 11 16 32;
-  --panel-rgb: 15 21 38;
-  --card-rgb: 21 28 51;
-  --border-rgb: 51 64 107;
-  --tx1-rgb: 227 232 242;
-  --accent-rgb: 90 136 255;
-  --accent-soft-rgb: 23 64 174;
+  --canvas-rgb: 13 17 24;
+  --panel-rgb: 17 22 32;
+  --card-rgb: 21 26 35;
+  --border-rgb: 50 59 73;
+  --tx1-rgb: 231 236 243;
+  --accent-rgb: 90 162 255;
+  --accent-soft-rgb: 20 36 63;
+  /* new in the work-modes palette */
+  --sunk: #111620;
+  --hover: #1B212C;
+  --line2: #323B49;
+  --brand-2: #3FD2FF;
+  --brand-deep: #125DCE;
+  --wait: #E5B85C;
+  --wait-bg: #2B2414;
+  --brand-grad: linear-gradient(120deg, #3FD2FF 0%, #1D6FE6 60%, #125DCE 100%);
+  --hue-1: #D99A16;
+  --hue-2: #8087F0;
+  --hue-3: #5AA2FF;
+  --hue-4: #3DB5AB;
+  --hue-5: #F0834A;
+  --hue-6: #E073B0;
+  --hue-7: #6CC24A;
+  --hue-8: #A98BE8;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 8px 24px rgb(0 0 0 / 0.5);
+  --shadow-lg: 0 20px 56px rgb(0 0 0 / 0.6);
 }
 
 /* Light theme (BET-409). The core palette below is the WCAG-verified block
@@ -309,14 +345,18 @@
    would make every Tailwind colour class and every -rgb expression resolve
    to nothing in light mode, so they are derived 1:1 from the listed values. */
 [data-theme="light"] {
-  --canvas: #FAF9F7;
-  --panel: #F2F0EC;
+  color-scheme: light; /* scrollbars, form controls and the canvas follow the resolved theme, not only the OS */
+  /* The work-modes palette (UI build plan §2.2; round-9 mockup docs/superpowers/specs/work-modes/r9/app.html) is merged into this block; the older
+     contrast notes below describe the values it replaced. src/shared/contrast.mjs still gates every pair. Two departures from the mockup, both for
+     contrast: the light --tx3 is #5F6D80 (the mockup's #687587 is 4.1:1 on the sidebar surface) and the border-strong / tx4 tiers are derived. */
+  --canvas: #F3F6FA;
+  --panel: #EBF0F6;
   --card: #FFFFFF;
-  --raised: #EAE7E1;
-  --inset: #F5F3EF;
-  --border-subtle: #E8E4DD;
-  --border: #DAD5CC;
-  --border-strong: #857C6E;
+  --raised: #F0F4F9;
+  --inset: #EBF0F6;
+  --border-subtle: #E2E8F0;
+  --border: #CFD8E3;
+  --border-strong: #76849A;
   /* Same correction as dark's --tx1, and more of it, because the light theme
      is where it showed: #1A1815 on this canvas is 16.8:1 — effectively black
      ink, harder than anything a reading UI uses. The reference points all sit
@@ -330,51 +370,68 @@
      assistant's prose, the user bubble, markdown headings and body, tool-card
      names and diff bodies. Retuning it moves every one of them at once, which
      is the point of having a tier. */
-  --tx1: #33302B;
-  --tx2: #48433C;
-  --tx3: #665F55;
-  --tx4: #8A8275;
-  --accent: #2E6BFF;
-  --accent-tx: #1F55D6;
-  --accent-solid: #1F55D6;
+  --tx1: #141B26;
+  --tx2: #475366;
+  --tx3: #5F6D80;
+  --tx4: #7A889B;
+  --accent: #1764D8;
+  --accent-tx: #1764D8;
+  --accent-solid: #1764D8;
   --on-accent: #FFFFFF;
   /* A SOFT tint, not the accent itself. It was #1F55D6 — byte-identical to
      --accent-tx, the colour drawn ON it — so every light-mode pill that pairs
      them (the composer's model picker, the attach button, transcript glyphs)
      rendered as a solid blue blob with invisible content. */
-  --accent-soft: #DFE8FF;
-  --ok: #0A7A53;
-  --warn: #6E6200;
-  --danger: #BE2F3C;
+  --accent-soft: #E8F1FE;
+  --ok: #127A52;
+  --warn: #8A5800;
+  --danger: #C0352B;
   --info: #0B6E85;
   --cache-read: #0ea5a4;
   --cache-write: #f59e0b;
-  --ok-bg: #0A7A5314;
-  --warn-bg: #6E620014;
-  --danger-bg: #BE2F3C14;
-  --accent-bg: #2E6BFF14;
-  --fill: rgba(26, 24, 21, .035);
-  --fill-hover: rgba(26, 24, 21, .06);
-  --fill-active: rgba(26, 24, 21, .09);
+  --ok-bg: #E7F6EF;
+  --warn-bg: #FBF2DF;
+  --danger-bg: #FCECEA;
+  --accent-bg: #E8F1FE;
+  --fill: rgba(20, 27, 38, .035);
+  --fill-hover: rgba(20, 27, 38, .06);
+  --fill-active: rgba(20, 27, 38, .09);
   --usage-dot: #FFFFFF;
   --usage-dot-ring: rgb(26 24 21 / 0.55);
   --diff-add: #E4F4E9;
   --diff-del: #FCEAEC;
 
-  --ok-rgb: 10 122 83;
-  --warn-rgb: 110 98 0;
-  --danger-rgb: 190 47 60;
+  --ok-rgb: 18 122 82;
+  --warn-rgb: 138 88 0;
+  --danger-rgb: 192 53 43;
   --info-rgb: 11 110 133;
 
-  --canvas-rgb: 250 249 247;
-  --panel-rgb: 242 240 236;
+  --canvas-rgb: 243 246 250;
+  --panel-rgb: 235 240 246;
   --card-rgb: 255 255 255;
-  --border-rgb: 218 213 204;
-  --tx1-rgb: 51 48 43;
-  --accent-rgb: 46 107 255;
-  --accent-soft-rgb: 223 232 255;
+  --border-rgb: 207 216 227;
+  --tx1-rgb: 20 27 38;
+  --accent-rgb: 23 100 216;
+  --accent-soft-rgb: 232 241 254;
 
-  --shadow-sm: 0 1px 2px rgb(26 24 21 / 0.06);
-  --shadow-md: 0 8px 24px rgb(26 24 21 / 0.10);
-  --shadow-lg: 0 20px 56px rgb(26 24 21 / 0.14);
+  --shadow-sm: 0 1px 2px rgb(16 40 80 / 0.05);
+  --shadow-md: 0 8px 24px rgb(16 40 80 / 0.10);
+  --shadow-lg: 0 20px 56px rgb(16 40 80 / 0.14);
+  /* new in the work-modes palette */
+  --sunk: #EBF0F6;
+  --hover: #F0F4F9;
+  --line2: #CFD8E3;
+  --brand-2: #3FD2FF;
+  --brand-deep: #125DCE;
+  --wait: #8A5800;
+  --wait-bg: #FBF2DF;
+  --brand-grad: linear-gradient(120deg, #3FD2FF 0%, #1D6FE6 60%, #125DCE 100%);
+  --hue-1: #B07700;
+  --hue-2: #5157D6;
+  --hue-3: #1764D8;
+  --hue-4: #2E8C84;
+  --hue-5: #C2410C;
+  --hue-6: #B83280;
+  --hue-7: #3F8F2F;
+  --hue-8: #7C5CBF;
 }

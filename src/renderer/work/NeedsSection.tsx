@@ -1,6 +1,6 @@
 // Needs you on Home (UI build plan row 2 and 6; round 5 §2). The section is GONE when nothing waits: no heading, no "nothing needs you" line. After the last answer its
 // "Answer sent" rows stay for about 3.5 s and then it folds away. A decision the card can answer is a DecisionCard; anything else the box counts as waiting is one row that
-// opens today's Needs you page (see needsCards.ts).
+// opens the place where it is answered (see needsCards.ts and openNeed.ts).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NeedsYou } from "../../shared/types";
@@ -26,13 +26,13 @@ async function afterWait(call: Promise<{ ok: true } | { ok: false; code: string;
   throw new Error(r.error);
 }
 
-export function NeedsSection({ needs, projectName, leadName, onOpenAll }: {
+export function NeedsSection({ needs, projectName, leadName, onOpenNeed }: {
   needs: AgentsRead<NeedsYou>;
   projectName: (slug: string | null) => string | null;
   /** Who a tracker hold is asked by ("Manta"). */
   leadName: string;
-  /** Today's Needs you page, for what the card can't answer. */
-  onOpenAll: () => void;
+  /** What a row of something the card can't answer does (work/openNeed.ts). */
+  onOpenNeed: (need: OtherNeed) => void;
 }) {
   const [dealt, setDealt] = useState<ReadonlyMap<string, Dealt>>(new Map());
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
@@ -112,14 +112,14 @@ export function NeedsSection({ needs, projectName, leadName, onOpenAll }: {
       <div className="wm-card">
         {items.map((i) => i.node)}
         {others.map((o) => (
-          <OtherRow key={o.key} need={o} project={projectName(o.project)} onOpen={onOpenAll} />
+          <OtherRow key={o.key} need={o} project={projectName(o.project)} onOpen={onOpenNeed} />
         ))}
       </div>
     </section>
   );
 }
 
-function OtherRow({ need, project, onOpen }: { need: OtherNeed; project: string | null; onOpen: () => void }) {
+function OtherRow({ need, project, onOpen }: { need: OtherNeed; project: string | null; onOpen: (need: OtherNeed) => void }) {
   return (
     <article className="wm-ask wm-other" data-testid="wm-other-need">
       <div className="wm-ask-h">
@@ -127,7 +127,7 @@ function OtherRow({ need, project, onOpen }: { need: OtherNeed; project: string 
       </div>
       <h3 className="wm-ask-q">{need.title}</h3>
       <div className="wm-ask-f">
-        <Button tone="default" onClick={onOpen}>
+        <Button tone="default" onClick={() => onOpen(need)}>
           Open
         </Button>
       </div>

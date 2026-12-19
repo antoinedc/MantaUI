@@ -10,7 +10,7 @@ import { nowMs } from "../clock";
 import { projectLabel } from "../routinesView";
 import { errMessage, runAction, useAlive, useRoutinesRefetch } from "../routinesData";
 import { openFailure } from "../shell/openProject";
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 import { useStore } from "../store";
 import { ReadState } from "./ReadState";
 import { StatusLogo } from "./StatusLogo";
@@ -59,7 +59,7 @@ export function SchedulePage({ routineId, onBack, onChanged, onOpenMenu, menuOpe
 
   const top = (name: string | null) => (
     <div className="wm-top">
-      {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+      <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
       <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="wm-schedule-crumbs">
         <button type="button" className="wm-link wm-crumb" onClick={onBack}>
           Schedules

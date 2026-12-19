@@ -2,9 +2,6 @@ import { describe, it, expect } from "vitest";
 import type { AgentInfo } from "../shared/types";
 import {
   agentMentionQuery,
-  leadAgent,
-  leadDisplayName,
-  routineAgents,
   matchAgents,
   insertAgentMention,
   agentInitial,
@@ -13,14 +10,10 @@ import {
   pickAgentDispatch,
   usableAgents,
   agentPickerRows,
-  agentSlugOf,
-  isAgentTask,
   isTaskQuestionId,
   openQuestionCounts,
   resolvePickerProject,
-  resolveTaskJob,
   rootJobOf,
-  taskBriefOf,
   taskQuestionRequest,
 } from "./agentDispatch";
 
@@ -55,19 +48,6 @@ describe("the lead (Agents Phase 2)", () => {
   it("a legacy specialist named manta stays dispatchable", () => {
     const legacy = agent("manta", { notice: "Rename this folder to enable the Manta lead" });
     expect(pickAgentDispatch("@manta hi", [], [legacy])).toEqual({ slug: "manta" });
-  });
-  it("leadAgent needs role lead and no error; leadDisplayName falls back to Manta", () => {
-    expect(leadAgent(withLead)?.slug).toBe("manta");
-    expect(leadAgent([agent("manta", { role: "lead", error: "Only the built-in Manta can lead" })])).toBeNull();
-    expect(leadAgent(null)).toBeNull();
-    expect(leadDisplayName(withLead)).toBe("Manta");
-    expect(leadDisplayName([agent("manta", { role: "lead", name: "Boss" })])).toBe("Boss");
-    expect(leadDisplayName(null)).toBe("Manta");
-    expect(leadDisplayName(AGENTS)).toBe("Manta");
-  });
-  it("routineAgents are the valid specialists only", () => {
-    expect(routineAgents([MANTA, ...AGENTS]).map((a) => a.slug)).toEqual(["dev", "reviewer"]);
-    expect(routineAgents(null)).toEqual([]);
   });
 });
 
@@ -158,9 +138,6 @@ describe("the Architect (Agents Phase 5A)", () => {
     expect(matchAgents(all, "arch").map((a) => a.slug)).toEqual(["architect"]);
     expect(pickAgentDispatch("@architect make me an agent", [], all)).toEqual({ slug: "architect" });
   });
-  it("is never a routine agent (it works through tasks only, for now)", () => {
-    expect(routineAgents(all).map((a) => a.slug)).toEqual(["dev", "reviewer"]);
-  });
   it("an invalid Architect row is not a team agent", () => {
     expect(usableAgents([agent("architect", { role: "specialist", error: "Only the built-in Architect can have this role" })])).toEqual([]);
   });
@@ -175,44 +152,6 @@ describe("task identity", () => {
     expect(rootJobOf({ id: "j2", rootJobId: "j1" })).toBe("j1");
     expect(rootJobOf({ id: "j2", architect: { rootJobId: "j0" } })).toBe("j0");
     expect(rootJobOf({ id: "j2" })).toBe("j2");
-  });
-
-  it("isAgentTask / agentSlugOf follow the agent-<slug> key and nothing else", () => {
-    expect(isAgentTask({ agent: "agent-seo" })).toBe(true);
-    expect(isAgentTask({ agent: "explore" })).toBe(false);
-    expect(isAgentTask({ agent: null })).toBe(false);
-    expect(isAgentTask(undefined)).toBe(false);
-    expect(agentSlugOf("agent-seo")).toBe("seo");
-    expect(agentSlugOf("explore")).toBeNull();
-    expect(agentSlugOf(undefined)).toBeNull();
-  });
-
-  it("resolveTaskJob finds the newest live round of the same task", () => {
-    const jobs = {
-      a: { id: "j1", createdAt: 1, supersededBy: "j2" },
-      b: { id: "j2", rootJobId: "j1", createdAt: 5, attempt: 2 },
-      c: { id: "x", createdAt: 9 },
-    };
-    expect(resolveTaskJob(jobs, "j1")?.id).toBe("j2");
-    expect(resolveTaskJob(jobs, "j2")?.id).toBe("j2");
-    expect(resolveTaskJob(jobs, "x")?.id).toBe("x");
-  });
-
-  it("resolveTaskJob still finds a later round when the first round's record is gone", () => {
-    expect(resolveTaskJob({ b: { id: "j2", rootJobId: "j1", createdAt: 5 } }, "j1")?.id).toBe("j2");
-  });
-
-  it("resolveTaskJob is undefined for no id and for an unknown task", () => {
-    expect(resolveTaskJob({ a: { id: "j1" } }, null)).toBeUndefined();
-    expect(resolveTaskJob({ a: { id: "j1" } }, "nope")).toBeUndefined();
-    expect(resolveTaskJob({}, "j1")).toBeUndefined();
-  });
-
-  it("taskBriefOf is the request as written, without the seat brief and the chat excerpt the box appends", () => {
-    expect(taskBriefOf({ prompt: "Do the thing.\n\n---\nYour brief for this project:\nB\n\n---\nRecent conversation…\nX" })).toBe("Do the thing.");
-    expect(taskBriefOf({ prompt: "Just this" })).toBe("Just this");
-    expect(taskBriefOf({ prompt: "", request: "@seo check" })).toBe("@seo check");
-    expect(taskBriefOf({})).toBe("");
   });
 });
 

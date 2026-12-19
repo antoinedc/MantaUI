@@ -11,7 +11,7 @@ import { ChevronRight } from "lucide-react";
 import { CardMount } from "../components/CardMount";
 import { ClampedMarkdown } from "../ClampedMarkdown";
 import { ArchitectChanges } from "../ArchitectChanges";
-import { OpenQuestionsByJobContext, useOpenSession } from "../BackgroundCards";
+import { OpenQuestionsByJobContext, useOpenSession } from "./openSession";
 import { usePackageAgents } from "../packageAgents";
 import { ARCHITECT_AGENT_KEY, PACKAGE_AGENT_PREFIX, rootJobOf } from "../agentDispatch";
 import { findJobById } from "../jobProgress";

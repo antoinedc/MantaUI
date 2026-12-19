@@ -51,8 +51,7 @@ export function useWindowFocus(): boolean {
   return focused;
 }
 
-export function useWmPings({ wm, pageSlug, conversationOnScreen, links }: {
-  wm: boolean;
+export function useWmPings({ pageSlug, conversationOnScreen, links }: {
   /** The project whose page is open (any tab), or null. */
   pageSlug: string | null;
   /** No full-pane page (Home, a project's page, Team, Schedules, Settings…) is over the conversation. */
@@ -64,15 +63,14 @@ export function useWmPings({ wm, pageSlug, conversationOnScreen, links }: {
   const activeWindow = useStore((s) => (s.activeProjectName ? s.activeWindowByProject[s.activeProjectName] : undefined));
   const opened = useOpenedProject();
   const focused = useWindowFocus();
-  const shown = wm ? shownProject({ pageSlug, conversationOnScreen, openedSlug: opened?.slug ?? null, openedWindowShows: opened != null && opened.tmuxSession === activeProjectName && opened.windowIndex === activeWindow }) : null;
+  const shown = shownProject({ pageSlug, conversationOnScreen, openedSlug: opened?.slug ?? null, openedWindowShows: opened != null && opened.tmuxSession === activeProjectName && opened.windowIndex === activeWindow });
 
   // the presence beacon: the project in front, only while the window is
-  const beacon = wm && focused ? shown : null;
+  const beacon = focused ? shown : null;
   useEffect(() => {
-    if (!wm) return;
     getMantaPreload()?.reportViewedProject?.(beacon);
     return () => getMantaPreload()?.reportViewedProject?.(null);
-  }, [wm, beacon]);
+  }, [beacon]);
 
   const { goHome, openProject } = links;
   const follow = useCallback(
@@ -84,7 +82,6 @@ export function useWmPings({ wm, pageSlug, conversationOnScreen, links }: {
     shown,
     route: useCallback(
       (payload: DesktopNotifyPayload): PingRoute | null => {
-        if (!wm) return null;
         const r = routePing(payload, shown, hasFocus());
         if (r === "toast") {
           const t = pingToastOf(payload);
@@ -92,15 +89,15 @@ export function useWmPings({ wm, pageSlug, conversationOnScreen, links }: {
         }
         return r;
       },
-      [wm, shown],
+      [shown],
     ),
     follow: useCallback(
       (payload: DesktopNotifyPayload): boolean => {
-        if (!wm || !isPing(payload)) return false;
+        if (!isPing(payload)) return false;
         follow(payload.target ?? null, payload.project ?? null);
         return true;
       },
-      [wm, follow],
+      [follow],
     ),
     open: useCallback((t: PingToast) => follow(t.target, t.project), [follow]),
   };

@@ -1,5 +1,4 @@
-// With the work-modes switch off nothing of the conversation restyle may match (P6): every selector in workConversation.css is a `.wm-` class (drawn only by
-// work-mode components) or starts with `:root[data-ui="wm"]`, and the stylesheet is imported for every window, after the palette.
+// Every selector in workConversation.css is a `.wm-` class (drawn only by work-mode components) or starts with `:root` (P6).
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -11,13 +10,13 @@ describe("workConversation.css", () => {
   const css = strip(read("./workConversation.css"));
   const selectors = [...css.matchAll(/(?:^|[};])\s*([^{}@;]+?)\s*\{/g)].map((m) => m[1].trim()).filter((s) => !/^(\d+%|from|to)(,|$)/.test(s));
 
-  it("only selects the switch's own scope", () => {
+  it("only selects its own scope", () => {
     expect(selectors.length).toBeGreaterThan(20);
-    for (const sel of selectors) for (const part of sel.split(/,(?![^(]*\))/)) expect(part.trim(), sel).toMatch(/^(:root\[data-ui="wm"\]|\.wm-)/);
+    for (const sel of selectors) for (const part of sel.split(/,(?![^(]*\))/)) expect(part.trim(), sel).toMatch(/^(:root |\.wm-)/);
   });
 
   it("restyles the composer box, the session header and the conversation surface", () => {
-    for (const sel of [".wm-composer-box > .manta-composer-input-row", ".manta-session-header", ".manta-chat-panel"]) expect(css).toContain(`:root[data-ui="wm"] ${sel}`);
+    for (const sel of [".wm-composer-box > .manta-composer-input-row", ".manta-session-header", ".manta-chat-panel"]) expect(css).toContain(`:root ${sel}`);
   });
 
   it("keeps the recording, paused and refreshing signals, on the box that now holds the row", () => {
@@ -31,7 +30,7 @@ describe("workConversation.css", () => {
 
   it("is imported after the palette and the primitives", () => {
     const index = read("../index.css");
-    const order = ['@import "./tokens-wm.css";', '@import "./work/workPrimitives.css";', '@import "./work/workConversation.css";'].map((l) => index.indexOf(l));
+    const order = ['@import "./tokens.css";', '@import "./work/workPrimitives.css";', '@import "./work/workConversation.css";'].map((l) => index.indexOf(l));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
