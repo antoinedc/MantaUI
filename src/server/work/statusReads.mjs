@@ -19,7 +19,10 @@ const FAILED_ROWS_MAX = 500;
 
 export const SQL = Object.freeze({
   // the runs in flight: the partial index holds only these (at most the box's job cap, plus the queued ones)
-  live: "SELECT project_slug, status, COUNT(*) AS n FROM item_run WHERE status IN ('queued','running') GROUP BY project_slug, status",
+  // (a queued run of an item that has another run going is not "queued": that item is running, and Next lists it under Now alone)
+  live: `SELECT r.project_slug AS project_slug, r.status AS status, COUNT(*) AS n FROM item_run r WHERE r.status IN ('queued','running')
+    AND NOT (r.status='queued' AND r.item_id IS NOT NULL AND EXISTS (SELECT 1 FROM item_run x INDEXED BY item_run_live WHERE x.project_slug=r.project_slug AND x.status='running' AND x.item_id=r.item_id))
+    GROUP BY r.project_slug, r.status`,
   // failed in the last 24 h and nothing picked it up: no newer run on the item, no hold on it, no row of it waiting or claimed; a run of an item that is
   // closed (done or dropped) is not a failure anyone has to look at
   failed: `SELECT r.project_slug AS project_slug, r.ended_at AS ended_at FROM item_run r INDEXED BY item_run_strip

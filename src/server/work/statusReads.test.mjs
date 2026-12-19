@@ -222,9 +222,10 @@ test("a task whose item has a run going or queued is not counted as waiting: wai
   const h = w.store.trackerHandle();
   h.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,started_at) VALUES (?,?,?,?,?,?,?,?,?)", "job_live", busy.item.id, P, "task", "filed", "Going", "running", T0, T0);
   h.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at) VALUES (?,?,?,?,?,?,?,?)", "job_q", free.item.id, P, "task", "filed", "Queued", "queued", T0);
+  h.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at) VALUES (?,?,?,?,?,?,?,?)", "job_q2", busy.item.id, P, "task", "filed", "Second round", "queued", T0); // queued beside a run that is going
   w.versions.bump(P);
   const facts = (await w.home()).facts;
-  assert.deepEqual([facts.waits[0].count, facts.launchable, facts.running, facts.queued], [1, 0, 1, 1], "#busy runs, #free's run is queued (counted once, as queued): only #idle waits");
+  assert.deepEqual([facts.waits[0].count, facts.launchable, facts.running, facts.queued], [1, 0, 1, 1], "#busy runs (its second, queued run is not counted as queued), #free's run is queued, only #idle waits");
 });
 
 test("the box facts sum the projects: waits of one provider are one wait, with the earliest reset", async (t) => {
