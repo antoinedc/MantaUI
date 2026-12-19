@@ -6,11 +6,11 @@ import { buildHandlers } from "./rpc.mjs";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// The master "Capability id registry" (00-master.md, D25) — a set literal copied
-// from it. An id nobody registered there must not ship.
 // The work-modes ids, named once for both lists below (UI build plan §1.1 S1).
 const WORK_MODES_IDS = ["work-reads-1", "needs-context-1"];
 
+// The master "Capability id registry" (00-master.md, D25) — a set literal copied
+// from it. An id nobody registered there must not ship.
 const MASTER_REGISTRY = new Set([
   "chat-cards-1", "artifacts-list-1", "models-table-1", "models-picker-1", "models-unidentified-1",
   "models-price-form-1", "ledger-view-1", "optimizer-view-1", "usage-resume-view-1", "usage-alerts-1",
