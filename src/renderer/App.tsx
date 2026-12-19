@@ -70,6 +70,7 @@ import type { WmView } from "./shell/wmView";
 import { keepWmView, useWmProject } from "./shell/useWmProject";
 import { Overview } from "./work/Overview";
 import { ArtifactPanels } from "./work/ArtifactPanels";
+import { DecisionContextPanel } from "./work/DecisionContextPanel";
 import { ArtifactsScreen } from "./work/ArtifactsScreen";
 import { ProjectTopBar } from "./work/ProjectTopBar";
 import { WorkTaskPanel } from "./work/TaskPanel";
@@ -2522,6 +2523,7 @@ function Shell() {
       {/* The task side panel of the new shell (P2): one for the whole app; anything that names a task opens it (work/taskPanelStore). */}
       {wm && <WorkTaskPanel onShowWhere={wmProject.showWhere} />}
       {wm && <ArtifactPanels onShowWhere={wmProject.showWhere} />}
+      {wm && <DecisionContextPanel />}
       {/* BET-659: the Artifacts panel — a fixed-width sibling of <main>, so a
           chat pane is required for it to show (there's no panel to open in a
           terminal). The outer shell is already `flex` and <main> is

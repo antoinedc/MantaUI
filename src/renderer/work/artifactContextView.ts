@@ -27,6 +27,7 @@ const SOURCE_WORDS: Record<string, string> = {
   "item-events": "the task’s history",
   "run-report": "the agent’s report",
   request: "the request",
+  question: "the question",
   message: "your messages",
 };
 const OWN_MAX = 300;
