@@ -93,7 +93,7 @@ export function decisionEntries(needs) {
 
 const SEEN_KEY = "ping:decisions-seen";
 const SEEN_KEEP = 500;
-/** A read can trail what it reads (the Needs-you memo keeps an answer a few seconds): an entry asked this long before the last read still counts as new if no read held it. */
+/** A read can trail what it reads (the Needs-you memo keeps an answer a few seconds): the point a restart counts from is this long before the last read of the process before it. */
 export const READ_LAG_MS = 60_000;
 
 /** Where the watch keeps what it has seen across restarts: one `work_meta` row (the way the failure scan keeps where it stopped). */
@@ -113,8 +113,9 @@ export function seenStore(handle, now = Date.now) {
  * Turns the Needs-you read into pings: an entry that is NEW is handed to `decision` (sent at once for a project's first, grouped with the follow-ups inside the window); one that goes away is withdrawn.
  *
  * What is new. The read is the box's merge of five sources, and a source that fails reads as empty, so a read is never trusted to say what ALREADY waited:
- *  - an entry with a time is new when it was asked after the point the watch counts from: a minute before the last read (`seen.at`, kept across restarts), or, the very first time, when the
- *    box started (`bootAt`). An old entry that a failed source left out of an earlier read is old when it shows up, whatever that read held.
+ *  - an entry with a time is new when it was asked after the point the watch counts from, which the process fixes once: a minute before the last read of the process before it (`seen.at`,
+ *    kept in `store`: what was raised while the box was down is new), or, the very first time ever, when the box started (`bootAt`). An old entry that a failed source left out of an
+ *    earlier read is old when it shows up, whatever that read held.
  *  - an entry with no time (a chat's question) is new when it is not among the ids already seen, once there is a record of what was seen (in memory or kept in `store`); the first ever read
  *    of all only records them. The ids seen are only ever added to (the most recent 500), so a partial read can't make them look new later.
  * A read that fails changes nothing: the point is set by the first read that works.
@@ -126,6 +127,7 @@ export function seenStore(handle, now = Date.now) {
 export function createDecisionWatch({ read, decision, withdraw, placeSession = async () => null, projectName = () => null, store = null, now = Date.now, bootAt = now(), setTimer = setTimeout, clearTimer = clearTimeout, debounceMs = 1500, warn = console.warn }) {
   let known = null; // ids waiting at the last read; null before the first that worked
   let seen = undefined; // { ids: Set, at } once loaded (null: nothing seen yet, ever)
+  let since; // the point an entry's time is compared with, set by the first read that works
   let timer = null;
   let running = null;
   let again = false; // poked while a read was out: read once more when it ends
@@ -156,7 +158,7 @@ export function createDecisionWatch({ read, decision, withdraw, placeSession = a
     loadSeen();
     const t = now();
     const ids = new Set(entries.map((e) => e.id));
-    const since = seen ? seen.at - READ_LAG_MS : bootAt;
+    since ??= seen ? seen.at - READ_LAG_MS : bootAt; // (fixed for the life of the process: a read, partial or not, never moves it)
     const isNew = (e) => !(known?.has(e.id) || seen?.ids.has(e.id)) && (e.at != null ? e.at >= since : seen != null);
     const fresh = entries.filter(isNew);
     if (known) for (const id of known) if (!ids.has(id)) withdraw(id);

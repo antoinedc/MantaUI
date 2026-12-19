@@ -247,13 +247,13 @@ test("A9.1 what was seen is kept in the store: a restart announces neither what 
   await first.watch.check(); // first ever read: only recorded
   assert.deepEqual(first.calls, []);
   // the box restarts later; a source fails during the first read after it (the chat's question is missing), then the full read comes
-  const second = watchWorld([needsOf(open("a", BOOT - MIN_)), { ...chat, ...needsOf(open("a", BOOT - MIN_), open("down", BOOT + 30 * MIN_)) }]);
+  const second = watchWorld([needsOf(open("a", BOOT - MIN_)), { ...chat, ...needsOf(open("a", BOOT - MIN_), open("down", BOOT + 30 * MIN_), open("just-before", BOOT + 10 * MIN_ - 30_000), open("long-before", BOOT + 2 * MIN_)) }]);
   second.now = BOOT + 60 * MIN_;
   second.watch = second.make({ store, bootAt: BOOT + 50 * MIN_ });
   await second.watch.check();
   second.now += MIN_;
   await second.watch.check();
-  assert.deepEqual(second.calls.map((c) => c[1]), ["question:down"], "raised while the box was down: announced; the chat's old question is not");
+  assert.deepEqual(second.calls.map((c) => c[1]).sort(), ["question:down", "question:just-before"], "raised while the box was down (or in the minute before the last read, which can trail): announced; the chat's old question and an old one are not");
 });
 
 test("A9.1 a chat's question is placed through its session; one the box can't place is a decision of no project; it is new once there is a record of what was seen", async () => {
@@ -279,7 +279,7 @@ test("A9.1 hints are read once after a short quiet, and one that arrives while a
 test("a read that fails is warned about and the next one goes on from what was known", async () => {
   const warned = [];
   const q = (id, at) => ({ id, state: "open", project: "envie", askedAt: at, questions: [{ question: "Q?" }] });
-  const reads = [{ questions: [q("sq_1", BOOT - MIN_)] }, new Error("store down"), { questions: [q("sq_1", BOOT - MIN_), q("sq_2", BOOT + MIN_)] }];
+  const reads = [{ questions: [q("sq_1", BOOT - MIN_)] }, new Error("store down"), { questions: [q("sq_1", BOOT - MIN_), q("sq_2", BOOT + 6 * MIN_)] }];
   const calls = [];
   const watch = createDecisionWatch({ read: async () => { const r = reads.shift(); if (r instanceof Error) throw r; return r; }, decision: (d) => calls.push(d.id), withdraw: () => {}, bootAt: BOOT, now: () => BOOT + 5 * MIN_, warn: (...a) => warned.push(a.join(" ")) });
   await watch.check();

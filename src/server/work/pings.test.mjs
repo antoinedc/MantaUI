@@ -96,13 +96,14 @@ test("A9.1 a follow-up answered inside the window never pings; one of two answer
   await w.advance(DECISION_WINDOW_MS);
   assert.equal(w.sent.length, 1);
   assert.deepEqual(w.pings.held(), { decisions: 0, artifacts: 0, failures: 0 });
-  w.pings.decision(ask("q3", "A?"));
+  w.pings.decision(ask("q3", "A?")); // (the window is over: a first again, at once)
   w.pings.decision(ask("q4", "B?"));
   w.pings.decision(ask("q5", "C?"));
+  w.pings.decision(ask("q6", "D?"));
   w.pings.withdraw("q4");
   await w.advance(DECISION_WINDOW_MS);
   assert.equal(w.sent.at(-1).title, "Envie · 2 decisions need you");
-  assert.equal(w.sent.at(-1).body, "A?\nC?");
+  assert.equal(w.sent.at(-1).body, "C?\nD?");
 });
 
 test("A9.1 an answered decision that is told again (a stale read) is not announced", async () => {
