@@ -14,7 +14,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, dirname, basename } from "node:path";
+import { join, dirname, basename, isAbsolute, resolve } from "node:path";
 import { statePath, expandTilde } from "../shared/paths.mjs";
 import { deriveWorktree, isWorktreeDirtyError } from "../shared/worktree.mjs";
 import { resolveJobBase, serialised } from "./jobBase.mjs";
@@ -272,7 +272,8 @@ export async function gitListWorktrees(cwd) {
 // gitAddWorktree({ cwd, name }) → { path, branch }
 // preload: ipcRenderer.invoke(IPC.gitAddWorktree, { cwd, name }) → args[0] = { cwd, name }
 // Resolve repoRoot via `git -C <cwd> rev-parse --show-toplevel`; pick a
-// non-colliding sibling path + branch via the pure deriveWorktree helper;
+// non-colliding path + branch via the pure deriveWorktree helper (a sibling of the repo, or under
+// MANTA_WORKTREE_ROOT when the box sets it — one place for every worktree Manta makes: sessions, jobs, routines);
 // then run `git worktree add -b <branch> <path>` from the repo root. Errors
 // propagate (fail-closed) so the renderer's createSession can surface them
 // without falling back to the shared dir. Pure naming + collision logic
@@ -290,9 +291,22 @@ export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
 // instead of the primary checkout's current commit: `base` when named, else the remote's default branch, freshly fetched (see
 // jobBase.mjs for the fallbacks, which are returned in `base.note`, never silent). The result then also carries `base: { ref, sha,
 // source, note? }`. Without either, nothing changes (the renderer's own new-session worktrees keep branching from HEAD).
-export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun } = {}) {
+//
+// MANTA_WORKTREE_ROOT: an absolute directory that holds every new worktree, so a box can keep them off a small system disk
+// whatever disk each checkout lives on. Unset or blank = beside the repo (the default). A relative value is refused: it would
+// resolve against whatever directory the server happens to run in.
+function worktreeRootFromEnv(env) {
+  const raw = env?.MANTA_WORKTREE_ROOT;
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const root = raw.trim();
+  if (!isAbsolute(root)) throw new Error(`MANTA_WORKTREE_ROOT must be an absolute path, got "${root}"`);
+  return resolve(root);
+}
+
+export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun, env = process.env } = {}) {
   if (!cwd || !cwd.trim()) throw new Error("cwd is required");
   if (!name || !name.trim()) throw new Error("name is required");
+  const root = worktreeRootFromEnv(env);
   const { stdout: repoRootRaw } = await git([
     "-C", cwd, "rev-parse", "--show-toplevel",
   ]);
@@ -313,6 +327,7 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
     const { path, branch } = deriveWorktree({
       repoRoot,
       name,
+      root,
       dirExists: (p) => existsSync(p),
       branchExists: (b) => branchSet.has(b),
     });

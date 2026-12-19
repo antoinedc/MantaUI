@@ -2,7 +2,8 @@
 // creating a new chat session (window)" feature (BET-246). Two functions:
 //
 //   deriveWorktree       — pick a non-colliding { path, branch } pair for
-//                          a sibling worktree next to the repo root.
+//                          a worktree: a sibling of the repo root, or under
+//                          an explicit worktree root when one is given.
 //   isWorktreeDirtyError — classify git's "worktree remove" stderr so the
 //                          renderer can decide whether to confirm a force.
 //
@@ -17,9 +18,10 @@ import { dirname, basename } from "node:path";
 import { slugifyProjectName } from "./projectName.mjs";
 
 /**
- * Compute the { path, branch } for a sibling worktree next to `repoRoot`.
+ * Compute the { path, branch } for a worktree of `repoRoot`.
  *
- *   parent = dirname(repoRoot); base = basename(repoRoot).
+ *   parent = `root` when given (absolute, validated by the caller), else
+ *   dirname(repoRoot); base = basename(repoRoot).
  *   baseSlug = slugifyProjectName(name).
  *   branch candidates: baseSlug, baseSlug-2, baseSlug-3, ...
  *   path  candidates: `${parent}/${base}-${candidate}`, same suffix in lockstep.
@@ -33,13 +35,15 @@ import { slugifyProjectName } from "./projectName.mjs";
  * @param {object} input
  * @param {string} input.repoRoot     absolute path to the git repo top-level
  * @param {string} input.name         session/window name to derive from
+ * @param {string} [input.root]       directory to hold the worktree instead of
+ *                                    the repo's own parent directory
  * @param {(p: string) => boolean} input.dirExists
  * @param {(b: string) => boolean} input.branchExists
  * @returns {{ path: string, branch: string }}
  */
-export function deriveWorktree({ repoRoot, name, dirExists, branchExists }) {
+export function deriveWorktree({ repoRoot, name, root, dirExists, branchExists }) {
   const base = basename(repoRoot);
-  const parent = dirname(repoRoot);
+  const parent = root || dirname(repoRoot);
   const baseSlug = slugifyProjectName(name) || "session";
   let candidate = baseSlug;
   let n = 2;

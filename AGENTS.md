@@ -231,6 +231,8 @@ npm run dev           # main-process AND preload changes need a full Ctrl+C + re
 npm run mobile        # server on $MANTA_MOBILE_HOST:$MANTA_MOBILE_PORT (default 0.0.0.0:8787)
 ```
 
+`MANTA_WORKTREE_ROOT=/abs/dir` (server env, optional): every new worktree (session, job, routine) is created under that directory instead of beside its repo, so a box can keep them off a small system disk. Unset = beside the repo. A relative value is refused.
+
 The preload bundle is built once at dev-server start; renderer HMR alone won't
 pick up new `window.api` methods. If you add an IPC channel and don't see it
 on `window.api`, you didn't restart.
