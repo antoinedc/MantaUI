@@ -73,7 +73,11 @@ export function makeLive(spec = {}) {
       rec.forge.push(a);
       return spec.forge ? spec.forge(a) : { ok: false, reason: "no_forge" };
     },
-    sourceMessageOfChild: (child) => spec.sourceMessages?.[child] ?? null,
+    // a string names the message only; `{ messageId, guessed }` says whether the caller named it, like the request store
+    sourceOfChild: (child) => {
+      const v = spec.sourceMessages?.[child];
+      return v ? (typeof v === "string" ? { messageId: v } : v) : null;
+    },
     requestTitleOfChild: (child) => spec.requestTitles?.[child] ?? null,
     requestTitleOfMessage: (messageId) => spec.messageRequestTitles?.[messageId] ?? null,
     jobsOnItem: async (ref) => spec.jobsOnItem?.(ref) ?? [],

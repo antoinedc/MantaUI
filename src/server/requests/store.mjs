@@ -13,6 +13,7 @@ import { migrateToV4 } from "./schema4.mjs";
 import { ensureWorkSchema } from "../work/schema.mjs";
 import { ensureArtifactSchema } from "../work/artifactSchema.mjs";
 import { ensureContextSchema } from "../work/contextSchema.mjs";
+import { ATTACH_WHY } from "./attachReasons.mjs";
 
 export const REQUEST_SCHEMA_VERSION = 4;
 /** The only kinds of evidence tracking records: plain facts, none of which unlocks, blocks or closes anything. */
@@ -824,16 +825,16 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
             const asks = asksOf(s), exact = asks.filter((i) => i.span.start === source.start && i.span.end === source.end);
             const chosen = exact.length === 1 ? exact[0] : asks.length === 1 ? asks[0] : null;
             const r = requestOf(chosen?.requestId);
-            if (r) return pick(r, r.revision === chosen.requestRevision ? "the caller's source" : "the latest revision of the caller's request");
+            if (r) return pick(r, r.revision === chosen.requestRevision ? ATTACH_WHY.source : ATTACH_WHY.latestRevision);
           }
         }
         const named = requestOf(requestId);
-        if (named) return pick(named, "the caller's request");
+        if (named) return pick(named, ATTACH_WHY.callerRequest);
         const recent = all("SELECT * FROM source WHERE enrollment_id=? AND state='delivered' AND (? IS NULL OR created_at<=?) ORDER BY created_at DESC,message_id DESC LIMIT 50", e.id, before, before);
         if (project) {
           for (const s of recent) for (const i of s.classification ? asksOf(s).reverse() : []) {
             const r = requestOf(i.requestId);
-            if (r && projectOf(r.id) === project) return pick(r, "the most recent request about that project");
+            if (r && projectOf(r.id) === project) return pick(r, ATTACH_WHY.projectAsk);
           }
         }
         // A launch whose own turn is known belongs to the message that turn answers, never to a newer one that arrived meanwhile.
@@ -844,11 +845,11 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
           // The newest unclassified ask may be the real one: its work must not land on an older request.
           if (!s.classification) { latest = s; break; }
           const r = requestOf(asksOf(s).at(-1)?.requestId);
-          if (r) return pick(r, "the most recent human ask", false);
+          if (r) return pick(r, ATTACH_WHY.recentAsk, false);
         }
         if (!latest?.text) return { reason: "no delivered human message to attach to" };
         const existing = get("SELECT r.* FROM request r JOIN request_label l ON l.request_id=r.id WHERE r.enrollment_id=? AND l.implicit=1 AND json_extract(r.source_span,'$.userMessageId')=? ORDER BY r.created_at LIMIT 1", e.id, latest.message_id);
-        if (existing) return pick(existing, "the implicit request of the latest human message", false);
+        if (existing) return pick(existing, ATTACH_WHY.implicitLatest, false);
         const span = { userMessageId: latest.message_id, start: 0, end: latest.text.length, quote: latest.text };
         const title = (typeof titleText === "string" && titleText.trim() ? titleText : latest.text).trim().slice(0, 120);
         const id = mint("req");
@@ -856,7 +857,7 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         run("INSERT INTO request_revision VALUES (?,?,?,?,?,?)", id, 1, json(span), latest.session_id, title, latest.text);
         run("INSERT OR IGNORE INTO request_journal(request_id,type,item_id) VALUES (?,'revision',?)", id, `${id}#1`);
         run("INSERT INTO request_label(request_id,implicit) VALUES (?,1)", id);
-        return pick(get("SELECT * FROM request WHERE id=?", id), "an implicit request from the latest human message");
+        return pick(get("SELECT * FROM request WHERE id=?", id), ATTACH_WHY.implicitNew);
       });
     },
     // A reservation that can no longer bind is abandoned so its launch can go ahead untracked.

@@ -97,7 +97,7 @@ export function createTopicModel({ summaryModel, oc, budget = null, caps }) {
  * @param {(sessionId: string, messageId: string) => Promise<boolean>} [p.isUserMessage]
  * @param {(sessionId: string, body: object) => Promise<unknown>} [p.postSynthetic]  the outcome card's poster (`oc.postSynthetic`)
  * @param {(a: { cwd: string, branch: string }) => Promise<object>} [p.forgePulls]
- * @param {(childSessionId: string) => string|null} [p.sourceMessageOfChild]
+ * @param {(childSessionId: string) => { messageId: string, guessed?: boolean }|null} [p.sourceOfChild]
  * @param {(childSessionId: string) => string|null} [p.requestTitleOfChild]
  * @param {(messageId: string) => string|null} [p.requestTitleOfMessage]
  * @param {(ref: { item: string, project: string|null }) => Promise<string[]>|string[]} [p.jobsOnItem]  the tasks linked to a tracker item (the floor's item rule)
@@ -209,7 +209,7 @@ export function createTopicsEngine(p) {
     coverageStart: () => p.promptOrigins.userSessions().since,
     postSynthetic: p.postSynthetic,
     forgePulls: p.forgePulls,
-    sourceMessageOfChild: p.sourceMessageOfChild,
+    sourceOfChild: p.sourceOfChild,
     requestTitleOfChild: p.requestTitleOfChild,
     requestTitleOfMessage: p.requestTitleOfMessage,
     jobsOnItem: p.jobsOnItem,
