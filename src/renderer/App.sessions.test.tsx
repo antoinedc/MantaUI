@@ -328,6 +328,7 @@ describe("the Sessions tab in App", () => {
     expect(q('[data-testid="wm-project-bar"]')).toBeNull();
     expect(q('[data-screen="wm-sessions"]')).toBeNull();
     expect(q('[data-testid="wm-session-bar"]')).toBeNull();
+    expect(document.querySelector('dialog[data-testid="wm-decision-context"]')).toBeNull(); // the decision Context panel is the new shell's only
     expect(api.calls.tmuxNewWindow ?? []).toHaveLength(0);
     expect(panelOf("chat-ses_envie").style.display).toBe("block");
   });
