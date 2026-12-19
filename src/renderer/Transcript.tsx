@@ -25,6 +25,10 @@ import { TaskContext, type TaskContextValue, presentVerbFor } from "./chatShared
 import { ActiveTodos, MessageRow } from "./MessageRow";
 import { MantaLoader } from "./MantaLoader";
 import { StatusLogo } from "./work/StatusLogo";
+import { WorkChatProvider, useProjectArtifacts } from "./work/WorkChatProvider";
+import { ChatArtifactCards } from "./work/ChatArtifactCard";
+import { NO_ARTIFACTS, matchArtifacts, stabilizeArtifacts, type ArtifactsByMessage } from "./work/artifactMatch";
+import { RunStatusLines } from "./work/TaskStatusLine";
 import { useWorkModes } from "./work/workModes";
 import { NO_STEPS, computeSteps, stabilizeSteps, withoutToolBlocks, type StepsByMessage } from "./work/stepSummary";
 import { MOTION_FAST } from "./chatMotion";
@@ -571,7 +575,17 @@ export type TranscriptProps = {
   rowLocatorRef?: React.MutableRefObject<((messageId: string) => RowLocation | null) | null>;
 };
 
-export function Transcript({
+/** The transcript, inside what the new conversation shares with its rows (its project, its tasks; nothing read with the switch off). */
+export function Transcript(props: TranscriptProps) {
+  const workModes = useWorkModes();
+  return (
+    <WorkChatProvider sessionId={props.sessionId} enabled={workModes}>
+      <TranscriptBody {...props} />
+    </WorkChatProvider>
+  );
+}
+
+function TranscriptBody({
   messages,
   virtuosoRef,
   sessionId,
@@ -671,6 +685,15 @@ export function Transcript({
     stepsRef.current = stabilizeSteps(stepsRef.current, computeSteps(messages, layout.blocksByMessage, { running }));
     return stepsRef.current;
   }, [workModes, messages, layout, running]);
+
+  // Work modes: the compact artifact card under the reply that delivers it (work/artifactMatch.ts). Stable by content, and drawn beside the memoized row (like a background card), never as one of its props.
+  const projectArtifacts = useProjectArtifacts();
+  const artifactsRef = useRef<ArtifactsByMessage | null>(null);
+  const artifactsByMessage = useMemo<ArtifactsByMessage>(() => {
+    if (!workModes) return NO_ARTIFACTS;
+    artifactsRef.current = stabilizeArtifacts(artifactsRef.current, matchArtifacts(messages, projectArtifacts));
+    return artifactsRef.current;
+  }, [workModes, messages, projectArtifacts]);
 
   // Every live media handle in the session: a canonical card for the same handle is not drawn a second time.
   const liveMediaHandles = useMemo(() => {
@@ -1078,7 +1101,7 @@ export function Transcript({
                 {/* A background run can be the very first thing a session does;
                     its card must not wait for a first message to exist. */}
                 {backgroundCards && backgroundCards.length > 0 && (
-                  <ErrorBoundary><BackgroundRunCards cards={backgroundCards} /></ErrorBoundary>
+                  <ErrorBoundary>{workModes ? <RunStatusLines cards={backgroundCards} /> : <BackgroundRunCards cards={backgroundCards} />}</ErrorBoundary>
                 )}
                 {handoffCards && <ErrorBoundary>{handoffCards}</ErrorBoundary>}
               </div>
@@ -1154,6 +1177,7 @@ export function Transcript({
                 // Always wrapped, so a row whose turn-start status flips (an
                 // earlier row loads or settles) restyles instead of remounting.
                 const bg = backgroundByRow.get(m.info.id);
+                const delivered = artifactsByMessage.get(m.info.id);
                 // Topics (phase 3): the divider, the ⋯ and the extras sit beside the memoized row, never inside it.
                 const topicExtras = topics ? topicExtrasByRow.get(m.info.id) : undefined;
                 return (
@@ -1166,8 +1190,13 @@ export function Transcript({
                     )}
                     {bg && (
                       <div style={{ marginTop: "var(--block-gap)" }}>
-                        <ErrorBoundary><BackgroundRunCards cards={bg} /></ErrorBoundary>
+                        <ErrorBoundary>{workModes ? <RunStatusLines cards={bg} /> : <BackgroundRunCards cards={bg} />}</ErrorBoundary>
                       </div>
+                    )}
+                    {delivered && (
+                      <ErrorBoundary>
+                        <ChatArtifactCards rows={delivered} />
+                      </ErrorBoundary>
                     )}
                   </div>
                 );

@@ -14,6 +14,22 @@ import { isRenderableMessage } from "../chatUtils";
 import type { Block, ToolGroup } from "../toolActivity";
 import { START_TASK_TOOL, refusalOf, startInputOf } from "../chatTask";
 
+/** One task Manta started inside a run of calls: what the call itself says (its input and its answer), never more. */
+export type StepTask = {
+  /** The call's part id. */
+  key: string;
+  /** The title Manta gave the task. */
+  title: string;
+  /** The agent's slug when the call named one (`agent_handoff`); a task started with `agent_start_task` names none, and the job store says which agent ran it. */
+  agent: string | null;
+  /** "provider/model" when the call chose one; otherwise the agent's own, which only the job store or the feed knows. */
+  model: string | null;
+  /** The job's id as the call's answer states it ("(job 1a2b3c4d)"); null when the answer doesn't. */
+  jobId: string | null;
+  /** When the call ran, ms since the epoch. */
+  at: number | null;
+};
+
 export type StepRow = {
   /** Stable within the turn: the run's id (or the task part's id). */
   key: string;
@@ -26,6 +42,8 @@ export type StepRow = {
   failed: number;
   /** The kind of the row's first counted call, for the small icon. */
   kind: string;
+  /** The tasks this run started, each with who ran it as far as the call says. Their labels are not repeated in `detail`. */
+  tasks: StepTask[];
 };
 
 export type StepsSummary = {
@@ -57,11 +75,37 @@ const isStartTool = (p: OpencodePart): boolean => {
   return name === START_TASK_TOOL || name === "agent_handoff" || view(p)?.activity?.kind === "delegate";
 };
 
+const outputOf = (p: OpencodePart): string => {
+  const out = (p as { state?: { output?: unknown } }).state?.output;
+  return typeof out === "string" ? out : "";
+};
+
 /** A call that started a task: finished (not failed, not refused). */
 function startedATask(p: OpencodePart): boolean {
   if (p.type !== "tool" || !isStartTool(p)) return false;
   if (stateOf(p).status !== "completed") return false;
-  return toolName(p) === START_TASK_TOOL ? refusalOf(p) == null : true;
+  if (toolName(p) === START_TASK_TOOL) return refusalOf(p) == null;
+  // the handoff tool answers a refusal as a sentence, not as an error
+  if (toolName(p) === "agent_handoff") return !/^Not handed off/.test(outputOf(p));
+  return true;
+}
+
+/** "(job 1a2b3c4d)", "(task 1a2b3c4d," and "(id 1a2b3c4d)": how the start tools state the job's id in their answer. */
+const JOB_ID = /\b(?:job|task|id) ([0-9a-f]{8})\b/;
+
+function taskOf(p: OpencodePart, messageTime: number | null): StepTask {
+  const input = ((p as { state?: { input?: Record<string, unknown> } }).state?.input ?? {}) as Record<string, unknown>;
+  const text = (k: string) => (typeof input[k] === "string" ? (input[k] as string).trim() : "");
+  const start = stateOf(p).time?.start;
+  const agent = text("agent").replace(/^@/, "").toLowerCase();
+  return {
+    key: p.id,
+    title: text("title") || text("description") || view(p)?.activity?.label || "a task",
+    agent: agent || null,
+    model: text("model") || null,
+    jobId: JOB_ID.exec(outputOf(p))?.[1] ?? null,
+    at: typeof start === "number" ? start : messageTime,
+  };
 }
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
@@ -69,7 +113,8 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 function partLabel(p: OpencodePart): string {
   if (toolName(p) === START_TASK_TOOL) {
     const { title } = startInputOf(p);
-    if (title) return `Started a task: ${title}`;
+    // a started one is a task of the row (its own line); this is the label of one that was refused or failed
+    if (title) return `Task not started: ${title}`;
   }
   return view(p)?.activity?.label ?? "";
 }
@@ -83,19 +128,22 @@ function rowOfGroup(g: ToolGroup, messageTime: number | null): StepRow {
   const counted = g.items.filter((p) => p.type === "tool");
   const first = g.items[0];
   const start = first ? stateOf(first).time?.start : undefined;
-  const labels = counted.map(partLabel).filter(Boolean);
+  const started = counted.filter(startedATask);
+  const labels = counted.filter((p) => !startedATask(p)).map(partLabel).filter(Boolean);
+  const onlyTasks = started.length > 0 && started.length === counted.length;
   return {
     key: g.id,
-    // a box without runs sends a stand-in group that says no more than a count
-    title: g.fallback ? plural(counted.length, "tool call", "tool calls") : g.view.label,
+    // a box without runs sends a stand-in group that says no more than a count; a run of nothing but task starts has the box's generic "Used agent start task" label: it says what it did
+    title: onlyTasks ? `Started ${plural(started.length, "task", "tasks")}` : g.fallback ? plural(counted.length, "tool call", "tool calls") : g.view.label,
     detail: g.fallback ? "" : counted.length > 1 ? clip(labels) : "",
+    tasks: started.map((p) => taskOf(p, messageTime)),
     at: typeof start === "number" ? start : messageTime,
     failed: g.view.failed,
-    kind: counted.map((p) => view(p)?.activity?.kind).find(Boolean) ?? "other",
+    kind: onlyTasks ? "delegate" : (counted.map((p) => view(p)?.activity?.kind).find(Boolean) ?? "other"),
   };
 }
 
-/** "read 4 sources · edited 2 files · 3 tasks started", from the box's kinds, in a fixed order, at most three phrases. */
+/** "read 4 sources · made 2 edits · 3 tasks started", from the box's kinds, in a fixed order, at most three phrases; "tasks started" is the one that never drops. */
 function phrases(parts: OpencodePart[]): string[] {
   let sources = 0;
   let edits = 0;
@@ -117,8 +165,9 @@ function phrases(parts: OpencodePart[]): string[] {
   if (sources) out.push(`read ${plural(sources, "source", "sources")}`);
   if (edits) out.push(`made ${plural(edits, "edit", "edits")}`);
   if (commands) out.push(`ran ${plural(commands, "command", "commands")}`);
-  if (tasks) out.push(`${plural(tasks, "task", "tasks")} started`);
-  return out.slice(0, MAX_PHRASES);
+  // Work Manta started for someone else is what the person most wants to see: it takes its place first, and the other phrases give way to it, never the reverse.
+  if (!tasks) return out.slice(0, MAX_PHRASES);
+  return [...out.slice(0, MAX_PHRASES - 1), `${plural(tasks, "task", "tasks")} started`];
 }
 
 /** The assistant messages of each turn, split where one of YOUR messages (or a file) begins: the same boundary `layoutTranscript` uses. */
@@ -182,8 +231,10 @@ export function computeSteps(
   return out;
 }
 
+const sameTask = (a: StepTask, b: StepTask): boolean => a.key === b.key && a.title === b.title && a.agent === b.agent && a.model === b.model && a.jobId === b.jobId && a.at === b.at;
+
 const sameRow = (a: StepRow, b: StepRow): boolean =>
-  a.key === b.key && a.title === b.title && a.detail === b.detail && a.at === b.at && a.failed === b.failed && a.kind === b.kind;
+  a.key === b.key && a.title === b.title && a.detail === b.detail && a.at === b.at && a.failed === b.failed && a.kind === b.kind && a.tasks.length === b.tasks.length && a.tasks.every((t, i) => sameTask(t, b.tasks[i]));
 
 const sameSteps = (a: StepsSummary, b: StepsSummary): boolean =>
   a.key === b.key && a.steps === b.steps && a.failed === b.failed && a.line === b.line && a.rows.length === b.rows.length && a.rows.every((r, i) => sameRow(r, b.rows[i]));

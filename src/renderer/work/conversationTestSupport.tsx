@@ -4,9 +4,10 @@ import { act, createRef } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
 import type { OpencodeMessage } from "../../shared/types";
 import { refreshBoxCapabilities } from "../hooks/useBoxCapabilities";
-import { installMockApi } from "../testHarness";
+import { installMockApi, resetStore } from "../testHarness";
 import type { EntryMotionState } from "../chatUtils";
 import type { TranscriptProps } from "../Transcript";
+import { openProject } from "../shell/openProject";
 import { WORK_READS_CAPABILITY } from "./workModes";
 
 /** What a current box advertises, with or without the work-modes reads. */
@@ -66,4 +67,24 @@ export function transcriptProps(messages: OpencodeMessage[], running = false): T
     motionStateRef,
     rowLocatorRef: { current: null },
   };
+}
+
+/** The api override that names `slug`'s conversation window (index 0), for `installWithSwitch(true, { ...projectApi("envie"), ... })`. */
+export const projectApi = (slug: string): Record<string, unknown> => ({ agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: slug, windowIndex: 0 }) });
+
+/**
+ * Make `sessionId` ("s1" for a bare transcript) the conversation the `slug` project's page opened, as App does when you choose the Conversation tab: the store holds its window, and `openProject`
+ * records it as the project's. Call after `installWithSwitch(true, projectApi(slug))`.
+ */
+export async function openAsProject(slug: string, sessionId = "s1"): Promise<void> {
+  resetStore({
+    projects: [{ tmuxSession: slug, defaultCwd: "~", windows: [{ index: 0, name: "Manta", opencodeSessionId: sessionId }], attached: false }] as never,
+    activeProjectName: slug,
+    activeWindowByProject: { [slug]: 0 },
+    refresh: (() => Promise.resolve()) as never,
+    activateWindow: (() => Promise.resolve()) as never,
+  });
+  await act(async () => {
+    await openProject(slug);
+  });
 }

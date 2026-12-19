@@ -529,6 +529,7 @@ export const MessageRow = memo(function MessageRow({
             // user. A loaded transcript passes `entering=false`, so history is
             // still.
             entering={entering}
+            at={msg.info.time?.created ?? null}
           />
         ),
       )}

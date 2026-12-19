@@ -21,6 +21,8 @@ import { ExplorerOwnerContext } from "./explorer/ownerContext";
 import type { MarkdownFileContext } from "./explorer/types";
 import { CopyButton } from "./CopyButton";
 import { useResolvedTheme } from "./theme";
+import { splitRefs } from "./work/TaskRefs";
+import { ChatTaskRef, TASK_SCHEME, TaskProjectContext } from "./work/chatRefs";
 
 // Streamed-fence resilience: while a code block is still streaming, the
 // closing ``` hasn't arrived yet. Without a recovery step, remark sees the
@@ -94,9 +96,32 @@ function remarkLinkPaths() {
   return (tree: MdNode) => linkPathTextNodes(tree);
 }
 
+// Work modes: `#n` in prose (a reply in a project's conversation). Each becomes a `manta-task:` link; the anchor override draws it as a button to the task panel only once the box says `n` is a
+// task of the conversation's project (work/chatRefs.tsx), otherwise as the text it was. Only when a project is provided (TaskProjectContext), so every other surface is untouched.
+const linkTaskRefs = (node: MdNode): void =>
+  rewriteTextNodes(node, (text) => {
+    const found: TextSplit[] = [];
+    let at = 0;
+    for (const p of splitRefs(text)) {
+      if ("ref" in p) {
+        const raw = /^#\d+/.exec(text.slice(at))![0]; // as written (`#007`), not as a number
+        found.push({ start: at, end: at + raw.length, url: `${TASK_SCHEME}${p.ref}`, text: raw });
+        at += raw.length;
+      } else at += p.text.length;
+    }
+    return found;
+  });
+
+function remarkLinkTaskRefs() {
+  return (tree: MdNode) => linkTaskRefs(tree);
+}
+
+const REMARK_PLUGINS_TASKS = [remarkGfm, remarkLinkifySchemeless, remarkLinkTaskRefs];
+const REMARK_PLUGINS_PATHS_TASKS = [remarkGfm, remarkLinkifySchemeless, remarkLinkPaths, remarkLinkTaskRefs];
+
 // react-markdown drops every scheme outside its allow-list; ours must pass.
 function urlTransform(url: string): string {
-  return url.startsWith(FILE_SCHEME) ? url : defaultUrlTransform(url);
+  return url.startsWith(FILE_SCHEME) || url.startsWith(TASK_SCHEME) ? url : defaultUrlTransform(url);
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkLinkifySchemeless];
@@ -118,6 +143,7 @@ const safeDecode = (s: string) => {
 
 function MdAnchor({ href, children }: { node?: unknown } & React.AnchorHTMLAttributes<HTMLAnchorElement>) {
   const file = useContext(MdFileContext);
+  if (href?.startsWith(TASK_SCHEME)) return <ChatTaskRef n={Number(href.slice(TASK_SCHEME.length))}>{children}</ChatTaskRef>;
   if (href?.startsWith(FILE_SCHEME)) {
     return <PathCandidate match={parsePathRef(safeDecode(href.slice(FILE_SCHEME.length)))} mono fallback={children} />;
   }
@@ -346,6 +372,8 @@ export const MarkdownBody = memo(function MarkdownBody({
   headingIds?: boolean;
 }) {
   const owner = useContext(ExplorerOwnerContext);
+  const taskProject = useContext(TaskProjectContext);
+  const withTasks = taskProject != null && !fileContext;
   if (text.length > MARKDOWN_MAX_CHARS) {
     // Oversized: bypass markdown + Prism to keep the main thread responsive.
     return (
@@ -356,7 +384,7 @@ export const MarkdownBody = memo(function MarkdownBody({
   }
   const body = (
     <ReactMarkdown
-      remarkPlugins={owner != null && !fileContext ? REMARK_PLUGINS_PATHS : REMARK_PLUGINS}
+      remarkPlugins={owner != null && !fileContext ? (withTasks ? REMARK_PLUGINS_PATHS_TASKS : REMARK_PLUGINS_PATHS) : withTasks ? REMARK_PLUGINS_TASKS : REMARK_PLUGINS}
       rehypePlugins={fileContext || headingIds ? REHYPE_PLUGINS_FILE : undefined}
       urlTransform={urlTransform}
       components={MD_COMPONENTS}

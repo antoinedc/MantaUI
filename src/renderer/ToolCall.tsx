@@ -40,6 +40,8 @@ import { TaskCard } from "./TaskCard";
 import { BackgroundResultCard } from "./BackgroundCards";
 import { TopicOutcomeCard, isTopicOutcomePart } from "./topics/OutcomeCard";
 import { isBackgroundResultPart } from "./backgroundRun";
+import { ResultStatusLine } from "./work/TaskStatusLine";
+import { useWorkModes } from "./work/workModes";
 import { CardMount } from "./components/CardMount";
 import { HandoffToolCard } from "./HandoffParts";
 import { isHandoffToolPart } from "./handoff";
@@ -74,9 +76,12 @@ export const AssistantPart = memo(function AssistantPart({
   showThinking,
   entering = false,
   defaultExpanded = false,
+  at = null,
 }: {
   part: OpencodePart;
   showThinking: boolean;
+  // When the message that holds the part was written (ms): the status line of a finished job says when it came in. A primitive, so the memo holds.
+  at?: number | null;
   // Open the tool card's body on first render. Used for a run with exactly one
   // tool call, whose card should be one click away from its output/diff.
   defaultExpanded?: boolean;
@@ -88,7 +93,8 @@ export const AssistantPart = memo(function AssistantPart({
   // still (`initial={false}` → nothing moves).
   entering?: boolean;
 }) {
-  const body = renderAssistantPart(part, showThinking, defaultExpanded);
+  const workModes = useWorkModes();
+  const body = renderAssistantPart(part, showThinking, defaultExpanded, workModes, at);
   if (body == null) return null;
   // The motion goes on an ALWAYS-PRESENT wrapper rather than the part's own
   // root because the roots are shared primitives (ToolCard, OutputWell) that
@@ -114,6 +120,8 @@ function renderAssistantPart(
   part: OpencodePart,
   showThinking: boolean,
   defaultExpanded = false,
+  workModes = false,
+  at: number | null = null,
 ): React.ReactElement | null {
   if (part.type === "text") {
     const text = (part.text ?? "").replace(/^\n+|\n+$/g, "");
@@ -159,7 +167,8 @@ function renderAssistantPart(
   // A finished background run (v2-next N4): a command / skill / `task`
   // subagent that ran in its own session and posted its result back here.
   if (isBackgroundResultPart(part)) {
-    return <BackgroundResultCard part={part} />;
+    // Work modes: a status line, which expands on its own (work/TaskStatusLine.tsx), instead of the card.
+    return workModes ? <ResultStatusLine part={part} at={at} /> : <BackgroundResultCard part={part} />;
   }
 
   // A topic's outcome (consolidated work, phase 3): the box posts the part with the topic id only; the card draws from the thread.

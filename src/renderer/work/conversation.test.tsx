@@ -89,7 +89,7 @@ describe("A6.1 the N steps line (switch on)", () => {
     expect(q('[data-message-id="a1"]')).not.toBeNull();
   });
 
-  it("leaves #n as plain text: there is no task panel to open yet", async () => {
+  it("leaves #n as plain text in a conversation that is no project's (there is no project whose task it could be; A6.2 covers a project's)", async () => {
     await installWithSwitch(true);
     h = mount(<Transcript {...transcriptProps([user("u1", "go"), asst("a1", [tool("a1", "read", { filePath: "/p/a.ts" }), text("a1", "I created #210 and started #211.")])])} />);
     expect(h.text()).toContain("I created #210 and started #211.");
@@ -123,7 +123,7 @@ describe("StepsLine", () => {
     steps: 4,
     failed: 0,
     line: "4 steps · read 2 sources",
-    rows: [{ key: "r1", title: "Read 2 files", detail: "Read a.ts · Read b.ts", at: new Date(2026, 11, 19, 9, 26).getTime(), failed: 0, kind: "read" }],
+    rows: [{ key: "r1", title: "Read 2 files", detail: "Read a.ts · Read b.ts", at: new Date(2026, 11, 19, 9, 26).getTime(), failed: 0, kind: "read", tasks: [] }],
     ...over,
   });
 
@@ -138,7 +138,7 @@ describe("StepsLine", () => {
   });
 
   it("says failures in words, not only by colour", () => {
-    h = mount(<StepsLine steps={summary({ failed: 2, rows: [{ key: "r1", title: "Ran 3 commands", detail: "", at: null, failed: 2, kind: "bash" }] })} />);
+    h = mount(<StepsLine steps={summary({ failed: 2, rows: [{ key: "r1", title: "Ran 3 commands", detail: "", at: null, failed: 2, kind: "bash", tasks: [] }] })} />);
     expect(stepsLine()!.textContent).toContain("· 2 failed");
     press(stepsLine());
     expect(q(".wm-step-list")!.textContent).toContain("· 2 failed");

@@ -35,7 +35,11 @@ describe("the N steps line", () => {
     expect(rows[0].detail).toBe("Read a.ts · Read b.ts · Read c.ts · ls");
     expect(rows[0].at).toBe(T + 1000); // the first call's own start time
     expect(rows[0].kind).toBe("read");
-    expect(rows[1].detail).toBe("Started a task: Fix quotes · Started a task: Review");
+    // a run of nothing but task starts says what it did, and each task is its own entry (named in the list), not a label in the detail
+    expect(rows[1].title).toBe("Started 2 tasks");
+    expect(rows[1].detail).toBe("");
+    expect(rows[1].kind).toBe("delegate");
+    expect(rows[1].tasks.map((t) => t.title)).toEqual(["Fix quotes", "Review"]);
   });
 
   it("says '1 step' for one call and draws nothing for a reply that did nothing", () => {
@@ -81,6 +85,47 @@ describe("the N steps line", () => {
     const s = computeSteps(shown, layout.blocksByMessage, { running: false }).get("a2")!;
     expect(s.line).toBe("6 steps · 2 tasks started");
     expect(s.rows).toEqual([expect.objectContaining({ title: "6 tool calls", detail: "" })]);
+  });
+});
+
+describe("the tasks Manta started, in the list and in the line", () => {
+  const FOUR_KINDS = (): OpencodeMessage[] => [
+    user("u1", "go"),
+    asst("a1", [
+      tool("a1", "read", { filePath: "/p/a.ts" }),
+      tool("a1", "edit", { filePath: "/p/b.ts", oldString: "a", newString: "b" }),
+      tool("a1", "bash", { command: "npm test" }),
+      tool("a1", "agent_handoff", { agent: "dev", title: "Fix quotes", brief: "…", model: "anthropic/claude-sonnet-5-5", project: "envie-0a1b2c3d4e" }, "completed", "Handed to Dev (job 1a2b3c4d). Its result will arrive as a later message."),
+      text("a1", "Started it."),
+    ]),
+  ];
+
+  it("keeps 'tasks started' on the line when reads, edits and commands are there too (it used to be the phrase that dropped)", () => {
+    const line = stepsOf(FOUR_KINDS()).steps.get("a1")!.line;
+    expect(line).toBe("4 steps · read 1 source · made 1 edit · 1 task started");
+    expect(line.split(" · ")).toHaveLength(4); // the count, and at most three phrases
+  });
+
+  it("says the agent and the model the call chose, and the job id its answer states", () => {
+    const [row] = stepsOf(FOUR_KINDS()).steps.get("a1")!.rows.filter((r) => r.tasks.length);
+    expect(row.tasks).toEqual([expect.objectContaining({ title: "Fix quotes", agent: "dev", model: "anthropic/claude-sonnet-5-5", jobId: "1a2b3c4d" })]);
+  });
+
+  it("names no agent or model for a task an agent started itself: the call carries neither (the job store and the feed say)", () => {
+    const s = stepsOf([user("u1", "go"), asst("a1", [tool("a1", "agent_start_task", { title: "Review", project: "p" }, "completed", 'Started "Review" in Envie (task 9f8e7d6c, branch wm/review). Its result will arrive as a later message.'), text("a1", "ok")])]).steps.get("a1")!;
+    expect(s.rows[0].tasks).toEqual([expect.objectContaining({ title: "Review", agent: null, model: null, jobId: "9f8e7d6c" })]);
+  });
+
+  it("does not count a refused handoff as a task started (the tool answers a refusal as a sentence)", () => {
+    const s = stepsOf([user("u1", "go"), asst("a1", [tool("a1", "agent_handoff", { agent: "dev", title: "X", brief: "b" }, "completed", "Not handed off: No agent named @dev"), text("a1", "ok")])]).steps.get("a1")!;
+    expect(s.line).toBe("1 step");
+    expect(s.rows[0].tasks).toEqual([]);
+  });
+
+  it("labels a refused task start as not started, not as started", () => {
+    const s = stepsOf([user("u1", "go"), asst("a1", [tool("a1", "agent_start_task", { title: "A", project: "p" }, "completed", "Not started: The user declined the task"), tool("a1", "read", { filePath: "/p/a.ts" }), text("a1", "x")])]).steps.get("a1")!;
+    expect(s.rows[0].detail).toContain("Task not started: A");
+    expect(s.rows[0].tasks).toEqual([]);
   });
 });
 
