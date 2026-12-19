@@ -84,29 +84,8 @@ describe("A7.1 in the real chat panel", () => {
     return <ChatPanel sessionId="ses_manta" tmuxSession="manta-agents" windowIndex={2} cwd="/x" isActive projectName="manta-agents" winName="Manta" artifactsOpen={false} onToggleArtifacts={() => {}} seedPrompt={seedPrompt?.sid === "ses_manta" ? seedPrompt : undefined} />;
   }
 
-  it("the message box holds 'Update dev to ', is focused, has the cursor at the end, and nothing was sent", async () => {
-    const { api } = installMockApi({ opencodeMessages: () => Promise.resolve([]), agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 2 }) });
-    resetStore({ jobs: {}, jobSkew: {} } as never);
-    opened.chatWindow.mockReset().mockResolvedValue(undefined);
-    seedStore();
-    h = mount(<AsApp />);
-    await h.flush();
-    await h.flush();
-    await h.flush();
-    act(() => (document.activeElement as HTMLElement | null)?.blur());
-    await act(async () => {
-      await openMantaWith("manta", updatePrompt("dev"));
-      await new Promise((r) => setTimeout(r, 50)); // the focus waits one animation frame
-    });
-    const box = h.container.querySelector("textarea") as HTMLTextAreaElement;
-    expect(box.value).toBe("Update dev to ");
-    expect(document.activeElement).toBe(box);
-    expect([box.selectionStart, box.selectionEnd]).toEqual([14, 14]);
-    expect(Object.keys(api.calls).filter((k) => /send|prompt|command/i.test(k))).toEqual([]);
-  });
-
   async function openWithDraft(draft: string, words = updatePrompt("dev")) {
-    installMockApi({ opencodeMessages: () => Promise.resolve([]), agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 2 }) });
+    const { api } = installMockApi({ opencodeMessages: () => Promise.resolve([]), agentsOpenChat: () => Promise.resolve({ tmuxSession: "manta-agents", windowIndex: 2 }) });
     resetStore({ jobs: {}, jobSkew: {} } as never);
     opened.chatWindow.mockReset().mockResolvedValue(undefined);
     seedStore();
@@ -128,18 +107,26 @@ describe("A7.1 in the real chat panel", () => {
       await openMantaWith("manta", words);
       await new Promise((r) => setTimeout(r, 50));
     });
-    return box();
+    return { box: box(), api };
   }
 
+  it("the message box holds 'Update dev to ', is focused, has the cursor at the end, and nothing was sent", async () => {
+    const { box, api } = await openWithDraft("");
+    expect(box.value).toBe("Update dev to ");
+    expect(document.activeElement).toBe(box);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([14, 14]);
+    expect(Object.keys(api.calls).filter((k) => /send|prompt|command/i.test(k))).toEqual([]);
+  });
+
   it("a draft already in the box is kept: the words go on a new line after it, with the cursor at the end", async () => {
-    const box = await openWithDraft("half typed");
+    const { box } = await openWithDraft("half typed");
     expect(box.value).toBe("half typed\nUpdate dev to ");
     expect(document.activeElement).toBe(box);
     expect([box.selectionStart, box.selectionEnd]).toEqual([box.value.length, box.value.length]);
   });
 
   it("pressing Update twice does not double the words", async () => {
-    const box = await openWithDraft("half typed");
+    const { box } = await openWithDraft("half typed");
     await act(async () => {
       await openMantaWith("manta", updatePrompt("dev"));
       await new Promise((r) => setTimeout(r, 50));
