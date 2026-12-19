@@ -219,6 +219,7 @@ describe("the Sessions tab", () => {
     const items = () => qa('[data-testid="wm-context-menu"] [role="menuitem"]').map((b) => b.textContent);
     const choose = (label: string) => press(qa('[data-testid="wm-context-menu"] [role="menuitem"]').find((b) => b.textContent === label));
     const CAPS = (...ids: string[]) => ({ getServerVersion: () => Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: ids }) });
+    const dialogButton = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent === label);
     const closePreview = { title: "Close Reader debugging?", body: "Its chat ends.", confirmLabel: "Close chat", runningCount: 0, worktrees: [] };
     const tasks = () => readOf(fleet([]));
 
@@ -313,7 +314,7 @@ describe("the Sessions tab", () => {
       expect(api.calls.sessionsClosePreview).toEqual([[{ project: "envie", windowIndex: 1 }]]);
       expect(api.calls.sessionsClose ?? []).toHaveLength(0);
       expect(document.body.textContent).toContain("Close Reader debugging?");
-      await press(qa("button").find((b) => b.textContent === "Close chat" && b.closest('[role="dialog"]')));
+      await press(dialogButton("Close chat"));
       await h!.flush();
       expect(api.calls.sessionsClose).toEqual([[{ project: "envie", windowIndex: 1, expect: { opencodeSessionId: "ses_reader", worktreePath: null } }]]);
       expect(refresh).toHaveBeenCalled();
@@ -324,7 +325,7 @@ describe("the Sessions tab", () => {
       rightClick(row("zsh"));
       await choose("Close terminal");
       await h!.flush();
-      await press(qa("button").find((b) => b.textContent === "Cancel"));
+      await press(dialogButton("Cancel"));
       expect(api.calls.sessionsClose ?? []).toHaveLength(0);
     });
 
@@ -335,10 +336,10 @@ describe("the Sessions tab", () => {
       rightClick(row("Reader debugging"));
       await choose("Close chat");
       await h!.flush();
-      await press(qa("button").find((b) => b.textContent === "Close chat" && b.closest('[role="dialog"]')));
+      await press(dialogButton("Close chat"));
       await h!.flush();
       expect(document.body.textContent).toContain("/wt/reader has changes.");
-      await press(qa("button").find((b) => b.textContent === "Remove it"));
+      await press(dialogButton("Remove it"));
       await h!.flush();
       expect(api.calls.sessionsClose[1][0]).toMatchObject({ project: "envie", windowIndex: 1, dirtyWorktree: "remove", expect: { worktreePath: "/wt/reader" } });
     });

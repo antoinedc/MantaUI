@@ -209,6 +209,7 @@ describe("WmRail", () => {
       await h!.flush();
     };
     const CAPS = (...ids: string[]) => ({ getServerVersion: () => Promise.resolve({ version: "0.0.0", minClient: "0.0.0", opencodeVersion: "0.0.0", capabilities: ids }) });
+    const dialogButton = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent === label);
     const preview = { title: "Close Envie?", body: "Its chats and terminals end.", confirmLabel: "Close project", runningCount: 0, worktrees: [] };
 
     it("right-click names the project's actions: Rename and Close project, and nothing else on the other rows", async () => {
@@ -254,7 +255,7 @@ describe("WmRail", () => {
       expect(api.calls.sessionsClosePreview).toEqual([[{ project: "envie-ws" }]]);
       expect(api.calls.sessionsClose ?? []).toHaveLength(0);
       expect(document.body.textContent).toContain("Close Envie?");
-      await press(qa("button").find((b) => b.textContent === "Close project" && b.closest('[role="dialog"]'))!);
+      await press(dialogButton("Close project")!);
       await h!.flush();
       expect(api.calls.sessionsClose).toEqual([[{ project: "envie-ws" }]]);
     });
