@@ -118,7 +118,7 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
         failedAt.current = null;
         return;
       }
-      if (loading.current || failedAt.current === cursor) return;
+      if (failedAt.current === cursor) return;
       void showMoreRef.current();
     });
     watch.observe(el);
