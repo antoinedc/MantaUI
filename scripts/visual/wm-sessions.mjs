@@ -5,7 +5,7 @@
  *
  *   npm run visual:wm-sessions       (builds the renderer first; run it on a Freestyle VM, not on the dev box)
  *
- * Each pair is the app (`?demo&desktop&ui=wm&wmsessions`, reached the way a person does) and `docs/superpowers/specs/work-modes/r9/app.html` driven to the same state, at 1300 × 1500 (so nothing
+ * Each pair is the app (`?demo&desktop&wmsessions`, reached the way a person does) and `docs/superpowers/specs/work-modes/r9/app.html` driven to the same state, at 1300 × 1500 (so nothing
  * scrolls) or 390 × 844. Composites go to .visual-out/wm-sessions-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   context          the decision's Context panel (the question of Home's first decision pressed)
@@ -39,7 +39,7 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures.push(name);
 };
 
-const appUrl = (base) => `${base}/app/index.html?demo&desktop&ui=wm&wmsessions`;
+const appUrl = (base) => `${base}/app/index.html?demo&desktop&wmsessions`;
 const mockupScheme = (page) =>
   page.evaluate(() => {
     document.documentElement.style.colorScheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";

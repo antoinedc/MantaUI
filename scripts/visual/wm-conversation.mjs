@@ -4,7 +4,7 @@
  *
  *   npm run visual:wm-chat       (builds the renderer first; run it on a Freestyle VM, not on the dev box)
  *
- * Each pair is the app (`?demo&desktop&state=work-chat&ui=wm`: the mockup's Envie conversation as a demo transcript) and `docs/superpowers/specs/work-modes/r9/app.html`
+ * Each pair is the app (`?demo&desktop&state=work-chat`: the mockup's Envie conversation as a demo transcript) and `docs/superpowers/specs/work-modes/r9/app.html`
  * driven to the same state, at 1300 × 900. Composites go to .visual-out/wm-chat-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   chat, chat-open   the conversation as Envie's project page opens it (so `#n` links, status lines and the artifact card are live), the "N steps" line closed and opened (`#chat`, option A)
@@ -29,7 +29,7 @@ const MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
 const VIEWPORT = { width: 1300, height: 900 };
 const log = (m) => process.stdout.write(`[visual:wm-chat] ${m}\n`);
 
-const appUrl = (base) => `${base}/app/index.html?demo&desktop&state=work-chat&ui=wm`;
+const appUrl = (base) => `${base}/app/index.html?demo&desktop&state=work-chat`;
 /** The mockup is drawn light-dark() under a fixed `color-scheme: light`; follow the capture's scheme like its own toggle does. */
 const mockupScheme = (page) =>
   page.evaluate(() => {

@@ -4,7 +4,7 @@
  *
  *   npm run visual:wm-project       (builds the renderer first; run it on a Freestyle VM, not on the dev box)
  *
- * Each pair is the app (`?demo&desktop&ui=wm`, the Envie project card pressed) and `docs/superpowers/specs/work-modes/r9/app.html#project` driven to the same state, at 1300 × 1500 (so nothing scrolls)
+ * Each pair is the app (`?demo&desktop`, the Envie project card pressed) and `docs/superpowers/specs/work-modes/r9/app.html#project` driven to the same state, at 1300 × 1500 (so nothing scrolls)
  * or 390 × 844. Composites go to .visual-out/wm-project-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   overview, overview-earlier   the Overview, Earlier closed and expanded ("Show all")
@@ -36,7 +36,7 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures.push(name);
 };
 
-const appUrl = (base, extra = "") => `${base}/app/index.html?demo&desktop&ui=wm${extra}`;
+const appUrl = (base, extra = "") => `${base}/app/index.html?demo&desktop${extra}`;
 const mockupScheme = (page) =>
   page.evaluate(() => {
     document.documentElement.style.colorScheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";

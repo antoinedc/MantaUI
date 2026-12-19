@@ -1,9 +1,9 @@
 /* The work-modes shell (UI build plan P1): the sidebar rail, Home, the decision card, Ready-for-you rows and the project cards. Mockup: docs/superpowers/specs/work-modes/r9/app.html.
-   Only `wm-` classes of the components in work/ and shell/, so nothing here matches until the shell renders, i.e. never while the work-modes switch is off. The colours are the tokens of
-   tokens-wm.css (the mockup's --surface is --card, --line is --border-subtle, --brand is --accent, --bad is --danger). */
+   Only `wm-` classes of the components in work/ and shell/. The colours are the tokens of
+   tokens.css (the mockup's --surface is --card, --line is --border-subtle, --brand is --accent, --bad is --danger). */
 
 /* ---- the rail ------------------------------------------------------------------------------------------------------------------------------------------------ */
-:root[data-ui="wm"] [data-testid="sidebar"] {
+:root [data-testid="sidebar"] {
   background: var(--sunk);
   border-color: var(--border-subtle);
 }

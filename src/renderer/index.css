@@ -2,10 +2,9 @@
 /* Design tokens live in ONE file so mockups can load the same substrate.
    See src/renderer/tokens.css. */
 @import "./tokens.css";
-/* The work-modes palette: keyed on <html data-ui="wm">, so it matches nothing until the switch is on (src/renderer/work/workModes.ts). */
-@import "./tokens-wm.css";
+/* The work screens' primitives. The palette itself is in tokens.css. */
 @import "./work/workPrimitives.css";
-/* The work-modes Settings restyle and its neighbours (modals, gates): every selector is keyed on <html data-ui="wm"> too. */
+/* The work-modes Settings restyle and its neighbours (modals, gates): every selector starts with :root. */
 @import "./work/settingsWm.css";
 @import "./work/wmShell.css";
 @import "./work/wmProject.css";

@@ -4,7 +4,7 @@
  *
  *   npm run visual:wm-artifacts       (builds the renderer first; run it on a Freestyle VM, not on the dev box)
  *
- * Each pair is the app (`?demo&desktop&ui=wm`: Envie's Artifacts tab pressed, or the Artifacts row of the rail) and `docs/superpowers/specs/work-modes/r7/app.html#artifacts` / `#artifacts-all`
+ * Each pair is the app (`?demo&desktop`: Envie's Artifacts tab pressed, or the Artifacts row of the rail) and `docs/superpowers/specs/work-modes/r7/app.html#artifacts` / `#artifacts-all`
  * driven to the same state, at 1300 × 1500 (so nothing scrolls) or 390 × 844. Composites go to .visual-out/wm-artifacts-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   tab, tab-filtered      the project's tab; Files pressed
@@ -34,7 +34,7 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures.push(name);
 };
 
-const appUrl = (base, extra = "") => `${base}/app/index.html?demo&desktop&ui=wm${extra}`;
+const appUrl = (base, extra = "") => `${base}/app/index.html?demo&desktop${extra}`;
 const mockupScheme = (page) =>
   page.evaluate(() => {
     document.documentElement.style.colorScheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";

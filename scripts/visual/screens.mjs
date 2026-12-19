@@ -1605,9 +1605,9 @@ const BASE_SCREENS = [
 ];
 
 // ---- Work modes (docs/superpowers/specs/2026-12-19-work-modes-ui-build.md): the new shell, against the round-9 mockup ----
-// Every row boots the demo box with the layout switched on (`ui=wm`; the demo box offers `work-reads-1`). The mockup is one file with hash routes, so `mockupActions` goes to the route and,
+// Every row boots the demo box (it offers `work-reads-1`). The mockup is one file with hash routes, so `mockupActions` goes to the route and,
 // when the capture is dark, presses the mockup's own Dark button (it sets `color-scheme` itself). Layer 3 only (judgement): these rows have no recorded baseline until P11 (UI build plan §7).
-const WM_URL = "/app/index.html?demo&desktop&ui=wm";
+const WM_URL = "/app/index.html?demo&desktop";
 const WM_MOCKUP = "docs/superpowers/specs/work-modes/r9/app.html";
 /** A phone: under 760 px the sidebar is behind ≡ (plan row 27). */
 const WM_NARROW = { width: 390, height: 844 };
@@ -1810,7 +1810,7 @@ const WM_SCREENS = [
   {
     id: "wm-primitives",
     title: "Work modes — the P0 primitives page: StatusLogo in every state, the delayed loader, the read-error line, the side panel",
-    url: "/app/index.html?demo&desktop&gallery=wm-primitives&ui=wm",
+    url: "/app/index.html?demo&desktop&gallery=wm-primitives",
     ready: '[data-testid="wm-gallery"]',
     mockup: WM_MOCKUP,
     mockupReady: "main.screen:not([hidden])",

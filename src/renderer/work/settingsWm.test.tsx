@@ -14,7 +14,7 @@ import { UpgradeGate } from "../UpgradeGate";
 import { Onboarding } from "../Onboarding";
 
 const CSS = readFileSync(join(process.cwd(), "src/renderer/work/settingsWm.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-const PREFIX = ':root[data-ui="wm"]';
+const PREFIX = ":root ";
 // a rule follows the start, a closing brace, or the opening brace of an at-rule block (@media): all three, so no rule is skipped
 const rules = [...CSS.matchAll(/(?:^|[{}])\s*([^{}@]+?)\s*\{/g)].map((m) => m[1].trim());
 /** A rule's selector list split at its top-level commas (a comma inside :is( … ) belongs to that pseudo-class). */
@@ -35,16 +35,16 @@ const splitList = (list: string): string[] => {
 };
 const parts = rules.flatMap(splitList);
 
-describe("settingsWm.css with the switch off", () => {
-  it("has rules, and every selector of every rule starts with <html data-ui=\"wm\">, so none can match without the switch", () => {
+describe("settingsWm.css", () => {
+  it("has rules, and every selector of every rule starts with :root", () => {
     expect(parts.length).toBeGreaterThan(40);
     for (const p of parts) expect(p.startsWith(PREFIX), p).toBe(true);
   });
 
   it("is imported for every window, after the palette", () => {
     const index = readFileSync(join(process.cwd(), "src/renderer/index.css"), "utf8");
-    expect(index.indexOf('@import "./tokens-wm.css";')).toBeGreaterThan(-1);
-    expect(index.indexOf('@import "./work/settingsWm.css";')).toBeGreaterThan(index.indexOf('@import "./tokens-wm.css";'));
+    expect(index.indexOf('@import "./tokens.css";')).toBeGreaterThan(-1);
+    expect(index.indexOf('@import "./work/settingsWm.css";')).toBeGreaterThan(index.indexOf('@import "./tokens.css";'));
   });
 
   it("sets no hex colour: every colour is a token, so the approved palette decides", () => {
