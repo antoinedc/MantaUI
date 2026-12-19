@@ -104,6 +104,7 @@ function rig() {
     switchers: {
       job: async (id, m) => (calls.switched.push(["job", id, m]), state.switchResult),
       row: async (id, m) => (calls.switched.push(["row", id, m]), state.switchResult),
+      chat: async (id, m) => (calls.switched.push(["chat", id, m]), state.switchResult),
     },
     workState: async () => state.work,
     formatTime: fmt,
@@ -273,4 +274,40 @@ test("stale: the question lapses when a fresh reading says Go has room, the stor
   r.state.work = "moved-on";
   assert.equal(await r.go.stale(q), "The task ran again on its own");
   assert.ok(r.calls.logs.some((l) => /lapsed/.test(l)));
+});
+
+// ---- a conversation (US-5 / AC10) ----
+
+const CHAT = (over = {}) => WORK({ work: { kind: "chat", id: "ses_chat" }, conversation: true, who: null, taskTitle: "", owner: { kind: "chat" }, rootJobId: "", jobId: "", parentSessionID: "ses_chat", agentSlug: null, agentName: "Manta", ...over });
+
+test("ask: a conversation gets the conversation wording, the same options, and is owned by its chat (so the card shows in its transcript)", async () => {
+  const r = rig();
+  assert.equal((await r.go.ask(CHAT())).asked, true);
+  const spec = r.calls.captured[0];
+  assert.equal(spec.questions[0].question, `This conversation's model, OpenCode Go · GPT-6 Luna, is at Go's weekly limit until T${MON}. Continue on another model now, or wait?`);
+  assert.deepEqual(spec.questions[0].options.map((o) => o.label), ["Run it on Claude Sonnet 5.5 (Recommended)", "Run it on GPT-6.2 Sol", `Wait for the reset (T${MON})`]);
+  assert.deepEqual([spec.owner, spec.parentSessionID, spec.action.work], [{ kind: "chat" }, "ses_chat", { kind: "chat", id: "ses_chat" }]);
+});
+
+test("carryOut: picking a model for a conversation continues THAT conversation on it; its refusals speak of the conversation", async () => {
+  const r = rig();
+  const q = await Q(r, CHAT());
+  assert.deepEqual(await r.go.carryOut(q, [["Run it on GPT-6.2 Sol"]]), { ok: true, delivery: "continue" });
+  assert.deepEqual(r.calls.switched, [["chat", "ses_chat", "openai/gpt-6.2-sol"]]);
+  r.calls.switched.length = 0;
+  r.state.limit = { limited: false, roomAt: NOW + 1 };
+  assert.deepEqual(await r.go.carryOut(q, [["Run it on GPT-6.2 Sol"]]), { ok: false, error: "Go's limit has reset; this conversation can run on its own model again." });
+  r.state.limit = { ...LIMIT };
+  r.state.work = "moved-on";
+  assert.deepEqual(await r.go.carryOut(q, [["Run it on GPT-6.2 Sol"]]), { ok: false, error: "This conversation is already running again; nothing was sent." });
+  r.state.work = "gone";
+  assert.deepEqual(await r.go.carryOut(q, [["Run it on GPT-6.2 Sol"]]), { ok: false, error: "That conversation no longer exists." });
+  assert.deepEqual(r.calls.switched, []);
+});
+
+test("stale: a conversation's question lapses with the conversation's own words", async () => {
+  const r = rig();
+  const q = await Q(r, CHAT());
+  r.state.work = "moved-on";
+  assert.equal(await r.go.stale(q), "The conversation ran again on its own");
 });

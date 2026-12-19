@@ -14,6 +14,11 @@ function rig({ sessions = {}, homes = {}, projects = {}, captured = true } = {})
   });
   return { capture, calls };
 }
+// (the same reads, asked for a session without a form)
+const ctxRig = (opts) => {
+  const r = rig(opts);
+  return r.capture.contextOf;
+};
 
 test("a question in a chat Manta leads is captured as the chat's, in its project, asked by Manta", async () => {
   const r = rig({ sessions: { ses_ask: { title: "Ronda chat", directory: "/p/ronda" } }, projects: { "/p/ronda": "ronda" }, homes: {} });
@@ -61,4 +66,9 @@ test("a read that throws, or an owner lookup that fails, doesn't stop the captur
     projectOf: async () => { throw new Error("y"); },
   });
   assert.equal(await capture(FORM), true);
+});
+
+test("contextOf: the same answer a question in that session would get, for a box-written question about the session", async () => {
+  const contextOf = ctxRig({ sessions: { ses_a: { title: "Dev chat", directory: "/home/dev-agent" } }, homes: { "/home/dev-agent": { slug: "dev", name: "Dev", lead: false } }, projects: { "/home/dev-agent": "ronda" } });
+  assert.deepEqual(await contextOf("ses_a"), { kind: "agent-chat", parentSessionID: "ses_a", title: "Dev chat", agentSlug: "dev", agentName: "Dev", project: "ronda" });
 });

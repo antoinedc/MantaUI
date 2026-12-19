@@ -120,3 +120,21 @@ test("endedJobAsker: a project that can't be read still asks; a failing ask is a
   await boom.onEnded(FAILED());
   assert.ok(warns.some((l) => /boom/.test(l)));
 });
+
+test("endedJobAsker: once the user is being asked (a question made now or already open) the task's record is marked so its result says so; no question, no mark", async () => {
+  const noted = [];
+  const made = asker({ noteAsked: async (id) => void noted.push(id) });
+  await made.onEnded(FAILED());
+  const open = asker({ ask: async () => ({ asked: false, exists: true }), noteAsked: async (id) => void noted.push(`open:${id}`) });
+  await open.onEnded(FAILED());
+  const none = asker({ ask: async () => ({ asked: false, why: "Auto routing chose the model" }), noteAsked: async (id) => void noted.push(`none:${id}`) });
+  await none.onEnded(FAILED());
+  assert.deepEqual(noted, ["job_2", "open:job_2"]);
+});
+
+test("endedJobAsker: a mark that can't be written is a warning, never a throw", async () => {
+  const warns = [];
+  const a = asker({ noteAsked: async () => { throw new Error("jobs store locked"); }, log: { warn: (l) => warns.push(l) } });
+  assert.deepEqual(await a.onEnded(FAILED()), { asked: true });
+  assert.ok(warns.some((l) => /jobs store locked/.test(l)));
+});

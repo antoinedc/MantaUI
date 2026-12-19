@@ -67,9 +67,10 @@ export function createGoPinWork({ loadRecords, rootOf, continueJob, rows }) {
  * @param {(job: object) => Promise<string|null>} deps.projectOf
  * @param {(job: object) => string} deps.rootOf
  * @param {(job: object) => string} deps.titleOf
+ * @param {(jobId: string) => Promise<unknown>} [deps.noteAsked]  marks the task's record so its result tells the lead the user is being asked
  * @param {{ warn?: Function }} [deps.log]
  */
-export function endedJobAsker({ ask, limitOfJob, projectOf, rootOf, titleOf, log = console }) {
+export function endedJobAsker({ ask, limitOfJob, projectOf, rootOf, titleOf, noteAsked = async () => {}, log = console }) {
   return async function onJobEnded(job) {
     try {
       if (!job || job.status !== "failed" || job.tracker || !isGoModel(job.requestedModel)) return { asked: false };
@@ -82,7 +83,7 @@ export function endedJobAsker({ ask, limitOfJob, projectOf, rootOf, titleOf, log
       } catch {
         project = null; // (a task with no known project is still asked about)
       }
-      return await ask({
+      const out = await ask({
         work: { kind: "job", id: job.id },
         model: job.requestedModel,
         handPicked: true,
@@ -97,6 +98,14 @@ export function endedJobAsker({ ask, limitOfJob, projectOf, rootOf, titleOf, log
         jobId: job.id,
         parentSessionID: job.parentSessionID,
       });
+      if (out?.asked || out?.exists) {
+        try {
+          await noteAsked(job.id);
+        } catch (e) {
+          log.warn?.(`[go-pin-ask] couldn't mark ${job.id} as asked (its result won't say so): ${e?.message ?? e}`);
+        }
+      }
+      return out;
     } catch (e) {
       log.warn?.(`[go-pin-ask] couldn't look at the end of ${job?.id}: ${e?.message ?? e}`);
       return { asked: false };

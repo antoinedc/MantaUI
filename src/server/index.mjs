@@ -100,7 +100,7 @@ import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
 import { createContextModelResolver } from "./sessionContext.mjs";
-import { loadModelPrefs } from "./modelPrefs.mjs";
+import { loadModelPrefs, setModelPrefs } from "./modelPrefs.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
 import { createLifecycleAdapter, isQuestionForm } from "../shared/opencodeV2.mjs";
 import { handlePermissionAsk, createAutoAnswerLedger } from "./permissionAskPump.mjs";
@@ -235,6 +235,7 @@ import { createUsageStopEngine } from "./usageStopEnroll.mjs";
 import { createProviderLimits, formatResetTime } from "./providerLimits.mjs";
 import { createGoPinAsk, GO_PROVIDER } from "./goPinAsk.mjs";
 import { createGoPinWork, endedJobAsker } from "./goPinWork.mjs";
+import { createConversationAsker, createChatWork } from "./goPinChat.mjs";
 import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
 import { createSupervisorStore } from "./chatSupervisorStore.mjs";
@@ -1169,6 +1170,7 @@ const providerLimits = createProviderLimits({
     return snap ? { windows: snap.windows, fetchedAt: snap.fetchedAt } : null;
   },
 });
+const goPinChatRef = { current: null }; // set once the question store exists (goPinAsk below): a conversation on a hand-picked Go model that stopped on Go's limit is asked about
 const usageStopEngine = createUsageStopEngine({
   limits: providerLimits,
   // a refusal on a task's very first call has no step event to name its model: the task's own record does
@@ -1179,7 +1181,11 @@ const usageStopEngine = createUsageStopEngine({
     return cut > 0 ? { providerID: model.slice(0, cut), modelID: model.slice(cut + 1) } : null;
   },
   seatOf: (sessionId) => seatAssigner.sessionAssignment(sessionId)?.assignment?.seatId ?? null,
-  upsert: (input) => upsertStopped(input, { publish: (evt) => bus.publish(evt) }),
+  upsert: async (input) => {
+    await upsertStopped(input, { publish: (evt) => bus.publish(evt) });
+    // never throws: a failed question leaves the conversation stopped as it always was
+    if (goPinChatRef.current) await goPinChatRef.current.onStopped(input);
+  },
   recheckAtLimit: (adapterId) => recheckAdapterAtLimit(adapterId),
   // Multi-account: a turn that hit a rate/usage limit forces a fresh usage poll
   // and re-places the conversation on a seat with room (seatLimitSignal.mjs).
@@ -3326,6 +3332,14 @@ settleCapturedRef.current = createCapturedSettler({
     continueJob: (id, input) => delegateEngine.continueJob(id, input),
     rows: { launchOn: (id, model) => trackerEngine.launchOn(id, model), limitWorkState: (id) => trackerEngine.limitWorkState(id) },
   });
+  const chatWork = createChatWork({
+    exists: (sid) => oc.sessionExists(sid),
+    stoppedRecord: async (sid) => loadStoppedState().records.find((r) => r?.conversation === sid) ?? null,
+    deliver: (args) => promptDelivery.deliver(args),
+    clearStopped: (sid) => markStoppedRan({ conversation: sid }, { publish: (evt) => bus.publish(evt) }),
+    setModel: (sid, selection) => setModelPrefs({ sessionId: sid, selection }, { publish: (evt) => bus.publish(evt) }),
+    log: console,
+  });
   const goPinAsk = createGoPinAsk({
     questions: taskQuestions,
     limitOfModel: (model) => providerLimits.limitOfModel(model),
@@ -3336,18 +3350,30 @@ settleCapturedRef.current = createCapturedSettler({
     },
     nameOf,
     resolveModel: (text) => delegateEngine.resolveRoutableModel(text),
-    switchers: work.switchers,
-    workState: work.workState,
+    switchers: { ...work.switchers, chat: chatWork.switch },
+    workState: (w) => (w.kind === "chat" ? chatWork.workState(w.id) : work.workState(w)),
     formatTime: (ms) => formatResetTime(ms),
     log: console,
   });
   goPinAskRef.current = goPinAsk;
+  goPinChatRef.current = createConversationAsker({
+    ask: (w) => goPinAsk.ask(w),
+    limitOfModel: (model) => providerLimits.limitOfModel(model),
+    pickedModelOf: async (sid) => {
+      const rec = loadModelPrefs().sessions?.[sid];
+      return rec?.providerID && rec?.modelID ? `${rec.providerID}/${rec.modelID}` : null;
+    },
+    contextOf: (sid) => captureChatQuestion.contextOf(sid),
+    ownsSession: async (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
+    log: console,
+  });
   goPinEndedRef.current = endedJobAsker({
     ask: (w) => goPinAsk.ask(w),
     limitOfJob: (job) => providerLimits.limitOfJob(job),
     projectOf: async (job) => (await knowledgeEngine.registry?.identify(job.parentDirectory))?.slug ?? null,
     rootOf: (job) => delegateEngine.rootJobOf(job),
     titleOf: (job) => jobDisplayTitle(job),
+    noteAsked: (jobId) => delegateEngine.noteUserAsked(jobId),
     log: console,
   });
 }

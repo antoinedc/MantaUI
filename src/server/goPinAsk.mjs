@@ -16,6 +16,24 @@ const EPISODE_MS = 3_600_000; // a reset time read from the meter and from a ref
 const SUGGESTIONS_MAX = 2;
 
 export const WAIT_LABEL = "Wait for the reset";
+/** FR-009 / US-7: what the lead reads in the result of a task the user is being asked about. */
+export const USER_ASKED_LINE = "The user is asked whether to run it on another model; don't relaunch it on another model yourself.";
+
+/** The words a refusal uses for the work: a task, or a conversation. */
+const wordsFor = (kind) =>
+  kind === "chat"
+    ? {
+        gone: "That conversation no longer exists.",
+        ranAgain: "This conversation is already running again; nothing was sent.",
+        reset: "Go's limit has reset; this conversation can run on its own model again.",
+        lapsed: "The conversation ran again on its own",
+      }
+    : {
+        gone: "That task no longer exists; ask in a chat instead.",
+        ranAgain: "This task is already running again; nothing was started.",
+        reset: "Go's limit has reset; this task is running on its own model again.",
+        lapsed: "The task ran again on its own",
+      };
 const RECOMMENDED = " (Recommended)";
 const RECOMMENDED_RE = /\s*\(\s*recommended\s*\)\s*$/i;
 
@@ -81,7 +99,7 @@ export function decideAnswer(action, answer) {
  * @param {(ctx: {agentSlug?: string|null, project?: string|null}) => Promise<string[]>} deps.suggest  Auto's choices for this work with every Go model left out, best first ("provider/model")
  * @param {(key: string) => string} deps.nameOf  the name a person reads for "provider/model"
  * @param {(text: string) => Promise<string>} deps.resolveModel  a typed model name → "provider/model" among the usable models; throws a sentence when none matches
- * @param {{ job: (id: string, model: string) => Promise<{ok: boolean, error?: string}>, row: (id: string, model: string) => Promise<{ok: boolean, error?: string}> }} deps.switchers  continue the stopped work on a model
+ * @param {{ job: Function, row: Function, chat: Function }} deps.switchers  `(id, model) => Promise<{ok: boolean, error?: string}>`: continue the stopped work (a task, a limit-parked row, a conversation) on a model
  * @param {(work: {kind: string, id: string}) => Promise<"stopped"|"moved-on"|"gone">} deps.workState  is the work still stopped on its limit
  * @param {(ms: number) => string} deps.formatTime
  * @param {() => number} [deps.now]
@@ -91,7 +109,7 @@ export function createGoPinAsk({ questions, limitOfModel, suggest, nameOf, resol
   const line = (work, episode, outcome, extra = "") => log.info?.(`[go-pin-ask] work=${work.kind}:${work.id} episode=${episode == null ? "unknown" : new Date(episode).toISOString()} ${outcome}${extra ? ` ${extra}` : ""}`);
 
   /**
-   * The work stopped on Go's limit: ask, once. `w`: `{ work: {kind: "job"|"row", id}, model, handPicked, limit, who, agentSlug, agentName, taskTitle, project,
+   * The work stopped on Go's limit: ask, once. `w`: `{ work: {kind: "job"|"row"|"chat", id}, conversation?, model, handPicked, limit, who, agentSlug, agentName, taskTitle, project,
    * owner, rootJobId?, jobId?, parentSessionID }`. Never throws: a failure is a warning line and the work waits as it always did.
    * @returns {Promise<{ asked: boolean, exists?: boolean, why?: string, id?: string }>} `asked`: a question was written now; `exists`: one was already open for this work and episode
    */
@@ -109,6 +127,7 @@ export function createGoPinAsk({ questions, limitOfModel, suggest, nameOf, resol
         who: w.who,
         taskTitle: w.taskTitle,
         project: w.project,
+        conversation: w.conversation === true,
         modelName: nameOf(w.model),
         window: decision.window,
         resetsAt: w.limit.resetsAt,
@@ -165,15 +184,16 @@ export function createGoPinAsk({ questions, limitOfModel, suggest, nameOf, resol
       }
       // the work must still be stopped on this limit: an answer after the reset, or after it ran again, launches nothing
       const state = await workState(work);
+      const words = wordsFor(work.kind);
       if (state === "gone") {
         line(work, episode, "refused", "work gone");
-        return { ok: false, error: "That task no longer exists; ask in a chat instead." };
+        return { ok: false, error: words.gone };
       }
       const limit = limitOfModel(action.model);
       const reset = limit.limited === false && Number.isFinite(limit.roomAt) ? true : Number.isFinite(action.resetsAt) && action.resetsAt <= now();
       if (state === "moved-on" || reset) {
         line(work, episode, "refused", state === "moved-on" ? "work ran again" : "limit reset");
-        return { ok: false, error: reset && state !== "moved-on" ? "Go's limit has reset; this task is running on its own model again." : "This task is already running again; nothing was started." };
+        return { ok: false, error: reset && state !== "moved-on" ? words.reset : words.ranAgain };
       }
       const out = await switchers[work.kind](work.id, model);
       if (!out?.ok) {
@@ -193,7 +213,7 @@ export function createGoPinAsk({ questions, limitOfModel, suggest, nameOf, resol
     const { work, episode } = q.action;
     const state = await workState(work);
     let why = null;
-    if (state === "moved-on" || state === "gone") why = "The task ran again on its own";
+    if (state === "moved-on" || state === "gone") why = wordsFor(work.kind).lapsed;
     else {
       const limit = limitOfModel(q.action.model);
       if (limit.limited === false && Number.isFinite(limit.roomAt)) why = "Go's limit has reset";
