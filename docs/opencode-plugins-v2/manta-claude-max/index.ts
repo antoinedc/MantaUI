@@ -25,7 +25,7 @@ import { SYSTEM_IDENTITY } from "./lib/body.ts";
 import { cliVersion } from "./lib/config.ts";
 import { createCredentialReader, liveClaudeCredentialsFile, seatsRootDir } from "./lib/creds.ts";
 import { createCacheTtlPolicy, createSessionFactsLookup } from "./lib/cachePolicy.ts";
-import { createExchange, createParentLookup } from "./lib/exchange.ts";
+import { createExchange, createParentLookup, logsWithoutDebug } from "./lib/exchange.ts";
 import { createFingerprinter } from "./lib/fingerprint.ts";
 import { createSeatResolver, serverBase } from "./lib/seats.ts";
 
@@ -47,7 +47,7 @@ export default Plugin.define({
     const debug = process.env.MANTA_CLAUDE_MAX_DEBUG === "1";
     // Never logs a token — the exchange only ever passes sha12 fingerprints.
     const log = (tag: string, fields: Record<string, unknown>) => {
-      if (debug || tag.endsWith("_error")) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
+      if (debug || logsWithoutDebug(tag)) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
     };
     log("setup", { cliVersion: cliVersion() });
 
