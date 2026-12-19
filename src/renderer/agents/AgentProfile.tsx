@@ -17,7 +17,7 @@ import { Ban, Check } from "lucide-react";
 import type { AgentChange, AgentProfile as Profile, AgentTrackerLine } from "../../shared/types";
 import { AgentBadge } from "../AgentBadge";
 import { Button } from "../Button";
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 import { openFailure } from "../shell/openProject";
 import { updatePrompt } from "../work/teamRows";
 import { openMantaWith, useLeadSlug } from "../work/updateAgent";
@@ -128,7 +128,7 @@ export function AgentProfile({
   const shell = (body: ReactNode) => (
     <div className="wm-screen wm-agent" data-screen="wm-agent">
       <div className="wm-top">
-        {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+        <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
         <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="agents-crumbs">
           <button type="button" className="wm-link wm-crumb" onClick={onBack}>
             Team

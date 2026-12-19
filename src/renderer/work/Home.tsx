@@ -10,7 +10,7 @@ import type { AgentsRead } from "../agents/useAgentsRead";
 import { nowMs } from "../clock";
 import { leadAgent } from "../agentDispatch";
 import { usePackageAgents } from "../packageAgents";
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 import { useStore } from "../store";
 import { NeedsSection } from "./NeedsSection";
 import type { OtherNeed } from "./needsCards";
@@ -51,7 +51,7 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
   return (
     <div className="wm-screen" data-screen="wm-home">
       <div className="wm-top">
-        {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+        <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
         <b>Home</b>
       </div>
       <div className="wm-page">

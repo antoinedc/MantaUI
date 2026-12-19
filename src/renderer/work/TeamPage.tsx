@@ -13,7 +13,7 @@ import { useAgentsRead } from "../agents/useAgentsRead";
 import { useModelCatalog } from "../modelCatalog";
 import { usePackageAgents } from "../packageAgents";
 import { openFailure, openManta } from "../shell/openProject";
-import { WmMenuButton } from "../shell/WmNarrow";
+import { WmNavButton } from "../shell/WmNarrow";
 import { useStore } from "../store";
 import { Sheet } from "./Sheet";
 import { StatusLogo } from "./StatusLogo";
@@ -60,7 +60,7 @@ export function TeamPage({ needs, tasks, onOpenAgent, onOpenMenu, menuOpen = fal
   return (
     <div className="wm-screen wm-team" data-screen="wm-team">
       <div className="wm-top">
-        {onOpenMenu && <WmMenuButton open={menuOpen} onOpen={onOpenMenu} />}
+        <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
         <b>Team</b>
         {canOpenManta && (
           <div className="wm-top-end">

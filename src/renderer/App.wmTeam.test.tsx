@@ -3,8 +3,10 @@
 // P7, the sidebar: the Team row opens the Team page, and an agent's name opens its page, which goes back to Team. Drives the real <App/>, like App.test.tsx.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { act } from "react";
 import { installCanvasStub, installMockApi, mount, type Harness } from "./testHarness";
 import { appDom, prepareApp } from "./work/appTestSupport";
+import { resetExplorerStore, setSidebarHidden } from "./explorer/explorerStore";
 import { countsData, homeData } from "./work/homeFixtures";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -17,10 +19,16 @@ const agent = (slug: string, name: string, role = "specialist") => ({ slug, name
 describe("App — the Team row (P7)", () => {
   let h: Harness | null = null;
 
-  beforeEach(prepareApp);
+  beforeEach(() => {
+    localStorage.clear();
+    resetExplorerStore();
+    prepareApp();
+  });
   afterEach(() => {
     h?.unmount();
     h = null;
+    localStorage.clear();
+    resetExplorerStore();
   });
 
   const mountApp = async () => {
@@ -60,5 +68,21 @@ describe("App — the Team row (P7)", () => {
     await press(rail(/^Home/));
     expect(q('[data-screen="wm-team"]')).toBeNull();
     expect(q('[data-screen="wm-home"]')).toBeTruthy();
+  });
+
+  it("with the sidebar hidden (⌘B) a page's top bar carries the Show sidebar button, which brings it back; with the sidebar showing there is none", async () => {
+    act(() => setSidebarHidden(true));
+    await mountApp();
+    const sidebar = () => q('[data-testid="sidebar"]')!;
+    expect(sidebar().hasAttribute("inert")).toBe(true);
+    const reveal = () => q('[data-screen="wm-home"] .wm-top button[aria-label="Show sidebar"]');
+    expect(reveal()).not.toBeNull();
+    await press(reveal()!);
+    expect(sidebar().hasAttribute("inert")).toBe(false);
+    expect(reveal()).toBeNull();
+    // and on another page of the shell (Team) the bar has it too once ⌘B hides the sidebar again
+    await press(rail(/^Team/));
+    act(() => setSidebarHidden(true));
+    expect(q('[data-screen="wm-team"] .wm-top button[aria-label="Show sidebar"]')).not.toBeNull();
   });
 });

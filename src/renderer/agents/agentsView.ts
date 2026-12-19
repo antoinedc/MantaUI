@@ -15,14 +15,6 @@ export const FLEET_REFETCH_DEBOUNCE_MS = 1000;
 export const HISTORY_LIMIT = 50;
 export const SEAT_BRIEF_MAX = 4000;
 
-// ---- which page is showing ----
-
-/**
- * null = closed. Needs you is its own page (Fleet redesign): the Fleet page, the Needs you page, the Conversations page, or one agent's
- * profile (always opens on its Overview).
- */
-export type AgentsView = null | { page: "fleet" } | { page: "needs" } | { page: "profile"; slug: string };
-
 export type ProfileTab = "overview" | "conversations" | "skills" | "seats" | "learned" | "history" | "research" | "settings";
 const TAB_LABEL: Record<ProfileTab, string> = {
   overview: "Overview",
@@ -114,22 +106,6 @@ export function cellView(cell: FleetCell | null | undefined): CellView {
     default:
       return { kind: "cell", title: cell.title || "Idle", line: detail || "Idle", tone: "idle", openable: false };
   }
-}
-
-/** The part the finished-task card is fed with from a Needs-you review item (spec §2.1). No `sessionID`: no chat to open a panel in. */
-export function reviewPart(r: NeedsYouReview): BackgroundResultPart {
-  return {
-    type: "background-result",
-    id: `review-${r.jobId}`,
-    messageID: "",
-    childSessionId: r.jobId,
-    jobId: r.jobId,
-    state: "done",
-    name: r.name,
-    agent: `${PACKAGE_AGENT_PREFIX}${r.agentSlug}`,
-    text: r.resultText,
-    ...(r.endedBlocked ? { endedBlocked: true } : {}),
-  };
 }
 
 // ---- Profile ----

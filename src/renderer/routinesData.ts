@@ -94,26 +94,6 @@ export async function runAction<T>(what: string, fn: () => Promise<T>): Promise<
   }
 }
 
-/**
- * The status line's click: open the chat the run put a message in, at that message. The Routines pane steps aside. A chat that is no
- * longer open in the sidebar says so (the message is still in its transcript, but nothing here can show it).
- */
-export function openChatAt(sessionId: string, messageId: string, { onClosePane }: { onClosePane: () => void }): void {
-  const store = useStore.getState();
-  const owner = resolveSessionOwner(store.projects, sessionId);
-  if (!owner) {
-    routinesToast("error", "That chat isn't open in the sidebar any more.");
-    return;
-  }
-  store.setJumpTarget({ sid: sessionId, messageId });
-  // a message that is not in the loaded part of the transcript is not scrolled to: the target is dropped rather than left to fire later
-  window.setTimeout(() => {
-    if (useStore.getState().jumpTarget?.messageId === messageId) useStore.getState().setJumpTarget(null);
-  }, 10_000);
-  onClosePane();
-  void store.activateWindow(owner.tmuxSession, owner.windowIndex);
-}
-
 /** A run whose report is what the user came for: open it report-first (the modal), not as a transcript. */
 export function hasReportView(run: Pick<RoutineRun, "status" | "report">): boolean {
   return run.report != null || run.status === "failed" || run.status === "timed_out";

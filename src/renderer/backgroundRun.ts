@@ -388,42 +388,11 @@ export function sameBackgroundCards(a: ReadonlyArray<BackgroundCard>, b: Readonl
   });
 }
 
-// ===== Finished card copy =====
-
-export type ResultTone = "ok" | "danger" | "neutral" | "warn";
-
 export const NEEDS_DECISION_LABEL = "Needs a decision";
-
-/** `endedBlocked` keeps the execution state (`completed`) but is not green: it is waiting on the parent (A5). */
-export function resultTone(state: string, endedBlocked?: boolean): ResultTone {
-  if (endedBlocked) return "warn";
-  if (state === "completed" || state === "done") return "ok";
-  if (state === "failed") return "danger";
-  return "neutral";
-}
-
-export function resultStateLabel(state: string, endedBlocked?: boolean): string {
-  if (endedBlocked) return NEEDS_DECISION_LABEL;
-  if (state === "completed") return "done";
-  return state || "finished";
-}
 
 /** The card's name: the command ("/review HEAD~1") when known, else the agent, else a plain label. */
 export function resultTitle(part: Pick<BackgroundResultPart, "name" | "agent">): string {
   return part.name || (part.agent ? `${part.agent} subagent` : "Background session");
-}
-
-/**
- * The finished card's title. A task for a package agent (`part.agent` is
- * `agent-<slug>`) is titled with the agent's display name, followed by the task
- * name; everything else keeps `resultTitle`.
- */
-export function resultTitleFor(
-  part: Pick<BackgroundResultPart, "name" | "agent">,
-  agentDisplayName: string | null,
-): string {
-  if (!agentDisplayName) return resultTitle(part);
-  return part.name ? `${agentDisplayName} · ${part.name}` : agentDisplayName;
 }
 
 // ===== Open session =====

@@ -11,7 +11,3 @@ export const ExplorerOwnerContext = createContext<ExplorerOwner | null>(null);
 export function ExplorerOwnerProvider({ owner, children }: { owner: ExplorerOwner | null; children: ReactNode }) {
   return <ExplorerOwnerContext.Provider value={owner}>{children}</ExplorerOwnerContext.Provider>;
 }
-
-export function useExplorerOwner(): ExplorerOwner | null {
-  return useContext(ExplorerOwnerContext);
-}

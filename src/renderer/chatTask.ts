@@ -15,7 +15,6 @@ export const isChatTask = (job: Pick<DelegateJob, "startedFrom"> | null | undefi
 
 /** The dot / word tone: `run` is the spinner's, `` the quiet grey. */
 export type ChatTaskTone = "run" | "ok" | "bad" | "warn" | "";
-export type ChatTaskStatus = { label: string; tone: ChatTaskTone };
 
 const BADGE_TONE: Record<BadgeTone, ChatTaskTone> = { ok: "ok", bad: "bad", cut: "warn", neutral: "" };
 
@@ -27,35 +26,6 @@ type StatusInput =
   | { kind: "settling" }
   /** A finished task: the job record when the store has it, else the result part's own state. */
   | { kind: "ended"; job?: Pick<DelegateJob, "status" | "error"> & { endReason?: unknown; endedBlocked?: unknown }; state?: string; endedBlocked?: boolean };
-
-/** The words of a card's state. A finished task uses Fleet's `endedBadge` over the one shared outcome mapping — never a second one. */
-export function chatTaskStatus(input: StatusInput): ChatTaskStatus {
-  switch (input.kind) {
-    case "starting":
-      return { label: "Starting…", tone: "run" };
-    case "running":
-      return input.paused ? { label: "Paused by you", tone: "" } : { label: "In progress", tone: "run" };
-    case "uncertain":
-      return { label: "Couldn’t confirm this started — open the session to check", tone: "warn" };
-    case "failed":
-      return { label: "Failed to start", tone: "bad" };
-    case "settling":
-      return { label: "Wrapping up", tone: "run" };
-    case "ended": {
-      if (input.endedBlocked === true || (input.job as { endedBlocked?: unknown } | undefined)?.endedBlocked === true) return { label: NEEDS_DECISION_LABEL, tone: "warn" };
-      // a result with no record in the store: its own state (a stop with no record is the user's)
-      const job = input.job ?? { status: input.state === "failed" ? "failed" : input.state === "stopped" ? "stopped" : "done", error: input.state === "stopped" ? "stopped by user" : null };
-      const badge = endedBadge(outcomeOfJob(job));
-      return { label: badge.label, tone: BADGE_TONE[badge.tone] };
-    }
-  }
-}
-
-/** The branch the task works on, or "read-only" when it has none (a read-only agent, or a project folder that isn't a git repository). */
-export function taskBranchLine(job: Pick<DelegateJob, "branch"> & { isolation?: string }): { kind: "branch" | "read-only"; text: string } {
-  if (job.isolation === "none" || !job.branch) return { kind: "read-only", text: "read-only" };
-  return { kind: "branch", text: job.branch };
-}
 
 /**
  * The result text without the header lines the server writes (`[background job …]`, `Project: …`) and the end facts after them (the agent's
@@ -75,10 +45,6 @@ export function cleanResultText(text: string | null | undefined): string {
 // ---- the `agent_start_task` tool part ----
 
 export const START_TASK_TOOL = "agent_start_task";
-
-export function isChatTaskStartPart(part: { type?: unknown; tool?: unknown } | null | undefined): boolean {
-  return part?.type === "tool" && part.tool === START_TASK_TOOL;
-}
 
 type ToolState = { status?: string; input?: Record<string, unknown>; output?: unknown; error?: unknown };
 const stateOf = (part: OpencodePart): ToolState => (((part as Record<string, unknown>).state ?? {}) as ToolState);
@@ -116,16 +82,3 @@ const PLAIN: Array<[RegExp, (m: RegExpExecArray, ctx: { project: string }) => st
   [/^That task can't be continued from here$/, () => "That earlier task can’t be continued from here."],
   [/^That task is in (.+); continue it there or start a new task$/, (m) => `That earlier task is in ${m[1]}, not in the project the agent chose.`],
 ];
-
-/**
- * What the user reads under "Not started": the refusal in plain words. The agent-facing wording ("call agent_projects…") never shows;
- * the agent's own sentence is kept for the row's tooltip. A sentence already in plain words is kept as it is.
- */
-export function friendlyRefusal(sentence: string, ctx: { project: string }): string {
-  const s = sentence.trim();
-  for (const [re, say] of PLAIN) {
-    const m = re.exec(s);
-    if (m) return say(m, ctx);
-  }
-  return /agent_(projects|start_task)/.test(s) ? "The request was refused." : s;
-}

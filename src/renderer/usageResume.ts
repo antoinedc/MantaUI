@@ -16,20 +16,6 @@ export function unarmedStoppedCount(records: StoppedRecord[]): number {
 }
 
 /**
- * Marker precedence on the sidebar row: a stopped conversation that ALSO
- * holds a pending question or permission request shows the question/permission
- * state (it blocks on the user right now), NOT the stopped marker (that waits
- * on a clock). So the stopped marker renders only when the conversation is
- * stopped AND has no higher-urgency pending block.
- */
-export function shouldShowStoppedMarker(
-  isStopped: boolean,
-  hasPendingQuestionOrPermission: boolean,
-): boolean {
-  return isStopped && !hasPendingQuestionOrPermission;
-}
-
-/**
  * Selection reconciliation for an open resume modal when a new view arrives
  * (same rule as iOS `UsageResumeSelection.reconcile`): while the user has not
  * touched anything (`pristine`) the selection tracks the armed rows; after that
