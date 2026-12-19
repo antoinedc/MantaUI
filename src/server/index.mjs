@@ -116,7 +116,7 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
-import { createDecisionWatch, createFailureScan } from "./work/pingReads.mjs";
+import { createDecisionWatch, createFailureScan, seenStore } from "./work/pingReads.mjs";
 import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { readRunOnSeen } from "./work/routineReports.mjs";
@@ -3416,10 +3416,11 @@ startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS,
     withdraw: (id) => push.pingWithdraw(id),
     placeSession: (sessionID) => artifactWork.projectOfSession(sessionID),
     projectName: projectDisplayName,
+    store: seenStore(pingHandle), // what was seen is kept, so a restart (or a read a failed source left short) can't announce the old ones again
   });
   bus.subscribe((evt) => { if (evt?.kind === "taskQuestion" || evt?.kind === "agentChange") decisionWatch.poke(); });
   startPoller(() => decisionWatch.check(), { intervalMs: 5 * 60_000, label: "decision-pings" }); // (the first read only records what already waits)
-  const failureScan = createFailureScan({ handle: pingHandle, failure: (f) => push.pingFailure(f), projectName: projectDisplayName });
+  const failureScan = createFailureScan({ handle: pingHandle, failures: (f) => push.pingFailures(f), projectName: projectDisplayName });
   startPoller(() => failureScan.scan(), { intervalMs: 60_000, label: "failure-pings", immediate: false });
 }
 // the context text of artifacts and decisions (work modes W5a): rows are raised by their callers (W5b), written here, one pass a minute

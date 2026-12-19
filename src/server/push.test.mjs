@@ -21,6 +21,7 @@ import {
   cancelDeferredMobileForSession,
   cancelAllDeferredMobile,
   _deferredMobileTags,
+  _pingsHeld,
   _resetPushState,
   addApnsToken,
   isValidApnsToken,
@@ -1305,7 +1306,7 @@ test("firePush REGRESSION: firing the same event twice → ONE notification (BET
   }
 });
 
-test("firePush: two asks of one project inside the window → ONE ping that counts them (S3)", async (t) => {
+test("firePush: the first ask of a project pings AT ONCE (a blocked job must not wait); the ones that follow inside the window are ONE ping that counts them (S3)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_dup2");
   _resetPushState();
@@ -1314,13 +1315,16 @@ test("firePush: two asks of one project inside the window → ONE ping that coun
   setDesktopSink((p) => seen.push(p));
   try {
     await firePush({ id: "evt_a", type: "permission.asked", properties: { sessionID: "ses_dup2", id: "per_a" } });
+    assert.equal(seen.length, 1, "the first: at once");
+    assert.equal(seen[0].title, "Manta needs you");
     await firePush({ id: "evt_b", type: "permission.asked", properties: { sessionID: "ses_dup2", id: "per_b" } });
-    assert.equal(seen.length, 0, "held for the window: nothing is sent yet");
+    await firePush({ id: "evt_c", type: "permission.asked", properties: { sessionID: "ses_dup2", id: "per_c" } });
+    assert.equal(seen.length, 1, "the follow-ups are held for the window");
     t.mock.timers.tick(WINDOW);
     await flushAsync();
-    assert.equal(seen.length, 1, "two distinct asks → one ping");
-    assert.equal(seen[0].kind, "decision");
-    assert.equal(seen[0].title, "Manta · 2 decisions need you");
+    assert.equal(seen.length, 2, "two follow-ups → one ping");
+    assert.equal(seen[1].kind, "decision");
+    assert.equal(seen[1].title, "Manta · 2 decisions need you");
   } finally {
     rmSync(jobsPath, { force: true });
     _resetPushState();
@@ -1345,7 +1349,7 @@ test("firePush: an event with no id is not dropped", async (t) => {
   }
 });
 
-test("S3: an ask answered inside the window never pings", async (t) => {
+test("S3: a follow-up ask answered inside the window never pings", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_ans");
   _resetPushState();
@@ -1353,11 +1357,13 @@ test("S3: an ask answered inside the window never pings", async (t) => {
   const seen = [];
   setDesktopSink((p) => seen.push(p));
   try {
+    await firePush({ id: "ans_e0", type: "permission.asked", properties: { sessionID: "ses_ans", id: "per_first" } });
     await firePush({ id: "ans_e1", type: "question.asked", properties: { sessionID: "ses_ans", id: "que_ans", questions: [{ question: "Ship it?", options: [] }] } });
     await firePush({ id: "ans_e2", type: "question.replied", properties: { sessionID: "ses_ans", requestID: "que_ans" } });
     t.mock.timers.tick(WINDOW);
     await flushAsync();
-    assert.deepEqual(seen, []);
+    assert.equal(seen.length, 1, "only the first went out");
+    assert.match(seen[0].body, /wants to run a tool/);
   } finally {
     rmSync(jobsPath, { force: true });
     _resetPushState();
@@ -1401,7 +1407,6 @@ test("S3: a lone permission ask reaches the phone as kind 'permission' (the gate
   });
   try {
     await firePush({ id: "perm_e1", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_1" } }); // (no desktop heartbeat: the phone gets it now)
-    t.mock.timers.tick(WINDOW);
     await flushAsync();
     await firePush({ id: "perm_e2", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_2" } });
     await firePush({ id: "perm_e3", type: "permission.asked", properties: { sessionID: "ses_perm", id: "per_3" } });
@@ -1415,32 +1420,100 @@ test("S3: a lone permission ask reaches the phone as kind 'permission' (the gate
   }
 });
 
-test("S3: no ping while the beacon shows that project; a different project still pings", async (t) => {
+test("S3: a decision carries the chat it was asked in, so a click or tap on it opens that chat", async () => {
+  const jobsPath = await primeDelegateJob("ses_chat");
+  _resetPushState();
+  setDesktopPresence({ idleSeconds: 5, lockedSeconds: null });
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  try {
+    await firePush({ id: "chat_e1", type: "permission.asked", properties: { sessionID: "ses_chat", id: "per_chat" } });
+    assert.equal(seen[0].sessionId, "ses_chat");
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
+test("S3: while the beacon shows that project and there is input, the ask is HELD; with no recent input it goes out; another project pings at once", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const jobsPath = await primeDelegateJob("ses_view");
   const ask = (id) => ({ id: `e_${id}`, type: "permission.asked", properties: { sessionID: "ses_view", id } });
-  for (const [project, pings] of [["envie", 0], ["ronda", 1]]) {
+  _resetPushState();
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
+  try {
+    setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" });
+    await firePush(ask("per_looking"));
+    t.mock.timers.tick(WINDOW * 2);
+    await flushAsync();
+    assert.equal(seen.length, 0, "held while looked at");
+    assert.equal(_pingsHeld().decisions, 1);
+    // the person leaves the keyboard with Envie still on screen: idle for 8 minutes (not yet away from the desk)
+    setDesktopPresence({ idleSeconds: 8 * 60, lockedSeconds: null, project: "envie" });
+    t.mock.timers.tick(30_000);
+    await flushAsync();
+    assert.equal(seen.length, 1, "no recent input: nobody is looking, it pings");
+    assert.equal(seen[0].title, "Envie needs you");
+    t.mock.timers.tick(WINDOW * 3);
+    await flushAsync();
+    assert.equal(seen.length, 1, "once");
+  } finally {
+    rmSync(jobsPath, { force: true });
     _resetPushState();
-    const seen = [];
-    setDesktopSink((p) => seen.push(p));
-    setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
-    setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project });
-    try {
-      await firePush(ask(`per_${project}`));
-      t.mock.timers.tick(WINDOW);
-      await flushAsync();
-      assert.equal(seen.length, pings, `beacon on ${project}`);
-    } finally {
-      _resetPushState();
-    }
   }
-  rmSync(jobsPath, { force: true });
+});
+
+test("S3: an ask about another project than the one on screen pings at once", async () => {
+  const jobsPath = await primeDelegateJob("ses_view3");
+  _resetPushState();
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
+  try {
+    setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "ronda" });
+    await firePush({ id: "e_other", type: "permission.asked", properties: { sessionID: "ses_view3", id: "per_other" } });
+    assert.equal(seen.length, 1);
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
+});
+
+test("S3: a decision held while the project was looked at goes out once the desk is away (the heartbeat says so)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const jobsPath = await primeDelegateJob("ses_view2");
+  _resetPushState();
+  const seen = [];
+  setDesktopSink((p) => seen.push(p));
+  setPingSources({ projectOfSession: async () => ({ slug: "envie", name: "Envie" }) });
+  try {
+    setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" });
+    await firePush({ id: "e_away", type: "permission.asked", properties: { sessionID: "ses_view2", id: "per_away" } });
+    assert.equal(seen.length, 0);
+    setDesktopPresence({ idleSeconds: 11 * 60, lockedSeconds: null, project: "envie" }); // away: past 10 minutes without input
+    t.mock.timers.tick(30_000);
+    await flushAsync();
+    assert.equal(seen.length, 1);
+  } finally {
+    rmSync(jobsPath, { force: true });
+    _resetPushState();
+  }
 });
 
 test("S3: the beacon's project counts only while the desk is present, and a malformed one reads as none", () => {
   _resetPushState();
   setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" }, T);
   assert.equal(isViewingProject("envie", T + 1000), true);
+  setDesktopPresence({ idleSeconds: 100, lockedSeconds: null, project: "envie" }, T);
+  assert.equal(isViewingProject("envie", T + 10_000), true, "110 s without input: still looking");
+  assert.equal(isViewingProject("envie", T + 25_000), false, "the time since the beat counts: 125 s without input");
+  setDesktopPresence({ idleSeconds: 5 * 60, lockedSeconds: null, project: "envie" }, T);
+  assert.equal(isViewingProject("envie", T + 1000), false, "idle 5 minutes with the project on screen: not looking");
+  setDesktopPresence({ idleSeconds: 3, lockedSeconds: 10, project: "envie" }, T);
+  assert.equal(isViewingProject("envie", T + 1000), false, "screen locked: not looking");
+  setDesktopPresence({ idleSeconds: 3, lockedSeconds: null, project: "envie" }, T);
   assert.equal(isViewingProject("ronda", T + 1000), false);
   assert.equal(isViewingProject("envie", T + PRESENCE_TTL_MS + 1000), false, "gone: no heartbeat, not looking");
   setDesktopPresence({ idleSeconds: IDLE_AWAY_MS / 1000 + 60, lockedSeconds: null, project: "envie" }, T);

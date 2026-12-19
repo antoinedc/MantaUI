@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { P, Q, statusWorld, T0 } from "./statusWorld.mjs";
-import { FAILURE_BATCH, SQL, createDecisionWatch, createFailureScan, decisionEntries } from "./pingReads.mjs";
+import { FAILURE_BATCH, READ_LAG_MS, SQL, createDecisionWatch, createFailureScan, decisionEntries, seenStore } from "./pingReads.mjs";
 import { FAILURE_WAIT_MS } from "./pings.mjs";
 import { planProblems } from "./queryPlan.mjs";
 
@@ -12,10 +12,11 @@ const MIN = 60_000;
 function scanWorld(t) {
   const w = statusWorld(t);
   w.sent = [];
+  w.calls = [];
   w.scanner = createFailureScan({
     handle: w.store.trackerHandle(), now: () => w.now, warn: () => {},
     projectName: (slug) => ({ [P]: "Project one", [Q]: "Project two" })[slug] ?? null,
-    failure: (f) => { w.sent.push(f); return true; },
+    failures: (f) => { w.calls.push(f); for (const r of f.runs) w.sent.push({ ...r, project: f.project, projectName: f.projectName }); return true; },
   });
   return w;
 }
@@ -94,7 +95,7 @@ test("A9.1 where a scan stopped is kept in the store: a restart neither repeats 
   w.now += 2 * MIN;
   await w.scanner.scan();
   assert.equal(w.sent.length, 1);
-  const again = createFailureScan({ handle: w.store.trackerHandle(), now: () => w.now, warn: () => {}, failure: (f) => { w.sent.push(f); return true; } }); // (a new process)
+  const again = createFailureScan({ handle: w.store.trackerHandle(), now: () => w.now, warn: () => {}, failures: (f) => { for (const r of f.runs) w.sent.push(r); return true; } }); // (a new process)
   await again.scan();
   assert.equal(w.sent.length, 1, "not repeated");
   await w.ended("failed", { agoMs: 9 * MIN, project: Q });
@@ -117,17 +118,32 @@ test("A9.1 after a long stop only the last hour's failures are announced", async
 
 test("the failure read starts from an index and is bounded", (t) => {
   const h = statusWorld(t).store.trackerHandle();
-  assert.deepEqual(planProblems(h, { failedUnpicked: SQL.failedUnpicked }, { forbid: ["item_run", "item_event", "item", "item_link", "dispatch", "item_label", "artifact"] }), []);
+  assert.deepEqual(planProblems(h, { failedUnpicked: SQL.failedUnpicked, failureOpen: SQL.failureOpen }, { forbid: ["item_run", "item_event", "item", "item_link", "dispatch", "item_label", "artifact"] }), []);
   assert.match(SQL.failedUnpicked, /LIMIT 100/);
   assert.equal(FAILURE_BATCH, 100);
   assert.equal(FAILURE_WAIT_MS, 10 * MIN);
+});
+
+test("A9.1 a project's failures in one scan are handed over together, once per project; each can be asked again whether it is still unpicked", async (t) => {
+  const w = scanWorld(t);
+  await w.scanner.scan();
+  const a = await w.ended("failed", { agoMs: 9 * MIN });
+  await w.ended("failed", { agoMs: 9 * MIN });
+  await w.ended("failed", { agoMs: 9 * MIN, project: Q });
+  w.now += 2 * MIN;
+  await w.scanner.scan();
+  assert.deepEqual(w.calls.map((c) => [c.project, c.runs.length]), [[P, 2], [Q, 1]]);
+  const run = w.calls[0].runs.find((r) => r.runId === a.id);
+  assert.equal(run.isOpen(), true);
+  await w.bind(w.job({ title: "Retry", createdAt: w.now - MIN }), { named: { item: itemOf(w, a) } });
+  assert.equal(run.isOpen(), false, "a retry since: it is picked up");
 });
 
 // ---- the decisions
 
 const NEEDS = {
   questions: [
-    { id: "sq_1", state: "open", project: "envie", taskName: "Task", questions: [{ question: "Add a Report button or hide them?" }] },
+    { id: "sq_1", state: "open", project: "envie", taskName: "Task", parentSessionID: "ses_parent", askedAt: 111, questions: [{ question: "Add a Report button or hide them?" }] },
     { id: "sq_2", state: "answered", project: "envie", questions: [{ question: "Old?" }] },
   ],
   reviews: [{ jobId: "job_1", project: "ronda", name: "Release check", endedBlocked: true, decision: { questions: [{ question: "Ship the release?" }] } }, { jobId: "job_2", project: "ronda", name: "Done thing", endedBlocked: false }],
@@ -152,36 +168,99 @@ test("A9.1 every kind of entry Needs you holds is a decision: open questions, bl
   assert.deepEqual(decisionEntries(null), []);
 });
 
-function watchWorld(reads) {
-  const w = { calls: [], timers: [], reads: [...reads] };
-  w.watch = createDecisionWatch({
-    read: async () => w.reads.length > 1 ? w.reads.shift() : w.reads[0],
-    decision: (d) => w.calls.push(["decision", d.id, d.project, d.projectName]),
+test("A9.1 a stored question names the chat it was asked in (a click opens it), and when it was asked; a chat's question has no time", () => {
+  const [q, , chat, wait] = decisionEntries(NEEDS);
+  assert.equal(q.sessionId, "ses_parent");
+  assert.equal(q.at, 111);
+  assert.equal(chat.at, null);
+  assert.equal(wait.at, 5);
+});
+
+const BOOT = 1_000_000;
+const MIN_ = 60_000;
+const open = (id, at, over = {}) => ({ id, state: "open", project: "envie", askedAt: at, questions: [{ question: `${id}?` }], ...over });
+const needsOf = (...qs) => ({ questions: qs });
+
+function watchWorld(reads, over = {}) {
+  const w = { calls: [], timers: [], reads: [...reads], now: BOOT + 10 * MIN_ };
+  w.make = (extra = {}) => createDecisionWatch({
+    read: async () => { const r = w.reads.length > 1 ? w.reads.shift() : w.reads[0]; if (r instanceof Error) throw r; return r; },
+    decision: (d) => w.calls.push(["decision", d.id, d.project, d.projectName, d.sessionId]),
     withdraw: (id) => w.calls.push(["withdraw", id]),
     placeSession: async (sid) => (sid === "ses_1" ? "envie" : null),
     projectName: async (slug) => ({ envie: "Envie", ronda: "Ronda" })[slug] ?? null,
+    now: () => w.now, bootAt: BOOT,
     setTimer: (fn) => { const timer = { fn, unref() {} }; w.timers.push(timer); return timer; },
     warn: () => {},
+    ...over, ...extra,
   });
+  w.watch = w.make();
   w.fire = async () => { const timers = w.timers.splice(0); for (const t of timers) t.fn(); await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); };
   return w;
 }
 
-test("A9.1 what already waits at start-up pings nothing; a decision that appears later is announced with its project, one that goes away is withdrawn", async () => {
-  const w = watchWorld([{ questions: [{ id: "sq_1", state: "open", project: "envie", questions: [{ question: "Old?" }] }] }, { questions: [{ id: "sq_1", state: "open", project: "envie", questions: [{ question: "Old?" }] }, { id: "sq_2", state: "open", project: "ronda", questions: [{ question: "New?" }] }] }, { questions: [] }]);
+test("A9.1 what already waited at start-up pings nothing; one raised after the box started is announced with its project, one that goes away is withdrawn", async () => {
+  const old = open("sq_1", BOOT - 5 * MIN_);
+  const w = watchWorld([needsOf(old), needsOf(old, open("sq_2", BOOT + 5 * MIN_, { project: "ronda" })), needsOf()]);
   await w.watch.check();
   assert.deepEqual(w.calls, []);
+  w.now += MIN_;
   await w.watch.check();
-  assert.deepEqual(w.calls, [["decision", "question:sq_2", "ronda", "Ronda"]]);
+  assert.deepEqual(w.calls, [["decision", "question:sq_2", "ronda", "Ronda", null]]);
   await w.watch.check();
   assert.deepEqual(w.calls.slice(1), [["withdraw", "question:sq_1"], ["withdraw", "question:sq_2"]]);
 });
 
-test("A9.1 a chat's question is placed through its session; one the box can't place is a decision of no project", async () => {
+test("A9.1 a first read that FAILS is no start-up point: what is raised after the box started is still announced when a read finally works; what was already waiting is not", async () => {
+  const w = watchWorld([new Error("store down"), needsOf(open("old", BOOT - MIN_), open("raised-after-boot", BOOT + 2 * MIN_))]);
+  await w.watch.check();
+  assert.deepEqual(w.calls, [], "the failed read changed nothing");
+  w.now += 5 * MIN_;
+  await w.watch.check();
+  assert.deepEqual(w.calls.map((c) => c[1]), ["question:raised-after-boot"]);
+});
+
+test("A9.1 a PARTIAL first read (a source failed and read as empty) doesn't make old decisions new when the full read arrives", async () => {
+  const oldA = open("a", BOOT - 30 * MIN_), oldB = open("b", BOOT - 20 * MIN_);
+  const w = watchWorld([needsOf(oldA), needsOf(oldA, oldB, open("c", BOOT + 6 * MIN_))]);
+  await w.watch.check();
+  w.now += 2 * MIN_;
+  await w.watch.check();
+  assert.deepEqual(w.calls.map((c) => c[1]), ["question:c"], "b was waiting long before the first read: it is not announced now");
+});
+
+test("A9.1 an entry asked just before the last read that the read didn't hold yet (a stale answer) is still new", async () => {
+  const t0 = BOOT + 10 * MIN_;
+  const x = watchWorld([needsOf(), needsOf(open("late", t0 - 20_000))]);
+  await x.watch.check();
+  x.now += 5_000;
+  await x.watch.check();
+  assert.deepEqual(x.calls.map((c) => c[1]), ["question:late"]);
+  assert.ok(READ_LAG_MS >= 20_000);
+});
+
+test("A9.1 what was seen is kept in the store: a restart announces neither what waited nor what a partial read left out, but does announce what was raised while the box was down", async (t) => {
+  const store = seenStore(statusWorld(t).store.trackerHandle(), () => BOOT);
+  const chat = { chatQuestions: [{ id: "que_old", sessionId: "ses_1", question: "Which one?" }] };
+  const first = watchWorld([{ ...chat, ...needsOf(open("a", BOOT - MIN_)) }]);
+  first.watch = first.make({ store });
+  await first.watch.check(); // first ever read: only recorded
+  assert.deepEqual(first.calls, []);
+  // the box restarts later; a source fails during the first read after it (the chat's question is missing), then the full read comes
+  const second = watchWorld([needsOf(open("a", BOOT - MIN_)), { ...chat, ...needsOf(open("a", BOOT - MIN_), open("down", BOOT + 30 * MIN_)) }]);
+  second.now = BOOT + 60 * MIN_;
+  second.watch = second.make({ store, bootAt: BOOT + 50 * MIN_ });
+  await second.watch.check();
+  second.now += MIN_;
+  await second.watch.check();
+  assert.deepEqual(second.calls.map((c) => c[1]), ["question:down"], "raised while the box was down: announced; the chat's old question is not");
+});
+
+test("A9.1 a chat's question is placed through its session; one the box can't place is a decision of no project; it is new once there is a record of what was seen", async () => {
   const w = watchWorld([{}, { chatQuestions: [{ id: "que_a", sessionId: "ses_1", question: "A?" }, { id: "que_b", sessionId: "ses_x", question: "B?" }] }]);
   await w.watch.check();
   await w.watch.check();
-  assert.deepEqual(w.calls, [["decision", "que_a", "envie", "Envie"], ["decision", "que_b", null, null]]);
+  assert.deepEqual(w.calls, [["decision", "que_a", "envie", "Envie", "ses_1"], ["decision", "que_b", null, null, "ses_x"]]);
 });
 
 test("A9.1 hints are read once after a short quiet, and one that arrives while a read is out reads again", async () => {
@@ -199,9 +278,10 @@ test("A9.1 hints are read once after a short quiet, and one that arrives while a
 
 test("a read that fails is warned about and the next one goes on from what was known", async () => {
   const warned = [];
-  const reads = [{ questions: [{ id: "sq_1", state: "open", project: "envie", questions: [{ question: "Q?" }] }] }, new Error("store down"), { questions: [{ id: "sq_1", state: "open", project: "envie", questions: [{ question: "Q?" }] }, { id: "sq_2", state: "open", project: "envie", questions: [{ question: "R?" }] }] }];
+  const q = (id, at) => ({ id, state: "open", project: "envie", askedAt: at, questions: [{ question: "Q?" }] });
+  const reads = [{ questions: [q("sq_1", BOOT - MIN_)] }, new Error("store down"), { questions: [q("sq_1", BOOT - MIN_), q("sq_2", BOOT + MIN_)] }];
   const calls = [];
-  const watch = createDecisionWatch({ read: async () => { const r = reads.shift(); if (r instanceof Error) throw r; return r; }, decision: (d) => calls.push(d.id), withdraw: () => {}, warn: (...a) => warned.push(a.join(" ")) });
+  const watch = createDecisionWatch({ read: async () => { const r = reads.shift(); if (r instanceof Error) throw r; return r; }, decision: (d) => calls.push(d.id), withdraw: () => {}, bootAt: BOOT, now: () => BOOT + 5 * MIN_, warn: (...a) => warned.push(a.join(" ")) });
   await watch.check();
   await watch.check();
   assert.match(warned[0], /store down/);

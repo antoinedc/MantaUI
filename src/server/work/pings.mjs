@@ -1,16 +1,22 @@
 // The three pings (work modes S3; round 9 §3, docs/superpowers/specs/2026-12-18-work-modes-round-9.md). Nothing else pings.
 //
-//   decision   "<Project> needs you" · the question. Several of one project inside DECISION_WINDOW_MS are ONE ping: "<Project> · 2 decisions need you".
+//   decision   "<Project> needs you" · the question. The first decision of a project pings at once; the ones that follow inside DECISION_WINDOW_MS of a ping are held and sent as ONE ping:
+//              "<Project> · 2 decisions need you" (a lone follow-up is "<Project> needs you"). So a project pings at most once per window, and a blocked job never waits for its first ping.
 //   artifact   "Ready: <title>" · "<Project> · text to paste". Several of one request inside ARTIFACT_WINDOW_MS are ONE ping: "Ready: 6 files for <request>".
-//   failure    "<Project>: a check failed" · "<task> didn't finish. Nobody has picked it up." (the caller waits FAILURE_WAIT_MS first, and asks the store).
+//   failure    "<Project>: a check failed" · "<task> didn't finish. Nobody has picked it up." (the caller waits FAILURE_WAIT_MS first, and asks the store). Several of one project
+//              in one scan are ONE ping: "<Project> · 3 checks failed".
 //
-// A decision or an artifact is held until its window closes, so that "several" can be counted and so that one answered, opened or settled meanwhile never pings at all.
-// Nothing is sent while `viewing(project)` says the person is looking at that project, whenever the ping falls due. A ping already sent or dropped for an id is never sent again.
-// Pure: the clock, the timers, the sending and the presence are injected. A decision or artifact held when the box restarts is lost (the Home card and the Ready row stay).
+// An artifact is held until its window closes, so that "several" can be counted and so that one opened or dismissed meanwhile never pings at all; a decision that follows another waits
+// for the window to close for the same reason (answered or settled meanwhile = never sent).
+// While `viewing(project)` says the person is looking at that project, nothing for it is sent: it stays HELD and is looked at again every RECHECK_MS, and goes out the moment they
+// are not looking (unless it was answered, opened or picked up meanwhile). A ping already sent or dropped for an id is never sent again.
+// Pure: the clock, the timers, the sending and the presence are injected. What is held when the box restarts is lost (the Home card and the Ready row stay).
 
 export const DECISION_WINDOW_MS = 2 * 60_000;
 export const ARTIFACT_WINDOW_MS = 5 * 60_000;
 export const FAILURE_WAIT_MS = 10 * 60_000;
+/** A ping held back because the person is looking at its project is looked at again this often. */
+export const RECHECK_MS = 30_000;
 const HANDLED_KEEP_MS = 6 * 3_600_000;
 const BODY_LINES = 3;
 
@@ -30,6 +36,8 @@ export function artifactTitle(items, requestTitle) {
 export const artifactBody = (name, items) => (items.length === 1 && KIND_DETAIL[items[0].kind] ? `${name} · ${KIND_DETAIL[items[0].kind]}` : name);
 /** "Ronda: a check failed" · "<task> didn't finish. Nobody has picked it up." */
 export const failureWords = (name, title) => ({ title: `${name}: a check failed`, body: `${title} didn't finish. Nobody has picked it up.` });
+/** Several failures of one project: "Envie · 3 checks failed" · the first titles, then "Nobody has picked them up." */
+export const failuresWords = (name, titles) => ({ title: `${name} · ${titles.length} checks failed`, body: `${titles.slice(0, BODY_LINES).join("\n")}\nNobody has picked them up.` });
 
 /**
  * What a newly recorded artifact asks of the pings, or null when it asks nothing: only one made for the person (their request, or a delivery to them) and not already seen
@@ -50,31 +58,38 @@ export function artifactPingOf({ row, requestId = null, sessionId = null, forUse
  */
 export function createPings({ send, viewing = () => false, requestTitle = () => null, now = Date.now, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (t) => clearTimeout(t), log = () => {}, warn = console.warn }) {
   const handled = new Map(); // id → when it was sent, dropped or withdrawn: never pinged again
-  const decisions = new Map(); // project ("" = none) → { name, items: Map(id → item), timer }
+  const decisions = new Map(); // project ("" = none) → { name, items: Map(id → item), timer, windowEnd }: windowEnd is when the last ping went + DECISION_WINDOW_MS
   const artifacts = new Map(); // request key → { project, name, items: Map(id → item), timer }
+  const failureBatches = new Map(); // project ("" = none) → { name, items: Map(runId → item), timer }
 
-  const prune = () => { const t = now(); for (const [id, at] of handled) if (t - at > HANDLED_KEEP_MS) handled.delete(id); };
-  const keep = (list, id) => { handled.set(id, now()); list.items.delete(id); };
+  const prune = () => {
+    const t = now();
+    for (const [id, at] of handled) if (t - at > HANDLED_KEEP_MS) handled.delete(id);
+    for (const [key, d] of decisions) if (d.items.size === 0 && !d.timer && d.windowEnd <= t) decisions.delete(key);
+  };
   const emit = async (payload) => {
     try { await send(payload); } catch (e) { warn(`[pings] couldn't send the ${payload.kind} ping:`, e?.message ?? e); }
   };
   const seeing = (project) => { try { return project != null && viewing(project) === true; } catch { return false; } };
   const schedule = (fn, ms) => { const t = setTimer(fn, ms); t?.unref?.(); return t; };
+  const arm = (state, fn, ms) => { if (state.timer) clearTimer(state.timer); state.timer = schedule(() => { state.timer = null; void fn(); }, ms); };
+  const done = (items) => { for (const i of items) handled.set(i.id ?? i.runId, now()); };
 
-  async function flushDecisions(project) {
-    const batch = decisions.get(project);
-    if (!batch) return;
-    decisions.delete(project);
-    const items = [...batch.items.values()];
-    for (const i of items) handled.set(i.id, now());
+  async function flushDecisions(key) {
+    const state = decisions.get(key);
+    if (!state) return;
+    const items = [...state.items.values()];
     if (!items.length) return;
-    const proj = project || null;
-    if (seeing(proj)) { log(`[pings] decision project=${project || "-"} n=${items.length} suppressed=viewing`); return; }
+    const proj = key || null;
+    if (seeing(proj)) { log(`[pings] decision project=${key || "-"} n=${items.length} held=viewing`); arm(state, () => flushDecisions(key), RECHECK_MS); return; }
+    state.items.clear();
+    done(items);
+    state.windowEnd = now() + DECISION_WINDOW_MS; // (set before the send, so a decision arriving while it goes out is a follow-up)
     const one = items.length === 1 ? items[0] : null;
-    log(`[pings] decision project=${project || "-"} n=${items.length}`);
+    log(`[pings] decision project=${key || "-"} n=${items.length}`);
     await emit({
-      kind: "decision", title: decisionTitle(batch.name, items.length), body: items.slice(0, BODY_LINES).map((i) => i.text).join("\n"),
-      sessionId: one?.sessionId ?? null, tag: `decision-${project || "box"}`, project: proj, projectName: batch.name,
+      kind: "decision", title: decisionTitle(state.name, items.length), body: items.slice(0, BODY_LINES).map((i) => i.text).join("\n"),
+      sessionId: items[0].sessionId ?? null, tag: `decision-${key || "box"}`, project: proj, projectName: state.name,
       target: { kind: "decision", key: items[0].cardKey ?? null },
       ...(one?.extras ?? {}), // a lone ask keeps what it can be answered with from the notification (requestId, actions, answers)
     });
@@ -83,11 +98,17 @@ export function createPings({ send, viewing = () => false, requestTitle = () => 
   async function flushArtifacts(requestKey) {
     const batch = artifacts.get(requestKey);
     if (!batch) return;
+    const items = [];
+    for (const i of batch.items.values()) {
+      let ready = true;
+      try { ready = i.isReady() !== false; } catch { /* can't tell: announce it */ }
+      if (ready) items.push(i);
+      else { handled.set(i.id, now()); batch.items.delete(i.id); } // opened or dismissed meanwhile: nothing to announce
+    }
+    if (!items.length) { artifacts.delete(requestKey); return; }
+    if (seeing(batch.project)) { log(`[pings] artifact request=${requestKey} n=${items.length} held=viewing`); arm(batch, () => flushArtifacts(requestKey), RECHECK_MS); return; }
     artifacts.delete(requestKey);
-    const items = [...batch.items.values()].filter((i) => { try { return i.isReady() !== false; } catch { return true; } }); // opened or dismissed meanwhile: nothing to announce
-    for (const i of batch.items.values()) handled.set(i.id, now());
-    if (!items.length) return;
-    if (seeing(batch.project)) { log(`[pings] artifact request=${requestKey} n=${items.length} suppressed=viewing`); return; }
+    done(items);
     log(`[pings] artifact request=${requestKey} n=${items.length}`);
     await emit({
       kind: "artifact", title: artifactTitle(items, items.length > 1 ? requestTitle(requestKey) : null), body: artifactBody(batch.name, items),
@@ -96,33 +117,59 @@ export function createPings({ send, viewing = () => false, requestTitle = () => 
     });
   }
 
+  async function flushFailures(key) {
+    const batch = failureBatches.get(key);
+    if (!batch) return false;
+    const items = [];
+    for (const i of batch.items.values()) {
+      let open = true;
+      try { open = i.isOpen() !== false; } catch { /* can't tell: announce it */ }
+      if (open) items.push(i);
+      else { handled.set(i.runId, now()); batch.items.delete(i.runId); } // retried, asked about or picked up while it was held: nobody needs telling
+    }
+    if (!items.length) { failureBatches.delete(key); return false; }
+    if (seeing(key || null)) { log(`[pings] failure project=${key || "-"} n=${items.length} held=viewing`); arm(batch, () => flushFailures(key), RECHECK_MS); return false; }
+    failureBatches.delete(key);
+    done(items);
+    log(`[pings] failure project=${key || "-"} n=${items.length}`);
+    const first = items[0];
+    await emit({
+      kind: "failure", ...(items.length === 1 ? failureWords(batch.name, first.title) : failuresWords(batch.name, items.map((i) => i.title))), sessionId: null,
+      tag: items.length === 1 ? `failure-${first.runId}` : `failure-${key || "box"}-${first.runId}`, project: key || null, projectName: batch.name,
+      target: { kind: "failure", itemId: first.itemId, number: first.number, runId: first.runId },
+    });
+    return true;
+  }
+
   return {
     /**
-     * A decision now waits for the person. `id` is the ask's own id (idempotent: asked twice is one); `cardKey` is the Home card it opens;
-     * `extras` rides along only when it ends up the only decision of its ping.
+     * A decision now waits for the person. `id` is the ask's own id (idempotent: asked twice is one); `cardKey` is the Home card it opens; `sessionId` the chat it was asked in
+     * (where a click on the banner lands in the old shell and on the phone); `extras` rides along only when it ends up the only decision of its ping.
+     * The first decision of a project goes out at once; one that comes within DECISION_WINDOW_MS of a ping waits for the window to close, with the others.
      */
     decision({ id, project, projectName, text, sessionId = null, cardKey = null, extras = null }) {
       prune();
       if (typeof id !== "string" || !id || handled.has(id)) return false;
       const key = project || "";
-      let batch = decisions.get(key);
-      if (batch?.items.has(id)) return false;
-      if (!batch) {
-        batch = { name: projectName || "Manta", items: new Map(), timer: null };
-        decisions.set(key, batch);
-        batch.timer = schedule(() => void flushDecisions(key), DECISION_WINDOW_MS);
+      let state = decisions.get(key);
+      if (state?.items.has(id)) return false;
+      if (!state) { state = { name: projectName || "Manta", items: new Map(), timer: null, windowEnd: 0 }; decisions.set(key, state); }
+      state.items.set(id, { id, text: String(text ?? "").trim() || "A decision is waiting for you.", sessionId, cardKey, extras });
+      if (!state.timer) {
+        const wait = state.windowEnd - now();
+        if (wait > 0) arm(state, () => flushDecisions(key), wait);
+        else void flushDecisions(key);
       }
-      batch.items.set(id, { id, text: String(text ?? "").trim() || "A decision is waiting for you.", sessionId, cardKey, extras });
       return true;
     },
-    /** The ask was answered, dismissed, settled or went away: it never pings (and an empty batch drops its timer). */
+    /** The ask was answered, dismissed, settled or went away: it never pings (and a project with nothing held drops its timer). */
     withdraw(id) {
-      for (const [key, batch] of decisions) {
-        if (!batch.items.has(id)) continue;
-        keep(batch, id);
-        if (batch.items.size === 0) { clearTimer(batch.timer); decisions.delete(key); }
+      for (const state of decisions.values()) {
+        if (!state.items.has(id)) continue;
+        state.items.delete(id);
+        if (state.items.size === 0 && state.timer) { clearTimer(state.timer); state.timer = null; }
       }
-      if (!handled.has(id)) handled.set(id, now());
+      handled.set(id, now());
     },
     /** An artifact for the person was recorded (the caller sends only those that are for them and unseen). `isReady()` says whether it still waits unopened when the ping falls due. */
     artifact({ id, project, projectName, requestKey, title, kind, isReady = () => true }) {
@@ -133,24 +180,35 @@ export function createPings({ send, viewing = () => false, requestTitle = () => 
       if (!batch) {
         batch = { project: project || null, name: projectName || project || "Manta", items: new Map(), timer: null };
         artifacts.set(requestKey, batch);
-        batch.timer = schedule(() => void flushArtifacts(requestKey), ARTIFACT_WINDOW_MS);
+        arm(batch, () => flushArtifacts(requestKey), ARTIFACT_WINDOW_MS);
       }
       batch.items.set(id, { id, title: String(title ?? "").trim() || "A new file", kind, isReady });
       return true;
     },
-    /** A failure nobody picked up for FAILURE_WAIT_MS (the caller checked): sent now, once per run. */
-    async failure({ runId, project, projectName, title, itemId = null, number = null }) {
+    /**
+     * Failures nobody picked up for FAILURE_WAIT_MS (the caller checked), of ONE project, from one scan: one ping, once per run. `runs[].isOpen()` says whether each is still
+     * unpicked when it goes out (it may be held while the person looks at the project). Returns whether a ping went out now.
+     */
+    async failures({ project, projectName, runs }) {
       prune();
-      if (typeof runId !== "string" || !runId || handled.has(runId)) return false;
-      handled.set(runId, now());
-      if (seeing(project ?? null)) { log(`[pings] failure run=${runId} suppressed=viewing`); return false; }
-      log(`[pings] failure run=${runId} project=${project ?? "-"}`);
-      const words = failureWords(projectName || project || "Manta", String(title ?? "").trim() || "A task");
-      await emit({ kind: "failure", ...words, sessionId: null, tag: `failure-${runId}`, project: project ?? null, projectName: projectName || project || null, target: { kind: "failure", itemId, number, runId } });
-      return true;
+      const key = project ?? "";
+      let batch = failureBatches.get(key);
+      for (const r of runs) {
+        if (typeof r?.runId !== "string" || !r.runId || handled.has(r.runId) || batch?.items.has(r.runId)) continue;
+        if (!batch) { batch = { name: projectName || project || "Manta", items: new Map(), timer: null }; failureBatches.set(key, batch); }
+        batch.items.set(r.runId, { runId: r.runId, title: String(r.title ?? "").trim() || "A task", itemId: r.itemId ?? null, number: r.number ?? null, isOpen: r.isOpen ?? (() => true) });
+      }
+      if (!batch || batch.timer) return false; // (a held batch is looked at by its own timer)
+      return flushFailures(key);
     },
     /** What is held (test hook). */
-    held() { return { decisions: [...decisions.values()].reduce((n, b) => n + b.items.size, 0), artifacts: [...artifacts.values()].reduce((n, b) => n + b.items.size, 0) }; },
-    stop() { for (const b of decisions.values()) clearTimer(b.timer); for (const b of artifacts.values()) clearTimer(b.timer); decisions.clear(); artifacts.clear(); handled.clear(); },
+    held() {
+      const n = (m) => [...m.values()].reduce((c, b) => c + b.items.size, 0);
+      return { decisions: n(decisions), artifacts: n(artifacts), failures: n(failureBatches) };
+    },
+    stop() {
+      for (const m of [decisions, artifacts, failureBatches]) { for (const b of m.values()) if (b.timer) clearTimer(b.timer); m.clear(); }
+      handled.clear();
+    },
   };
 }

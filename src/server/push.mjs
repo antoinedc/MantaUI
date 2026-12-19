@@ -6,8 +6,8 @@
 // up after 10 minutes. The rules (grouping windows, the 10-minute wait, no ping
 // while that project is on screen) are src/server/work/pings.mjs; this file
 // routes what they decide. From the opencode event stream only
-//   - permission.asked / question.asked  → a DECISION candidate (held for the
-//     grouping window by pings.mjs, then one ping per project)
+//   - permission.asked / question.asked  → a DECISION candidate (the first of a
+//     project pings at once; follow-ups inside the window are grouped by pings.mjs)
 // remain. "Claude is done" (session.idle) and per-session errors no longer ping
 // at all; a failed run pings through the failure rule. Everything else —
 // the `notify` tool, reminders, system notices — still goes through fireNotify.
@@ -207,12 +207,18 @@ export function setDesktopPresence({ idleSeconds, lockedSeconds, project } = {},
   return _desktop;
 }
 
+/** Input within this long ago counts as "looking": a project left on screen while the person is away from the keyboard is not being looked at. */
+export const LOOKING_IDLE_MS = 2 * 60_000;
+
 /**
- * Is the person looking at this project? The desk is present (not away, not gone) and its beacon says that project is on screen. A ping for it is not sent
- * (S3): the card, the row and the task are already in front of them.
+ * Is the person looking at this project? The desk is present (not away, not gone), its beacon says that project is on screen, and there was input in the last
+ * LOOKING_IDLE_MS (idle as of the beat, plus the time since) with the screen not locked. A ping for it waits (S3): the card, the row and the task are already in
+ * front of them. Not looking, it goes out.
  */
 export function isViewingProject(project, now = Date.now()) {
-  return typeof project === "string" && project !== "" && desktopState(_desktop, now) === "present" && _desktop.project === project;
+  if (typeof project !== "string" || project === "" || desktopState(_desktop, now) !== "present" || _desktop.project !== project) return false;
+  if (_desktop.lockedSeconds != null) return false;
+  return _desktop.idleSeconds * 1000 + Math.max(0, now - _desktop.lastSeen) < LOOKING_IDLE_MS;
 }
 
 export function getDesktopPresence() {
@@ -652,8 +658,8 @@ export const pingDecision = (decision) => _pings.decision(decision);
 export const pingWithdraw = (id) => _pings.withdraw(id);
 /** An artifact for the person was recorded. */
 export const pingArtifact = (artifact) => _pings.artifact(artifact);
-/** A failure nobody picked up for 10 minutes. */
-export const pingFailure = (failure) => _pings.failure(failure);
+/** Failures of one project nobody picked up for 10 minutes (one scan's): one ping. */
+export const pingFailures = (failures) => _pings.failures(failures);
 /** Test hook: what the pings hold. */
 export const _pingsHeld = () => _pings.held();
 
@@ -933,7 +939,7 @@ export async function firePush(evt) {
       return;
     }
 
-    // A decision: held for the grouping window with the project's others, then ONE ping
+    // A decision: the project's first pings at once, follow-ups are grouped (pings.mjs); the ping is
     // routed across devices (desktop / mobile / escalation) by dispatchNotification.
     const placed = await resolveProject(sid);
     const workspace = typeof label === "string" ? label.split(" / ")[0] : "";

@@ -121,7 +121,10 @@ for (const j of runs) {
   const project = j.projectKey ?? (itemId ? h.get("SELECT project_slug FROM item WHERE id=?", itemId)?.project_slug : null) ?? null;
   failures.push({ at: horizon, run: j.id, project });
 }
-for (const f of failures) when(f.at, (pings) => pings.failure({ runId: f.run, project: f.project, projectName: f.project ?? "Manta", title: "A task" }));
+// the scan runs every minute: a project's failures that fall due in the same minute are one scan's, and one ping
+const scans = new Map();
+for (const f of failures) { const k = `${f.project}|${Math.ceil(f.at / 60_000)}`; scans.set(k, [...(scans.get(k) ?? []), f]); }
+for (const [, list] of scans) when(Math.ceil(list[0].at / 60_000) * 60_000, (pings) => pings.failures({ project: list[0].project, projectName: list[0].project ?? "Manta", runs: list.map((f) => ({ runId: f.run, title: "A task" })) }));
 
 // ---- artifacts as the W2 backfill reads them (floor: only sessions the store knows; ceiling: every other session placed too)
 async function artifactInputs(placeAll) {

@@ -5,11 +5,12 @@ Read this on demand: push, desktop presence, notification routing. Moved out of 
 ## Web Push notifications (`src/server/push.mjs`)
 
 **Work modes S3 (round 9 §3) changed what pings.** Only three things ping, decided by `src/server/work/pings.mjs` and routed here: a **decision** that needs the person
-(held 2 min with the project's others, then "<Project> needs you" / "<Project> · N decisions need you"), an **artifact** they asked for (held 5 min per request: "Ready: …"),
-and a **failure** nobody picked up 10 min after it ("<Project>: a check failed"). "Session done" (`session.idle`) and per-session errors no longer ping at all; `permission.asked` /
+(the project's first pings at once, "<Project> needs you"; ones that follow within 2 min of a ping are one ping, "<Project> · N decisions need you"), an **artifact** they asked for
+(held 5 min per request: "Ready: …"), and a **failure** nobody picked up 10 min after it ("<Project>: a check failed"; several of a project in one scan: "<Project> · N checks failed"). "Session done" (`session.idle`) and per-session errors no longer ping at all; `permission.asked` /
 `question.asked` are decision candidates (`firePush` hands them to `pingDecision`), and the Needs-you read feeds the rest (`work/pingReads.mjs`). The three kinds take the
 informational ladder below (desktop first, phone when away); only an urgent `notify` is blocking. `fireNotify` (the `notify` tool, reminders, system notices) is unchanged. Nothing is
-sent while the presence beacon's `project` is that project and the desk is `present` (`isViewingProject`). Mobile gets native push (APNs via the gateway) for what it sent.
+sent while the person is LOOKING at the project (`isViewingProject`: the beacon's `project` is it, the desk is `present`, input within the last 2 min, screen not locked): the ping is
+HELD and looked at again every 30 s, and goes out when they stop looking (unless answered, opened or picked up meanwhile). Mobile gets native push (APNs via the gateway) for what it sent.
 Replay of the rules over real data: `scripts/work-modes/ping-replay.mjs`.
 
 - **A decision candidate's session is resolved by `buildSessionLabel(projects, sid)`** over `tmux.listProjects()` (`workspace / session-name`). The lookup
