@@ -4,7 +4,7 @@
 // frame the read settles.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, useLayoutEffect } from "react";
 import { mount, type Harness } from "../testHarness";
 import { DelayedLoader, LOADER_DELAY_MS } from "./DelayedLoader";
 
@@ -41,6 +41,28 @@ describe("DelayedLoader", () => {
     expect(h.container.querySelector('[role="status"] [aria-label="Loading"]')).not.toBeNull();
     h.rerender(<DelayedLoader pending={false} />);
     expect(loader()).toBeNull();
+  });
+
+  it("never paints the loader for a read that has settled, not even for one commit", () => {
+    vi.useFakeTimers();
+    const painted: boolean[] = [];
+    // a layout effect runs after the DOM is committed and before the passive effects that tidy the hook's own state: it sees what the frame would show
+    function Spy({ pending }: { pending: boolean }) {
+      useLayoutEffect(() => {
+        painted.push(document.querySelector(".manta-loader") != null);
+      });
+      return (
+        <>
+          <DelayedLoader pending={pending} />
+          <i />
+        </>
+      );
+    }
+    h = mount(<Spy pending />);
+    tick(400);
+    painted.length = 0;
+    h.rerender(<Spy pending={false} />);
+    expect(painted).toEqual([false]);
   });
 
   it("starts the 300 ms again for the next read", () => {

@@ -65,8 +65,12 @@ describe("demoWork", () => {
     const off = demoWorkApi.onArtifactsChanged(heard);
     const before = (await demoWorkApi.artifactsReady({ project: "ronda" })).rows;
     expect(before.map((r) => r.id)).toContain("art_r1");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
     const first = await demoWorkApi.artifactsSeen({ id: "art_r1" });
+    vi.setSystemTime(2_000_000); // a later press of the same action: the first time stays
     const again = await demoWorkApi.artifactsSeen({ id: "art_r1" });
+    vi.useRealTimers();
     expect(first.row.seenAt).toBeTruthy();
     expect(again.row.seenAt).toBe(first.row.seenAt);
     expect((await demoWorkApi.artifactsReady({ project: "ronda" })).rows.map((r) => r.id)).not.toContain("art_r1");

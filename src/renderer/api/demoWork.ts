@@ -8,6 +8,7 @@
 // It serves the reads in EVERY demo state: nothing calls them unless the work-modes switch is on, so no other baseline moves.
 
 import { DEMO_T0 } from "./demoFixture.js";
+import { nowMs } from "../clock.js";
 import { statusOf } from "../../server/work/statusRule.mjs";
 import type { Api } from "../../shared/api.js";
 import type {
@@ -252,7 +253,7 @@ const artifactsAll = async (input?: ArtifactsAllInput): Promise<ArtifactsAll> =>
 const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }): Promise<ArtifactGet> => {
   const a = bySeed.get(id);
   if (!a) throw new Error("Artifact not found");
-  if (markSeen) readyState.set(id, { ...readyState.get(id), seenAt: NOW });
+  if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
   const expired = a.availability === "expired";
   return { row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available",
     context: { state: "fallback", text: expired ? "The hosted link has expired." : `${a.agentName ?? "An agent"} made this for ${nameOf(a.project)}.`, writtenAt: null, stale: false } };
@@ -270,7 +271,7 @@ const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => 
 
 export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
   workCounts, workHome, workProject, workActivity, workItem, workLooked, needsContext, artifactsReady, artifactsAll, artifactsGet,
-  artifactsSeen: async ({ id }) => write(id, { seenAt: NOW }),
-  artifactsDismiss: async ({ id }) => write(id, { dismissedAt: NOW }),
+  artifactsSeen: async ({ id }) => write(id, { seenAt: nowMs() }),
+  artifactsDismiss: async ({ id }) => write(id, { dismissedAt: nowMs() }),
   onWorkChanged: subscribe(workHeard), onArtifactsChanged: subscribe(artifactsHeard), onNeedsContext: subscribe(contextHeard),
 };
