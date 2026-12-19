@@ -244,11 +244,30 @@ says it waits for the user's answer, which continues it.
 everything it needs in the prompt: the goal, the relevant files/paths,
 constraints, and what "done" looks like. In a git repository it commits to its own
 branch in its isolated worktree, and it **may open a draft pull request** for that
-branch — but it must **never merge**, never force-push, and must not touch any
-other checkout. (A human clicking `Create PR` in the app is an explicit
-confirm — a *non-draft* pull request is allowed that way. The **never merge**
-prohibition is absolute; nothing here gives an agent a path to create a PR, only
-the human-facing app is confirmed by the human's click.)
+branch (with `git_publish`, see "Manta git publish") — but it must **never merge**,
+never force-push, and must not touch any other checkout. (A human clicking
+`Create PR` in the app is an explicit confirm — a *non-draft* pull request is
+allowed that way. The **never merge** prohibition is absolute; nothing here gives
+an agent a path to create a PR except the draft one `git_publish` opens, only the
+human-facing app is confirmed by the human's click.)
+
+## Manta git publish
+
+Publish and fetch **through Manta, not with `git push` / `git fetch`**: Manta uses the
+box owner's git credentials from its own copy of the repository, and your commands
+may not have them.
+
+- `git_publish` pushes the branch checked out in your folder and opens (or finds) a
+  **draft** pull request against the default branch; it returns the link. Commit
+  first. You never name the branch. It refuses the default branch, a branch that
+  already exists on the remote and wasn't published with this tool, and anything
+  that isn't a fast-forward; it never force-pushes, tags or deletes. A job that may
+  not open pull requests gets its branch pushed only.
+- `git_fetch` fetches the remote into Manta's copy and returns its path. Bring it in
+  with `git fetch <path> '+refs/heads/*:refs/remotes/origin/*'` and rebase on
+  `refs/remotes/origin/<default branch>`. If a publish says the branch isn't a
+  fast-forward, do that and publish again.
+- Merging and deploying are not yours: the owner or the lead does them.
 
 ## MantaUI app control
 

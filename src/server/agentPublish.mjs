@@ -1,0 +1,282 @@
+// agentPublish.mjs — an agent publishes and fetches THROUGH MANTA (agent-isolation spec 2026-12-17, FR-015 / FR-016, US-7).
+//
+// Agent work runs as the box owner today and will run without the owner's git credentials once isolation is on (PRs B and C), so a push
+// can't be done by the agent. Instead Manta does it, from a Manta-owned bare copy of the project's repository (never inside the folder the
+// agent can write), under fixed rules:
+//   - the branch is the session's CURRENT branch, read from the session's folder, never from the tool's input;
+//   - it isn't the remote's default branch;
+//   - it is new on the remote, or this route created it for this project earlier (the allow-list, recorded in `store`);
+//   - the push is a fast-forward and there is something new;
+//   - never a force, a tag or a deletion;
+//   - the pull request it opens is a DRAFT, and only when the job may open pull requests.
+// Fetch is the other half: Manta fetches the remote into the copy with the owner's credentials; the agent then fetches from the copy's
+// path, which needs no credential.
+//
+// The copy shares objects with the project's repository (`objects/info/alternates`): no full clone, the box disk is the first limit.
+// Every git command goes through the injected `git` runner (hardened: gitExec.mjs), and none runs with the agent's repository as its
+// working directory except the reads that name the session's folder.
+//
+// createAgentPublisher(deps) → { publish({ sessionID, title?, body? }), fetch({ sessionID }) }
+//   deps: git(args, { timeoutMs?, env? }) → { stdout }, copiesDir, store { read() → state, write(state) },
+//         sessionDirectory(sessionID) → dir | null, jobAllowsPr(sessionID) → boolean (default: yes),
+//         forge { findOpenPullRequest(target, head), createPullRequest(target, input) } (repo-addressed, forge/index.mjs),
+//         realpath?, now?, log?
+// Every outcome is `{ ok: true, … }` or `{ ok: false, error, message }`; a refusal never throws.
+
+import { createHash } from "node:crypto";
+import { mkdir, realpath as fsRealpath, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { createMutex } from "./jsonStore.mjs";
+import { normalizeRemote } from "./knowledge/identity.mjs";
+
+const NET_TIMEOUT_MS = 120_000;
+const NET_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: "0" });
+const OUTCOME_CAP = 200; // refusals and outcomes kept for the weekly count; the oldest go first
+const emptyState = () => ({ version: 1, projects: {}, outcomes: [] });
+
+// what the agent is told, in the order of §7.2's error table; each says what to do next
+const MESSAGES = Object.freeze({
+  not_a_git_project: "This session's folder isn't a git repository, so there is nothing to publish.",
+  detached_head: "The session's folder is on a detached HEAD. Check out a work branch (git switch -c <name>) and commit there first.",
+  default_branch: (b) => `Manta won't push ${b}: agents can only push branches they created. Publish a new work branch instead.`,
+  branch_not_owned: (b) => `Manta won't push ${b}: agents can only push branches they created. Publish a new work branch instead.`,
+  not_fast_forward: (b) => `${b} on the remote has commits this branch doesn't contain. Fetch through Manta (git_fetch), rebase on it, then publish again. Manta never force-pushes.`,
+  nothing_to_publish: (b) => `Nothing to publish: ${b} has no commits the remote doesn't already have. Commit your work first.`,
+  no_remote: "This project has no remote Manta can publish to.",
+  remote_changed: "This project's remote now points at a different repository than the one Manta published to before. Manta won't publish there; the owner decides.",
+  push_failed: (_b, detail) => `The push failed: ${detail}`,
+  pr_failed: (b, detail) => `Pushed ${b}, but the draft pull request couldn't be opened: ${detail}`,
+  fetch_failed: (_b, detail) => `Manta couldn't fetch the remote: ${detail}`,
+});
+const messageFor = (code, branch, detail) => {
+  const m = MESSAGES[code];
+  return typeof m === "function" ? m(branch, detail) : m;
+};
+
+/** git's own output with any credential written into an address removed (`https://user:token@host` → `https://host`). */
+export function scrubCredentials(text) {
+  return String(text ?? "").replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1");
+}
+
+const lastLines = (e) => scrubCredentials(String(e?.message ?? e)).split("\n").map((l) => l.trim()).filter(Boolean).slice(-3).join(" ").slice(0, 400);
+
+/** A remote address Manta will use: a forge-style https/ssh/git address, `user@host:path`, or an absolute local path. Never an option or a `helper::` transport. */
+export function isSafeRemoteUrl(url) {
+  if (typeof url !== "string") return false;
+  const u = url.trim();
+  if (!u || u.startsWith("-") || u.includes("::") || /[\r\n\0]/.test(u)) return false;
+  if (u.startsWith("/")) return true;
+  return /^(https?|ssh|git):\/\//i.test(u) || /^[^@\s/]+@[^:\s/]+:(?!\/\/)\S+$/.test(u);
+}
+
+const canonicalIdOf = (url) => normalizeRemote(url)?.id ?? `url:${url}`;
+const keyOf = (commonDir) => createHash("sha256").update(commonDir).digest("hex").slice(0, 16);
+
+export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, jobAllowsPr = async () => true, forge, realpath = fsRealpath, now = Date.now, log = console.warn } = {}) {
+  if (!git || !copiesDir || !store || !sessionDirectory || !forge) throw new Error("createAgentPublisher: git, copiesDir, store, sessionDirectory and forge are required");
+  const locks = new Map();
+  const serial = (key, fn) => {
+    let m = locks.get(key);
+    if (!m) locks.set(key, (m = createMutex()));
+    return m.runExclusive(fn);
+  };
+  const out = async (args, opts) => String((await git(args, opts))?.stdout ?? "").trim();
+  const fail = (error, branch, detail) => ({ ok: false, error, message: messageFor(error, branch, detail) });
+
+  async function record(entry) {
+    try {
+      const state = (await store.read()) ?? emptyState();
+      state.outcomes = [...(state.outcomes ?? []), { at: now(), ...entry }].slice(-OUTCOME_CAP);
+      await store.write(state);
+    } catch (e) {
+      // the count is for the owner's weekly look, never a reason to turn a finished push into a failure
+      log("[agent-publish] couldn't record an outcome:", e?.message ?? e);
+    }
+  }
+
+  /** The project a session works in: its git folder, remote, the Manta-owned copy. A refusal is returned, not thrown. */
+  async function resolve(sessionID) {
+    const dir = typeof sessionID === "string" && sessionID ? await sessionDirectory(sessionID) : null;
+    if (!dir) return { refusal: fail("not_a_git_project") };
+    let commonDir;
+    try {
+      commonDir = await realpath(await out(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    } catch {
+      return { refusal: fail("not_a_git_project") };
+    }
+    let remoteUrl = "";
+    try {
+      remoteUrl = await out(["-C", dir, "remote", "get-url", "origin"]);
+    } catch {
+      /* no origin */
+    }
+    if (!remoteUrl || !isSafeRemoteUrl(remoteUrl)) return { refusal: fail("no_remote") };
+    return { dir, commonDir, remoteUrl, key: keyOf(commonDir), canonicalId: canonicalIdOf(remoteUrl), copy: join(copiesDir, `${keyOf(commonDir)}.git`) };
+  }
+
+  /** The bare copy, created on first use, its objects shared with the project's repository, its remote the project's current one. */
+  async function ensureCopy(ctx) {
+    await mkdir(copiesDir, { recursive: true, mode: 0o700 });
+    if (!existsSync(join(ctx.copy, "HEAD"))) await git(["init", "--bare", "--quiet", ctx.copy]);
+    await mkdir(join(ctx.copy, "objects", "info"), { recursive: true });
+    await writeFile(join(ctx.copy, "objects", "info", "alternates"), `${join(ctx.commonDir, "objects")}\n`);
+    const cfg = (k, v) => git(["--git-dir", ctx.copy, "config", k, v]);
+    await cfg("remote.origin.url", ctx.remoteUrl);
+    await cfg("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*");
+    await cfg("gc.auto", "0"); // a repack here would copy the shared objects into the copy
+    await cfg("maintenance.auto", "false");
+  }
+
+  /** Refuses (returns the refusal) when the project's remote is not the repository Manta first published to. Records the first. */
+  async function checkRemote(ctx) {
+    const state = (await store.read()) ?? emptyState();
+    const known = state.projects?.[ctx.key];
+    if (known && known.canonicalId !== ctx.canonicalId) return fail("remote_changed");
+    if (!known) {
+      state.projects = { ...(state.projects ?? {}), [ctx.key]: { canonicalId: ctx.canonicalId, owned: {} } };
+      await store.write(state);
+    }
+    return null;
+  }
+
+  const gitCopy = (ctx, args, opts) => out(["--git-dir", ctx.copy, ...args], opts);
+  const net = { timeoutMs: NET_TIMEOUT_MS, env: NET_ENV };
+
+  /** `{ defaultBranch, remoteSha }` as the remote says now (one ls-remote), or throws. */
+  async function remoteFacts(ctx, branch) {
+    const text = await gitCopy(ctx, ["ls-remote", "--symref", "origin", "HEAD", `refs/heads/${branch}`], net);
+    let defaultBranch = null;
+    let remoteSha = null;
+    for (const line of text.split("\n")) {
+      const sym = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/.exec(line);
+      if (sym) defaultBranch = sym[1];
+      const ref = /^([0-9a-f]{40,64})\s+refs\/heads\/(\S+)$/.exec(line);
+      if (ref && ref[2] === branch) remoteSha = ref[1];
+    }
+    return { defaultBranch, remoteSha };
+  }
+
+  async function publishLocked({ sessionID, title, body }) {
+    const ctx = await resolve(sessionID);
+    if (ctx.refusal) return { result: ctx.refusal };
+    let branch = "";
+    try {
+      branch = await out(["-C", ctx.dir, "branch", "--show-current"]);
+    } catch {
+      return { result: fail("not_a_git_project") };
+    }
+    if (!branch) return { result: fail("detached_head") };
+    const remoteRefusal = await checkRemote(ctx);
+    if (remoteRefusal) return { result: remoteRefusal, branch };
+    await ensureCopy(ctx);
+
+    let facts;
+    try {
+      facts = await remoteFacts(ctx, branch);
+    } catch (e) {
+      return { result: fail("fetch_failed", branch, lastLines(e)), branch };
+    }
+    const { defaultBranch, remoteSha } = facts;
+    if (!defaultBranch) return { result: fail("no_remote", branch), branch };
+    if (branch === defaultBranch) return { result: fail("default_branch", branch), branch };
+    const state = (await store.read()) ?? emptyState();
+    const owned = state.projects?.[ctx.key]?.owned ?? {};
+    if (remoteSha && !owned[branch]) return { result: fail("branch_not_owned", branch), branch };
+
+    // the commit to publish: the branch's tip as the agent's repository has it, taken into the copy
+    const agentRef = `refs/agent/${branch}`;
+    let sha;
+    try {
+      await gitCopy(ctx, ["fetch", "--no-tags", "--quiet", ctx.commonDir, `+refs/heads/${branch}:${agentRef}`]);
+      sha = await gitCopy(ctx, ["rev-parse", "--verify", agentRef]);
+    } catch (e) {
+      return { result: fail("not_a_git_project", branch, lastLines(e)), branch };
+    }
+    try {
+      if (remoteSha) {
+        if (remoteSha === sha) return { result: fail("nothing_to_publish", branch), branch };
+        // (whether it is a fast-forward is the remote's call below: a push without `+` is refused otherwise)
+      } else {
+        await gitCopy(ctx, ["fetch", "--no-tags", "--quiet", "origin", `+refs/heads/${defaultBranch}:refs/remotes/origin/${defaultBranch}`], net);
+        const ahead = Number(await gitCopy(ctx, ["rev-list", "--count", sha, `^refs/remotes/origin/${defaultBranch}`]));
+        if (!(ahead > 0)) return { result: fail("nothing_to_publish", branch), branch };
+      }
+    } catch (e) {
+      return { result: fail("fetch_failed", branch, lastLines(e)), branch };
+    }
+
+    try {
+      // `<sha>:refs/heads/<branch>` with no `+`: the remote refuses anything that is not a fast-forward
+      await gitCopy(ctx, ["push", "--quiet", "origin", `${sha}:refs/heads/${branch}`], net);
+    } catch (e) {
+      const detail = lastLines(e);
+      return { result: /non-fast-forward|fetch first|\(rejected\)|! \[rejected\]/i.test(String(e?.message ?? e)) ? fail("not_fast_forward", branch) : fail("push_failed", branch, detail), branch };
+    }
+    const latest = (await store.read()) ?? emptyState();
+    latest.projects = { ...(latest.projects ?? {}), [ctx.key]: { ...(latest.projects?.[ctx.key] ?? { canonicalId: ctx.canonicalId }), owned: { ...(latest.projects?.[ctx.key]?.owned ?? {}), [branch]: { sha, at: now() } } } };
+    await store.write(latest);
+    await gitCopy(ctx, ["update-ref", "-d", agentRef]).catch((e) => log("[agent-publish] couldn't drop the temporary ref:", e?.message ?? e));
+
+    const base = { ok: true, branch, pushed: true };
+    if (!(await jobAllowsPr(sessionID))) {
+      return { result: { ...base, pr: null, note: "pr_not_allowed", message: `Pushed ${branch}. This job may not open pull requests; the lead or you decide what ships.` }, branch };
+    }
+    const target = { remoteUrl: ctx.remoteUrl };
+    const found = await forge.findOpenPullRequest(target, branch);
+    if (!found.ok && (found.error === "not_connected" || found.error === "no_forge")) {
+      return { result: { ...base, pr: null, note: found.error === "no_forge" ? "no_forge" : "no_forge_signin", message: `Pushed ${branch}. ${found.message}` }, branch };
+    }
+    if (!found.ok) return { result: fail("pr_failed", branch, found.message), branch };
+    let pr = found.pr;
+    if (!pr) {
+      let subject = title;
+      if (!subject) subject = await gitCopy(ctx, ["log", "-1", "--format=%s", sha]).catch(() => branch);
+      const created = await forge.createPullRequest(target, { title: subject || branch, head: branch, base: defaultBranch, body: typeof body === "string" ? body : "", draft: true });
+      if (!created.ok) return { result: fail("pr_failed", branch, created.message), branch };
+      pr = created.pr;
+    }
+    return { result: { ...base, pr: { url: pr.url, number: pr.number, draft: pr.draft !== false } }, branch };
+  }
+
+  async function run(kind, sessionID, fn) {
+    let key = "none";
+    let branch = null;
+    let result;
+    try {
+      const ctx = await resolve(sessionID);
+      key = ctx.key ?? "none";
+      const done = await serial(key, () => fn());
+      result = done.result;
+      branch = done.branch ?? null;
+    } catch (e) {
+      log(`[agent-${kind}] failed:`, e?.message ?? e);
+      result = fail(kind === "publish" ? "push_failed" : "fetch_failed", null, lastLines(e));
+    }
+    await record({ sessionID, project: key, kind, branch, result: result.ok ? "ok" : result.error });
+    return result;
+  }
+
+  async function fetchRemote({ sessionID }) {
+    const ctx = await resolve(sessionID);
+    if (ctx.refusal) return { result: ctx.refusal };
+    const remoteRefusal = await checkRemote(ctx);
+    if (remoteRefusal) return { result: remoteRefusal };
+    await ensureCopy(ctx);
+    const heads = async () => Object.fromEntries((await gitCopy(ctx, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"])).split("\n").filter(Boolean).map((l) => l.split(" ")));
+    const before = await heads();
+    try {
+      await gitCopy(ctx, ["fetch", "--no-tags", "--quiet", "--prune", "origin", "+refs/heads/*:refs/heads/*"], net);
+    } catch (e) {
+      return { result: fail("fetch_failed", null, lastLines(e)) };
+    }
+    const after = await heads();
+    const updated = Object.keys(after).filter((r) => before[r] !== after[r]).sort();
+    return { result: { ok: true, copyPath: ctx.copy, updated } };
+  }
+
+  return {
+    publish: ({ sessionID, title, body }) => run("publish", sessionID, () => publishLocked({ sessionID, title, body })),
+    fetch: ({ sessionID }) => run("fetch", sessionID, () => fetchRemote({ sessionID })),
+  };
+}

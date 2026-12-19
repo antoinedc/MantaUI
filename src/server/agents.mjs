@@ -24,6 +24,7 @@ import { draftHash, differingFiles } from "./agentTrials.mjs";
 import { modelNamedIn } from "./agentModelNames.mjs";
 import { TOOL_SCOPE } from "./toolScopes.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 import { DAY as CHECKUP_DAY, taskCounts, median, repeatedSentences, brokenReferenceCandidates, agentNeedsLook, renderFactSheet, factHighlights } from "./agentCheckup.mjs";
 import { reviewScripts, reviewRoutineChange } from "./agentScriptReview.mjs";
 import { checkSkillOps, planSkills, existingSkillsOf, checkSkillSearch, checkSkillSearchFacts, parseSourceMd, SKILL_SEARCH_MISSING } from "./agentSkills.mjs";
@@ -295,13 +296,13 @@ const BRANCH_CHECK_CONCURRENCY = 2; // git calls in flight at once, box-wide (ea
 
 const gitExitCode = (args) =>
   new Promise((resolve) => {
-    execFile("git", args, { timeout: BRANCH_CHECK_MS }, (err) => resolve(!err ? 0 : typeof err.code === "number" ? err.code : "error"));
+    execFile("git", hardenGitArgs(args), { timeout: BRANCH_CHECK_MS }, (err) => resolve(!err ? 0 : typeof err.code === "number" ? err.code : "error"));
   });
 
 /** One git call's trimmed stdout, or null when it failed or was too slow. `env` is added to the process's own. */
 const gitStdout = (args, env = {}) =>
   new Promise((resolve) => {
-    execFile("git", args, { timeout: BRANCH_CHECK_MS, env: { ...process.env, ...env } }, (err, stdout) => resolve(err ? null : String(stdout).trim()));
+    execFile("git", hardenGitArgs(args), { timeout: BRANCH_CHECK_MS, env: { ...process.env, ...env } }, (err, stdout) => resolve(err ? null : String(stdout).trim()));
   });
 const SQUASH_IDENTITY = { GIT_AUTHOR_NAME: "manta", GIT_AUTHOR_EMAIL: "manta@localhost", GIT_COMMITTER_NAME: "manta", GIT_COMMITTER_EMAIL: "manta@localhost" };
 
