@@ -499,6 +499,9 @@ type State = {
   // Accounts opens. Empty = no seat info (older box, or nothing connected) —
   // every consumer then falls back to the plain provider snapshot above.
   accounts: ProviderView[];
+  // True once the box has answered accountsList() at least once (an empty list is an answer too). Connect opens at
+  // once from a loaded list instead of waiting on the box's slow seat read.
+  accountsLoaded: boolean;
   // Per-conversation seat cache (window.api.accountsSessionSeat), keyed by the
   // opencode session id. `null` = fetched, the conversation has no assignment;
   // a missing key = not fetched yet. Refreshed on `accounts.moved` for that
@@ -899,6 +902,7 @@ export const useStore = create<State>((set, get) => ({
   windowStatusBySession: {},
   usage: [],
   accounts: [],
+  accountsLoaded: false,
   sessionSeats: {},
   usageStopped: [],
   lastLookedStopped: null,
@@ -1338,7 +1342,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setUsage: (usage) => set({ usage }),
-  setAccounts: (accounts) => set({ accounts: Array.isArray(accounts) ? accounts : [] }),
+  setAccounts: (accounts) => set({ accounts: Array.isArray(accounts) ? accounts : [], accountsLoaded: true }),
   upsertProviderView: (view) =>
     set((prev) => {
       const i = prev.accounts.findIndex((p) => p.provider === view.provider);
