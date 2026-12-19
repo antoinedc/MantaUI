@@ -109,7 +109,8 @@ export function tellsYou(n: RoutineNotify): string {
 
 // ---- the list ---------------------------------------------------------------------------------------------------------------------------------------------------
 
-const at = (run: RoutineRun) => run.endedAt ?? run.startedAt ?? run.queuedAt;
+/** When a run happened: when it began (the mockup's "Today at 10:00" is the slot it ran in), or was queued. */
+const at = (run: RoutineRun) => run.startedAt ?? run.queuedAt;
 
 /** The last outcome in one phrase: "Today: 1 signup, 32 edits", "Dec 14: nothing to report", "Today: didn’t finish", "Not run yet". */
 export function outcomePhrase(run: RoutineRun | null | undefined, now: number, locale?: string): string {
@@ -130,7 +131,8 @@ export function outcomePhrase(run: RoutineRun | null | undefined, now: number, l
     case "skipped":
       return `${day}: skipped`;
     default: {
-      const said = run.report?.summary.trim() || run.report?.title.trim();
+      // a report says what it found; "nothing to report" says that, unless it added a word of its own
+      const said = run.report?.summary.trim() || (run.report?.outcome === "findings" ? run.report.title.trim() : "");
       return `${day}: ${said || "nothing to report"}`;
     }
   }
@@ -228,7 +230,7 @@ export function runLabel(run: Pick<RoutineRun, "status" | "report">): string {
 export function runDetail(run: RoutineRun): string {
   switch (run.status) {
     case "done":
-      return run.report?.summary.trim() || run.report?.title.trim() || "";
+      return run.report?.summary.trim() || (run.report?.outcome === "findings" ? run.report.title.trim() : "");
     case "failed":
     case "timed_out":
       return run.error ?? "The run didn’t finish.";

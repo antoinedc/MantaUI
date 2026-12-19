@@ -1618,16 +1618,17 @@ const wmMockup = (route) => async (page) => {
   await page.mouse.move(0, 0);
 };
 
-/** Home is where the new shell starts: press the rail's Team row (at 390 px, behind ≡ first). */
-const wmOpenTeam = async (page) => {
+/** Home is where the new shell starts: press a row of the rail (at 390 px, behind ≡ first). */
+const wmOpenRail = async (page, label) => {
   const menu = page.locator('.wm-top [aria-label="Menu"]');
   if (await menu.isVisible()) {
     await menu.click();
-    await page.locator('dialog.wm-drawer[open] nav.wm-side button', { hasText: /^Team/ }).click();
+    await page.locator('dialog.wm-drawer[open] nav.wm-side button', { hasText: label }).click();
   } else {
-    await page.locator("nav.wm-side button", { hasText: /^Team/ }).click();
+    await page.locator("nav.wm-side button", { hasText: label }).click();
   }
 };
+const wmOpenTeam = (page) => wmOpenRail(page, /^Team/);
 
 /** Geometry, not just pixels: every Update the Team list draws is fully inside its card (a clipped one is a control the person can't press). Manta's row has none. */
 const wmTeamUpdatesInside = async (page) => {
@@ -1819,7 +1820,33 @@ const WM_SCREENS = [
   },
 ];
 
-export const SCREENS = [...BASE_SCREENS, ...WM_SCREENS];
+// P8: Schedules (UI build plan row 21; mockup `#routines`, `#schedule`). `&wmschedules` serves the mockup's thirteen schedules; the list's rail row carries the red 3.
+const WM_SCHEDULES_ROWS = [
+  { id: "wm-schedules", title: "Work modes — Schedules: one card per project, Project and Last-run filters, status logo, cadence in words, last outcome; the rail's red failed count", route: "#routines", screenRoot: "wm-schedules", final: '[data-screen="wm-schedules"] [data-testid="wm-schedule-row"]' },
+  { id: "wm-schedule", title: "Work modes — a schedule's page: Active, Change it…, Run now, the runs newest first, what a run can produce", route: "#schedule", screenRoot: "wm-schedule", final: '[data-screen="wm-schedule"] [data-testid="wm-schedule-run"]', open: true },
+  { id: "wm-schedules-narrow", title: "Work modes — Schedules at 390 px: ≡ in the top bar, the outcome under each name", route: "#routines", final: '[data-screen="wm-schedules"] [data-testid="wm-schedule-row"]', narrow: true },
+].map(({ id, title, route, screenRoot, final, open, narrow }) => ({
+  id,
+  title,
+  url: `${WM_URL}&wmschedules`,
+  ready: '[data-screen="session"]',
+  final,
+  actions: async (page) => {
+    await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
+    await wmOpenRail(page, /^Schedules/);
+    await page.waitForSelector('[data-testid="wm-schedule-row"]', { state: "visible" });
+    if (open) await page.locator('[data-testid="wm-schedule-row"]', { hasText: "Weekly duplicate-merge" }).click();
+    await page.waitForSelector(final, { state: "visible" });
+    await page.mouse.move(0, 0);
+  },
+  mockup: WM_MOCKUP,
+  mockupReady: "main.screen:not([hidden])",
+  mockupActions: wmMockup(route),
+  ...(narrow ? { viewport: WM_NARROW } : { mockupRegion: route, region: `[data-screen="${screenRoot}"]`, viewport: DESKTOP_VIEWPORT }),
+  surfacesClosed: [],
+}));
+
+export const SCREENS = [...BASE_SCREENS, ...WM_SCREENS, ...WM_SCHEDULES_ROWS];
 
 /** Look up one screen by id, or throw with the list of valid ids. */
 export function getScreen(id) {
