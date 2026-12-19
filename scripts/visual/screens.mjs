@@ -1846,6 +1846,22 @@ const WM_SCHEDULES_ROWS = [
   surfacesClosed: [],
 }));
 
+// the rail with the red failed count beside Schedules (the mockup's `.side` on `#routines`)
+WM_SCHEDULES_ROWS.push({
+  id: "wm-schedules-rail",
+  title: "Work modes — the sidebar with Schedules' one red count: failed runs nobody has picked up",
+  url: `${WM_URL}&wmschedules`,
+  ready: '[data-screen="session"]',
+  final: '[data-testid="wm-rail-project"]',
+  region: '[data-testid="sidebar"]',
+  mockup: WM_MOCKUP,
+  mockupReady: "main.screen:not([hidden])",
+  mockupActions: wmMockup("#routines"),
+  mockupRegion: ".side",
+  viewport: DESKTOP_VIEWPORT,
+  surfacesClosed: [],
+});
+
 export const SCREENS = [...BASE_SCREENS, ...WM_SCREENS, ...WM_SCHEDULES_ROWS];
 
 /** Look up one screen by id, or throw with the list of valid ids. */
