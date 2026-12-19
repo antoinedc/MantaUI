@@ -268,7 +268,7 @@ const workItem = async ({ item, project }: { item: string | number; project?: st
   const n = itemNumber(item);
   const known = ITEMS[n];
   const nowRow = NOW_ROWS.find((r) => r.number === n) ?? null;
-  const title = known?.title ?? nowRow?.title ?? NEXT_ROWS.find((r) => r.number === n)?.title;
+  const title = known?.title ?? nowRow?.title ?? NEXT_ROWS.find((r) => r.number === n)?.title ?? EARLIER_ROWS.find((r) => r.number === n)?.title;
   if (!title || (project && project !== "envie")) throw new Error("Task not found");
   return {
     item: { id: `itm_${n}`, number: n, title, state: known?.state ?? "active", priority: known?.priority ?? "normal" },

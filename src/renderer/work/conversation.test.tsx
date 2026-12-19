@@ -68,7 +68,9 @@ describe("A6.1 the N steps line (switch on)", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("Read 3 files, ran a command");
     expect(rows[0].textContent).toContain("Read a.ts · Read b.ts · Read c.ts · ls");
-    expect(rows[1].textContent).toContain("Started a task: Fix quotes");
+    expect(rows[1].textContent).toContain("Started 2 tasks"); // a run of nothing but task starts says what it did, and names each task (P6 part 2)
+    expect(rows[1].textContent).toContain("Fix quotes");
+    expect(rows[1].textContent).toContain("Review");
     expect(line.closest("[data-message-id]")?.contains(q(".wm-step-list"))).toBe(true);
 
     press(line);

@@ -76,7 +76,7 @@ function Watch() {
   return null;
 }
 beforeEach(() => {
-  resetStore();
+  resetStore({ appToasts: [] });
   resetGroupExpansion();
   resetTranscriptMotion();
   resetTaskRefsForTest();
@@ -264,6 +264,7 @@ describe("the steps list names the agent and the model of a task it started (par
     mountWith({ cards: [], messages: started(), job: null });
     await settle();
     press(q('[data-testid="wm-steps"] button'));
+    await settle(); // the agents' names are read when the list opens
     expect(q('[data-testid="wm-step-task"]')!.textContent).toBe("Dev · Sonnet 5.5 · Fix the table");
   });
 
@@ -274,11 +275,13 @@ describe("the steps list names the agent and the model of a task it started (par
     mountWith({ cards: [], messages: own });
     await settle();
     press(q('[data-testid="wm-steps"] button'));
+    await settle();
     expect(q('[data-testid="wm-step-task"]')!.textContent).toBe("Dev · Sonnet 5.5 · Fix the table"); // from the job in the store
     h!.unmount();
     mountWith({ cards: [], messages: own, job: null });
     await settle();
     press(q('[data-testid="wm-steps"] button'));
+    await settle();
     expect(q('[data-testid="wm-step-task"]')!.textContent).toBe("Fix the table");
   });
 });

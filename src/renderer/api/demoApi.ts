@@ -63,7 +63,7 @@ import { demoBackgroundJobs } from "./demoBackground.js";
 import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBackgroundMessagesVariant } from "./demoBackgroundMessages.js";
 import { createDemoTopicsApi, pickTopicsVariant, topicsProjects, topicsSessionList, topicsStatus, topicsTranscript } from "./demoTopics.js";
 import { demoAgentsApi } from "./demoAgents.js";
-import { workChatTranscript } from "./demoWorkChat.js";
+import { workChatActivity, workChatArtifacts, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
 import { createDemoWorkspacesApi, pickWorkspacesVariant, workspacesProjects, workspacesStatus } from "./demoWorkspaces.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
@@ -778,6 +778,16 @@ export const explicitMethods = {
   ...(IS_BACKGROUND ? { delegateList: () => Promise.resolve(demoBackgroundJobs) } : {}),
   // Work modes: the r9 mockup's Envie state. Served in every state; nothing reads it unless the work-modes switch is on.
   ...demoWorkApi,
+  // The work-modes conversation: the demo's active window is Envie's conversation, with the three tasks it started, the feed rows that say which tasks they are and the notes a build left.
+  ...(IS_WORKCHAT
+    ? {
+        agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "infra", windowIndex: 0 }),
+        delegateList: () => Promise.resolve(workChatJobs()),
+        workActivity: (input: { project: string }) => Promise.resolve({ rows: input.project === "envie" ? workChatActivity() : [], nextCursor: null }),
+        artifactsAll: (input?: { projects?: string[] }) => Promise.resolve({ rows: !input?.projects || input.projects.includes("envie") ? workChatArtifacts() : [], nextCursor: null, counts: { byProject: { envie: 1 }, byKind: { text: 1 } } }),
+        artifactsGet: () => Promise.resolve({ row: workChatArtifacts()[0], body: "What changed: …", context: null, availability: "available" as const }),
+      }
+    : {}),
   // the work-modes Home (`?ui=wm`) shows the mockup's two Envie decisions instead of the fleet demo's
   ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("ui") === "wm" ? demoWmNeedsApi : {}),
   // the work-modes Team and agent pages (`&wmteam`): the mockup's team, its running counts and the Architect's proposal

@@ -23,7 +23,7 @@ const TRANSCRIPT = [msg("msg_ask", "user", "also log those measurements in posth
 let h: Harness | null = null;
 beforeEach(() => {
   installMockApi({ opencodeMessages: () => Promise.resolve(TRANSCRIPT as never) });
-  resetStore();
+  resetStore({ appToasts: [] });
 });
 afterEach(() => {
   vi.useRealTimers();
