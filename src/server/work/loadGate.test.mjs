@@ -1,6 +1,7 @@
 // W7, the load gate (spec 2026-12-18-work-modes-backend §8 A9.2 and A9.4, §9): ONE test over every work-modes read and write at ten times today's volume, composed
 // as the box composes them (loadWorld.mjs). It reports each read's p95 cold and from cache, each write's time, and the main thread's event-loop delay while a burst
-// of reads runs together, and FAILS if any read is over 10 ms p95 cold (or a cached read over 1 ms), or if 100 writes to one project send more than 2 hints.
+// of reads runs together, and FAILS if any read is over 10 ms p95 cold (or a cached read over 1 ms), if any write is (spec §9.5: writers are small; a write holds the main
+// thread just as a read does), or if 100 writes to one project send more than 2 hints. The event-loop figures are reported, not judged: they depend on the burst's shape.
 //
 // Measured on a Freestyle VM, never on the shared dev box: `WORK_TIMING=1 node --test src/server/work/loadGate.test.mjs`. Without it only the always-on check runs: the
 // world builds, and every channel and every writer answers once, so the harness can't rot.
@@ -15,6 +16,7 @@ const NOW = 1_800_000_000_000;
 const MEASURE = process.env.WORK_TIMING === "1";
 const COLD_MS = 10;
 const WARM_MS = 1;
+const WRITE_MS = 10;
 const COLD_RUNS = 100;
 const WARM_RUNS = 300;
 const WARMUP_RUNS = 20; // cold calls made before the counted ones: the box is a long-lived process, and the first requests after a boot are not its p95
@@ -133,7 +135,7 @@ test("the load world builds and every channel and writer answers once", async (t
   assert.ok((await w.writers.looked("proj-1", NOW - 1000)).lastLookedAt >= NOW - 1000);
 });
 
-test(`A9.2 + A9.4 the load gate: every work-modes read and write at ten times today's volume (reads ≤ ${COLD_MS} ms p95 cold, ≤ ${WARM_MS} ms cached)`, { skip: !MEASURE && "measured on a Freestyle VM: WORK_TIMING=1" }, async (t) => {
+test(`A9.2 + A9.4 the load gate: every work-modes read and write at ten times today's volume (reads ≤ ${COLD_MS} ms p95 cold, ≤ ${WARM_MS} ms cached, writes ≤ ${WRITE_MS} ms)`, { skip: !MEASURE && "measured on a Freestyle VM: WORK_TIMING=1" }, async (t) => {
   const over = [];
   const lines = [];
   for (const inWindow of [5_000, 20_000]) {
@@ -177,6 +179,7 @@ test(`A9.2 + A9.4 the load gate: every work-modes read and write at ten times to
       writes["run end"].push((await timed(() => w.writers.end()))[0]);
     }
     lines.push("", `${"write".padEnd(40)} ${"p95".padStart(9)} ${"median".padStart(8)} ${"max".padStart(8)}`);
+    for (const [name, xs] of Object.entries(writes)) if (p95(xs) > WRITE_MS) over.push(`${inWindow}: ${name} p95 ${ms(p95(xs))} ms > ${WRITE_MS} ms`);
     for (const [name, xs] of Object.entries(writes)) lines.push(`${name.padEnd(40)} ${(`${ms(p95(xs))} ms`).padStart(9)} ${(`${ms(median(xs))} ms`).padStart(8)} ${(`${ms(Math.max(...xs))} ms`).padStart(8)}`);
 
     // ---- the main thread: event-loop delay while a burst of reads runs together ----

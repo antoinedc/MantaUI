@@ -17,6 +17,7 @@ import { createArtifactBook, KINDS } from "./artifactBook.mjs";
 import { createWorkFeed } from "./feed.mjs";
 import { createMarkReader, createStatusBlock } from "./feedWiring.mjs";
 import { createRunBinder } from "./runItem.mjs";
+import { createRunLookup } from "./runLookup.mjs";
 import { backfillEventProjects } from "./schema.mjs";
 import { createStatusReads } from "./statusReads.mjs";
 
@@ -115,11 +116,11 @@ export async function coverageReport({ copies, needs, now = Date.now(), days = 7
     const book = createArtifactBook({ handle: h, now: () => now, warn: () => {} });
     let artifactNote = "the box's own artifact table";
     if (Number(h.get("SELECT COUNT(*) AS n FROM artifact").n) === 0) {
-      // the box hasn't recorded any yet: the one-time 7-day backfill, run in the copy. A session is placed by the run that owns it (job records), else not at all
+      // the box hasn't recorded any yet: the one-time 7-day backfill, run in the copy. A session is placed by the store (a run's session, a lead chat enrolled in a request), else by the job records, else not at all
       const sessionProject = new Map(records.map((j) => [j.childSessionID, j.tracker?.project ?? j.projectKey ?? j.project?.slug ?? rowOf.get(j.id)?.project_slug ?? itemProject.get(j.id)]).filter(([s, p]) => s && p));
-      const res = await backfillArtifacts({ book, runs: { producerOf: () => null }, listFiles: outbox, loadPages: pages, pageUrl: (s) => `https://box.invalid/pages/${s}/`, now: () => now,
+      const res = await backfillArtifacts({ book, runs: createRunLookup({ handle: h }), listFiles: outbox, loadPages: pages, pageUrl: (s) => `https://box.invalid/pages/${s}/`, now: () => now,
         projectOfSession: async (sessionID) => sessionProject.get(sessionID) ?? null, warn: () => {} });
-      artifactNote = `replayed: the box has recorded none yet; the 7-day backfill ran in the COPY (${res.status}; ${res.skipped.noProject} sent files or pages belong to a conversation no job record places, which the live registry would)`;
+      artifactNote = `replayed: the box has recorded none yet; the 7-day backfill ran in the COPY (${res.status}; ${res.skipped.noProject} sent files or pages belong to a conversation the stores don't place, which the live registry (the session's folder) would)`;
     }
     const kindRows = h.all("SELECT kind, COUNT(*) AS n FROM artifact GROUP BY kind");
     const kinds = Object.fromEntries(KINDS.map((k) => [k, kindRows.find((r) => r.kind === k)?.n ?? 0]));
