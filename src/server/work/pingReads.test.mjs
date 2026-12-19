@@ -176,7 +176,7 @@ test("A9.1 a stored question names the chat it was asked in (a click opens it), 
   assert.equal(wait.at, 5);
 });
 
-const BOOT = 1_000_000;
+const BOOT = 1_800_000_000_000;
 const MIN_ = 60_000;
 const open = (id, at, over = {}) => ({ id, state: "open", project: "envie", askedAt: at, questions: [{ question: `${id}?` }], ...over });
 const needsOf = (...qs) => ({ questions: qs });
