@@ -20,6 +20,8 @@ export function createCapturedSettler({ policy, rulesFor = async () => "", askMo
   return async function settleCaptured(question) {
     try {
       // a card with several questions has no single answer to give: it is the user's
+      // a question the box wrote (a hand-picked OpenCode Go model at its limit) is the user's whatever their settings say: they chose "ask each time" (spec 2026-12-18 FR-005)
+      if (question?.by === "box") return { settled: false, why: "written by the box for the user" };
       if (!question || question.state !== "open" || !Array.isArray(question.questions) || question.questions.length !== 1) return { settled: false, why: "not a single question" };
       const only = question.questions[0];
       if (only.multiple === true) return { settled: false, why: "several answers may be chosen" };
