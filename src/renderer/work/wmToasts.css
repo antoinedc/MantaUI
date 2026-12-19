@@ -54,9 +54,9 @@
   background: var(--sunk);
 }
 .wm-toast-b { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
-.wm-toast-b b { font-weight: 600; overflow-wrap: anywhere; }
+.wm-toast-b b { font-weight: 550; overflow-wrap: anywhere; }
 .wm-toast-t {
-  color: var(--tx2);
+  color: var(--tx3);
   white-space: pre-line;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -66,9 +66,9 @@
 }
 .wm-toast-b .wm-btn { margin-top: 8px; }
 .wm-toast-x {
-  width: 28px;
-  height: 28px;
-  margin: -4px -6px 0 0;
+  width: 24px;
+  height: 24px;
+  margin: -2px -4px 0 0;
   border: 0;
   border-radius: 8px;
   background: none;
