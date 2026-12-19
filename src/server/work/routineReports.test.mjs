@@ -50,7 +50,7 @@ test("S2 a filed findings report is one `report` artifact of the project, for th
   } finally { r.close(); }
 });
 
-test("S2 'nothing to report', a report the box made from the run's last message, a run that didn't finish and a run with no project make no artifact and write no file", async () => {
+test("S2 'nothing to report', a report the box made from the run's last message, a report whose problems the chat was already told, a run that didn't finish and a run with no project make no artifact and write no file", async () => {
   const r = rig();
   try {
     const cases = [
@@ -58,6 +58,7 @@ test("S2 'nothing to report', a report the box made from the run's last message,
       [r.run({ reportCount: 0 }), "synthesized", "envie"],
       [r.run({ status: "failed" }), "not-done", "envie"],
       [r.run({ report: null }), "no-report", "envie"],
+      [r.run({ delivery: { post: false, newItems: [], stillOpen: 2 } }), "already-sent", "envie"],
       [r.run(), "no-project", null],
     ];
     for (const [run, reason, project] of cases) {

@@ -30,6 +30,7 @@ import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { artifactVerdict } from "./work/routineReports.mjs";
+import { failedUnpickedOf } from "./work/routineFailures.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
@@ -49,8 +50,6 @@ const CHECKUP_CHARTER = "Check the team: propose only changes the facts and your
 /** What a routine in a folder that is no project's is told (an ordinary tool / editor error: it adds no control). */
 export const ROUTINE_FOLDER_REFUSAL = "Routines run in a project's folder. Name the project or its folder (for example /home/dev/projects/envie).";
 const isInternalKind = (kind) => kind === REFRESH_KIND || kind === CHECKUP_KIND;
-/** A failed run counts as "nobody has picked it up" for this long after it ended (the project status's Failed window, work/statusReads.mjs `FAILED_WINDOW_MS`). */
-export const FAILED_UNPICKED_WINDOW_MS = 24 * 60 * 60_000;
 /** The sweep hands a finished run's report to the artifact book again (an earlier attempt failed) for this long after the run ended. */
 export const REPORT_REPAIR_WINDOW_MS = 7 * 24 * 60 * 60_000;
 export const ERROR_SETTLE_MS = 60_000;
@@ -1114,39 +1113,6 @@ export function createRoutinesEngine(deps) {
       .sort((a, b) => (a.nextFireAt ?? Infinity) - (b.nextFireAt ?? Infinity));
   }
 
-  /**
-   * The failed runs nobody has picked up (work modes S2, round 9 §2): per routine, and in all. A run counts while it failed (or timed out) in the last 24 hours
-   * and nothing has taken it up. Picked up means any of:
-   *  - re-run: the routine has a newer run (a later scheduled one, Run now, a retry queued), whatever came of it; a `skipped` slot is not a run;
-   *  - asked about: the run was put in a chat (the person's "send to chat", or a card);
-   *  - picked up: the request store says so (`failurePickedUp`: the run's item was closed, has a newer run, is held or has a launch waiting).
-   * Reading the failure does not count (a run is marked read when it is opened, and this must stay red until something is done). A read of the request
-   * store that fails leaves the run counted, and says so in the log: a failure is never hidden by a lookup that couldn't be made.
-   * Pure over the store (memory) plus at most one point lookup per failed run of the last day; never reads routines.json itself.
-   */
-  function failedUnpickedOf(store, t) {
-    const newest = new Map();
-    for (const r of store.runs) if (r.status !== "skipped" && r.seq > (newest.get(r.routineId) ?? 0)) newest.set(r.routineId, r.seq);
-    const known = new Set(store.routines.map((r) => r.id));
-    const by = {};
-    for (const r of store.runs) {
-      if ((r.status !== "failed" && r.status !== "timed_out") || r.endedAt == null || t - r.endedAt > FAILED_UNPICKED_WINDOW_MS || !known.has(r.routineId)) continue;
-      if (r.seq < (newest.get(r.routineId) ?? 0)) continue; // re-run
-      if (r.sent?.length > 0) continue; // asked about
-      if (failurePickedUp) {
-        let reason = null;
-        try {
-          reason = failurePickedUp(r);
-        } catch (e) {
-          log(`[routines] couldn't tell whether the failed run ${r.id} was picked up (counted as not):`, e?.message ?? e);
-        }
-        if (reason) continue;
-      }
-      by[r.routineId] = (by[r.routineId] ?? 0) + 1;
-    }
-    return { total: Object.values(by).reduce((a, b) => a + b, 0), by };
-  }
-
   async function summary() {
     const [store, projs, jobs] = await Promise.all([readStore(), projects(), followupJobs()]);
     const slots = await concurrency();
@@ -1166,7 +1132,7 @@ export function createRoutinesEngine(deps) {
     const orphaned = jobs
       ? store.routines.filter((r) => r.destination?.type === "session" && !jobs.find((j) => j.id === r.destination.followupId && !j.disabled)).map((r) => routineWire(r, projectNameFor(projs, r)))
       : [];
-    const failed = failedUnpickedOf(store, t);
+    const failed = failedUnpickedOf(store, t, { failurePickedUp, log });
     return {
       needsYou: needs.length,
       unread: unread.length,

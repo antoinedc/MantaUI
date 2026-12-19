@@ -12,7 +12,7 @@ function rig() {
   const failures = createRoutineFailures({ handle: fx.handle });
   const item = fx.addItem({ project: "envie" });
   const run = (jobId, over = {}) => fx.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,ended_at) VALUES (?,?,?,?,?,?,?,?,?)",
-    jobId, over.item ?? item, "envie", "routine", "filed", "Digest", over.status ?? "failed", over.createdAt ?? T0 - 3_600_000, over.endedAt ?? T0 - 3_000_000);
+    jobId, over.item ?? item, "envie", "routine", "filed", "Digest", over.status ?? "failed", over.createdAt ?? T0 - 3_600_000, "endedAt" in over ? over.endedAt : T0 - 3_000_000);
   return { fx, failures, item, run, close: () => fx.close() };
 }
 

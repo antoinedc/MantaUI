@@ -3555,6 +3555,19 @@ test("S2 a run that reports 'nothing', one that never filed a report (its last m
   assert.deepEqual(w.runs(r.id).map((x) => x.status), ["done", "done", "failed", "cancelled"]);
 });
 
+test("S2 a findings report whose problems were all already sent (the card is withheld as 'still open') is not a second Ready item", async () => {
+  const { w, r, run } = await deliveryRun();
+  await endWithItems(w, run, [item("k")]);
+  assert.equal(w.delivered.length, 1, "the first time it is news");
+  const second = await nextJobRun(w, r);
+  const { verdict } = await endWithItems(w, second, [item("k")]);
+  assert.deepEqual(verdict, { post: false });
+  assert.equal(w.delivered.length, 1, "no artifact for the same open problem again");
+  const third = await nextJobRun(w, r);
+  await endWithItems(w, third, [item("k"), item("new")]);
+  assert.equal(w.delivered.length, 2, "a new problem is news again");
+});
+
 test("S2 a routine in a folder that belongs to no project has nowhere to put its report: no artifact, and nothing to retry", async () => {
   const w = makeWorld({ jobMode: true, delivery: true });
   const r = await w.make({ directory: "/other" });
@@ -3703,7 +3716,8 @@ test("S2 a failure older than 24 hours stops counting", async () => {
 test("S2 opening a failed run (it is marked read) does not pick it up", async () => {
   const { w, run } = await deliveryRun();
   await w.endJob(run.id, { status: "failed", error: "boom" });
-  await w.engine.markRead(run.id);
+  assert.equal(w.run(run.id).readAt, null, "a failure waits to be read");
+  await w.engine.markRead([run.id]);
   assert.notEqual(w.run(run.id).readAt, null);
   assert.equal((await w.engine.summary()).failedUnpicked, 1);
 });

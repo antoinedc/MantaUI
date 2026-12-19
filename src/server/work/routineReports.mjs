@@ -5,6 +5,8 @@
 // What it records, and what it deliberately doesn't:
 //  - only a run that ENDED `done` with a report it FILED (`reportCount > 0`) whose outcome is `findings`. "Nothing to report" makes no artifact (it stays on the
 //    Schedules page), and a report the box made from the run's last message (the run never filed one) is a guess, not a report: it isn't one either;
+//  - a report whose every problem the project chat was already told about (its findings card was withheld as "still open": `delivery.post === false`) is not
+//    news, so it is not a second Ready item for the same open problems either; it stays on the Schedules page as "Already sent · still open";
 //  - the body is the report's summary and body, in a file (the row never holds it), written before the row; the row is one idempotent step on
 //    `routine-run:<run>:<report revision>`, so a late report (a newer revision) is a newer version of the same artifact and supersedes the first;
 //  - nothing here opens routines.json, delegate-jobs.json or the opencode database: the run record is handed in, the producer comes from the request store by key.
@@ -24,6 +26,7 @@ export function artifactVerdict(run) {
   const report = run.report;
   if (!report || report.outcome !== "findings") return { ok: false, reason: report ? "nothing-to-report" : "no-report" };
   if (!(run.reportCount > 0)) return { ok: false, reason: "synthesized" };
+  if (run.delivery?.post === false) return { ok: false, reason: "already-sent" };
   return { ok: true };
 }
 
