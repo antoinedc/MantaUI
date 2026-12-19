@@ -19,6 +19,17 @@ Plan §5 P1. On when the switch is on (see above); with it off none of this rend
 - **Demo.** `?demo&desktop&ui=wm` shows the mockup's Envie state, including its two decisions (`demoWork.ts`, `demoWmNeedsApi`).
 - **Visual.** Rows `wm-home`, `wm-sidebar` and `wm-primitives` in `scripts/visual/screens.mjs` (layer 3; no baselines until P11). `npm run visual:compare wm-home`, and `VISUAL_COLOR_SCHEME=dark` for dark.
 
+## P7: Team and the agent page
+
+Plan §5 P7, rows 19–20. New shell only: `App.tsx` holds `wmView` `{page:"team"}` / `{page:"agent", slug}` and renders `work/TeamRoot.tsx` in its own panel slot; the sidebar's Team row opens it (it opened today's Fleet in P1). With the switch off nothing here renders; today's Fleet, Team section and agent pages are untouched.
+
+- **Team** (`TeamPage.tsx`, `teamRows.ts`). No subheader. "Waiting for your click" lists the pending changes of the Needs-you read (the Architect's proposals, with their trial line) and is absent when none waits; **Review** opens the change's own card (`AgentChangeView`: Apply, Discard) in a `Sheet`. One row per valid agent (Manta, the Architect, then the box's order): where it works, model, what it is running now (the Fleet read), **Update** (not on Manta's row). **New agent** is the mockup's top-bar button.
+- **Update / New agent** (`updateAgent.ts`). Opens Manta's conversation and types the words with the app's existing composer prefill: the store's `seedPrompt` for that session plus the composer-focus request (⌘T's). Nothing is sent. The words are `Update <slug> to ` and `Create an agent that `. A draft already typed in Manta's box is replaced, as with the Inbox's "Start a session".
+- **Agent page** (`agents/AgentProfile.tsx`, `wm` prop). Same tabs and panels; top bar `Team / Dev`; **Update Dev…** (not for Manta; the Architect has it); no Chat, no New conversation; the conversations tab is **Past conversations** and read-only (`AgentConversationsTab readOnly`: the rows are listed, none opens).
+- **A control without its action is not drawn:** no `agentsOpenChat` → no Update, no New agent.
+- **Demo.** `?demo&desktop&ui=wm&wmteam` (`api/demoTeam.ts`): the mockup's team, running counts, the Architect's proposal with its trial, Dev's page and two past conversations. Opening Manta's conversation is refused in the demo.
+- **Visual.** Rows `wm-team`, `wm-agent`, `wm-agent-past`, `wm-team-narrow` (`npm run visual:compare wm-team`, `VISUAL_COLOR_SCHEME=dark`).
+
 ### Old tokens not re-skinned yet
 
 `tokens-wm.css` gives the approved values to the semantic names the old screens share. These old-only tokens (in `tokens.css`) keep today's values with the switch on, so a screen that uses them mixes palettes until P10 or P11 re-skins them: `--info` and `--info-rgb`, `--diff-add` and `--diff-del`, `--cache-read` and `--cache-write`, `--usage-dot` and `--usage-dot-ring`.

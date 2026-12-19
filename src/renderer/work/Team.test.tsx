@@ -10,7 +10,7 @@ import type { AgentsRead } from "../agents/useAgentsRead";
 import { changeRecord } from "../agents/agentsTestFixtures";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { useStore } from "../store";
-import { installMockApi, installDialogPolyfill, mount, resetStore, type Harness, type MockApi } from "../testHarness";
+import { installMockApi, installDialogPolyfill, mount, resetStore, type Harness } from "../testHarness";
 
 const opens = vi.hoisted(() => ({ typeIn: vi.fn<(lead: string, text: string) => Promise<void>>(), manta: vi.fn<(lead: string) => Promise<{ tmuxSession: string; windowIndex: number }>>() }));
 vi.mock("./updateAgent", async (importOriginal) => ({ ...(await importOriginal<typeof import("./updateAgent")>()), openMantaWith: opens.typeIn }));
@@ -39,7 +39,6 @@ const proposal = (over: Partial<AgentChange> = {}): AgentChange =>
 
 describe("Team", () => {
   let h: Harness | null = null;
-  let api: MockApi;
 
   beforeEach(() => {
     installDialogPolyfill();
@@ -54,7 +53,7 @@ describe("Team", () => {
   });
 
   const open = async ({ changes = [] as AgentChange[], running = [] as FleetTasks["running"], overrides = {} as Record<string, unknown>, absent = [] as string[], onOpenAgent = vi.fn() } = {}) => {
-    ({ api } = installMockApi(
+    installMockApi(
       {
         agentsList: () => Promise.resolve(AGENTS),
         agentsProjects: () => Promise.resolve([{ slug: "envie-1", name: "Envie" }, { slug: "ronda-1", name: "Ronda" }, { slug: "manta-1", name: "MantaUI" }]),
@@ -62,7 +61,7 @@ describe("Team", () => {
         ...overrides,
       },
       { absent },
-    ));
+    );
     h = mount(<TeamPage needs={read(needs(changes))} tasks={read(tasks(running))} onOpenAgent={onOpenAgent} />);
     await h.flush();
     await h.flush();
@@ -164,7 +163,7 @@ describe("Team", () => {
     });
 
     it("a box that doesn't answer the Needs-you read leaves the section out and the list in", async () => {
-      ({ api } = installMockApi({ agentsList: () => Promise.resolve(AGENTS), agentsProjects: () => Promise.resolve([]) }));
+      installMockApi({ agentsList: () => Promise.resolve(AGENTS), agentsProjects: () => Promise.resolve([]) });
       h = mount(<TeamPage needs={read<NeedsYou>(null, { unsupported: true })} tasks={read<FleetTasks>(null, { unsupported: true })} onOpenAgent={() => {}} />);
       await h.flush();
       await h.flush();
