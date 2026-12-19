@@ -49,7 +49,8 @@ describe("saveToDownloads", () => {
       revealInFolder,
     });
 
-    await saveToDownloads("/home/dev/dog-running.mp4");
+    // it answers whether the file was saved (a Ready row is only marked seen after a download that worked)
+    await expect(saveToDownloads("/home/dev/dog-running.mp4")).resolves.toBe(true);
 
     expect(toasts()).toHaveLength(1);
     expect(String(toasts()[0].message)).toBe(
@@ -62,7 +63,7 @@ describe("saveToDownloads", () => {
 
   it("stays silent on mobile/web, where the browser shows its own download UI", async () => {
     installApi({ agentPullFile: vi.fn(async () => ""), revealInFolder: vi.fn() });
-    await saveToDownloads("/home/dev/dog-running.mp4");
+    await expect(saveToDownloads("/home/dev/dog-running.mp4")).resolves.toBe(true);
     expect(toasts()).toHaveLength(0);
   });
 
@@ -76,7 +77,7 @@ describe("saveToDownloads", () => {
 
     // Must not reject — the old fire-and-forget call site surfaced failures
     // only as "Uncaught (in promise)" in devtools.
-    await expect(saveToDownloads("/home/dev/dog-running.mp4")).resolves.toBeUndefined();
+    await expect(saveToDownloads("/home/dev/dog-running.mp4")).resolves.toBe(false);
     expect(toasts()).toHaveLength(1);
     expect(toasts()[0].tone).toBe("error");
     expect(String(toasts()[0].message)).toContain("still on the server");
@@ -85,7 +86,7 @@ describe("saveToDownloads", () => {
   it("no-ops on an empty path", async () => {
     const agentPullFile = vi.fn(async () => "/x/y");
     installApi({ agentPullFile, revealInFolder: vi.fn() });
-    await saveToDownloads("");
+    await expect(saveToDownloads("")).resolves.toBe(false);
     expect(agentPullFile).not.toHaveBeenCalled();
     expect(toasts()).toHaveLength(0);
   });
