@@ -73,3 +73,14 @@ test("manta pair says what to do when the server rejects the token (401)", async
   assert.equal(r.code, 1);
   assert.match(r.stderr, /did not accept the box token/);
 });
+
+test("manta pair's hint for a request that isn't local names an ssh command that works on a stock box", async () => {
+  const refuse = (_req, res) => {
+    res.writeHead(403, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "not local" }));
+  };
+  const r = await withBox({ authJson: goodAuth, respond: refuse }, () => {});
+  assert.equal(r.code, 1);
+  // quoted so the remote shell expands the ~; a non-login ssh command has no ~/.local/bin on its PATH
+  assert.ok(r.stderr.includes("ssh <box> '~/.local/bin/manta pair'"), r.stderr);
+});

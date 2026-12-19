@@ -4056,7 +4056,7 @@ const handleRequest = async (req, res) => {
           return;
         }
         // Minting a code is LOCAL-ONLY and needs the box token (the `manta pair` CLI, run on the box;
-        // `ssh box manta pair` from elsewhere). Remote-reachable minting would let anyone claim the box_token in two
+        // `ssh <box> '~/.local/bin/manta pair'` from elsewhere). Remote-reachable minting would let anyone claim the box_token in two
         // requests. Loopback alone is insufficient — cloudflared proxies public
         // traffic from 127.0.0.1 — so also reject proxy-injected forwarding
         // headers. See isLocalDirectRequest in auth.mjs (reused via

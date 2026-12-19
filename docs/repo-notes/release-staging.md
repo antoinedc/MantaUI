@@ -62,7 +62,7 @@ the dev box (`dev@157.90.224.92`) or the prod box.
   simulator over HTTPS with no tunnel. `GET /` returns **401** from outside;
   that is the auth gate working, not a broken box.
 - Pair a client against it by minting a code ON the box —
-  `ssh dev@135.181.255.249 manta pair` — then
+  `ssh dev@135.181.255.249 '~/.local/bin/manta pair'` — then
   entering the code plus the `https://<box_id>.boxes.mantaui.com` server URL in
   the client. `/auth/pair` is loopback-only and needs the box token by design, so the SSH hop is
   mandatory.

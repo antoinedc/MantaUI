@@ -952,3 +952,9 @@ test("pairMintRefusal: minting needs the box token — any other local process i
   // the refusal body names the fix, class 2 (plain, no internals)
   assert.match(pairMintRefusal(withAuth(undefined)).error, /box token/);
 });
+
+test("index.mjs hands the live box token to pairMintRefusal (#77): without it the route refuses every mint, the CLI included", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  assert.match(src, /pairMintRefusal\(\{[^}]*boxToken: boxAuth\.box_token[^}]*\}\)/);
+});

@@ -140,7 +140,7 @@ macOS box (Apple Silicon):
 
 Pairing codes are one-time with a ~5 minute TTL. If the printed code expires
 before the user enters it, mint a fresh one:
-`manta pair` (run on the box, as the user that runs the server; from another machine: `ssh <box> manta pair`).
+`manta pair` (run on the box, as the user that runs the server; from another machine: `ssh <box> '~/.local/bin/manta pair'`).
 
 ## Step 5 — failure playbook
 

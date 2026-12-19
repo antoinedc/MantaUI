@@ -9,7 +9,8 @@
 // It is the ONLY intended caller of /auth/pair — the route is loopback-gated in
 // src/server/index.mjs (rejects any request carrying proxy forwarding headers) and
 // needs the box token, which this reads from ~/.manta/auth.json. So it must run ON
-// the box, as the box's user (from another machine: `ssh <box> manta pair`).
+// the box, as the box's user (from another machine: `ssh <box> '~/.local/bin/manta pair'`;
+// quote it so the remote shell expands the ~, and a non-login ssh command has no ~/.local/bin on its PATH).
 //
 // Install paths (see package.json + install.sh):
 //   * `npm run pair`            (from the repo)
@@ -77,7 +78,7 @@ async function main() {
     fail(
       "manta-server refused to mint a pairing code: this command must run ON the box.\n" +
         "  Pairing codes are loopback-only. Run `manta pair` directly on the server\n" +
-        "  (from another machine: `ssh <box> manta pair`).",
+        "  (from another machine: `ssh <box> '~/.local/bin/manta pair'`).",
     );
     return;
   }
