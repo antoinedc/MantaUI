@@ -49,12 +49,34 @@ const serve = (rows: ArtifactRow[], pageSize = 50) =>
     };
   });
 
+/** jsdom has no IntersectionObserver: this one lets a test say when the end of the list is in view. */
+class FakeObserver {
+  static all = new Set<FakeObserver>();
+  static live = () => [...FakeObserver.all];
+  el: Element | null = null;
+  constructor(private cb: IntersectionObserverCallback) {
+    FakeObserver.all.add(this);
+  }
+  observe(el: Element) {
+    this.el = el;
+  }
+  unobserve() {}
+  disconnect() {
+    FakeObserver.all.delete(this);
+  }
+  fire(isIntersecting: boolean) {
+    this.cb([{ isIntersecting, target: this.el } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+  }
+}
+
 describe("the Artifacts screens", () => {
   let h: Harness | null = null;
   let api: MockApi;
   let writeText: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    FakeObserver.all.clear();
+    vi.stubGlobal("IntersectionObserver", FakeObserver);
     resetStore();
     useStore.setState({ appToasts: [] });
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -66,6 +88,7 @@ describe("the Artifacts screens", () => {
     h?.unmount();
     h = null;
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   const open = async (el: JSX.Element, overrides: Record<string, unknown> = {}, absent: string[] = []) => {
@@ -97,6 +120,12 @@ describe("the Artifacts screens", () => {
   const chipsOf = (label: string) => [...row(label).querySelectorAll<HTMLButtonElement>(".wm-fchips button")].map((b) => `${b.firstChild!.textContent} ${b.querySelector(".wm-fn")!.textContent}`);
   const asked = () => (api.calls.artifactsAll ?? []).map((c) => c[0] as ArtifactsAllInput | undefined);
   const lastAsk = () => asked().at(-1);
+  /** The end of the list comes into view (or leaves it), as the browser would say it. */
+  const endInView = async (inView: boolean) => {
+    await act(async () => void FakeObserver.live().at(-1)!.fire(inView));
+    await h!.flush();
+    await h!.flush();
+  };
   const clearBtn = () => qa("button").find((b) => b.textContent === "Clear filters");
   const titles = () => qa('[data-testid="wm-artifact"] .wm-atitle').map((t) => t.textContent);
 
@@ -207,7 +236,7 @@ describe("the Artifacts screens", () => {
       expect(qa(".wm-card")).toHaveLength(1);
     });
 
-    it("Show more reads the next page by its cursor and appends it, a row the box sends twice shows once", async () => {
+    it("the end of the list coming into view reads exactly the next page by its cursor and appends it; a row the box sends twice shows once; there is no button for it", async () => {
       const box = serve(ROWS, 2);
       // the box repeats the last row of page 1 at the top of page 2 (something changed between the two reads)
       const twice = vi.fn(async (input?: ArtifactsAllInput) => {
@@ -216,20 +245,63 @@ describe("the Artifacts screens", () => {
       });
       await open(global(), { artifactsAll: twice });
       expect(titles()).toEqual(["TestFlight notes", "Instagram templates"]);
-      const more = qa("button").find((b) => b.textContent === "Show more")!;
-      await press(more);
+      expect(qa("button").some((b) => /more/i.test(b.textContent ?? ""))).toBe(false);
+      expect(twice).toHaveBeenCalledTimes(1); // nothing is read until the end is in view
+      await endInView(true);
       expect(twice.mock.calls.at(-1)![0]).toEqual({ before: `${ROWS[1].createdAt}:e_file` });
       expect(titles()).toEqual(["TestFlight notes", "Instagram templates", "Map mockup", "Release note"]);
       expect(new Set(qa('[data-testid="wm-artifact"]').map((r) => r.dataset.id)).size).toBe(4);
-      // a third page, then no more: the button is gone with the last page
-      await press(qa("button").find((b) => b.textContent === "Show more")!);
+      // the page after, then no more: the sentinel is gone with the last page and nothing is asked again
+      await endInView(true);
       expect(titles()).toHaveLength(6);
-      expect(qa("button").some((b) => b.textContent === "Show more")).toBe(false);
+      expect(q('[data-testid="wm-artifact-more"]')).toBeNull();
+      expect(FakeObserver.live()).toHaveLength(0);
+    });
+
+    it("the end in view twice at once is one read: a page already being read is not asked for again", async () => {
+      const box = serve(ROWS, 2);
+      let release: () => void = () => {};
+      const gate = new Promise<void>((r) => (release = r));
+      const slow = vi.fn(async (input?: ArtifactsAllInput) => {
+        if (input?.before) await gate;
+        return box(input);
+      });
+      await open(global(), { artifactsAll: slow });
+      await act(async () => {
+        FakeObserver.live().at(-1)!.fire(true);
+        FakeObserver.live().at(-1)!.fire(true);
+      });
+      expect(slow.mock.calls.filter((c) => c[0]?.before)).toHaveLength(1);
+      release();
+      await h!.flush();
+      await h!.flush();
+      expect(titles()).toHaveLength(4);
+    });
+
+    it("a page that failed is not asked for again while the end stays in view, says why, and is tried once more when the end is scrolled away from and back to", async () => {
+      const box = serve(ROWS, 2);
+      let fail = true;
+      const flaky = vi.fn((input?: ArtifactsAllInput) => (input?.before && fail ? Promise.reject(new Error("no route to the box")) : box(input)));
+      await open(global(), { artifactsAll: flaky });
+      const asksForPage2 = () => flaky.mock.calls.filter((c) => c[0]?.before).length;
+      await endInView(true);
+      expect(asksForPage2()).toBe(1);
+      expect(titles()).toEqual(["TestFlight notes", "Instagram templates"]); // what was shown stays
+      expect(q('[role="alert"]')!.textContent).toBe("no route to the box");
+      await endInView(true);
+      await endInView(true);
+      expect(asksForPage2()).toBe(1); // not a loop
+      await endInView(false);
+      fail = false;
+      await endInView(true);
+      expect(asksForPage2()).toBe(2);
+      expect(titles()).toHaveLength(4);
+      expect(q('[role="alert"]')).toBeNull();
     });
 
     it("a new filter starts at the first page again", async () => {
       await open(global(), { artifactsAll: serve(ROWS, 2) });
-      await press(qa("button").find((b) => b.textContent === "Show more")!);
+      await endInView(true);
       await press(chip("Type", "Text"));
       expect(lastAsk()).toEqual({ kinds: ["text"] });
       expect(titles()).toEqual(["TestFlight notes", "Release note"]);

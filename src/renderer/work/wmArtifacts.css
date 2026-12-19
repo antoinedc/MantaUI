@@ -38,7 +38,7 @@
 .wm-dayh { margin: 0; padding: 12px 18px 4px; font: 600 12px var(--font-sans); color: var(--tx3); }
 .wm-dayh + .wm-arow { border-top: 0; }
 .wm-fnone { margin: 0; padding: 16px 18px; color: var(--tx3); }
-.wm-more { margin-top: 4px; }
+.wm-sentinel { height: 1px; }
 .wm-fnote { margin: 10px 0 0; font-size: 12.5px; color: var(--tx3); }
 .wm-fnote.wm-err { color: var(--danger); }
 

@@ -58,9 +58,7 @@ export function ReadySection({ ready, showProject }: { ready: AgentsRead<Artifac
   if (rows.length === 0) return null;
   return (
     <section className="wm-sec" aria-labelledby="wm-ready-h" data-testid="wm-ready">
-      <h2 id="wm-ready-h">
-        Ready for you <span className="wm-new">New</span>
-      </h2>
+      <h2 id="wm-ready-h">Ready for you</h2>
       <div className="wm-card">
         {rows.map((r) => (
           <ArtifactRow

@@ -6,9 +6,9 @@
 //
 // The box filters and counts; the page asks again when a chip changes and whenever the box says something changed (no polling). The rows are the shared `ArtifactRow`: the title opens its Context, the
 // primary acts, and there is no Dismiss here (it belongs to Ready for you). Nothing shows when there is nothing to show: with no artifact at all the filters and the list are absent, only the heading (and
-// the lede) stay; loading is the delayed loader; a read that failed is "Couldn't load artifacts. Retry". A page of rows is about 50: "Show more" reads the next.
+// the lede) stay; loading is the delayed loader; a read that failed is "Couldn't load artifacts. Retry". A page of rows is about 50: the next is read when the end of the list scrolls into view (a sentinel after the last card; no control).
 
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ArtifactKind, ArtifactRow as Row, ArtifactsAll } from "../../shared/workTypes";
 import { WmMenuButton } from "../shell/WmNarrow";
 import { nowMs } from "../clock";
@@ -83,16 +83,47 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
     return (slug: string) => known.current.get(slug) ?? slug;
   }, [names.data, shown]);
 
+  // The next page, read when the end of the list comes into view: one at a time, one per page, none once the box has no more. A page that failed is not asked for again while the end stays in
+  // view (the sentence under the list says why); scrolling away from it and back is the next try.
+  const cursor = shown?.nextCursor ?? null;
+  const sentinel = useRef<HTMLDivElement>(null);
+  const loading = useRef(false);
+  const failedAt = useRef<string | null>(null);
   const showMore = async () => {
-    if (moreBusy) return;
-    pages.current = { key, n: wanted() + 1 };
+    if (loading.current) return;
+    loading.current = true;
     setMoreBusy(true);
+    const asked = wanted() + 1;
+    const from = cursor;
+    pages.current = { key, n: asked };
     try {
       await read.reload();
     } finally {
+      // the read puts the count back when the page wouldn't load
+      if (pages.current.key === key && pages.current.n < asked) failedAt.current = from;
+      loading.current = false;
       setMoreBusy(false);
     }
   };
+  const showMoreRef = useRef(showMore);
+  showMoreRef.current = showMore;
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || cursor == null || typeof IntersectionObserver === "undefined") return;
+    failedAt.current = null;
+    const watch = new IntersectionObserver((entries) => {
+      const last = entries.at(-1);
+      if (!last) return;
+      if (!last.isIntersecting) {
+        failedAt.current = null;
+        return;
+      }
+      if (loading.current || failedAt.current === cursor) return;
+      void showMoreRef.current();
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [cursor, key]);
 
   const userFiltered = isFiltered({ projects, kinds });
   const clear = () => {
@@ -137,7 +168,7 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
                   )}
                 </FilterRow>
               </div>
-              <div aria-busy={read.loading || undefined} data-testid="wm-artifact-list">
+              <div aria-busy={read.loading || moreBusy || undefined} data-testid="wm-artifact-list">
                 {rows.length === 0 ? (
                   <div className="wm-card">
                     <p className="wm-fnone">{project ? "Nothing of this kind yet." : "No artifacts match these filters."}</p>
@@ -153,13 +184,7 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
                   ))
                 )}
               </div>
-              {shown.nextCursor != null && (
-                <div className="wm-more">
-                  <button type="button" className="wm-btn" disabled={moreBusy} aria-busy={moreBusy || undefined} onClick={() => void showMore()}>
-                    Show more
-                  </button>
-                </div>
-              )}
+              {cursor != null && <div ref={sentinel} className="wm-sentinel" aria-hidden="true" data-testid="wm-artifact-more" />}
               {read.refreshError && (
                 <p className="wm-err wm-fnote" role="alert">
                   {read.refreshError}

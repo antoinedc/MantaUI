@@ -118,6 +118,12 @@ describe("ReadySection", () => {
       expect(line.querySelector(".wm-aproj")).not.toBeNull();
       expect(line.querySelector(".wm-atitle")).not.toBeNull();
     });
+    it("the section's heading is its words alone: no “New” tag, and no “New” text anywhere in the section", async () => {
+      await open(read([TEXT, LINK]));
+      expect(q("h2")!.textContent).toBe("Ready for you");
+      expect(q('[data-testid="wm-ready"]')!.textContent).not.toMatch(/\bnew\b/i);
+      expect(q(".wm-new")).toBeNull();
+    });
     it("the title is the button of its Context panel (there is no separate Context link)", async () => {
       await open(read([TEXT]));
       expect(row("art_text").querySelector(".wm-atitle")!.tagName).toBe("BUTTON");

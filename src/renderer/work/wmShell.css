@@ -150,18 +150,6 @@
   border-radius: 12px;
   box-shadow: var(--shadow-sm);
 }
-.wm-new {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 3px 4px;
-  border-radius: 3px;
-  background: #C026D3;
-  color: #fff;
-  font: 600 9.5px/1 var(--font-sans);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  vertical-align: 2px;
-}
 .wm-err { color: var(--danger); font-size: 13px; }
 .wm-err:empty { display: none; }
 
