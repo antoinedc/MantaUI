@@ -221,7 +221,7 @@ test("get returns the row, a text body and availability; markSeen marks it", asy
     assert.equal(got.body, "Hello there");
     assert.equal(got.availability, "available");
     assert.equal(got.row.seenAt, undefined);
-    assert.equal(got.context, null, "the context text is the context engine's (W5)");
+    assert.equal(got.context, null, "no context engine is wired in this fixture");
     const marked = await fx.book.get({ id: t.id, markSeen: true });
     assert.ok(marked.row.seenAt != null && marked.row.ready === false);
     const missing = fx.book.record(input({ kind: "report", title: "R" })).row;
