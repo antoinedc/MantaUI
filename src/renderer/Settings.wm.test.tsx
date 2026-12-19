@@ -114,10 +114,6 @@ describe("A10.1 the one row pattern in every section", () => {
     expect(meter.getAttribute("aria-valuenow")).toBe("42");
     expect(root().querySelector(".wm-meter-l")?.textContent).toBe("5-hour window");
   });
-    withUsage();
-    expect(root().querySelector(".wm-tile, .wm-pill, .wm-meter")).toBeNull();
-    expect(root().textContent).toContain("In use");
-  });
 
   it("Refresh moves into the endpoint's Models and prices fold and still probes", async () => {
     const { api } = await open("accounts");

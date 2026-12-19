@@ -338,7 +338,7 @@ describe("a project's page in App", () => {
       await h!.flush();
       expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Sessions", "File explorer"]);
     });
-
+  });
 
   describe("Sessions (P5)", () => {
     beforeEach(() => {
@@ -556,7 +556,5 @@ describe("a project's page in App", () => {
       await h!.flush();
       expect(views().map((t) => t.textContent)).toEqual(["Overview", "Conversation", "Artifacts", "File explorer"]);
     });
-
-
   });
 });
