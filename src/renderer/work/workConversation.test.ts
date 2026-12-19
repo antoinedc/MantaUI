@@ -24,6 +24,11 @@ describe("workConversation.css", () => {
     for (const state of ["manta-recording", "manta-recording-paused", "border-accent"]) expect(css).toContain(`.wm-composer-box:has(> .${state})`);
   });
 
+  it("draws the status lines, the compact artifact card and the show-where ring, with no ring motion where motion is reduced", () => {
+    for (const sel of [".wm-st", ".wm-st-body", ".wm-chatart", ".wm-message-hl"]) expect(css).toContain(`${sel} {`);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.wm-message-hl,\s*\.wm-message-hl \[data-user-bubble\] \{\s*animation: none;/);
+  });
+
   it("is imported after the palette and the primitives", () => {
     const index = read("../index.css");
     const order = ['@import "./tokens-wm.css";', '@import "./work/workPrimitives.css";', '@import "./work/workConversation.css";'].map((l) => index.indexOf(l));
