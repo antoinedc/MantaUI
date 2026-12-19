@@ -20,6 +20,7 @@ export const OUTBOX_DIRNAME = ".manta-outbox";
 export const SECRETS_DIRNAME = ".manta-secrets";
 export const VOICE_DIRNAME = ".manta-voice";
 export const AGENT_REPOS_DIRNAME = ".manta-agent-repos";
+export const SERVER_ONLY_DIRNAME = ".manta-server";
 
 // ---------------------------------------------------------------------------
 // Where the state directories live — and how to redirect them
@@ -109,6 +110,15 @@ export function voiceRoot() {
 // credentialed fetch and push inside them. Only Manta's server writes here; both isolation layers grant it read-only.
 export function agentReposRoot() {
   return join(stateHome(), AGENT_REPOS_DIRNAME);
+}
+
+// The home of anything ONLY manta-server may read (today: Manta's GitHub sign-in, `forge-signin.json`, #119). A SEPARATE top-level folder, not
+// a folder inside ~/.manta: the agent-command isolation (spec 2026-12-17, FR-002 / FR-002a) grants the whole state folder to the
+// opencode service, and a Landlock grant can't take one file back out of a folder it granted, so a credential that must stay out of an
+// agent's reach can't sit in `~/.manta`. Layer 1 never grants this folder, and no tool, listing or RPC of Manta's reads it. The owner-only
+// (0700) mode is the writer's job (src/server/forge/signIn.mjs). The next server-only credential goes here too, not into the state folder.
+export function serverOnlyRoot() {
+  return join(stateHome(), SERVER_ONLY_DIRNAME);
 }
 
 // Leading `~` → os.homedir(); `~/foo` → `<homedir>/foo`. Other strings pass
