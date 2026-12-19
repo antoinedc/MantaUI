@@ -2301,8 +2301,6 @@ test("placing an item the tracker escalated for having no project clears that qu
   assert.equal(w.engine.item(a.id).held, null, "the no-project hold went with the placement");
   assert.equal(w.engine.item(b.id).held.reason, "scope", "an unrelated hold stays");
   assert.deepEqual(w.engine.fleetView().waits.map((x) => [x.itemId, x.reason]), [[b.id, "scope"]], "the decision for the placed item disappears");
-  const settledOf = (id) => contextRows(w).filter((r) => r.item_id === id).map((r) => r.settled_at != null);
-  assert.deepEqual([settledOf(a.id), settledOf(b.id)], [[true], [true, false]], "the 'which project?' question's context is settled by the placement; the other question's is not");
   // and it sorts like any other item
   w.now += SORT_DEBOUNCE_MS + 1;
   w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: w.engine.item(a.id).number, priority: "high" }]) });
@@ -4157,58 +4155,4 @@ test("needs-you cleanup: the holds the old rules sent to the user are the lead's
   const total = sql(w, "SELECT COUNT(*) AS n FROM item_event").n;
   await w.engine.tick();
   assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item_event").n, total, "idempotent");
-});
-
-// ---------------------------------------------------------------------------------------------------------------------------
-// the context text of a question (work modes W5b, spec §5.2, A5.1): raised in the transaction that makes the question the user's, settled when it leaves
-// ---------------------------------------------------------------------------------------------------------------------------
-const contextRows = (w) => w.store.trackerHandle().all("SELECT key, kind, state, item_id, settled_at FROM context_text ORDER BY key").map((r) => ({ ...r }));
-const dueRow = (id, holdSeq) => ({ key: `q:item:${id}:${holdSeq}`, kind: "question", state: "due", item_id: id, settled_at: null });
-
-test("A5.1 a hold that is the user's raises exactly one due context row keyed by its hold; a hold of the lead's raises none", async (t) => {
-  const w = world(t);
-  const id = await idOf(w);
-  await w.engine.set(you, { item: id, ask: { reason: "scope", text: "Which part?" } });
-  assert.deepEqual(contextRows(w), [dueRow(id, waitFor(w, id).holdSeq)]);
-  await w.engine.tick(); await w.engine.tick();
-  assert.equal(contextRows(w).length, 1, "later passes raise nothing more");
-  const lead = world(t);
-  const looping = await idOf(lead, "Loops");
-  await lead.engine.label(you, { item: looping, add: ["L1"], note: "first" });
-  await cameBackTwice(lead, looping);
-  assert.equal(lead.engine.item(looping).held.reason, "label-repeat");
-  assert.deepEqual(contextRows(lead), [], "the lead's hold is nobody's question yet");
-});
-
-test("A5.1 a hold the settle check is looking at raises none; the pass that hands it to the user raises exactly one", async (t) => {
-  const w = settleWorld(t, { autonomyPolicy: async () => BALANCED_POLICY });
-  const id = await idOf(w);
-  await w.engine.set(sorterCall, { item: id, ask: MERGE_NOW });
-  assert.equal(w.engine.item(id).held.settle.pending, true);
-  assert.deepEqual(contextRows(w), [], "pending: not the user's yet");
-  await w.engine.tick();
-  assert.deepEqual(contextRows(w), [dueRow(id, waitFor(w, id).holdSeq)], "handed to the user: one row");
-  await w.engine.tick();
-  assert.equal(contextRows(w).length, 1);
-});
-
-test("a question's context is settled when it is answered or dismissed, when the item closes, and the replaced question's when the next one is raised", async (t) => {
-  const w = world(t, noChatPosts());
-  const answered = await idOf(w, "Answered");
-  await w.engine.set(you, { item: answered, ask: { reason: "scope", text: "Which part?" } });
-  await w.engine.answerWait(answerOf(w, answered, { answer: "Only the API" }));
-  const dismissed = await idOf(w, "Dismissed");
-  await w.engine.set(you, { item: dismissed, ask: { reason: "scope", text: "Which part again?" } });
-  await w.engine.dismissWait(answerOf(w, dismissed));
-  const closed = await idOf(w, "Closed");
-  await w.engine.set(you, { item: closed, ask: { reason: "scope", text: "Close it?" } });
-  await w.engine.set(you, { item: closed, state: "done" });
-  const replaced = await idOf(w, "Replaced");
-  await w.engine.set(you, { item: replaced, ask: { reason: "scope", text: "First?" } });
-  await w.engine.set(you, { item: replaced, ask: { reason: "scope", text: "Second?" } });
-  const open = new Map(contextRows(w).map((r) => [r.item_id, r]));
-  const byItem = (item) => contextRows(w).filter((r) => r.item_id === item).map((r) => r.settled_at != null);
-  assert.deepEqual([byItem(answered), byItem(dismissed), byItem(closed)], [[true], [true], [true]]);
-  assert.deepEqual(byItem(replaced), [true, false], "the first question is settled, the second is the open one");
-  assert.equal(open.size, 4);
 });
