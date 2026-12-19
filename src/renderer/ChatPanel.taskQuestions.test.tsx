@@ -191,7 +191,7 @@ describe("ChatPanel — task questions", () => {
     // a hint starts a read before the box has confirmed; it will list the question as the box saw it then
     held = new Promise<TaskQuestion[]>((r) => (release = r));
     await act(async () => hint!({ id: "tq_1", parentSessionID: SID, rootJobId: "job1", state: "open" }));
-    held = Promise.resolve([]); // the refetch after the confirmation
+    held = Promise.reject(new Error("Failed to fetch")); // the refetch after the confirmation fails, so only the drop stands between the stale read and the card
     await act(async () => ack(tq("tq_1", { delivering: { messageID: "msg_1", at: 1 } })));
     await h!.flush();
     expect(h!.text()).not.toContain("Which pages first?");
