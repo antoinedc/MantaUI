@@ -5,6 +5,7 @@
 /* The work-modes palette: keyed on <html data-ui="wm">, so it matches nothing until the switch is on (src/renderer/work/workModes.ts). */
 @import "./tokens-wm.css";
 @import "./work/workPrimitives.css";
+@import "./work/wmShell.css";
 @import "./work/workConversation.css";
 
 @tailwind base;

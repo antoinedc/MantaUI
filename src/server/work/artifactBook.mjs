@@ -324,7 +324,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     const payload = parse(r.payload);
     const out = { row: wireAll([r])[0], availability, context: r.for_user && r.source !== "backfill" && contextOf ? contextOf(r.id) : null };
     if (body != null) out.body = body;
-    if (r.kind === "file") out.file = { sessionId: r.session_id, name: payload.name ?? null, mime: payload.mime ?? null };
+    if (r.kind === "file") out.file = { sessionId: r.session_id, name: payload.name ?? null, mime: payload.mime ?? null, path: typeof payload.path === "string" ? payload.path : null };
     return out;
   }
 

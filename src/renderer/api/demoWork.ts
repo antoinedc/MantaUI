@@ -15,12 +15,19 @@ import type {
   ActivityRow, ArtifactGet, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
   WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
 } from "../../shared/workTypes.js";
+import type { NeedsYou, TaskQuestion } from "../../shared/types.js";
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
 /** 10:15 on the mockup's Friday: the demo's "now". */
 const NOW = DEMO_T0;
 const ago = (minutes: number) => NOW - minutes * MIN;
+
+/**
+ * `?wmstate=` shows Home's states of the round-9 mockup (its State select): `load` and `err` leave the reads Home asks for after the sidebar's first (a pending read, a read that fails), `empty`
+ * has nothing waiting and nothing ready. Anything else is the live Envie state.
+ */
+export const WM_STATE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmstate")) || "";
 
 const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-opus-5-5", astra: "openai/gpt-6.2-astra", sol: "openai/gpt-6.2-sol" } as const;
 
@@ -64,7 +71,7 @@ const ARTIFACT_SEEDS: ArtifactSeed[] = [
 
 const nameOf = (slug: string) => PROJECTS.find((p) => p.slug === slug)?.name ?? slug;
 const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
-const isReady = (a: ArtifactSeed) => !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
+const isReady = (a: ArtifactSeed) => WM_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
   const { seen: _seen, body: _body, availability: _availability, ...rest } = a;
@@ -207,7 +214,18 @@ const workCounts = async (): Promise<WorkCounts> => ({
   projects: Object.fromEntries(PROJECTS.map((p) => [p.slug, { status: statusBlockOf(p).state as WorkStatusState, needs: p.needs, ready: readyOf(p.slug), running: p.running }])),
 });
 
-const workHome = async (): Promise<WorkHome> => ({
+if (WM_STATE === "empty") for (const p of PROJECTS) p.needs = 0;
+
+// the sidebar reads Home's projects first (its effect runs before Home's); the Loading and Error states are about the reads after it
+let homeReads = 0;
+const homeState = async (): Promise<void> => {
+  if (WM_STATE !== "load" && WM_STATE !== "err") return;
+  if (++homeReads <= 1) return;
+  if (WM_STATE === "load") await new Promise<never>(() => {});
+  throw new Error("Couldn't load your projects. Try again");
+};
+
+const workHome = async (): Promise<WorkHome> => (await homeState(), {
   version,
   box: { needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, facts: {
     running: PROJECTS.reduce((n, p) => n + p.running, 0), queued: 0, finishedSinceLook: 55, needs: PROJECTS.reduce((n, p) => n + p.needs, 0), ready: ARTIFACT_SEEDS.filter(isReady).length, failedOpen: 0, waits: [], nextUp: null } },
@@ -289,7 +307,10 @@ const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }
   const a = bySeed.get(id);
   if (!a) throw new Error("Artifact not found");
   if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
-  return { row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null };
+  return {
+    row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null,
+    ...(a.kind === "file" ? (() => { const name = a.title.replace(/[^\w.-]+/g, "-").toLowerCase() + ".zip"; return { file: { sessionId: "ses_demo_envie", name, mime: "application/zip", path: `/home/demo/.manta-outbox/ses_demo_envie/${name}` } }; })() : {}),
+  };
 };
 
 const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => {
@@ -307,4 +328,47 @@ export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | 
   artifactsSeen: async ({ id }) => write(id, { seenAt: nowMs() }),
   artifactsDismiss: async ({ id }) => write(id, { dismissedAt: nowMs() }),
   onWorkChanged: subscribe(workHeard), onArtifactsChanged: subscribe(artifactsHeard), onNeedsContext: subscribe(contextHeard),
+};
+
+
+// ---- Needs you, in the mockup's Envie state (`?demo&ui=wm`): the two decisions of r9 `#needs`, asked by the tech lead and the product manager. ----------------------------------
+
+const question = (id: string, agentSlug: string, agentName: string, text: string, options: Array<[string, string]>, askedMinutesAgo: number): TaskQuestion => ({
+  id, rootJobId: "", jobId: "", parentSessionID: "ses_demo_envie", agentSlug, agentName, project: "envie", taskName: "",
+  questions: [{ question: text, options: options.map(([label, description]) => ({ label, description })), multiple: false }],
+  state: "open", askedAt: ago(askedMinutesAgo), answeredAt: null, answer: null, delivery: null, delivering: null, error: null,
+});
+
+const wmNeeds = (): NeedsYou => ({
+  questions: [
+    question("sq_demo000000000013", "tech-lead", "tech lead", "Reels from other accounts show on a place page. What should happen before outside testers join?", [
+      ["Add a “Report reel” button (Recommended)", "Dev builds it next, about a day. Outside testers can join once it ships."],
+      ["Hide other accounts' reels", "About an hour. Place pages show only Envie's own reels until a report button exists."],
+    ], 2 * 24 * 60),
+    question("sq_demo000000000074", "product-manager", "product manager", "Turn on the audio-vs-naming measurement in production?", [
+      ["Turn it on (Recommended)", "Goes live with the next deploy. Switches itself off after 30 minutes if more than 1 in 10 reels disagree."],
+      ["Not yet", "Stays built but off. Manta asks again after the naming queue ships."],
+    ], 9 * 60 + 46),
+  ],
+  changes: [], reviews: [], count: 2,
+});
+
+/** The Needs-you read and its two writes for the work-modes Home in the demo: answering or dismissing resolves, as the box does, and the next read no longer lists the question. */
+const settled = new Set<string>();
+export const demoWmNeedsApi: Pick<Api, "agentsNeedsYou" | "agentsQuestionAnswer" | "agentsQuestionDismiss"> = {
+  agentsNeedsYou: async () => {
+    const all = wmNeeds();
+    const questions = WM_STATE === "empty" ? [] : all.questions.filter((q) => !settled.has(q.id));
+    return { ...all, questions, count: questions.length };
+  },
+  agentsQuestionAnswer: async ({ id }) => {
+    settled.add(id);
+    version += 1;
+    return { ...wmNeeds().questions.find((q) => q.id === id)!, state: "answered" };
+  },
+  agentsQuestionDismiss: async ({ id }) => {
+    settled.add(id);
+    version += 1;
+    return { ...wmNeeds().questions.find((q) => q.id === id)!, state: "dismissed" };
+  },
 };

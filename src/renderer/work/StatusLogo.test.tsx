@@ -32,6 +32,15 @@ describe("StatusLogo", () => {
     expect(Object.keys(LOGO_WORDS).sort()).toEqual(Object.keys(words).sort());
   });
 
+  it("`still` keeps the state and its name but takes the breathing away (Home cards don't animate)", () => {
+    h = mount(<StatusLogo state="run" still />);
+    const el = h.container.querySelector('[role="img"]')!;
+    expect(el.getAttribute("aria-label")).toBe("Running");
+    expect(el.hasAttribute("data-still")).toBe(true);
+    // the breathing rule is declared only for a mark that is not still
+    expect(CSS).toMatch(/\.wm-logo\[data-state="run"\]:not\(\[data-still\]\)\s*\{\s*animation:/);
+  });
+
   it("is the shipped mark as a mask, not a redrawn path", () => {
     h = mount(<StatusLogo state="run" />);
     expect(h.container.querySelector("svg, path, img")).toBeNull();
@@ -44,7 +53,7 @@ describe("StatusLogo", () => {
     expect(rules.length).toBeGreaterThan(0);
     for (const [, sel, body] of rules) expect(body, sel.trim()).not.toMatch(/animation\s*:/);
     // …and the breathing itself is declared, for `run` only, with the spec's numbers
-    expect(CSS).toMatch(/@media \(prefers-reduced-motion: no-preference\)\s*\{\s*\.wm-logo\[data-state="run"\]\s*\{\s*animation:\s*wm-breathe 2\.6s ease-in-out infinite;/);
+    expect(CSS).toMatch(/@media \(prefers-reduced-motion: no-preference\)\s*\{\s*\.wm-logo\[data-state="run"\]:not\(\[data-still\]\)\s*\{\s*animation:\s*wm-breathe 2\.6s ease-in-out infinite;/);
     expect(CSS).toMatch(/@keyframes wm-breathe\s*\{\s*0%, 100%\s*\{\s*opacity:\s*1;\s*transform:\s*scale\(1\);\s*\}\s*50%\s*\{\s*opacity:\s*0\.45;\s*transform:\s*scale\(0\.92\);/);
   });
 });

@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { CalendarClock, ChevronRight, ChevronDown, Plus, X, Pin, Search, CirclePause, Radar } from "lucide-react";
 import { useStore, flatSessions, type WindowStatusUI, type NewSessionDraft } from "./store";
 import { nowMs, useAgeTick } from "./clock";
@@ -137,10 +137,12 @@ type Props = {
   onOpenAgents: (view: AgentsView) => void;
   /** ⌘B: the sidebar slides away but stays mounted (`inert`, so nothing in it is reachable). */
   hidden?: boolean;
+  /** The work-modes rail (shell/WmSidebar.tsx): drawn instead of the header, the session tree and the footer below, while the palette, the confirms and the keys stay this component's. */
+  wmRail?: ReactNode;
 };
 
 export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
-  { onOpenSettings, onNewProject, onNewSessionInProject, onOpenResumeModal, onOpenRoutines, routinesBadge, routinesOpen = false, agentsView, needsBadge, fleetCount, onOpenAgents, hidden = false },
+  { onOpenSettings, onNewProject, onNewSessionInProject, onOpenResumeModal, onOpenRoutines, routinesBadge, routinesOpen = false, agentsView, needsBadge, fleetCount, onOpenAgents, hidden = false, wmRail },
   ref,
 ) {
   // BET-730: per-field selectors, never a bare useStore() — a no-selector
@@ -922,6 +924,21 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
     );
   };
 
+  // The provider-limit pill: in the work-modes shell it sits above the rail.
+  const resumePill =
+    unarmedStoppedCountVal > 0 ? (
+      <button
+        type="button"
+        className="p-0 border-0 bg-transparent cursor-pointer"
+        onClick={onOpenResumeModal}
+        title={`${unarmedStoppedCountVal} conversation${unarmedStoppedCountVal === 1 ? "" : "s"} stopped by a provider limit`}
+      >
+        <Pill tone="warn" size="meta" border icon={<CirclePause size={13} />}>
+          {unarmedStoppedCountVal}
+        </Pill>
+      </button>
+    ) : null;
+
   return (
     <aside
       data-testid="sidebar"
@@ -937,6 +954,13 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
           header below sit flush against the top edge instead. The header row
           becomes the drag region there so the frameless window still moves. */}
       {IS_WINDOWS ? null : <div className="titlebar-drag h-12 shrink-0" />}
+      {wmRail ? (
+        <>
+          {resumePill && <div className="px-3 pb-2">{resumePill}</div>}
+          {wmRail}
+        </>
+      ) : (
+      <>
       <div
         className={
           "pr-3 pb-2 flex items-center justify-between" +
@@ -968,18 +992,7 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
             "flex items-center gap-1" + (IS_WINDOWS ? " titlebar-no-drag" : "")
           }
         >
-          {unarmedStoppedCountVal > 0 && (
-            <button
-              type="button"
-              className="p-0 border-0 bg-transparent cursor-pointer"
-              onClick={onOpenResumeModal}
-              title={`${unarmedStoppedCountVal} conversation${unarmedStoppedCountVal === 1 ? "" : "s"} stopped by a provider limit`}
-            >
-              <Pill tone="warn" size="meta" border icon={<CirclePause size={13} />}>
-                {unarmedStoppedCountVal}
-              </Pill>
-            </button>
-          )}
+          {resumePill}
           <SidebarToggleButton hidden={hidden} />
           <IconButton
             icon={<Search />}
@@ -1331,6 +1344,8 @@ export const Sidebar = forwardRef<SidebarHandle, Props>(function Sidebar(
           <span className="flex-1">Settings…</span>
         </button>
       </div>
+      </>
+      )}
 
       {paletteOpen && (
         <CommandPalette

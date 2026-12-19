@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// Topics in the project chat (consolidated work, phase 3), through the real ChatPanel: the status buttons above the composer, the focus filter,
+// Topics in the project chat (consolidated work, phase 3), through the real ChatPanel: no status buttons or chip above the composer (gone, work modes P1), the focus filter,
 // the reply target on a send, ⋯ → Move to topic… on user messages only, the zero-added-elements fallback, "Since you were here",
 // "seen", and the transcript-row render count (typing re-renders no transcript row, and a focus only changes the data).
 
@@ -30,7 +30,7 @@ import { resetSeenTracker } from "./topics/seenTracker";
 import { assistant, bgResult, membership, T0, thread, topic, user, work } from "./topics/fixtures";
 import { resetExplorerStore } from "./explorer/explorerStore";
 import { AllTopicsPanel } from "./topics/AllTopicsPanel";
-import { installPopoverShim, pickTopic } from "./topics/statusBarTestUtil";
+import { installPopoverShim, pickTopic } from "./topics/topicsTestUtil";
 import type { OpencodeMessage } from "../shared/types";
 
 const SID = "ses_chat";
@@ -88,13 +88,12 @@ describe("ChatPanel — topics", () => {
   const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
   const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
   const rowIds = () => qa("[data-message-id]").map((e) => e.getAttribute("data-message-id"));
-  /** The "Replying in … ×" chip: there is one only while a topic is selected. */
-  const chipsEl = () => qa('[data-testid="topic-chip"]');
-  const statusButtons = () => qa('[data-testid="topic-status-button"]').map((b) => b.textContent);
-  const pick = (id: string) => pickTopic(h!.container, id);
-  /** Leave the selection the way a person does: press the "Replying in … ×" chip. */
+  /** What used to sit above the composer: the three status buttons, their lists and the "Replying in … ×" chip. */
+  const BAR = '[data-testid="topic-status-bar"], [data-testid="topic-status-button"], [data-testid="topic-chip"], [data-testid="topic-chips"], .manta-topic-bar';
+  /** Select a topic the way the All topics panel does, and leave the selection the same way. */
+  const pick = (id: string) => pickTopic(SID, id);
   const leave = async () => {
-    await act(async () => chipsEl()[0].click());
+    await pickTopic(SID, null);
     await h!.flush();
   };
   const typeInto = (el: HTMLTextAreaElement, value: string) => {
@@ -109,15 +108,10 @@ describe("ChatPanel — topics", () => {
   };
 
   describe("a project chat on a box with topics", () => {
-    it("draws the status buttons above the composer instead of a chip per topic, and the topic cards under the replies", async () => {
+    it("draws no status buttons and no 'Replying in' chip above the composer (work modes P1); the topic cards stay under the replies", async () => {
       await open();
-      expect(statusButtons()).toEqual(["1 in progress", "1 open"]);
-      expect(chipsEl()).toHaveLength(0);
-      expect(q('[data-testid="topic-chips"]')).toBeNull();
-      // the bar sits before the composer in the DOM
-      const bar = q('[data-testid="topic-status-bar"]')!;
-      const composer = q(".manta-composer")!;
-      expect(bar.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(qa(BAR)).toHaveLength(0);
+      expect(qa(".manta-composer")).toHaveLength(1);
       expect(qa('[data-testid="topic-card"]').map((c) => c.getAttribute("data-topic-id"))).toEqual(["A", "B"]);
     });
 
@@ -130,21 +124,16 @@ describe("ChatPanel — topics", () => {
       expect(rowIds()).toContain("r1"); // the job has no topic: the standalone result card
     });
 
-    it("choosing a topic in a status list shows only that topic; the chip reads 'Replying in …'; pressing it returns to the whole chat", async () => {
+    it("selecting a topic (as All topics does) shows only that topic and no chip appears; selecting none returns to the whole chat", async () => {
       await open();
       await pick("A");
       await h!.flush();
       expect(rowIds()).toEqual(["u1", "a1", "r1"]);
-      expect(chipsEl()[0].getAttribute("aria-pressed")).toBe("true");
-      expect(chipsEl()[0].textContent).toContain("Replying in");
       expect(q('[data-testid="topic-focus-line"]')!.textContent).toContain("Fix the quote PDF");
-      // the groups still count every topic
-      expect(statusButtons()).toEqual(["1 in progress", "1 open"]);
-      await act(async () => chipsEl()[0].click());
-      await h!.flush();
+      expect(qa(BAR)).toHaveLength(0);
+      await leave();
       expect(rowIds()).toEqual(["u1", "a1", "u2", "a2", "u3", "a3"]);
       expect(q('[data-testid="topic-focus-line"]')).toBeNull();
-      expect(chipsEl()).toHaveLength(0);
     });
 
     it("'Show the whole chat' in the focus line and Esc both leave the focus", async () => {
@@ -158,7 +147,7 @@ describe("ChatPanel — topics", () => {
       await pick("B");
       await h!.flush();
       expect(rowIds()).toEqual(["u3", "a3"]);
-      await act(async () => void q('[data-testid="topic-status-button"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+      await act(async () => void q('[data-testid="topic-focus-line"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
       await h!.flush();
       expect(rowIds()).toHaveLength(6);
     });
@@ -202,24 +191,24 @@ describe("ChatPanel — topics", () => {
       expect(owners).toEqual(["u1", "u2", "u3"]);
     });
 
-    it("the All topics button appears only for something the status groups don't hold (a done topic, older ones)", async () => {
-      await open();
-      expect(q('[data-testid="all-topics-button"]')).toBeNull();
+    it("the All topics button is there when the chat has only active topics (the way to one, now the status bar is gone), and not when it has none", async () => {
+      await open(); // TOPICS: one in progress, one open: no done or older topic
+      expect(q('[data-testid="all-topics-button"]')).not.toBeNull();
       h!.unmount();
       resetTopicsStore();
-      await open({ topics: [...TOPICS, topic("D", { title: "Menu reader", status: "done", doneKind: "done" })] });
-      expect(q('[data-testid="all-topics-button"]')).not.toBeNull();
+      await open({ topics: [] });
+      expect(q('[data-testid="all-topics-button"]')).toBeNull();
     });
 
     it("a hint naming this session re-reads the thread; a stale answer for a session the panel left is not applied", async () => {
       let hint: ((p: { sessionIds: string[] }) => void) | null = null;
       let rev = 1;
       await open({ api: { onTopicsUpdated: (cb: (p: { sessionIds: string[] }) => void) => ((hint = cb), () => {}), topicsThread: () => Promise.resolve(thread(rev === 1 ? TOPICS : [...TOPICS, topic("C", { title: "A new one", status: "waiting" })], { revision: rev })) } });
-      expect(statusButtons()).toEqual(["1 in progress", "1 open"]);
+      expect(api.calls.topicsThread).toHaveLength(1);
       rev = 2;
       await act(async () => hint!({ sessionIds: [SID] }));
       await h!.flush();
-      expect(statusButtons()).toEqual(["1 waiting on you", "1 in progress", "1 open"]);
+      expect(api.calls.topicsThread).toHaveLength(2); // the hint made it read the thread again
     });
   });
 
@@ -343,7 +332,7 @@ describe("ChatPanel — topics", () => {
 
   describe("an Older topic picked in All topics", () => {
     const OLD = topic("X", { title: "Old pricing thread", status: "done", doneKind: "done", older: true });
-    it("focuses that topic in the chat: its messages, its header, a chip, and the reply target", async () => {
+    it("focuses that topic in the chat: its messages, its header, and the reply target (no chip)", async () => {
       await open({
         messages: [...chat(), user("u9", "what did we decide about pricing?", T0 - 3000), assistant("a9", "u9", T0 - 2900)],
         memberOver: { messages: { u1: "A", u3: "B", u9: "X" } },
@@ -364,7 +353,7 @@ describe("ChatPanel — topics", () => {
         await h!.flush();
         expect(rowIds()).toEqual(["u9", "a9"]);
         expect(q('[data-testid="topic-focus-line"]')!.textContent).toContain("Old pricing thread");
-        expect(chipsEl().find((c) => c.getAttribute("data-topic-id") === "X")?.getAttribute("aria-pressed")).toBe("true");
+        expect(qa(BAR)).toHaveLength(0);
         await send("one more thing");
         expect(api.calls.opencodePrompt.at(-1)![6]).toMatchObject({ topicId: "X" });
       } finally {

@@ -6,6 +6,7 @@
 //   artifacts.changed {project} → the same, only for a screen that shows artifacts
 //   needs.context {key}       → only for the decision context this screen shows
 
+import { useMemo } from "react";
 import { useAgentsRead, type AgentsRead } from "../agents/useAgentsRead";
 
 export type WorkHints = {
@@ -46,7 +47,13 @@ export function workHintSubscriptions(h: WorkHints, fire: () => void): Array<() 
   return offs;
 }
 
-/** `read` may be null while there is nothing to ask; `key` restarts the hook (another project, another decision). */
+/**
+ * `read` may be null while there is nothing to ask; `key` restarts the hook (another project, another decision). What the screen shows (the project, whether it shows artifacts, the
+ * decision whose context it shows) is part of the restart key too: the hints are subscribed when the hook (re)starts, so a filter that changed without it would go on listening for the
+ * old project.
+ */
 export function useWorkRead<T>(read: (() => Promise<T | null | undefined>) | null, key: unknown, hints: WorkHints = {}): AgentsRead<T> {
-  return useAgentsRead(read, key, { hints: (fire) => workHintSubscriptions(hints, fire) });
+  const filter = JSON.stringify([hints.project ?? null, hints.artifacts === true, hints.needsContext ?? null]);
+  const restart = useMemo(() => [key, filter], [key, filter]);
+  return useAgentsRead(read, restart, { hints: (fire) => workHintSubscriptions(hints, fire) });
 }
