@@ -119,6 +119,7 @@ import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
 import { createDecisionWatch, createFailureScan } from "./work/pingReads.mjs";
 import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
+import { readRunOnSeen } from "./work/routineReports.mjs";
 import { openPullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
 import { createContextWork } from "./work/contextWiring.mjs";
 import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
@@ -3370,6 +3371,8 @@ const artifactWork = createArtifactWork({
   findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
   endedRuns: async (a) => runItemSink.endedRuns(a), // the run table (one indexed read), not the job store
   onArtifactChange: (project) => workVersions.touch([project]), // Ready counts are part of the status reads
+  // opening a routine run's report artifact reads that run (work modes P8: the Schedules page and the run's unread mark agree)
+  onArtifactSeen: readRunOnSeen((ids) => routinesEngine.markRead(ids)),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
   // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
   onArtifactRecorded: (recorded) => {

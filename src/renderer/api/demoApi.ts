@@ -40,6 +40,7 @@ import { demoArtifactsList } from "./demoArtifacts.js";
 import { demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
+import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
 import { useStore } from "../store.js";
@@ -801,6 +802,8 @@ export const explicitMethods = {
   ...(typeof window !== "undefined" && new URLSearchParams(window.location.search).get("ui") === "wm" ? demoWmNeedsApi : {}),
   // the work-modes Team and agent pages (`&wmteam`): the mockup's team, its running counts and the Architect's proposal
   ...(WM_TEAM ? demoWmTeamApi : {}),
+  // the work-modes Schedules (`&wmschedules`): the mockup's thirteen schedules, three of them failed
+  ...(WM_SCHEDULES ? demoWmSchedulesApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_TOPICS ? createDemoTopicsApi(TOPICS_VARIANT) : {}),
   ...(IS_WORKSPACES ? createDemoWorkspacesApi() : {}),
