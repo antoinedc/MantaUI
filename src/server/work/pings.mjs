@@ -41,14 +41,16 @@ export const failuresWords = (name, titles) => ({ title: `${name} · ${titles.le
 
 /**
  * What a newly recorded artifact asks of the pings, or null when it asks nothing: only one made for the person (their request, or a delivery to them) and not already seen
- * counts; a file an agent made for its own use (a log, a review screenshot) never pings, and neither does a routine's report (a person's request it is not; the routine's own notify
- * setting says whether it pings). Its request is what "at most one per request" counts by; an artifact of none falls back to
+ * counts; a file an agent made for its own use (a log, a review screenshot) never pings. Its request is what "at most one per request" counts by; an artifact of none falls back to
  * its task, then its conversation, then itself.
- * @param {{ row: { id: string, project: string, title: string, kind: string, source?: string, itemId?: string }, requestId?: string|null, sessionId?: string|null, forUser: boolean, seen: boolean }} recorded
+ * The writer can say how it pings (`ping`): `false` = never (a routine whose notify setting is `never`), or `{ title, requestKey }` = the words and the grouping it wants. A routine's report
+ * says its routine's name ("Ready: Daily pulse") and groups by the routine, so two runs inside the window are one ping.
+ * @param {{ row: { id: string, project: string, title: string, kind: string, source?: string, itemId?: string }, requestId?: string|null, sessionId?: string|null, forUser: boolean, seen: boolean,
+ *   ping?: false | { title?: string, requestKey?: string } }} recorded
  */
-export function artifactPingOf({ row, requestId = null, sessionId = null, forUser, seen }) {
-  if (!forUser || seen || row.source === "routine") return null;
-  return { id: row.id, project: row.project, requestKey: requestId ?? row.itemId ?? sessionId ?? row.id, title: row.title, kind: row.kind };
+export function artifactPingOf({ row, requestId = null, sessionId = null, forUser, seen, ping }) {
+  if (!forUser || seen || ping === false) return null;
+  return { id: row.id, project: row.project, requestKey: ping?.requestKey ?? requestId ?? row.itemId ?? sessionId ?? row.id, title: ping?.title ?? row.title, kind: row.kind };
 }
 
 /**

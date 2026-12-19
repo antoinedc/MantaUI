@@ -138,6 +138,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   /**
    * Record one artifact. Idempotent on `sourceKey`: a retried call changes nothing and returns `created:false`. A newer record with the same
    * `versionKey` supersedes the older ones in the same transaction. `seen:true` (the one-time backfill) records it already seen.
+   * `ping` (optional, not stored) tells the pings how this one announces itself: `false` = never, `{ title, requestKey }` = its words and grouping (a routine's report).
    * `id` (optional, `art_` + uuid) is for a writer that stored the body file first, under that id.
    */
   function record(input) {
@@ -161,7 +162,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     if (out.created) {
       changed(input.project);
       // what the pings need (S3): the row and the facts it was recorded with (the request, the session, whether it is for the person and not already seen)
-      try { onRecorded({ row, requestId: input.requestId ?? null, sessionId: input.sessionId ?? null, forUser: !!input.forUser, seen: !!input.seen }); } catch (e) { warn("[artifacts] record hook failed:", e?.message ?? e); }
+      try { onRecorded({ row, requestId: input.requestId ?? null, sessionId: input.sessionId ?? null, forUser: !!input.forUser, seen: !!input.seen, ping: input.ping }); } catch (e) { warn("[artifacts] record hook failed:", e?.message ?? e); }
     }
     return { created: out.created, row };
   }

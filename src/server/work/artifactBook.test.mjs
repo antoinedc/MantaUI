@@ -58,6 +58,18 @@ test("S3 the book tells the pings of each newly recorded artifact once, with its
   } finally { fx.close(); }
 });
 
+test("S3 the book hands the pings how the writer wants to be announced (`ping`), and keeps it out of the row", () => {
+  const told = [];
+  const fx = openFixture({ onRecorded: (r) => told.push(r) });
+  try {
+    fx.book.record(input({ sourceKey: "routine-run:r1:1", ping: { title: "Daily pulse", requestKey: "routine:rtn1" } }));
+    fx.book.record(input({ sourceKey: "routine-run:r2:1", ping: false }));
+    fx.book.record(input({ sourceKey: "file:s:m:z" }));
+    assert.deepEqual(told.map((t) => t.ping), [{ title: "Daily pulse", requestKey: "routine:rtn1" }, false, undefined]);
+    assert.equal("ping" in told[0].row, false);
+  } finally { fx.close(); }
+});
+
 test("S3 a failing record hook never fails the record", () => {
   const fx = openFixture({ onRecorded: () => { throw new Error("hook down"); } });
   try {

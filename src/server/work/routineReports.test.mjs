@@ -9,9 +9,9 @@ import { artifactVerdict, bodyOf, createRoutineReports, isAlreadyOpen, readRunOn
 
 const T0 = 1_800_000_000_000;
 
-function rig({ recordFails = false, onSeen } = {}) {
+function rig({ recordFails = false, onSeen, onRecorded } = {}) {
   let bodies;
-  const fx = openFixture({ now: () => T0, bodyPath: (id) => join(bodies, `${id}.md`), onSeen });
+  const fx = openFixture({ now: () => T0, bodyPath: (id) => join(bodies, `${id}.md`), onSeen, onRecorded });
   bodies = join(fx.dir, "bodies");
   mkdirSync(bodies);
   const removed = [];
@@ -47,6 +47,16 @@ test("S2 a filed findings report is one `report` artifact of the project, for th
     assert.deepEqual([stored.for_user, stored.source_key, stored.version_key], [1, "routine-run:run00000001:1", "routine:rtn00001"]);
     assert.deepEqual(JSON.parse(stored.payload), { bodyFile: `${out.id}.md`, chars: 23, routineId: "rtn00001", runId: "run00000001" });
     assert.deepEqual(r.files(), [`${out.id}.md`], "the body is in a file, the row holds none");
+  } finally { r.close(); }
+});
+
+test("S3 a report's artifact asks the pings to say 'Ready: <routine name>', grouped by the routine; `ping: false` (the routine's notify setting) asks for none", async () => {
+  const told = [];
+  const r = rig({ onRecorded: (x) => told.push(x.ping) });
+  try {
+    await r.reports.deliver({ run: r.run(), routine: r.routine, project: "envie" });
+    await r.reports.deliver({ run: r.run({ id: "run00000002" }), routine: r.routine, project: "envie", ping: false });
+    assert.deepEqual(told, [{ title: "Digest", requestKey: "routine:rtn00001" }, false]);
   } finally { r.close(); }
 });
 

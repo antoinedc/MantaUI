@@ -245,14 +245,53 @@ test("A9.1 an artifact due while the founder is looking at its project is HELD a
   assert.deepEqual(w.pings.held(), { decisions: 0, artifacts: 0, failures: 0 });
 });
 
-test("A9.1 only an artifact for the person, not yet seen, asks for a ping; a routine's report does not", () => {
+test("A9.1 only an artifact for the person, not yet seen, asks for a ping", () => {
   const row = { id: "art_1", project: "envie", title: "Notes", kind: "text", source: "deliver", itemId: "itm_1" };
   assert.deepEqual(artifactPingOf({ row, requestId: "req_1", forUser: true, seen: false }), { id: "art_1", project: "envie", requestKey: "req_1", title: "Notes", kind: "text" });
   assert.equal(artifactPingOf({ row, requestId: "req_1", forUser: false, seen: false }), null, "made for the agent's own use");
   assert.equal(artifactPingOf({ row, requestId: "req_1", forUser: true, seen: true }), null, "already seen (the backfill)");
-  assert.equal(artifactPingOf({ row: { ...row, source: "routine" }, forUser: true, seen: false }), null, "the routine's own notify setting decides");
   assert.equal(artifactPingOf({ row, forUser: true, seen: false }).requestKey, "itm_1", "no request: its task");
   assert.equal(artifactPingOf({ row: { ...row, itemId: undefined }, sessionId: "ses_1", forUser: true, seen: false }).requestKey, "ses_1");
+});
+
+// ---- a routine's report (S3: the report pings once through the Ready rule, under the routine's name)
+
+const reportRow = { id: "art_r1", project: "ronda", title: "Signups up 18%", kind: "report", source: "routine" };
+const asRoutine = { title: "Daily pulse", requestKey: "routine:rtn1" };
+
+test("S3 a routine's findings report pings as 'Ready: <routine name>' · '<Project> · report to read', after the 5-minute window", async () => {
+  const w = world();
+  const ask = artifactPingOf({ row: reportRow, forUser: true, seen: false, ping: asRoutine });
+  assert.deepEqual(ask, { id: "art_r1", project: "ronda", requestKey: "routine:rtn1", title: "Daily pulse", kind: "report" });
+  w.pings.artifact({ ...ask, projectName: "Ronda" });
+  await w.advance(ARTIFACT_WINDOW_MS - 1);
+  assert.equal(w.sent.length, 0);
+  await w.advance(1);
+  assert.equal(w.sent.length, 1);
+  assert.equal(w.sent[0].title, "Ready: Daily pulse");
+  assert.equal(w.sent[0].body, "Ronda · report to read");
+  assert.deepEqual(w.sent[0].target, { kind: "artifact", id: "art_r1" });
+});
+
+test("S3 a routine whose notify setting makes no ping (`ping: false`) asks for none", () => {
+  assert.equal(artifactPingOf({ row: reportRow, forUser: true, seen: false, ping: false }), null);
+});
+
+test("S3 a report already opened when its ping falls due is dropped; two runs of one routine inside the window are ONE ping (the newer report)", async () => {
+  const w = world();
+  let opened = false;
+  w.pings.artifact({ ...artifactPingOf({ row: reportRow, forUser: true, seen: false, ping: asRoutine }), projectName: "Ronda", isReady: () => !opened });
+  opened = true;
+  await w.advance(ARTIFACT_WINDOW_MS);
+  assert.deepEqual(w.sent, [], "opened: nothing to announce");
+  const older = { ...reportRow, id: "art_r2" }, newer = { ...reportRow, id: "art_r3", title: "Newer" };
+  w.pings.artifact({ ...artifactPingOf({ row: older, forUser: true, seen: false, ping: asRoutine }), projectName: "Ronda", isReady: () => false }); // superseded by the newer one
+  await w.advance(60_000);
+  w.pings.artifact({ ...artifactPingOf({ row: newer, forUser: true, seen: false, ping: asRoutine }), projectName: "Ronda" });
+  await w.advance(ARTIFACT_WINDOW_MS);
+  assert.equal(w.sent.length, 1);
+  assert.equal(w.sent[0].title, "Ready: Daily pulse");
+  assert.deepEqual(w.sent[0].target, { kind: "artifact", id: "art_r3" });
 });
 
 // ---- failures

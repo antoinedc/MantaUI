@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
 import { createRoutineReports, readRunOnSeen } from "./work/routineReports.mjs";
+import { ARTIFACT_WINDOW_MS, artifactPingOf, createPings } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { createRunLookup } from "./work/runLookup.mjs";
 import {
@@ -322,7 +323,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
               w.deliverFails -= 1;
               throw new Error("the artifact record isn't ready yet");
             }
-            w.delivered.push({ runId: a.run.id, rev: a.run.reportRev, project: a.project, routineId: a.routine.id, title: a.run.report.title });
+            w.delivered.push({ runId: a.run.id, rev: a.run.reportRev, project: a.project, routineId: a.routine.id, title: a.run.report.title, ping: a.ping });
             return { status: "recorded" };
           },
           failurePickedUp: (run) => {
@@ -3801,6 +3802,64 @@ test("S2 a box without the work store still counts from the routines store alone
   const { w, run } = await jobRun(); // (no failurePickedUp dep)
   await w.endJob(run.id, { status: "failed", error: "boom" });
   assert.equal((await w.engine.summary()).failedUnpicked, 1);
+});
+
+test("S3 a findings run's report is its ONE ping: the routine sends no notification of its own and the report is handed over to ping as Ready", async () => {
+  const { w, run } = await jobRun({}, { delivery: true });
+  await endWithItems(w, run, [item("a")]);
+  assert.deepEqual(w.notes, [], "no fireNotify for findings");
+  assert.deepEqual(w.delivered.map((d) => [d.runId, d.ping]), [[run.id, true]]);
+});
+
+test("S3 each routine's notify setting decides whether its report pings: findings and always ping, failures and never do not; nothing sends a notification of the routine's own", async () => {
+  for (const [notify, ping] of [["findings", true], ["always", true], ["failures", false], ["never", false]]) {
+    const { w, run } = await jobRun({ notify }, { delivery: true });
+    await endWithItems(w, run, [item("a")]);
+    assert.deepEqual(w.notes, [], `${notify}: no fireNotify`);
+    assert.deepEqual(w.delivered.map((d) => d.ping), [ping], `${notify}: ping ${ping}`);
+  }
+});
+
+test("S3 what is unchanged: a failed run, a run that needs you and (under always) a run with nothing to report still send the routine's own notification; a run whose report can't be an artifact keeps its own too", async () => {
+  const failed = await jobRun({}, { delivery: true });
+  await failed.w.endJob(failed.run.id, { status: "failed", error: "boom" });
+  assert.deepEqual(failed.w.notes.map((n) => n.title), ["Digest · failed"]);
+  const quiet = await jobRun({ notify: "always" }, { delivery: true });
+  await endWithItems(quiet.w, quiet.run, null, { outcome: "nothing" });
+  assert.deepEqual(quiet.w.notes.map((n) => n.title), ["Digest · nothing new"]);
+  assert.deepEqual(quiet.w.delivered, [], "nothing to report makes no artifact");
+  const noRecord = await jobRun({}, {}); // (a world with no artifact record at all keeps the old ping)
+  await endWithItems(noRecord.w, noRecord.run, [item("a")]);
+  assert.deepEqual(noRecord.w.notes.map((n) => n.title), ["Digest"], "no artifact record on this box: the routine pings as it did");
+});
+
+test("S3 end to end on the real artifact book and the ping rules: a findings run produces exactly ONE ping, 'Ready: <routine name>', after the 5-minute window, and no fireNotify; a `never` routine produces none; one opened first produces none", async () => {
+  const run3 = async (notify, { openFirst = false } = {}) => {
+    const sent = [];
+    let clock = at(9, 5);
+    const timers = [];
+    const pings = createPings({ send: (p) => void sent.push(p), now: () => clock, setTimer: (fn, ms) => { const t = { fn, at: clock + ms, unref() {} }; timers.push(t); return t; }, clearTimer: (t) => { t.dead = true; }, warn: () => {} });
+    const fx = openFixture({
+      now: () => clock,
+      onRecorded: (rec) => { const ask = artifactPingOf(rec); if (ask) pings.artifact({ ...ask, projectName: "Ronda", isReady: () => fx.book.isReady(ask.id) }); },
+    });
+    try {
+      const reports = createRoutineReports({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), writeBody: async () => {}, removeBody: async () => {}, now: () => clock });
+      const { w, run } = await jobRun({ notify }, { delivery: { deliverReport: (a) => reports.deliver(a) } });
+      await endWithItems(w, run, [item("a")]);
+      if (openFirst) fx.book.seen(fx.book.all().rows[0].id);
+      clock += ARTIFACT_WINDOW_MS;
+      for (const t of timers.filter((x) => !x.dead && x.at <= clock)) await t.fn();
+      return { sent, notes: w.notes };
+    } finally { fx.close(); }
+  };
+  const findings = await run3("findings");
+  assert.deepEqual(findings.sent.map((p) => [p.kind, p.title, p.body]), [["artifact", "Ready: Digest", "Ronda · report to read"]]);
+  assert.deepEqual(findings.notes, [], "and no notification of the routine's own");
+  const never = await run3("never");
+  assert.deepEqual([never.sent, never.notes], [[], []]);
+  const opened = await run3("findings", { openFirst: true });
+  assert.deepEqual([opened.sent, opened.notes], [[], []]);
 });
 
 test("S2 end to end on a real artifact book and request store: a filed report is Ready for the project and opens as the report; a failed run counts until its item is picked up", async () => {
