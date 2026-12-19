@@ -25,12 +25,17 @@ function liveFolder() {
 }
 // (SQLite's own `-shm` is the readers' shared index of a WAL store, not data, and an empty `-wal` is how a closed WAL store opens: neither is the store's content)
 const isContent = (name, dir) => !name.endsWith("-shm") && !(name.endsWith("-wal") && statSync(join(dir, name)).size === 0);
-const fingerprint = (dir) => Object.fromEntries(readdirSync(dir).filter((f) => isContent(f, dir)).sort().map((f) => [f, `${statSync(join(dir, f)).size}:${statSync(join(dir, f)).mtimeMs}:${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`]));
-
-test("the coverage check copies first and leaves every live file byte for byte as it was", async (t) => {
+/** The live folder and an empty folder for the copies; both are removed after the test. */
+function world(t) {
   const { dir, live } = liveFolder();
   const work = mkdtempSync(join(tmpdir(), "coverage-copy-"));
   t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); });
+  return { dir, live, work };
+}
+const fingerprint = (dir) => Object.fromEntries(readdirSync(dir).filter((f) => isContent(f, dir)).sort().map((f) => [f, `${statSync(join(dir, f)).size}:${statSync(join(dir, f)).mtimeMs}:${createHash("sha256").update(readFileSync(join(dir, f))).digest("hex")}`]));
+
+test("the coverage check copies first and leaves every live file byte for byte as it was", async (t) => {
+  const { dir, live, work } = world(t);
   const before = fingerprint(dir);
   const copies = copyStores({ live, dir: work });
   assert.ok(Object.values(copies).every((p) => p.startsWith(work)), "everything it opens afterwards is in the temp folder");
@@ -39,9 +44,7 @@ test("the coverage check copies first and leaves every live file byte for byte a
 });
 
 test("it reports the share of runs with an item, artifact counts by kind, every status and the Overview of Envie", async (t) => {
-  const { dir, live } = liveFolder();
-  const work = mkdtempSync(join(tmpdir(), "coverage-copy-"));
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); });
+  const { dir, live, work } = world(t);
   const r = await coverageReport({ copies: copyStores({ live, dir: work }), needs: { byProject: { [SLUG]: 1 }, total: 1 }, now: NOW, outbox: async () => [], pages: () => [] });
   // two runs of the project inside the window (the Architect round and the 30-day-old run don't count); one has its item
   assert.equal(r.runs.inProjects, 2);
@@ -59,9 +62,7 @@ test("it reports the share of runs with an item, artifact counts by kind, every 
 });
 
 test("without the Needs-you counts the report says so, and a project that isn't in the registry is refused", async (t) => {
-  const { dir, live } = liveFolder();
-  const work = mkdtempSync(join(tmpdir(), "coverage-copy-"));
-  t.after(() => { rmSync(dir, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); });
+  const { dir, live, work } = world(t);
   const copies = copyStores({ live, dir: work });
   assert.equal((await coverageReport({ copies, needs: null, now: NOW, outbox: async () => [], pages: () => [] })).needs.included, false);
   await assert.rejects(coverageReport({ copies, needs: null, now: NOW, project: "nope", outbox: async () => [], pages: () => [] }), /nope isn't in the registry/);
