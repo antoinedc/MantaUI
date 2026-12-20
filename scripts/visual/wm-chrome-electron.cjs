@@ -189,28 +189,26 @@ async function pageFade(ctx, scheme, name, page, tag) {
   await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = ""`);
   await sleep(250); // the page has to be painted again before it is sampled
 
-  // 64 px below the bar the page is fully back: the same ink as with the mask off. Antialiasing differs between the two (greyscale under a mask, subpixel without), so the 66 px strip is compared with a strip
-  // 300 px down, where the mask is certainly done, and may differ no more than that one does.
+  // 64 px below the bar the page is fully back: the same ink as under a mask that is opaque everywhere. (Not "no mask": a masked layer draws its text in greyscale and an unmasked one with subpixel fringes, so
+  // the control is an opaque mask, which draws the same way and differs only where the real mask is not yet opaque.)
+  const sc0 = JSON.stringify(p.scroll);
   const below = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 66, width: Math.floor(bar.width) - 14, height: 120 };
-  const far = { ...below, y: Math.floor(bar.bottom) + 300 };
   const masked = await ctx.shot(below);
-  const maskedFar = await ctx.shot(far);
-  await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.maskImage = "none"; document.querySelector(${JSON.stringify(p.scroll)}).style.webkitMaskImage = "none"`);
+  await ctx.js(`document.querySelector(${sc0}).style.setProperty("mask", "linear-gradient(#000, #000)")`);
   await sleep(250);
-  const plain = await ctx.shot(below);
-  const plainFar = await ctx.shot(far);
-  const gap = lumaDiff(masked, plain);
-  const floor = lumaDiff(maskedFar, plainFar);
-  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (no more different from no mask than 300 px down, where the mask is long gone)`, gap.max <= floor.max + 1.5 && gap.mean <= floor.mean * 1.5 + 0.1, `66 px: largest 8x8 block luminance difference ${gap.max.toFixed(1)}, mean ${gap.mean.toFixed(2)}; 300 px: ${floor.max.toFixed(1)}, ${floor.mean.toFixed(2)}`);
+  const opaque = await ctx.shot(below);
+  const gap = lumaDiff(masked, opaque);
+  if (gap.max > 1) { fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-masked.png`), masked.png()); fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-opaque.png`), opaque.png()); }
+  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (the same pixels as under an opaque mask)`, gap.max <= 1, `largest 8x8 block luminance difference ${gap.max.toFixed(2)}, mean ${gap.mean.toFixed(3)}`);
   // and inside the band it is partly there (the dissolve is a fade, not a cut)
   const band = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 20, width: Math.floor(bar.width) - 14, height: 30 };
-  const plainBand = await ctx.shot(band);
-  await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.maskImage = ""; document.querySelector(${JSON.stringify(p.scroll)}).style.webkitMaskImage = ""`);
-  await sleep(150);
+  const opaqueBand = await ctx.shot(band);
+  await ctx.js(`document.querySelector(${sc0}).style.removeProperty("mask")`);
+  await sleep(250);
   const maskedBand = await ctx.shot(band);
   let faded = 0;
-  for (let y = 0; y < maskedBand.h; y++) for (let x = 0; x < maskedBand.w; x++) faded = Math.max(faded, maxDiff(maskedBand.at(x, y), plainBand.at(x, y)));
-  check(`${scheme} ${name}: 20–50 px below the bar the page is on its way back (the fade is there)`, faded > 3, `largest pixel difference from no mask: ${faded}`);
+  for (let y = 0; y < maskedBand.h; y++) for (let x = 0; x < maskedBand.w; x++) faded = Math.max(faded, maxDiff(maskedBand.at(x, y), opaqueBand.at(x, y)));
+  check(`${scheme} ${name}: 20–50 px below the bar the page is on its way back (the fade is there)`, faded > 3, `largest pixel difference from an opaque mask: ${faded}`);
   await ctx.scrollTo(p.scroll, 0);
 }
 
