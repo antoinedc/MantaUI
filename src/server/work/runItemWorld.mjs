@@ -34,6 +34,7 @@ export function runWorld(t, { storeOverrides = {} } = {}) {
     ensureTrackerSession: async (project, existing) => existing ?? `ses_tracker_${project}`,
     launch: async (spec) => { w.launches.push(spec); return { ok: true }; },
     setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn: (m) => w.warnings.push(m) },
+    projectChoices: async () => [{ slug: P, name: "Proj" }],
     onChange: (info) => w.onChange?.(info), // (a test that watches the change hook sets `w.onChange`)
   });
   w.binder = createRunBinder({

@@ -24,7 +24,7 @@ function world(t, extra = {}) {
     requestStore: store, setup: async () => SETUP, capabilities: async () => [{ slug: "h1", duties: ["handle L1"] }], now: () => w.now, autoKick: false,
     hasSeat: async () => true, ensureTrackerSession: async (project, existing) => existing ?? `ses_${project}`, launch: async () => ({ ok: false, error: "not wired" }),
     jobById: async () => null, ask: async () => ({ ok: false, code: "budget" }), postToManta: async () => ({ ok: true }),
-    setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} }, ...extra,
+    setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn() {} }, projectChoices: async () => [{ slug: P, name: "Proj" }], ...extra,
   });
   t.after(() => { engine.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); });
   return Object.assign(w, { engine, store });
