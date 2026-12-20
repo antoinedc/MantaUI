@@ -178,6 +178,25 @@ describe("App — Schedules (P8)", () => {
     expect(q('[data-screen="wm-home"]')).toBeTruthy();
   });
 
+  it("⌘N or + with unsaved edits asks first; Keep editing takes the new-session screen away too, so the page is not left under it", async () => {
+    await mountApp();
+    await openSettingsFromSchedule();
+    const area = q('textarea[name="prompt"]') as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "Changed");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void useStore.getState().createDraft("new-project"));
+    await h!.flush();
+    expect(q("dialog[open] h1")!.textContent).toBe("Leave without saving?");
+    expect(q('[data-screen="welcome"]')).toBeTruthy(); // the screen the shortcut opened is over the page
+    await press([...h!.container.querySelectorAll<HTMLElement>("dialog[open] button")].find((b) => b.textContent === "Keep editing")!);
+    expect(q('[data-screen="welcome"]')).toBeNull();
+    expect(useStore.getState().activeDraftId).toBeNull();
+    expect(q('[data-screen="wm-routine-settings"]')).toBeTruthy();
+    expect((q('textarea[name="prompt"]') as HTMLTextAreaElement).value).toBe("Changed");
+  });
+
   it("with nothing unsaved the settings page is left without a question", async () => {
     await mountApp();
     await openSettingsFromSchedule();

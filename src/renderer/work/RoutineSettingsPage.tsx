@@ -22,6 +22,7 @@ import { useModelCatalog } from "../modelCatalog";
 import { ModelMenu } from "../ModelMenu";
 import { useModelsPicker } from "../modelsPicker";
 import { usePackageAgents } from "../packageAgents";
+import { useStore } from "../store";
 import { errMessage, routinesToast, runAction, useAlive } from "../routinesData";
 import { projectLabel, clockHM } from "../routinesView";
 import { setLeaveGuard } from "../shell/leaveGuard";
@@ -203,12 +204,13 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
     setSave((s) => (s.state === "failed" ? { state: "idle" } : s));
     if (key === "prompt" && (value as string).trim() !== "") setShown((s) => ({ ...s, prompt: false }));
   };
-  const setRepeat = (p: Partial<RepeatDraft>) => {
-    const next = { ...now.repeat, ...p };
+  // every change of the schedule (a field of it, or the choice of repeat) goes through here: it clears a failed save's message and a mark that has been fixed
+  const putRepeat = (next: RepeatDraft) => {
     setEdits((e) => ({ ...e, repeat: next }));
     setSave((s) => (s.state === "failed" ? { state: "idle" } : s));
     if (!errorsOf({ ...now, repeat: next }).repeat) setShown((s) => ({ ...s, repeat: false }));
   };
+  const setRepeat = (p: Partial<RepeatDraft>) => putRepeat({ ...now.repeat, ...p });
   const markOnBlur = (field: "prompt" | "repeat") => setShown((s) => ({ ...s, [field]: Boolean(errors[field]) }));
   const showErr = (field: "prompt" | "repeat") => shown[field] && errors[field] != null;
 
@@ -392,7 +394,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                 <div className="wm-segr">
                   {REPEATS.map((o) => (
                     <label key={o.value}>
-                      <input className="wm-vh" type="radio" name="repeat" value={o.value} checked={r.kind === o.value} disabled={readOnly("repeat")} onChange={() => setEdits((e) => ({ ...e, repeat: switchRepeat(r, o.value) }))} />
+                      <input className="wm-vh" type="radio" name="repeat" value={o.value} checked={r.kind === o.value} disabled={readOnly("repeat")} onChange={() => putRepeat(switchRepeat(r, o.value))} />
                       {o.label}
                     </label>
                   ))}
@@ -418,7 +420,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                     {r.kind === "monthly" && (
                       <label>
                         on day{" "}
-                        <input className="wm-inp wm-inp-dom" type="number" min={1} max={28} name="dom" value={Number.isNaN(r.dom) ? "" : r.dom} disabled={readOnly("repeat")} aria-invalid={repeatShown} onChange={(e) => setRepeat({ dom: e.target.value === "" ? Number.NaN : Number(e.target.value) })} onBlur={() => markOnBlur("repeat")} />
+                        <input className="wm-inp wm-inp-dom" type="number" min={1} max={28} name="dom" value={Number.isNaN(r.dom) ? "" : r.dom} disabled={readOnly("repeat")} aria-invalid={repeatShown} aria-describedby={repeatShown ? id("rerr") : id("next")} onChange={(e) => setRepeat({ dom: e.target.value === "" ? Number.NaN : Number(e.target.value) })} onBlur={() => markOnBlur("repeat")} />
                       </label>
                     )}
                   </div>
@@ -601,6 +603,9 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
           if (act && go) {
             setEdits({});
             go.proceed();
+          } else {
+            // what asked to leave may have put a new-session screen over this page (⌘N, +): staying means that screen goes too
+            useStore.setState({ activeDraftId: null });
           }
         }}
       >

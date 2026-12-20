@@ -334,6 +334,36 @@ describe("what stops a save", () => {
     expect(lastPatch(m.api)).toEqual({ cron: "0 9 * * 1-5" });
   });
 
+  it("choosing another repeat clears a failed save's message and a mark that no longer applies, as editing a field of the schedule does", async () => {
+    await open({ update: () => Promise.reject(new Error("boom")) });
+    await press(radio("repeat", "custom"));
+    type(q('input[name="cron"]'), "0 9 * *");
+    await press(button("Save changes"));
+    expect(q('[id$="-rerr"]')).toBeTruthy();
+    // a failed save's message goes at once when the repeat is chosen again, and the mark with it (Every day has nothing wrong)
+    await press(radio("repeat", "daily"));
+    expect(q('[id$="-rerr"]')).toBeNull();
+    expect((q('input[name="time"]') as HTMLInputElement).getAttribute("aria-invalid")).toBe("false");
+    type(prompt(), "Changed");
+    await press(button("Save changes"));
+    expect(bar()!.textContent).toContain("Couldn’t save: boom");
+    await press(radio("repeat", "weekdays"));
+    expect(bar()!.textContent).toContain("Unsaved: Instructions and Schedule");
+    expect(bar()!.textContent).not.toContain("Couldn’t save");
+  });
+
+  it("the day of the month is linked to its error line, like the other fields of the schedule", async () => {
+    await open();
+    await press(radio("repeat", "monthly"));
+    const dom = q('input[name="dom"]') as HTMLInputElement;
+    expect(dom.getAttribute("aria-describedby")).toBe(q('[id$="-next"]')!.id);
+    setNative(dom, "31");
+    act(() => void dom.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(dom.getAttribute("aria-invalid")).toBe("true");
+    expect(q('[id$="-rerr"]')!.textContent).toBe("Pick a day from 1 to 28.");
+    expect(dom.getAttribute("aria-describedby")).toBe(q('[id$="-rerr"]')!.id);
+  });
+
   it("two things wrong are both marked and counted", async () => {
     await open();
     type(prompt(), "");
