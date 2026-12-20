@@ -7,6 +7,9 @@
  * Opens Read on a report of Envie's Artifacts tab (`?demo&desktop`, its body replaced by a long markdown file) and shoots the whole window collapsed and expanded:
  * .visual-out/wm-sheet-expand-{collapsed,expanded}-{light,dark}.png.
  *
+ * Also the artifact preview (`ArtifactPreview`, the overlay a file path opens): the same markdown file, collapsed and expanded, .visual-out/wm-sheet-expand-preview-{collapsed,expanded}-{light,dark}.png,
+ * and its geometry, reading column, Esc and focus. (The conversation Artifacts panel needs a live chat session; its width rule is the same hook and is pinned by ArtifactPreview.expand.test.tsx.)
+ *
  * Checks, per scheme: expanded, the panel's left edge is the main section's (the sidebar stays uncovered) and its right edge the window's; the text keeps a reading measure (the body is at
  * most 40rem wide, centred); the button toggles and keeps focus; Esc closes it from the expanded state and focus returns to what opened it (the Context panel's title); at 390 px expanded it is the whole window.
  */
@@ -64,6 +67,78 @@ const openRead = async (page) => {
 };
 const dlg = "dialog[data-testid='wm-artifact-read']";
 const expandBtn = (page) => page.locator(`${dlg} .wm-sheet-expand`);
+
+const PREVIEW_PATH = "/home/dev/outbox/reader-timeouts.md";
+/** Open the artifact preview on the markdown file: the box's /api/peek is answered by the page itself (HEAD for the size guard, then GET). */
+const openPreview = async (page) => {
+  await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible", timeout: 30_000 });
+  await page.route("**/api/peek**", (route) => {
+    const body = route.request().method() === "HEAD" ? "" : MARKDOWN;
+    return route.fulfill({ status: 200, contentType: "text/markdown", headers: { "content-length": String(Buffer.byteLength(MARKDOWN)) }, body });
+  });
+  await page.evaluate((path) => {
+    localStorage.setItem("manta_server", location.origin);
+    window.dispatchEvent(new CustomEvent("manta-preview-path", { detail: { path } }));
+  }, PREVIEW_PATH);
+  await page.waitForSelector('[data-testid="artifact-preview-text"]', { state: "visible", timeout: 15_000 });
+};
+const pv = "[role='dialog'][aria-label^='Preview']";
+const pvExpand = (page) => page.locator(`${pv} button[aria-label='Expand'], ${pv} button[aria-label='Collapse']`);
+
+async function shootPreview(browser, baseURL, scheme, expanded) {
+  const { png } = await shootPage(browser, {
+    url: appUrl(baseURL),
+    viewport: WIDE,
+    scheme,
+    ready: '[data-screen="session"]',
+    actions: async (p) => {
+      await openPreview(p);
+      if (expanded) await pvExpand(p).click();
+      await p.waitForTimeout(300);
+      await p.mouse.move(0, 0);
+    },
+    region: { union: ["body"] },
+    label: `preview ${expanded ? "expanded" : "collapsed"} ${scheme}`,
+  });
+  await writeFile(join(OUT_DIR, `wm-sheet-expand-preview-${expanded ? "expanded" : "collapsed"}-${scheme}.png`), png);
+}
+
+async function previewChecks(browser, baseURL, scheme) {
+  log(`artifact preview checks (${scheme})`);
+  const { ctx, page, errors } = await checksPage(browser, baseURL, { viewport: WIDE, scheme, open: openPreview });
+  const geo = () =>
+    page.evaluate((sel) => {
+      const root = document.querySelector(sel);
+      const card = root.querySelector("[data-expanded]") ?? root.querySelector(".max-w-\\[560px\\]");
+      const c = card.getBoundingClientRect();
+      const m = document.querySelector("main").getBoundingClientRect();
+      const s = document.querySelector("aside[data-testid='sidebar'], nav.wm-side")?.getBoundingClientRect();
+      const t = root.querySelector("[data-testid='artifact-preview-text']").getBoundingClientRect();
+      const pre = root.querySelector("pre");
+      return { cl: Math.round(c.left), cr: Math.round(c.right), ct: Math.round(c.top), cb: Math.round(c.bottom), ml: Math.round(m.left), sr: s ? Math.round(s.right) : null, tw: Math.round(t.width), tl: Math.round(t.left), iw: innerWidth, ih: innerHeight, rem: parseFloat(getComputedStyle(document.documentElement).fontSize), wrap: getComputedStyle(pre).whiteSpace, scrolls: pre.scrollWidth > pre.clientWidth + 1, expanded: card.hasAttribute("data-expanded") };
+    }, pv);
+  const before = await geo();
+  check("preview collapsed: the 560 px card, not expanded", !before.expanded && before.cr - before.cl <= 560, `${before.cl}–${before.cr}`);
+  await pvExpand(page).focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  const g = await geo();
+  check("preview expanded: its left edge is the main section's, its right the window's, full height", Math.abs(g.cl - g.ml) <= 1 && g.cr === g.iw && g.ct === 0 && g.cb === g.ih, `${g.cl}–${g.cr} (main ${g.ml}), ${g.ct}–${g.cb}/${g.ih}`);
+  check("preview expanded: the sidebar is not under the card", g.sr == null || g.cl >= g.sr - 1, `sidebar right ${g.sr}, card left ${g.cl}`);
+  check("preview expanded: the markdown is one column of at most 40rem, centred, wrapped (no sideways scroll)", g.tw <= 40 * g.rem + 1 && g.wrap === "pre-wrap" && !g.scrolls && Math.abs(g.tl - g.cl - (g.cr - g.cl - g.tw) / 2) <= 2, `${g.tw}px, ${g.wrap}, scrolls=${g.scrolls}`);
+  check("preview: the button is named Collapse and kept focus", (await pvExpand(page).getAttribute("aria-label")) === "Collapse" && (await pvExpand(page).evaluate((e) => e === document.activeElement)));
+  await page.keyboard.press("Escape");
+  await page.waitForFunction((sel) => !document.querySelector(sel), pv);
+  check("preview: Esc closes it from the expanded state", true);
+  await page.evaluate((path) => window.dispatchEvent(new CustomEvent("manta-preview-path", { detail: { path } })), PREVIEW_PATH);
+  await page.waitForSelector('[data-testid="artifact-preview-text"]', { state: "visible" });
+  check("preview: reopened, it is still expanded (remembered for the session)", (await pvExpand(page).getAttribute("aria-label")) === "Collapse");
+  await pvExpand(page).click();
+  const back = await geo();
+  check("preview: collapsed again, it is the card", !back.expanded && back.cr - back.cl <= 560, `${back.cl}–${back.cr}`);
+  check("preview: no page errors", errors.length === 0, errors.join(" | "));
+  await ctx.close();
+}
 
 async function shoot(browser, baseURL, scheme, expanded) {
   const { png } = await shootPage(browser, {
@@ -149,7 +224,9 @@ main("wm-sheet-expand", async () => {
   await withBrowser("package.json", async (browser, baseURL) => {
     for (const scheme of ["light", "dark"]) {
       for (const expanded of [false, true]) await shoot(browser, baseURL, scheme, expanded);
+      for (const expanded of [false, true]) await shootPreview(browser, baseURL, scheme, expanded);
       await browserChecks(browser, baseURL, scheme);
+      await previewChecks(browser, baseURL, scheme);
     }
   });
   if (report.failures.length) throw new Error(`${report.failures.length} browser check(s) failed: ${report.failures.join("; ")}`);
