@@ -625,12 +625,12 @@ test("R2-S6: clones from the origin of the project's most recent clone (ssh stay
     });
   await mk({ "/home/dev/other": "git@github.com:someone/else.git", "/home/dev/widgets": "git@github.com:acme/widgets.git" }).applyRules(SLUG, rules("A"));
   const clone = calls.find((c) => c.args[0] === "clone");
-  assert.deepEqual(clone.args.slice(0, 4), ["clone", "--filter=blob:none", "--quiet", "--"]);
-  assert.equal(clone.args[4], "git@github.com:acme/widgets.git"); // the other repo's clone was skipped, the missing dir too
+  assert.deepEqual(clone.args.slice(0, 5), ["clone", "--filter=blob:none", "--sparse", "--quiet", "--"]);
+  assert.equal(clone.args[5], "git@github.com:acme/widgets.git"); // the other repo's clone was skipped, the missing dir too
 
   calls.length = 0;
   await mk({}).applyRules(SLUG, rules("A"));
-  assert.equal(calls.find((c) => c.args[0] === "clone").args[4], "https://github.com/acme/widgets.git");
+  assert.equal(calls.find((c) => c.args[0] === "clone").args[5], "https://github.com/acme/widgets.git");
 });
 
 test("nit: the first-outward notification is recorded only after it was sent; a failed PR creation is worded as such", async () => {
@@ -655,4 +655,36 @@ test("nit: removing the block keeps an AGENTS.md that holds anything else", asyn
   await t.writer.applyRules(SLUG, rules("A"));
   await t.writer.applyRules(SLUG, []);
   assert.equal(await t.remoteFile(), "# Agents\n\nBe nice.\n");
+});
+
+// ---- the clones are kept small, and cleaned up (repoClones.mjs) --------------------------------------------
+
+test("a clone is sparse: only the top-level files are checked out, so the folders of a big repository cost no disk", async () => {
+  const t = await rig({ files: { "README.md": "x", "AGENTS.md": "# a\n", "docs/guide.md": "guide", "src/deep/app.js": "code" } });
+  const r = await t.writer.applyRules(SLUG, rules("A"));
+  assert.equal(r.ok, true);
+  const clone = join(t.dir, ".repos", SLUG);
+  assert.equal(await readFile(join(clone, "README.md"), "utf8"), "x");
+  assert.equal(await stat(join(clone, "docs")).catch(() => null), null);
+  assert.equal(await stat(join(clone, "src")).catch(() => null), null);
+  assert.deepEqual(parseBlockRules(findBlock(await t.remoteFile()).text), ["A"]);
+  assert.equal(await t.remoteFile("main", "docs/guide.md"), "guide", "the other files are untouched on the remote");
+});
+
+test("collectClones: a clone held by a write in flight is kept; once it is done the same clone goes, and the next write clones again", async () => {
+  const t = await rig();
+  const clone = join(t.dir, ".repos", SLUG);
+  await t.writer.applyRules(SLUG, rules("A"));
+  let during;
+  t.hooks.beforePush = async () => {
+    during = await t.writer.collectClones({ referenced: async () => new Set(), maxBytes: 0 });
+  };
+  const r = await t.writer.applyRules(SLUG, rules("A", "B"));
+  assert.equal(r.ok, true);
+  assert.deepEqual(during.removed, [], "nothing is removed while the write holds the clone");
+  const after = await t.writer.collectClones({ referenced: async () => new Set() });
+  assert.deepEqual(after.removed.map((x) => [x.slug, x.reason]), [[SLUG, "unreferenced"]]);
+  assert.equal(await stat(clone).catch(() => null), null);
+  assert.equal((await t.writer.applyRules(SLUG, rules("A", "B", "C"))).ok, true);
+  assert.deepEqual(parseBlockRules(findBlock(await t.remoteFile()).text), ["A", "B", "C"]);
 });
