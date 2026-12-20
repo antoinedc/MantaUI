@@ -11,12 +11,12 @@ import type { ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactRow } from "
 import { Button } from "../Button";
 import type { Attachment } from "../chatShared";
 import { errText } from "../agents/agentsView";
-import { useVoice } from "../hooks/useVoice";
+import { useLiteVoice } from "../hooks/useLiteVoice";
 import { InputArea } from "../InputArea";
 import { MeasureColumn } from "../MeasureColumn";
 import { NOT_DRAWN } from "../RoutineComposer";
 import { mintMessageId } from "../sendRetry";
-import { useStore, type PendingScreenshot } from "../store";
+import type { PendingScreenshot } from "../store";
 import { sendFailure, tellProject, tellSession } from "./instruct";
 import { feedbackMessage, sentLine, toLine } from "./pageView";
 
@@ -50,7 +50,6 @@ export function PageComposer({ row, shown, latest }: { row: ArtifactRow; shown: 
   const submitRef = useRef<() => void>(() => {});
   // one message id per draft: the same words sent again after a failure are the same message
   const pending = useRef<{ text: string; id: string } | null>(null);
-  const groqApiKey = useStore((s) => s.groqApiKey);
 
   // where it goes: asked once per page (and again on Retry); the NEWEST version's producer is the one that gets the note
   useEffect(() => {
@@ -76,22 +75,8 @@ export function PageComposer({ row, shown, latest }: { row: ArtifactRow; shown: 
 
   const target = targeted.state === "ready" ? targeted.target : null;
 
-  const voice = useVoice({
-    input,
-    setInput,
-    inputRef,
-    submitRef,
-    setSendError: setError,
-    setSystemNotice: setNotice,
-    groqApiKey,
-    // the recording is stored under the conversation the page was made in, else under the page's own id
-    sessionId: row.sessionId ?? row.id,
-    setPendingVoiceNote: (p) => {
-      setTranscribing(p != null && !p.error);
-      if (p?.error) setError(`Couldn't transcribe the recording — ${p.error}`);
-    },
-    setVoiceNotes: () => {},
-  });
+  // the recording is stored under the conversation the page was made in, else under the page's own id
+  const voice = useLiteVoice({ input, setInput, inputRef, submitRef, setError, setNotice, setTranscribing, sessionId: row.sessionId ?? row.id });
 
   const submit = useCallback(async () => {
     if (sending || !target) return;

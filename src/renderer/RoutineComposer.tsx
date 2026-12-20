@@ -15,8 +15,7 @@ import { InputArea } from "./InputArea";
 import { MeasureColumn } from "./MeasureColumn";
 import { splitSendableAttachments, type Attachment } from "./chatShared";
 import { useComposerAttachments } from "./hooks/useComposerAttachments";
-import { useVoice } from "./hooks/useVoice";
-import { useStore } from "./store";
+import { useLiteVoice } from "./hooks/useLiteVoice";
 import { basename } from "./routinesView";
 
 /** The props InputArea requires but never reads in `lite` mode (each belongs to a control the lightened composer does not draw). */
@@ -65,25 +64,10 @@ export function RoutineComposer({ run, routine, onSent }: { run: RoutineRun; rou
   const [transcribing, setTranscribing] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const submitRef = useRef<() => void>(() => {});
-  const groqApiKey = useStore((s) => s.groqApiKey);
   const projectName = routine.projectName ?? basename(routine.directory);
 
-  const voice = useVoice({
-    input,
-    setInput,
-    inputRef,
-    submitRef,
-    setSendError: setError,
-    setSystemNotice: setNotice,
-    groqApiKey,
-    // the recording is stored under the run's own session (the chat it is sent to is not known until it is sent)
-    sessionId: run.sessionID ?? run.id,
-    setPendingVoiceNote: (p) => {
-      setTranscribing(p != null && !p.error);
-      if (p?.error) setError(`Couldn't transcribe the recording — ${p.error}`);
-    },
-    setVoiceNotes: () => {},
-  });
+  // the recording is stored under the run's own session (the chat it is sent to is not known until it is sent)
+  const voice = useLiteVoice({ input, setInput, inputRef, submitRef, setError, setNotice, setTranscribing, sessionId: run.sessionID ?? run.id });
   const files = useComposerAttachments({ uploadProjectName: `routine-${routine.id}`, setAttachments });
 
   const submit = useCallback(async () => {
