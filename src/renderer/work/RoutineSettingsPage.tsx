@@ -14,7 +14,7 @@
 // the reason is said), what stops a save (empty instructions, a schedule the box can't read: marked on the field, focus goes to the first), paused, a run going, watch, a custom schedule, a routine inside a chat (read-only;
 // "Move back" where the box can), loading and couldn't load are all drawn. The last save of a field wins.
 
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Routine, RoutineInput, RoutineKind, RoutineNotify } from "../../shared/routines";
 import { nowMs } from "../clock";
@@ -100,6 +100,7 @@ function Notice({ tone, logo, children }: { tone?: "bad"; logo?: LogoState; chil
   return (
     <div className={`wm-notice${tone ? ` wm-notice-${tone}` : ""}`} role={tone === "bad" ? "alert" : undefined}>
       {logo && <StatusLogo state={logo} still={logo !== "run"} />}
+      {tone === "bad" && <TriangleAlert size={14} aria-hidden="true" className="wm-warn" />}
       <span>{children}</span>
     </div>
   );
@@ -370,7 +371,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                 {/* one line under the field: the error takes the help's place while it is shown, so nothing below it moves (a click on a control further down, the one that left this field, must still land) */}
                 {promptShown ? (
                   <p id={id("perr")} className="wm-ferr">
-                    {errors.prompt}
+                    <TriangleAlert size={14} aria-hidden="true" />
+                    <span>{errors.prompt}</span>
                   </p>
                 ) : (
                   <p id={id("phelp")} className="wm-help">
@@ -443,7 +445,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                 )}
                 {repeatShown ? (
                   <p id={id("rerr")} className="wm-ferr">
-                    {errors.repeat}
+                    <TriangleAlert size={14} aria-hidden="true" />
+                    <span>{errors.repeat}</span>
                   </p>
                 ) : (
                   <p id={id("next")} className="wm-help">

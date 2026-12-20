@@ -111,7 +111,7 @@ const SHOTS = [
     mock: "leave",
     viewport: WIDE,
   },
-  { id: "model", extra: DEMO, open: async (p) => { await ready(p); await p.locator('button[aria-haspopup="listbox"]').click(); await p.waitForSelector('[role="option"]'); }, mock: null, viewport: WIDE },
+  { id: "model", extra: DEMO, open: async (p) => { await ready(p); await p.locator(".wm-model-btn").click(); await p.waitForSelector('[role="option"]'); }, mock: null, viewport: WIDE },
   { id: "narrow", extra: DEMO, open: ready, mock: "ideal", viewport: NARROW },
 ];
 
