@@ -43,6 +43,7 @@ import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTow
 import { renderRunningWork } from "./runningWork.mjs";
 import { jobEventsOf, recentEndedOf, shapeFleetProjects, shapeFleetTasks } from "./agentsFleetTasks.mjs";
 import { jobModelOf } from "./jobModel.mjs";
+import { BOX_ID } from "./knowledge/identity.mjs";
 import { rateText } from "./agentTrialGrader.mjs";
 import { stepsOf } from "./jobProgressView.mjs";
 import { displayTitle } from "./jobTitle.mjs";
@@ -833,6 +834,14 @@ const CHAT_PROJECTS_VERIFY = {
   notLead: OWN_CHAT_ONLY,
   matches: (given, b) => (given.offset ?? null) === (b.offset ?? null),
 };
+export const PROJECT_REMOVE_NOT_LEAD = "Only Manta, in a chat it leads, can remove a project";
+export const PROJECT_REMOVE_BOX = "This is Manta's own folders, not a project folder: it is listed again by itself whenever Manta works in them, so it can't be removed";
+const PROJECT_REMOVE_VERIFY = {
+  tool: "project_remove",
+  couldnt: CHAT_COULDNT_VERIFY,
+  notLead: PROJECT_REMOVE_NOT_LEAD,
+  matches: (given, b) => same(given.project, b.project),
+};
 const CHAT_START_VERIFY = {
   tool: "agent_start_task",
   couldnt: CHAT_COULDNT_VERIFY,
@@ -1329,6 +1338,7 @@ async function readJsonOptional(fs, path) {
  * @param {object} [deps.registry]      { identify(directory) → { slug } | null }
  * @param {object} [deps.delegateView]  { assertWritable(sessionId) }
  * @param {(sessionId:string, opts?:{memoryOnly?:boolean})=>Promise<"live"|"ended"|"none"|null>} [deps.jobSessionState]    a Manta-owned job's child session: live (running / paused), ended, or none; throws on an unreadable store; `memoryOnly` answers "live" or null from memory alone
+ * @param {(ids:string[])=>Promise<Record<string, object>>} [deps.readSessionRecords]    the session records of many sessions in ONE read of opencode's own database (id → the record `oc.readSession` gives; an absent id is a session that does not exist); rejects when that store can't be read. Unset: each window is read through `oc.readSession`
  * @param {()=>Promise<{chatAutoAllow?:boolean}>} [deps.configGet]           the box trust setting is read here, never from a request
  * @param {()=>Promise<object>} [deps.autonomyPolicy]  the user's CURRENT autonomy policy `{kind: level}`, read strictly (throws when the settings can't be read)
  * @param {object} [deps.syncState]     { refreshNow() }
@@ -1353,6 +1363,7 @@ export function createAgentsEngine({
   registry = null,
   delegateView = null,
   jobSessionState = null,
+  readSessionRecords = null,
   configGet = null,
   autonomyPolicy = async () => autonomy.DEFAULT_POLICY,
   syncState = null,
@@ -3375,6 +3386,66 @@ export function createAgentsEngine({
     const list = await chatProjectList(bound.agent);
     const next = offset + CHAT_PROJECTS_PAGE;
     return { ok: true, agent: bound.slug, ...(bound.lead ? { seats: false } : {}), projects: list.slice(offset, next), total: list.length, offset, nextOffset: next < list.length ? next : null };
+  }
+
+  /**
+   * `project_remove`: Manta, in a chat it leads, takes a project out of the box's project list. The folder, the repository and everything stored under the
+   * project's id (its tracker items, notes) stay where they are; the project is listed again if a conversation is opened in its folder later. Refused while
+   * a task of that project is running, queued or paused, and for Manta's own folders. Refusals are returned, never thrown.
+   */
+  async function projectRemove(input) {
+    const b = {
+      sessionID: typeof input?.sessionID === "string" ? input.sessionID : "",
+      messageID: typeof input?.messageID === "string" ? input.messageID : "",
+      callID: typeof input?.callID === "string" ? input.callID : "",
+      project: typeof input?.project === "string" ? input.project : "",
+    };
+    const refuse = (error) => ({ ok: false, error });
+    const verified = await verifyInvocation(b, PROJECT_REMOVE_VERIFY);
+    if (verified.refused) return refuse(verified.refused);
+    // the call must be the lead's own, in a chat it leads: a specialist, a task or a routine run can't remove a project
+    if (!LEAD_PRINCIPALS.has(verified.callerAgent)) return refuse(PROJECT_REMOVE_NOT_LEAD);
+    const lead = await leadEntry();
+    if (!lead) return refuse(PROJECT_REMOVE_NOT_LEAD);
+    const classified = await classify(b.sessionID, lead);
+    if (classified.kind === "unknown") return refuse(CHAT_COULDNT_CHECK);
+    if (classified.kind !== "led") return refuse(withWhy(PROJECT_REMOVE_NOT_LEAD, classified.why));
+    const slug = b.project.trim();
+    if (!PROJECT_RE.test(slug) || typeof registry?.get !== "function" || typeof registry?.remove !== "function") return refuse(noProjectSentence);
+    let record = null;
+    try {
+      record = await registry.get(slug);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project ${slug}: ${e?.message ?? e}`);
+      return refuse("Couldn't read the project list; try again");
+    }
+    if (!record || record.slug !== slug) return refuse(noProjectSentence);
+    if (record.canonicalId === BOX_ID) return refuse(PROJECT_REMOVE_BOX);
+    const name = projectNameOf(record);
+    let jobs;
+    try {
+      jobs = (await delegate.loadRecordsStrict()) ?? [];
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the tasks to remove ${slug}: ${e?.message ?? e}`);
+      return refuse("Couldn't read the task list; try again");
+    }
+    const projectOf = projectCache();
+    const running = [];
+    for (const j of Array.isArray(jobs) ? jobs : []) {
+      if (["running", "queued", "paused"].includes(j?.status) && (await projectSlugOfJob(j, projectOf)) === slug) running.push(j);
+    }
+    if (running.length > 0) {
+      const names = running.slice(0, 3).map((j) => `"${String(j.title ?? j.id).slice(0, 60)}"`).join(", ");
+      return refuse(`${running.length === 1 ? "A task is" : `${running.length} tasks are`} still running in ${name} (${names}${running.length > 3 ? ", …" : ""}). Stop or wait for ${running.length === 1 ? "it" : "them"}, then remove the project`);
+    }
+    try {
+      await registry.remove(slug);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't remove the project ${slug}: ${e?.message ?? e}`);
+      return refuse(`Couldn't remove ${name} from the project list; nothing was changed. Try again`);
+    }
+    fleetChanged();
+    return { ok: true, project: slug, name, kept: "The folder, the git repository and the project's tracker items were not touched: the items stay stored under this id and can be moved to another project with tracker_set. The project is listed again if a conversation is opened in its folder." };
   }
 
   /**
@@ -5936,6 +6007,8 @@ export function createAgentsEngine({
       return [];
     }
   }
+  /** The ids of the projects taken off the list. A registry that can't say throws: the tracker keeps what it last knew and logs it. */
+  const trackerRemovedProjects = async () => (typeof registry?.removedSlugs === "function" ? await registry.removedSlugs() : []);
   const projectNames = async () => new Map((await registryProjects()).map((p) => [p.slug, p.name]));
 
   // ---- seats ----
@@ -9340,14 +9413,26 @@ export function createAgentsEngine({
     const pass = (async () => {
       const projects = (await tmux.listProjects()) ?? [];
       const windows = projects.flatMap((p) => (p.windows ?? []).filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).map((w) => ({ tmuxSession: p.tmuxSession, windowIndex: w.index ?? 0, sessionId: w.opencodeSessionId })));
-      const read = await mapWithLimit(windows, CHAT_WINDOW_READS, async (w) => {
+      const entry = (w, rs) => (rs?.state === "found" ? { ...w, rs, at: Number(rs.session?.time?.updated ?? rs.session?.time?.created) || 0 } : null);
+      // One query over opencode's own store answers every window (an absent id is a session that does not exist, as a 404 is). Only when it can't be
+      // read does the pass ask opencode about each window; the two sources are never mixed within one pass.
+      let records = null;
+      if (readSessionRecords) {
         try {
-          const rs = await oc.readSession(w.sessionId);
-          return rs?.state === "found" ? { ...w, rs, at: Number(rs.session?.time?.updated ?? rs.session?.time?.created) || 0 } : null;
-        } catch {
-          return null;
+          records = (await readSessionRecords(windows.map((w) => w.sessionId))) ?? {};
+        } catch (e) {
+          log.warn?.(`[agents] couldn't read the chat windows from opencode's database (${e?.code ?? e?.message ?? e}): reading each session`);
         }
-      });
+      }
+      const read = records
+        ? windows.map((w) => entry(w, records[w.sessionId] ? { state: "found", session: records[w.sessionId] } : { state: "missing" }))
+        : await mapWithLimit(windows, CHAT_WINDOW_READS, async (w) => {
+            try {
+              return entry(w, await oc.readSession(w.sessionId));
+            } catch {
+              return null;
+            }
+          });
       const list = read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
       chatWindowsKept = { at: now(), list };
       return list;
@@ -9672,7 +9757,7 @@ export function createAgentsEngine({
   async function trackerModelOf(slug) {
     return (await find(slug))?.meta?.model ?? null;
   }
-  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,
@@ -9697,6 +9782,7 @@ export function createAgentsEngine({
     restoreQueuedInput,
     chatProjects,
     chatStart,
+    projectRemove,
     bindTopicCall,
     trackerHost,
     registeredFoldersOf,

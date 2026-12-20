@@ -124,12 +124,14 @@ export function createSessionMap({ state, registry, getSession, isManagedSession
       const dir = directory ?? sess?.directory ?? null;
       if (!dir) return existing ? wire(existing) : null;
       if (existing && existing.directory === dir) {
+        // A forced pin is the user's own send: a project taken off the list is listed again by it (a background pin never does)
+        if (force) await registry.identify(dir, { userOpened: true });
         // Same place: a forced first prompt confirms an inherited mapping.
         if (force && existing.source !== FORCED_SOURCE) upsert.run(sessionID, existing.slug, existing.canonical_id, dir, ocProjectId ?? existing.oc_project_id, existing.parent_id, FORCED_SOURCE, now());
         return get(sessionID);
       }
       if (existing && !REPINNABLE_SOURCES.has(existing.source) && !(force && existing.source === FORCED_SOURCE)) return wire(existing);
-      const id = await registry.identify(dir);
+      const id = await registry.identify(dir, { userOpened: force });
       if (!id) return existing ? wire(existing) : null;
       upsert.run(sessionID, id.slug, id.canonicalId, dir, ocProjectId ?? sess?.projectID ?? sess?.projectId ?? null, parentId ?? sess?.parentID ?? null, existing ? (force ? FORCED_SOURCE : "move") : force ? FORCED_SOURCE : source, now());
       return get(sessionID);
