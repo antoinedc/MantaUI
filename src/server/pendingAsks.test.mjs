@@ -188,5 +188,5 @@ test("one session's read failing keeps what the index held for that session (and
   world.fail.add("ses_bad");
   await asks.reconcile();
   assert.deepEqual(ids(asks.questions()), ["f_bad"]);
-  assert.equal(warned.length, 2, "one line per failed list (questions, permissions)");
+  assert.equal(warned.length, 1, "one line for the failed session");
 });
