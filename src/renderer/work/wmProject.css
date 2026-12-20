@@ -213,8 +213,8 @@ dialog.wm-sheet { font: 14px/1.5 var(--font-sans); font-variant-numeric: tabular
 .wm-act-panel { padding: 0; }
 .wm-act-panel .wm-row { grid-template-columns: 0 30px 1fr; }
 .wm-act-panel .wm-b { grid-column: 3; grid-template-columns: minmax(0, 1fr) auto; padding: 5px 8px; cursor: default; }
-[data-testid="wm-task-panel"] .wm-sheet-head { padding: 14px 20px 10px; }
-[data-testid="wm-task-panel"] .wm-sheet-title { margin: 6px 0 2px; font-size: 17px; }
+[data-testid="wm-task-panel"] .wm-sheet-head, [data-testid="wm-job-panel"] .wm-sheet-head { padding: 14px 20px 10px; }
+[data-testid="wm-task-panel"] .wm-sheet-title, [data-testid="wm-job-panel"] .wm-sheet-title { margin: 6px 0 2px; font-size: 17px; }
 .wm-act-panel .wm-t { font-weight: 500; color: var(--tx1); }
 /* the history: the label (what happened) is the line; who did it is secondary, the model muted and smaller, on the line under it */
 .wm-hl { display: grid; min-width: 0; gap: 1px; }
@@ -226,6 +226,10 @@ dialog.wm-sheet { font: 14px/1.5 var(--font-sans); font-variant-numeric: tabular
 .wm-acts .wm-btn { flex-direction: column; align-items: flex-start; gap: 0; padding: 8px 12px; text-align: left; }
 .wm-acts small { color: var(--tx3); font-size: 12px; font-weight: 400; }
 .wm-panel-err { margin: 12px 0 0; }
+/* the run's result under the facts (a chip's report, its autonomy lines, a start failure) */
+.wm-run-result { border-bottom: 1px solid var(--border-subtle); font-size: 13px; overflow-wrap: anywhere; }
+.wm-run-result p { margin: 6px 0 0; }
+.wm-run-note { color: var(--tx3); }
 
 /* ---- the narrow layout (≤ 760 px; round 9 §5): Activity drops the label column, the rail and the logos stay; the tabs scroll sideways; the instruct box is pinned to the bottom ------ */
 @media (max-width: 760px) {

@@ -12,6 +12,7 @@ import { installDialogShim } from "./dialogShim";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { ArtifactPanels } from "./ArtifactPanels";
 import { closeArtifactRead } from "./artifactPanelStore";
+import { setRoutineReportOpener, type RoutineReportRef } from "./routineReportStore";
 import { LEAVE_MS, ReadySection } from "./ReadySection";
 import { art } from "./homeFixtures";
 
@@ -228,6 +229,54 @@ describe("ReadySection", () => {
       await settle();
       expect(row("art_report").querySelector('[role="alert"]')!.textContent).toBe("Couldn't load artifacts. Try again");
       expect(row("art_report").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(true);
+    });
+
+    describe("a routine's report: its page, not the panel", () => {
+      const ROUTINE = art({ id: "art_routine", kind: "report", action: "read", source: "routine", runId: "pulse53", routineId: "rondapuls", title: "Pulse Dec 20: a 3-week-old signup built 2 sites", createdAt: TEXT.createdAt - 4000 });
+      let opened: RoutineReportRef[] = [];
+      let off: () => void = () => {};
+      beforeEach(() => {
+        opened = [];
+        off = setRoutineReportOpener((r) => opened.push(r));
+      });
+      afterEach(() => off());
+
+      it("Read opens the run's page (its run and routine), marks the row seen with the box, and opens no panel and reads no body", async () => {
+        await open(read([ROUTINE]));
+        await press(primary("art_routine"));
+        await settle();
+        expect(opened).toEqual([{ routineId: "rondapuls", runId: "pulse53" }]);
+        expect(seenCalls()).toEqual([[{ id: "art_routine" }]]);
+        expect(api.calls.artifactsGet ?? []).toHaveLength(0);
+        expect(document.querySelector("dialog[data-testid='wm-artifact-read']")?.hasAttribute("open") ?? false).toBe(false);
+        expect(row("art_routine").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(false);
+      });
+
+      it("a box that won't mark it seen: the page isn't opened, the reason is shown and the row stays bold", async () => {
+        await open(read([ROUTINE]), { artifactsSeen: () => Promise.reject(new Error("no route to the box")) });
+        await press(primary("art_routine"));
+        await settle();
+        expect(opened).toEqual([]);
+        expect(row("art_routine").querySelector('[role="alert"]')!.textContent).toBe("no route to the box");
+        expect(row("art_routine").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(true);
+      });
+
+      it("nothing to open it in: it says so, and marks nothing seen", async () => {
+        off();
+        await open(read([ROUTINE]));
+        await press(primary("art_routine"));
+        await settle();
+        expect(row("art_routine").querySelector('[role="alert"]')!.textContent).toBe("The report can’t be opened from here.");
+        expect(seenCalls()).toHaveLength(0);
+      });
+
+      it("a report row that names no run (a box before this) still opens the panel", async () => {
+        await open(read([{ ...ROUTINE, runId: undefined, routineId: undefined }]), { artifactsGet: () => Promise.resolve({ row: ROUTINE, body: "Body of the pulse.", context: null, availability: "available" }) });
+        await press(primary("art_routine"));
+        await settle();
+        expect(opened).toEqual([]);
+        expect(document.querySelector("dialog[data-testid='wm-artifact-read']")!.textContent).toContain("Body of the pulse.");
+      });
     });
 
     it("if the action worked but the box wouldn't mark it seen, it says so and leaves the row bold", async () => {

@@ -51,6 +51,15 @@ export function factsOf(item: WorkItem, now: number, catalogue: Map<string, stri
   return out;
 }
 
+/** The Model fact of the run a chip was pressed for, in place of the task's newest run's (a run whose model isn't known leaves the task's row as it was). */
+export function withRunModel(facts: Facts, run: { model: string | null; auto: boolean } | null, catalogue: Map<string, string>): Facts {
+  const value = run ? modelText(run.model, run.auto, catalogue) : null;
+  if (!value) return facts;
+  const at = facts.findIndex((f) => f.label === "Model");
+  if (at < 0) return [...facts, { label: "Model", value }];
+  return facts.map((f, i) => (i === at ? { ...f, value } : f));
+}
+
 /** One line of the history: what happened is the label; who did it (the agent) and on what (the model) are parts of their own, so the panel can weigh them differently. */
 export type HistoryView = { key: string; logo: LogoState; label: string; agent: string | null; model: string | null; time: string };
 

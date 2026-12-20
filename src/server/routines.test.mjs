@@ -3603,7 +3603,7 @@ test("S2 a late findings report after an 'all clear' first decision is news: the
 test("S2 the project a run recorded at its start is the one its report goes to, even when the lookup can't answer at its end", async () => {
   const { w, run } = await deliveryRun();
   assert.equal(w.run(run.id).projectSlug, "ronda");
-  assert.equal("projectSlug" in runWire(w.run(run.id)), false);
+  assert.equal(runWire(w.run(run.id)).projectSlug, "ronda", "the page opens the run's session in this project");
   delete w.projectOf["/proj"]; // the registry can't place the folder now (it answers "none" when it can't tell)
   await w.report(run.sessionID, { outcome: "findings" });
   await w.endJob(run.id);
@@ -3915,6 +3915,36 @@ test("S2 end to end on a real artifact book and request store: a filed report is
   } finally {
     fx.close();
   }
+});
+
+test("a run read anywhere (the page's run-get, a mark-read) has its report in Ready set seen; the other way round, opening the report reads the run, and the two don't chase each other", async () => {
+  for (const how of ["run-get", "mark-read"]) {
+    let readRun = null;
+    const fx = openFixture({ now: () => at(9, 5), onSeen: readRunOnSeen((ids) => readRun(ids)) });
+    try {
+      const reports = createRoutineReports({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), writeBody: async () => {}, removeBody: async () => {}, now: () => at(9, 5) });
+      const { w, run } = await jobRun({}, { delivery: { deliverReport: (a) => reports.deliver(a), onRunsRead: (runs) => reports.seeReports(runs) } });
+      readRun = (ids) => w.engine.markRead(ids);
+      await endWithItems(w, run, [item("a")]);
+      assert.equal(fx.book.ready({ project: "ronda" }).counts.total, 1, `${how}: a report is waiting in Ready`);
+      assert.equal(w.run(run.id).readAt, null);
+      if (how === "run-get") await w.engine.runGet(run.id);
+      else await w.engine.markRead([run.id]);
+      assert.notEqual(w.run(run.id).readAt, null, `${how}: the run is read`);
+      assert.equal(fx.book.ready({ project: "ronda" }).counts.total, 0, `${how}: and its report is no longer in Ready`);
+    } finally {
+      fx.close();
+    }
+  }
+});
+
+test("a report that can't be set seen never fails the read: the run is read, and the log says why", async () => {
+  const { w, run } = await jobRun({}, { delivery: { onRunsRead: async () => { throw new Error("the artifact record isn't ready yet"); } } });
+  await w.report(run.sessionID, { outcome: "findings", summary: "x" });
+  await w.endJob(run.id);
+  const got = await w.engine.runGet(run.id);
+  assert.notEqual(got.run.readAt, null);
+  assert.match(w.logs.join("\n"), /couldn't mark the report of a run seen.*isn't ready yet/);
 });
 
 // ---------------------------------------------------------------------------

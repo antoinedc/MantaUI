@@ -241,6 +241,30 @@ test("pull-request mode: the rule goes to the repository through the repo writer
   await r.engine.stop();
 });
 
+test("repository clones: the clean-up keeps the clone of an outward project and removes it once the project is box-only", async () => {
+  const remote = await bareRemote();
+  const r = await e2eRig({
+    stored: { repoRules: "pull-request" },
+    transcripts: UEV,
+    remote,
+    runner: (a) => (a.taskClass === "curator-rules" ? decide([ruleDecision()]) : decide([])),
+  });
+  r.slug = await r.slugOf("ses_one");
+  await r.slugOf("ses_two");
+  await r.post("/api/knowledge/notes", { sessionID: "ses_one", kind: "preference", text: "Use pnpm instead of npm", refs: refs3 });
+  assert.equal((await r.engine.runCurator(r.slug, { force: true })).applied, 1);
+  const clone = join(r.dir, ".repos", r.slug);
+  assert.ok(await exists(join(clone, ".git")), "the write cloned the repository");
+
+  assert.deepEqual((await r.engine.collectRepoClones()).removed, [], "still written to: kept");
+  assert.ok(await exists(clone));
+
+  await r.engine.settingsSet({ repoRules: "box-only" });
+  assert.deepEqual((await r.engine.collectRepoClones()).removed.map((x) => [x.slug, x.reason]), [[r.slug, "unreferenced"]]);
+  assert.equal(await exists(clone), false);
+  await r.engine.stop();
+});
+
 test("the weekly summary is sent once, by the weekly notice — not by the tidy-up, not by the curator", async () => {
   const r = await e2eRig({
     transcripts: UEV,

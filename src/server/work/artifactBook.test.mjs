@@ -375,3 +375,32 @@ test("S4 a row carries the run that made it and the session it was made in, and 
     assert.equal("sessionId" in rows.get(bare.id), false);
   } finally { fx.close(); }
 });
+
+// ---- the routine report page: a routine's report row names its run and routine, so Read can open that run's page ---------------------------------
+test("a routine report row carries the run and routine it came from; any other row carries neither", () => {
+  const fx = openFixture();
+  try {
+    const made = fx.book.record(input({ kind: "report", source: "routine", payload: { bodyFile: "x.md", routineId: "3f0260e5", runId: "a1b2c3d4e5" } })).row;
+    const other = fx.book.record(input({ kind: "report", source: "deliver", payload: { runId: "not-a-routine-run" } })).row;
+    const bare = fx.book.record(input({ kind: "report", source: "routine" })).row;
+    const rows = new Map(fx.book.all({ projects: ["envie"] }).rows.map((r) => [r.id, r]));
+    assert.deepEqual([rows.get(made.id).runId, rows.get(made.id).routineId], ["a1b2c3d4e5", "3f0260e5"]);
+    assert.equal("runId" in rows.get(other.id), false);
+    assert.equal("routineId" in rows.get(other.id), false);
+    assert.equal("runId" in rows.get(bare.id), false, "an older routine row with no run in its record has none");
+  } finally { fx.close(); }
+});
+
+test("seenBySourceKey sets the artifact recorded under that key seen, once; a key with none changes nothing", () => {
+  const told = [];
+  const fx = openFixture({ onSeen: (e) => told.push(e.id) });
+  try {
+    const made = fx.book.record(input({ sourceKey: "routine-run:r1:1", forUser: true })).row;
+    assert.equal(fx.book.seenBySourceKey("routine-run:r1:2"), false);
+    assert.equal(fx.book.ready({ project: "envie" }).counts.total, 1);
+    assert.equal(fx.book.seenBySourceKey("routine-run:r1:1"), true);
+    assert.equal(fx.book.ready({ project: "envie" }).counts.total, 0);
+    assert.equal(fx.book.seenBySourceKey("routine-run:r1:1"), true);
+    assert.deepEqual(told, [made.id], "the producer is told once");
+  } finally { fx.close(); }
+});

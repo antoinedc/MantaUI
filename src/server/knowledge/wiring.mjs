@@ -19,6 +19,7 @@ import { createCorrectionDetector, createUserMessageReader } from "./corrections
 import { createWeeklyNotice } from "./weeklyNotice.mjs";
 import { forgeFindOpenPullRequest, forgeGetPullRequest } from "../forge/index.mjs";
 import { createRepoWriter } from "./repoWriter.mjs";
+import { outwardProjectSlugs } from "./repoClones.mjs";
 import { createTrial } from "./trial.mjs";
 import { createSkills } from "./skills.mjs";
 import { createSkillLoadReader, createSingleMessageReader, createToolCallReader, createTrialResultReader, createUserRequestLister } from "./readers.mjs";
@@ -278,6 +279,8 @@ export function createKnowledgeParts(ctx, d = {}) {
       capture?.observeRaw(ev);
       trial?.observeRaw(ev);
     },
+    /** Remove the repository clones nothing uses any more (repoClones.mjs); null when there is no repository writer. */
+    collectRepoClones: () => layerDeps.repoWriter?.collectClones({ referenced: () => outwardProjectSlugs({ settings, registry }) }) ?? null,
     /** One maintenance pass; each step is isolated. */
     async maintain() {
       const steps = [

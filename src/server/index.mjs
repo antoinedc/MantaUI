@@ -840,6 +840,7 @@ const { stop: stopSchedulePoller } = startSchedulePoller(
 
 // set once the artifact record and the request store exist (work modes S2): a routine run's report as an artifact, and whether a failed run was picked up
 let routineReportSink = null;
+let routineReadSink = null;
 let routineFailuresSink = null;
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
@@ -896,6 +897,11 @@ const routinesEngine = createRoutinesEngine({
   deliverReport: (a) => {
     if (!routineReportSink) throw new Error("the artifact record isn't ready yet");
     return routineReportSink(a);
+  },
+  // a run that was read has its report in Ready set seen (the engine logs a failure; the read has succeeded)
+  onRunsRead: (runs) => {
+    if (!routineReadSink) throw new Error("the artifact record isn't ready yet");
+    return routineReadSink(runs);
   },
   failurePickedUp: (run) => {
     if (!routineFailuresSink) throw new Error("the work store isn't ready yet");
@@ -2396,6 +2402,7 @@ const knowledgeEngine = createKnowledgeEngine({
   }),
   getRepoAccess: knowledgeForge.getRepoAccess,
   hasForgeLogin: knowledgeForge.hasForgeLogin,
+  skipRepoGc: backoffWhileOcQueued("knowledge-repo-gc"),
   bandOf: createKnowledgeBandOf(describeModel),
   getPrices: backgroundPrices.get,
   fireNotify: (args) => push.fireNotify(args),
@@ -3433,6 +3440,7 @@ startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifac
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
 pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
 routineReportSink = (a) => artifactWork.routineReports.deliver(a);
+routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
