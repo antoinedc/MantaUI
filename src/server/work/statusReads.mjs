@@ -54,8 +54,8 @@ export const SQL = Object.freeze({
 });
 
 const PROVIDER_WAIT = "plan";
-// a wait of another kind (the box refused for a reason that is neither): still a wait the sentence must say, or a blocked project would read "nothing is waiting"
-const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", other: "other" });
+// a wait of another kind (the box refused for a reason that is neither; a full disk is one, said in the box's own sentence): still a wait the sentence must say, or a blocked project would read "nothing is waiting"
+const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", disk: "other", other: "other" });
 
 /**
  * @param {object} deps
@@ -97,7 +97,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
       for (const f of failedRuns) oldestFailed = Math.min(oldestFailed, f.ended_at);
       const finishedSinceLook = doneSince.get(slug) ?? 0;
       const planWaits = (limits.get(slug) ?? []).map((l) => ({ kind: PROVIDER_WAIT, scope: "project", provider: l.label || l.provider, count: l.n, until: l.until }));
-      const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], scope: "project", count: g.n, ...(g.kind === "other" && g.reason ? { reason: String(g.reason).slice(0, 120) } : {}) }));
+      const gateWaits = (gates.get(slug) ?? []).filter((g) => GATE_WAIT[g.kind]).map((g) => ({ kind: GATE_WAIT[g.kind], scope: "project", count: g.n, ...(GATE_WAIT[g.kind] === "other" && g.reason ? { reason: String(g.reason).slice(0, 120) } : {}) }));
       const limitRows = planWaits.reduce((n, w) => n + w.count, 0);
       const waitRows = (gates.get(slug) ?? []).reduce((n, g) => n + g.n, 0);
       const needsHere = needsNow.counts.byProject[slug] ?? 0;

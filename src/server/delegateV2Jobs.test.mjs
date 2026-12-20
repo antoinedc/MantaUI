@@ -393,6 +393,23 @@ test("agent job, isolation none: no worktree, no move, the agent reaches create 
   assert.match(text, /progress_report/);
 });
 
+test("a task that needs a worktree on a full disk is refused with NO_SPACE (the tracker names its wait by it), creating and recording nothing", async () => {
+  for (const failure of [
+    Object.assign(new Error("Not enough disk space to check out envie: needs about 2.4 GB, 0.3 GB free"), { code: "NO_SPACE" }),
+    new Error("git exited 128: fatal: unable to write file x: No space left on device"), // git itself ran out mid-checkout
+  ]) {
+    const full = world();
+    full.fail.addWorktree = failure;
+    const res = await startJob(input({ agent: "agent-dev", isolation: "worktree" }), full.deps);
+    assert.equal(res.ok, false);
+    assert.equal(res.code, "NO_SPACE");
+    assert.match(res.error, /refusing to fall back to the original repository directory/);
+    assert.match(res.error, /disk space|No space left/);
+    assert.deepEqual([full.calls.create, full.calls.move, full.calls.window, full.calls.send].map((c) => c.length), [0, 0, 0, 0]);
+    assert.equal(full.jobs.length, 0, "no job record");
+  }
+});
+
 test("agent job, isolation worktree: a repository with a commit gets a worktree, the agent and an editing ruleset; a worktree that can't be made refuses (nothing created)", async () => {
   const broken = world();
   broken.fail.addWorktree = new Error("fatal: '/wt/fix-the-bug' already exists");

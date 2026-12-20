@@ -11,12 +11,12 @@ import { proposedRoot } from "./sessionNaming.mjs";
 import { run } from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
-import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
+import { readdir, readFile, stat, realpath, mkdir, statfs } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, basename, isAbsolute, resolve } from "node:path";
 import { statePath, expandTilde } from "../shared/paths.mjs";
-import { deriveWorktree, isWorktreeDirtyError } from "../shared/worktree.mjs";
+import { deriveWorktree, isWorktreeDirtyError, isNoSpaceError, checkoutBytesOf, NO_SPACE, WORKTREE_DISK_FLOOR_BYTES } from "../shared/worktree.mjs";
 import { resolveJobBase, serialised } from "./jobBase.mjs";
 import { unlockMantaWorktree } from "./worktreeLock.mjs";
 import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
@@ -303,7 +303,19 @@ function worktreeRootFromEnv(env) {
   return resolve(root);
 }
 
-export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun, env = process.env } = {}) {
+// Room first, cleanup after (tracker #58): a checkout that doesn't fit used to write up to its whole size, fail with "No space left on
+// device", and leave the branch `worktree add -b` made before it started, so every retry took the next name. Now the checkout's size
+// (blob sizes of HEAD, from the index-backed `ls-tree`, never a walk of files) plus a 2 GiB floor must fit in the free space of the
+// folder the worktree goes in, else it refuses with `code: "NO_SPACE"` before anything is written; and a failed `worktree add` removes
+// the branch this call was about to create. A size or free-space read that fails doesn't block the launch (the floor still applies to a
+// free-space read that worked). `diskFree` is an injection seam, same shape as agentTrials'.
+const defaultDiskFree = async (dir) => {
+  const s = await statfs(dir);
+  return Number(s.bavail) * Number(s.bsize);
+};
+const gigabytes = (bytes) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.max(0, Math.round(bytes / 1024 ** 2))} MB`);
+
+export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun, env = process.env, diskFree = defaultDiskFree } = {}) {
   if (!cwd || !cwd.trim()) throw new Error("cwd is required");
   if (!name || !name.trim()) throw new Error("name is required");
   const root = worktreeRootFromEnv(env);
@@ -331,6 +343,24 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
       dirExists: (p) => existsSync(p),
       branchExists: (b) => branchSet.has(b),
     });
+    let size = null;
+    try {
+      size = checkoutBytesOf((await git(["-C", repoRoot, "ls-tree", "-r", "-l", "--full-tree", startsAt ? startsAt.sha : "HEAD"]))?.stdout);
+    } catch (e) {
+      console.warn(`[local] couldn't size the checkout of ${repoRoot}; only the free-space floor applies:`, e?.message ?? e);
+    }
+    let free = null;
+    try {
+      free = await diskFree(dirname(path));
+    } catch (e) {
+      console.warn(`[local] couldn't read the free space for ${dirname(path)}; the checkout goes ahead:`, e?.message ?? e);
+    }
+    if (free !== null) {
+      const needs = (size ?? 0) + WORKTREE_DISK_FLOOR_BYTES;
+      if (free < needs) {
+        throw Object.assign(new Error(`Not enough disk space to check out ${basename(repoRoot)}: needs about ${gigabytes(needs)}, ${gigabytes(free)} free`), { code: NO_SPACE });
+      }
+    }
     try {
       const lock = typeof lockReason === "string" && lockReason ? ["--lock", "--reason", lockReason] : [];
       await git(["-C", repoRoot, "worktree", "add", ...lock, "-b", branch, path, ...(startsAt ? [startsAt.sha] : [])], { timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
@@ -338,10 +368,25 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
       // Re-throw with the git stderr in the message so the renderer can show
       // it without having to inspect the raw error object.
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(msg);
+      await dropLeftoverBranch(git, repoRoot, branch, path, msg);
+      throw isNoSpaceError(err) ? Object.assign(new Error(msg), { code: NO_SPACE }) : new Error(msg);
     }
     return startsAt ? { path, branch, base: startsAt } : { path, branch };
   });
+}
+
+// `git worktree add -b` makes the branch before it checks out, and keeps it when the checkout fails. The branch is this call's own
+// (deriveWorktree saw no such branch), so it goes, unless git says it already existed (someone else made it meanwhile) or a folder is at
+// the path (not ours to judge). A failure here is logged and never replaces the error the caller is about to see.
+async function dropLeftoverBranch(git, repoRoot, branch, path, failure) {
+  if (/already exists/.test(failure) || existsSync(path)) return;
+  try {
+    await git(["-C", repoRoot, "worktree", "prune"]);
+    await git(["-C", repoRoot, "branch", "-D", branch]);
+  } catch (e) {
+    // a branch that was never made (the failure came before git got that far) is the normal case, not worth a warning
+    if (!/not found/i.test(String(e?.message ?? e))) console.warn(`[local] couldn't remove the branch ${branch} a failed checkout left in ${repoRoot}:`, e?.message ?? e);
+  }
 }
 
 // gitRemoveWorktree({ path, force }) → { removed, reason? }
