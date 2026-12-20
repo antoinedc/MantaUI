@@ -59,6 +59,8 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
   try { say("parent:" + typeof parent.document.body); } catch (e) { say("parent:blocked"); }
 </script></body></html>`;
 
+// a script that throws, or a window that never answers, must end the run (an Electron app with no window left to close just sits there)
+const watchdog = setTimeout(() => { process.stdout.write("[wm-pages-electron] FAIL  watchdog: the run took more than 200 s\n"); app.exit(1); }, 200_000);
 app.whenReady().then(async () => {
   const { createPageStore, createPageView } = bundle(path.join(ROOT, "src/server/work/pageStore.mjs"), "box");
   const { installFrameNavigationGuard } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
@@ -111,9 +113,10 @@ app.whenReady().then(async () => {
     };
     const frameOf = () => wc.mainFrame.framesInSubtree.find((f) => f.url.startsWith(`${BASE}/artifact-pages/`));
     const shot = async (name) => fs.writeFileSync(path.join(OUT, `wm-pages-${name}-${scheme}.png`), (await wc.capturePage()).toPNG());
-    await js(`window.__opened = []; window.api.openExternal = (u) => { window.__opened.push(u); return Promise.resolve(); };`);
-
     await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home");
+    // the system browser, stubbed: what the app hands to it is recorded
+    const stubbed = await js(`(() => { try { window.__opened = []; Object.defineProperty(window.api, "openExternal", { configurable: true, writable: true, value: (u) => { window.__opened.push(u); return Promise.resolve(); } }); return "ok"; } catch (e) { return "stub failed: " + e; } })()`);
+    if (stubbed !== "ok") throw new Error(stubbed);
     process.stdout.write(`[wm-pages-electron] ${scheme}: Chromium ${await js("navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]")}\n`);
     await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
     await until(`!!document.querySelector('dialog[data-testid="wm-artifact-page"][open] iframe')`, "the page panel opens");
@@ -138,24 +141,20 @@ app.whenReady().then(async () => {
     check(`${scheme}: the frame's first load was not refused`, !first || !first.prevented);
     await shot("page-expanded");
 
-    // a real click on the link inside the page
-    const clickAt = async (selector) => {
-      const r = await frameOf().executeJavaScript(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
-      const fr = await js(`(() => { const b = document.querySelector('dialog[data-testid="wm-artifact-page"] iframe').getBoundingClientRect(); return { x: b.left, y: b.top }; })()`);
-      const x = Math.round(fr.x + r.x), y = Math.round(fr.y + r.y);
-      wc.sendInputEvent({ type: "mouseMove", x, y });
-      wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
-      wc.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
-    };
+    // a click on a link inside the page: run inside the frame WITH a user gesture (what a person's click is to the browser: it activates the frame and the app above it)
+    const clickIn = (selector) => frameOf().executeJavaScript(`document.querySelector(${JSON.stringify(selector)}).click()`, true);
+    const geo = await js(`(() => { const r = (e) => e && { x: Math.round(e.getBoundingClientRect().left), w: Math.round(e.getBoundingClientRect().width) }; const d = document.querySelector('dialog[data-testid="wm-artifact-page"]'); return { dialog: r(d), page: r(d.querySelector('.wm-pagecol')), bar: r(d.querySelector('.wm-pbar')), frame: r(d.querySelector('iframe')) }; })()`);
+    process.stdout.write(`[wm-pages-electron] ${scheme}: geometry ${JSON.stringify(geo)}\n`);
+    check(`${scheme}: the page is not held to the reading measure: the frame is as wide as the panel`, geo.frame.w >= geo.dialog.w - 4, JSON.stringify(geo));
     const frameUrlBefore = frameOf().url;
-    await clickAt("#ext");
+    await clickIn("#ext");
     await sleep(800);
     const opened = await js("window.__opened");
     check(`${scheme}: a link click reaches the system browser (stub), once, and the frame did not navigate`, opened.length === 1 && opened[0] === "https://example.com/setup" && frameOf().url === frameUrlBefore, `${JSON.stringify(opened)} frame ${frameOf().url === frameUrlBefore ? "unchanged" : frameOf().url}`);
 
     // a script's navigation goes nowhere
     const before = navs.length;
-    await clickAt("#nav");
+    await clickIn("#nav");
     await sleep(900);
     const attempt = navs.slice(before).find((n) => n.url.startsWith("https://example.org/"));
     check(`${scheme}: the page's own navigation (location = …) is refused by will-frame-navigate and the frame stays`, !!attempt && attempt.prevented && frameOf().url === frameUrlBefore && (await js("window.__opened")).length === 1, attempt ? `prevented=${attempt.prevented}` : "no event");
@@ -206,12 +205,14 @@ app.whenReady().then(async () => {
     await sleep(500);
 
     // Esc while the focus is inside the page (information, not a pass/fail)
-    await clickAt("h1");
+    wc.focus();
+    await frameOf().executeJavaScript(`window.focus(); document.getElementById('ext').focus(); document.activeElement.id`, true);
     await sleep(300);
+    const focusInFrame = await js(`document.activeElement && document.activeElement.tagName === "IFRAME"`);
     wc.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
     wc.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
     await sleep(600);
-    process.stdout.write(`[wm-pages-electron] ${scheme}: Esc pressed with the focus inside the page: the panel is ${(await js(`document.querySelector('dialog[data-testid="wm-artifact-page"]').open`)) ? "still open" : "closed"}\n`);
+    process.stdout.write(`[wm-pages-electron] ${scheme}: Esc pressed with the focus ${focusInFrame ? "inside the page" : "NOT inside the page (the app's)"}: the panel is ${(await js(`document.querySelector('dialog[data-testid="wm-artifact-page"]').open`)) ? "still open" : "closed"}\n`);
 
     // a plain browser-tab load of the page's address
     const tab = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
@@ -222,5 +223,9 @@ app.whenReady().then(async () => {
     win.destroy();
   }
   server.close();
+  clearTimeout(watchdog);
   app.exit(failed ? 1 : 0);
+}).catch((e) => {
+  process.stdout.write(`[wm-pages-electron] FAIL  the script threw: ${e && e.stack ? e.stack : e}\n`);
+  app.exit(1);
 });

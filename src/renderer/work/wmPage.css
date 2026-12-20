@@ -4,9 +4,10 @@
 dialog.wm-sheet[data-wide][open] { display: flex; flex-direction: column; overflow: hidden; }
 dialog.wm-sheet[data-wide][data-expanded] > :not(.wm-sheet-head) { max-width: none; }
 dialog.wm-sheet[data-wide][data-expanded] .wm-sheet-head { padding-inline: 24px; padding-right: max(88px, 24px); }
-dialog.wm-sheet[data-wide] > .wm-page { flex: 1 1 auto; min-height: 0; }
+/* (the expanded rule above centres every child with auto side margins, which in a column shrinks a child to its content: a page's column takes the whole panel) */
+dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin-inline: 0; align-self: stretch; }
 
-.wm-page { display: flex; flex-direction: column; min-width: 0; }
+.wm-pagecol { display: flex; flex-direction: column; min-width: 0; }
 .wm-pbar { display: flex; align-items: center; gap: 8px; padding: 10px 24px; border-bottom: 1px solid var(--border-subtle); }
 .wm-pspace { flex: 1 1 auto; }
 .wm-pver { padding: 0 8px; color: var(--tx2); font: 550 13px var(--font-sans); }

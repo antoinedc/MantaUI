@@ -156,7 +156,7 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
 
   const latest = page ? { id: page.latestId, version: page.versions[0]?.version ?? page.version } : null;
   return (
-    <div className="wm-page">
+    <div className="wm-pagecol">
       <div className="wm-pbar">
         {page && <VersionMenu page={page} shownId={shownId} onPick={onPick} />}
         <span className="wm-pspace" />
