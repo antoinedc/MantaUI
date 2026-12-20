@@ -22,12 +22,32 @@ describe("the deliver tool", () => {
     assert.equal(deliver.input.additionalProperties, false);
     assert.deepEqual(Object.keys(deliver.input.properties), ["kind", "title", "body", "url", "path", "for_user"]);
     assert.deepEqual(deliver.input.required, ["kind", "title"]);
-    assert.deepEqual(deliver.input.properties.kind.enum, ["text", "report", "link", "file"]);
+    assert.deepEqual(deliver.input.properties.kind.enum, ["text", "report", "link", "file", "page"]);
     assert.equal(deliver.input.properties.for_user.type, "boolean");
   });
 
   test("its description says when to use it: text to paste or a document to read, mentioned in one sentence", () => {
     assert.match(deliver.description, /text to paste or a document to read, deliver it with this tool and mention it in one sentence/);
+  });
+
+  test("its description says a mockup, chart or research write-up goes through deliver as a page or report, that a page is an .html file with everything inline, and how to mark feedback spots", () => {
+    assert.match(deliver.description, /kind 'page' is a standalone HTML document, an \.html file inside this conversation's folder, in `path` \(up to 5 MB\)/);
+    assert.match(deliver.description, /Mockups, prototypes, charts and research write-ups go through this tool, as a 'page'.* or a 'report'/);
+    assert.match(deliver.description, /use `serve_page` only when the person asks for a public link/);
+    assert.match(deliver.description, /data-feedback=.*data-feedback-ask=/);
+    assert.match(deliver.description, /no CDN, no web fonts, no fetch/);
+  });
+
+  test("serve_page's description says it is only for when the person asks for a public link, and that mockups, charts and write-ups go through deliver", () => {
+    const servePage = allTools.find((t) => t.name === "serve_page");
+    assert.match(servePage.description, /ONLY for when the person asks for a public link/);
+    assert.match(servePage.description, /goes through `deliver` \(kind 'page' or 'report'\)/);
+  });
+
+  test("posts a page delivery as the model gave it, path included", async () => {
+    const calls = serveJson(200, { ok: true, id: "art_9", title: "Mock" });
+    await deliver.execute({ kind: "page", title: "Mock", path: "mock.html" }, CTX);
+    assert.deepEqual(calls[0].body, { kind: "page", title: "Mock", path: "mock.html", sessionID: "ses_t1", messageID: "msg_a1", callID: "call_3" });
   });
 
   test("posts exactly the model's arguments plus the call's own session, message and call ids, and nothing else", async () => {

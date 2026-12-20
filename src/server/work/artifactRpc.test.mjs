@@ -7,11 +7,11 @@ import { buildArtifactHandlers } from "./artifactRpc.mjs";
 import { ArtifactError } from "./artifactBook.mjs";
 import { dispatch } from "../rpc.mjs";
 
-test("the five channels read and write the book; each answers what the spec names", async () => {
+test("the channels read and write the book; each answers what the spec names", async () => {
   const fx = openFixture();
   try {
     const h = buildArtifactHandlers(fx.book);
-    assert.deepEqual(Object.keys(h).sort(), ["artifacts:all", "artifacts:dismiss", "artifacts:get", "artifacts:ready", "artifacts:seen"]);
+    assert.deepEqual(Object.keys(h).sort(), ["artifacts:all", "artifacts:dismiss", "artifacts:feedback-target", "artifacts:get", "artifacts:ready", "artifacts:seen", "artifacts:send-feedback", "artifacts:share-page"]);
     // a file that is there: markSeen marks only what was found (a missing one stays Ready: artifactBook.test.mjs)
     const path = join(fx.dir, "f.txt");
     writeFileSync(path, "x");
