@@ -1,10 +1,10 @@
 # Pages, research and feedback inside Manta — one proposal
 
-Status: version 2, after the user's review (decisions in §0) · 20 Dec 2026 · product designer · mockups: `docs/superpowers/specs/work-modes/html-artifacts/index.html`
+Status: version 3, after the user's second review (decisions in §0) · 20 Dec 2026 · product designer · mockups: `docs/superpowers/specs/work-modes/html-artifacts/index.html`
 
 The ask, reconciled: agents and routines make HTML (mockups, charts, research). Today it lives on public links in a browser, or as files nobody finds. It should open **inside Manta** by default, with no browsing. A public link happens only when you choose it. Research should become something you can read and find. And you should be able to leave feedback on a page: on spots the agent marked, anywhere else, or on the whole page, typed or spoken.
 
-**The one model:** a new artifact kind, **page**: an HTML document an agent delivers, stored on the box with its versions. It opens in the side panel (expandable to the main area). The same **inline HTML component** shows pages inside routine reports and small HTML snippets inside chats. It runs in a locked sandbox: no network, no navigation, no access to Manta. A **research** result is a report (or a page) that the box ties to the research-library entry its task saved. **Feedback** on a page is pins plus a whole-page note. They are drafted locally and sent as **one message** to the task that made the page. **Share link** copies one version to today's hosted pages.
+**The one model:** a new artifact kind, **page**: an HTML document an agent delivers, stored on the box with its versions. It opens fully expanded over the main section (collapsible to the side panel). The same **inline HTML component** shows pages inside routine reports and small HTML snippets inside chats. It runs in a locked sandbox: no network, no navigation, no access to Manta. A **research** result is a report (or a page) that the box ties to the research-library entry its task saved. **Feedback** on a page is pins plus a whole-page note. They are drafted locally and sent as **one message** to the task that made the page. **Share link** copies one version to today's hosted pages.
 
 ## 0. Your decisions (review of version 1)
 
@@ -18,6 +18,10 @@ The ask, reconciled: agents and routines make HTML (mockups, charts, research). 
 | 6 | "I don't want the line below about sandbox, no network… put the 'numbers as of' in the header." | The row under embedded pages is gone. "numbers as of 09:02" is in the embed's header. No "sandboxed" label is shown anywhere; the lock is enforced, not labelled (§C, §I). |
 | 7 | Not placed group, "C" shortcut: not mentioned. | Still marked proposed, needs your OK. Not part of the build. |
 | 8 | "Is this a chart component or just an HTML component? Could we expand it… in the transcript as well?" | Answered in §I: it is an HTML component. One inline HTML component for reports and chats, replacing today's fixed-size widget card (mockup 6). |
+| 9 | "Show all [should] keep it in the transcript and expand there." | Show all expands a snippet in place; the transcript grows (§I, mockup 6). |
+| 10 | "The expand button should open the view over the full section directly, not the small sidebar. Same in routines." | ⤢ on a chat snippet or a report's embedded page opens it over the whole main section. That view has only ×; it never shows in the side panel (§C, §I, mockups 2 and 6). |
+| 11 | "The notes button should always be here, not just when comment mode is activated." | The Notes button and its count are always in the page bar (§D, mockup 4). |
+| 12 | "Mockups should always open fully expanded." | A page always opens expanded over the main section. Collapse (the existing Expand / Collapse control) can still shrink it to the side panel (§A, mockup 1). |
 
 ---
 ## 1. What exists today (read from the code)
@@ -85,7 +89,7 @@ Options compared against Electron 31 / Chromium 126, the web client and iOS.
 ### A. One artifact type: page
 
 - **Made by** `deliver` with `kind: "page"`, `path` = an HTML file inside the conversation's folder, `title`. Routines do the same within their run. The box copies the file into its own store (`~/.manta/artifacts/…`, like report bodies) and reads the `data-feedback` tags. The size cap is proposed at 5 MB, so inline data and SVG fit.
-- **Opens in Manta by default:** Open on an Artifacts row, a Ready row or the chat's artifact card opens the side panel. Expand gives it the main area. Expanded, a page is **not** held to the 44 rem text measure. In a routine's report it appears in the card.
+- **Opens in Manta, fully expanded:** Open on an Artifacts row, a Ready row or the chat's artifact card opens the page **expanded over the main section** (the expanded state of the side panel, `Sheet`), never in the small side panel first. Its Collapse control, which @dev is building for every side panel, can still shrink it to the side panel; as for other panels, that choice lasts for the session. Expanded, a page is **not** held to the 44 rem text measure. In a routine's report it appears in the card.
 - **Versions:** delivering the same title again supersedes the older row, as today. The panel shows `v3` with a small menu of earlier versions (approved). A band says when you are looking at an older one.
 - **Ready for you:** a page is "for you" by the same rule as other deliveries. Its row action is **Open**.
 - **Share link:** an explicit action. It copies the current version to a hosted page (§E).
@@ -101,7 +105,7 @@ Options compared against Electron 31 / Chromium 126, the web client and iOS.
 ### C. Charts and data in reports
 
 - The routine makes the chart as a **page in the same run**: numbers inline, drawn with inline SVG / CSS. The box ties a page delivered during a run to that run's report. `routine_report` does not change.
-- The report page draws the run's pages **inside the card**, after the summary, with the **inline HTML component** (§I): a header with the title, **"numbers as of 09:02"** and ⤢, over the page, sized to its content (capped). No row under it. ⤢ opens it in the side panel. A page that fails to load says so; the report text is complete without it.
+- The report page draws the run's pages **inside the card**, after the summary, with the **inline HTML component** (§I): a header with the title, **"numbers as of 09:02"** and ⤢, over the page, sized to its content (capped). No row under it. Past the cap, **Show all** expands it in place in the card. **⤢ opens it over the whole main section** directly (only ×, no collapse to the side panel). A page that fails to load says so; the report text is complete without it.
 - **Where the data comes from:** the routine's own read-only collection step (for the Ronda pulse, the FUNNEL section its script prints). The page can fetch nothing, so a chart is a **snapshot of that run**, and old runs keep their numbers. The box writes "numbers as of <time>" in the header from when the run collected them (approved).
 - Ready for you stays one row per routine (the report); the page is part of it.
 
@@ -109,7 +113,7 @@ Options compared against Electron 31 / Chromium 126, the web client and iOS.
 
 - **Turned on by Comment** in the panel bar (aria-pressed). Marked spots show dashed, with a hollow number. A click on a spot, or **anywhere** else (a free pin), opens a small note popover (`<dialog popover>`: you keep working in the page). It shows the agent's question for a marked spot, a text box, a mic (a stored voice note: transcript plus audio), and Add note.
 - **The global note** is the composer docked under the page (as under a routine report). It is always there, Comment on or off.
-- **Notes list, taking no width:** with Comment on, a **Notes** button with a count sits next to Comment and opens the list as a popover over the page (`<dialog popover="auto">`). It shows your notes in order, then "Asked for feedback": the marked spots still waiting. A click jumps to the spot and closes the list. It opens on its own after Send and on a new version, so you see what happened. The page keeps the full width, in the side panel as well as expanded.
+- **Notes list, taking no width:** a **Notes** button with a count is **always** in the page bar, Comment on or off, next to Comment. It opens the list as a popover over the page (`<dialog popover="auto">`). It shows your notes in order, then "Asked for feedback": the marked spots still waiting. A click jumps to the spot and closes the list. It opens on its own after Send and on a new version, so you see what happened. The page keeps the full width, in the side panel as well as expanded.
   - *Why not a rail or a bottom drawer:* a rail still costs width while you read. A drawer hides the bottom of the page and competes with the composer. The list is visited, not watched: the pins and the count already show your notes.
 - **Where it goes: one bundled message (your decision).** Pins are drafts until **Send** ("Send 3 notes"). Then the whole set plus the global note goes as **one message to the task that made the page**: a new round on that job if it finished, a steer if it is running. A routine's page goes to the project chat, like the report composer. A page from Manta's chat goes to that chat. The "Sent to @x · task #n" line says where.
   - *Why not each note as it's added:* every message starts or steers a round. Five notes would mean five rounds and five regenerations of a page you haven't finished reading. Reviewers in Figma, Vercel and BugHerd also batch before handing off.
@@ -131,14 +135,14 @@ Options compared against Electron 31 / Chromium 126, the web client and iOS.
 ### F. iOS
 
 - **Phase 1 (must not break):** `kind: "page"` decodes as unknown and is skipped, as today. Nothing changes on the phone.
-- **Phase 2:** a page row opens a full-screen sheet with the existing hardened widget webview, using a `manta-page://` scheme that fetches with the box token natively and keeps the CSP. Routine reports show their pages the same way. Chat snippets keep showing in the same web view as today's widgets; the phone gains auto-height (the app reads the content height itself; the page gets no message channel) and a tap to open full screen. An app that hasn't updated keeps drawing today's fixed box, which the box still sends. **Feedback on the phone: the global note only** (the existing composer with voice). Pins stay desktop-only until there is demand.
+- **Phase 2:** a page row opens a full-screen sheet with the existing hardened widget webview, using a `manta-page://` scheme that fetches with the box token natively and keeps the CSP. Routine reports show their pages the same way. Chat snippets keep showing in the same web view as today's widgets; the phone gains auto-height (the app reads the content height itself; the page gets no message channel) Show all in place, and ⤢ to full screen. An app that hasn't updated keeps drawing today's fixed box, which the box still sends. **Feedback on the phone: the global note only** (the existing composer with voice). Pins stay desktop-only until there is demand.
 
 ### G. Phasing
 
 | Step | What you see | Built from |
 |---|---|---|
-| **1. Pages in Manta** | Agents' mockups open in the side panel and expanded, not in a browser. Pages show in Ready and Artifacts with versions. **Share link** makes a public copy. A global feedback composer under the page sends to the agent. | `deliver` + `page`, the widget CSP and frame, `will-frame-navigate`, the link hand-off, the Sheet, the composer pattern, hosted pages. Guidance edit. |
-| **2. Inline HTML: charts in reports, snippets in chats** | The Ronda pulse report shows its funnel chart in the card, with "numbers as of" in its header. Chat snippets (a small chart, a small mockup) grow to their content, cap, and open large with ⤢; they no longer expire after 24 h. The phone opens pages read-only and shows snippets as today, auto-height once updated. | One inline HTML component (today's widget card plus auto-height, cap, ⤢) used by the report page and the transcript. Run-to-page link, widget retention change, iOS scheme handler. The Ronda pulse skill writes the page. |
+| **1. Pages in Manta** | Agents' mockups open fully expanded over the main section (collapsible to the side panel), not in a browser. Pages show in Ready and Artifacts with versions. **Share link** makes a public copy. A global feedback composer under the page sends to the agent. | `deliver` + `page`, the widget CSP and frame, `will-frame-navigate`, the link hand-off, the Sheet, the composer pattern, hosted pages. Guidance edit. |
+| **2. Inline HTML: charts in reports, snippets in chats** | The Ronda pulse report shows its funnel chart in the card, with "numbers as of" in its header. Chat snippets (a small chart, a small mockup) grow to their content and cap; Show all expands them in place; ⤢ opens them over the main section. They no longer expire after 24 h. The phone opens pages read-only and shows snippets as today, auto-height once updated. | One inline HTML component (today's widget card plus auto-height, cap, ⤢) used by the report page and the transcript. Run-to-page link, widget retention change, iOS scheme handler. The Ronda pulse skill writes the page. |
 | **3. Research artifacts** | Research arrives as a readable report with quotes, sources and the library entry; findable in Artifacts. The Read panel renders markdown. | Task-to-library link, `MarkdownBody` in the Read panel, a research block, guidance. |
 | **4. Pinned feedback** | Comment mode: marked spots, free pins, typed or voice notes, the Notes popover, one Send. The next version shows what was resolved. | The in-page script (spots, clicks, rects), pins store, voice notes, bundle message, crop bridge, re-anchoring. |
 
@@ -148,7 +152,7 @@ Step 1 alone covers "by default mockups open inside Manta" and keeps sharing. Ea
 
 1. **Share expiry:** keep today's 24 h for shared pages (recommended, no new control), or longer (7 days / never)?
 2. **Chat snippets' retention:** kept as long as the conversation (recommended), or a fixed time such as 30 days?
-3. Two small additions still waiting for a yes or no: the **Not placed** group for notes whose element is gone, and the **C** key to drop a pin. Neither is in the build unless you say so.
+3. **Not placed** group (notes whose element is gone) and the **C** key to drop a pin: yes or no? Neither is in the build unless you say so.
 
 ### I. Chart component or HTML component? One inline HTML component for reports and chats
 
@@ -161,13 +165,13 @@ Step 1 alone covers "by default mockups open inside Manta" and keeps sharing. Ea
 | | Recommended |
 |---|---|
 | **Look** | Today's widget card shell: a header (title, a short meta such as "numbers as of 10:40", ⤢) over the locked frame. No row under it. |
-| **Height** | Grows to its content (the box's small in-page script reports the height; the app accepts only that message from that frame). The agent's width / height become a starting size, so the transcript doesn't jump while it loads. **Capped** (about 300 px in a chat, more in a report); past the cap it fades out with **Show all**, which opens it large. |
-| **Open large** | ⤢ opens it in the side panel, and Expand gives it the main area: the page viewer, without versions, Comment or Share. |
+| **Height** | Grows to its content (the box's small in-page script reports the height; the app accepts only that message from that frame). The agent's width / height become a starting size, so the transcript doesn't jump while it loads. **Capped** (about 300 px in a chat, more in a report); past the cap it fades out with **Show all**, which expands it **in place**: the transcript or report grows, and Show less folds it back. |
+| **Open large** | ⤢ opens it **over the whole main section** directly: the page viewer, without versions, Comment or Share, and without a collapse to the side panel. × returns to the chat or report. |
 | **Storage** | Two weights on one renderer: a **chat snippet stays a lightweight snippet** (today's widget store), not an artifact. It gets no Ready row and doesn't appear in Artifacts, so a chat full of small charts doesn't flood them. A **page** is an artifact (versions, Ready, Artifacts, pins, Share). A snippet worth reviewing becomes a page when the agent delivers it. |
 | **Expiry** | Snippets are kept with the conversation instead of 24 h (HTML is a few KB; an expired chart in an old chat is lost context). `ttlHours` is still honoured when an agent passes it. |
 | **The tool** | `widget_show` stays, with the same arguments, so agents and old prompts keep working. Guidance: a small inline chart or quick visual → `widget_show`; something to keep, review or share → `deliver` kind `page`. |
 | **Feedback on a snippet** | None in place: you answer in the chat, which is where the snippet is. Pins are for pages. |
-| **iOS** | As §F: today's widget web view, auto-height and tap-to-open once updated; an older app keeps the fixed box. |
+| **iOS** | As §F: today's widget web view; auto-height, Show all in place and ⤢ to full screen once updated; an older app keeps the fixed box. |
 
 The transcript's scroll-to-bottom relies on a widget's reserved box today. With auto-height the card first reserves the agent's starting size. The one later resize is applied while the transcript is pinned to the bottom, so it doesn't jump. @dev must keep that pin behaviour; it is the reason the old design was fixed-size.
 
@@ -208,7 +212,7 @@ Removed or changed:
   - every control acts or isn't drawn (root `AGENTS.md`);
   - no control or step beyond what is approved here.
 - **Platform features:**
-  - the side panel stays the native modal `<dialog>` (guide `dialog`, Rule 1);
+  - the side panel stays the native modal `<dialog>` (guide `dialog`, Rule 1); a page opens it in its expanded state;
   - the note popover is `<dialog popover="auto">` (guide `dialog`, Rule 2: "The page stays interactive and is not made inert");
   - the version and share menus are `popover` elements (Rule 3);
   - `command` / `commandfor` invokers are newer than Chromium 126, so open from script there.

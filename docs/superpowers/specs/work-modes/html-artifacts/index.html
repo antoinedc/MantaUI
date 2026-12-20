@@ -202,7 +202,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .vn .bars{display:flex;gap:1.5px;align-items:center;height:14px}.vn .bars i{width:2px;border-radius:1px;background:var(--tx3)}
 /* notes pane (pin list) */
 .np{position:absolute;z-index:7;top:44px;left:var(--npl,200px);width:340px;max-height:440px;display:none;flex-direction:column;background:var(--card);border:1px solid var(--line2);border-radius:12px;box-shadow:0 16px 40px -12px rgb(16 40 80/.4)}
-.win[data-fb=on][data-notes=open] .np{display:flex}
+.win[data-notes=open] .np{display:flex}
 .notesbtn .cnum{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--on-accent);font:700 11px var(--sans)}
 .notesbtn .cnum.z{background:var(--sunk);color:var(--tx3)}
 .np-h{padding:12px 16px 8px;display:flex;align-items:center;gap:8px;font:600 13px var(--sans)}
@@ -316,8 +316,13 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .win[data-snip=loading] .hx-b,.win[data-snip=error] .hx-b{display:none}
 .hx-more{display:none;position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(transparent,#fff 70%);align-items:end;justify-content:center;padding-bottom:12px}
 .win[data-cap=on] .hx.capme .hx-b{max-height:300px;overflow:hidden}
-.win[data-cap=on] .hx.capme .hx-more{display:flex}
-.tall{display:none}.win[data-cap=on] .tall{display:block}
+.win[data-cap=on] .emb.capme .emb-b{max-height:330px;overflow:hidden}
+.emb-b{position:relative}
+.win[data-cap=on] .capme .hx-more{display:flex}
+.less{display:none;justify-content:center;padding:6px 0 10px;background:#fff}
+.win[data-cap=all] .capme .less{display:flex}
+.tall{display:none}.win[data-cap=on] .tall,.win[data-cap=all] .tall,.sheet .tall{display:block}
+.fun .tall .row{display:grid}
 .sn{font:13px/1.4 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1C2530;padding:14px 16px}
 .sn .st{display:flex;align-items:baseline;gap:8px;margin:0 0 8px}.sn .st b{font-size:13.5px}.sn .st span{color:#64748B;font-size:12px}
 .eo{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -332,7 +337,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .chatc input{flex:1;border:0;background:none;min-height:30px;font-size:14px}.chatc input:focus{outline:none}
 
 .ix{max-width:880px;margin:0 auto;padding:28px 0 60px}.ix a.it{display:block;padding:16px 18px;border:1px solid var(--d-line);border-radius:12px;background:var(--d-card);margin:10px 0;color:inherit;text-decoration:none}.ix a.it:hover{border-color:#1764D8}.ix a.it b{font-size:15px}.ix a.it span{display:block;color:var(--d-mu);font-size:13.5px;margin-top:2px}</style></head><body><main class="ix doc">
-<p class="ver"><b>Version 2 · 20 Dec 2026 · after your review</b> · mockups only, no product code. Each file shows the same window in light and dark, with mock controls for every state.</p>
+<p class="ver"><b>Version 3 · 20 Dec 2026 · after your second review</b> · mockups only, no product code. Each file shows the same window in light and dark, with mock controls for every state.</p>
 <h1>Pages, research and feedback in Manta</h1><p class="sub">Mockups for <a href="../../2026-12-20-html-artifacts-proposal.md">the proposal</a>. Built in the work-modes visual language with the approved chrome (D).</p>
 <div class="legend"><span><span class="new">New</span> a concept the product doesn't have, that you asked for</span><span><span class="prop">Proposed</span> my addition: needs your OK</span></div>
 <a class="it" href="page-panel.html"><b>1 · A page opens inside Manta</b><span>From Artifacts, Ready for you or the chat card into the side panel, then expanded. Loading, failed, older version.</span></a>

@@ -204,7 +204,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .vn .bars{display:flex;gap:1.5px;align-items:center;height:14px}.vn .bars i{width:2px;border-radius:1px;background:var(--tx3)}
 /* notes pane (pin list) */
 .np{position:absolute;z-index:7;top:44px;left:var(--npl,200px);width:340px;max-height:440px;display:none;flex-direction:column;background:var(--card);border:1px solid var(--line2);border-radius:12px;box-shadow:0 16px 40px -12px rgb(16 40 80/.4)}
-.win[data-fb=on][data-notes=open] .np{display:flex}
+.win[data-notes=open] .np{display:flex}
 .notesbtn .cnum{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--on-accent);font:700 11px var(--sans)}
 .notesbtn .cnum.z{background:var(--sunk);color:var(--tx3)}
 .np-h{padding:12px 16px 8px;display:flex;align-items:center;gap:8px;font:600 13px var(--sans)}
@@ -318,8 +318,13 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .win[data-snip=loading] .hx-b,.win[data-snip=error] .hx-b{display:none}
 .hx-more{display:none;position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(transparent,#fff 70%);align-items:end;justify-content:center;padding-bottom:12px}
 .win[data-cap=on] .hx.capme .hx-b{max-height:300px;overflow:hidden}
-.win[data-cap=on] .hx.capme .hx-more{display:flex}
-.tall{display:none}.win[data-cap=on] .tall{display:block}
+.win[data-cap=on] .emb.capme .emb-b{max-height:330px;overflow:hidden}
+.emb-b{position:relative}
+.win[data-cap=on] .capme .hx-more{display:flex}
+.less{display:none;justify-content:center;padding:6px 0 10px;background:#fff}
+.win[data-cap=all] .capme .less{display:flex}
+.tall{display:none}.win[data-cap=on] .tall,.win[data-cap=all] .tall,.sheet .tall{display:block}
+.fun .tall .row{display:grid}
 .sn{font:13px/1.4 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1C2530;padding:14px 16px}
 .sn .st{display:flex;align-items:baseline;gap:8px;margin:0 0 8px}.sn .st b{font-size:13.5px}.sn .st span{color:#64748B;font-size:12px}
 .eo{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -333,7 +338,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .chatc form{max-width:696px;margin:0 auto;display:flex;gap:8px;align-items:center;border:1px solid var(--line2);border-radius:14px;padding:6px 6px 6px 12px;background:var(--card);box-shadow:0 10px 30px -14px rgb(16 60 140/.25)}
 .chatc input{flex:1;border:0;background:none;min-height:30px;font-size:14px}.chatc input:focus{outline:none}
 </style></head><body>
-<header class="doc"><p class="ver"><b>Version 2 · 20 Dec 2026 · after your review</b> · mockup only, no product code. Window 1120 × 720, the approved chrome (D: B’s colours, A’s layout), light and dark.</p>
+<header class="doc"><p class="ver"><b>Version 3 · 20 Dec 2026 · after your second review</b> · mockup only, no product code. Window 1120 × 720, the approved chrome (D: B’s colours, A’s layout), light and dark.</p>
 <p class="sub"><a href="index.html">← All mockups</a> · <a href="../../2026-12-20-html-artifacts-proposal.md">Proposal</a></p>
 <h1>5 · Sharing a public link</h1><p class="sub">By default a page lives in Manta only. Share link is the explicit step that makes a public copy, with today's hosted pages.</p>
 <div class="legend"><span><span class="new">New</span> a concept the product doesn't have, that you asked for</span><span><span class="prop">Proposed</span> my addition: needs your OK</span></div>
@@ -343,11 +348,11 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 <li><b>While shared</b> a chip says so in the bar, with the time left. Pressing Share link again shows the same link; it never makes a second one.</li>
 <li><b>Failure says why</b>: a tailnet-only box has no public address, so no link is made.</li></ul>
 </header>
-<div class="ctl" role="toolbar" aria-label="Mockup controls"><b>Mock controls</b><span class="g"><span>Share</span><button type="button" data-k="share" data-v="none">Not shared</button><button type="button" data-k="share" data-v="creating">Creating</button><button type="button" data-k="share" data-v="shared">Link made</button><button type="button" data-k="share" data-v="closed">Shared (popover closed)</button><button type="button" data-k="share" data-v="failed">Failed</button></span><span class="g"><span>Box</span><button type="button" data-k="sharefail" data-v="off">Public address</button><button type="button" data-k="sharefail" data-v="on">Tailnet only</button></span><span class="g"><span>Panel</span><button type="button" data-k="panel" data-v="side">Side panel</button><button type="button" data-k="panel" data-v="expanded">Expanded</button></span></div>
+<div class="ctl" role="toolbar" aria-label="Mockup controls"><b>Mock controls</b><span class="g"><span>Share</span><button type="button" data-k="share" data-v="none">Not shared</button><button type="button" data-k="share" data-v="creating">Creating</button><button type="button" data-k="share" data-v="shared">Link made</button><button type="button" data-k="share" data-v="closed">Shared (popover closed)</button><button type="button" data-k="share" data-v="failed">Failed</button></span><span class="g"><span>Box</span><button type="button" data-k="sharefail" data-v="off">Public address</button><button type="button" data-k="sharefail" data-v="on">Tailnet only</button></span><span class="g"><span>Panel</span><button type="button" data-k="panel" data-v="expanded">Expanded</button><button type="button" data-k="panel" data-v="side">Collapsed to the side</button></span></div>
 <div class="wins"><figure class="frame"><figcaption>Light</figcaption><div class="slot" data-theme="light"></div></figure><figure class="frame"><figcaption>Dark</figcaption><div class="slot" data-theme="dark"></div></figure></div>
 <section class="notes"><table><tr><th>Why no confirmation step</th><td>The press is the opt-in, and Stop sharing undoes it within the same popover. A confirm dialog would add a step you didn't ask for; listed as an open decision.</td></tr>
 <tr><th>Expiry</th><td>Today's default for hosted pages: 24 hours. Whether shared pages should last longer is an open question.</td></tr></table></section>
-<template id="win"><div class="win" data-panel="side" data-pstate="ready" data-fb="off" data-share="none" data-sharefail="off">
+<template id="win"><div class="win" data-panel="expanded" data-pstate="ready" data-fb="off" data-share="none" data-sharefail="off">
 <div class="tl" aria-hidden="true"><i></i><i></i><i></i></div>
 <aside class="sidebar" aria-label="Sidebar"><div class="dragstrip"></div><nav class="side" aria-label="Main">
 <div class="brand"><span class="mark" aria-hidden="true"></span>Manta</div>
@@ -410,7 +415,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
    <button type="button" class="mi" role="menuitem" data-act="ver" data-v="v1"><span>v1</span><small>yesterday</small></button>
   </div>
   <button type="button" class="btn sm fbtoggle" data-act="fb" aria-pressed="false"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3.5h10v7H8l-3 2.5v-2.5H3z"/></svg>Comment<span class="new" style="margin-left:2px">New</span></button>
-  <button type="button" class="btn sm fbk notesbtn" data-act="notes" aria-expanded="false">Notes <span class="cnum z">0</span><span class="new" style="margin-left:2px">New</span></button>
+  <button type="button" class="btn sm notesbtn" data-act="notes" aria-expanded="false">Notes <span class="cnum z">0</span><span class="new" style="margin-left:2px">New</span></button>
   
 <div class="np" role="dialog" aria-label="Notes on this page">
  <div class="np-h">Notes <span class="c npc">0 to send</span><span style="flex:1"></span><span class="prop" title="Proposed, needs your OK: keyboard shortcut">C to pin</span><button type="button" class="ib" style="width:24px;height:24px" data-act="notes" aria-label="Close notes"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
@@ -479,7 +484,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
  </div></div>
 </div></div></section>
 <div class="toast" role="status"></div></div></template>
-<script>window.INIT={"panel":"side","pstate":"ready","fb":"off","share":"none","sharefail":"off"};
+<script>window.INIT={"panel":"expanded","pstate":"ready","fb":"off","share":"none","sharefail":"off"};
 const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
 // one window template, drawn twice (light, dark); the mock controls set data-* on both
 function mount(){
@@ -503,7 +508,9 @@ function wire(w){
   w.addEventListener('keydown',e=>{if(e.key==='Escape'){$$('.pop.on,.menu.on',w).forEach(p=>p.classList.remove('on'))}});
 }
 window.ACTS=Object.assign({
-  'panel-open':(w)=>setK('panel','side'),
+  'panel-open':(w)=>setK('panel','expanded'),
+  'show-all':(w)=>setK('cap','all'),
+  'show-less':(w)=>setK('cap','on'),
   'panel-close':(w)=>{setK('panel','closed')},
   'panel-expand':(w)=>setK('panel',w.dataset.panel==='expanded'?'side':'expanded'),
   'mock':(w,a)=>toast(w,a.dataset.msg||'Mock: not drawn in this mockup'),

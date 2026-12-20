@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MARK = readFileSync(join(here, "_mark.b64"), "utf8").trim();
-const VERSION = "Version 2 · 20 Dec 2026 · after your review";
+const VERSION = "Version 3 · 20 Dec 2026 · after your second review";
 
 const ic = {
   home: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 7 8 2.5 13.5 7v6.5h-11z"/></svg>',
@@ -242,7 +242,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .vn .bars{display:flex;gap:1.5px;align-items:center;height:14px}.vn .bars i{width:2px;border-radius:1px;background:var(--tx3)}
 /* notes pane (pin list) */
 .np{position:absolute;z-index:7;top:44px;left:var(--npl,200px);width:340px;max-height:440px;display:none;flex-direction:column;background:var(--card);border:1px solid var(--line2);border-radius:12px;box-shadow:0 16px 40px -12px rgb(16 40 80/.4)}
-.win[data-fb=on][data-notes=open] .np{display:flex}
+.win[data-notes=open] .np{display:flex}
 .notesbtn .cnum{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--on-accent);font:700 11px var(--sans)}
 .notesbtn .cnum.z{background:var(--sunk);color:var(--tx3)}
 .np-h{padding:12px 16px 8px;display:flex;align-items:center;gap:8px;font:600 13px var(--sans)}
@@ -356,8 +356,13 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .win[data-snip=loading] .hx-b,.win[data-snip=error] .hx-b{display:none}
 .hx-more{display:none;position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(transparent,#fff 70%);align-items:end;justify-content:center;padding-bottom:12px}
 .win[data-cap=on] .hx.capme .hx-b{max-height:300px;overflow:hidden}
-.win[data-cap=on] .hx.capme .hx-more{display:flex}
-.tall{display:none}.win[data-cap=on] .tall{display:block}
+.win[data-cap=on] .emb.capme .emb-b{max-height:330px;overflow:hidden}
+.emb-b{position:relative}
+.win[data-cap=on] .capme .hx-more{display:flex}
+.less{display:none;justify-content:center;padding:6px 0 10px;background:#fff}
+.win[data-cap=all] .capme .less{display:flex}
+.tall{display:none}.win[data-cap=on] .tall,.win[data-cap=all] .tall,.sheet .tall{display:block}
+.fun .tall .row{display:grid}
 .sn{font:13px/1.4 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1C2530;padding:14px 16px}
 .sn .st{display:flex;align-items:baseline;gap:8px;margin:0 0 8px}.sn .st b{font-size:13.5px}.sn .st span{color:#64748B;font-size:12px}
 .eo{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -397,7 +402,9 @@ function wire(w){
   w.addEventListener('keydown',e=>{if(e.key==='Escape'){$$('.pop.on,.menu.on',w).forEach(p=>p.classList.remove('on'))}});
 }
 window.ACTS=Object.assign({
-  'panel-open':(w)=>setK('panel','side'),
+  'panel-open':(w)=>setK('panel','expanded'),
+  'show-all':(w)=>setK('cap','all'),
+  'show-less':(w)=>setK('cap','on'),
   'panel-close':(w)=>{setK('panel','closed')},
   'panel-expand':(w)=>setK('panel',w.dataset.panel==='expanded'?'side':'expanded'),
   'mock':(w,a)=>toast(w,a.dataset.msg||'Mock: not drawn in this mockup'),
@@ -499,7 +506,7 @@ const viewer = ({ title, sub, to }) => `
    <button type="button" class="mi" role="menuitem" data-act="ver" data-v="v1"><span>v1</span><small>yesterday</small></button>
   </div>
   <button type="button" class="btn sm fbtoggle" data-act="fb" aria-pressed="false">${ic.pin}Comment<span class="new" style="margin-left:2px">New</span></button>
-  <button type="button" class="btn sm fbk notesbtn" data-act="notes" aria-expanded="false">Notes <span class="cnum z">0</span><span class="new" style="margin-left:2px">New</span></button>
+  <button type="button" class="btn sm notesbtn" data-act="notes" aria-expanded="false">Notes <span class="cnum z">0</span><span class="new" style="margin-left:2px">New</span></button>
   ${notesPane()}
   <span class="sp"></span>
   <span class="pill ok sharedchip"><i></i>Shared · 24 h left</span>
@@ -645,7 +652,7 @@ const chatEntry = `
 <p class="small muted" style="margin:10px 0 0">Today's chat artifact card (<code>ChatArtifactCard</code>), with Open going to the panel instead of a browser.</p>
 </div></div>`;
 
-const tpl1 = `<div class="win" data-panel="side" data-pstate="ready" data-fb="off" data-share="none">
+const tpl1 = `<div class="win" data-panel="expanded" data-pstate="ready" data-fb="off" data-share="none">
 <div class="tl" aria-hidden="true"><i></i><i></i><i></i></div>${sidebar("envie")}
 <main class="main"><div class="stage">
  <div class="entry e-art">${projectTop("Envie", "Artifacts")}<div class="screen">${envieArtifacts}</div></div>
@@ -659,15 +666,15 @@ const tpl1 = `<div class="win" data-panel="side" data-pstate="ready" data-fb="of
 const m1 = pageHtml({
   file: "page-panel.html",
   title: "1 · A page opens inside Manta",
-  sub: "An agent delivers an HTML page; Open shows it in the side panel, and Expand gives it the whole main area (the expand control @dev is building now).",
+  sub: "An agent delivers an HTML page; Open shows it fully expanded over the main section (the expand control @dev is building now). Collapse shrinks it to the side panel.",
   whatChanges: `<ul>
 <li><b>Entry points</b> are the ones the product already has: an Artifacts row, a Ready for you row, the chat's artifact card. Their Open now opens the panel, not a browser.</li>
-<li><b>The panel</b> is today's side panel (<code>Sheet</code>) with Expand / Collapse and ×. Under its head: the version picker (approved), <b>Comment</b> (pins, see mockup 4), <b>Share link</b> (mockup 5).</li>
+<li><b>A page opens fully expanded</b>, over the whole main section: today's side panel (<code>Sheet</code>) in its expanded state. Its Collapse control can still shrink it to the side panel, which Manta remembers for the session as it does for other panels. Under its head: the version picker (approved), <b>Comment</b> (pins, see mockup 4), <b>Share link</b> (mockup 5).</li>
 <li><b>The page</b> runs in a locked frame: its own colours (it stays light in a dark app), no network, links open in your browser. The lock is enforced, not labelled: no “sandboxed” line under the page.</li>
 <li><b>Global feedback</b>: the composer docked at the bottom sends to the agent or task that made the page, like the composer under a routine report.</li>
-<li><b>Expanded</b>, a page is not held to the 44 rem reading measure the expanded panel uses for text: it gets the full width.</li></ul>`,
-  controls: g("Opened from", "entry", [["art", "Artifacts"], ["home", "Ready for you"], ["chat", "Chat card"]]) + g("Panel", "panel", [["closed", "Closed"], ["side", "Side panel"], ["expanded", "Expanded"]]) + g("Page", "pstate", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"], ["old", "Older version"]]),
-  init: { entry: "art", panel: "side", pstate: "ready" },
+<li>A page is not held to the 44 rem reading measure the expanded panel uses for text: it gets the full width.</li></ul>`,
+  controls: g("Opened from", "entry", [["art", "Artifacts"], ["home", "Ready for you"], ["chat", "Chat card"]]) + g("Panel", "panel", [["closed", "Closed"], ["expanded", "Opens expanded"], ["side", "Collapsed to the side"]]) + g("Page", "pstate", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"], ["old", "Older version"]]),
+  init: { entry: "art", panel: "expanded", pstate: "ready" },
   template: tpl1,
   feedback: true,
   extraJs: `const __o=window.ON_SET;window.ON_SET=(w,k,v)=>{__o&&__o(w,k,v);if(k==='entry'){$$('.entry',w).forEach(e=>e.hidden=!e.classList.contains('e-'+v))}if(k==='pstate'&&v==='old')$$('.verlabel',w).forEach(x=>x.textContent='v2');if(k==='pstate'&&v!=='old')$$('.verlabel',w).forEach(x=>x.textContent='v3')};`,
@@ -680,7 +687,7 @@ const m1 = pageHtml({
 // ================================================================ 2. routine report with embedded funnel
 const funnel = `<div class="fun"><div class="ft"><b>Signup funnel</b><span>14 – 20 Dec · 41 people, internal accounts left out</span></div>
 ${[["Signed up", 41, 100, ""], ["Connected GitHub", 33, 80, ""], ["Created a project", 21, 51, ""], ["Opened a session", 17, 41, ""], ["Working preview", 6, 15, "drop"], ["First edit", 4, 10, ""]].map(([l, n, p, d]) => `<div class="row"><span class="lab">${l}</span><span><span class="bar ${d}" style="display:block;width:${p}%"></span></span><span class="val">${n}<small>${p}%</small></span></div>`).join("")}
-<div class="key"><span><i></i>people at each step</span><span><i class="d"></i>biggest drop (session → preview, −65 %)</span></div></div>`;
+<div class="tall" style="margin:14px 0 4px"><div class="ft" style="margin:0 0 6px"><b style="font-size:13px">Working preview, by source</b><span>matured cohort</span></div>${[["Claude Code (MCP)", 9, 33], ["Cursor (MCP)", 7, 29], ["Web editor", 12, 17], ["Unset", 13, 8]].map(([l, n, p]) => `<div class="row"><span class="lab">${l}</span><span><span class="bar" style="display:block;width:${p * 2}%"></span></span><span class="val">${n}<small>${p}%</small></span></div>`).join("")}</div><div class="key"><span><i></i>people at each step</span><span><i class="d"></i>biggest drop (session → preview, −65 %)</span></div></div>`;
 const tpl2 = `<div class="win" data-panel="closed" data-embed="ready">
 <div class="tl" aria-hidden="true"><i></i><i></i><i></i></div>${sidebar("schedules")}
 <main class="main"><div class="stage">
@@ -692,10 +699,10 @@ const tpl2 = `<div class="win" data-panel="closed" data-embed="ready">
 <h3>41 signups, 6 working previews: most people stop between session and preview</h3>
 <div class="runl">Scheduled · today 09:00 · 6 min · 182k tokens · told you</div>
 <p class="sum">Signups are steady, but only 6 of 17 people who opened a session got a working preview. Two bootstrap errors account for 8 of the 11 failures.</p>
-<div class="emb"><div class="emb-h">${ic.pageI}<b>Signup funnel · 14 – 20 Dec</b><span class="muted small">numbers as of 09:02</span><span class="new">New</span><span class="sp"></span><button type="button" class="ib" data-act="panel-open" aria-label="Open in the panel" title="Open in the panel">${ic.expand}</button></div>
+<div class="emb capme"><div class="emb-h">${ic.pageI}<b>Signup funnel · 14 – 20 Dec</b><span class="muted small">numbers as of 09:02</span><span class="new">New</span><span class="sp"></span><button type="button" class="ib" data-act="panel-open" aria-label="Open over the page" title="Open over the page">${ic.expand}</button></div>
 <div class="emb-ph ld" role="status"><div><div class="spin"></div><p>Drawing the funnel…</p></div></div>
 <div class="emb-ph er" role="alert"><div><p style="margin:0 0 8px;color:var(--tx1)">The funnel page didn't load. The report above and below is complete.</p><button type="button" class="btn sm" data-act="embed-retry">Retry</button></div></div>
-<div class="emb-b">${funnel}</div>
+<div class="emb-b">${funnel}<div class="hx-more"><button type="button" class="btn sm" data-act="show-all">Show all</button></div><div class="less"><button type="button" class="btn sm ghost" data-act="show-less">Show less</button></div></div>
 </div>
 <div class="md">
 <h4>Users who did something</h4><ul><li>A new user on a trading-bot project: 12 edits through MCP, last one at 10:25 · new</li><li>A returning user on a portfolio site: preview worked, 3 edits in the editor · returning</li></ul>
@@ -706,7 +713,7 @@ const tpl2 = `<div class="win" data-panel="closed" data-embed="ready">
 <div class="dock"><form onsubmit="return false"><input aria-label="Reply about this report" placeholder="Reply about this report… it goes to Ronda's chat"><button type="button" class="ib" data-act="mock" data-msg="Mock: voice dictation, as today" aria-label="Dictate">${ic.mic}</button><button type="button" class="btn p" data-act="mock" data-msg="Mock: sent to Ronda's chat with the report, as today">Send</button></form></div>
 </div></main>
 <div class="scrim" data-act="panel-close"></div>
-<section class="sheet" role="dialog" aria-label="Signup funnel"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-expand" aria-label="Expand"><span class="side-only">${ic.expand}</span><span class="ex-only">${ic.collapse}</span></button><button type="button" class="ib" data-act="panel-close" aria-label="Close">${ic.x}</button></div><span class="pill you"><i></i>Page</span><h2 class="sh-title">Signup funnel · 14 – 20 Dec</h2><div class="sh-sub">Ronda pulse · run #42 · numbers as of 09:02</div></div>
+<section class="sheet" role="dialog" aria-label="Signup funnel"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-close" aria-label="Close">${ic.x}</button></div><span class="pill you"><i></i>Page</span><h2 class="sh-title">Signup funnel · 14 – 20 Dec</h2><div class="sh-sub">Ronda pulse · run #42 · numbers as of 09:02</div></div>
 <div class="sh-body"><div class="pv-scroll"><div class="gp-wrap">${funnel}</div></div></div></section>
 <div class="toast" role="status"></div></div>`;
 const m2 = pageHtml({
@@ -715,12 +722,13 @@ const m2 = pageHtml({
   sub: "The Ronda pulse draws its conversion funnel as a page in the same run; the report shows it in place, between the summary and the text.",
   whatChanges: `<ul>
 <li><b>Same report page as today</b> (<code>RoutineReportPage</code>): top bar, schedule controls, the card, the problems, the docked composer with voice.</li>
-<li><b>The run's page sits in the card</b>, after the summary. Its header has the title, <b>“numbers as of 09:02”</b> and ⤢. No row under it. Its height follows the page (no inner scrollbar, up to a cap). ⤢ opens it in the side panel; expanded, it takes the main area.</li>
+<li><b>The run's page sits in the card</b>, after the summary. Its header has the title, <b>“numbers as of 09:02”</b> and ⤢. No row under it. Its height follows the page (no inner scrollbar, up to a cap).</li>
+<li><b>Show all</b> (past the cap) expands it <b>in place</b>: the card grows, the report scrolls on. <b>⤢</b> opens it <b>over the whole main section</b> directly, never in the small side panel; × returns to the report.</li>
 <li><b>It is the inline HTML component</b>, not a chart component: any page (a chart, a table, a small mockup) shows this way. The same component shows HTML snippets in a chat (mockup 6).</li>
 <li><b>The data is in the page</b>: the run's own read-only query result, written into the HTML when it is made. The page fetches nothing (it can't), so the chart is a snapshot of that run, and old runs keep their own numbers.</li>
 <li><b>A failed page never hides the report</b>: the text is complete without it.</li></ul>`,
-  controls: g("Embedded page", "embed", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"], ["none", "Run made no page (today)"]]) + g("Panel", "panel", [["closed", "Closed"], ["side", "Opened ⤢"], ["expanded", "Expanded"]]),
-  init: { embed: "ready", panel: "closed" },
+  controls: g("Embedded page", "embed", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"], ["none", "Run made no page (today)"]]) + g("Height", "cap", [["off", "Fits"], ["on", "Over the cap"], ["all", "Show all (in place)"]]) + g("⤢", "panel", [["closed", "Closed"], ["expanded", "Open over the page"]]),
+  init: { embed: "ready", cap: "off", panel: "closed" },
   template: tpl2,
   extraJs: `Object.assign(window.ACTS,{'embed-retry':(w)=>{setK('embed','loading');setTimeout(()=>setK('embed','ready'),900)}});`,
   notes: `<table><tr><th>How the routine includes it</th><td>In its run, the agent makes the HTML (numbers inline, chart drawn with inline SVG or CSS, no library) and delivers it as a page. The box ties a page delivered in a run to that run's report; <code>routine_report</code> does not change.</td></tr>
@@ -787,10 +795,10 @@ const m4 = pageHtml({
 <li><b>Marked spots</b>: the agent tags elements in its HTML (<code>data-feedback="headline"</code> with its question in <code>data-feedback-ask</code>). With Comment on, they show dashed, with a hollow number; their questions are listed under “Asked for feedback”.</li>
 <li><b>Free pins</b>: click anywhere else on the page to drop a numbered pin there.</li>
 <li><b>The note popover</b>: the agent's question, a text box, a mic for a voice note (the app's voice notes: transcript kept, audio playable). Add note keeps it as a draft.</li>
-<li><b>The notes list takes no width</b>: a <b>Notes</b> button with a count sits in the bar next to Comment and opens the list as a popover over the page. The page keeps the full width of the panel, side or expanded. Click a note to jump to its spot (the list closes).</li>
+<li><b>The notes list takes no width</b>: a <b>Notes</b> button with a count is always in the bar, Comment on or off, and opens the list as a popover over the page. The page keeps the full width of the panel, side or expanded. Click a note to jump to its spot (the list closes).</li>
 <li><b>One Send</b> (your decision) in the composer sends the pinned notes and the whole-page note as one message to the task that made the page. Until then nothing leaves.</li>
 <li><b>A new version</b>: notes the agent addressed show as resolved (green) on their spot; a note whose element is gone is “Not placed” (<span class="prop">Proposed</span>) and keeps its words.</li></ul>`,
-  controls: g("Step", "fbstep", [["marked", "Marked spots"], ["popover", "Free pin + note"], ["recording", "Voice note"], ["ready", "Ready to send"], ["sent", "Sent"], ["resolved", "New version (v4)"]]) + g("Notes list", "notes", [["closed", "Closed"], ["open", "Open"]]) + g("Panel", "panel", [["expanded", "Expanded"], ["side", "Side panel"]]) + g("Comment", "fb", [["on", "On"], ["off", "Off"]]),
+  controls: g("Step", "fbstep", [["marked", "Marked spots"], ["popover", "Free pin + note"], ["recording", "Voice note"], ["ready", "Ready to send"], ["sent", "Sent"], ["resolved", "New version (v4)"]]) + g("Notes list", "notes", [["closed", "Closed"], ["open", "Open"]]) + g("Panel", "panel", [["expanded", "Expanded"], ["side", "Collapsed to the side"]]) + g("Comment", "fb", [["on", "On"], ["off", "Off"]]),
   init: { panel: "expanded", pstate: "ready", fb: "on", fbstep: "marked" },
   template: tpl4,
   feedback: true,
@@ -812,8 +820,8 @@ const m5 = pageHtml({
 <li><b>Under the hood it is today's hosted page</b> (<code>/pages/&lt;name&gt;</code> on the box's public address), so links people already share keep working.</li>
 <li><b>While shared</b> a chip says so in the bar, with the time left. Pressing Share link again shows the same link; it never makes a second one.</li>
 <li><b>Failure says why</b>: a tailnet-only box has no public address, so no link is made.</li></ul>`,
-  controls: g("Share", "share", [["none", "Not shared"], ["creating", "Creating"], ["shared", "Link made"], ["closed", "Shared (popover closed)"], ["failed", "Failed"]]) + g("Box", "sharefail", [["off", "Public address"], ["on", "Tailnet only"]]) + g("Panel", "panel", [["side", "Side panel"], ["expanded", "Expanded"]]),
-  init: { panel: "side", pstate: "ready", fb: "off", share: "none", sharefail: "off" },
+  controls: g("Share", "share", [["none", "Not shared"], ["creating", "Creating"], ["shared", "Link made"], ["closed", "Shared (popover closed)"], ["failed", "Failed"]]) + g("Box", "sharefail", [["off", "Public address"], ["on", "Tailnet only"]]) + g("Panel", "panel", [["expanded", "Expanded"], ["side", "Collapsed to the side"]]),
+  init: { panel: "expanded", pstate: "ready", fb: "off", share: "none", sharefail: "off" },
   template: tpl5,
   feedback: true,
   notes: `<table><tr><th>Why no confirmation step</th><td>The press is the opt-in, and Stop sharing undoes it within the same popover. A confirm dialog would add a step you didn't ask for; listed as an open decision.</td></tr>
@@ -831,10 +839,10 @@ const emptySnip = `<div class="sn"><div class="eo">
 <div class="o tall"><p class="k">C · SAMPLE</p><div class="ill"></div><h5>See a sample invoice</h5><p>Explore with fake data first.</p><span class="b2">Open the sample</span></div>
 <div class="o tall"><p class="k">D · CHECKLIST</p><div class="ill"></div><h5>Finish setup first</h5><p>3 of 5 steps left.</p><span class="b2">Continue setup</span></div>
 </div></div>`;
-const hx = (title, meta, body, cls = "", which = "chart") => `<div class="hx ${cls}"><div class="hx-h">${ic.pageI}<b>${title}</b><span class="muted small">${meta}</span><span class="sp"></span><button type="button" class="ib" data-act="snip-open" data-which="${which}" aria-label="Open large" title="Open large">${ic.expand}</button></div>
+const hx = (title, meta, body, cls = "", which = "chart") => `<div class="hx ${cls}"><div class="hx-h">${ic.pageI}<b>${title}</b><span class="muted small">${meta}</span><span class="sp"></span><button type="button" class="ib" data-act="snip-open" data-which="${which}" aria-label="Open over the page" title="Open over the page">${ic.expand}</button></div>
 <div class="hx-ph ld" role="status" style="height:220px"><div><div class="spin"></div><p>Loading…</p></div></div>
 <div class="hx-ph er" role="alert" style="height:220px"><div><p style="margin:0 0 8px;color:var(--tx1)">This didn't load. The message is complete without it.</p><button type="button" class="btn sm" data-act="snip-retry">Retry</button></div></div>
-<div class="hx-b">${body}<div class="hx-more"><button type="button" class="btn sm" data-act="snip-open" data-which="${which}">${ic.expand}Show all</button></div></div></div>`;
+<div class="hx-b">${body}<div class="hx-more"><button type="button" class="btn sm" data-act="show-all">Show all</button></div><div class="less"><button type="button" class="btn sm ghost" data-act="show-less">Show less</button></div></div></div>`;
 const tpl6 = `<div class="win" data-panel="closed" data-snip="ready" data-cap="off">
 <div class="tl" aria-hidden="true"><i></i><i></i><i></i></div>${sidebar("envie")}
 <main class="main"><div class="stage">${projectTop("Envie", "Conversation")}<div class="screen"><div class="chat">
@@ -849,7 +857,7 @@ ${hx("Empty invoices list", "two options", emptySnip, "capme", "empty")}
 <div class="chatc"><form onsubmit="return false"><input aria-label="Message Manta" placeholder="Message Manta…"><button type="button" class="ib" data-act="mock" data-msg="Mock: voice dictation, as today" aria-label="Dictate">${ic.mic}</button><button type="button" class="btn p" data-act="mock" data-msg="Mock: the chat composer, as today">Send</button></form></div>
 </div></main>
 <div class="scrim" data-act="panel-close"></div>
-<section class="sheet" role="dialog" aria-label="Snippet"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-expand" aria-label="Expand"><span class="side-only">${ic.expand}</span><span class="ex-only">${ic.collapse}</span></button><button type="button" class="ib" data-act="panel-close" aria-label="Close">${ic.x}</button></div><span class="pill you"><i></i>HTML</span><h2 class="sh-title sn-title">Invoices sent per week</h2><div class="sh-sub">In this conversation · Manta · 10:41 · <span class="sn-meta">numbers as of 10:40</span></div></div>
+<section class="sheet" role="dialog" aria-label="Snippet"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-close" aria-label="Close">${ic.x}</button></div><span class="pill you"><i></i>HTML</span><h2 class="sh-title sn-title">Invoices sent per week</h2><div class="sh-sub">In this conversation · Manta · 10:41 · <span class="sn-meta">numbers as of 10:40</span></div></div>
 <div class="sh-body"><div class="pv-scroll"><div class="gp-wrap sn-chart">${chartSnip(300)}</div><div class="gp-wrap sn-empty" hidden>${emptySnip.replace(/ tall/g, "")}</div></div></div></section>
 <div class="toast" role="status"></div></div>`;
 const m6 = pageHtml({
@@ -859,16 +867,16 @@ const m6 = pageHtml({
   whatChanges: `<ul>
 <li><b>One component</b> for HTML shown in place: a header (title, a short meta such as “numbers as of 10:40”, ⤢) over a locked frame. It is today's inline widget card with three changes: <b>auto-height</b>, a <b>cap</b>, and <b>⤢</b>.</li>
 <li><b>Auto-height</b>: the snippet takes its content's height, so no inner scrollbar and no dead space. The agent still gives a starting size, so the transcript doesn't jump while it loads.</li>
-<li><b>Capped</b> at about 300 px in a chat: taller content fades out with <b>Show all</b>, which opens it in the side panel (try “Tall snippet”).</li>
-<li><b>Open large</b>: ⤢ opens the snippet in the side panel; Expand gives it the main area.</li>
+<li><b>Capped</b> at about 300 px in a chat: taller content fades out with <b>Show all</b>, which expands it <b>in place</b>: the snippet grows and the transcript with it; Show less folds it back (try “Tall snippet”).</li>
+<li><b>⤢</b> opens the snippet <b>over the whole main section</b> directly, never in the small side panel; × returns to the chat.</li>
 <li><b>Kept with the conversation</b>, not for 24 h: a snippet in an old chat still shows. It is not an artifact (no Ready row, not in Artifacts) unless the agent delivers it as a page.</li>
 <li>No pins or Share on a snippet: you answer in the chat. A snippet worth reviewing becomes a page.</li></ul>`,
-  controls: g("Snippets", "snip", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"]]) + g("Tall snippet", "cap", [["off", "Fits"], ["on", "Over the cap"]]) + g("Panel", "panel", [["closed", "Closed"], ["side", "Opened ⤢"], ["expanded", "Expanded"]]),
+  controls: g("Snippets", "snip", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"]]) + g("Tall snippet", "cap", [["off", "Fits"], ["on", "Over the cap"], ["all", "Show all (in place)"]]) + g("⤢", "panel", [["closed", "Closed"], ["expanded", "Open over the page"]]),
   init: { snip: "ready", cap: "off", panel: "closed" },
   template: tpl6,
-  extraJs: `Object.assign(window.ACTS,{'snip-open':(w,a)=>{const c=a.dataset.which==='chart';$$('.sn-chart',w).forEach(x=>x.hidden=!c);$$('.sn-empty',w).forEach(x=>x.hidden=c);$('.sn-title',w).textContent=c?'Invoices sent per week':'Empty invoices list';$('.sn-meta',w).textContent=c?'numbers as of 10:40':'two options';setK('panel','side')},'snip-retry':(w)=>{setK('snip','loading');setTimeout(()=>setK('snip','ready'),900)}});`,
+  extraJs: `Object.assign(window.ACTS,{'snip-open':(w,a)=>{const c=a.dataset.which==='chart';$$('.sn-chart',w).forEach(x=>x.hidden=!c);$$('.sn-empty',w).forEach(x=>x.hidden=c);$('.sn-title',w).textContent=c?'Invoices sent per week':'Empty invoices list';$('.sn-meta',w).textContent=c?'numbers as of 10:40':'two options';setK('panel','expanded')},'snip-retry':(w)=>{setK('snip','loading');setTimeout(()=>setK('snip','ready'),900)}});`,
   notes: `<table><tr><th>How the agent makes one</th><td><code>widget_show</code>, as today. Width and height become a starting size instead of a fixed box; a call that relies on the fixed box still works.</td></tr>
-<tr><th>Phone</th><td>Snippets show in the transcript as today's widget does (the same locked web view). The phone app gains auto-height and a tap to open full screen; until it updates, it keeps drawing the fixed box.</td></tr></table>`,
+<tr><th>Phone</th><td>Snippets show in the transcript as today's widget does (the same locked web view). The phone app gains auto-height, Show all in place and ⤢ to full screen; until it updates, it keeps drawing the fixed box.</td></tr></table>`,
 });
 
 // ================================================================ index
