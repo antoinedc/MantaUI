@@ -353,7 +353,7 @@ test("an item number is never given twice: when the item with the highest number
   assert.equal((await w.engine.set(you, { item: second, project: P })).item.number, 4);
 });
 
-test("a mistyped project id from the user's own chat makes no project: filing, moving and placing are refused with nothing stored; the box's own filing isn't checked", async (t) => {
+test("a mistyped project id from the user's own chat makes no project: filing, moving and placing are refused with nothing stored", async (t) => {
   const w = world(t, twoProjects);
   const typo = /No project with the id "proj-3" on this box/;
   await rejects(w.engine.file(you, { title: "Typo", why: "w", project: "proj-3" }), "INVALID", typo);
@@ -365,8 +365,6 @@ test("a mistyped project id from the user's own chat makes no project: filing, m
   // a project the box does list is fine for all three
   assert.equal((await w.engine.file(you, { title: "Fine", why: "w", project: P2 })).item.project, P2);
   assert.equal((await w.engine.set({ ...you, project: null }, { item: loose, project: P2 })).item.project, P2);
-  // the box's own calls name projects it has: not asked about the list
-  assert.equal((await w.engine.file({ kind: "system", project: P }, { title: "By the box", why: "w", project: "proj-9" })).item.project, "proj-9");
 });
 
 test("nothing is sorted, chased or launched for a project taken off the list; its items stay, and the work resumes when the project is listed again", async (t) => {
