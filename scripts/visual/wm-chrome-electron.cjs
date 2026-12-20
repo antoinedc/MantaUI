@@ -231,20 +231,27 @@ async function dragRegions(ctx, scheme) {
 
 async function trafficLights(ctx, scheme) {
   // The macOS build sets --pane-inset-x to the traffic lights' width while the sidebar is hidden (explorer/layout.ts cornerInsetVars); Linux sets 0, so the real value is set here and the layout read.
+  const toggleSidebar = async () => {
+    ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "B", modifiers: ["control"] });
+    ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "B", modifiers: ["control"] });
+    await sleep(600);
+  };
   await ctx.js(`document.querySelector('[data-screen="session"]').style.setProperty("--pane-inset-x", "76px")`);
-  await ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "B", modifiers: ["control"] });
-  await ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "B", modifiers: ["control"] });
-  await sleep(600);
+  // the rail is what opens a page, so each page is opened with the sidebar showing, then the sidebar is hidden
+  await openHome(ctx);
+  await toggleSidebar();
   const home = await ctx.js(`(() => { const b = document.querySelector('[data-screen="wm-home"] > .wm-top button[aria-label="Show sidebar"]'), t = document.querySelector('[data-screen="wm-home"] > .wm-top b'); return b && t ? { btn: b.getBoundingClientRect().left, title: t.getBoundingClientRect().left } : null; })()`);
   check(`${scheme}: sidebar hidden, Home's menu button clears the traffic lights (starts at or right of x 76)`, home != null && home.btn >= 76, JSON.stringify(home));
   check(`${scheme}: sidebar hidden, Home's title is right of the button`, home != null && home.title > home.btn);
+  await ctx.save(`chrome-home-nosidebar-${scheme}`);
+  await toggleSidebar();
   await openProject(ctx);
-  const proj = await ctx.js(`(() => { const b = document.querySelector('[data-testid="wm-project-bar"] button[aria-label="Show sidebar"]'); return b ? b.getBoundingClientRect().left : null; })()`);
-  check(`${scheme}: sidebar hidden, the project bar's menu button clears the traffic lights`, proj != null && proj >= 76, String(proj));
+  await toggleSidebar();
+  const proj = await ctx.js(`(() => { const b = document.querySelector('[data-testid="wm-project-bar"] button[aria-label="Show sidebar"]'), c = document.querySelector('[data-testid="wm-project-bar"] nav, [data-testid="wm-project-bar"] b'); return b ? { btn: b.getBoundingClientRect().left, crumb: c ? c.getBoundingClientRect().left : null } : null; })()`);
+  check(`${scheme}: sidebar hidden, the project bar's menu button clears the traffic lights`, proj != null && proj.btn >= 76, JSON.stringify(proj));
+  await ctx.save(`chrome-project-nosidebar-${scheme}`);
   await ctx.js(`document.querySelector('[data-screen="session"]').style.removeProperty("--pane-inset-x")`);
-  await ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "B", modifiers: ["control"] });
-  await ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "B", modifiers: ["control"] });
-  await sleep(400);
+  await toggleSidebar();
   const back = await ctx.js(`(() => { const b = document.querySelector('[data-testid="wm-project-bar"] button[aria-label="Show sidebar"]'); return b ? b.getBoundingClientRect().left : null; })()`);
   check(`${scheme}: with the sidebar showing again the bar has no menu button`, back == null);
   await openHome(ctx);
