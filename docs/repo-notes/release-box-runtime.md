@@ -192,12 +192,12 @@ OpenCode boots a "location" per folder a request names and loads all three Manta
 Two things came out of it (`docs/reviews/2026-12-20-fix-design-backend-speed.md` §3, B3):
 
 - **Probe:** every plugin setup appends one JSON line to `~/.manta/plugin-loads.jsonl` (0600; rotated at 4 MB to `.jsonl.1`): `t, pid, plugin, loadSeq` (that plugin's setups in this process),
-  `moduleGen` (setups in this module copy: `1` on every line = every boot got a fresh copy), `directory`, `exitListeners`, `rss`, `heapUsed`, and at most every 10 min `heap`
-  (`bun:jsc` `heapStats`: `objectCount, heapSize, ModuleRecord, GlobalObject, FunctionExecutable`; it walks the heap, so it is rationed). The code is `manta/lib/loadProbe.ts`; the other two plugins
+  `moduleGen` (setups in this module copy: `1` on every line = every boot got a fresh copy), `directory`, `exitListeners`, `liveReaders` (event readers alive in the process), `rss`, `heapUsed`, and `heap`
+  (`bun:jsc` `heapStats`: `objectCount, heapSize, ModuleRecord, GlobalObject, FunctionExecutable`). The walk stops the whole process (1.2 s at a 1.3 GB heap, 4.6 s at 4.8 GB), so it runs at most hourly and only while `heapUsed` is under 1 GB; `MANTA_PLUGIN_PROBE_HEAP=1` allows it on a bigger heap. The code is `manta/lib/loadProbe.ts`; the other two plugins
   import it from `../manta/lib/loadProbe.ts` (dynamic, so a missing file costs only the probe). Read: slope of `rss` against `loadSeq`, `exitListeners` over time, `heap` counts over time.
 - **Load-safe plugins:** a plugin keeps NOTHING process-wide in a module variable (the copy is new per boot, so it is a new one per boot, and anything registered process-wide from a copy pins that copy and its setup's
   context). State a plugin needs process-wide lives once on `globalThis[Symbol.for("manta.<plugin>")]`: `manta-claude-max` has ONE fingerprint recorder and ONE `exit` listener per process
-  (`processFingerprinter`); the `manta` plugin keeps one WEAK entry per folder (`takeOverEventStream`, `manta.event-streams`) and a new setup for a folder releases the previous event reader of that folder.
+  (`processFingerprinter`); the `manta` plugin keeps one WEAK entry per folder (`takeOverEventStream`, `manta.event-streams`) and a new setup for a folder releases the previous event reader of that folder. The reader is a plain `await iterator.next()` loop (a `Promise.race` against a long-lived promise leaks per event, per reader, and every reader takes every event).
   A new plugin-level `process.on`, module-level registry or timer needs the same treatment. Tests: `plugin-load-probe.test.mjs`, `plugin-load-safe.test.mjs`.
 
 ### Verifying a deploy actually landed
