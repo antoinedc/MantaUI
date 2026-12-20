@@ -65,6 +65,9 @@ async function open(scheme, state, { width = 1120, height = 700, hash = "" } = {
   await win.loadFile(path.join(__dirname, "../../out/renderer/index.html"), { search: `demo&desktop${state ? `&state=${state}` : ""}${hash}` });
   await js(`new Promise((ok) => { const t = setInterval(() => { if (document.querySelector('[data-testid="wm-project-card"]')) { clearInterval(t); ok(); } }, 50); })`);
   await sleep(600);
+  // The demo's default pair of versions (0.0.13) is under the wire major, so every default demo shows the blocking "not supported" bar. The "no update" captures are of the window without it: it is dismissed, by its ×.
+  if (!state) await js(`document.querySelector('.wm-ubar [aria-label="Dismiss update"]')?.click()`);
+  await sleep(300);
   const ctx = {
     win,
     wc,
@@ -427,6 +430,7 @@ app.whenReady().then(async () => {
       })()`);
       const clear = (c) => c != null && parseColor(c)[3] === 0;
       check(`${scheme}: the window carries the wash (a gradient image)`, /gradient/.test(paint.windowImage), paint.windowImage);
+      check(`${scheme}: with no update the window has no row above the top bar`, (await ctx.js(`!document.querySelector(".wm-ubar")`)), "");
       check(`${scheme}: the sidebar, the top bar and the page paint nothing of their own`, clear(paint.sidebar) && clear(paint.top) && clear(paint.screen) && clear(paint.scroll), JSON.stringify(paint));
       check(`${scheme}: no border on the sidebar or the top bar, and no blur behind the bar`, paint.sidebarBorder === "0px" && paint.topBorder === "0px" && paint.topFilter === "none", JSON.stringify(paint));
       // the wash itself: the left of the window is --sunk, easing into --canvas by 560 px
