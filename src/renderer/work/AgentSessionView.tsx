@@ -129,96 +129,98 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
         )}
         {stop.done && <span className="wm-top-note">Stopped</span>}
       </SessionBar>
-      <div className="wm-conv">
-        {fromRun == null && tasks.error != null && head == null ? (
-          <ReadState loading={false} error={tasks.error} subject="this session" onRetry={() => void tasks.reload()} />
-        ) : head == null && fromRun == null ? (
-          tasks.data == null ? (
-            <ReadState loading={tasks.loading} error={null} subject="this session" onRetry={() => void tasks.reload()} />
-          ) : (
-            <p className="wm-note" role="status">
-              This session isn’t in the box’s list any more.
-            </p>
-          )
-        ) : (
-          <>
-            {head && (
-              <div className="wm-sesshead">
-                <StatusLogo state={head.logo} />
-                <span>
-                  <b>{head.state}</b> · {head.line}
-                </span>
-              </div>
-            )}
-            {stop.error && (
-              <p className="wm-err" role="alert">
-                Couldn’t stop it: {stop.error.replace(/[.\s]+$/, "")}.
-              </p>
-            )}
-            {resume.error && (
-              <p className="wm-err" role="alert">
-                Couldn’t resume it: {resume.error.replace(/[.\s]+$/, "")}.
-              </p>
-            )}
-            {read.error != null ? (
-              <ReadState loading={false} error={read.error} subject="this session’s steps" onRetry={() => void read.reload()} />
-            ) : sessionId == null ? (
-              <p className="wm-note" role="status">
-                This session has no transcript to read.
-              </p>
-            ) : read.data == null ? (
-              <ReadState loading={read.loading} error={null} subject="this session’s steps" onRetry={() => void read.reload()} />
+      <div className="wm-scroll">
+        <div className="wm-conv">
+          {fromRun == null && tasks.error != null && head == null ? (
+            <ReadState loading={false} error={tasks.error} subject="this session" onRetry={() => void tasks.reload()} />
+          ) : head == null && fromRun == null ? (
+            tasks.data == null ? (
+              <ReadState loading={tasks.loading} error={null} subject="this session" onRetry={() => void tasks.reload()} />
             ) : (
-              <>
-                {brief && (
-                  <div className="wm-mt">
-                    <span className="wm-av" aria-hidden="true">
-                      {(head?.agent ?? "Manta").slice(0, 1).toUpperCase()}
-                    </span>
-                    <div className="wm-bub">
-                      <p>
-                        <b>Brief from Manta</b>
-                        {brief.at != null && ` · ${formatClockTime(brief.at)}`}
-                      </p>
-                      <p className="wm-brief">{brief.text}</p>
+              <p className="wm-note" role="status">
+                This session isn’t in the box’s list any more.
+              </p>
+            )
+          ) : (
+            <>
+              {head && (
+                <div className="wm-sesshead">
+                  <StatusLogo state={head.logo} />
+                  <span>
+                    <b>{head.state}</b> · {head.line}
+                  </span>
+                </div>
+              )}
+              {stop.error && (
+                <p className="wm-err" role="alert">
+                  Couldn’t stop it: {stop.error.replace(/[.\s]+$/, "")}.
+                </p>
+              )}
+              {resume.error && (
+                <p className="wm-err" role="alert">
+                  Couldn’t resume it: {resume.error.replace(/[.\s]+$/, "")}.
+                </p>
+              )}
+              {read.error != null ? (
+                <ReadState loading={false} error={read.error} subject="this session’s steps" onRetry={() => void read.reload()} />
+              ) : sessionId == null ? (
+                <p className="wm-note" role="status">
+                  This session has no transcript to read.
+                </p>
+              ) : read.data == null ? (
+                <ReadState loading={read.loading} error={null} subject="this session’s steps" onRetry={() => void read.reload()} />
+              ) : (
+                <>
+                  {brief && (
+                    <div className="wm-mt">
+                      <span className="wm-av" aria-hidden="true">
+                        {(head?.agent ?? "Manta").slice(0, 1).toUpperCase()}
+                      </span>
+                      <div className="wm-bub">
+                        <p>
+                          <b>Brief from Manta</b>
+                          {brief.at != null && ` · ${formatClockTime(brief.at)}`}
+                        </p>
+                        <p className="wm-brief">{brief.text}</p>
+                      </div>
                     </div>
-                  </div>
-                )}
-                {(steps.length > 0 || head?.now) && (
-                  <ol className="wm-step-list wm-step-list-session" aria-label="Steps">
-                    {steps.map((r) => (
-                      <StepItem key={r.key} row={r} showThinking={false} />
-                    ))}
-                    {head?.now && (
-                      <li className="wm-step wm-step-now">
-                        <StatusLogo state="run" />
-                        <span className="wm-step-text">
-                          <b>{head.now}</b>
-                        </span>
-                        <span className="wm-step-tm">now</span>
-                      </li>
-                    )}
-                  </ol>
-                )}
-              </>
-            )}
-          </>
+                  )}
+                  {(steps.length > 0 || head?.now) && (
+                    <ol className="wm-step-list wm-step-list-session" aria-label="Steps">
+                      {steps.map((r) => (
+                        <StepItem key={r.key} row={r} showThinking={false} />
+                      ))}
+                      {head?.now && (
+                        <li className="wm-step wm-step-now">
+                          <StatusLogo state="run" />
+                          <span className="wm-step-text">
+                            <b>{head.now}</b>
+                          </span>
+                          <span className="wm-step-tm">now</span>
+                        </li>
+                      )}
+                    </ol>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </div>
+        {about && head && canTell() && (
+          <InstructBox
+            slug={slug}
+            name={name}
+            about={{
+              key: `${slug}:session:${sessionKey}`,
+              placeholder: `Tell Manta about ${about.ref}…`,
+              label: `Message to Manta about ${about.ref}`,
+              frame: about.frame,
+              sent: `Sent to Manta in the ${name} conversation${head.running ? `; Manta passes it to ${head.agent} at the next step` : ""}.`,
+              hint: `Agents are steered through Manta; there’s no direct chat with ${head.agent}.`,
+            }}
+          />
         )}
       </div>
-      {about && head && canTell() && (
-        <InstructBox
-          slug={slug}
-          name={name}
-          about={{
-            key: `${slug}:session:${sessionKey}`,
-            placeholder: `Tell Manta about ${about.ref}…`,
-            label: `Message to Manta about ${about.ref}`,
-            frame: about.frame,
-            sent: `Sent to Manta in the ${name} conversation${head.running ? `; Manta passes it to ${head.agent} at the next step` : ""}.`,
-            hint: `Agents are steered through Manta; there’s no direct chat with ${head.agent}.`,
-          }}
-        />
-      )}
       <StopTaskDialog
         open={confirming}
         title={head?.title ?? ""}

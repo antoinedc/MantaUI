@@ -70,87 +70,89 @@ export function TeamPage({ needs, tasks, onOpenAgent, onOpenMenu, menuOpen = fal
           </div>
         )}
       </div>
-      <div className="wm-page">
-        <h1>Team</h1>
-        {proposals.length > 0 && (
-          <section className="wm-sec" aria-labelledby="wm-team-wait-h">
-            <h2 id="wm-team-wait-h">Waiting for your click</h2>
-            <div className="wm-card" data-testid="wm-team-waiting">
-              {proposals.map((p) => (
-                <div key={p.id} className="wm-srow" data-testid="wm-team-proposal">
-                  <div>
-                    <b>{p.lead}</b> {p.text}
-                    {p.detail && <small>{p.detail}</small>}
+      <div className="wm-scroll">
+        <div className="wm-page">
+          <h1>Team</h1>
+          {proposals.length > 0 && (
+            <section className="wm-sec" aria-labelledby="wm-team-wait-h">
+              <h2 id="wm-team-wait-h">Waiting for your click</h2>
+              <div className="wm-card" data-testid="wm-team-waiting">
+                {proposals.map((p) => (
+                  <div key={p.id} className="wm-srow" data-testid="wm-team-proposal">
+                    <div>
+                      <b>{p.lead}</b> {p.text}
+                      {p.detail && <small>{p.detail}</small>}
+                    </div>
+                    <div className="wm-btns">
+                      <button type="button" className="wm-btn wm-btn-p" onClick={() => setReviewing(p.change)}>
+                        Review
+                      </button>
+                    </div>
                   </div>
-                  <div className="wm-btns">
-                    <button type="button" className="wm-btn wm-btn-p" onClick={() => setReviewing(p.change)}>
-                      Review
-                    </button>
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
+            </section>
+          )}
+          <section className="wm-sec" aria-labelledby="wm-team-agents-h">
+            <h2 id="wm-team-agents-h">Agents</h2>
+            <div className="wm-card wm-tblwrap">
+              <table className="wm-tbl">
+                <caption className="sr-only">Agents</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Agent</th>
+                    <th scope="col">Works on</th>
+                    <th scope="col">Model</th>
+                    <th scope="col">Now</th>
+                    <th scope="col">
+                      <span className="sr-only">Update</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.slug} data-testid="wm-team-row" data-slug={r.slug}>
+                      <td>
+                        <span className="wm-who">
+                          <AgentBadge size="md" agent={{ name: r.name, slug: r.slug, color: r.color }} />
+                          <span className="wm-who-t">
+                            {r.isLead ? (
+                              <button type="button" className="wm-link" disabled={!canOpenManta || opening != null} onClick={() => void goToManta(`open:${r.slug}`, null)}>
+                                {r.name}
+                              </button>
+                            ) : (
+                              <button type="button" className="wm-link" onClick={() => onOpenAgent(r.slug)}>
+                                {r.name}
+                              </button>
+                            )}
+                            {r.about && <small>{r.about}</small>}
+                          </span>
+                        </span>
+                      </td>
+                      <td data-label="Works on">{r.worksOn}</td>
+                      <td data-label="Model">{r.model}</td>
+                      <td data-label="Now">
+                        {r.running > 0 && (
+                          <span className="wm-runct">
+                            <StatusLogo state="run" />
+                            {r.running} running
+                          </span>
+                        )}
+                      </td>
+                      <td className="wm-upd">
+                        {canOpenManta && !r.isLead && (
+                          <button type="button" className="wm-btn wm-btn-ghost" disabled={opening != null} aria-busy={opening === `upd:${r.slug}` || undefined} aria-label={`Update ${r.name}`} onClick={() => void goToManta(`upd:${r.slug}`, updatePrompt(r.slug))}>
+                            Update
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </section>
-        )}
-        <section className="wm-sec" aria-labelledby="wm-team-agents-h">
-          <h2 id="wm-team-agents-h">Agents</h2>
-          <div className="wm-card wm-tblwrap">
-            <table className="wm-tbl">
-              <caption className="sr-only">Agents</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Agent</th>
-                  <th scope="col">Works on</th>
-                  <th scope="col">Model</th>
-                  <th scope="col">Now</th>
-                  <th scope="col">
-                    <span className="sr-only">Update</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => (
-                  <tr key={r.slug} data-testid="wm-team-row" data-slug={r.slug}>
-                    <td>
-                      <span className="wm-who">
-                        <AgentBadge size="md" agent={{ name: r.name, slug: r.slug, color: r.color }} />
-                        <span className="wm-who-t">
-                          {r.isLead ? (
-                            <button type="button" className="wm-link" disabled={!canOpenManta || opening != null} onClick={() => void goToManta(`open:${r.slug}`, null)}>
-                              {r.name}
-                            </button>
-                          ) : (
-                            <button type="button" className="wm-link" onClick={() => onOpenAgent(r.slug)}>
-                              {r.name}
-                            </button>
-                          )}
-                          {r.about && <small>{r.about}</small>}
-                        </span>
-                      </span>
-                    </td>
-                    <td data-label="Works on">{r.worksOn}</td>
-                    <td data-label="Model">{r.model}</td>
-                    <td data-label="Now">
-                      {r.running > 0 && (
-                        <span className="wm-runct">
-                          <StatusLogo state="run" />
-                          {r.running} running
-                        </span>
-                      )}
-                    </td>
-                    <td className="wm-upd">
-                      {canOpenManta && !r.isLead && (
-                        <button type="button" className="wm-btn wm-btn-ghost" disabled={opening != null} aria-busy={opening === `upd:${r.slug}` || undefined} aria-label={`Update ${r.name}`} onClick={() => void goToManta(`upd:${r.slug}`, updatePrompt(r.slug))}>
-                          Update
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        </div>
       </div>
       <Sheet open={reviewing != null} onClose={() => setReviewing(null)} title={reviewing ? proposalTitle(reviewing) : ""} testId="wm-team-review">
         <div className="wm-sheet-body">

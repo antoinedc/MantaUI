@@ -130,95 +130,97 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
 
   return (
     <div className="wm-screen" data-screen="wm-sessions">
-      <div className="wm-page">
-        <div className="wm-titlerow">
-          <h1>Sessions</h1>
-          <span className="wm-sp" />
-          {ws.workspace && (
-            <>
-              <Button tone="default" onClick={() => newChat(ws.workspace!.tmuxSession)}>
-                New chat
-              </Button>
-              <Button tone="default" onClick={() => void addTerminal()} disabled={terminal.busy} aria-busy={terminal.busy || undefined}>
-                {terminal.busy ? "Opening…" : "New terminal"}
-              </Button>
-            </>
-          )}
-        </div>
-        {terminal.error && (
-          <p className="wm-err" role="alert">
-            {terminal.error}
-          </p>
-        )}
-        {failed != null ? (
-          <div className="wm-card">
-            <ReadState loading={false} error={failed} subject={`${name}’s sessions`} onRetry={() => (ws.error != null ? ws.retry() : void tasks.reload())} />
-          </div>
-        ) : pending ? (
-          <ReadState loading error={null} subject={`${name}’s sessions`} onRetry={() => {}} />
-        ) : (
-          <div className="wm-slist">
-            <section aria-labelledby="wm-ses-conv">
-              <h2 id="wm-ses-conv">Conversations</h2>
-              <div className="wm-card">
-                {wins.main && (
-                  <Row
-                    logo="you"
-                    name={name}
-                    title={
-                      <>
-                        <b>{name}</b> <span className="wm-muted">· project conversation with Manta</span>
-                      </>
-                    }
-                    tag="Main"
-                    sub={lastActive(wins.main.at)}
-                    onOpen={actions.openMain}
-                  />
-                )}
-                {pinnedFirst(wins.chats).map((c) => (
-                  <Row key={c.windowIndex} logo="idle" name={c.name} tag={isPinned(c.windowIndex) ? "Pinned" : undefined} menu={menuOf("chat", c)} title={<b>{c.name}</b>} sub={["you started it", lastActive(c.at)].filter(Boolean).join(" · ")} onOpen={c.sessionId ? () => actions.openChat(c.sessionId as string) : null} />
-                ))}
-              </div>
-            </section>
-            {(agentRows.running.length > 0 || agentRows.finished.length > 0) && (
-              <section aria-labelledby="wm-ses-agent">
-                <h2 id="wm-ses-agent">Agent sessions</h2>
-                <div className="wm-card">
-                  {agentRows.running.map((r) => (
-                    <AgentRow key={r.key} r={r} onOpen={actions.openAgent} />
-                  ))}
-                  {agentRows.finished.length > 0 && (
-                    <details className="wm-fold">
-                      <summary className="wm-srow wm-fold-sum">
-                        <span />
-                        <span className="wm-muted">{finishedLabel(agentRows.finished.length, agentRows.sinceLabel)}</span>
-                        <span />
-                      </summary>
-                      {agentRows.finished.map((r) => (
-                        <AgentRow key={r.key} r={r} onOpen={actions.openAgent} />
-                      ))}
-                    </details>
-                  )}
-                </div>
-              </section>
+      <div className="wm-scroll">
+        <div className="wm-page">
+          <div className="wm-titlerow">
+            <h1>Sessions</h1>
+            <span className="wm-sp" />
+            {ws.workspace && (
+              <>
+                <Button tone="default" onClick={() => newChat(ws.workspace!.tmuxSession)}>
+                  New chat
+                </Button>
+                <Button tone="default" onClick={() => void addTerminal()} disabled={terminal.busy} aria-busy={terminal.busy || undefined}>
+                  {terminal.busy ? "Opening…" : "New terminal"}
+                </Button>
+              </>
             )}
-            {wins.terminals.length > 0 && (
-              <section aria-labelledby="wm-ses-term">
-                <h2 id="wm-ses-term">Terminals</h2>
+          </div>
+          {terminal.error && (
+            <p className="wm-err" role="alert">
+              {terminal.error}
+            </p>
+          )}
+          {failed != null ? (
+            <div className="wm-card">
+              <ReadState loading={false} error={failed} subject={`${name}’s sessions`} onRetry={() => (ws.error != null ? ws.retry() : void tasks.reload())} />
+            </div>
+          ) : pending ? (
+            <ReadState loading error={null} subject={`${name}’s sessions`} onRetry={() => {}} />
+          ) : (
+            <div className="wm-slist">
+              <section aria-labelledby="wm-ses-conv">
+                <h2 id="wm-ses-conv">Conversations</h2>
                 <div className="wm-card">
-                  {pinnedFirst(wins.terminals).map((t) => (
-                    <Row key={t.windowIndex} tico name={t.name} tag={isPinned(t.windowIndex) ? "Pinned" : undefined} menu={menuOf("terminal", t)} title={
+                  {wins.main && (
+                    <Row
+                      logo="you"
+                      name={name}
+                      title={
                         <>
-                          <b>{t.name}</b> <span className="wm-muted">· {t.path}</span>
+                          <b>{name}</b> <span className="wm-muted">· project conversation with Manta</span>
                         </>
                       }
-                      onOpen={() => actions.openTerminal(ws.workspace!.tmuxSession, t.windowIndex)} />
+                      tag="Main"
+                      sub={lastActive(wins.main.at)}
+                      onOpen={actions.openMain}
+                    />
+                  )}
+                  {pinnedFirst(wins.chats).map((c) => (
+                    <Row key={c.windowIndex} logo="idle" name={c.name} tag={isPinned(c.windowIndex) ? "Pinned" : undefined} menu={menuOf("chat", c)} title={<b>{c.name}</b>} sub={["you started it", lastActive(c.at)].filter(Boolean).join(" · ")} onOpen={c.sessionId ? () => actions.openChat(c.sessionId as string) : null} />
                   ))}
                 </div>
               </section>
-            )}
-          </div>
-        )}
+              {(agentRows.running.length > 0 || agentRows.finished.length > 0) && (
+                <section aria-labelledby="wm-ses-agent">
+                  <h2 id="wm-ses-agent">Agent sessions</h2>
+                  <div className="wm-card">
+                    {agentRows.running.map((r) => (
+                      <AgentRow key={r.key} r={r} onOpen={actions.openAgent} />
+                    ))}
+                    {agentRows.finished.length > 0 && (
+                      <details className="wm-fold">
+                        <summary className="wm-srow wm-fold-sum">
+                          <span />
+                          <span className="wm-muted">{finishedLabel(agentRows.finished.length, agentRows.sinceLabel)}</span>
+                          <span />
+                        </summary>
+                        {agentRows.finished.map((r) => (
+                          <AgentRow key={r.key} r={r} onOpen={actions.openAgent} />
+                        ))}
+                      </details>
+                    )}
+                  </div>
+                </section>
+              )}
+              {wins.terminals.length > 0 && (
+                <section aria-labelledby="wm-ses-term">
+                  <h2 id="wm-ses-term">Terminals</h2>
+                  <div className="wm-card">
+                    {pinnedFirst(wins.terminals).map((t) => (
+                      <Row key={t.windowIndex} tico name={t.name} tag={isPinned(t.windowIndex) ? "Pinned" : undefined} menu={menuOf("terminal", t)} title={
+                          <>
+                            <b>{t.name}</b> <span className="wm-muted">· {t.path}</span>
+                          </>
+                        }
+                        onOpen={() => actions.openTerminal(ws.workspace!.tmuxSession, t.windowIndex)} />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+        </div>
       </div>
       {ctx.menu}
       {manage.dialogs}

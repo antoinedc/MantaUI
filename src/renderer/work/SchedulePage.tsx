@@ -55,8 +55,10 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
     return (
       <div className="wm-screen wm-schedule" data-screen="wm-schedule">
         {top(null)}
-        <div className="wm-page">
-          <ReadState loading={error == null} error={error} subject="this schedule" onRetry={() => void load()} />
+        <div className="wm-scroll">
+          <div className="wm-page">
+            <ReadState loading={error == null} error={error} subject="this schedule" onRetry={() => void load()} />
+          </div>
         </div>
       </div>
     );
@@ -70,60 +72,62 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
   return (
     <div className="wm-screen wm-schedule" data-screen="wm-schedule">
       {top(routine.name)}
-      <div className="wm-page">
-        <h1 className="wm-sched-h1">{routine.name}</h1>
-        <p className="wm-lede wm-small">
-          {inChat ? "Runs inside a chat" : cadenceWords(routine.cron)} · {projectLabel(routine)} · {tellsYou(routine.notify)}
-        </p>
-        <div className="wm-btns wm-sched-btns">
-          <ScheduleControls routine={routine} reload={load} onChanged={onChanged} onOpenSettings={onOpenSettings} />
+      <div className="wm-scroll">
+        <div className="wm-page">
+          <h1 className="wm-sched-h1">{routine.name}</h1>
+          <p className="wm-lede wm-small">
+            {inChat ? "Runs inside a chat" : cadenceWords(routine.cron)} · {projectLabel(routine)} · {tellsYou(routine.notify)}
+          </p>
+          <div className="wm-btns wm-sched-btns">
+            <ScheduleControls routine={routine} reload={load} onChanged={onChanged} onOpenSettings={onOpenSettings} />
+          </div>
+
+          <section className="wm-sec" aria-labelledby="wm-sched-runs-h">
+            <h2 id="wm-sched-runs-h">Runs</h2>
+            <div className="wm-card" data-testid="wm-schedule-runs">
+              {runRows(runs, now).map((r) => (
+                <button key={r.id} type="button" className="wm-run-row" data-testid="wm-schedule-run" data-kind={r.kind} onClick={() => onOpenRun(r.id)}>
+                  <div>
+                    <StatusLogo state={r.logo} still />
+                    <span className="wm-run-when">
+                      {r.when} · <b className={r.kind === "fail" ? "wm-bad" : undefined}>{r.label}</b>
+                      {r.manual && <span className="wm-muted"> · you pressed Run now</span>}
+                    </span>
+                    {r.detail && <small>{r.detail}</small>}
+                  </div>
+                </button>
+              ))}
+              {runs.length === 0 && (
+                <div className="wm-srow">
+                  <div>No runs yet.</div>
+                </div>
+              )}
+              {next && (
+                <div className="wm-srow" data-testid="wm-schedule-next">
+                  <div>
+                    <StatusLogo state="queued" still />
+                    <span className="wm-run-when">{next.when} · next run</span>
+                  </div>
+                </div>
+              )}
+            </div>
+            {hasMore && <p className="wm-fnote">Showing the latest {runs.length} runs.</p>}
+          </section>
+
+          <section className="wm-sec" aria-labelledby="wm-sched-can-h">
+            <h2 id="wm-sched-can-h">What a run can produce</h2>
+            <div className="wm-card">
+              {CAN_PRODUCE.map(([what, how]) => (
+                <div key={what} className="wm-srow">
+                  <div>
+                    <b>{what}</b>
+                    <small>{how}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
         </div>
-
-        <section className="wm-sec" aria-labelledby="wm-sched-runs-h">
-          <h2 id="wm-sched-runs-h">Runs</h2>
-          <div className="wm-card" data-testid="wm-schedule-runs">
-            {runRows(runs, now).map((r) => (
-              <button key={r.id} type="button" className="wm-run-row" data-testid="wm-schedule-run" data-kind={r.kind} onClick={() => onOpenRun(r.id)}>
-                <div>
-                  <StatusLogo state={r.logo} still />
-                  <span className="wm-run-when">
-                    {r.when} · <b className={r.kind === "fail" ? "wm-bad" : undefined}>{r.label}</b>
-                    {r.manual && <span className="wm-muted"> · you pressed Run now</span>}
-                  </span>
-                  {r.detail && <small>{r.detail}</small>}
-                </div>
-              </button>
-            ))}
-            {runs.length === 0 && (
-              <div className="wm-srow">
-                <div>No runs yet.</div>
-              </div>
-            )}
-            {next && (
-              <div className="wm-srow" data-testid="wm-schedule-next">
-                <div>
-                  <StatusLogo state="queued" still />
-                  <span className="wm-run-when">{next.when} · next run</span>
-                </div>
-              </div>
-            )}
-          </div>
-          {hasMore && <p className="wm-fnote">Showing the latest {runs.length} runs.</p>}
-        </section>
-
-        <section className="wm-sec" aria-labelledby="wm-sched-can-h">
-          <h2 id="wm-sched-can-h">What a run can produce</h2>
-          <div className="wm-card">
-            {CAN_PRODUCE.map(([what, how]) => (
-              <div key={what} className="wm-srow">
-                <div>
-                  <b>{what}</b>
-                  <small>{how}</small>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
       </div>
     </div>
   );

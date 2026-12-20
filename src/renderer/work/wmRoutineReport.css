@@ -24,7 +24,6 @@ button.wm-run-row small { display: block; overflow: hidden; color: var(--tx3); f
 .wm-card > button.wm-run-row:last-child { border-radius: 0 0 12px 12px; }
 
 /* ---- the page ------------------------------------------------------------------------------------------------------------------------------------------------ */
-.wm-screen[data-screen="wm-routine-report"] { display: flex; flex-direction: column; }
 .wm-top-rr { flex: none; }
 .wm-top-rr .wm-crumbs { flex: 0 1 auto; overflow: hidden; }
 .wm-top-rr .wm-crumbs b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -173,25 +173,27 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
     return (
       <div className="wm-screen wm-rs" data-screen="wm-routine-settings">
         <TopBar backLabel={backLabel} onBack={onBack} onOpenSchedules={onOpenSchedules} onOpenSchedule={onOpenSchedule} name={null} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
-        <div className="wm-fpage">
-          <Head title={title} lede={null} />
-          {error != null ? (
-            <Notice tone="bad">
-              <b>Couldn’t load this routine’s settings.</b> {error}
-              <button type="button" className="wm-btn" onClick={() => void load()}>
-                Retry
-              </button>
-            </Notice>
-          ) : (
-            <div className="wm-skel" aria-busy="true" aria-label="Loading settings">
-              <i style={{ height: 64 }} />
-              <i style={{ height: 210 }} />
-              <i style={{ height: 120 }} />
-              <i style={{ height: 150 }} />
-            </div>
-          )}
+        <div className="wm-scroll">
+          <div className="wm-fpage">
+            <Head title={title} lede={null} />
+            {error != null ? (
+              <Notice tone="bad">
+                <b>Couldn’t load this routine’s settings.</b> {error}
+                <button type="button" className="wm-btn" onClick={() => void load()}>
+                  Retry
+                </button>
+              </Notice>
+            ) : (
+              <div className="wm-skel" aria-busy="true" aria-label="Loading settings">
+                <i style={{ height: 64 }} />
+                <i style={{ height: 210 }} />
+                <i style={{ height: 120 }} />
+                <i style={{ height: 150 }} />
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+        </div>
     );
   }
 
@@ -293,273 +295,275 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
   return (
     <div className="wm-screen wm-rs" data-screen="wm-routine-settings">
       <TopBar backLabel={backLabel} onBack={onBack} onOpenSchedules={onOpenSchedules} onOpenSchedule={onOpenSchedule} name={routine.name} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
-      <div className="wm-fpage">
-        <Head title={title} lede={`${routine.name} · ${project}. Changes apply from the next run.`} />
+      <div className="wm-scroll">
+        <div className="wm-fpage">
+          <Head title={title} lede={`${routine.name} · ${project}. Changes apply from the next run.`} />
 
-        {inChat && (
-          <Notice logo="idle">
-            <b>This routine runs inside a chat</b>, so its settings are read-only here.
-            {typeof window.api.routinesMoveBack === "function" && (
-              <>
-                {" "}
-                Move it back to change them.{" "}
-                <button type="button" className="wm-btn" disabled={busy === "move"} onClick={() => void moveBack()}>
-                  Move back to Schedules
-                </button>
-              </>
-            )}
-          </Notice>
-        )}
-        {team && !inChat && (
-          <Notice>
-            <b>This is one of the team’s own routines.</b> Only its schedule and the Active switch can be changed.
-          </Notice>
-        )}
-        {live && (
-          <Notice logo="run">
-            <b>A run started at {clockHM(live.startedAt)} and is still going.</b> What you change applies from the next run. When this run ends it may update the memory.
-          </Notice>
-        )}
+          {inChat && (
+            <Notice logo="idle">
+              <b>This routine runs inside a chat</b>, so its settings are read-only here.
+              {typeof window.api.routinesMoveBack === "function" && (
+                <>
+                  {" "}
+                  Move it back to change them.{" "}
+                  <button type="button" className="wm-btn" disabled={busy === "move"} onClick={() => void moveBack()}>
+                    Move back to Schedules
+                  </button>
+                </>
+              )}
+            </Notice>
+          )}
+          {team && !inChat && (
+            <Notice>
+              <b>This is one of the team’s own routines.</b> Only its schedule and the Active switch can be changed.
+            </Notice>
+          )}
+          {live && (
+            <Notice logo="run">
+              <b>A run started at {clockHM(live.startedAt)} and is still going.</b> What you change applies from the next run. When this run ends it may update the memory.
+            </Notice>
+          )}
 
-        <section className="wm-sec" aria-labelledby={id("sec-status")}>
-          <h2 id={id("sec-status")}>Status</h2>
-          <div className="wm-card">
-            <div className="wm-srowf">
-              <div>
-                <div className="wm-t1">{routine.enabled ? "Active" : "Paused"}</div>
-                <small id={id("actsub")}>
-                  {routine.enabled ? `${cadenceWords(routine.cron)}${routine.nextRunAt != null && !inChat ? `. Next: ${dayLabel(routine.nextRunAt, t, "long")} at ${clockHM(routine.nextRunAt)}.` : "."}` : "Nothing runs until you switch it back on."}
-                </small>
-              </div>
-              <label className="wm-switch">
-                <span className="wm-vh">Active</span>
-                <input type="checkbox" role="switch" checked={routine.enabled} disabled={inChat === true || active.busy} aria-describedby={id("actsub")} onChange={(e) => void active.setActive(e.target.checked)} />
-              </label>
-            </div>
-          </div>
-          <p className="wm-help">The switch saves at once.</p>
-        </section>
-
-        <form ref={form} noValidate aria-labelledby={id("form")} onSubmit={(e) => e.preventDefault()}>
-          <span id={id("form")} className="wm-vh">
-            Settings of {routine.name}
-          </span>
-
-          <section className="wm-sec" aria-labelledby={id("sec-what")}>
-            <h2 id={id("sec-what")}>What it does</h2>
+          <section className="wm-sec" aria-labelledby={id("sec-status")}>
+            <h2 id={id("sec-status")}>Status</h2>
             <div className="wm-card">
-              <div className="wm-fld">
-                <div className="wm-lrow">
-                  <label className="wm-lab" htmlFor={id("prompt")}>
-                    Instructions
-                  </label>
-                  <span className="wm-count">
-                    {now.prompt.length.toLocaleString("en")} / {MAX_PROMPT.toLocaleString("en")}
-                  </span>
+              <div className="wm-srowf">
+                <div>
+                  <div className="wm-t1">{routine.enabled ? "Active" : "Paused"}</div>
+                  <small id={id("actsub")}>
+                    {routine.enabled ? `${cadenceWords(routine.cron)}${routine.nextRunAt != null && !inChat ? `. Next: ${dayLabel(routine.nextRunAt, t, "long")} at ${clockHM(routine.nextRunAt)}.` : "."}` : "Nothing runs until you switch it back on."}
+                  </small>
                 </div>
-                <textarea
-                  id={id("prompt")}
-                  name="prompt"
-                  className="wm-ta"
-                  value={now.prompt}
-                  maxLength={MAX_PROMPT}
-                  required
-                  disabled={readOnly("prompt")}
-                  aria-invalid={promptShown}
-                  aria-describedby={promptShown ? id("perr") : id("phelp")}
-                  onChange={(e) => setField("prompt", e.target.value)}
-                  onBlur={() => markOnBlur("prompt")}
+                <label className="wm-switch">
+                  <span className="wm-vh">Active</span>
+                  <input type="checkbox" role="switch" checked={routine.enabled} disabled={inChat === true || active.busy} aria-describedby={id("actsub")} onChange={(e) => void active.setActive(e.target.checked)} />
+                </label>
+              </div>
+            </div>
+            <p className="wm-help">The switch saves at once.</p>
+          </section>
+
+          <form ref={form} noValidate aria-labelledby={id("form")} onSubmit={(e) => e.preventDefault()}>
+            <span id={id("form")} className="wm-vh">
+              Settings of {routine.name}
+            </span>
+
+            <section className="wm-sec" aria-labelledby={id("sec-what")}>
+              <h2 id={id("sec-what")}>What it does</h2>
+              <div className="wm-card">
+                <div className="wm-fld">
+                  <div className="wm-lrow">
+                    <label className="wm-lab" htmlFor={id("prompt")}>
+                      Instructions
+                    </label>
+                    <span className="wm-count">
+                      {now.prompt.length.toLocaleString("en")} / {MAX_PROMPT.toLocaleString("en")}
+                    </span>
+                  </div>
+                  <textarea
+                    id={id("prompt")}
+                    name="prompt"
+                    className="wm-ta"
+                    value={now.prompt}
+                    maxLength={MAX_PROMPT}
+                    required
+                    disabled={readOnly("prompt")}
+                    aria-invalid={promptShown}
+                    aria-describedby={promptShown ? id("perr") : id("phelp")}
+                    onChange={(e) => setField("prompt", e.target.value)}
+                    onBlur={() => markOnBlur("prompt")}
+                  />
+                  {/* one line under the field: the error takes the help's place while it is shown, so nothing below it moves (a click on a control further down, the one that left this field, must still land) */}
+                  {promptShown ? (
+                    <p id={id("perr")} className="wm-ferr">
+                      <TriangleAlert size={14} aria-hidden="true" />
+                      <span>{errors.prompt}</span>
+                    </p>
+                  ) : (
+                    <p id={id("phelp")} className="wm-help">
+                      Every run starts from these words. Name a skill with <code>$</code> to use it.
+                    </p>
+                  )}
+                </div>
+                <Choices legend="Kind" name="kind" value={now.kind} choices={KIND_CHOICES} disabled={readOnly("kind")} onChange={(v) => setField("kind", v)} />
+              </div>
+            </section>
+
+            <section className="wm-sec" aria-labelledby={id("sec-when")}>
+              <h2 id={id("sec-when")}>When it runs</h2>
+              <div className="wm-card">
+                <fieldset className="wm-fld">
+                  <legend>Repeats</legend>
+                  <div className="wm-segr">
+                    {REPEATS.map((o) => (
+                      <label key={o.value}>
+                        <input className="wm-vh" type="radio" name="repeat" value={o.value} checked={r.kind === o.value} disabled={readOnly("repeat")} onChange={() => putRepeat(switchRepeat(r, o.value))} />
+                        {o.label}
+                      </label>
+                    ))}
+                  </div>
+                  {r.kind !== "custom" ? (
+                    <div className="wm-subf">
+                      <label>
+                        At{" "}
+                        <input className="wm-inp" type="time" name="time" value={r.time} disabled={readOnly("repeat")} aria-invalid={repeatShown} aria-describedby={repeatShown ? id("rerr") : id("next")} onChange={(e) => setRepeat({ time: e.target.value })} onBlur={() => markOnBlur("repeat")} />
+                      </label>
+                      {r.kind === "weekly" && (
+                        <label>
+                          on{" "}
+                          <select className="wm-inp" name="dow" value={r.dow} disabled={readOnly("repeat")} onChange={(e) => setRepeat({ dow: Number(e.target.value) })}>
+                            {WEEKDAY_NAMES.map((d, i) => (
+                              <option key={d} value={i}>
+                                {d}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {r.kind === "monthly" && (
+                        <label>
+                          on day{" "}
+                          <input className="wm-inp wm-inp-dom" type="number" min={1} max={28} name="dom" value={Number.isNaN(r.dom) ? "" : r.dom} disabled={readOnly("repeat")} aria-invalid={repeatShown} aria-describedby={repeatShown ? id("rerr") : id("next")} onChange={(e) => setRepeat({ dom: e.target.value === "" ? Number.NaN : Number(e.target.value) })} onBlur={() => markOnBlur("repeat")} />
+                        </label>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="wm-subf">
+                      <label className="wm-cronl">
+                        Cron, in the box’s time
+                        <input
+                          className="wm-inp wm-inp-cron"
+                          name="cron"
+                          value={r.cron}
+                          disabled={readOnly("repeat")}
+                          autoComplete="off"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          aria-invalid={repeatShown}
+                          aria-describedby={repeatShown ? id("rerr") : id("next")}
+                          onChange={(e) => setRepeat({ cron: e.target.value })}
+                          onBlur={() => markOnBlur("repeat")}
+                        />
+                      </label>
+                    </div>
+                  )}
+                  {repeatShown ? (
+                    <p id={id("rerr")} className="wm-ferr">
+                      <TriangleAlert size={14} aria-hidden="true" />
+                      <span>{errors.repeat}</span>
+                    </p>
+                  ) : (
+                    <p id={id("next")} className="wm-help">
+                      {nextWords(cron, t)}
+                    </p>
+                  )}
+                </fieldset>
+              </div>
+            </section>
+
+            <section className="wm-sec" aria-labelledby={id("sec-tell")}>
+              <h2 id={id("sec-tell")}>What it tells you</h2>
+              <div className="wm-card">
+                <Choices<RoutineNotify>
+                  legend="Ping me"
+                  name="notify"
+                  value={now.notify}
+                  choices={NOTIFY_CHOICES.map((c) => ({ value: c.value, title: c.title, help: c.help(now.kind) }))}
+                  disabled={readOnly("notify")}
+                  onChange={(v) => setField("notify", v)}
                 />
-                {/* one line under the field: the error takes the help's place while it is shown, so nothing below it moves (a click on a control further down, the one that left this field, must still land) */}
-                {promptShown ? (
-                  <p id={id("perr")} className="wm-ferr">
-                    <TriangleAlert size={14} aria-hidden="true" />
-                    <span>{errors.prompt}</span>
-                  </p>
-                ) : (
-                  <p id={id("phelp")} className="wm-help">
-                    Every run starts from these words. Name a skill with <code>$</code> to use it.
-                  </p>
-                )}
+                <Choices legend="While the last report is unread" name="rollUp" value={now.rollUp ? "yes" : "no"} choices={ROLL_UP_CHOICES} disabled={readOnly("rollUp")} onChange={(v) => setField("rollUp", v === "yes")} />
               </div>
-              <Choices legend="Kind" name="kind" value={now.kind} choices={KIND_CHOICES} disabled={readOnly("kind")} onChange={(v) => setField("kind", v)} />
-            </div>
-          </section>
+            </section>
 
-          <section className="wm-sec" aria-labelledby={id("sec-when")}>
-            <h2 id={id("sec-when")}>When it runs</h2>
-            <div className="wm-card">
-              <fieldset className="wm-fld">
-                <legend>Repeats</legend>
-                <div className="wm-segr">
-                  {REPEATS.map((o) => (
-                    <label key={o.value}>
-                      <input className="wm-vh" type="radio" name="repeat" value={o.value} checked={r.kind === o.value} disabled={readOnly("repeat")} onChange={() => putRepeat(switchRepeat(r, o.value))} />
-                      {o.label}
-                    </label>
-                  ))}
+            <section className="wm-sec" aria-labelledby={id("sec-who")}>
+              <h2 id={id("sec-who")}>Who runs it</h2>
+              <div className="wm-card">
+                <div className="wm-fld">
+                  <label className="wm-lab" htmlFor={id("agent")}>
+                    Agent
+                  </label>
+                  <select id={id("agent")} name="agent" className="wm-inp wm-inp-wide" value={now.agent ?? ""} disabled={readOnly("agent")} aria-describedby={id("ahelp")} onChange={(e) => setField("agent", e.target.value || null)}>
+                    <option value="">None: a general run</option>
+                    {agentGone && <option value={now.agent ?? ""}>@{now.agent} (unavailable)</option>}
+                    {specialists.map((a) => (
+                      <option key={a.slug} value={a.slug}>
+                        {a.name || a.slug}
+                      </option>
+                    ))}
+                  </select>
+                  <p id={id("ahelp")} className="wm-help">
+                    Each run takes this agent’s role and its brief for {project}.
+                  </p>
                 </div>
-                {r.kind !== "custom" ? (
-                  <div className="wm-subf">
-                    <label>
-                      At{" "}
-                      <input className="wm-inp" type="time" name="time" value={r.time} disabled={readOnly("repeat")} aria-invalid={repeatShown} aria-describedby={repeatShown ? id("rerr") : id("next")} onChange={(e) => setRepeat({ time: e.target.value })} onBlur={() => markOnBlur("repeat")} />
-                    </label>
-                    {r.kind === "weekly" && (
-                      <label>
-                        on{" "}
-                        <select className="wm-inp" name="dow" value={r.dow} disabled={readOnly("repeat")} onChange={(e) => setRepeat({ dow: Number(e.target.value) })}>
-                          {WEEKDAY_NAMES.map((d, i) => (
-                            <option key={d} value={i}>
-                              {d}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    {r.kind === "monthly" && (
-                      <label>
-                        on day{" "}
-                        <input className="wm-inp wm-inp-dom" type="number" min={1} max={28} name="dom" value={Number.isNaN(r.dom) ? "" : r.dom} disabled={readOnly("repeat")} aria-invalid={repeatShown} aria-describedby={repeatShown ? id("rerr") : id("next")} onChange={(e) => setRepeat({ dom: e.target.value === "" ? Number.NaN : Number(e.target.value) })} onBlur={() => markOnBlur("repeat")} />
-                      </label>
-                    )}
-                  </div>
-                ) : (
-                  <div className="wm-subf">
-                    <label className="wm-cronl">
-                      Cron, in the box’s time
-                      <input
-                        className="wm-inp wm-inp-cron"
-                        name="cron"
-                        value={r.cron}
-                        disabled={readOnly("repeat")}
-                        autoComplete="off"
-                        autoCorrect="off"
-                        autoCapitalize="none"
-                        spellCheck={false}
-                        aria-invalid={repeatShown}
-                        aria-describedby={repeatShown ? id("rerr") : id("next")}
-                        onChange={(e) => setRepeat({ cron: e.target.value })}
-                        onBlur={() => markOnBlur("repeat")}
-                      />
-                    </label>
-                  </div>
-                )}
-                {repeatShown ? (
-                  <p id={id("rerr")} className="wm-ferr">
-                    <TriangleAlert size={14} aria-hidden="true" />
-                    <span>{errors.repeat}</span>
+                <div className="wm-fld">
+                  <label className="wm-lab" htmlFor={id("model")}>
+                    Model
+                  </label>
+                  <button ref={modelBtn} id={id("model")} type="button" className="wm-btn wm-model-btn" disabled={readOnly("model") || approved == null} aria-haspopup="listbox" aria-expanded={modelOpen} aria-describedby={id("mdhelp")} onClick={() => setModelOpen((o) => !o)}>
+                    <span>{approved == null && !readOnly("model") ? "Loading models…" : modelLabel}</span>
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </button>
+                  <p id={id("mdhelp")} className="wm-help">
+                    Auto lets the box choose a model for each run.
                   </p>
-                ) : (
-                  <p id={id("next")} className="wm-help">
-                    {nextWords(cron, t)}
-                  </p>
-                )}
-              </fieldset>
-            </div>
-          </section>
-
-          <section className="wm-sec" aria-labelledby={id("sec-tell")}>
-            <h2 id={id("sec-tell")}>What it tells you</h2>
-            <div className="wm-card">
-              <Choices<RoutineNotify>
-                legend="Ping me"
-                name="notify"
-                value={now.notify}
-                choices={NOTIFY_CHOICES.map((c) => ({ value: c.value, title: c.title, help: c.help(now.kind) }))}
-                disabled={readOnly("notify")}
-                onChange={(v) => setField("notify", v)}
-              />
-              <Choices legend="While the last report is unread" name="rollUp" value={now.rollUp ? "yes" : "no"} choices={ROLL_UP_CHOICES} disabled={readOnly("rollUp")} onChange={(v) => setField("rollUp", v === "yes")} />
-            </div>
-          </section>
-
-          <section className="wm-sec" aria-labelledby={id("sec-who")}>
-            <h2 id={id("sec-who")}>Who runs it</h2>
-            <div className="wm-card">
-              <div className="wm-fld">
-                <label className="wm-lab" htmlFor={id("agent")}>
-                  Agent
-                </label>
-                <select id={id("agent")} name="agent" className="wm-inp wm-inp-wide" value={now.agent ?? ""} disabled={readOnly("agent")} aria-describedby={id("ahelp")} onChange={(e) => setField("agent", e.target.value || null)}>
-                  <option value="">None: a general run</option>
-                  {agentGone && <option value={now.agent ?? ""}>@{now.agent} (unavailable)</option>}
-                  {specialists.map((a) => (
-                    <option key={a.slug} value={a.slug}>
-                      {a.name || a.slug}
-                    </option>
-                  ))}
-                </select>
-                <p id={id("ahelp")} className="wm-help">
-                  Each run takes this agent’s role and its brief for {project}.
-                </p>
+                </div>
+                <Choices legend="What it may do" name="access" value={now.access} choices={ACCESS_CHOICES} disabled={readOnly("access")} onChange={(v) => setField("access", v)} />
               </div>
-              <div className="wm-fld">
-                <label className="wm-lab" htmlFor={id("model")}>
-                  Model
-                </label>
-                <button ref={modelBtn} id={id("model")} type="button" className="wm-btn wm-model-btn" disabled={readOnly("model") || approved == null} aria-haspopup="listbox" aria-expanded={modelOpen} aria-describedby={id("mdhelp")} onClick={() => setModelOpen((o) => !o)}>
-                  <span>{approved == null && !readOnly("model") ? "Loading models…" : modelLabel}</span>
-                  <ChevronDown size={14} aria-hidden="true" />
+            </section>
+
+            <section className="wm-sec" aria-labelledby={id("sec-mem")}>
+              <h2 id={id("sec-mem")}>What it remembers</h2>
+              <div className="wm-card">
+                <div className="wm-fld">
+                  <label className="wm-lab" htmlFor={id("memory")}>
+                    Memory
+                  </label>
+                  <textarea id={id("memory")} name="memory" className="wm-ta wm-mono" value={now.memory} disabled={readOnly("memory")} aria-describedby={id("mhelp")} onChange={(e) => setField("memory", e.target.value)} />
+                  <p id={id("mhelp")} className="wm-help">
+                    Every run reads this first and updates it at the end.
+                    {memoryRun ? ` Last changed by run #${memoryRun.seq}, ${runWhen(memoryRun, t)}.` : ""}
+                  </p>
+                </div>
+              </div>
+            </section>
+          </form>
+
+          <section className="wm-sec wm-sec-del" aria-labelledby={id("sec-del")}>
+            <h2 id={id("sec-del")}>Delete</h2>
+            <div className="wm-card">
+              <div className="wm-srowf">
+                <div>
+                  <div className="wm-t1">Delete this routine</div>
+                  <small>It stops for good. Its {detail.stats.runCount} runs, their reports and its memory are deleted.</small>
+                </div>
+                <button type="button" className="wm-btn wm-btn-del" disabled={inChat === true || team || busy === "delete"} onClick={() => setDeleting(true)}>
+                  Delete…
                 </button>
-                <p id={id("mdhelp")} className="wm-help">
-                  Auto lets the box choose a model for each run.
-                </p>
-              </div>
-              <Choices legend="What it may do" name="access" value={now.access} choices={ACCESS_CHOICES} disabled={readOnly("access")} onChange={(v) => setField("access", v)} />
-            </div>
-          </section>
-
-          <section className="wm-sec" aria-labelledby={id("sec-mem")}>
-            <h2 id={id("sec-mem")}>What it remembers</h2>
-            <div className="wm-card">
-              <div className="wm-fld">
-                <label className="wm-lab" htmlFor={id("memory")}>
-                  Memory
-                </label>
-                <textarea id={id("memory")} name="memory" className="wm-ta wm-mono" value={now.memory} disabled={readOnly("memory")} aria-describedby={id("mhelp")} onChange={(e) => setField("memory", e.target.value)} />
-                <p id={id("mhelp")} className="wm-help">
-                  Every run reads this first and updates it at the end.
-                  {memoryRun ? ` Last changed by run #${memoryRun.seq}, ${runWhen(memoryRun, t)}.` : ""}
-                </p>
               </div>
             </div>
           </section>
-        </form>
-
-        <section className="wm-sec wm-sec-del" aria-labelledby={id("sec-del")}>
-          <h2 id={id("sec-del")}>Delete</h2>
-          <div className="wm-card">
-            <div className="wm-srowf">
-              <div>
-                <div className="wm-t1">Delete this routine</div>
-                <small>It stops for good. Its {detail.stats.runCount} runs, their reports and its memory are deleted.</small>
-              </div>
-              <button type="button" className="wm-btn wm-btn-del" disabled={inChat === true || team || busy === "delete"} onClick={() => setDeleting(true)}>
-                Delete…
-              </button>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {!inChat && (dirty || save.state !== "idle") && (
-        <div className="wm-savebar">
-          <div className="wm-savebar-in">
-            <div className="wm-savebar-box" role="region" aria-label="Unsaved changes">
-              <span className={`wm-savemsg${save.state === "failed" || invalid ? " wm-bad" : ""}`} role="status">
-                {barMessage}
-              </span>
-              <button type="button" className="wm-btn wm-btn-ghost" disabled={saving} onClick={discard}>
-                Discard
-              </button>
-              <button type="button" className="wm-btn wm-btn-p" disabled={saving} onClick={() => void doSave()}>
-                {saving ? "Saving…" : save.state === "failed" ? "Try again" : "Save changes"}
-              </button>
-            </div>
-          </div>
         </div>
-      )}
+
+        {!inChat && (dirty || save.state !== "idle") && (
+          <div className="wm-savebar">
+            <div className="wm-savebar-in">
+              <div className="wm-savebar-box" role="region" aria-label="Unsaved changes">
+                <span className={`wm-savemsg${save.state === "failed" || invalid ? " wm-bad" : ""}`} role="status">
+                  {barMessage}
+                </span>
+                <button type="button" className="wm-btn wm-btn-ghost" disabled={saving} onClick={discard}>
+                  Discard
+                </button>
+                <button type="button" className="wm-btn wm-btn-p" disabled={saving} onClick={() => void doSave()}>
+                  {saving ? "Saving…" : save.state === "failed" ? "Try again" : "Save changes"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
 
       {approved != null && modelOpen && (
         <ModelMenu
