@@ -74,11 +74,8 @@
    The mask leaves the page's own scrollbar (10 px; 12 px here) out of it. */
 @property --wm-tf { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @keyframes wm-top-fade { to { --wm-tf: 56px; } }
-:root .wm-scroll {
+:root :is(.wm-scroll, .manta-transcript) {
   --wm-m: linear-gradient(transparent calc(var(--wm-tf) * .1429), rgb(0 0 0 / .12) calc(var(--wm-tf) * .4286), rgb(0 0 0 / .5) calc(var(--wm-tf) * .7857), #000 calc(var(--wm-tf) * 1.1429));
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
   /* a focused control is scrolled into view below the fade, not into it (WCAG 2.4.11) */
   scroll-padding-block-start: 64px;
   mask: linear-gradient(#000, #000) right / 12px 100% no-repeat, var(--wm-m) left / calc(100% - 12px) 100% no-repeat;
@@ -86,6 +83,13 @@
   animation-timeline: scroll(self block);
   animation-range: 0 56px;
 }
+:root .wm-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+/* A conversation's transcript (Transcript.tsx's Virtuoso scroller) is a page's scroller too: it starts at the bottom edge of the conversation's header (`.manta-session-header`, in flow above it) and
+   dissolves under it the same way. It scrolls on its own (Virtuoso sets the overflow), so it takes only the mask and the scroll padding above. */
 /* the pages whose content is a column of its own (a session's conversation, a routine's report and its settings) */
 :root .wm-screen:is([data-screen="wm-agent-session"], [data-screen="wm-routine-report"], [data-screen="wm-routine-settings"]) > .wm-scroll { display: flex; flex-direction: column; }
 

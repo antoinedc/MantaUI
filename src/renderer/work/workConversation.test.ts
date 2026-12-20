@@ -15,8 +15,8 @@ describe("workConversation.css", () => {
     for (const sel of selectors) for (const part of sel.split(/,(?![^(]*\))/)) expect(part.trim(), sel).toMatch(/^(:root |\.wm-)/);
   });
 
-  it("restyles the composer box, the session header and the conversation surface", () => {
-    for (const sel of [".wm-composer-box > .manta-composer-input-row", ".manta-session-header", ".manta-chat-panel"]) expect(css).toContain(`:root ${sel}`);
+  it("restyles the composer box and the session header (the conversation surface paints nothing: wmChrome.test.ts)", () => {
+    for (const sel of [".wm-composer-box > .manta-composer-input-row", ".manta-session-header"]) expect(css).toContain(`:root ${sel}`);
   });
 
   it("keeps the recording, paused and refreshing signals, on the box that now holds the row", () => {

@@ -1042,7 +1042,7 @@ function TranscriptBody({
           <ErrorBoundary>
             <Virtuoso<OpencodeMessage, TranscriptContext>
               ref={virtuosoRef}
-              className="flex-1 overflow-x-hidden max-w-full"
+              className="manta-transcript flex-1 overflow-x-hidden max-w-full"
               // NO padding here — Virtuoso's absolute viewport ignores it and
               // the right inset is cancelled (see TRANSCRIPT_INSET). The inset
               // and the vertical breathing room live on List/Header/Footer.

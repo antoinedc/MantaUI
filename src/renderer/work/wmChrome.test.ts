@@ -161,11 +161,13 @@ describe("the top bar: transparent, a drag region, clear of the traffic lights",
 });
 
 describe("the page dissolves under the bar, only once it has scrolled", () => {
-  const scroll = () => must(chromeRules, ":root .wm-scroll");
+  // the page's scroller and a conversation's transcript dissolve the same way
+  const scroll = () => must(chromeRules, ":root :is(.wm-scroll, .manta-transcript)");
 
   it("the scroller sits below the bar and is the one thing that scrolls", () => {
-    expect(decl(scroll(), "overflow")).toBe("auto");
-    expect(decl(scroll(), "flex")).toBe("1 1 auto");
+    const page = must(chromeRules, ":root .wm-scroll");
+    expect(decl(page, "overflow")).toBe("auto");
+    expect(decl(page, "flex")).toBe("1 1 auto");
     expect(decl(must(shellRules, ".wm-screen"), "overflow")).toBe("clip");
     expect(decl(scroll(), "scroll-padding-block-start")).toBe("64px");
   });
@@ -191,6 +193,36 @@ describe("the page dissolves under the bar, only once it has scrolled", () => {
 
   it("the mask leaves the page's own scrollbar out (12 px at the right)", () => {
     expect(decl(scroll(), "mask")).toBe("linear-gradient(#000, #000) right / 12px 100% no-repeat, var(--wm-m) left / calc(100% - 12px) 100% no-repeat");
+  });
+});
+
+describe("the conversation: the lead's chat, an agent's and a project's", () => {
+  const css = (rel: string) => readFileSync(resolve(process.cwd(), "src/renderer", rel), "utf8");
+  const allCss = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? allCss(resolve(dir, e.name)) : e.name.endsWith(".css") ? [resolve(dir, e.name)] : []));
+  const PAINTS = /^(background|background-color|background-image|backdrop-filter)$/;
+  /** every declaration of a paint property, in any stylesheet but wmChrome.css, on a rule whose selector names `sel` */
+  const paintsOf = (sel: string) =>
+    allCss(resolve(process.cwd(), "src/renderer"))
+      .filter((f) => !f.endsWith("work/wmChrome.css"))
+      .flatMap((f) =>
+        parse(readFileSync(f, "utf8"))
+          .filter((r) => r.selector.includes(sel))
+          .flatMap((r) => [...r.body.matchAll(/(?:^|[;\s])([a-z-]+)\s*:\s*([^;]+)/g)].filter((m) => PAINTS.test(m[1]) && m[2].trim() !== "none").map((m) => `${f.split("src/renderer/")[1]}: ${r.selector} { ${m[1]}: ${m[2].trim()} }`)),
+      );
+
+  it("no stylesheet gives the conversation a fill of its own (a later file on equal specificity beats wmChrome.css's `none`: the lead's chat was a second panel beside the sidebar, with a hard edge)", () => {
+    expect(paintsOf(".manta-chat-panel")).toEqual([]);
+  });
+
+  it("its header paints nothing: no fill, no blur and no hairline (the top bars of every page are bare)", () => {
+    expect(paintsOf(".manta-session-header")).toEqual([]);
+    expect(css("work/workConversation.css")).not.toMatch(/\.manta-session-header::(after|before)/);
+  });
+
+  it("the transcript is the scroller under that header and dissolves under it, like a page: it carries the class the mask is on", () => {
+    expect(must(chromeRules, ":root :is(.wm-scroll, .manta-transcript)").selector).toContain(".manta-transcript");
+    expect(css("Transcript.tsx")).toMatch(/<Virtuoso<[^>]*>\s+ref=\{virtuosoRef\}\s+className="manta-transcript /);
   });
 });
 
