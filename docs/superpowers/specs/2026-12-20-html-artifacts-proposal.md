@@ -16,7 +16,7 @@ The ask, reconciled: agents and routines make HTML (mockups, charts, research). 
 | 4 | "Existing public pages, let's not touch them." | The hosted-pages lockdown is dropped. `serve_page` and `/pages/<sub>` stay exactly as they are. |
 | 5 | Version picker, Pages filter, "numbers as of" line: approved. | Built into the design (§A, §C). |
 | 6 | "I don't want the line below about sandbox, no network… put the 'numbers as of' in the header." | The row under embedded pages is gone. "numbers as of 09:02" is in the embed's header. No "sandboxed" label is shown anywhere; the lock is enforced, not labelled (§C, §I). |
-| 7 | Not placed group, "C" shortcut: not mentioned. | Still marked proposed, needs your OK. Not part of the build. |
+| 7 | "Yes to not placed, and no to the shortcut for now." | **Not placed** group: approved, built with pinned feedback (step 4). "C" shortcut: not built. |
 | 8 | "Is this a chart component or just an HTML component? Could we expand it… in the transcript as well?" | Answered in §I: it is an HTML component. One inline HTML component for reports and chats, replacing today's fixed-size widget card (mockup 6). |
 | 9 | "Show all [should] keep it in the transcript and expand there." | Show all expands a snippet in place; the transcript grows (§I, mockup 6). |
 | 10 | "The expand button should open the view over the full section directly, not the small sidebar. Same in routines." | ⤢ on a chat snippet or a report's embedded page opens it over the whole main section. That view has only ×; it never shows in the side panel (§C, §I, mockups 2 and 6). |
