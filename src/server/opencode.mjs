@@ -1408,7 +1408,9 @@ export async function sessionExists(sessionId, { signal } = {}) {
  * @returns {Promise<{ state: "found", session: object } | { state: "missing" } | { state: "unknown" }>}
  */
 export async function readSession(sessionId, { signal } = {}) {
-  if (!sessionId) return { state: "missing" };
+  // Opencode refuses an id that does not start with "ses" as malformed (400), which reads as "unknown", so a stored id of
+  // that shape (a test fixture that leaked into a store) was re-asked forever. It can never name a session: "missing", no request.
+  if (typeof sessionId !== "string" || !sessionId.startsWith("ses")) return { state: "missing" };
   try {
     /** @type {{ state: "missing" } | { state: "unknown" } | undefined} */
     let refused;
