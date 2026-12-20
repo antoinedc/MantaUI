@@ -102,12 +102,15 @@ describe("Open on a page", () => {
     expect(openExternal).not.toHaveBeenCalled();
   });
 
-  it("the row says it is a page (the tile's name), and `perform` of a page opens it without asking the box for anything", async () => {
+  it("the row says it is a page (the tile's name), and `perform` of a page opens the panel and is done at once (no download, no copy, no browser)", async () => {
     expect(KIND_LABEL.page).toBe("Page");
     await mountWith(<Row row={PAGE} acted={false} onActed={() => {}} />);
     expect(h!.container.querySelector(".wm-akind")!.getAttribute("title")).toBe("Page");
     const done = await perform(PAGE);
     expect(done).toEqual({ note: "" });
-    expect(api.calls.artifactsGet ?? []).toHaveLength(0);
+    await h!.flush();
+    expect(dialog().open).toBe(true);
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(api.calls.agentPullFile ?? []).toHaveLength(0);
   });
 });

@@ -9,56 +9,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
 import { Button } from "../Button";
+import type { Attachment } from "../chatShared";
 import { errText } from "../agents/agentsView";
 import { useVoice } from "../hooks/useVoice";
 import { InputArea } from "../InputArea";
 import { MeasureColumn } from "../MeasureColumn";
+import { NOT_DRAWN } from "../RoutineComposer";
 import { mintMessageId } from "../sendRetry";
-import { useStore } from "../store";
+import { useStore, type PendingScreenshot } from "../store";
 import { sendFailure, tellProject, tellSession } from "./instruct";
 import { feedbackMessage, sentLine, toLine } from "./pageView";
 
-/** The props InputArea requires but never reads in `lite` mode (each belongs to a control the lightened composer does not draw). */
-const NOT_DRAWN = {
-  modelLabel: null,
-  chatAutoAllow: false,
-  setChatAutoAllow: async () => {},
-  models: null,
-  modelOverride: null,
-  defaultModel: null,
-  auto: false,
-  activeProviderID: null,
-  deactivatedMainModels: [] as string[],
-  optInModels: [] as string[],
-  onOptInModel: () => {},
-  onOpenModels: () => {},
-  onSelectModel: () => {},
-  onSelectEffort: () => {},
-  plan: { available: false, on: false, hidden: true, title: "" },
-  onTogglePlan: () => {},
-  scheduleCount: 0,
-  onSchedules: () => {},
-  onSecrets: () => {},
-  onWebhooks: () => {},
-  typeaheadOpen: false,
-  typeaheadExactMatch: false,
-  onTypeaheadConfirm: () => {},
-  onTypeaheadMove: () => {},
-  onTypeaheadCancel: () => {},
-  onHistoryUp: () => {},
-  onHistoryDown: () => {},
-  onQueuePop: () => {},
-  abort: () => {},
-  running: false,
-  refreshing: false,
-  attachments: [],
+/** What InputArea requires and a composer with no files never reads: the routine composer's list of inert props, and no attachments. */
+const NOT_DRAWN_HERE = {
+  ...NOT_DRAWN,
+  attachments: [] as Attachment[],
   onRemoveAttachment: () => {},
   onAttachFiles: () => {},
   onPaste: () => {},
-  pendingScreenshots: [],
+  pendingScreenshots: [] as PendingScreenshot[],
   onAcceptScreenshots: () => {},
   onDiscardScreenshot: () => {},
-} as const;
+};
 
 type Targeted = { state: "loading" } | { state: "error"; message: string } | { state: "ready"; target: ArtifactFeedbackTarget };
 
@@ -178,7 +150,7 @@ export function PageComposer({ row, shown, latest }: { row: ArtifactRow; shown: 
         </div>
       </MeasureColumn>
       <InputArea
-        {...NOT_DRAWN}
+        {...NOT_DRAWN_HERE}
         lite
         hideAttach
         input={input}

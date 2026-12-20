@@ -20,7 +20,7 @@ import { useStore } from "./store";
 import { basename } from "./routinesView";
 
 /** The props InputArea requires but never reads in `lite` mode (each belongs to a control the lightened composer does not draw). */
-const NOT_DRAWN = {
+export const NOT_DRAWN = {
   modelLabel: null,
   chatAutoAllow: false,
   setChatAutoAllow: async () => {},

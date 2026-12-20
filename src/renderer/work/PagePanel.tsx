@@ -139,7 +139,7 @@ function ShareLink({ rowId, version }: { rowId: string; version: number }) {
 
 type PageRead = ReturnType<typeof useWorkRead<ArtifactGet>>;
 
-function PageBody({ row, shownId, onPick, read }: { row: ArtifactRow; shownId: string; onPick: (id: string) => void; read: PageRead }) {
+function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: string) => void; read: PageRead }) {
   const [loaded, setLoaded] = useState(false);
   const data = read.data;
   const page = data?.page;
@@ -211,7 +211,7 @@ export function PagePanel() {
   if (opened && row) sub.current = page ? pageSubtitle(page, read.data?.row ?? row, nowMs()) : [row.agentName || row.agent, row.number != null ? `task #${row.number}` : ""].filter(Boolean).join(" · ");
   return (
     <Sheet open={opened != null} onClose={closeArtifactPage} title={row?.title ?? ""} header={<Pill tone="idle" label="Page" />} subtitle={sub.current || undefined} testId="wm-artifact-page" wide>
-      {row ? <PageBody key={row.id} row={row} shownId={shownId} onPick={setPicked} read={read} /> : null}
+      {row ? <PageBody key={row.id} shownId={shownId} onPick={setPicked} read={read} /> : null}
     </Sheet>
   );
 }
