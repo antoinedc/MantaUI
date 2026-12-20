@@ -7,7 +7,8 @@
 //   - the served copy gets one small script appended that hands link clicks to the app (`{ open: url }`); the stored file and the shared copy are the agent's own;
 //   - the `data-feedback` / `data-feedback-ask` tags are read once, at store time, and kept on the artifact (pins are a later step; nothing draws them yet).
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { statePath } from "../../shared/paths.mjs";
 import { sandboxedHtmlHeaders } from "../htmlHeaders.mjs";
@@ -79,12 +80,42 @@ export function createPageStore({ dir = statePath("artifact-pages") } = {}) {
   };
   return {
     file,
-    async write(pageId, html) { await mkdir(dir, { recursive: true }); await writeFile(file(pageId), html); },
-    async read(pageId) {
-      try { return await readFile(file(pageId)); } catch (e) { if (e?.code === "ENOENT") return null; throw e; }
+    /** A new file only: `O_EXCL` also refuses a name that already is a link, so a write never lands anywhere but in the store. */
+    async write(pageId, html) {
+      await mkdir(dir, { recursive: true });
+      const h = await open(file(pageId), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+      try { await h.writeFile(html); } finally { await h.close(); }
     },
+    /**
+     * The page's bytes, or null when there is no such page. Never follows a link: a name in the store that is a link (the store holds only files the box wrote) is refused by the kernel (`O_NOFOLLOW`)
+     * and answered as no page, with a warning; what is read is what the open handle is (a regular file, at most `PAGE_MAX_BYTES`, checked while reading).
+     */
+    async read(pageId) {
+      let h;
+      try { h = await open(file(pageId), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+      catch (e) {
+        if (e?.code === "ENOENT") return null;
+        if (e?.code === "ELOOP") { console.warn("[artifact-pages] refusing a link in the page store:", pageId); return null; }
+        throw e;
+      }
+      try {
+        if (!(await h.stat()).isFile()) return null;
+        const chunks = [];
+        let total = 0;
+        for (;;) {
+          const buf = Buffer.allocUnsafe(Math.min(64 * 1024, PAGE_MAX_BYTES + 1 - total));
+          const { bytesRead } = await h.read(buf, 0, buf.length, null);
+          if (bytesRead === 0) break;
+          total += bytesRead;
+          if (total > PAGE_MAX_BYTES) throw new Error("a stored page is larger than the cap");
+          chunks.push(buf.subarray(0, bytesRead));
+        }
+        return Buffer.concat(chunks, total);
+      } finally { await h.close(); }
+    },
+    /** Is there a page (a regular file, not a link)? */
     async has(pageId) {
-      try { return (await stat(file(pageId))).isFile(); } catch (e) { if (e?.code === "ENOENT") return false; throw e; }
+      try { return (await lstat(file(pageId))).isFile(); } catch (e) { if (e?.code === "ENOENT") return false; throw e; }
     },
     remove: (pageId) => rm(file(pageId), { force: true }),
   };

@@ -29,7 +29,7 @@ beforeAll(() => {
 
 const PAGE = art({ id: "art_p3", kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer" });
 const URL3 = `https://box.test/artifact-pages/${"3".repeat(64)}`;
-const GOT = { row: PAGE, context: null, availability: "available", page: { url: URL3, version: 1, latestId: "art_p3", versions: [{ id: "art_p3", version: 1, createdAt: PAGE.createdAt }], feedback: [] } };
+const GOT = { row: PAGE, context: null, availability: "available", page: { url: URL3, lineage: "lin_1", version: 1, latestId: "art_p3", versions: [{ id: "art_p3", version: 1, createdAt: PAGE.createdAt }], feedback: [] } };
 
 describe("Open on a page", () => {
   let h: Harness | null = null;

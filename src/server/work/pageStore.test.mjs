@@ -1,7 +1,7 @@
 // The box side of a page artifact: what the frame is served (the widget CSP, only to a frame or an authenticated client, with the link script) and what is read from the document at store time.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PAGE_ROUTE_PREFIX, LINK_SCRIPT, createPageStore, createPageView, feedbackSpots, genPageId, isValidPageId, withLinkScript } from "./pageStore.mjs";
@@ -176,4 +176,27 @@ test("the page route is not auth-exempt (its own handler decides who may read) a
   const gate = server.indexOf("// ---------- Auth gate ----------");
   assert.ok(route > 0 && gate > route, "the /artifact-pages route is handled before the auth gate");
   assert.match(server.slice(route, gate), /artifactPageView\(req, res, path\)/);
+});
+
+test("the store never follows a link out of itself: a name that is a link is no page (read, has), a write never lands through one, and a page over the cap is not served", async () => {
+  const r = rig();
+  const warn = console.warn; const warned = []; console.warn = (...a) => warned.push(a.join(" "));
+  try {
+    const out = join(r.dir, "outside.txt");
+    writeFileSync(out, "SECRET");
+    const id = genPageId();
+    await r.store.write(id, "<p>one</p>");
+    rmSync(r.store.file(id));
+    symlinkSync(out, r.store.file(id));
+    assert.equal(await r.store.read(id), null, "a link in the store is read as no page");
+    assert.equal(await r.store.has(id), false);
+    assert.match(warned.join("\n"), /refusing a link in the page store/);
+    await assert.rejects(r.store.write(id, "<p>two</p>"), (e) => e.code === "EEXIST", "a write to a name that exists (a link included) is refused, nothing is written through it");
+    assert.equal(readFileSync(out, "utf8"), "SECRET");
+    const big = genPageId();
+    await r.store.write(big, Buffer.alloc(5 * 1024 * 1024 + 1, "a"));
+    await assert.rejects(r.store.read(big), /larger than the cap/);
+    const view = createPageView({ store: r.store, isAuthorized: () => false });
+    assert.equal((await exchange(view, id, { headers: { "sec-fetch-dest": "iframe" } })).status, 404, "and the route answers it as not found");
+  } finally { console.warn = warn; r.close(); }
 });

@@ -1524,6 +1524,7 @@ export const IPC = {
   peekRemoteFile: "peek:remote-file",
   // Open a URL in the user's default browser
   openExternal: "shell:open-external",
+  pageOpenLink: "pages:open-link",
 
   // Native file-dialog bridge (BET-387). Opens Electron's
   // dialog.showOpenDialog (single file) and returns the chosen path. Used by

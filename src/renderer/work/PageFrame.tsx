@@ -2,19 +2,34 @@
 //   - `<iframe src sandbox="allow-scripts" referrerpolicy="no-referrer">`, nothing more granted. NEVER `srcdoc` (it inherits the app's CSP, `script-src 'self'`, and no inline script would run) and NEVER
 //     `allow-same-origin` (with allow-scripts the page could take its own sandbox off). The address is the box's page route, which sends its own CSP (`connect-src 'none'`); the box token is not in it.
 //   - the page can say one thing to the app: `{ open: <address> }`, a link the person clicked. It is accepted only from THIS frame's window (`event.source`: a sandboxed frame's origin reads "null", so the
-//     origin can't tell frames apart), with exactly that shape, an http(s) address, and while the person's click is still fresh (`navigator.userActivation`), and goes to the system browser. Everything
-//     else is dropped without a word: a page can send what it likes.
+//     origin can't tell frames apart), with exactly that shape and an http(s) address. Everything else is dropped without a word: a page can send what it likes.
+//   - and even that is only a request. What the page says proves nothing (its script runs in the page's realm), so WHETHER a link opens is not decided here: on the desktop the main process opens it, and only when
+//     the browser itself saw a real click (or Enter) on that very link a moment ago (`main/windowSecurity.ts` `createLinkGate`). Where there is no main process (the web client) the best check there is is the window's
+//     transient user activation, and where the browser can't say, nothing opens (fail closed). A refusal is said in a toast, never silence.
 //   - the frame never navigates away: the box's link script stops link clicks, the desktop's main process refuses any other navigation of a sub-frame (`will-frame-navigate`).
 
 import { useEffect, useRef } from "react";
+import { getMantaPreload } from "../preloadAccess";
 import { useStore } from "../store";
 import { linkFromFrameMessage } from "./pageView";
 
-/** Is the person's click still fresh? A click inside the frame activates the frame and the window above it (user activation propagates up); a page's own script can't make it so. Where the platform can't say, a message is not refused. */
-const freshClick = (): boolean => {
+const REFUSED = "The page tried to open a link without a click on it, so it was blocked.";
+const FAILED = "Couldn’t open the link in your browser.";
+
+/** Hand a link the page offered to the system browser, if the person really clicked it. Resolves to what to tell them (null: it opened). */
+export async function openPageLink(href: string): Promise<string | null> {
+  const preload = getMantaPreload();
+  if (preload) {
+    // the desktop: the main process decides, from the input and the link under the pointer that the browser itself saw
+    const out = await preload.openPageLink(href);
+    return out.opened ? null : REFUSED;
+  }
+  // no main process: the window's transient user activation is all there is; no way to check it means no open
   const activation = (navigator as { userActivation?: { isActive: boolean } }).userActivation;
-  return activation ? activation.isActive : true;
-};
+  if (!activation?.isActive) return REFUSED;
+  await window.api.openExternal(href);
+  return null;
+}
 
 export function PageFrame({ src, title, onLoad }: { src: string; title: string; onLoad?: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -24,11 +39,10 @@ export function PageFrame({ src, title, onLoad }: { src: string; title: string; 
       const win = frame.current?.contentWindow;
       if (!win || event.source !== win) return;
       const href = linkFromFrameMessage(event.data);
-      if (!href || !freshClick()) return;
-      // the system browser, on a click; a refusal or a failure is said, never swallowed
-      void Promise.resolve()
-        .then(() => window.api.openExternal(href))
-        .catch(() => useStore.getState().pushAppToast({ tone: "error", message: "Couldn’t open the link in your browser." }));
+      if (!href) return;
+      // a refusal or a failure is said, never swallowed
+      const say = (message: string) => useStore.getState().pushAppToast({ tone: "error", message });
+      void openPageLink(href).then((refusal) => refusal && say(refusal), () => say(FAILED));
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);

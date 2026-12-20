@@ -7,13 +7,13 @@
 //  - reads are memoized per store version, so an idle screen costs nothing;
 //  - nothing here opens delegate-jobs.json, routines.json or the opencode database.
 import { readFile, stat } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { raiseContext, settleContext } from "./contextText.mjs";
 import { artifactKey } from "./contextKeys.mjs";
 
 export const KINDS = Object.freeze(["text", "link", "file", "report", "page"]);
 export const ACTION_OF_KIND = Object.freeze({ text: "copy", link: "open", file: "download", report: "read", page: "open" });
-/** A page's versions listed by `artifacts:get` (the same title delivered again): far more than anyone steps through. */
+/** The newest versions of a page that `artifacts:get` lists (the same title delivered again): far more than anyone steps through. Numbers stay absolute (v1 is the oldest), whatever is listed. */
 export const VERSIONS_MAX = 200;
 export const RETENTION_MS = 90 * 24 * 3600 * 1000;
 export const READY_PER_PROJECT = 20;
@@ -42,7 +42,9 @@ export const STATEMENTS = Object.freeze({
   insert: "INSERT INTO artifact (id,source_key,version_key,project_slug,item_id,request_id,job_id,session_id,kind,source,title,preview,payload,size,agent,agent_name,model,for_user,created_at,expires_at,seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   bySourceKey: "SELECT * FROM artifact WHERE source_key=?",
   byId: "SELECT * FROM artifact WHERE id=?",
-  versionsOf: "SELECT id, created_at FROM artifact WHERE version_key=? ORDER BY created_at, id LIMIT ?",
+  versionCount: "SELECT COUNT(*) AS n FROM artifact WHERE version_key=?",
+  versionsNewest: "SELECT id, created_at FROM artifact WHERE version_key=? ORDER BY created_at DESC, id DESC LIMIT ?",
+  versionsBefore: "SELECT COUNT(*) AS n FROM artifact WHERE version_key=? AND (created_at<? OR (created_at=? AND id<?))",
   newerVersion: "SELECT id FROM artifact WHERE version_key=? AND created_at>? AND id<>? ORDER BY created_at DESC LIMIT 1",
   supersedeOlder: "UPDATE artifact SET superseded_by=? WHERE version_key=? AND id<>? AND superseded_by IS NULL AND created_at<=?",
   supersedeSelf: "UPDATE artifact SET superseded_by=? WHERE id=?",
@@ -304,12 +306,15 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   };
   /** One row as the lists show it (no body, no availability check); a refusal when it is not there. */
   function rowOf(id) { return wireAll([found(id)])[0]; }
-  /** The page store's id of a page artifact (the secret half of its address): never sent to a client, only used by the box (Share copies that file). */
+  /** What the box needs to act on a page artifact (Share copies its file and records the link as made from it): the page store's id (the secret half of its address: never sent to a client) and who made it. */
   function pageIdOf(id) {
     const r = found(id);
     const pageId = r.kind === "page" ? parse(r.payload).pageId : null;
     if (typeof pageId !== "string") throw bad("This artifact is not a page");
-    return { pageId, title: r.title };
+    return {
+      pageId, title: r.title,
+      made: { project: r.project_slug, itemId: r.item_id, requestId: r.request_id, jobId: r.job_id, sessionId: r.session_id, agent: r.agent, agentName: r.agent_name, model: r.model },
+    };
   }
   /** Set seen once; repeated calls change nothing. Called after the primary action succeeded. */
   function seen(id) {
@@ -359,14 +364,21 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     if (r.kind === "page") { const id = parse(r.payload).pageId; return typeof id === "string" && await hasPage(id) ? "available" : "missing"; }
     return "available";
   }
-  /** A page's address for the frame, its place among its versions (v1 is the oldest) and the spots its agent marked for feedback. The versions of one title are the rows sharing its version key; none is deleted when a newer one supersedes it. */
+  /**
+   * A page's address for the frame, its lineage, its number, the newest `VERSIONS_MAX` of its versions (newest first, absolutely numbered: v1 is the oldest row of the title) and the spots its agent marked for feedback.
+   * The versions of one title are the rows sharing its version key; none is deleted when a newer one supersedes it. `latestId` is the newest row whatever the cap, so feedback goes to the real latest producer.
+   * (A version number counts the rows that still exist: retention removes rows past 90 days.)
+   */
   function pageOf(r, payload) {
-    const all = handle.all(STATEMENTS.versionsOf, r.version_key, VERSIONS_MAX);
-    const at = all.findIndex((v) => v.id === r.id);
-    const versions = all.map((v, i) => ({ id: v.id, version: i + 1, createdAt: v.created_at })).reverse();
+    const total = handle.get(STATEMENTS.versionCount, r.version_key).n;
+    const newest = handle.all(STATEMENTS.versionsNewest, r.version_key, VERSIONS_MAX);
+    const versions = newest.map((v, i) => ({ id: v.id, version: total - i, createdAt: v.created_at }));
+    const before = handle.get(STATEMENTS.versionsBefore, r.version_key, r.created_at, r.created_at, r.id).n;
     return {
       url: typeof payload.pageId === "string" ? pageUrl(payload.pageId) : null,
-      version: at < 0 ? versions.length : at + 1, latestId: versions[0]?.id ?? r.id, versions,
+      // `lineage` names the page across its versions (a hash of the version key, which also holds the project or task scope): the app keeps an unsent note under it, so a new version or another version of the same page keeps it and another page never gets it
+      lineage: createHash("sha256").update(r.version_key).digest("hex").slice(0, 24),
+      version: before + 1, latestId: versions[0]?.id ?? r.id, versions,
       feedback: Array.isArray(payload.feedback) ? payload.feedback : [],
     };
   }

@@ -71,6 +71,32 @@ test("Share says why when it can't: a box with no public address (the hosted pag
   } finally { w.close(); }
 });
 
+test("Share records the public link as a link artifact the way serve_page does: the page's project and task, the version it copies, the address and its expiry; not Ready, and a failure to record never takes the link away", async () => {
+  const w = world({ rowOver: { jobId: "job_7", sessionId: "ses_made" } });
+  try {
+    await w.ready();
+    const warnings = [];
+    const mk = (book) => createPageShare({ book, store: w.store, baseUrl: () => "https://box.test", now: () => T0, warn: (...a) => warnings.push(a.join(" ")),
+      registerPage: async (a) => ({ ok: true, url: `https://box.test/pages/${a.subdomain}`, expiresAt: T0 + 7 * 86400_000 }), genSubdomain: () => "share-abc123" });
+    const out = await mk(w.book)({ id: w.row.id });
+    const links = w.book.all({ kinds: ["link"] }).rows;
+    assert.equal(links.length, 1);
+    const [link] = links;
+    assert.deepEqual([link.kind, link.source, link.project, link.title, link.url, link.expiresAt, link.ready, link.jobId, link.sessionId, link.agent],
+      ["link", "serve_page", "envie", "Onboarding (v1, public link)", out.url, T0 + 7 * 86400_000, false, "job_7", "ses_made", "product-designer"]);
+    assert.equal(w.book.ready({}).rows.some((r) => r.id === link.id), false, "the person made it a moment ago: not Ready");
+    assert.equal(w.book.all({ kinds: ["page"] }).rows.length, 1, "the page itself is still the one current page (the link did not supersede it)");
+    // a second press is a second link (its own address)
+    await createPageShare({ book: w.book, store: w.store, baseUrl: () => "https://box.test", now: () => T0, registerPage: async (a) => ({ ok: true, url: `https://box.test/pages/${a.subdomain}`, expiresAt: 1 }), genSubdomain: () => "share-def456" })({ id: w.row.id });
+    assert.equal(w.book.all({ kinds: ["link"] }).rows.length, 2);
+    // recording fails: the link exists and is handed over, the failure is logged
+    const broken = { ...w.book, record: () => { throw new Error("database is locked"); } };
+    const again = await mk(broken)({ id: w.row.id });
+    assert.equal(again.ok, true);
+    assert.match(warnings.join("\n"), /couldn't record the shared link: database is locked/);
+  } finally { w.close(); }
+});
+
 // ---- where feedback goes -------------------------------------------------------------------------------------------------------------------------------
 const delegateOf = (jobs, sent = []) => ({
   getJob: async (id) => jobs[id] ?? null, rootJobOf: (job) => job.rootJobId ?? job.id,

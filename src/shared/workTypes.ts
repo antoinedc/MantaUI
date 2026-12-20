@@ -184,6 +184,8 @@ export type ContextBlock<T = ArtifactContextText | QuestionContextText> = {
  */
 export type ArtifactPage = {
   url: string | null;
+  /** The same for every version of one page (its title in its project or task), different for any other page: what an unsent note is kept under. */
+  lineage: string;
   version: number;
   latestId: string;
   versions: Array<{ id: string; version: number; createdAt: number }>;

@@ -10,6 +10,7 @@ import { installMockApi, mount, resetStore, type Harness } from "../testHarness"
 import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
 import { art } from "./homeFixtures";
+import { resetDraftsForTest } from "./pageDraftStore";
 import { closeArtifactPage, openArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
 
@@ -25,23 +26,29 @@ beforeAll(() => {
 });
 
 const NOW = Date.now();
-const rowOf = (n: 1 | 2 | 3, over: Partial<ArtifactRow> = {}): ArtifactRow =>
-  art({ id: `art_p${n}`, kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", createdAt: NOW - [20 * 60, 120, 25][n - 1] * 60_000, ready: n === 3, ...over });
-const URLS = { 1: "https://box.test/artifact-pages/" + "1".repeat(64), 2: "https://box.test/artifact-pages/" + "2".repeat(64), 3: "https://box.test/artifact-pages/" + "3".repeat(64) } as const;
-const versions = (n = 3) => [3, 2, 1].filter((v) => v <= n).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as 1 | 2 | 3).createdAt }));
-const got = (n: 1 | 2 | 3, over: Partial<ArtifactGet> = {}, latest: 1 | 2 | 3 = 3): ArtifactGet => ({
+type N = 1 | 2 | 3 | 4;
+const rowOf = (n: N, over: Partial<ArtifactRow> = {}): ArtifactRow =>
+  art({ id: `art_p${n}`, kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", createdAt: NOW - [20 * 60, 120, 25, 2][n - 1] * 60_000, ready: n === 3, ...over });
+const URLS = { 1: "https://box.test/artifact-pages/" + "1".repeat(64), 2: "https://box.test/artifact-pages/" + "2".repeat(64), 3: "https://box.test/artifact-pages/" + "3".repeat(64), 4: "https://box.test/artifact-pages/" + "4".repeat(64) } as const;
+const versions = (n = 3) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
+const got = (n: N, over: Partial<ArtifactGet> = {}, latest: N = 3): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
-  page: { url: URLS[n], version: n, latestId: `art_p${latest}`, versions: versions(latest), feedback: [] }, ...over,
+  page: { url: URLS[n], lineage: "lin_onboarding", version: n, latestId: `art_p${latest}`, versions: versions(latest), feedback: [] }, ...over,
 });
 const TASK: ArtifactFeedbackTarget = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
 
 describe("the page panel", () => {
   let h: Harness | null = null;
   let api: ReturnType<typeof installMockApi>["api"];
+  let latestN: N = 3;
+  const heard = new Set<(p: { project: string }) => void>();
 
   beforeEach(() => {
     resetStore();
     resetExpandedPanels();
+    resetDraftsForTest();
+    latestN = 3;
+    heard.clear();
     tell.project.mockClear();
     tell.session.mockClear();
   });
@@ -53,7 +60,8 @@ describe("the page panel", () => {
 
   const mountPanel = async (overrides: Record<string, unknown> = {}) => {
     ({ api } = installMockApi({
-      artifactsGet: ({ id }: { id: string }) => Promise.resolve(got(Number(id.slice(-1)) as 1 | 2 | 3)),
+      artifactsGet: ({ id }: { id: string }) => Promise.resolve(got(Number(id.slice(-1)) as N, {}, latestN)),
+      onArtifactsChanged: (cb: (p: { project: string }) => void) => { heard.add(cb); return () => void heard.delete(cb); },
       artifactsFeedbackTarget: () => Promise.resolve(TASK),
       artifactsSendFeedback: () => Promise.resolve({ ok: true, delivery: "continue", agent: "product-designer", agentName: "Product designer", number: 212 }),
       artifactsSharePage: () => Promise.resolve({ ok: true, url: "https://box.test/pages/share-0123", expiresAt: NOW + 7 * 86_400_000 }),
@@ -267,6 +275,77 @@ describe("the page panel", () => {
     expect(dialog().querySelector(".wm-read-error")!.textContent).toMatch(/Couldn’t load this page/);
     await press(byText(dialog(), /^Retry$/));
     expect(frame().getAttribute("src")).toBe(URLS[3]);
+  });
+
+  describe("an unsent note is the page's, not the panel's (review item 5)", () => {
+    const box = () => dialog().querySelector("textarea")!;
+    const sendBtn = () => dialog().querySelector('[aria-label="Send feedback on this page"]');
+
+    it("survives switching to another version of the page, and is there when switching back", async () => {
+      await mountPanel();
+      await show();
+      await type(box(), "Make the headline shorter");
+      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][1]); // v2: the read restarts and the composer is drawn anew
+      expect(frame().getAttribute("src")).toBe(URLS[2]);
+      expect(box().value).toBe("Make the headline shorter");
+      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][0]);
+      expect(box().value).toBe("Make the headline shorter");
+    });
+
+    it("survives a new version arriving (the hint reads the page again; the latest is now v4), and then goes to the new latest's task", async () => {
+      await mountPanel();
+      await show();
+      await type(box(), "Keep this");
+      latestN = 4;
+      await act(async () => void heard.forEach((cb) => cb({ project: "envie" })));
+      await act(async () => void (await new Promise((r) => setTimeout(r, 1300))));
+      await h!.flush();
+      expect(dialog().querySelectorAll(".wm-pmenu .wm-pmi").length).toBe(4);
+      expect(box().value).toBe("Keep this");
+      await press(sendBtn());
+      const [[sent]] = api.calls.artifactsSendFeedback as Array<[{ id: string }]>;
+      expect(sent.id).toBe("art_p4");
+    });
+
+    it("survives closing the panel and opening the page again, and a Ready row of a newer version opening the same page", async () => {
+      await mountPanel();
+      await show();
+      await type(box(), "Still here");
+      await act(async () => void closeArtifactPage());
+      await show(rowOf(2));
+      expect(box().value).toBe("Still here");
+      await show(rowOf(3));
+      expect(box().value).toBe("Still here");
+    });
+
+    it("is never carried to a different page, which has its own note; the first page's comes back with it", async () => {
+      await mountPanel({ artifactsGet: ({ id }: { id: string }) => Promise.resolve(id === "art_other" ? { ...got(1, { row: rowOf(1, { id: "art_other", title: "Pricing page" }) }, 1), row: rowOf(1, { id: "art_other", title: "Pricing page" }), page: { ...got(1, {}, 1).page!, lineage: "lin_pricing", latestId: "art_other", versions: [{ id: "art_other", version: 1, createdAt: NOW }] } } : got(Number(id.slice(-1)) as N, {}, latestN)) });
+      await show();
+      await type(box(), "About onboarding");
+      await act(async () => void closeArtifactPage());
+      await show(rowOf(1, { id: "art_other", title: "Pricing page" }));
+      expect(box().value).toBe("");
+      await type(box(), "About pricing");
+      await act(async () => void closeArtifactPage());
+      await show();
+      expect(box().value).toBe("About onboarding");
+    });
+
+    it("is gone once it is sent (and stays on a failed send), so reopening the page finds an empty box", async () => {
+      let n = 0;
+      await mountPanel({ artifactsSendFeedback: () => (n++ === 0 ? Promise.reject(new Error("The task is paused.")) : Promise.resolve({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 })) });
+      await show();
+      await type(box(), "Please");
+      await press(sendBtn());
+      await act(async () => void closeArtifactPage());
+      await show();
+      expect(box().value, "the failed send kept it").toBe("Please");
+      await press(sendBtn());
+      expect(box().value).toBe("");
+      await act(async () => void closeArtifactPage());
+      await show();
+      expect(box().value).toBe("");
+    });
   });
 
   it("closing it takes the page out of the app: the frame goes with the dialog's content once it has slid away", async () => {

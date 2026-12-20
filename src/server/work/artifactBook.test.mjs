@@ -456,7 +456,7 @@ test("pageIdOf gives the box the store id of a page, and refuses any other kind"
   const fx = openFixture();
   try {
     const page = fx.book.record(pageInput(1)).row, file = fx.book.record(input()).row;
-    assert.deepEqual(fx.book.pageIdOf(page.id), { pageId: "1".repeat(64), title: "Mock" });
+    assert.deepEqual(fx.book.pageIdOf(page.id), { pageId: "1".repeat(64), title: "Mock", made: { project: "envie", itemId: null, requestId: null, jobId: null, sessionId: null, agent: null, agentName: null, model: null } });
     assert.throws(() => fx.book.pageIdOf(file.id), /not a page/);
     assert.throws(() => fx.book.pageIdOf("art_00000000-0000-0000-0000-000000000000"), (e) => e instanceof ArtifactError && e.rpcStatus === 404);
     assert.equal(fx.book.rowOf(page.id).kind, "page");
@@ -472,5 +472,27 @@ test("retention removes a pruned page's stored file with its row", async () => {
     book.record(pageInput(2, { versionKey: "x", createdAt: T0 - DAY }));
     assert.equal(await book.prune(), 1);
     assert.deepEqual(removed, ["1".repeat(64)]);
+  } finally { fx.close(); }
+});
+
+test("version 201 is v201, not v200: a page with more versions than the list cap keeps absolute numbers, lists the NEWEST 200 and names the real latest", async () => {
+  const fx = openFixture({ now: () => T0 + 1_000_000 });
+  try {
+    const book = createArtifactBook({ handle: fx.handle, now: () => T0 + 1_000_000, warn: () => {}, pageUrl: (id) => `https://box.test/artifact-pages/${id}`, hasPage: async () => true });
+    const ids = [];
+    for (let n = 1; n <= 201; n++) ids.push(book.record(pageInput(n, { sourceKey: `deliver:s:m${n}:c${n}`, payload: { pageId: n.toString(16).padStart(64, "0"), feedback: [] }, createdAt: T0 + n * 1000, jobId: `job_${n}` })).row.id);
+    const latest = await book.get({ id: ids[200] });
+    assert.equal(latest.page.version, 201);
+    assert.equal(latest.page.latestId, ids[200]);
+    assert.equal(latest.page.versions.length, 200);
+    assert.deepEqual([latest.page.versions[0].version, latest.page.versions[0].id], [201, ids[200]]);
+    assert.deepEqual([latest.page.versions.at(-1).version, latest.page.versions.at(-1).id], [2, ids[1]], "the oldest version is the one that falls off, not the newest");
+    const middle = await book.get({ id: ids[99] });
+    assert.equal(middle.page.version, 100);
+    assert.equal(middle.page.latestId, ids[200], "an old version still names the real latest, whose producer gets the feedback");
+    const oldest = await book.get({ id: ids[0] });
+    assert.equal(oldest.page.version, 1, "a version past the listed window still has its own number");
+    assert.equal(oldest.page.latestId, ids[200]);
+    assert.equal(book.rowOf(oldest.page.latestId).jobId, "job_201");
   } finally { fx.close(); }
 });

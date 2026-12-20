@@ -1,13 +1,15 @@
 // W6: the `deliver` tool's box side (spec §2.4, acceptance A2.7), through the real route, the real recorder and the real artifact book on a real request store.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, readdirSync, readFileSync, symlinkSync, rmSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync, symlinkSync, rmSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openFixture } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
 import { createArtifactRecorder } from "./artifactRecorder.mjs";
 import { createDeliver, parseDeliverArgs, normaliseTitle, TEXT_MAX_BYTES, REPORT_MAX_BYTES } from "./deliver.mjs";
 import { createPageStore, PAGE_MAX_BYTES } from "./pageStore.mjs";
+import { readConfinedFile } from "./confinedFile.mjs";
 import { createArtifactToolRoutes } from "../requests/artifactToolRoutes.mjs";
 import { normalizeToolInput } from "../../shared/opencodeV2.mjs";
 
@@ -40,6 +42,7 @@ function rig({ project = "envie", turn = { byPerson: false, agent: "manta", mode
     writeBody: async (id, text) => writeFileSync(bodyFile(id), text),
     removeBody: async (id) => rmSync(bodyFile(id), { force: true }),
     writePage: (pageId, html) => pageStore.write(pageId, html), removePage: (pageId) => pageStore.remove(pageId),
+    ...(over.readSource ? { readSource: over.readSource } : {}),
     now: () => T0,
   });
   /** the model calls `deliver(args)`: the transcript holds that call (`held`: the ids it really has), and the tool posts the same arguments with the call's ids */
@@ -413,5 +416,62 @@ test("when the page row can't be recorded its stored copy is removed, and a retr
     await r.call(page());
     assert.equal(r.rows().length, 1);
     assert.equal(r.pageFiles().length, 1, "the copy the retry made is not kept");
+  } finally { r.close(); }
+});
+
+// ---- confinement of the page file (review item 2): one open handle, nothing to swap between the check and the read -----------------------------------------
+const OUTSIDE = mkdtempSync(join(tmpdir(), "deliver-outside-"));
+after(() => rmSync(OUTSIDE, { recursive: true, force: true }));
+const tmpdirOf = () => OUTSIDE;
+const swapFor = (r, name, target) => () => { const p = join(r.work, name); rmSync(p, { force: true }); symlinkSync(target, p); };
+
+test("a page file swapped for a symlink to a secret AFTER it was opened and checked is read from the handle: the secret never reaches the store", async () => {
+  const secret = join(tmpdirOf(), "secret.html");
+  const r = rig({ over: { readSource: (folder, path, o) => readConfinedFile(folder, path, { ...o, hooks: { afterCheck: swapFor(r, "mock.html", secret) } }) } });
+  try {
+    writeFileSync(secret, "<p>SECRET</p>");
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML("<p>mine</p>"));
+    const out = await r.call(page());
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const [{ id }] = r.rows();
+    const stored = JSON.parse(r.fx.handle.get("SELECT payload FROM artifact WHERE id=?", id).payload);
+    const bytes = (await r.pageStore.read(stored.pageId)).toString("utf8");
+    assert.equal(bytes, PAGE_HTML("<p>mine</p>"));
+    assert.ok(!bytes.includes("SECRET"));
+  } finally { r.close(); }
+});
+
+test("a page file swapped for a symlink BEFORE it is opened is refused (no-follow), and the folder swapped for a link out of it after the open is refused by the handle's own place", async () => {
+  const secret = join(tmpdirOf(), "secret2.html");
+  writeFileSync(secret, "<p>SECRET</p>");
+  const before = rig({ over: { readSource: (folder, path, o) => { swapFor(before, "mock.html", secret)(); return readConfinedFile(folder, path, o); } } });
+  try {
+    writeFileSync(join(before.work, "mock.html"), PAGE_HTML());
+    const out = await before.call(page());
+    assert.equal(out.status, 400);
+    assert.match(out.body.error, /is a link, not a file/);
+    assert.equal(before.rows().length, 0); assert.deepEqual(before.pageFiles(), []);
+  } finally { before.close(); }
+  // a file reached through a directory link that leads out of the folder: the handle is outside, whatever the name says
+  const out = rig();
+  try {
+    mkdirSync(join(tmpdirOf(), "elsewhere"), { recursive: true });
+    writeFileSync(join(tmpdirOf(), "elsewhere", "leak.html"), "<p>SECRET</p>");
+    symlinkSync(join(tmpdirOf(), "elsewhere"), join(out.work, "sub"));
+    const res = await out.call(page({ path: "sub/leak.html" }));
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /inside this conversation's folder/);
+    assert.equal(out.pageFiles().length, 0);
+  } finally { out.close(); }
+});
+
+test("the 5 MB cap is enforced while reading: a file that grows after the size was checked is refused, never stored whole", async () => {
+  const r = rig({ over: { readSource: (folder, path, o) => readConfinedFile(folder, path, { ...o, hooks: { afterCheck: () => writeFileSync(join(r.work, "mock.html"), Buffer.alloc(PAGE_MAX_BYTES + 10, "a")) } }) } });
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    const out = await r.call(page());
+    assert.equal(out.status, 400);
+    assert.match(out.body.error, /too large/);
+    assert.deepEqual(r.pageFiles(), []);
   } finally { r.close(); }
 });

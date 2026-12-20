@@ -189,7 +189,7 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
           )
         )}
       </div>
-      {page && latest && data && <PageComposer row={data.row} shown={page.version} latest={latest} />}
+      {page && latest && data && <PageComposer row={data.row} shown={page.version} latest={latest} lineage={page.lineage} />}
     </div>
   );
 }

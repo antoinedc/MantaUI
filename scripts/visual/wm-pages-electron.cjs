@@ -10,7 +10,7 @@
 // goes nowhere (`will-frame-navigate`); a `fetch()` inside the page is blocked; the version picker switches to v2 with its band; Share link makes and copies a link; the note goes out; Collapse works; a plain
 // browser-tab load of the page's address is a 403. Exits 1 on a failed check.
 
-const { app, BrowserWindow, nativeTheme, clipboard } = require("electron");
+const { app, BrowserWindow, ipcMain, nativeTheme, clipboard } = require("electron");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const https = require("node:https");
@@ -48,9 +48,11 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
 <h1 data-feedback="headline" data-feedback-ask="Does this say what Envie does?">${v === "v3" ? "Get paid on time, every month" : "Welcome to Envie"} (${v})</h1>
 <p>Five short steps and your first invoice goes out on its own.</p>
 <div class="step" data-feedback="steps" data-feedback-ask="Are these the right steps?">1. Create your account · 2. Add your business · 3. Connect your bank</div>
-<p><a id="ext" href="https://example.com/setup">Read the setup guide</a> · <button id="nav" onclick="location.href='https://example.org/away'">Leave</button></p>
+<p><a id="ext" href="https://example.com/setup">Read the setup guide</a> · <a id="quiet" href="https://example.com/quiet">A link the page itself stops</a> · <button id="nav" onclick="location.href='https://example.org/away'">Leave</button></p>
 <pre id="out">booting</pre>
 <script>
+  // a page can swallow the click before the box's script sees it (so no message follows a real click on this link)
+  window.addEventListener("click", (e) => { if (e.target.id === "quiet") e.stopImmediatePropagation(); }, true);
   const out = document.getElementById("out"); const say = (t) => { out.textContent += " | " + t; };
   fetch("${"${BASE}"}/beacon/fetch").then(() => say("fetch:ALLOWED")).catch(() => say("fetch:blocked"));
   try { const i = new Image(); i.onload = () => say("img:ALLOWED"); i.onerror = () => say("img:blocked"); i.src = "${"${BASE}"}/beacon/img"; } catch (e) { say("img:threw"); }
@@ -63,7 +65,7 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
 const watchdog = setTimeout(() => { process.stdout.write("[wm-pages-electron] FAIL  watchdog: the run took more than 200 s\n"); app.exit(1); }, 200_000);
 app.whenReady().then(async () => {
   const { createPageStore, createPageView } = bundle(path.join(ROOT, "src/server/work/pageStore.mjs"), "box");
-  const { installFrameNavigationGuard } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
+  const { installFrameNavigationGuard, installLinkGate, openPageLinkChecked } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
   const { WIDGET_CSP } = bundle(path.join(ROOT, "src/server/widgets.mjs"), "csp");
 
   // ---- the box: the real page route on HTTPS ----
@@ -97,10 +99,17 @@ app.whenReady().then(async () => {
   for (const scheme of ["light", "dark"]) {
     nativeTheme.themeSource = scheme;
     hits.beacon.length = 0;
-    const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true } });
+    // the desktop's own bridge, as far as links go: the preload exposes `openPageLink`, the main process answers it with the real gate (windowSecurity.ts) and "opens" into `systemOpened` instead of the OS
+    const preload = path.join(dir, "preload.cjs");
+    fs.writeFileSync(preload, `const { contextBridge, ipcRenderer } = require("electron"); contextBridge.exposeInMainWorld("__mantaPreload", { openPageLink: (u) => ipcRenderer.invoke("pages:open-link", u) });`);
+    const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true, preload } });
     const wc = win.webContents;
+    const systemOpened = [];
+    const gate = installLinkGate(wc);
+    ipcMain.removeHandler("pages:open-link");
+    ipcMain.handle("pages:open-link", (e, url) => (e.sender === wc ? openPageLinkChecked(gate, url, (href) => { systemOpened.push(href); return Promise.resolve(); }) : { opened: false }));
     // the real main-process guard, plus a recorder of what it was asked and what it did
-    installFrameNavigationGuard(wc);
+    installFrameNavigationGuard(wc, () => ({ boxOrigin: new URL(BASE).origin, appUrl: wc.getURL() }));
     const navs = [];
     wc.on("will-frame-navigate", (e) => navs.push({ url: e.url, main: e.isMainFrame, prevented: e.defaultPrevented, frameUrl: e.frame ? e.frame.url : null }));
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmpages=${encodeURIComponent(BASE)}` });
@@ -114,9 +123,6 @@ app.whenReady().then(async () => {
     const frameOf = () => wc.mainFrame.framesInSubtree.find((f) => f.url.startsWith(`${BASE}/artifact-pages/`));
     const shot = async (name) => fs.writeFileSync(path.join(OUT, `wm-pages-${name}-${scheme}.png`), (await wc.capturePage()).toPNG());
     await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home");
-    // the system browser, stubbed: what the app hands to it is recorded
-    const stubbed = await js(`(() => { try { window.__opened = []; Object.defineProperty(window.api, "openExternal", { configurable: true, writable: true, value: (u) => { window.__opened.push(u); return Promise.resolve(); } }); return "ok"; } catch (e) { return "stub failed: " + e; } })()`);
-    if (stubbed !== "ok") throw new Error(stubbed);
     process.stdout.write(`[wm-pages-electron] ${scheme}: Chromium ${await js("navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]")}\n`);
     await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
     await until(`!!document.querySelector('dialog[data-testid="wm-artifact-page"][open] iframe')`, "the page panel opens");
@@ -141,23 +147,67 @@ app.whenReady().then(async () => {
     check(`${scheme}: the frame's first load was not refused`, !first || !first.prevented);
     await shot("page-expanded");
 
-    // a click on a link inside the page: run inside the frame WITH a user gesture (what a person's click is to the browser: it activates the frame and the app above it)
-    const clickIn = (selector) => frameOf().executeJavaScript(`document.querySelector(${JSON.stringify(selector)}).click()`, true);
     const geo = await js(`(() => { const r = (e) => e && { x: Math.round(e.getBoundingClientRect().left), w: Math.round(e.getBoundingClientRect().width) }; const d = document.querySelector('dialog[data-testid="wm-artifact-page"]'); return { dialog: r(d), page: r(d.querySelector('.wm-pagecol')), bar: r(d.querySelector('.wm-pbar')), frame: r(d.querySelector('iframe')) }; })()`);
     process.stdout.write(`[wm-pages-electron] ${scheme}: geometry ${JSON.stringify(geo)}\n`);
     check(`${scheme}: the page is not held to the reading measure: the frame is as wide as the panel`, geo.frame.w >= geo.dialog.w - 4, JSON.stringify(geo));
-    const frameUrlBefore = frameOf().url;
-    await clickIn("#ext");
-    await sleep(800);
-    const opened = await js("window.__opened");
-    check(`${scheme}: a link click reaches the system browser (stub), once, and the frame did not navigate`, opened.length === 1 && opened[0] === "https://example.com/setup" && frameOf().url === frameUrlBefore, `${JSON.stringify(opened)} frame ${frameOf().url === frameUrlBefore ? "unchanged" : frameOf().url}`);
 
-    // a script's navigation goes nowhere
+    // ---- links: real input, and what a page can forge ----
+    // A REAL click: the pointer moves over the element (the browser reports the link under it), waits, presses and releases. `in` is the frame's element or a selector of the app's own page.
+    const centreOf = async (selector, inFrame) => {
+      const r = inFrame ? await frameOf().executeJavaScript(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`) : await js(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      const off = inFrame ? await js(`(() => { const b = document.querySelector('dialog[data-testid="wm-artifact-page"] iframe').getBoundingClientRect(); return { x: b.left, y: b.top }; })()`) : { x: 0, y: 0 };
+      return { x: Math.round(off.x + r.x), y: Math.round(off.y + r.y) };
+    };
+    const realClick = async (selector, inFrame = true) => {
+      const { x, y } = await centreOf(selector, inFrame);
+      wc.sendInputEvent({ type: "mouseMove", x, y });
+      await sleep(200);
+      wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
+      await sleep(50);
+      wc.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
+      await sleep(500);
+    };
+    // what a hostile page does: it says "open this" with no one having clicked (run in the frame WITH a user gesture, so the window's transient activation is on: the gate must not care)
+    const forge = async (url) => { await frameOf().executeJavaScript(`parent.postMessage({ open: ${JSON.stringify(url)} }, "*")`, true); await sleep(500); };
+    const toastText = () => js("document.body.innerText");
+    const frameUrlBefore = frameOf().url;
+
+    await forge("https://evil.example/forged");
+    check(`${scheme}: a page that says "open this" with no click on a link opens nothing, even with the window's activation on, and the person is told`, systemOpened.length === 0 && /without a click on it/.test(await toastText()), JSON.stringify(systemOpened));
+
+    await realClick("#ext");
+    check(`${scheme}: a real click on a link reaches the system browser, once, and the frame did not navigate`, systemOpened.length === 1 && systemOpened[0] === "https://example.com/setup" && frameOf().url === frameUrlBefore, `${JSON.stringify(systemOpened)} frame ${frameOf().url === frameUrlBefore ? "unchanged" : frameOf().url}`);
+
+    await forge("https://example.com/setup");
+    check(`${scheme}: the same click can't open a second time (one click, one open)`, systemOpened.length === 1, JSON.stringify(systemOpened));
+
+    // a real click on the page's button (no link under the pointer: it navigates by script), then the page forges an open: the script's navigation is refused, and so is the forged open
     const before = navs.length;
-    await clickIn("#nav");
-    await sleep(900);
+    await realClick("#nav");
+    await forge("https://example.org/away");
     const attempt = navs.slice(before).find((n) => n.url.startsWith("https://example.org/"));
-    check(`${scheme}: the page's own navigation (location = …) is refused by will-frame-navigate and the frame stays`, !!attempt && attempt.prevented && frameOf().url === frameUrlBefore && (await js("window.__opened")).length === 1, attempt ? `prevented=${attempt.prevented}` : "no event");
+    check(`${scheme}: a click on a button: the page's own navigation (location = …) is refused by will-frame-navigate, the frame stays, and a forged open for it is refused`, !!attempt && attempt.prevented && frameOf().url === frameUrlBefore && systemOpened.length === 1, attempt ? `prevented=${attempt.prevented}` : "no event");
+
+    // a real click elsewhere in the app (the panel's own title), then a forged open of a link that is on the page
+    await realClick('dialog[data-testid="wm-artifact-page"] h1', false);
+    await forge("https://example.com/setup");
+    check(`${scheme}: a real click elsewhere in the app can't authorize an open of a link the page offers`, systemOpened.length === 1, JSON.stringify(systemOpened));
+
+    // a real click on a link whose click the page swallowed (no message follows), then a timer in the page that fires after the window
+    await realClick("#quiet");
+    check(`${scheme}: (setup) a click the page swallowed sends no message, so nothing opened`, systemOpened.length === 1);
+    await sleep(1700);
+    await forge("https://example.com/quiet");
+    check(`${scheme}: a timer after a click (past the window) can't authorize an open`, systemOpened.length === 1, JSON.stringify(systemOpened));
+
+    // Enter on a focused link: the keyboard path (information first: reports whether this Electron lets it through)
+    await frameOf().executeJavaScript(`document.getElementById('ext').focus()`, true);
+    await sleep(300);
+    wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
+    wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
+    await sleep(600);
+    process.stdout.write(`[wm-pages-electron] ${scheme}: Enter on a focused link: system browser got ${JSON.stringify(systemOpened.slice(1))}\n`);
+    check(`${scheme}: Enter on a focused link opens it`, systemOpened.length === 2 && systemOpened[1] === "https://example.com/setup", JSON.stringify(systemOpened));
 
     // the version picker
     await js(`document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pver-btn').click()`);

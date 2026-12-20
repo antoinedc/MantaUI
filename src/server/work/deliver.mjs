@@ -10,12 +10,13 @@
 //      `deliver:<session>:<message>:<call>`.
 // Unlike the automatic writers, a failure here is the tool's failure: the model asked for this record, so it is told when there isn't one.
 import { randomUUID } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import { verifyRequestCall } from "../requests/delivery.mjs";
 import { RequestError } from "../requests/errors.mjs";
 import { mimeForName } from "../media.mjs";
 import { PAGE_MAX_BYTES, feedbackSpots, genPageId } from "./pageStore.mjs";
+import { ConfinedFileError, readConfinedFile } from "./confinedFile.mjs";
 
 export const DELIVER_KINDS = Object.freeze(["text", "report", "link", "file", "page"]);
 export const TITLE_MAX = 120;
@@ -98,10 +99,11 @@ async function fileInside(folder, path) {
  * @param {{ book: { record: Function }, recorder: { bindProducer: Function }, listMessages: (sessionID: string, o?: object) => Promise<any[]>,
  *   sessionFolder: (sessionID: string) => Promise<string|null>, pushFile: (path: string, sessionID: string, o?: object) => Promise<any>,
  *   writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>,
- *   writePage: (pageId: string, html: Buffer) => Promise<void>, removePage: (pageId: string) => Promise<void>, now?: () => number }} deps
+ *   writePage: (pageId: string, html: Buffer) => Promise<void>, removePage: (pageId: string) => Promise<void>,
+ *   readSource?: typeof readConfinedFile (a page's file, confined to the folder; a test swaps the path while it runs), now?: () => number }} deps
  * @returns {(body: object) => Promise<{ status: number, body: object }>}
  */
-export function createDeliver({ book, recorder, listMessages, sessionFolder, pushFile, writeBody, removeBody, writePage, removePage, now = Date.now }) {
+export function createDeliver({ book, recorder, listMessages, sessionFolder, pushFile, writeBody, removeBody, writePage, removePage, readSource = readConfinedFile, now = Date.now }) {
   async function verify(ids, args) {
     try {
       await verifyRequestCall((sid, opts) => listMessages(sid, opts).then(withoutPathAlias), "deliver", { ...ids, ...args });
@@ -132,14 +134,16 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
     if (!folder) throw bad("This conversation has no folder to deliver a file from");
     return folder;
   }
-  /** The page file's bytes: a regular, non-empty file of at most `PAGE_MAX_BYTES`. */
-  async function readPage(real, given) {
-    const info = await stat(real);
-    if (!info.isFile()) throw bad(`"${given}" is not a file`);
-    if (info.size > PAGE_MAX_BYTES) throw bad(`The page is too large (at most ${PAGE_MAX_BYTES / (1024 * 1024)} MB)`);
-    const html = await readFile(real);
+  /** The page file's bytes, read through ONE open handle (confinedFile.mjs): inside the folder, a regular file, at most `PAGE_MAX_BYTES` (enforced while reading), not empty. */
+  async function readPage(folder, path) {
+    let html;
+    try { html = await readSource(folder, path, { maxBytes: PAGE_MAX_BYTES }); }
+    catch (e) {
+      if (!(e instanceof ConfinedFileError)) throw e;
+      if (e.code === "too-large") throw bad(`The page is too large (at most ${PAGE_MAX_BYTES / (1024 * 1024)} MB)`);
+      throw bad(e.message);
+    }
     if (html.length === 0 || html.toString("utf8").trim() === "") throw bad("The page file is empty");
-    if (html.length > PAGE_MAX_BYTES) throw bad(`The page is too large (at most ${PAGE_MAX_BYTES / (1024 * 1024)} MB)`);
     return html;
   }
 
@@ -163,8 +167,7 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
       } else if (spec.kind === "link") {
         payload = { url: spec.url };
       } else if (spec.kind === "page") {
-        const source = await fileInside(await folderOf(sessionID), spec.path);
-        const html = await readPage(source.real, spec.path);
+        const html = await readPage(await folderOf(sessionID), spec.path);
         // the box keeps its own copy (what was checked is what is stored), under an id nobody can guess; the marked feedback spots are read now, once
         pageId = genPageId();
         await writePage(pageId, html);

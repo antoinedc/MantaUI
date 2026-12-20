@@ -44,6 +44,9 @@ import {
   externalUrlOrNull,
   openExternalChecked,
   installFrameNavigationGuard,
+  installLinkGate,
+  openPageLinkChecked,
+  type LinkGate,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
 import { registerInstallerHandlers } from "./installer/handlers.js";
@@ -74,6 +77,16 @@ const CHANNEL_CONFIG = channelConfig(CHANNEL);
 const PAIR_PREFIX = `${CHANNEL_CONFIG.urlScheme}://`;
 
 let mainWindow: BrowserWindow | null = null;
+let pageLinkGate: LinkGate | null = null;
+
+/** The origin of a configured box address, or null (nothing paired, or not an address). */
+function originOf(serverUrl: string | undefined): string | null {
+  try {
+    return serverUrl ? new URL(serverUrl).origin : null;
+  } catch {
+    return null;
+  }
+}
 let config: AppConfig = { projects: [] };
 
 function commit(next: Partial<AppConfig>): AppConfig {
@@ -107,7 +120,9 @@ function createWindow(): void {
     }
   });
   // HTML artifacts: a page (or widget) runs in a sandboxed sub-frame that may load only its own page; a link or `location=` inside it goes nowhere. See windowSecurity.ts.
-  installFrameNavigationGuard(mainWindow.webContents);
+  installFrameNavigationGuard(mainWindow.webContents, () => ({ boxOrigin: originOf(config.serverUrl), appUrl: mainWindow?.webContents.getURL() ?? "" }));
+  // The links a page may open in the system browser are decided here, from what the browser itself saw (the input and the link under the pointer), never from what the page says.
+  pageLinkGate = installLinkGate(mainWindow.webContents);
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     const external = externalUrlOrNull(url);
     if (external) shell.openExternal(external.href);
@@ -380,6 +395,11 @@ function registerHandlers(): void {
   ipcMain.handle(IPC.openExternal, (_e, url: string) =>
     openExternalChecked(url, (href) => shell.openExternal(href)),
   );
+  // A link a page (in its sandboxed frame) offered: opened only when the gate saw a real click on that link (windowSecurity.ts). Only the app's own page may ask.
+  ipcMain.handle(IPC.pageOpenLink, (e, url: unknown) => {
+    if (!pageLinkGate || !mainWindow || e.sender !== mainWindow.webContents || e.senderFrame !== mainWindow.webContents.mainFrame) return { opened: false };
+    return openPageLinkChecked(pageLinkGate, url, (href) => shell.openExternal(href));
+  });
 
   // BET-1156: the ONE desktop download-to-downloads path. Pulls
   // /api/download?path=<remotePath> with the live box token (read from config

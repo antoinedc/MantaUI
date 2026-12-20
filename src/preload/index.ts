@@ -116,6 +116,8 @@ const api = {
   peekRemoteFile: (remotePath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.peekRemoteFile, remotePath),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC.openExternal, url),
+  // A link a page offered: the main process opens it only if it saw a real click on that link (windowSecurity.ts); `{ opened: false }` is a refusal.
+  openPageLink: (url: string): Promise<{ opened: boolean }> => ipcRenderer.invoke(IPC.pageOpenLink, url),
 
   revealInFolder: (localPath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.revealInFolder, localPath),
