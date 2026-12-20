@@ -41,9 +41,17 @@ function haveClaudeCredentials(): boolean {
   }
 }
 
+/** Setups of THIS module copy (a fresh copy per location boot reads 1: the probe's evidence that plugins are reloaded). */
+let moduleGen = 0;
+
 export default Plugin.define({
   id: "manta.claude-max",
   async setup(ctx: any) {
+    const gen = ++moduleGen;
+    // The plugin-load probe lives in the `manta` plugin (one copy for all three). It never throws; if the file is missing only the probe is lost.
+    void import("../manta/lib/loadProbe.ts")
+      .then((m) => m.recordPluginLoad("manta.claude-max", ctx, gen))
+      .catch((e) => console.log(`[manta-claude-max] plugin_load_probe_error ${JSON.stringify({ msg: String((e as any)?.message ?? e) })}`));
     const debug = process.env.MANTA_CLAUDE_MAX_DEBUG === "1";
     // Never logs a token — the exchange only ever passes sha12 fingerprints.
     const log = (tag: string, fields: Record<string, unknown>) => {
