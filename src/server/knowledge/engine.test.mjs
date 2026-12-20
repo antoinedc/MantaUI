@@ -402,3 +402,19 @@ test("pinForTask: a pin when the layer is on, {disabled:true} only when it is ex
   const brokenStore = await rig({ over: { git: { run: async () => { throw new Error("git is broken"); } } } });
   await assert.rejects(brokenStore.engine.pinForTask({ sessionID: "ses_task4", directory: brokenStore.repo, force: true }), /couldn't check/i);
 });
+
+test("the repository-clone clean-up runs on its own poller, and a tick the back-off refuses does not run it", async () => {
+  let runs = 0;
+  let skip = true;
+  const { engine } = await rig({ over: { repoGcMs: 15, skipRepoGc: () => skip, createParts: () => ({ layerDeps: {}, collectRepoClones: async () => void (runs += 1), capabilities: () => ({}), observeRaw() {}, maintain: async () => {} }) } });
+  await engine.start();
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(runs, 0, "queued: no clean-up ran");
+  skip = false;
+  await new Promise((r) => setTimeout(r, 120));
+  assert.ok(runs >= 1, "the queue cleared: it runs");
+  await engine.stop();
+  const seen = runs;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(runs, seen, "stopped with the engine");
+});

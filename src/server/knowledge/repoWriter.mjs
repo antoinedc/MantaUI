@@ -11,7 +11,7 @@
 // drops the write and reports it. The hand-edit baseline (`lastWrittenHash` / `lastSeenDefaultHash`)
 // lives in state.sqlite's kv table under `repo.<slug>.*`.
 //
-// createRepoWriter(deps) → { applyRules(slug, rules), sync(slug), revert(change), status(slug) }
+// createRepoWriter(deps) → { applyRules(slug, rules), sync(slug), revert(change), status(slug), collectClones({referenced}) }
 //   deps: dir (store dir), git (runner {run(args,{cwd})}), registry {get(slug)}, settings
 //         {effectiveRepoRules, outward}, state {kvGet,kvSet,kvDelete}, scanner {scan},
 //         forge {findOpenPullRequest, createPullRequest, updatePullRequest, repoAccess?, getPullRequest?},
@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { repoKeyParts } from "../../shared/forge.mjs";
 import { normalizeRemote } from "./identity.mjs";
 import { applyBlock, findBlock, hashBlock, parseBlockRules, renderBlock } from "./repoBlock.mjs";
+import { collectRepoClones } from "./repoClones.mjs";
 
 export const PR_BRANCH = "manta/knowledge";
 const AGENTS = "AGENTS.md";
@@ -135,7 +136,9 @@ export function createRepoWriter({ dir, git, registry, settings, state, scanner,
     await mkdir(reposDir, { recursive: true });
     if (!existsSync(join(ctx.path, ".git"))) {
       await rm(ctx.path, { recursive: true, force: true });
-      await git.run(["clone", "--filter=blob:none", "--quiet", "--", ctx.remoteUrl, ctx.path], { cwd: reposDir });
+      // Partial (no blobs until read) and sparse (only the top-level files checked out: AGENTS.md is all this writer touches),
+      // so a clone costs the history's commits and trees, not a copy of the whole working tree.
+      await git.run(["clone", "--filter=blob:none", "--sparse", "--quiet", "--", ctx.remoteUrl, ctx.path], { cwd: reposDir });
     }
     const g = G(ctx.path);
     if ((await g.try(["remote", "get-url", "origin"])) !== ctx.remoteUrl) await g.run(["remote", "set-url", "origin", ctx.remoteUrl]);
@@ -744,5 +747,8 @@ export function createRepoWriter({ dir, git, registry, settings, state, scanner,
     };
   }
 
-  return { applyRules, sync, revert, status };
+  /** Remove clones nothing uses any more, or that outgrew the bound (repoClones.mjs). A clone held by a write/sync/revert is never touched. */
+  const collectClones = (opts) => collectRepoClones({ reposDir, isBusy: (slug) => locks.has(slug), exclusive: serial, now, log, ...opts });
+
+  return { applyRules, sync, revert, status, collectClones };
 }

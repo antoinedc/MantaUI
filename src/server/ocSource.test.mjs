@@ -30,6 +30,42 @@ function countingTransport() {
   return seen;
 }
 
+/** Poll until `cond()` is true; fail with `what` after `timeoutMs`. Waits for a state, never for a fixed time, so a slow runner only makes it slower. */
+async function waitUntil(cond, what, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for: ${what}`);
+    await sleep(1);
+  }
+}
+
+/**
+ * A stub transport that holds EVERY request until the test releases it, so what a source has in flight is exactly what it let through,
+ * however slowly the runner gets requests to the transport (a request reaches it only after an async auth read: a transport that answers
+ * on a timer can finish early requests before later ones arrive, and the peak then depends on the machine's speed).
+ * `peak` is the most held at once; `arrived` how many reached the transport in all.
+ */
+function gatedTransport() {
+  const held = [];
+  const seen = { peak: 0, arrived: 0, held: () => held.length, releaseAll: () => held.splice(0).forEach((release) => release()) };
+  oc._setOcTransport(() => new Promise((resolve) => {
+    seen.arrived += 1;
+    held.push(() => resolve(json()));
+    seen.peak = Math.max(seen.peak, held.length);
+  }));
+  /** Release everything now and whatever arrives next, until `promise` settles. */
+  seen.settle = (promise) => releaseUntilSettled(promise, seen.releaseAll);
+  return seen;
+}
+
+/** Call `release()` over and over (each answer lets the next queued request through) until `promise` settles; resolves to its value. */
+async function releaseUntilSettled(promise, release) {
+  let finished = false;
+  const done = promise.finally(() => (finished = true));
+  await waitUntil(() => (release(), finished), "the held requests to be answered and the work to finish");
+  return done;
+}
+
 /** A local opencode that holds every request until `release()`. */
 async function holdingServer() {
   const held = [];
@@ -53,33 +89,40 @@ async function holdingServer() {
 }
 
 test("a poller with 300 items never has more than its cap of opencode requests in flight, and gets through all of them", async () => {
-  const seen = countingTransport();
+  const seen = gatedTransport();
+  let p;
   try {
     let finished;
     const done = new Promise((r) => (finished = r));
-    const p = startPoller(
+    p = startPoller(
       async () => {
         await Promise.all(Array.from({ length: 300 }, () => oc.listActiveSessionIds()));
         finished();
       },
       { intervalMs: 60_000, label: "cap-test-poller", recorder: { observe() {} } },
     );
-    await done;
-    p.stop();
-    assert.equal(seen.total, 300, "every item was read");
+    await waitUntil(() => seen.held() === DEFAULT_POLLER_CAP && ocSourceWaiting() === 300 - DEFAULT_POLLER_CAP, "the poller's cap to be full and the rest to wait");
+    await seen.settle(done);
+    assert.equal(seen.arrived, 300, "every item was read");
     assert.equal(seen.peak, DEFAULT_POLLER_CAP, `never more than ${DEFAULT_POLLER_CAP} in flight (and the cap was really used)`);
   } finally {
+    p?.stop(); // also when an assert failed: a live interval would keep the test process from exiting
     oc._setOcTransport(null);
   }
 });
 
 test("a poller can set its own cap, and a source without a cap is counted but not limited", async () => {
-  const seen = countingTransport();
+  const seen = gatedTransport();
   try {
-    await runAsOcSource("two-at-a-time", () => Promise.all(Array.from({ length: 40 }, () => oc.listActiveSessionIds())), { cap: 2 });
+    const capped = runAsOcSource("two-at-a-time", () => Promise.all(Array.from({ length: 40 }, () => oc.listActiveSessionIds())), { cap: 2 });
+    await waitUntil(() => seen.held() === 2 && ocSourceWaiting() === 38, "the cap of 2 to be full and the other 38 to wait");
+    await seen.settle(capped);
+    assert.equal(seen.arrived, 40);
     assert.equal(seen.peak, 2);
     seen.peak = 0;
-    await runAsOcSource("uncapped", () => Promise.all(Array.from({ length: 40 }, () => oc.listActiveSessionIds())));
+    const uncapped = runAsOcSource("uncapped", () => Promise.all(Array.from({ length: 40 }, () => oc.listActiveSessionIds())));
+    await waitUntil(() => seen.held() === 40, "all 40 uncapped requests to be in flight at once");
+    await seen.settle(uncapped);
     assert.equal(seen.peak, 40, "no cap: as before");
     assert.ok(ocSourceStats().some((s) => s.label === "uncapped" && s.cap === null));
   } finally {
@@ -90,25 +133,23 @@ test("a poller can set its own cap, and a source without a cap is counted but no
 test("a burst from one poller never queues in the main pool: its own queue holds the rest", async () => {
   const srv = await holdingServer();
   oc._setApiBase(srv.base);
+  let watch;
   try {
     let queuedPeak = 0;
-    const watch = setInterval(() => (queuedPeak = Math.max(queuedPeak, oc.mainPoolQueued())), 2);
+    watch = setInterval(() => (queuedPeak = Math.max(queuedPeak, oc.mainPoolQueued())), 2);
     const burst = runAsOcSource("burst-test", () => Promise.all(Array.from({ length: 300 }, () => oc.listActiveSessionIds().catch(() => "failed"))), { cap: 3 });
-    await sleep(150);
+    await waitUntil(() => srv.held() === 3 && ocSourceWaiting() === 297, "opencode to hold the cap's 3 and the other 297 to wait in the poller's queue");
     assert.equal(srv.held(), 3, "opencode sees exactly the cap");
     assert.equal(oc.mainPoolQueued(), 0, "nothing waits in the main pool");
     assert.equal(ocSourceWaiting(), 297, "the rest wait in the poller's own queue");
     // work it off: each release frees the next ones
-    for (let i = 0; i < 400 && srv.held() + ocSourceWaiting() > 0; i++) {
-      srv.release();
-      await sleep(3);
-    }
-    await burst;
+    await releaseUntilSettled(burst, srv.release);
     clearInterval(watch);
     assert.equal(queuedPeak, 0, "the main pool never had a queue");
     assert.ok(srv.peak() <= 3, `opencode never saw more than 3 at once (saw ${srv.peak()})`);
     assert.equal(ocSourceWaiting(), 0);
   } finally {
+    clearInterval(watch); // also when an assert failed: a live interval would keep the test process from exiting
     oc._setApiBase(null);
     await srv.close();
   }
@@ -153,16 +194,20 @@ test("every request is counted under its source in the minute's latency line", a
 });
 
 test("the rpc dispatcher counts a channel under its name and caps the app's start-up fan-out (`background: true`) at a few reads", async () => {
-  const seen = countingTransport();
+  const seen = gatedTransport();
   try {
     const handlers = {
       "opencode:permissions": async () => Promise.all(Array.from({ length: 60 }, () => oc.listActiveSessionIds())),
       "opencode:sessions": async () => Promise.all(Array.from({ length: 60 }, () => oc.listActiveSessionIds())),
     };
-    await dispatch(handlers, "opencode:permissions", ["ses_1", { background: true }]);
+    const fanOut = dispatch(handlers, "opencode:permissions", ["ses_1", { background: true }]);
+    await waitUntil(() => seen.held() === 4 && ocSourceWaiting() === 56, "the start-up fan-out's 4 reads to be in flight and the other 56 to wait");
+    await seen.settle(fanOut);
     assert.equal(seen.peak, 4, "the start-up fan-out has 4 reads in flight at most");
     seen.peak = 0;
-    await dispatch(handlers, "opencode:sessions", []);
+    const own = dispatch(handlers, "opencode:sessions", []);
+    await waitUntil(() => seen.held() === 60, "a person's own list read to have all 60 reads in flight at once");
+    await seen.settle(own);
     assert.equal(seen.peak, 60, "a person's own list read is not held back");
     assert.ok(ocSourceStats().some((s) => s.label === "rpc:opencode:sessions"));
   } finally {
@@ -231,10 +276,12 @@ test("status reconcile: a periodic pass over 100 active sessions reads the asks 
 });
 
 test("a source keeps the cap it was created with: a later call under the same label neither lifts nor lowers it", async () => {
-  const seen = countingTransport();
+  const seen = gatedTransport();
   try {
-    await runAsOcSource("keeps-its-cap", () => oc.listActiveSessionIds(), { cap: 2 });
-    await runAsOcSource("keeps-its-cap", () => Promise.all(Array.from({ length: 30 }, () => oc.listActiveSessionIds())), { cap: null });
+    await seen.settle(runAsOcSource("keeps-its-cap", () => oc.listActiveSessionIds(), { cap: 2 }));
+    const second = runAsOcSource("keeps-its-cap", () => Promise.all(Array.from({ length: 30 }, () => oc.listActiveSessionIds())), { cap: null });
+    await waitUntil(() => seen.held() === 2 && ocSourceWaiting() === 28, "the kept cap of 2 to be full and the other 28 to wait");
+    await seen.settle(second);
     assert.equal(seen.peak, 2, "the second call did not lift the cap");
     assert.equal(ocSourceStats().find((s) => s.label === "keeps-its-cap").cap, 2);
   } finally {
@@ -256,20 +303,16 @@ test("a person's ask read is let through at once during a capped start-up flood 
       "opencode:permissions": async (_sid, opts) => Promise.all(Array.from({ length: opts?.background ? 300 : 1 }, () => oc.listActiveSessionIds())),
     };
     const flood = dispatch(handlers, "opencode:permissions", ["ses_1", { background: true }]);
-    await sleep(30);
+    await waitUntil(() => held.length === 4 && ocSourceWaiting() === 296, "the flood's 4 to be in flight and the other 296 to wait");
     assert.equal(held.length, 4, "the flood has exactly 4 in flight");
     assert.equal(ocSourceWaiting(), 296);
     const person = dispatch(handlers, "opencode:permissions", ["ses_1"]);
-    await sleep(30);
+    await waitUntil(() => held.length === 5, "the person's read to reach opencode beside the flood's 4");
     assert.equal(held.length, 5, "the person's read reached opencode at once, beside the flood's 4");
     held.shift()(); // anyone's request answering must not change who is capped
     assert.equal(ocSourceStats().find((s) => s.label === "rpc:opencode:permissions:background").cap, 4);
     assert.equal(ocSourceStats().find((s) => s.label === "rpc:opencode:permissions").cap, null);
-    for (let i = 0; i < 2000 && (held.length > 0 || ocSourceWaiting() > 0); i++) {
-      held.splice(0).forEach((release) => release());
-      await sleep(1);
-    }
-    await Promise.all([flood, person]);
+    await releaseUntilSettled(Promise.all([flood, person]), () => held.splice(0).forEach((release) => release()));
     assert.ok(peak <= 5, `never more than the flood's 4 plus the person's 1 (saw ${peak})`);
   } finally {
     held.splice(0).forEach((release) => release());
