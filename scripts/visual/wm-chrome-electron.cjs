@@ -117,10 +117,20 @@ const PAGES = {
   home: { bar: '[data-screen="wm-home"] > .wm-top', scroll: '[data-screen="wm-home"] > .wm-scroll', heading: '[data-screen="wm-home"] .wm-page h1' },
   project: { bar: '[data-testid="wm-project-bar"]', scroll: '[data-screen="wm-project"] > .wm-scroll', heading: '[data-screen="wm-project"] .wm-page h1' },
 };
+/** resolves when `cond` (a JS expression) is true; fails loudly, with a screenshot and what is on screen, after `ms` (a wait with no end would hang the whole run) */
+async function waitFor(ctx, cond, what, ms = 10000) {
+  const ok = await ctx.js(`new Promise((ok) => { const end = Date.now() + ${ms}; const t = setInterval(() => { if (${cond}) { clearInterval(t); ok(true); } else if (Date.now() > end) { clearInterval(t); ok(false); } }, 50); })`);
+  if (!ok) {
+    await ctx.save(`stuck-${what.replace(/\W+/g, "-")}`);
+    const seen = await ctx.js(`document.body.innerText.slice(0, 300)`);
+    throw new Error(`timed out waiting for ${what}; on screen: ${JSON.stringify(seen)}`);
+  }
+}
 async function openProject(ctx) {
   await openHome(ctx);
+  await waitFor(ctx, `document.querySelector('[data-testid="wm-project-card"]')`, "Home's project cards");
   await ctx.click('[data-testid="wm-project-card"]');
-  await ctx.js(`new Promise((ok) => { const t = setInterval(() => { if (document.querySelector('[data-testid="wm-project-bar"]') && document.querySelector('[data-screen="wm-project"] .wm-page h1')) { clearInterval(t); ok(); } }, 50); })`);
+  await waitFor(ctx, `document.querySelector('[data-testid="wm-project-bar"]') && document.querySelector('[data-screen="wm-project"] .wm-page h1')`, "the project page");
   await sleep(700);
 }
 async function openHome(ctx) {
