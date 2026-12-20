@@ -83,7 +83,7 @@ const SHOTS = [
     open: async (p) => {
       await ready(p);
       await setText(p, 'textarea[name="prompt"]', "");
-      await p.locator('input[name="repeat"][value="custom"]').check({ force: true });
+      await p.locator(".wm-segr label", { hasText: "Custom" }).click();
       await setText(p, 'input[name="cron"]', "0 9 * *");
       await save(p);
       await p.waitForSelector('[aria-invalid="true"]');

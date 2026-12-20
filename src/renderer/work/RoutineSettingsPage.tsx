@@ -299,7 +299,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
   const repeatShown = showErr("repeat");
 
   const barMessage =
-    save.state === "saving" ? "Saving…" : save.state === "failed" ? `Couldn’t save: ${save.message}. Your changes are still here.` : invalid ? `Fix the ${markedCount === 1 ? "thing" : `${markedCount} things`} marked above to save.` : `Unsaved: ${listWords(changed.map(labelOf))}`;
+    save.state === "saving" ? "Saving…" : save.state === "failed" ? `Couldn’t save: ${save.message.replace(/[.\s]+$/, "")}. Your changes are still here.` : invalid ? `Fix the ${markedCount === 1 ? "thing" : `${markedCount} things`} marked above to save.` : `Unsaved: ${listWords(changed.map(labelOf))}`;
 
   return (
     <div className="wm-screen wm-rs" data-screen="wm-routine-settings">

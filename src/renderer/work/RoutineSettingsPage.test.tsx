@@ -255,6 +255,13 @@ describe("saving", () => {
     expect(toasts()).toContain("Saved. Applies from the next run.");
   });
 
+  it("a reason that ends with a full stop does not double it", async () => {
+    await open({ update: () => Promise.reject(new Error("The box didn’t answer.")) });
+    type(prompt(), "Changed");
+    await press(button("Save changes"));
+    expect(bar()!.textContent).toContain("Couldn’t save: The box didn’t answer. Your changes are still here.");
+  });
+
   it("an edit after a failed save clears the failure (what you see is what Save will send)", async () => {
     await open({ update: () => Promise.reject(new Error("boom")) });
     type(prompt(), "Changed");
