@@ -1,11 +1,12 @@
 // The box side of a page artifact: what the frame is served (the widget CSP, only to a frame or an authenticated client, with the link script) and what is read from the document at store time.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PAGE_ROUTE_PREFIX, LINK_SCRIPT, createPageStore, createPageView, feedbackSpots, genPageId, isValidPageId, withLinkScript } from "./pageStore.mjs";
 import { WIDGET_CSP } from "../widgets.mjs";
+import { isExemptPath } from "../auth.mjs";
 
 const rig = () => {
   const dir = mkdtempSync(join(tmpdir(), "pages-"));
@@ -165,4 +166,14 @@ test("reading the tags of a hostile 5 MB document is linear enough: unterminated
     feedbackSpots(doc);
     assert.ok(Date.now() - t0 < 1500, `took ${Date.now() - t0} ms`);
   }
+});
+
+test("the page route is not auth-exempt (its own handler decides who may read) and the server answers it before the auth gate, which a frame can't pass", () => {
+  assert.equal(isExemptPath(`${PAGE_ROUTE_PREFIX}${genPageId()}`), false);
+  assert.equal(isExemptPath("/widgets/x"), true, "(the widgets' own exemption is as it was)");
+  const server = readFileSync(new URL("../index.mjs", import.meta.url), "utf8");
+  const route = server.indexOf("path.startsWith(PAGE_ROUTE_PREFIX)");
+  const gate = server.indexOf("// ---------- Auth gate ----------");
+  assert.ok(route > 0 && gate > route, "the /artifact-pages route is handled before the auth gate");
+  assert.match(server.slice(route, gate), /artifactPageView\(req, res, path\)/);
 });
