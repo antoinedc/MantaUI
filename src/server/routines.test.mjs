@@ -4009,3 +4009,88 @@ test("watch: a failed run still follows the notify setting (the quiet rule is ab
   await w.endJob(run.id, { status: "failed", error: "boom" });
   assert.deepEqual(w.notes.map((n) => n.title), ["Digest · failed"]);
 });
+
+test("watch: the run prompt says the routine is a watch and explains escalate; a digest's prompt has none of it", () => {
+  const run = { seq: 3, trigger: "scheduled", queuedAt: at(9, 0), startedAt: at(9, 0), unreadPrompt: "" };
+  const watch = buildRunPrompt({ name: "Canary", prompt: "Escalate if errors exceed 2%; conclude after 7 days.", reportKind: "watch", openItems: [] }, "", run);
+  assert.match(watch, /## This routine is a watch/);
+  assert.match(watch, /NOT shown your report unless you escalate/);
+  assert.match(watch, /"threshold" when a limit/);
+  assert.match(watch, /"conclusion"\nwhen the end condition/);
+  assert.match(watch, /Without `escalate` your report is only kept in the routine's history/);
+  assert.match(watch, /- escalate: "threshold" or "conclusion" ONLY when/);
+  const digest = buildRunPrompt({ name: "Pulse", prompt: "Summarize.", reportKind: "digest", openItems: [] }, "", run);
+  assert.doesNotMatch(digest, /This routine is a watch|escalate/);
+  assert.doesNotMatch(buildRunPrompt({ name: "Old", prompt: "Summarize.", openItems: [] }, "", run), /escalate/);
+});
+
+test("watch: the 'your report replaces these' wording of the unread block is right for a watch (only if it escalates) and unchanged for a digest", () => {
+  const unread = [{ id: "r1", seq: 1, status: "done", endedAt: at(9, 0), report: { outcome: "findings", title: "Over the line", summary: "s", body: "b" }, reportRev: 1 }];
+  const digest = buildUnreadBlock(unread).text;
+  assert.match(digest, /Your report REPLACES these: the user will read only yours\./);
+  const watch = buildUnreadBlock(unread, { watch: true }).text;
+  assert.doesNotMatch(watch, /Your report REPLACES these/);
+  assert.match(watch, /If you escalate .* your report REPLACES these: the user will read only yours/);
+  assert.match(watch, /If you do not escalate, these stay unread for the user/);
+  assert.deepEqual(buildUnreadBlock(unread, { watch: true }).entries, buildUnreadBlock(unread).entries);
+});
+
+test("watch: a quiet run replaces no unread report (they stay unread); an escalated one does", async () => {
+  for (const [escalate, replaced] of [[undefined, false], ["threshold", true]]) {
+    const { w, r, run } = await jobRun({ kind: "watch", rollUp: true }, { delivery: true });
+    await w.report(run.sessionID, { escalate });
+    await w.endJob(run.id);
+    const second = await nextJobRun(w, r);
+    assert.equal(second.unreadAtStart.length, 1, "it was handed the unread report");
+    assert.match(second.unreadPrompt, /This routine is a watch/);
+    await w.report(second.sessionID, { ...(escalate ? { escalate } : {}) });
+    await w.endJob(second.id);
+    assert.equal(w.run(run.id).readAt === null, !replaced, `escalate ${escalate}: the first report is ${replaced ? "replaced" : "still unread"}`);
+    assert.equal(w.run(second.id).folds.length, replaced ? 1 : 0);
+  }
+});
+
+test("watch: a quiet run posts no findings card in the project chat and leaves the open problems alone; an escalated one posts as a digest's does; a digest still posts", async () => {
+  const quiet = await jobRun({ kind: "watch" }, { delivery: true });
+  const q = await endWithItems(quiet.w, quiet.run, [item("a")]);
+  assert.deepEqual(q.verdict, { post: false });
+  assert.deepEqual(quiet.w.run(quiet.run.id).delivery, { post: false, newItems: [], stillOpen: 0 });
+  assert.equal(quiet.w.run(quiet.run.id).sent?.length ?? 0, 0);
+  assert.deepEqual(quiet.w.routine(quiet.r.id).openItems ?? [], [], "what the chat was told is untouched");
+  const escalated = await jobRun({ kind: "watch" }, { delivery: true });
+  await escalated.w.report(escalated.run.sessionID, { items: [item("a")], escalate: "threshold" });
+  const job = await escalated.w.endJob(escalated.run.id);
+  assert.equal((await escalated.w.engine.routineResult({ ...job })).post, true);
+  const digest = await jobRun({ kind: "digest" }, { delivery: true });
+  assert.equal((await endWithItems(digest.w, digest.run, [item("a")])).verdict.post, true);
+});
+
+test("watch: a failed run and one that needs you are unchanged", async () => {
+  const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
+  const job = await w.endJob(run.id, { status: "failed", error: "boom" });
+  assert.deepEqual(await w.engine.routineResult({ ...job }), { post: false });
+  assert.deepEqual(w.notes.map((n) => n.title), ["Digest · failed"]);
+});
+
+test("watch: a done run whose task ended needing a decision is not quiet: card, Ready artifact and ping as a digest's would", async () => {
+  for (const outcome of ["findings", "nothing"]) {
+    const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
+    await w.report(run.sessionID, { outcome, items: undefined });
+    const job = await w.endJob(run.id, { endedBlocked: true });
+    assert.equal((await w.engine.routineResult({ ...job })).post, true, `${outcome}: the card posts`);
+    if (outcome === "findings") {
+      assert.deepEqual(w.delivered.map((d) => [d.runId, d.ping]), [[run.id, true]], "Ready, with its ping");
+      assert.deepEqual(w.notes, [], "the artifact is the ping");
+    }
+  }
+  // with notify "always" the blocked run's own notification is not silenced either (a nothing report: no artifact, so the routine pings)
+  const { w, run } = await jobRun({ kind: "watch", notify: "always" }, { delivery: true });
+  await w.report(run.sessionID, { outcome: "nothing", items: undefined });
+  await w.endJob(run.id, { endedBlocked: true });
+  assert.deepEqual(w.notes.map((n) => n.title), ["Digest · nothing new"]);
+  const quiet = await jobRun({ kind: "watch", notify: "always" }, { delivery: true });
+  await quiet.w.report(quiet.run.sessionID, { outcome: "nothing", items: undefined });
+  await quiet.w.endJob(quiet.run.id);
+  assert.deepEqual(quiet.w.notes, [], "the same run, not blocked: silent");
+  assert.equal("endedBlocked" in runWire(w.run(run.id)), false, "kept server-only");
+});

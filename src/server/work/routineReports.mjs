@@ -38,8 +38,11 @@ export const escalationOf = (run) => {
   return e === "threshold" || e === "conclusion" ? e : null;
 };
 
-/** A run of a watch (a check that informs a later decision) that didn't escalate: it stays in the routine's history, never Ready and never a ping. */
-export const isQuietWatchRun = (run, routine) => routine?.reportKind === "watch" && escalationOf(run) === null;
+/**
+ * A run of a watch (a check that informs a later decision) that didn't escalate: it stays in the routine's history, never Ready, no ping, no card in the project chat.
+ * Not one whose task ended needing a decision (`endedBlocked`): that has to reach the person, as a digest's would.
+ */
+export const isQuietWatchRun = (run, routine) => routine?.reportKind === "watch" && escalationOf(run) === null && run?.endedBlocked !== true;
 
 /** Does this run's report become an artifact? A reason (the tests and the replay read it) when not. `routine` is the stored routine; without one the run is judged as a digest's. */
 export function artifactVerdict(run, routine) {

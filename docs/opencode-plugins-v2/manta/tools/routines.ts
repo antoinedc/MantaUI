@@ -15,8 +15,9 @@ const ROLL_UP_HELP =
 const KIND_HELP =
   "What the routine is for. 'digest': a recurring report the user asked to read (a daily pulse, a quality digest); every report with findings reaches the user's Ready list. " +
   "'watch': a check that informs a later decision (a shadow or canary period, 'check again in a week'); its runs stay in the routine's history and reach Ready only when " +
-  "a run reports that it tripped its threshold or reached its conclusion (routine_report `escalate`). Who creates the routine does not decide this, its purpose does: " +
-  "choose it every time. Omitted, it defaults to 'digest'.";
+  "a run reports that it tripped its threshold or reached its conclusion (routine_report `escalate`). For a watch, write into the routine's `prompt` the threshold that should reach " +
+  "the user and the end condition (when the watch is over): each run is told it is a watch, but only your prompt says when to escalate. " +
+  "Who creates the routine does not decide this, its purpose does: choose it every time. Omitted, it defaults to 'digest'.";
 
 const ESCALATE_HELP =
   "Only for a routine of kind 'watch': say that this run should reach the user. 'threshold': a limit you were told to watch was crossed (act now). " +
@@ -55,8 +56,8 @@ export const tools: ToolDef[] = [
       "finds the user's last report still unread receives it and writes one up-to-date report that",
       "replaces it. Always choose `kind`: 'digest' for a recurring report the user asked to read;",
       "'watch' for a check that informs a later decision (a shadow or canary period, 'check again in",
-      "a week'), whose runs reach the user only when one trips a threshold or reaches its conclusion.",
-      "If you omit it the routine is a digest.",
+      "a week'), whose runs reach the user only when one trips a threshold or reaches its conclusion;",
+      "for a watch, write the threshold and the end condition into `prompt`. If you omit it the routine is a digest.",
     ].join(" "),
     input: input(
       {
