@@ -417,7 +417,7 @@ describe("Overview", () => {
       await open({ workItem: () => Promise.resolve(itemData({ runs: [], header: { pill: "running" } })) });
       await press(rows("now")[0].querySelector("button")!);
       await h!.flush();
-      expect([...panel().querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]); // nothing else is drawn
+      expect([...panel().querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Expand", "Close"]); // the panel's own two buttons; no action is drawn
       act(() => panel().close());
       h!.unmount();
       await open();

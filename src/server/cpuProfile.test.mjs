@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, open, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_LIMITS, estimateStartCostMs, formatProfileLine, mayProfile, resolveProfileDir, summarizeProfile, writeProfile } from "./cpuProfile.mjs";
+import { DEFAULT_LIMITS, estimateStartCostMs, formatCaptureLine, formatProfileLine, listProfiles, mayProfile, resolveProfileDir, summarizeProfile, writeProfile } from "./cpuProfile.mjs";
 
 const tmp = () => mkdtemp(join(tmpdir(), "cpuprofile-"));
 const GB = 1024 ** 3;
@@ -60,36 +60,29 @@ test("estimateStartCostMs: the main thread's own cost is ack minus V8's startTim
   assert.equal(estimateStartCostMs({ postedNs: ms(1000), ackNs: ms(2300), startTimeUs: undefined }), 1300);
 });
 
-test("mayProfile: yes with room; no inside the cooldown (also for an attempt that wrote nothing); no past the daily cap; no without room", async () => {
+test("the limits are the owner's: nothing about how often, 64 MiB a file, 512 MiB in total, 5 GiB free", () => {
+  assert.deepEqual({ ...DEFAULT_LIMITS }, { maxBytes: 64 * 1024 ** 2, maxTotalBytes: 512 * 1024 ** 2, minFreeBytes: 5 * GB });
+});
+
+test("mayProfile: yes with room, however many profiles there already are or how recent; no without room", async () => {
   const dir = await tmp();
   const now = Date.now();
-  assert.deepEqual(await mayProfile({ dir, now, limits: DEFAULT_LIMITS, statfsFn: roomy }), { ok: true });
+  assert.deepEqual(await mayProfile({ dir, limits: DEFAULT_LIMITS, statfsFn: roomy }), { ok: true });
   assert.equal((await stat(dir)).mode & 0o777, 0o700);
 
-  assert.equal((await mayProfile({ dir, now, lastAttemptAt: now - 60_000, limits: DEFAULT_LIMITS, statfsFn: roomy })).reason, "cooldown");
-
-  // a file from 10 minutes ago is inside the 30-minute cooldown
-  const recent = join(dir, "cpu-20261217T100000Z-5000ms.cpuprofile");
-  await writeFile(recent, "{}");
-  await utimes(recent, new Date(now - 10 * 60_000), new Date(now - 10 * 60_000));
-  assert.equal((await mayProfile({ dir, now, limits: DEFAULT_LIMITS, statfsFn: roomy })).reason, "cooldown");
-
-  // twelve files spread over the last day: the cooldown is over, the daily cap is not
-  for (let i = 0; i < 12; i++) {
-    const f = join(dir, `cpu-20261217T${10 + i}0000Z-5000ms.cpuprofile`);
+  // thirty files from the last hour (the old cooldown and daily cap would both have said no)
+  for (let i = 0; i < 30; i++) {
+    const f = join(dir, `cpu-20261217T10${String(i).padStart(2, "0")}00Z-5000ms.cpuprofile`);
     await writeFile(f, "{}");
-    const t = new Date(now - (1 + i) * 3600_000);
-    await utimes(f, t, t);
+    await utimes(f, new Date(now - i * 60_000), new Date(now - i * 60_000));
   }
-  await utimes(recent, new Date(now - 2 * 3600_000), new Date(now - 2 * 3600_000));
-  const capped = await mayProfile({ dir, now, limits: DEFAULT_LIMITS, statfsFn: roomy });
-  assert.equal(capped.reason, "daily-cap");
+  assert.deepEqual(await mayProfile({ dir, limits: DEFAULT_LIMITS, statfsFn: roomy }), { ok: true });
 
   const dir2 = await tmp();
-  const noRoom = await mayProfile({ dir: dir2, now, limits: DEFAULT_LIMITS, statfsFn: async () => ({ bavail: 3 * GB, bsize: 1 }) });
+  const noRoom = await mayProfile({ dir: dir2, limits: DEFAULT_LIMITS, statfsFn: async () => ({ bavail: 3 * GB, bsize: 1 }) });
   assert.equal(noRoom.reason, "no-room");
   assert.match(noRoom.detail, /free 3072MB/);
-  assert.equal((await mayProfile({ dir: dir2, now, limits: DEFAULT_LIMITS, statfsFn: async () => { throw new Error("EIO"); } })).reason, "no-room");
+  assert.equal((await mayProfile({ dir: dir2, limits: DEFAULT_LIMITS, statfsFn: async () => { throw new Error("EIO"); } })).reason, "no-room");
 });
 
 test("mayProfile: a directory that cannot be created is 'unusable', never a throw", async () => {
@@ -118,22 +111,76 @@ test("writeProfile: a profile over the size cap is not written", async () => {
   assert.deepEqual(await readdir(dir), []);
 });
 
-test("writeProfile: keeps only the newest `keep` profiles and deletes a stray temp file", async () => {
+test("writeProfile: 600 files of 1 MiB are trimmed to at most 512 MiB, the oldest first, the new profile and the newest old ones kept; a stray temp file and a folder are handled", async () => {
   const dir = await tmp();
   const now = Date.now();
-  for (let i = 0; i < 4; i++) {
-    const f = join(dir, `cpu-2026121${i}T100000Z-4000ms.cpuprofile`);
-    await writeFile(f, "{}");
-    await utimes(f, new Date(now - (10 - i) * 86400_000), new Date(now - (10 - i) * 86400_000));
+  const MiB = 1024 ** 2;
+  const names = [];
+  for (let i = 0; i < 600; i++) {
+    const name = `cpu-20261101T${String(Math.floor(i / 60)).padStart(2, "0")}${String(i % 60).padStart(2, "0")}00Z-4000ms.cpuprofile`;
+    const f = join(dir, name);
+    const fh = await open(f, "w");
+    await fh.truncate(MiB); // sparse: reads as 1 MiB, takes no disk
+    await fh.close();
+    const t = new Date(now - (1000 - i) * 60_000); // i = 599 is the newest
+    await utimes(f, t, t);
+    names.push(name);
   }
   await writeFile(join(dir, "cpu-20261201T100000Z-4000ms.cpuprofile.tmp"), "partial");
   await mkdir(join(dir, "keepme"));
-  const r = await writeProfile({ dir, profile: PROFILE, blockedMs: 4000, now, limits: { ...limits, keep: 2 } });
-  const left = (await readdir(dir)).sort();
-  assert.equal(r.removed.length, 3);
-  assert.equal(left.length, 3);
-  assert.ok(left.includes("cpu-20261213T100000Z-4000ms.cpuprofile"), "the newest old file is kept");
-  assert.ok(left.includes("keepme"), "a folder that is not a profile is left alone");
-  assert.ok(left.some((n) => n === r.file.split("/").pop()), "the new profile is kept");
-  assert.equal(left.some((n) => n.endsWith(".tmp")), false);
+  const r = await writeProfile({ dir, profile: PROFILE, blockedMs: 4000, now, limits: DEFAULT_LIMITS });
+  const left = await listProfiles(dir);
+  const total = left.reduce((sum, f) => sum + f.size, 0);
+  assert.ok(total <= 512 * MiB, `total ${total}`);
+  assert.equal(left.length, 512, "the new profile + the 511 newest of the old ones");
+  assert.equal(r.removed.length, 600 - 511);
+  assert.ok(left.some((f) => r.file.endsWith(f.name)), "the new profile is kept");
+  assert.ok(left.some((f) => f.name === names[599]), "the newest old file is kept");
+  assert.equal(left.some((f) => f.name === names[0]), false, "the oldest is gone");
+  assert.equal(left.some((f) => f.name === names[88]), false, "the 89th oldest is gone");
+  assert.ok(left.some((f) => f.name === names[89]), "the 90th oldest is the oldest kept");
+  const rest = await readdir(dir);
+  assert.ok(rest.includes("keepme"), "a folder that is not a profile is left alone");
+  assert.equal(rest.some((n) => n.endsWith(".tmp")), false);
+});
+
+test("writeProfile: many small profiles are never dropped for their count, and a profile alone over the total is still kept", async () => {
+  const dir = await tmp();
+  const now = Date.now();
+  for (let i = 0; i < 60; i++) {
+    const f = join(dir, `cpu-20261110T10${String(i).padStart(2, "0")}00Z-4000ms.cpuprofile`);
+    await writeFile(f, "{}");
+    await utimes(f, new Date(now - (100 - i) * 60_000), new Date(now - (100 - i) * 60_000));
+  }
+  const r = await writeProfile({ dir, profile: PROFILE, blockedMs: 4000, now, limits });
+  assert.equal(r.removed.length, 0);
+  assert.equal((await readdir(dir)).length, 61);
+  const tiny = await tmp();
+  const r2 = await writeProfile({ dir: tiny, profile: PROFILE, blockedMs: 4000, now, limits: { ...limits, maxTotalBytes: 10 } });
+  assert.ok(r2.file, "the newest profile always stays");
+});
+
+test("listProfiles: newest first with name, size and ISO time; a missing directory is empty; other files are not listed", async () => {
+  const dir = await tmp();
+  assert.deepEqual(await listProfiles(join(dir, "nope")), []);
+  const old = join(dir, "cpu-20261101T000000Z-4000ms.cpuprofile");
+  const fresh = join(dir, "cpu-20261102T000000Z-5000ms.cpuprofile");
+  await writeFile(old, "{}");
+  await writeFile(fresh, "{ }");
+  await writeFile(join(dir, "notes.txt"), "x");
+  await utimes(old, new Date("2026-11-01T00:00:00Z"), new Date("2026-11-01T00:00:00Z"));
+  await utimes(fresh, new Date("2026-11-02T00:00:00Z"), new Date("2026-11-02T00:00:00Z"));
+  assert.deepEqual(await listProfiles(dir), [
+    { name: "cpu-20261102T000000Z-5000ms.cpuprofile", size: 3, mtime: "2026-11-02T00:00:00.000Z" },
+    { name: "cpu-20261101T000000Z-4000ms.cpuprofile", size: 2, mtime: "2026-11-01T00:00:00.000Z" },
+  ]);
+});
+
+test("formatCaptureLine: seconds, interval, top functions, file or why, and the freezes seen during it", () => {
+  const summary = summarizeProfile(PROFILE, 10);
+  assert.equal(
+    formatCaptureLine({ seconds: 60, intervalUs: 1000, startCostMs: 1500, summary, file: "/d/cpu-x.cpuprofile", bytes: 2048, freezes: [2300, 4100] }),
+    "[cpu-profile] capture 60s at 1000µs (starting the profiler cost 1500ms); sampled 0.0s (4 samples, 33% idle); top self time: sweepEverything server/delegate.mjs:42 66.7% | (idle) 33.3%; file=/d/cpu-x.cpuprofile (2KB); 2 freezes during the capture (2.3s, 4.1s)",
+  );
+  assert.match(formatCaptureLine({ seconds: 1, intervalUs: 250, summary, file: null, bytes: 0, why: "no room", freezes: [] }), /file=not written \(no room\); no freeze during the capture$/);
 });

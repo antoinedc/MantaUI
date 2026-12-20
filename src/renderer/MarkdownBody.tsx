@@ -498,7 +498,7 @@ const PRISM_SUPPORTED: ReadonlySet<string> = new Set<Language>([
 const CODEBLOCK_MAX_CHARS = 30_000;
 const CODEBLOCK_MAX_LINES = 2_000;
 
-export const CodeBlock = memo(function CodeBlock({ lang, body }: { lang?: string; body: string }) {
+export const CodeBlock = memo(function CodeBlock({ lang, body, wrap = false }: { lang?: string; body: string; /** Long lines wrap inside the block instead of scrolling sideways (a prose file read in a column). */ wrap?: boolean }) {
   // Trim a single trailing newline that almost always precedes the closing fence.
   const cleaned = body.replace(/\n$/, "");
   const normalized = (lang ?? "").toLowerCase();
@@ -536,7 +536,7 @@ export const CodeBlock = memo(function CodeBlock({ lang, body }: { lang?: string
       />
       {tooLarge ? (
         <pre
-          className="px-2 py-2 pr-8 text-code font-mono overflow-x-auto max-w-full whitespace-pre"
+          className={`px-2 py-2 pr-8 text-code font-mono overflow-x-auto max-w-full ${wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}
           style={{ background: "transparent" }}
         >
           <code>{cleaned}</code>
@@ -549,7 +549,7 @@ export const CodeBlock = memo(function CodeBlock({ lang, body }: { lang?: string
         >
           {({ tokens, getLineProps, getTokenProps }) => (
             <pre
-              className="px-2 py-2 pr-8 text-code font-mono overflow-x-auto max-w-full whitespace-pre"
+              className={`px-2 py-2 pr-8 text-code font-mono overflow-x-auto max-w-full ${wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}
               // The Prism theme's default bg would override bg-bg-soft — disable
               // it in both themes so the card surface shows through.
               style={{ background: "transparent" }}

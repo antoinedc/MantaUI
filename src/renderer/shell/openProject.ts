@@ -34,17 +34,29 @@ export function projectWindowIsActive(slug: string): boolean {
 /** The project whose conversation was last opened from the new shell. */
 export const useOpenedProject = (): OpenedProject => useSyncExternalStore(subscribe, () => opened, () => null);
 
-export async function openProject(slug: string): Promise<void> {
+/**
+ * Open the project's conversation window. `isCurrent` says whether the request is still the person's latest: it is asked when the box has answered and again just before the window is selected, and a
+ * request that is no longer current selects nothing, remembers nothing and answers false (so a slow answer can't pull the person back from where they went since). True: the window is selected.
+ */
+export async function openProject(slug: string, isCurrent: () => boolean = () => true): Promise<boolean> {
   const r = await window.api.agentsOpenProjectChat({ project: slug });
+  if (!isCurrent()) return false;
   const before = opened;
-  opened = { slug, tmuxSession: r.tmuxSession, windowIndex: r.windowIndex };
+  const mine: OpenedProject = { slug, tmuxSession: r.tmuxSession, windowIndex: r.windowIndex };
+  opened = mine;
+  let selected: boolean;
   try {
-    await openChatWindow(r.tmuxSession, r.windowIndex);
+    selected = await openChatWindow(r.tmuxSession, r.windowIndex, isCurrent);
   } catch (e) {
-    opened = before;
+    if (opened === mine) opened = before;
     throw e;
   }
+  if (!selected) {
+    if (opened === mine) opened = before;
+    return false;
+  }
   notify();
+  return true;
 }
 
 /**
