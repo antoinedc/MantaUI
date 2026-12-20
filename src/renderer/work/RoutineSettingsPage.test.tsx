@@ -12,7 +12,7 @@ import { resetPackageAgentsForTest } from "../packageAgents";
 import { runLeave } from "../shell/leaveGuard";
 import { useStore } from "../store";
 import { installDialogPolyfill, installMockApi, mount, resetStore, type Harness } from "../testHarness";
-import { domOf } from "./conversationTestSupport";
+import { buttonNamed, domOf, toastMessages } from "./conversationTestSupport";
 
 const mocks = vi.hoisted(() => ({
   models: {
@@ -57,8 +57,8 @@ const press = async (el: Element | null | undefined) => {
   await act(async () => void (el as HTMLElement).click());
   await h!.flush();
 };
-const button = (name: RegExp | string, scope: ParentNode = h!.container) => [...scope.querySelectorAll<HTMLElement>("button")].find((b) => (typeof name === "string" ? b.textContent?.trim() === name : name.test(b.textContent ?? "")));
-const toasts = () => useStore.getState().appToasts.map((t) => String(t.message));
+const button = (name: RegExp | string, scope: ParentNode = h!.container) => buttonNamed(scope, name);
+const toasts = toastMessages;
 const setNative = (el: HTMLElement, value: string, event: "input" | "change" = "input") => {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
   act(() => {
@@ -296,12 +296,14 @@ describe("what stops a save", () => {
     expect(m.api.calls.routinesUpdate).toBeUndefined();
     expect(prompt().getAttribute("aria-invalid")).toBe("true");
     expect(q('[id$="-perr"]')!.textContent).toMatch(/Write what each run should do/);
-    expect(prompt().getAttribute("aria-describedby")).toContain(q('[id$="-perr"]')!.id);
+    expect(prompt().getAttribute("aria-describedby")).toBe(q('[id$="-perr"]')!.id);
+    expect(q('[id$="-phelp"]')).toBeNull(); // the error takes the help's line: nothing below it moves
     expect(bar()!.textContent).toContain("Fix the thing marked above to save.");
     expect(document.activeElement).toBe(prompt());
     type(prompt(), "Back again");
     expect(prompt().getAttribute("aria-invalid")).toBe("false");
     expect(q('[id$="-perr"]')).toBeNull();
+    expect(q('[id$="-phelp"]')!.textContent).toContain("Every run starts from these words.");
     expect(bar()!.textContent).toContain("Unsaved: Instructions");
   });
 

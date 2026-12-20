@@ -15,14 +15,14 @@
 // "Move back" where the box can), loading and couldn't load are all drawn. The last save of a field wins.
 
 import { ChevronDown } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { Routine, RoutineDetail, RoutineInput, RoutineKind, RoutineNotify } from "../../shared/routines";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { Routine, RoutineInput, RoutineKind, RoutineNotify } from "../../shared/routines";
 import { nowMs } from "../clock";
 import { useModelCatalog } from "../modelCatalog";
 import { ModelMenu } from "../ModelMenu";
 import { useModelsPicker } from "../modelsPicker";
 import { usePackageAgents } from "../packageAgents";
-import { errMessage, routinesToast, runAction, useAlive, useRoutinesRefetch } from "../routinesData";
+import { errMessage, routinesToast, runAction, useAlive } from "../routinesData";
 import { projectLabel, clockHM } from "../routinesView";
 import { setLeaveGuard } from "../shell/leaveGuard";
 import { WmNavButton } from "../shell/WmNarrow";
@@ -50,6 +50,7 @@ import {
   type SettingsValues,
 } from "./routineSettingsView";
 import { cadenceWords, dayLabel } from "./schedulesView";
+import { useRoutineDetail } from "./useRoutineDetail";
 import { catalogueOf, modelText } from "./projectView";
 import { StatusLogo, type LogoState } from "./StatusLogo";
 
@@ -120,8 +121,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
   menuOpen?: boolean;
 }) {
   const alive = useAlive();
-  const [detail, setDetail] = useState<RoutineDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { detail, setDetail, error, load } = useRoutineDetail(routineId);
   const [edits, setEdits] = useState<Edits>({});
   const [save, setSave] = useState<Save>({ state: "idle" });
   // a Save pressed with something wrong marks the fields; a field marks itself when it is left (an error is never shown while it is being typed, and goes the moment it is fixed)
@@ -143,20 +143,6 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
   const approved = useModelsPicker(models).delegateGroups;
   const { agents } = usePackageAgents();
 
-  const load = useCallback(async () => {
-    try {
-      const d = await window.api.routinesGet(routineId);
-      if (!alive.current || !d) return;
-      setDetail(d);
-      setError(null);
-    } catch (e) {
-      if (alive.current) setError(errMessage(e));
-    }
-  }, [routineId, alive]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  useRoutinesRefetch(() => void load(), null);
   useEffect(() => title.current?.focus({ preventScroll: true }), []);
 
   const routine = detail?.routine ?? null;
@@ -377,18 +363,20 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                   required
                   disabled={readOnly("prompt")}
                   aria-invalid={promptShown}
-                  aria-describedby={`${id("phelp")}${promptShown ? ` ${id("perr")}` : ""}`}
+                  aria-describedby={promptShown ? id("perr") : id("phelp")}
                   onChange={(e) => setField("prompt", e.target.value)}
                   onBlur={() => markOnBlur("prompt")}
                 />
-                {promptShown && (
+                {/* one line under the field: the error takes the help's place while it is shown, so nothing below it moves (a click on a control further down, the one that left this field, must still land) */}
+                {promptShown ? (
                   <p id={id("perr")} className="wm-ferr">
                     {errors.prompt}
                   </p>
+                ) : (
+                  <p id={id("phelp")} className="wm-help">
+                    Every run starts from these words. Name a skill with <code>$</code> to use it.
+                  </p>
                 )}
-                <p id={id("phelp")} className="wm-help">
-                  Every run starts from these words. Name a skill with <code>$</code> to use it.
-                </p>
               </div>
               <Choices legend="Kind" name="kind" value={now.kind} choices={KIND_CHOICES} disabled={readOnly("kind")} onChange={(v) => setField("kind", v)} />
             </div>
@@ -411,7 +399,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                   <div className="wm-subf">
                     <label>
                       At{" "}
-                      <input className="wm-inp" type="time" name="time" value={r.time} disabled={readOnly("repeat")} aria-invalid={repeatShown} aria-describedby={`${id("next")}${repeatShown ? ` ${id("rerr")}` : ""}`} onChange={(e) => setRepeat({ time: e.target.value })} onBlur={() => markOnBlur("repeat")} />
+                      <input className="wm-inp" type="time" name="time" value={r.time} disabled={readOnly("repeat")} aria-invalid={repeatShown} aria-describedby={repeatShown ? id("rerr") : id("next")} onChange={(e) => setRepeat({ time: e.target.value })} onBlur={() => markOnBlur("repeat")} />
                     </label>
                     {r.kind === "weekly" && (
                       <label>
@@ -446,21 +434,22 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                         autoCapitalize="none"
                         spellCheck={false}
                         aria-invalid={repeatShown}
-                        aria-describedby={`${id("next")}${repeatShown ? ` ${id("rerr")}` : ""}`}
+                        aria-describedby={repeatShown ? id("rerr") : id("next")}
                         onChange={(e) => setRepeat({ cron: e.target.value })}
                         onBlur={() => markOnBlur("repeat")}
                       />
                     </label>
                   </div>
                 )}
-                {repeatShown && (
+                {repeatShown ? (
                   <p id={id("rerr")} className="wm-ferr">
                     {errors.repeat}
                   </p>
+                ) : (
+                  <p id={id("next")} className="wm-help">
+                    {nextWords(cron, t)}
+                  </p>
                 )}
-                <p id={id("next")} className="wm-help">
-                  {nextWords(cron, t)}
-                </p>
               </fieldset>
             </div>
           </section>

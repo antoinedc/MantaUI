@@ -11,7 +11,7 @@ import { pinDemoClock } from "../clock";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { useStore } from "../store";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
-import { domOf } from "./conversationTestSupport";
+import { buttonNamed, domOf, toastMessages } from "./conversationTestSupport";
 
 const mocks = vi.hoisted(() => ({ answer: vi.fn<(action: unknown) => Promise<void>>(), models: { current: [] as Array<{ providerID: string; id: string; name: string }> } }));
 vi.mock("./openNeed", async (importOriginal) => ({ ...(await importOriginal<typeof import("./openNeed")>()), openNeedAction: mocks.answer }));
@@ -45,8 +45,8 @@ const press = async (el: HTMLElement) => {
   await act(async () => void el.click());
   await h!.flush();
 };
-const button = (name: RegExp | string, scope: ParentNode = h!.container) => [...scope.querySelectorAll<HTMLElement>("button")].find((b) => (typeof name === "string" ? b.textContent?.trim() === name : name.test(b.textContent ?? "")));
-const toasts = () => useStore.getState().appToasts.map((t) => `${t.message}`);
+const button = (name: RegExp | string, scope: ParentNode = h!.container) => buttonNamed(scope, name);
+const toasts = toastMessages;
 
 type Opts = { run?: Partial<RoutineRun> & { id?: string }; routine?: Partial<Routine>; prev?: string | null; next?: string | null; get?: () => Promise<unknown>; absent?: string[]; api?: Record<string, unknown> };
 

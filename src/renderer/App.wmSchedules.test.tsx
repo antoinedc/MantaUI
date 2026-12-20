@@ -149,11 +149,16 @@ describe("App — Schedules (P8)", () => {
     expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
   });
 
-  it("Change it… opens the routine's settings page; leaving it with unsaved edits asks first, whoever moves the page (the sidebar too)", async () => {
-    await mountApp();
+  /** The pulse's own page (a chat card's "Open routine"), then Change it…. */
+  const openSettingsFromSchedule = async () => {
     await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "rondapuls" } })));
     await h!.flush();
     await press([...h!.container.querySelectorAll<HTMLElement>(".wm-sched-btns button")].find((b) => /^Change it…/.test(b.textContent ?? ""))!);
+  };
+
+  it("Change it… opens the routine's settings page; leaving it with unsaved edits asks first, whoever moves the page (the sidebar too)", async () => {
+    await mountApp();
+    await openSettingsFromSchedule();
     expect(q('[data-screen="wm-routine-settings"]')).toBeTruthy();
     expect(q('[data-screen="wm-schedule"]')).toBeNull();
     const area = () => q('textarea[name="prompt"]') as HTMLTextAreaElement;
@@ -175,9 +180,7 @@ describe("App — Schedules (P8)", () => {
 
   it("with nothing unsaved the settings page is left without a question", async () => {
     await mountApp();
-    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "rondapuls" } })));
-    await h!.flush();
-    await press([...h!.container.querySelectorAll<HTMLElement>(".wm-sched-btns button")].find((b) => /^Change it…/.test(b.textContent ?? ""))!);
+    await openSettingsFromSchedule();
     await press(rail(/^Home/));
     expect(q("dialog[open]")).toBeNull();
     expect(q('[data-screen="wm-home"]')).toBeTruthy();

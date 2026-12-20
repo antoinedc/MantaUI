@@ -4,15 +4,13 @@
 // The read is `routines:get`, asked again on the box's `routines.updated` hint (no polling). A schedule that runs inside a chat has no switch of its own and no Run now (its page shows its frozen history).
 // The three controls are `ScheduleControls` (shared with the run's report page; Change it… opens the routine's settings page). A run row opens that run's report: the same page with the run selected (`RoutineReportPage`).
 
-import { useCallback, useEffect, useState } from "react";
-import type { RoutineDetail } from "../../shared/routines";
 import { nowMs } from "../clock";
 import { projectLabel } from "../routinesView";
-import { errMessage, useAlive, useRoutinesRefetch } from "../routinesData";
 import { WmNavButton } from "../shell/WmNarrow";
 import { ReadState } from "./ReadState";
 import { ScheduleControls } from "./ScheduleControls";
 import { StatusLogo } from "./StatusLogo";
+import { useRoutineDetail } from "./useRoutineDetail";
 import { cadenceWords, nextRunRow, runRows, tellsYou } from "./schedulesView";
 
 const CAN_PRODUCE: ReadonlyArray<[string, string]> = [
@@ -34,25 +32,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
   onOpenMenu?: () => void;
   menuOpen?: boolean;
 }) {
-  const alive = useAlive();
-  const [detail, setDetail] = useState<RoutineDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const d = await window.api.routinesGet(routineId);
-      if (!alive.current || !d) return;
-      setDetail(d);
-      setError(null);
-    } catch (e) {
-      if (alive.current) setError(errMessage(e));
-    }
-  }, [routineId, alive]);
-  useEffect(() => {
-    setDetail(null);
-    void load();
-  }, [load]);
-  useRoutinesRefetch(() => void load(), null);
+  const { detail, error, load } = useRoutineDetail(routineId);
 
   const top = (name: string | null) => (
     <div className="wm-top">

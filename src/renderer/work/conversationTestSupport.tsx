@@ -8,6 +8,7 @@ import { installMockApi, resetStore, type Harness } from "../testHarness";
 import type { EntryMotionState } from "../chatUtils";
 import type { TranscriptProps } from "../Transcript";
 import { openProject } from "../shell/openProject";
+import { useStore } from "../store";
 import { WORK_READS_CAPABILITY } from "./workModes";
 
 /** What a current box advertises. */
@@ -94,3 +95,11 @@ export function domOf(current: () => Harness | null) {
     press: (el: Element | null) => act(() => (el as HTMLElement).click()),
   };
 }
+
+/** The first button under `scope` named `name`: a string is the whole trimmed text, a regexp a match on it. */
+export function buttonNamed(scope: ParentNode, name: RegExp | string): HTMLElement | undefined {
+  return [...scope.querySelectorAll<HTMLElement>("button")].find((b) => (typeof name === "string" ? b.textContent?.trim() === name : name.test(b.textContent ?? "")));
+}
+
+/** What the app's toasts say, oldest first. */
+export const toastMessages = (): string[] => useStore.getState().appToasts.map((t) => String(t.message));
