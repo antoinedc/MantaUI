@@ -21,6 +21,8 @@ retention short (e.g. 7d, not 90d) and prune old releases, because the
 artifacts — and Actions **cache** is 10 GB/repo. Minutes themselves aren't a
 budget.
 
+**Freestyle VM checks run on CI's toolchain.** `scripts/fs-run-prepare.sh` (sourced by `fs-run.sh` before the job) installs the Node major from `.nvmrc`, runs `npm ci` and installs Pillow, as CI does; the `ci.yml` `setup-node` steps read the same `.nvmrc`. Change the Node major in `.nvmrc` only (the box's vendored Node pin is separate, in `scripts/release/pack.mjs`).
+
 Everything lives in `.github/workflows/ci.yml` as **two** jobs:
 
 | Job | Required? | What |
