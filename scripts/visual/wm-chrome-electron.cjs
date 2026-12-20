@@ -189,15 +189,19 @@ async function pageFade(ctx, scheme, name, page, tag) {
   await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = ""`);
   await sleep(250); // the page has to be painted again before it is sampled
 
-  // 64 px below the bar the page is fully back: the same pixels as with the mask off
+  // 64 px below the bar the page is fully back: the same ink as with the mask off. Antialiasing differs between the two (greyscale under a mask, subpixel without), so the 66 px strip is compared with a strip
+  // 300 px down, where the mask is certainly done, and may differ no more than that one does.
   const below = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 66, width: Math.floor(bar.width) - 14, height: 120 };
+  const far = { ...below, y: Math.floor(bar.bottom) + 300 };
   const masked = await ctx.shot(below);
+  const maskedFar = await ctx.shot(far);
   await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.maskImage = "none"; document.querySelector(${JSON.stringify(p.scroll)}).style.webkitMaskImage = "none"`);
-  await sleep(150);
+  await sleep(250);
   const plain = await ctx.shot(below);
+  const plainFar = await ctx.shot(far);
   const gap = lumaDiff(masked, plain);
-  if (gap.max > 2.5) { fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-masked.png`), masked.png()); fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-plain.png`), plain.png()); }
-  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (same ink as with no mask)`, gap.max <= 2.5, `largest 8x8 block luminance difference ${gap.max.toFixed(1)}, mean ${gap.mean.toFixed(2)}`);
+  const floor = lumaDiff(maskedFar, plainFar);
+  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (no more different from no mask than 300 px down, where the mask is long gone)`, gap.max <= floor.max + 1.5 && gap.mean <= floor.mean * 1.5 + 0.1, `66 px: largest 8x8 block luminance difference ${gap.max.toFixed(1)}, mean ${gap.mean.toFixed(2)}; 300 px: ${floor.max.toFixed(1)}, ${floor.mean.toFixed(2)}`);
   // and inside the band it is partly there (the dissolve is a fade, not a cut)
   const band = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 20, width: Math.floor(bar.width) - 14, height: 30 };
   const plainBand = await ctx.shot(band);
