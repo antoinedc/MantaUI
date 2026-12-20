@@ -204,18 +204,21 @@ through the helper** (`node scripts/bench-spawn-helper.mjs 1.5 40`, run it on a 
 - **One seam, first import of `index.mjs`**: `src/server/spawnSeam.mjs` patches `child_process.spawn` / `execFile` (and counts `exec`) and calls `module.syncBuiltinESMExports()`, so every caller
   (20 modules, simple-git) is covered without edits. It must stay the first import: modules bind `promisify(execFile)` when they load.
 - **Spawn counter** (`spawnCounter.mjs`): times the SYNCHRONOUS part of each start (what the event loop waits for) and prints once a minute
-  `[latency] spawn 60s | server/tmux.mjs:47 git n= p50= p95= max= sum= | …` (top 12 callers by total cost, one decimal). The caller is the first `src/` frame of the stack plus the program
-  (never an argument); simple-git spawns from `node_modules`, so the knowledge git runner labels its calls (`knowledge/gitRunner.mjs git rev-parse`, `withSpawnSource`). Read it to see which
+  `[latency] spawn 60s | server/status.mjs:120 tmux n= p50= p95= max= sum= | …` (top 12 callers by total cost, one decimal). The caller is the first `src/` frame of the stack that is not a shared runner
+  (`tmux.mjs`, `gitExec.mjs`: they run commands for other modules) plus the program (never an argument); simple-git spawns from `node_modules`, so the knowledge git runner labels its calls (`knowledge/gitRunner.mjs git rev-parse`, `withSpawnSource`). Read it to see which
   caller still spawns too often; with the helper active the per-call numbers should be < 2 ms.
 - **Spawn helper** (`spawnHelper.mjs`, one module; the same file run as `--helper` is the helper process, builtins only): forked at boot while the server is small (~50 MB), starts children on the
   server's behalf. A private directory `<tmpdir>/manta-spawn-<serverpid>-XXXXXX` (0700) holds one Unix socket; each child gets its own connection (spawn request, stdin/stdout/stderr, kill, exit).
-  The pipe on the helper's stdin closing (the server died, however) makes it kill every child it started and exit. Only on Linux with libuv < 1.53 (`needsHelper()`); libuv ≥ 1.53 spawns with
+  The pipe on the helper's stdin closing (the server died, however) makes it stop listening and **let its children finish** (output discarded, stdin closed; `KillMode=process` exists so a restart does not cut a
+  `git add` in half and leave `.git/index.lock`): a child still running after its own `timeout` (10 min ceiling when it has none) gets SIGTERM, 5 s later SIGKILL; the helper exits with its last child. Only on Linux with libuv < 1.53 (`needsHelper()`); libuv ≥ 1.53 spawns with
   `posix_spawn` and the seam is then counter-only. `MANTA_SPAWN_HELPER=off` in the service environment disables it (operator switch, no UI).
   - **Goes direct (unchanged)**: helper not ready or down, `shell`, `uid`/`gid`, `signal`, `argv0`, `stdio` other than pipe/ignore on the three standard streams, and a daemon (`detached` with nothing piped:
     the self-update script and opencode itself must outlive the server). `exec` always goes direct (it passes `shell`).
-  - **Helper dies**: what it had started is killed (SIGKILL; the caller sees exit signal SIGKILL), a call whose request never reached it fails with an `ESPAWNHELPER` error event, calls go direct meanwhile,
-    and the helper restarts after 1 s, 2 s, 4 s … (max 60 s; the delay restarts after a stable minute). Every change is a `[spawn-helper]` line in the journal.
-  - **Known differences**: `child.pid` is set at the `spawn` event, not synchronously (nothing in `src/` reads it earlier); no pipe back-pressure on stdout/stderr (a slow consumer buffers in memory).
+  - **Helper dies**: what it had started gets SIGTERM from the server (the caller sees exit signal SIGTERM); a call whose connection was refused is started directly, a call whose request may have reached
+    it fails with an `ESPAWNHELPER` error event (a second start could run it twice); calls go direct meanwhile, and the helper restarts after 1 s, 2 s, 4 s … (max 60 s; the delay restarts after a stable minute). Every change is a `[spawn-helper]` line in the journal.
+  - **Helper hangs** (frozen, not dead): no confirmation of a start within 2 s → declared down, SIGKILLed, restarted (`[spawn-helper] did not confirm a start …`); a kill or timeout the helper does not answer within 2 s
+    ends the call with that signal and the server signals the child itself.
+  - **Known differences**: `child.pid` is set at the `spawn` event, not synchronously (nothing in `src/` reads it earlier); stdout/stderr have flow control (the helper stops reading a child while the connection is backed up, the client stops reading the socket while a 128 KB stream buffer is full).
   - Stale socket directories of dead servers are swept at the next boot; the directory is removed on `process.exit`.
 - **Fewer git runs**: the project identity resolver asks `git remote -v` once instead of `git remote` and then `git remote get-url <name>` (3 runs per folder instead of 4; same answer, insteadOf applied).
   Its cache already serves an expired answer for an hour while one lookup renews it (`staleMs`).

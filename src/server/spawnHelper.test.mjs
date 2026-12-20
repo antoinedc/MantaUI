@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { execFile as realExecFileImport } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -289,7 +289,7 @@ test("helper missing: spawn and execFile fall back to the real child_process, wi
   assert.equal(h.status().proxied, 0);
 });
 
-test("helper crash mid-run: what it had started is killed (exit signal SIGKILL), calls go direct meanwhile, the helper comes back and serves again", async (t) => {
+test("helper crash mid-run: what it had started gets SIGTERM (exit signal SIGTERM), calls go direct meanwhile, the helper comes back and serves again", async (t) => {
   const { cp, h, logs } = await withHelper(t, { restartDelayMs: () => 300 });
   const child = cp.spawn("sleep", ["30"]);
   const o = observe(child);
@@ -298,7 +298,7 @@ test("helper crash mid-run: what it had started is killed (exit signal SIGKILL),
   const helperPid = h.helperPid();
   process.kill(helperPid, "SIGKILL");
   await o.done;
-  assert.equal(o.signal, "SIGKILL");
+  assert.equal(o.signal, "SIGTERM");
   await until(() => !alive(pid), "the orphaned child to be gone");
   assert.match(logs.join("\n"), /\[spawn-helper\] exited .*started directly/);
   assert.equal(h.status().state, "down");
@@ -314,18 +314,104 @@ test("helper crash mid-run: what it had started is killed (exit signal SIGKILL),
   assert.ok(h.status().restarts >= 1);
 });
 
-test("a call whose helper vanished before the process started fails loudly (error event ESPAWNHELPER), not silently", async (t) => {
-  const { cp, h } = await withHelper(t, { restartDelayMs: () => 3_600_000 });
-  process.kill(h.helperPid(), "SIGKILL");
-  // the helper's death is not noticed yet in this tick: the connection is refused
+/** A stand-in helper for `installSpawnHelper({ helperPath })`: it listens like the real one and then misbehaves as `behaviour` says. */
+function fakeHelper(t, behaviour) {
+  const dir = mkdtempSync(join(tmpdir(), "spawn-helper-fake-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "fake-helper.mjs");
+  writeFileSync(
+    path,
+    `import net from "node:net";
+     net.createServer((s) => { s.on("error", () => {}); s.on("data", () => { ${behaviour} }); }).listen(process.argv[3], () => process.stdout.write("ready\\n"));
+     process.stdin.on("end", () => process.exit(0)); process.stdin.resume();`,
+  );
+  return path;
+}
+
+test("a request that reached the helper, which then lost it before the process started, fails loudly (error event ESPAWNHELPER): a second start could run it twice", async (t) => {
+  const { cp, h } = await withHelper(t, { helperPath: fakeHelper(t, "s.destroy();"), restartDelayMs: () => 3_600_000 });
+  await until(() => h.status().state === "ready", "the stand-in helper to be ready");
   const o = observe(cp.spawn("echo", ["x"]));
   await o.done;
-  if (o.error) {
-    assert.equal(o.error.code, "ESPAWNHELPER");
-    assert.match(o.error.message, /spawn helper was lost before the process started/);
-  } else {
-    assert.equal(bytes(o.stdout).toString(), "x\n"); // the death was already noticed: it went direct
-  }
+  assert.equal(o.error?.code, "ESPAWNHELPER");
+  assert.match(o.error.message, /spawn helper was lost before the process started/);
+  assert.equal(o.code, -1);
+});
+
+test("a connection the helper refuses delivered nothing: the call starts directly (20 of 20 calls made while the server is busy after the helper died succeed, stdin included)", async (t) => {
+  const { cp, h } = await withHelper(t, { restartDelayMs: () => 3_600_000 });
+  process.kill(h.helperPid(), "SIGKILL");
+  const until50 = Date.now() + 50; // the server is busy: it has not processed the helper's exit yet
+  while (Date.now() < until50);
+  assert.equal(h.status().state, "ready", "the death is not known yet");
+  const results = await Promise.all(
+    Array.from({ length: 20 }, (_, i) => {
+      if (i === 0) {
+        const child = cp.spawn("cat");
+        const o = observe(child);
+        child.stdin.write("fed ");
+        child.stdin.end("through stdin");
+        return o.done.then(() => (o.error ? o.error.code : `${bytes(o.stdout)}|${o.code}|${o.events.join()}`));
+      }
+      return new Promise((res) => cp.execFile("true", [], (e) => res(e?.code ?? "ok")));
+    }),
+  );
+  assert.deepEqual([...new Set(results.slice(1))], ["ok"]);
+  assert.equal(results[0], "fed through stdin|0|spawn,exit,close");
+  assert.equal(h.status().direct, 20, "counted as started directly");
+  assert.equal(h.status().proxied, 0);
+});
+
+test("a hung helper (stopped, not dead): a call with a 1 s timeout still ends, the helper is declared down and restarted, later calls work", async (t) => {
+  const { cp, h, logs } = await withHelper(t, { restartDelayMs: () => 200 });
+  const frozen = h.helperPid();
+  process.kill(frozen, "SIGSTOP");
+  t.after(() => {
+    try {
+      process.kill(frozen, "SIGKILL");
+    } catch {
+      /* gone */
+    }
+  });
+  const t0 = Date.now();
+  const plain = observe(cp.spawn("true", [], { stdio: ["ignore", "pipe", "pipe"] }));
+  const timed = await new Promise((res) => cp.execFile("sleep", ["30"], { timeout: 1000 }, (e) => res({ ms: Date.now() - t0, killed: e?.killed, signal: e?.signal })));
+  assert.ok(timed.ms < 4500, `the call ended after ${timed.ms} ms, not never`);
+  assert.deepEqual([timed.killed, timed.signal], [true, "SIGTERM"], "ended as Node's own timeout would end it");
+  await Promise.race([plain.done, sleep(2500).then(() => assert.fail("a plain spawn is still pending after 4.5 s"))]);
+  assert.equal(plain.error?.code, "ESPAWNHELPER", "it may have reached the helper: it fails loudly, it is not started a second time");
+  assert.match(logs.join("\n"), /\[spawn-helper\] did not confirm a start within 2000 ms/);
+  await until(() => !alive(frozen), "the frozen helper to be killed");
+  await until(() => h.status().state === "ready" && h.helperPid() !== frozen, "the helper to restart");
+  const after = observe(cp.spawn("echo", ["back"]));
+  await after.done;
+  assert.equal(bytes(after.stdout).toString(), "back\n");
+  assert.ok(h.status().restarts >= 1);
+});
+
+test("a kill the helper never answers ends the call with that signal after the grace, and the server signals the child itself", async (t) => {
+  const { cp, h } = await withHelper(t, { restartDelayMs: () => 3_600_000, killGraceMs: 300, startDeadlineMs: 60_000 });
+  const child = cp.spawn("sleep", ["30"]);
+  const o = observe(child);
+  await until(() => child.pid, "the pid");
+  const pid = child.pid;
+  const frozen = h.helperPid();
+  process.kill(frozen, "SIGSTOP");
+  t.after(() => process.kill(frozen, "SIGKILL"));
+  const t0 = Date.now();
+  child.kill("SIGTERM");
+  await o.done;
+  assert.equal(o.signal, "SIGTERM");
+  assert.ok(Date.now() - t0 < 3000);
+  // its parent, the stopped helper, cannot reap it: a dead child shows as a zombie
+  const state = () => {
+    try {
+      return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /, "")[0];
+    } catch {
+      return "gone";
+    }
+  };
+  await until(() => state() === "Z" || state() === "gone", "the child to get the signal from the server directly");
 });
 
 function harness(body) {
@@ -334,7 +420,7 @@ function harness(body) {
     import { createRequire } from "node:module";
     const real = createRequire(import.meta.url)("node:child_process");
     const cp = { spawn: real.spawn, execFile: real.execFile };
-    const h = installSpawnHelper({ cp, baseDir: process.env.B2_BASE, log: () => {}, cleanupOnExit: true });
+    const h = installSpawnHelper({ cp, baseDir: process.env.B2_BASE, log: () => {}, cleanupOnExit: true, ...JSON.parse(process.env.B2_OPTS ?? "{}") });
     const until = async (f) => { while (!f()) await new Promise((r) => setTimeout(r, 20)); };
     await until(() => h.status().state === "ready");
     ${body}
@@ -342,23 +428,75 @@ function harness(body) {
   return script;
 }
 
-test("the server dying (SIGKILL) takes the helper and its children with it", async (t) => {
+/** A harness "server" that starts `children` (name → [file, args, how]), reports pids, and is SIGKILLed by the test. Returns what it reported. */
+async function killedServer(t, body, opts = {}) {
   const baseDir = mkdtempSync(join(tmpdir(), "spawn-helper-test-"));
   t.after(() => rmSync(baseDir, { recursive: true, force: true }));
-  const server = real.spawn(NODE, ["--input-type=module", "-e", harness(`
-    const c = cp.spawn("sleep", ["60"]);
-    await until(() => c.pid);
-    console.log(JSON.stringify({ helper: h.helperPid(), child: c.pid }));
-    setInterval(() => {}, 1000);
-  `)], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, stdio: ["ignore", "pipe", "inherit"] });
+  const server = real.spawn(NODE, ["--input-type=module", "-e", harness(body)], {
+    cwd: HERE,
+    env: { ...process.env, B2_BASE: baseDir, B2_OPTS: JSON.stringify(opts) },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   t.after(() => server.kill("SIGKILL"));
   let out = "";
   server.stdout.on("data", (b) => (out += b));
-  const { helper, child } = JSON.parse(await until(() => out.trim().split("\n").find((l) => l.startsWith("{")), "the harness report"));
-  assert.ok(alive(helper) && alive(child));
+  const report = JSON.parse(await until(() => out.trim().split("\n").find((l) => l.startsWith("{")), "the harness report"));
+  const killedAt = Date.now();
   server.kill("SIGKILL");
-  await until(() => !alive(helper), "the helper to exit", 5000);
-  await until(() => !alive(child), "its child to be killed", 5000);
+  return { ...report, baseDir, killedAt };
+}
+
+// B2 owner review, finding 1: a restart or self-update must not cut a command in half (an interrupted `git add` leaves .git/index.lock)
+test("the server dying (SIGKILL): a running command finishes and the helper goes away when the last one has", async (t) => {
+  const work = mkdtempSync(join(tmpdir(), "spawn-helper-work-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const r = await killedServer(t, `
+    const c = cp.spawn("sh", ["-c", "sleep 1.2 && touch ${work}/mark"], { stdio: ["ignore", "pipe", "pipe"] });
+    await until(() => c.pid);
+    console.log(JSON.stringify({ helper: h.helperPid(), child: c.pid }));
+    setInterval(() => {}, 1000);
+  `);
+  await sleep(500);
+  assert.ok(alive(r.child), "the command is still running half a second after the server died");
+  assert.equal(existsSync(`${work}/mark`), false);
+  await until(() => existsSync(`${work}/mark`), "the command to finish its work", 6000);
+  await until(() => !alive(r.helper), "the helper to exit once its last command ended", 6000);
+});
+
+test("the server dying: a command past its own timeout gets SIGTERM, so it can clean up its lock, rather than SIGKILL", async (t) => {
+  const work = mkdtempSync(join(tmpdir(), "spawn-helper-work-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  // what git does: take a lock, remove it when told to stop
+  const script = `trap "rm -f ${work}/lock; touch ${work}/cleaned; exit 143" TERM; touch ${work}/lock; sleep 5 & wait $!`;
+  const r = await killedServer(t, `
+    cp.execFile("sh", ["-c", ${JSON.stringify(script)}], { timeout: 700 }, () => {});
+    await until(() => h.status().proxied === 1);
+    await new Promise((res) => setTimeout(res, 300)); // the lock is taken
+    console.log(JSON.stringify({ helper: h.helperPid() }));
+    setInterval(() => {}, 1000);
+  `);
+  assert.equal(existsSync(`${work}/lock`), true);
+  await sleep(300);
+  assert.equal(existsSync(`${work}/lock`), true, "not stopped at once when the server died");
+  await until(() => existsSync(`${work}/cleaned`), "SIGTERM to reach the command", 6000);
+  assert.equal(existsSync(`${work}/lock`), false, "the lock is gone: the command cleaned up");
+  await until(() => !alive(r.helper), "the helper to exit", 6000);
+});
+
+test("the server dying: a command with no timeout is given the ceiling, then SIGTERM, then SIGKILL if it ignores that", async (t) => {
+  const r = await killedServer(t, `
+    const c = cp.spawn("sh", ["-c", "trap '' TERM; while true; do sleep 1; done"], { stdio: ["ignore", "pipe", "pipe"] });
+    await until(() => c.pid);
+    console.log(JSON.stringify({ helper: h.helperPid(), child: c.pid }));
+    setInterval(() => {}, 1000);
+  `, { helperCeilingMs: 600, helperKillDelayMs: 600 });
+  t.after(() => { try { process.kill(r.child, "SIGKILL"); } catch { /* gone */ } });
+  await sleep(250);
+  assert.ok(alive(r.child), "inside the ceiling it is left alone");
+  await sleep(700);
+  assert.ok(alive(r.child), "SIGTERM was ignored");
+  await until(() => !alive(r.child), "SIGKILL after the grace", 4000);
+  await until(() => !alive(r.helper), "the helper to exit", 4000);
 });
 
 test("a stale socket directory of a dead server is swept at start; a live server's is left", async (t) => {
@@ -383,20 +521,56 @@ test("a stale socket directory of a dead server is swept at start; a live server
   assert.equal(cp.spawn, real.spawn, "and puts the real functions back");
 });
 
-test("unref(): a script whose only live child is unref'd exits on its own, and the helper goes with it", async (t) => {
+test("unref(): a script whose only live child is unref'd exits on its own, the child runs to its end, and the helper goes once it has", async (t) => {
   const baseDir = mkdtempSync(join(tmpdir(), "spawn-helper-test-"));
   t.after(() => rmSync(baseDir, { recursive: true, force: true }));
   const t0 = Date.now();
-  const r = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", harness(`
-    const c = cp.spawn("sleep", ["30"]);
+  // the script's exit, not the closing of its pipes: the helper outlives it and holds its stderr
+  const script = real.spawn(NODE, ["--input-type=module", "-e", harness(`
+    const c = cp.spawn("sleep", ["4"]);
     await until(() => c.pid);
     c.unref();
     console.log(JSON.stringify({ helper: h.helperPid(), child: c.pid }));
-  `)], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, timeout: 15000 });
-  assert.ok(Date.now() - t0 < 12000, "it did not wait for the 30 s child");
-  const { helper, child } = JSON.parse(r.stdout.trim().split("\n").pop());
-  await until(() => !alive(helper), "the helper to exit with the script", 5000);
-  await until(() => !alive(child), "the unref'd child to be killed with it", 5000);
+  `)], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => script.kill("SIGKILL"));
+  let out = "";
+  script.stdout.on("data", (b) => (out += b));
+  await new Promise((res) => script.on("exit", res));
+  assert.ok(Date.now() - t0 < 3500, "it did not wait for the 4 s child");
+  const { helper, child } = JSON.parse(out.trim().split("\n").pop());
+  assert.ok(alive(child), "the child outlives the script that started it, as a direct one does");
+  await until(() => !alive(child), "the unref'd child to end on its own", 6000);
+  await until(() => !alive(helper), "the helper to exit after its last child", 6000);
+});
+
+// B2 owner review, finding 4: a reader that stops reading holds the command back, as a pipe does, instead of filling both processes
+test("a paused reader holds a 120 MB output back: neither the server nor the helper grows by 20 MiB, and every byte arrives once it reads", async (t) => {
+  const baseDir = mkdtempSync(join(tmpdir(), "spawn-helper-test-"));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const total = 120 * 2 ** 20;
+  const script = harness(`
+    const rssOf = (pid) => Number(execFileSync("ps", ["-o", "rss=", "-p", String(pid)]).toString().trim()) * 1024;
+    const helperBefore = rssOf(h.helperPid());
+    const before = process.memoryUsage().rss;
+    const c = cp.spawn("head", ["-c", "${total}", "/dev/zero"], { stdio: ["ignore", "pipe", "pipe"] });
+    c.stdout.pause();
+    await new Promise((r) => setTimeout(r, 2500));
+    const grew = { server: process.memoryUsage().rss - before, helper: rssOf(h.helperPid()) - helperBefore, buffered: c.stdout.readableLength };
+    let n = 0;
+    c.stdout.on("data", (b) => (n += b.length));
+    c.stdout.resume();
+    await new Promise((r) => c.on("close", r));
+    console.log(JSON.stringify({ ...grew, received: n }));
+    h.stop();
+    process.exit(0);
+  `).replace('import { createRequire }', 'import { execFileSync } from "node:child_process";\n    import { createRequire }');
+  const r = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", script], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, timeout: 60000 });
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  const MiB = 2 ** 20;
+  assert.ok(got.server < 20 * MiB, `the server grew ${Math.round(got.server / MiB)} MiB`);
+  assert.ok(got.helper < 20 * MiB, `the helper grew ${Math.round(got.helper / MiB)} MiB`);
+  assert.ok(got.buffered < 4 * MiB, `${Math.round(got.buffered / MiB)} MiB sat in the stream`);
+  assert.equal(got.received, total);
 });
 
 test("through the server's seam: tmux.mjs's spawnRun and the knowledge git runner (simple-git) are started by the helper", async () => {

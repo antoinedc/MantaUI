@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { execFile as nodeExecFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { callerFromStack, installSpawnCounter, programOf, withSpawnSource } from "./spawnCounter.mjs";
 import { createLatencyRecorder, MAX_KEYS } from "./latencyStats.mjs";
+import { run as tmuxRun } from "./tmux.mjs";
+import { createGitRunner } from "./gitExec.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -128,7 +130,8 @@ test("callerFromStack: the first src/ frame that is not the seam's own", () => {
     "    at spawnRun (file:///home/u/manta/src/server/tmux.mjs:47:15)",
     "    at async poll (file:///home/u/manta/src/server/status.mjs:300:5)",
   ].join("\n");
-  assert.equal(callerFromStack(stack), "server/tmux.mjs:47");
+  assert.equal(callerFromStack(stack), "server/status.mjs:300", "tmux.mjs only runs the command for its caller: the caller is named");
+  assert.equal(callerFromStack(stack.replace("status.mjs", "gitExec.mjs").replace("at async poll", "at async gitStatus")), "server/tmux.mjs:47", "nothing but runner frames: the first of them");
   assert.equal(callerFromStack("Error\n    at x (node:internal/child_process:1:1)\n    at y (/home/u/manta/node_modules/simple-git/dist/index.js:5:5)"), null);
   assert.equal(callerFromStack(undefined), null);
 });
@@ -189,4 +192,31 @@ test("simple-git starts git from node_modules: the knowledge git runner's label 
   const got = JSON.parse(stdout);
   assert.equal(got.out, "git version");
   assert.deepEqual(got.names, ["knowledge/gitRunner.mjs git version"]);
+});
+
+// two different callers of the one shared runner must be told apart (B2 owner review, finding 5): `tmux.run` and `gitExec` start every
+// tmux and many git commands for other modules
+test("two callers of tmux.run, and two of the git runner, get two labels each, not the runner's", async () => {
+  const cp = require("node:child_process");
+  const rec = spy();
+  const uninstall = installSpawnCounter({ cp, recorder: rec });
+  syncBuiltinESMExports(); // tmux.mjs and gitExec.mjs read spawn / execFile from the builtin's live bindings
+  try {
+    const gitRun = createGitRunner();
+    const callerOne = () => tmuxRun("echo", ["one"]);
+    const callerTwo = () => tmuxRun("echo", ["two"]);
+    const gitOne = () => gitRun(["--version"]);
+    const gitTwo = () => gitRun(["--version"]);
+    await callerOne();
+    await callerTwo();
+    await gitOne();
+    await gitTwo();
+  } finally {
+    uninstall();
+    syncBuiltinESMExports();
+  }
+  const names = rec.seen.map((s) => s.name);
+  assert.equal(names.length, 4);
+  assert.equal(new Set(names).size, 4, `four distinct labels, got ${JSON.stringify(names)}`);
+  for (const n of names) assert.match(n, /^server\/spawnCounter\.test\.mjs:\d+ (echo|git)$/, "named by the test file that called, not tmux.mjs or gitExec.mjs");
 });

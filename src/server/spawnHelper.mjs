@@ -13,22 +13,37 @@
 // PROTOCOL. The server makes a private directory (mode 0700) holding one Unix socket the helper listens on. Each child gets its own
 // connection: the first frame asks for the spawn, then stdin / stdout / stderr, kill requests and the exit travel as frames
 // [type:1][length:4 BE][payload]. A pipe on the helper's own stdin carries nothing but "the server is alive": when it closes (the
-// server died, by any means) the helper kills every child it started and exits.
+// server died, by any means) the helper stops listening and LETS ITS CHILDREN FINISH, as direct children did (the service runs with
+// KillMode=process so that a restart or self-update does not cut a `git add` in half and leave `.git/index.lock` behind). Their output
+// is discarded and their stdin closed. A child that is still running after its own `timeout` (or a ceiling, 10 min when it has none)
+// gets SIGTERM (git removes its locks on it) and, a few seconds later, SIGKILL; the helper exits when the last child has ended.
 //
 // WHAT IS NOT PROXIED (the call goes to the real child_process, unchanged): helper not ready or down, `shell`, `uid`/`gid`, `signal`,
 // `argv0`, `stdio` other than pipe/ignore on the three standard streams, and a DAEMON (`detached` with nothing piped: the self-update
 // script and opencode itself must outlive the server, and with it this helper).
 //
 // DIFFERENCES a caller can see: `child.pid` is set when the 'spawn' event fires, not synchronously (nothing in src/ reads it earlier,
-// checked 2026-12-20); a helper that dies kills what it had started (SIGKILL: the child ends with signal SIGKILL) and the helper is
-// restarted with a growing delay while calls go direct; stdout/stderr have no pipe back-pressure (a consumer slower than the child
-// buffers in memory, as a Readable does; the 64 KB pipe limit that would stall an unread stderr is not reproduced).
+// checked 2026-12-20); a helper that dies leaves what it had started running and the server sends those SIGTERM (the child ends with
+// that signal) and restarts the helper with a growing delay while calls go direct.
+//
+// A HELPER THAT HANGS instead of dying is noticed: no confirmation of a start within `startDeadlineMs` (2 s) declares it down (it is
+// SIGKILLed and restarted), and a kill (a `timeout`, `maxBuffer`) not followed by the exit within `killGraceMs` (2 s) ends the call
+// on the server side, with that signal, whatever the helper says.
+//
+// A CONNECTION THAT IS REFUSED delivered nothing, so that call is started directly, from inside the look-alike child. Only a request
+// that may have reached the helper and then lost it fails, with an 'error' event with code ESPAWNHELPER (a second start could run a
+// non-idempotent command twice). A `spawn()` caller must have an 'error' listener, as with any spawn (all callers in src/ do).
+//
+// FLOW CONTROL: the helper stops reading a child's output while the connection's write buffer is full and the client stops reading
+// the socket while a stream's buffer is full, so a slow consumer holds back the child (as a pipe does) instead of growing memory in
+// both processes. The stream buffers are 128 KB, above a pipe's 64 KB plus a socket stream's, so what a direct call can buffer so can
+// this.
 
 import cpModule from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -57,7 +72,7 @@ export function needsHelper(versions = process.versions, platform = process.plat
 // ---------------------------------------------------------------------------
 
 const T = {
-  SPAWN: 0x53, // S  client → helper: JSON {file, args, cwd, env, detached, stdio:[bool,bool,bool]}
+  SPAWN: 0x53, // S  client → helper: JSON {file, args, cwd, env, detached, timeout, stdio:[bool,bool,bool]}
   STDIN: 0x49, // I  client → helper: bytes for the child's stdin
   STDIN_END: 0x45, // E  client → helper: close the child's stdin
   KILL: 0x4b, // K  client → helper: JSON {signal}
@@ -111,26 +126,57 @@ const errorFields = (e) => ({ message: String(e?.message ?? e), code: e?.code, e
 // The helper process
 // ---------------------------------------------------------------------------
 
-/** Run as the helper: listen on `socketPath`, start children for each connection, die with the server. Never returns. */
-function runHelper(socketPath) {
-  const live = new Set(); // { child, detached }
+/** How long a child may run after the server is gone, when it has no `timeout` of its own, and how long after SIGTERM before SIGKILL. */
+const HELPER_CEILING_MS = 10 * 60_000;
+const HELPER_KILL_DELAY_MS = 5000;
 
-  function killAll() {
-    for (const { child, detached } of live) {
-      try {
-        if (detached && child.pid) process.kill(-child.pid, "SIGKILL");
-        else child.kill("SIGKILL");
-      } catch {
-        /* already gone */
-      }
+/** Run as the helper: listen on `socketPath`, start children for each connection, let them finish when the server is gone. Never returns. */
+function runHelper(socketPath, ceilingMs, killDelayMs) {
+  const live = new Set(); // { child, detached, timeout, done, abandoned, timers }
+  let draining = false;
+
+  const signalEntry = (entry, signal) => {
+    try {
+      if (entry.detached && entry.child.pid) process.kill(-entry.child.pid, signal);
+      else entry.child.kill(signal);
+    } catch {
+      /* already gone */
     }
+  };
+
+  /**
+   * Nobody will read this child's output or signal it any more (the server exited, or its connection closed). Let it finish: discard
+   * its output, close its stdin (a direct child saw EOF there when the server died), and bound the wait: SIGTERM after its own
+   * `timeout` or the ceiling, SIGKILL `killDelayMs` later.
+   */
+  function abandon(entry) {
+    if (entry.abandoned || entry.done) return;
+    entry.abandoned = true;
+    entry.child.stdout?.resume();
+    entry.child.stderr?.resume();
+    entry.child.stdin?.end();
+    const wait = entry.timeout > 0 ? Math.min(entry.timeout, ceilingMs) : ceilingMs;
+    entry.timers.push(
+      setTimeout(() => {
+        signalEntry(entry, "SIGTERM");
+        entry.timers.push(setTimeout(() => signalEntry(entry, "SIGKILL"), killDelayMs));
+      }, wait),
+    );
   }
-  function shutdown(code) {
-    killAll();
-    process.exit(code);
+
+  function exitWhenIdle() {
+    if (draining && live.size === 0) process.exit(0);
+  }
+  function drain() {
+    if (draining) return;
+    draining = true;
+    server.close(); // no new connections; the ones open stay until their child ends
+    for (const entry of live) abandon(entry);
+    exitWhenIdle();
   }
 
   const server = net.createServer((sock) => {
+    if (draining) return sock.destroy();
     let entry = null;
     const feed = frameReader(
       (type, payload) => {
@@ -150,16 +196,8 @@ function runHelper(socketPath) {
     );
     sock.on("data", feed);
     sock.on("error", () => {});
-    // the connection going away while the child runs means the caller is gone: nobody will read its output or kill it
-    sock.on("close", () => {
-      if (!entry || entry.done) return;
-      try {
-        if (entry.detached && entry.child.pid) process.kill(-entry.child.pid, "SIGKILL");
-        else entry.child.kill("SIGKILL");
-      } catch {
-        /* already gone */
-      }
-    });
+    // the connection going away while the child runs means the caller is gone (the server died: the stdin pipe says so too)
+    sock.on("close", () => entry && abandon(entry));
   });
 
   function startChild(sock, req, setEntry) {
@@ -177,20 +215,30 @@ function runHelper(socketPath) {
       sock.end();
       return;
     }
-    const entry = { child, detached: !!req.detached, done: false };
+    const entry = { child, detached: !!req.detached, timeout: Number(req.timeout) || 0, done: false, abandoned: false, timers: [] };
     setEntry(entry);
     live.add(entry);
     child.on("spawn", () => writeJson(sock, T.SPAWNED, { pid: child.pid }));
     child.on("error", (e) => writeJson(sock, T.FAIL, errorFields(e)));
     child.stdin?.on("error", () => {}); // EPIPE: the child stopped reading; the caller sees it exit
+    const outputs = [child.stdout, child.stderr];
     for (const [stream, type] of [[child.stdout, T.OUT], [child.stderr, T.ERR]]) {
-      stream?.on("data", (chunk) => writeFrame(sock, type, chunk));
+      stream?.on("data", (chunk) => {
+        writeFrame(sock, type, chunk);
+        // flow control: a slow reader on the other side holds the child back (as a full pipe does) instead of filling this process
+        if (!entry.abandoned && sock.writableNeedDrain) for (const s of outputs) s?.pause();
+      });
     }
+    sock.on("drain", () => {
+      if (!entry.abandoned) for (const s of outputs) s?.resume();
+    });
     child.on("close", (code, signal) => {
       entry.done = true;
+      for (const t of entry.timers) clearTimeout(t);
       live.delete(entry);
       writeJson(sock, T.EXIT, { code, signal });
       sock.end();
+      exitWhenIdle();
     });
   }
 
@@ -200,11 +248,11 @@ function runHelper(socketPath) {
     process.exit(2);
   });
   // the server's end of this pipe closes when it dies for any reason
-  process.stdin.on("end", () => shutdown(0));
-  process.stdin.on("close", () => shutdown(0));
-  process.stdin.on("error", () => shutdown(0));
+  process.stdin.on("end", drain);
+  process.stdin.on("close", drain);
+  process.stdin.on("error", drain);
   process.stdin.resume();
-  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => shutdown(0));
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, drain);
 }
 
 // ---------------------------------------------------------------------------
@@ -240,8 +288,17 @@ export function planSpawn(file, args, options, allowed = SPAWN_KEYS) {
   return { stdio, cwd: o.cwd ?? undefined, env: o.env ?? undefined, detached: !!o.detached, timeout: o.timeout ?? 0, killSignal: o.killSignal ?? "SIGTERM" };
 }
 
+/** Output buffer of a look-alike's stdout/stderr: above a pipe's 64 KB plus a socket stream's, so a direct call's buffering is never less. */
+const STREAM_BUFFER = 128 * 1024;
+
+const signalName = (s) => (typeof s === "string" ? s : (Object.entries(osConstants.signals).find(([, n]) => n === s)?.[0] ?? "SIGTERM"));
+
+/**
+ * A ChildProcess look-alike. `request` is the SPAWN payload; `hooks`: `startDeadlineMs`, `killGraceMs`, `startDirect()` (the real spawn
+ * of this call, for a connection that was refused), `countDirect()`, `onUnresponsive(child)` (no confirmation of the start in time).
+ */
 class ProxyChild extends EventEmitter {
-  constructor(sock, plan, file, args) {
+  constructor(sock, plan, file, args, request, hooks) {
     super();
     this.spawnfile = file;
     this.spawnargs = [file, ...args];
@@ -252,33 +309,85 @@ class ProxyChild extends EventEmitter {
     this.connected = false;
     this._sock = sock;
     this._plan = plan;
+    this._hooks = hooks;
     this._spawned = false;
     this._done = false;
     this._timer = null;
+    this._graceTimer = null;
+    this._connected = false; // until the connection is made nothing has reached the helper: what is sent waits in `_pre`
+    this._pre = [];
+    this._direct = null; // the real child, when the connection was refused and this call started directly
+    this._killSignal = null;
+    this.helper = null; // set by the installer: which helper this call went to
     this.stdin = plan.stdio[0]
       ? new Writable({
-          write: (chunk, _enc, cb) => void writeFrame(sock, T.STDIN, chunk, cb),
-          final: (cb) => void writeFrame(sock, T.STDIN_END, NONE, cb),
+          write: (chunk, _enc, cb) => void this._send(T.STDIN, chunk, cb),
+          final: (cb) => void this._send(T.STDIN_END, NONE, cb),
         })
       : null;
-    this.stdout = plan.stdio[1] ? new Readable({ read() {} }) : null;
-    this.stderr = plan.stdio[2] ? new Readable({ read() {} }) : null;
+    const readable = () => new Readable({ highWaterMark: STREAM_BUFFER, read: () => this._resume() });
+    this.stdout = plan.stdio[1] ? readable() : null;
+    this.stderr = plan.stdio[2] ? readable() : null;
     this.stdio = [this.stdin, this.stdout, this.stderr];
+    // a consumer that destroys a stream (execFile past maxBuffer, a timeout) will never read it again: the connection must not wait for it
+    for (const s of [this.stdout, this.stderr]) s?.once("close", () => this._resume());
     if (plan.timeout > 0) this._timer = setTimeout(() => this.kill(plan.killSignal), plan.timeout);
+    // a helper that does not confirm the start is frozen (the check runs after the poll phase: a freeze of this process that held the
+    // confirmation in the socket buffer must not condemn a healthy helper)
+    this._startTimer = setTimeout(() => setImmediate(() => !this._spawned && !this._done && !this._direct && hooks.onUnresponsive(this)), hooks.startDeadlineMs);
     this._feed = frameReader((type, payload) => this._onFrame(type, payload), () => sock.destroy());
+    sock.on("connect", () => {
+      this._connected = true;
+      for (const [type, payload] of this._pre.splice(0)) writeFrame(sock, type, payload);
+    });
     sock.on("data", this._feed);
     sock.on("error", (e) => (this._sockError = e));
-    sock.on("close", () => this._onSocketClosed());
+    sock.on("close", () => this._helperGone());
+    this._send(T.SPAWN, JSON.stringify(request));
+  }
+
+  /** One frame to the helper (held until connected), or to the real child when this call went direct. */
+  _send(type, payload, cb) {
+    const d = this._direct;
+    if (d) {
+      if (type === T.STDIN) d.stdin?.write(payload, cb ? () => cb() : undefined);
+      else if (type === T.STDIN_END) (d.stdin?.end(), cb?.());
+      else if (type === T.KILL) d.kill(JSON.parse(payload.toString()).signal);
+      return true;
+    }
+    if (!this._connected) {
+      this._pre.push([type, typeof payload === "string" ? Buffer.from(payload) : payload]);
+      cb?.();
+      return true;
+    }
+    return writeFrame(this._sock, type, payload, cb);
+  }
+
+  _pause() {
+    if (this._direct) (this._direct.stdout?.pause(), this._direct.stderr?.pause());
+    else this._sock.pause();
+  }
+
+  _resume() {
+    if (this._direct) (this._direct.stdout?.resume(), this._direct.stderr?.resume());
+    else this._sock.resume();
+  }
+
+  _push(stream, chunk) {
+    // false = the consumer is behind: stop reading until it asks for more (a destroyed stream never asks, and drops what arrives)
+    if (stream && !stream.push(chunk) && !stream.destroyed) this._pause();
   }
 
   _onFrame(type, payload) {
-    if (type === T.OUT) this.stdout?.push(payload);
-    else if (type === T.ERR) this.stderr?.push(payload);
+    if (type === T.OUT) this._push(this.stdout, payload);
+    else if (type === T.ERR) this._push(this.stderr, payload);
     else if (type === T.SPAWNED) {
+      clearTimeout(this._startTimer);
       this.pid = JSON.parse(payload.toString()).pid;
       this._spawned = true;
       this.emit("spawn");
     } else if (type === T.FAIL) {
+      clearTimeout(this._startTimer);
       const f = JSON.parse(payload.toString());
       const e = new Error(f.message);
       for (const k of ["code", "errno", "syscall", "path", "spawnargs"]) if (f[k] !== undefined) e[k] = f[k];
@@ -289,16 +398,20 @@ class ProxyChild extends EventEmitter {
     }
   }
 
-  _onSocketClosed() {
-    if (this._done) return;
-    // the helper (or the connection) is gone without telling us how the child ended
+  /** The connection is gone, or the helper was declared down: what became of the call depends on how far it got. */
+  _helperGone() {
+    if (this._done || this._direct) return;
+    clearTimeout(this._startTimer);
+    if (!this._connected) return this._startDirect(); // refused: the helper never saw the request, so a direct start cannot double it
     if (this._spawned && this.pid) {
       try {
-        process.kill(this._plan.detached ? -this.pid : this.pid, "SIGKILL"); // what a lost helper had started is not left running unwatched
+        process.kill(this._plan.detached ? -this.pid : this.pid, "SIGTERM"); // what a lost helper had started is not left running unwatched
       } catch {
         /* already gone */
       }
-      this._finish(null, "SIGKILL");
+      this._finish(null, "SIGTERM");
+    } else if (this._killSignal) {
+      this._finish(null, this._killSignal); // it was being killed anyway
     } else {
       const e = new Error(`spawn ${this.spawnfile}: the spawn helper was lost before the process started${this._sockError ? ` (${this._sockError.message})` : ""}`);
       e.code = "ESPAWNHELPER";
@@ -307,10 +420,37 @@ class ProxyChild extends EventEmitter {
     }
   }
 
+  /** Start this call with the real spawn and forward the real child's events and streams through this look-alike. */
+  _startDirect() {
+    let d;
+    try {
+      d = this._hooks.startDirect();
+    } catch (e) {
+      this.emit("error", e);
+      return this._finish(-1, null);
+    }
+    this._hooks.countDirect();
+    this._direct = d;
+    d.on("spawn", () => {
+      this.pid = d.pid;
+      this._spawned = true;
+      this.emit("spawn");
+    });
+    d.on("error", (e) => this.emit("error", e));
+    d.stdin?.on("error", () => {}); // EPIPE: the child stopped reading; the caller sees it exit
+    d.stdout?.on("data", (c) => this._push(this.stdout, c));
+    d.stderr?.on("data", (c) => this._push(this.stderr, c));
+    d.on("close", (code, signal) => this._finish(code, signal));
+    const pre = this._pre.splice(0);
+    for (const [type, payload] of pre) if (type !== T.SPAWN) this._send(type, payload);
+  }
+
   _finish(code, signal) {
     if (this._done) return;
     this._done = true;
     clearTimeout(this._timer);
+    clearTimeout(this._startTimer);
+    clearTimeout(this._graceTimer);
     this.exitCode = code;
     this.signalCode = signal;
     if (this._spawned) this.emit("exit", code, signal);
@@ -335,9 +475,34 @@ class ProxyChild extends EventEmitter {
   }
 
   kill(signal = "SIGTERM") {
-    if (this._done || !this._sock.writable) return false;
+    if (this._done) return false;
+    if (this._direct) {
+      const sent = this._direct.kill(signal);
+      this.killed ||= sent;
+      return sent;
+    }
+    if (!this._sock.writable) return false;
     this.killed = true;
-    return writeJson(this._sock, T.KILL, { signal: typeof signal === "number" ? signal : String(signal) });
+    const sent = this._send(T.KILL, JSON.stringify({ signal: typeof signal === "number" ? signal : String(signal) }));
+    if (!this._killSignal) {
+      this._killSignal = signalName(signal);
+      // the exit must follow; a helper that does not say so is frozen, and a timeout or a kill must still end the call
+      this._graceTimer = setTimeout(() => setImmediate(() => this._killNotAnswered()), this._hooks.killGraceMs);
+    }
+    return sent;
+  }
+
+  _killNotAnswered() {
+    if (this._done || this._direct) return;
+    if (this._spawned && this.pid) {
+      try {
+        process.kill(this._plan.detached ? -this.pid : this.pid, this._killSignal); // what the helper was asked to do, done from here
+      } catch {
+        /* already gone */
+      }
+    }
+    this._finish(null, this._killSignal);
+    this._sock.destroy();
   }
 
   ref() {
@@ -348,6 +513,7 @@ class ProxyChild extends EventEmitter {
   unref() {
     this._sock.unref();
     this._timer?.unref?.();
+    this._startTimer?.unref?.();
     return this;
   }
 }
@@ -365,6 +531,10 @@ export function installSpawnHelper({
   baseDir = tmpdir(),
   restartDelayMs = (n) => Math.min(60_000, 1000 * 2 ** n),
   readyTimeoutMs = 10_000,
+  startDeadlineMs = 2000,
+  killGraceMs = 2000,
+  helperCeilingMs = HELPER_CEILING_MS,
+  helperKillDelayMs = HELPER_KILL_DELAY_MS,
   log = (m) => console.warn(m),
   cleanupOnExit = true,
 } = {}) {
@@ -387,7 +557,7 @@ export function installSpawnHelper({
       const base = join(baseDir, `manta-spawn-${process.pid}-XXXXXX`, "s").length > 100 ? "/tmp" : baseDir;
       dir = mkdtempSync(join(base, `manta-spawn-${process.pid}-`));
       sockPath = join(dir, "s");
-      helper = orig.spawn(nodePath, [helperPath, "--helper", sockPath], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH ?? "" } });
+      helper = orig.spawn(nodePath, [helperPath, "--helper", sockPath, String(helperCeilingMs), String(helperKillDelayMs)], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH ?? "" } });
     } catch (e) {
       return lost(`could not start: ${e?.message ?? e}`);
     }
@@ -455,15 +625,37 @@ export function installSpawnHelper({
   function proxySpawn(file, args, plan) {
     if (state !== "ready") return null;
     const sock = net.connect(sockPath);
-    const child = new ProxyChild(sock, plan, file, args);
-    writeJson(sock, T.SPAWN, {
+    const request = {
       file,
       args,
       cwd: plan.cwd ?? process.cwd(),
       env: plan.env ?? process.env,
       detached: plan.detached,
+      timeout: plan.timeout,
       stdio: plan.stdio,
-    });
+    };
+    const hooks = {
+      startDeadlineMs,
+      killGraceMs,
+      startDirect: () => orig.spawn(file, args, { cwd: plan.cwd, env: plan.env, detached: plan.detached, stdio: plan.stdio.map((piped) => (piped ? "pipe" : "ignore")) }),
+      countDirect: () => ((stats.proxied -= 1), (stats.direct += 1)),
+      onUnresponsive: (c) => {
+        // no confirmation of a start in time: this helper is frozen. Down, so later calls go direct; killed, so it cannot start the
+        // request late; the call that noticed takes the lost path now, the others when their connection closes or their own deadline passes
+        if (state === "ready" && helper === c.helper) {
+          const stuck = helper;
+          lost(`did not confirm a start within ${startDeadlineMs} ms; it is frozen`);
+          try {
+            stuck.kill("SIGKILL");
+          } catch {
+            /* gone */
+          }
+        }
+        c._helperGone();
+      },
+    };
+    const child = new ProxyChild(sock, plan, file, args, request, hooks);
+    child.helper = helper;
     stats.proxied += 1;
     return child;
   }
@@ -514,7 +706,7 @@ export function installSpawnHelper({
       clearTimeout(readyTimer);
       if (helper) {
         try {
-          helper.stdin.end(); // the helper kills what it started and exits
+          helper.stdin.end(); // the helper lets what it started finish (bounded) and exits
         } catch {
           /* gone */
         }
@@ -615,4 +807,6 @@ function sweepStaleDirs(baseDir) {
   }
 }
 
-if (process.argv[2] === "--helper" && process.argv[1] && resolve(process.argv[1]) === SELF) runHelper(process.argv[3]);
+if (process.argv[2] === "--helper" && process.argv[1] && resolve(process.argv[1]) === SELF) {
+  runHelper(process.argv[3], Number(process.argv[4]) || HELPER_CEILING_MS, Number(process.argv[5]) || HELPER_KILL_DELAY_MS);
+}

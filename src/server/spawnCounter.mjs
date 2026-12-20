@@ -8,8 +8,10 @@
 //
 // CALLER = the label set with `withSpawnSource()` when there is one (simple-git spawns from inside node_modules, where no `src/` frame
 // is on the stack; the label says what is run: `knowledge/gitRunner.mjs git rev-parse`), else the first `src/` frame of the call's stack
-// and the program started: `server/tmux.mjs:47 git`. Never an
-// argument, a path of the user or an environment value. Cardinality is bounded by the recorder (MAX_KEYS, the rest under "(other)").
+// that is not a shared runner, and the program started: `server/status.mjs:120 tmux`. The runners every tmux command and 11 modules'
+// git calls go through (`tmux.mjs`, `gitExec.mjs`) are skipped, since they would put every caller under one name; a call made from
+// nothing but runner frames is named by the first of them. Never an argument, a path of the user or an environment value.
+// Cardinality is bounded by the recorder (MAX_KEYS, the rest under "(other)").
 //
 // No behaviour change: every call is passed through with its own `this` and arguments, and the return value is the original's.
 // `exec` calls `execFile` through the module object, so only the outermost call of a nest is counted (one start, one sample).
@@ -36,15 +38,21 @@ export function withSpawnSource(label, fn) {
 
 const SRC_FRAME = /[\\/]src[\\/]((?:server|shared)[\\/][^:)\s]+\.(?:mjs|js|ts|cjs)):(\d+)/;
 const SELF_FILE = /spawnCounter\.mjs|execPromisified\.mjs|spawnHelper\.mjs|spawnSeam\.mjs/;
+/** Files whose only job is to run a command for someone else: the caller is the frame above them. */
+const SHARED_RUNNER = /^server\/(?:tmux|gitExec)\.mjs:/;
 
-/** The first `src/` frame of a stack text that is not this seam's own file, as `server/file.mjs:47`, or null. */
+/** The first `src/` frame of a stack text that is not this seam's own file or a shared runner, as `server/file.mjs:47`, or null. */
 export function callerFromStack(stack) {
+  let runner = null;
   for (const line of String(stack ?? "").split("\n")) {
     if (SELF_FILE.test(line)) continue;
     const m = SRC_FRAME.exec(line);
-    if (m) return `${m[1].replaceAll("\\", "/")}:${m[2]}`;
+    if (!m) continue;
+    const frame = `${m[1].replaceAll("\\", "/")}:${m[2]}`;
+    if (!SHARED_RUNNER.test(frame)) return frame;
+    runner ??= frame;
   }
-  return null;
+  return runner;
 }
 
 /** The program a call starts, for the caller name: `git` for `/usr/bin/git`, the first word of an `exec` command line. */
