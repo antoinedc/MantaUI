@@ -70,6 +70,31 @@ test("Manta's own remove of an ended run's worktree lifts Manta's lock first; th
   });
 });
 
+test("a job's worktree created under MANTA_WORKTREE_ROOT is locked at creation, unlocked, and re-locked in place", async () => {
+  await withRepo(async ({ repo, sh }) => {
+    const root = join(repo, "..", "data", "worktrees");
+    const { path, branch } = await gitAddWorktree(
+      { cwd: repo, name: "task", lockReason: jobLockReason("job_root") },
+      { env: { MANTA_WORKTREE_ROOT: root } },
+    );
+    assert.equal(path, join(root, "repo-task"));
+    assert.equal(await lockReasonOf(gitRun, repo, path), "manta job job_root running");
+    assert.equal(await unlockMantaWorktree(gitRun, repo, path), true);
+    assert.equal(await lockReasonOf(gitRun, repo, path), null);
+    assert.equal(await lockJobWorktree(gitRun, repo, path, "job_root"), "locked");
+    assert.equal(await lockReasonOf(gitRun, repo, path), "manta job job_root running");
+    // The restore shape: directory gone while locked, unlock + prune, then add --lock at the same root path from its branch
+    await rm(path, { recursive: true, force: true });
+    await unlockMantaWorktree(gitRun, repo, path);
+    await gitRun(["-C", repo, "worktree", "prune"]);
+    await gitRun(["-C", repo, "worktree", "add", "--lock", "--reason", jobLockReason("job_root"), path, branch]);
+    assert.equal(existsSync(path), true);
+    assert.equal(await lockReasonOf(gitRun, repo, path), "manta job job_root running");
+    assert.deepEqual(await gitRemoveWorktree({ path, force: false }, { unlockManta: true }), { removed: true });
+    assert.equal(existsSync(path), false);
+  });
+});
+
 test("Manta's remove never lifts a lock that is not Manta's", async () => {
   await withRepo(async ({ repo, sh }) => {
     const { path } = await gitAddWorktree({ cwd: repo, name: "theirs" });

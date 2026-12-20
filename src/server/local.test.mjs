@@ -550,6 +550,20 @@ test("gitAddWorktree: with MANTA_WORKTREE_ROOT set the worktree is created under
   assert.deepEqual(add.args, ["-C", "/repos/big", "worktree", "add", "-b", "job-3", "/mnt/data/worktrees/big-job-3"]);
 });
 
+test("gitAddWorktree: with MANTA_WORKTREE_ROOT set a job's worktree is created under the root AND locked in the same add", async () => {
+  const { git, calls } = fakeGit({ addNeedsMs: 0 });
+  const out = await gitAddWorktree(
+    { cwd: "/repos/big", name: "job-6", lockReason: "manta job job_6 running" },
+    { git, env: { MANTA_WORKTREE_ROOT: "/mnt/data/worktrees" } },
+  );
+  assert.deepEqual(out, { path: "/mnt/data/worktrees/big-job-6", branch: "job-6" });
+  const add = calls.find((c) => c.args.includes("add"));
+  assert.deepEqual(add.args, [
+    "-C", "/repos/big", "worktree", "add", "--lock", "--reason", "manta job job_6 running",
+    "-b", "job-6", "/mnt/data/worktrees/big-job-6",
+  ]);
+});
+
 test("gitAddWorktree: without MANTA_WORKTREE_ROOT (or with a blank one) the worktree stays beside the repo", async () => {
   for (const env of [{}, { MANTA_WORKTREE_ROOT: "  " }]) {
     const { git } = fakeGit({ addNeedsMs: 0 });

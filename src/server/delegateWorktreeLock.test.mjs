@@ -11,7 +11,7 @@ const PARENT = "ses_parent";
 const REPO = "/repo";
 const MANTA = (id) => `manta job ${id} running`;
 
-function world() {
+function world({ worktreeRoot = "/wt" } = {}) {
   const jobs = [];
   const calls = { create: [], move: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], stamp: [], git: [], addWorktree: [], rmWorktree: [] };
   const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
@@ -36,7 +36,7 @@ function world() {
     ...windowFakes({ calls, windows }),
     gitAddWorktree: async ({ cwd, name, lockReason }) => {
       calls.addWorktree.push({ cwd, name, lockReason });
-      const path = `/wt/${name}`;
+      const path = `${worktreeRoot}/${name}`;
       registry.set(path, { branch: `job/${name}`, locked: typeof lockReason === "string" ? lockReason : null });
       onDisk.add(path);
       return { path, branch: `job/${name}` };
@@ -250,6 +250,25 @@ test("a new round on a finished job whose worktree was kept locks it for the rou
   const res2 = await continueJob(b.id, { prompt: "next round", sessionID: PARENT }, gone.deps);
   assert.equal(res2.ok, true, JSON.stringify(res2));
   assert.equal(gone.lockOf(b.worktree), MANTA(res2.job.id), "restored by the continuation, locked");
+});
+
+test("a job's worktree under an external worktree root is locked, unlocked and restored from that root", async () => {
+  const root = "/mnt/data/worktrees";
+  const w = world({ worktreeRoot: root });
+  const job = await start(w);
+  assert.equal(job.worktree, `${root}/fix-the-bug`);
+  assert.equal(w.lockOf(job.worktree), MANTA(job.id));
+  // removed behind the running job's back: reconcile puts it back at the same root path, locked and recorded
+  w.onDisk.delete(job.worktree);
+  await warned(() => reconcileV2Jobs(w.deps));
+  assert.equal(w.onDisk.has(job.worktree), true, "restored at its recorded path under the root");
+  assert.equal(w.lockOf(job.worktree), MANTA(job.id));
+  assert.equal(w.job(job.id).worktreeRestoredAt.length, 1);
+  // dirty worktree kept at the end: the lock is lifted at the root path
+  w.state.dirty = true;
+  await finishOk(w, w.job(job.id));
+  assert.equal(w.job(job.id).status, "done");
+  assert.equal(w.lockOf(job.worktree), null);
 });
 
 // ---- reconcile (boot and every settle pass) ----
