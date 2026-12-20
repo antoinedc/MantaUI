@@ -770,11 +770,10 @@ export function createAgentTrials({
       c.started = true; // the agent was given its task
       let timer = null;
       const timeout = new Promise((resolve) => {
+        // Not unref'd: it is what ends a case whose agent never finishes. Cleared whether the race settles or throws.
         timer = setTimeoutFn(() => resolve({ outcome: "timeout" }), caseTimeoutMs);
-        timer?.unref?.();
       });
-      const end = await Promise.race([outcome, timeout]);
-      if (timer) clearTimeoutFn(timer);
+      const end = await Promise.race([outcome, timeout]).finally(() => { if (timer) clearTimeoutFn(timer); });
       if (end.outcome === "timeout" || end.outcome === "abort") {
         c.abortedSession = true;
         await safelyAsync(() => oc.abortSession(sessionId));
