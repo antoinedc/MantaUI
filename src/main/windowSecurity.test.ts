@@ -9,6 +9,7 @@ import {
   installLinkGate,
   openPageLinkChecked,
   type FrameInfo,
+  type FrameTrust,
 } from "./windowSecurity";
 
 describe("shouldAllowNavigation", () => {
@@ -119,7 +120,7 @@ const OTHER = "cd".repeat(32);
 const BOX = "https://box.example";
 const APP = "file:///app/out/renderer/index.html";
 const PAGE = `${BOX}/artifact-pages/${ID}`;
-const TRUST = { boxOrigin: BOX, appUrl: `${APP}?demo&desktop#/home` };
+const TRUST: FrameTrust = { boxOrigin: BOX, appUrl: `${APP}?demo&desktop#/home` };
 const child = (url: string, parentUrl = `${APP}?demo`) => ({ url, parent: { url: parentUrl, parent: null } });
 
 describe("shouldAllowFrameNavigation", () => {

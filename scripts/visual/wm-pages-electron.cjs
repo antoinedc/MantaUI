@@ -99,10 +99,8 @@ app.whenReady().then(async () => {
   for (const scheme of ["light", "dark"]) {
     nativeTheme.themeSource = scheme;
     hits.beacon.length = 0;
-    // the desktop's own bridge, as far as links go: the preload exposes `openPageLink`, the main process answers it with the real gate (windowSecurity.ts) and "opens" into `systemOpened` instead of the OS
-    const preload = path.join(dir, "preload.cjs");
-    fs.writeFileSync(preload, `const { contextBridge, ipcRenderer } = require("electron"); contextBridge.exposeInMainWorld("__mantaPreload", { openPageLink: (u) => ipcRenderer.invoke("pages:open-link", u) });`);
-    const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true, preload } });
+    // the desktop's own bridge: the REAL preload the app ships (`openPageLink` among its methods); the main process answers it with the real gate (windowSecurity.ts) and "opens" into `systemOpened` instead of the OS
+    const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true, preload: path.join(ROOT, "out/preload/index.mjs") } });
     const wc = win.webContents;
     const systemOpened = [];
     const gate = installLinkGate(wc);

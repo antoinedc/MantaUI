@@ -18,6 +18,7 @@ describe("PageFrame", () => {
   let openExternal: ReturnType<typeof vi.fn>;
   beforeEach(() => {
     resetStore();
+    useStore.setState({ appToasts: [] });
     openExternal = vi.fn(() => Promise.resolve());
     installMockApi({ openExternal });
   });
