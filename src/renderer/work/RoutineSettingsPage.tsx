@@ -319,8 +319,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
           </Notice>
         )}
 
-        <section className="wm-sec" aria-labelledby={id("h-status")}>
-          <h2 id={id("h-status")}>Status</h2>
+        <section className="wm-sec" aria-labelledby={id("sec-status")}>
+          <h2 id={id("sec-status")}>Status</h2>
           <div className="wm-card">
             <div className="wm-srowf">
               <div>
@@ -343,8 +343,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
             Settings of {routine.name}
           </span>
 
-          <section className="wm-sec" aria-labelledby={id("h-what")}>
-            <h2 id={id("h-what")}>What it does</h2>
+          <section className="wm-sec" aria-labelledby={id("sec-what")}>
+            <h2 id={id("sec-what")}>What it does</h2>
             <div className="wm-card">
               <div className="wm-fld">
                 <div className="wm-lrow">
@@ -384,8 +384,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
             </div>
           </section>
 
-          <section className="wm-sec" aria-labelledby={id("h-when")}>
-            <h2 id={id("h-when")}>When it runs</h2>
+          <section className="wm-sec" aria-labelledby={id("sec-when")}>
+            <h2 id={id("sec-when")}>When it runs</h2>
             <div className="wm-card">
               <fieldset className="wm-fld">
                 <legend>Repeats</legend>
@@ -457,8 +457,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
             </div>
           </section>
 
-          <section className="wm-sec" aria-labelledby={id("h-tell")}>
-            <h2 id={id("h-tell")}>What it tells you</h2>
+          <section className="wm-sec" aria-labelledby={id("sec-tell")}>
+            <h2 id={id("sec-tell")}>What it tells you</h2>
             <div className="wm-card">
               <Choices<RoutineNotify>
                 legend="Ping me"
@@ -472,8 +472,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
             </div>
           </section>
 
-          <section className="wm-sec" aria-labelledby={id("h-who")}>
-            <h2 id={id("h-who")}>Who runs it</h2>
+          <section className="wm-sec" aria-labelledby={id("sec-who")}>
+            <h2 id={id("sec-who")}>Who runs it</h2>
             <div className="wm-card">
               <div className="wm-fld">
                 <label className="wm-lab" htmlFor={id("agent")}>
@@ -508,8 +508,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
             </div>
           </section>
 
-          <section className="wm-sec" aria-labelledby={id("h-mem")}>
-            <h2 id={id("h-mem")}>What it remembers</h2>
+          <section className="wm-sec" aria-labelledby={id("sec-mem")}>
+            <h2 id={id("sec-mem")}>What it remembers</h2>
             <div className="wm-card">
               <div className="wm-fld">
                 <label className="wm-lab" htmlFor={id("memory")}>
@@ -525,8 +525,8 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
           </section>
         </form>
 
-        <section className="wm-sec wm-sec-del" aria-labelledby={id("h-del")}>
-          <h2 id={id("h-del")}>Delete</h2>
+        <section className="wm-sec wm-sec-del" aria-labelledby={id("sec-del")}>
+          <h2 id={id("sec-del")}>Delete</h2>
           <div className="wm-card">
             <div className="wm-srowf">
               <div>
