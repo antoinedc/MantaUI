@@ -8,7 +8,7 @@
  * driven to the same state, at 1300 × 900. Composites go to .visual-out/wm-chat-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   chat, chat-open   the conversation as Envie's project page opens it (so `#n` links, status lines and the artifact card are live), the "N steps" line closed and opened (`#chat`, option A)
- *   chat-tasks        the first status line expanded: the task's number, agent and model (`.st.exp`, `.stbody`)
+ *   (a status line no longer expands: it opens a side panel, captured by `npm run visual:wm-job-chip`)
  *   chat-hl           "Show where it started": the task panel's button pressed, the message ringed (`.me.hl`)
  *   composer-*        the composer region in the states the demo can reach: idle and a / command (`#composer`)
  *
@@ -57,12 +57,6 @@ const SPECS = [
     viewport: TALL,
     app: { ready: READY, actions: async (p) => { await openChat(p); await p.locator('[data-testid="wm-steps"] button').first().click(); }, region: APP_CHAT },
     mock: { hash: "#chat", ready: "main#chat:not([hidden]) .steps", region: "main#chat", actions: async (p) => p.locator('main#chat .steps[data-r="1"]').click() },
-  },
-  {
-    id: "chat-tasks",
-    viewport: TALL,
-    app: { ready: READY, actions: async (p) => { await openChat(p); await p.locator(".wm-st").first().click(); await p.waitForSelector(".wm-st-body", { state: "visible" }); }, region: APP_CHAT },
-    mock: { hash: "#chat", ready: "main#chat:not([hidden]) .st", region: "main#chat", actions: async (p) => p.locator('main#chat .st.exp[data-st="2"]').click() },
   },
   {
     id: "chat-hl",

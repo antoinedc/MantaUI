@@ -2923,6 +2923,8 @@ export type DelegateJob = {
   // The model the task ran on ("provider/model"): the one its newest round was sent on (Auto's pick included), else the one asked for.
   // null when none was recorded. Absent on an older box.
   modelUsed?: string | null;
+  // The model the launch NAMED ("provider/model"); absent when it named none, so Auto chose `modelUsed`. Already on the wire (the record's own field).
+  requestedModel?: string | null;
   // Liveness + progress (spec 2026-11-14-background-job-liveness-and-progress §5.3).
   // Absent on an older box.
   view?: DelegateJobProgressView;

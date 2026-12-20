@@ -2,6 +2,7 @@
 // `openWorkItem` — an Activity row, a `#n` in the new screens, and (P6 part 2) a `#n` in the conversation. Nothing else is needed: the panel reads `work:item` itself.
 
 import { useSyncExternalStore } from "react";
+import type { RunDetail } from "./runDetail";
 
 export type WorkItemRef = {
   /** The item's id (`itm_…`), or its number (then `project` says whose). */
@@ -11,6 +12,8 @@ export type WorkItemRef = {
   /** What the row already knows, so the panel has its heading at once while the read is out. */
   number?: number | null;
   title?: string;
+  /** A chip in the conversation opened it for this run: "Open session" opens this run's session (not the task's newest), and the run's report is drawn under the facts. */
+  run?: RunDetail;
 };
 
 let current: WorkItemRef | null = null;

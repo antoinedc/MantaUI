@@ -75,6 +75,7 @@ import { TerminalBar } from "./work/TerminalBar";
 import { ArtifactsScreen } from "./work/ArtifactsScreen";
 import { ProjectTopBar } from "./work/ProjectTopBar";
 import { WorkTaskPanel } from "./work/TaskPanel";
+import { JobPanel } from "./work/JobPanel";
 import { UpgradeGate } from "./UpgradeGate";
 import { boxNeedsMajorUpgrade } from "./upgradeGateLogic";
 import { UpdateBar } from "./UpdateBar";
@@ -2514,6 +2515,8 @@ function Shell() {
       {!showOnboarding && <WmToasts onOpen={wmPings.open} />}
       {/* The task side panel (P2): one for the whole app; anything that names a task opens it (work/taskPanelStore). */}
       <WorkTaskPanel onShowWhere={wmProject.showWhere} />
+      {/* The job panel: a chip in the conversation whose run is no task's opens it (work/jobPanelStore). */}
+      <JobPanel />
       <ArtifactPanels onShowWhere={wmProject.showWhere} />
       <DecisionContextPanel />
       {/* BET-659: the Artifacts panel — a fixed-width sibling of <main>, so a
