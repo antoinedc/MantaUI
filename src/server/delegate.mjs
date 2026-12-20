@@ -105,6 +105,7 @@ import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "..
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
+import { directoriesOfJob, releaseJobLocations, sweepEndedJobLocations } from "./jobLocations.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
 
@@ -2541,6 +2542,7 @@ export async function sweepDelegateJobs(deps = {}, { settle = true } = {}) {
     // usage / files into the records of the rest. (Lost runs were settled by reconcileV2Jobs above.)
     await sweepLiveness(new Set(orphaned.map((j) => j.id)), deps);
     await persistRetention({ load, save, deps }, nowMs);
+    await sweepLocations(deps, nowMs);
   } catch (e) {
     console.warn("[delegate] sweep failed:", e?.message ?? e);
   }
@@ -4399,9 +4401,52 @@ async function finishV2Cleanup(job, deps, { held = false } = {}) {
   return withSessionResources(job.childSessionID, () => finishV2CleanupLocked(job, deps));
 }
 
-// The caller holds sessionResources(job.childSessionID). The LIVE record decides: a run that a
-// successor superseded does nothing to the window / worktree the successor now owns.
+// The caller holds sessionResources(job.childSessionID).
 async function finishV2CleanupLocked(job, deps) {
+  await cleanupFinishedJob(job, deps);
+  await releaseEndedJobLocations(job, deps);
+}
+
+// The job's own folder (its worktree or review checkout) is pinned by opencode for as long as it keeps a location for it: an idle MCP
+// server process per folder, working in it. The box's disk cleanup never removes a folder a process works in, so every finished task's
+// worktree that opencode had opened stayed on disk for good. When the task is over its folder is let go (jobLocations.mjs says when it
+// is safe). A failure is logged and never held against the job: the periodic pass (`sweepLocations`) tries again.
+async function releaseEndedJobLocations(job, deps) {
+  if (typeof deps.disposeLocation !== "function") return;
+  const directories = directoriesOfJob(job);
+  if (directories.length === 0) return;
+  await releaseJobLocations(directories, {
+    load: deps.load ?? loadJobs,
+    listActiveIds: deps.listActiveIds,
+    readSession: deps.readSession,
+    disposeLocation: deps.disposeLocation,
+  });
+}
+
+// How often the periodic pass looks at every folder opencode holds. Per `disposeLocation` function, so a test world is its own box.
+const LOCATION_SWEEP_EVERY_MS = 10 * 60_000;
+const lastLocationSweepAt = new WeakMap();
+
+// The folders of tasks that ended before the end-of-task release existed, ended while the server was down, or whose release failed,
+// and folders that no longer exist. The first sweep after a start runs at once.
+async function sweepLocations(deps, nowMs) {
+  if (typeof deps.disposeLocation !== "function" || typeof deps.listLoadedLocations !== "function") return;
+  const last = lastLocationSweepAt.get(deps.disposeLocation);
+  if (last !== undefined && nowMs - last < LOCATION_SWEEP_EVERY_MS) return;
+  lastLocationSweepAt.set(deps.disposeLocation, nowMs);
+  const { disposed } = await sweepEndedJobLocations({
+    load: deps.load ?? loadJobs,
+    listLoadedLocations: deps.listLoadedLocations,
+    listActiveIds: deps.listActiveIds,
+    readSession: deps.readSession,
+    disposeLocation: deps.disposeLocation,
+    directoryExists: (d) => pathExistsVia(deps, d),
+  });
+  if (disposed.length > 0) console.log(`[delegate] let opencode forget ${disposed.length} folder(s) of finished tasks`);
+}
+
+// The LIVE record decides: a run that a successor superseded does nothing to the window / worktree the successor now owns.
+async function cleanupFinishedJob(job, deps) {
   const { load = loadJobs } = deps;
   const live = ((await load()) ?? []).find((j) => j.id === job.id);
   if (live?.supersededBy) return;
@@ -6218,10 +6263,24 @@ export async function startCommandJob(input, deps = {}) {
   }
 }
 
+// The agents' scratch folder (/tmp/opencode) must be the link to the data volume, not a folder on the small root disk. It is checked where
+// work begins: the first writer after the link goes missing would make a real folder, so the check comes before the job's session exists,
+// not on a timer that can lose that race (item #137; the keeper also runs at boot and every ten minutes). A real folder is reported once
+// and left alone. The check cannot hold a launch back: a failure is logged and the job starts.
+async function ensureScratchLink(deps) {
+  if (typeof deps.ensureScratchLink !== "function") return;
+  try {
+    await deps.ensureScratchLink();
+  } catch (e) {
+    console.warn("[delegate] checking the scratch folder link failed; the job starts anyway:", e?.message ?? e);
+  }
+}
+
 // Steps (b)–(c) of startCommandJob, for a job already registered.
 async function launchRegistered(job, { owner, parentSessionID, parentDirectory, agent, model, permissions, name }, deps) {
   const { newWindow, stampOwner, createChildSession, now = () => Date.now() } = deps;
 
+  await ensureScratchLink(deps);
   // (b) the child session
   try {
     await createChildSession({
@@ -6879,6 +6938,7 @@ async function launchDelegate(job, deps) {
     return { ok: true, job: kept, uncertain: true };
   };
 
+  await ensureScratchLink(deps);
   // (b) the child session — created under the parent, which places it at the parent's location
   let created = null;
   try {

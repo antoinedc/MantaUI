@@ -44,7 +44,7 @@ import {
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
 import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesUnder } from "./jsonStore.mjs";
-import { startScratchLinkKeeper } from "./scratchLink.mjs";
+import { createScratchLinkChecker, startScratchLinkKeeper } from "./scratchLink.mjs";
 import * as tmux from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
 import * as oc from "./opencode.mjs";
@@ -925,7 +925,9 @@ removeStaleTempFilesUnder(statePath())
   .then((n) => n > 0 && console.log(`[boot] removed ${n} leftover temp file(s) of failed saves from ${statePath()}`))
   .catch((e) => console.warn("[boot] sweep of leftover temp files failed:", e?.message ?? e));
 // Item #78: puts the /tmp/opencode link to the data volume back when it is deleted (never moves a real folder: live jobs write there).
-startScratchLinkKeeper();
+// One checker for the keeper and for every job launch (delegate.mjs checks the link again right before a job's session starts).
+const checkScratchLink = createScratchLinkChecker();
+startScratchLinkKeeper({ check: checkScratchLink });
 
 // Deferred mobile-push deliveries (BET-1044): every 30s, resolve notifications
 // parked by the router (deferMobile) against the live desktop state and deliver
@@ -1613,6 +1615,10 @@ const delegateEngine = createDelegateEngine({
   pinKnowledgeSession: (args) => knowledgeEngine.pinForTask(args),
   runCommandOnChild: (input) => oc.runCommand(input),
   deleteSession: (sid) => oc.deleteSessionRaw(sid),
+  // Item #137: a finished task's folder is let go by opencode (its idle MCP processes pin the worktree); see jobLocations.mjs.
+  disposeLocation: (directory) => oc.disposeLocation(directory, { signal: AbortSignal.timeout(15_000) }),
+  listLoadedLocations: () => oc.listLoadedLocations({ signal: AbortSignal.timeout(15_000) }),
+  ensureScratchLink: checkScratchLink,
   // N7 result to the parent: an admission like any other (§6.1) — a replaced
   // parent's result lands in its successor, a fenced one is held.
   postSynthetic: async (sid, body) => {

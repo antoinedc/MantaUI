@@ -7,6 +7,7 @@ import {
   createDelegateEngine,
   continueJob,
   finishV2Job,
+  stopJob,
   settleV2Job,
   reconcileV2Jobs,
   runningJobCount,
@@ -1120,6 +1121,152 @@ test("withInternalMarker merges into existing metadata and never mutates it; isM
   assert.equal(isMarkedInternal({ agent: "summary" }), true);
   assert.equal(isMarkedInternal({ agent: "build", metadata: { role: "x" } }), false);
   assert.equal(isMarkedInternal(null), false);
+});
+
+// ---------------------------------------------------------------------------
+// item #137: a finished task's folder is let go by opencode; the scratch link is checked where a job starts
+// ---------------------------------------------------------------------------
+
+const WT_LIVE = "/wt/live";
+const runningJob = (over = {}) => finishedJob({ status: "running", finishedAt: null, result: null, completionMessageId: null, completionDelivery: null, cleanedUp: null, windowIndex: 3, submittedAt: T0, ...over });
+
+// opencode as these tests see it: the folders it holds locations for, and every eviction asked of it
+function withLocations(w, loaded = [REPO, WT]) {
+  const evicted = [];
+  const listed = [];
+  w.deps.disposeLocation = async (dir) => { evicted.push(dir); };
+  w.deps.listLoadedLocations = async () => { listed.push(loaded.slice()); return loaded; };
+  return { evicted, listed };
+}
+
+function runningWorld(jobs = [runningJob()]) {
+  const w = world({ jobs, paths: [WT, WT_LIVE] });
+  w.sessions.set(CHILD, { id: CHILD, parentID: PARENT, directory: WT, agent: "build", time: {} });
+  w.windows.push({ index: 3, opencodeSessionId: CHILD, paneCurrentPath: WT });
+  w.state.now = T0 + 100;
+  return w;
+}
+
+test("a task that ends lets opencode forget its worktree: that folder only, after the worktree was removed, never the project's", async () => {
+  const w = runningWorld();
+  const loc = withLocations(w);
+  const order = [];
+  const rm = w.deps.gitRemoveWorktree;
+  w.deps.gitRemoveWorktree = async (i) => { order.push("rm"); return rm(i); };
+  const dispose = w.deps.disposeLocation;
+  w.deps.disposeLocation = async (d) => { order.push("dispose"); return dispose(d); };
+  w.say(CHILD, "r1");
+  w.finish(CHILD, "succeeded", T0 + 50);
+  await finishV2Job(w.job("aaaa1111"), "done", null, w.deps);
+  assert.deepEqual(loc.evicted, [WT]);
+  assert.deepEqual(order, ["rm", "dispose"]);
+});
+
+test("a stopped task's folder is let go too", async () => {
+  const w = runningWorld();
+  const loc = withLocations(w);
+  await stopJob("aaaa1111", w.deps);
+  assert.equal(w.job("aaaa1111").status, "stopped");
+  assert.deepEqual(loc.evicted, [WT]);
+});
+
+test("with one task running and one ended in the same project, only the ended task's folder is let go", async () => {
+  const live = runningJob({ id: "bbbb2222", childSessionID: "ses_live", worktree: WT_LIVE, executionDirectory: WT_LIVE, windowIndex: 4 });
+  const w = runningWorld([runningJob(), live]);
+  w.sessions.set("ses_live", { id: "ses_live", parentID: PARENT, directory: WT_LIVE, agent: "build", time: {} });
+  w.active.add("ses_live");
+  const loc = withLocations(w, [REPO, WT, WT_LIVE]);
+  w.say(CHILD, "r1");
+  w.finish(CHILD, "succeeded", T0 + 50);
+  await finishV2Job(w.job("aaaa1111"), "done", null, w.deps);
+  assert.deepEqual(loc.evicted, [WT]);
+  assert.equal(w.job("bbbb2222").status, "running");
+});
+
+test("a task that worked in the project's own folder (no worktree) lets nothing go", async () => {
+  const w = runningWorld([runningJob({ worktree: null, branch: null, executionDirectory: REPO })]);
+  const loc = withLocations(w);
+  w.say(CHILD, "r1");
+  w.finish(CHILD, "succeeded", T0 + 50);
+  await finishV2Job(w.job("aaaa1111"), "done", null, w.deps);
+  assert.equal(w.job("aaaa1111").status, "done");
+  assert.deepEqual(loc.evicted, []);
+});
+
+test("a failed eviction never fails the task: it still ends, its worktree is cleaned up, and the failure is logged", async () => {
+  const w = runningWorld();
+  w.deps.disposeLocation = async () => { throw Object.assign(new Error("opencode disposeLocation 500: boom"), { status: 500 }); };
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...a) => warned.push(a.join(" "));
+  try {
+    w.say(CHILD, "r1");
+    w.finish(CHILD, "succeeded", T0 + 50);
+    await finishV2Job(w.job("aaaa1111"), "done", null, w.deps);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(w.job("aaaa1111").status, "done");
+  assert.equal(w.job("aaaa1111").cleanedUp, true);
+  assert.ok(warned.some((l) => l.includes(WT) && l.includes("boom")), warned.join("\n"));
+});
+
+test("the periodic pass lets go of an ended task's folder that is still held (and of none a task still uses), at most every ten minutes", async () => {
+  const live = runningJob({ id: "bbbb2222", childSessionID: "ses_live", worktree: WT_LIVE, executionDirectory: WT_LIVE, windowIndex: 4 });
+  const w = world({ jobs: [finishedJob({ cleanedUp: false, cleanupReason: "dirty" }), live], paths: [REPO, WT, WT_LIVE] });
+  w.sessions.set("ses_live", { id: "ses_live", parentID: PARENT, directory: WT_LIVE, agent: "build", time: {} });
+  w.active.add("ses_live");
+  const loc = withLocations(w, [REPO, WT, WT_LIVE]);
+  w.state.now = T0 + 100;
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.deepEqual(loc.evicted, [WT]);
+  assert.equal(loc.listed.length, 1);
+
+  w.state.now = T0 + 5 * 60_000;
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.equal(loc.listed.length, 1, "too soon: not asked again");
+  w.state.now = T0 + 11 * 60_000;
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.equal(loc.listed.length, 2);
+});
+
+test("the periodic pass keeps an ended task's folder while a session runs in it", async () => {
+  const w = world({ jobs: [finishedJob({ cleanedUp: false, cleanupReason: "dirty" })], paths: [REPO, WT] });
+  w.sessions.set("ses_reopened", { id: "ses_reopened", directory: WT, time: {} });
+  w.active.add("ses_reopened");
+  const loc = withLocations(w, [REPO, WT]);
+  w.state.now = T0 + 100;
+  await sweepDelegateJobs(w.deps, { settle: false });
+  assert.deepEqual(loc.evicted, []);
+});
+
+test("a job launch checks the scratch folder link BEFORE its session exists, and a failing check does not stop the launch", async () => {
+  const noWorktree = async () => { throw new Error("not a git repository"); };
+  const w = world();
+  const order = [];
+  w.deps.gitAddWorktree = noWorktree;
+  w.deps.moveSession = async () => {};
+  w.deps.createChildSession = async (i) => { order.push("create"); w.sessions.set(i.id, { id: i.id, directory: REPO }); return { id: i.id, directory: REPO }; };
+  w.deps.ensureScratchLink = async () => { order.push("link"); };
+  const ok = await startJob({ prompt: "do the thing", name: "thing", parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w.deps);
+  assert.equal(ok.ok, true, JSON.stringify(ok));
+  assert.deepEqual(order, ["link", "create"]);
+
+  const w2 = world();
+  w2.deps.gitAddWorktree = noWorktree;
+  w2.deps.moveSession = async () => {};
+  w2.deps.createChildSession = async (i) => { w2.sessions.set(i.id, { id: i.id, directory: REPO }); return { id: i.id, directory: REPO }; };
+  w2.deps.ensureScratchLink = async () => { throw new Error("disk exploded"); };
+  const warn = console.warn;
+  const warned = [];
+  console.warn = (...a) => warned.push(a.join(" "));
+  try {
+    const res = await startJob({ prompt: "x", name: "x", parentSessionID: PARENT, parentDirectory: REPO, actor: "agent" }, w2.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+  } finally {
+    console.warn = warn;
+  }
+  assert.ok(warned.some((l) => l.includes("disk exploded")));
 });
 
 void mintMessageId;
