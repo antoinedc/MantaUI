@@ -105,7 +105,8 @@ try {
     }
     const want = full.filter((n) => !ALL_SCOPED.includes(n) || SCOPES.architect.includes(n));
     check("a box that answers the first reply and fails the next two: the three provider requests carry the same tool list", lists.every((l) => l && JSON.stringify([...l].sort()) === JSON.stringify([...want].sort())), JSON.stringify({ lists, want }));
-    check("the box was asked once per reply", stickyAsked.length === 3, JSON.stringify(stickyAsked));
+    // a failed ask is not repeated for 10 s (TOOL_SCOPE_FAIL_TTL_MS), so the third reply may not ask at all: at least the first two asked, never more than once per reply
+    check("the box was asked at most once per reply, and was asked for the replies it failed", stickyAsked.length >= 2 && stickyAsked.length <= 3, JSON.stringify(stickyAsked));
   }
 } finally {
   const failed = results.filter((r) => !r.ok);
