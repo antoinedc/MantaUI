@@ -8,6 +8,7 @@
 
 import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
+import { recordPluginLoad } from "./lib/loadProbe.ts";
 import { createDefaultLead } from "./lib/lead.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { registerShellEnvStrip } from "./lib/shellEnv.ts";
@@ -18,9 +19,13 @@ import { resolveToolContext, type ExecuteContextLike } from "./lib/context.ts";
 import { allTools } from "./tools/index.ts";
 import { CODE_MODE_NAMESPACE, isCodeModeTool } from "./tools/codemode.ts";
 
+/** Setups of THIS module copy (a fresh copy per location boot reads 1: the probe's evidence that plugins are reloaded, lib/loadProbe.ts). */
+let moduleGen = 0;
+
 export default Plugin.define({
   id: "manta",
   async setup(ctx) {
+    void recordPluginLoad("manta", ctx, ++moduleGen); // never throws, never awaited
     // No shell a session runs inherits the serve's live database path or password (lib/shellEnv.ts). Registered first, with the web guard
     // and outside the fail-open blocks below: a registration that fails is logged as an error (never silent) and never takes the tools down.
     try {

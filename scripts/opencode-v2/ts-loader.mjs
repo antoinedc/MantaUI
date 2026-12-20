@@ -4,9 +4,11 @@
 // `typescript` package already in devDependencies, rewriting relative `.ts`
 // specifiers to `.mjs` and swapping the opencode package imports for stubs.
 
+import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 export function transpile(code) {
@@ -34,6 +36,22 @@ async function walk(dir) {
   return out;
 }
 
+// The other two plugins import the plugin-load probe from the `manta` plugin's directory (`../manta/lib/loadProbe.ts`, loaded dynamically).
+// A tree transpiled alone has no sibling plugin, so that one specifier is pointed at a transpiled copy of the probe (one per test process).
+const PROBE_SPECIFIER = "../manta/lib/loadProbe.ts";
+const PROBE_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "docs", "opencode-plugins-v2", "manta", "lib", "loadProbe.ts");
+let probeUrl;
+async function probeModuleUrl() {
+  if (!probeUrl) {
+    const dir = await mkdtemp(join(tmpdir(), "manta-probe-"));
+    process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+    const dest = join(dir, "loadProbe.mjs");
+    await writeFile(dest, transpile(await readFile(PROBE_SOURCE, "utf8")));
+    probeUrl = pathToFileURL(dest).href;
+  }
+  return probeUrl;
+}
+
 /**
  * Transpile every `.ts` file under `srcDir` into a fresh temp dir, preserving
  * layout. `rewrite(code, file)` may adjust the TS source first (e.g. to stub an
@@ -46,7 +64,9 @@ export async function transpileTree(srcDir, { rewrite = (c) => c, files } = {}) 
     const rel = relative(srcDir, f).replace(/\.ts$/, ".mjs");
     const dest = join(dir, rel);
     await mkdir(dirname(dest), { recursive: true });
-    await writeFile(dest, transpile(rewrite(await readFile(f, "utf8"), f)));
+    let out = transpile(rewrite(await readFile(f, "utf8"), f));
+    if (out.includes(PROBE_SPECIFIER)) out = out.replaceAll(PROBE_SPECIFIER, await probeModuleUrl());
+    await writeFile(dest, out);
   }
   return { dir, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
