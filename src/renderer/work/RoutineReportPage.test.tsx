@@ -11,6 +11,7 @@ import { pinDemoClock } from "../clock";
 import { resetPackageAgentsForTest } from "../packageAgents";
 import { useStore } from "../store";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
+import { domOf } from "./conversationTestSupport";
 
 const mocks = vi.hoisted(() => ({ answer: vi.fn<(action: unknown) => Promise<void>>(), typeIn: vi.fn<(lead: string, text: string) => Promise<void>>() }));
 vi.mock("./openNeed", async (importOriginal) => ({ ...(await importOriginal<typeof import("./openNeed")>()), openNeedAction: mocks.answer }));
@@ -26,10 +27,10 @@ const LEAD = { slug: "manta", name: "Manta", role: "lead", isolation: "none", de
 
 let h: Harness | null = null;
 beforeEach(() => {
-  resetStore();
-  resetPackageAgentsForTest();
   pinDemoClock(SCHEDULES_NOW);
   mocks.answer.mockReset().mockResolvedValue(undefined);
+  resetStore();
+  resetPackageAgentsForTest();
   mocks.typeIn.mockReset().mockResolvedValue(undefined);
   useStore.setState({ appToasts: [] });
 });
@@ -38,11 +39,13 @@ afterEach(() => {
   h = null;
 });
 
-const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
-const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
-const press = (el: HTMLElement) => act(async () => void el.click());
+const { q, qa } = domOf(() => h);
+const press = async (el: HTMLElement) => {
+  await act(async () => void el.click());
+  await h!.flush();
+};
 const button = (name: RegExp | string, scope: ParentNode = h!.container) => [...scope.querySelectorAll<HTMLElement>("button")].find((b) => (typeof name === "string" ? b.textContent?.trim() === name : name.test(b.textContent ?? "")));
-const toasts = () => useStore.getState().appToasts.map((t) => String(t.message));
+const toasts = () => useStore.getState().appToasts.map((t) => `${t.message}`);
 
 type Opts = { run?: Partial<RoutineRun> & { id?: string }; routine?: Partial<Routine>; prev?: string | null; next?: string | null; get?: () => Promise<unknown>; absent?: string[]; api?: Record<string, unknown> };
 
