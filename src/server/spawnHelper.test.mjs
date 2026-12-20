@@ -235,6 +235,7 @@ test("planSpawn: what may be proxied and what must go to the real child_process"
   assert.equal(ok("git", [], { stdio: [0, 1, 2] }), false);
   assert.equal(ok("git", [], { stdio: ["pipe", "pipe"] }), false);
   assert.equal(ok("git", [], { shell: true }), false);
+  assert.equal(ok("git", [], { shell: false }), true, "an explicit shell: false is the default");
   assert.equal(ok("git", [], { uid: 1000 }), false);
   assert.equal(ok("git", [], { signal: new AbortController().signal }), false);
   assert.equal(ok("git", [], { argv0: "x" }), false);
@@ -412,6 +413,35 @@ test("a kill the helper never answers ends the call with that signal after the g
     }
   };
   await until(() => state() === "Z" || state() === "gone", "the child to get the signal from the server directly");
+});
+
+// B2 review round 2, note 5: the helper's own reaction to a caller that goes away while the server is alive (the server's side
+// destroys a connection when it gives up on a call). A raw client stands in for it, so the helper's reaction is seen by itself.
+test("a caller whose connection closes mid-run: the helper lets the command run on, bounded by its own timeout (SIGTERM), not for ever", async (t) => {
+  const { baseDir } = await withHelper(t);
+  const dir = readdirSync(baseDir).find((n) => n.startsWith(`manta-spawn-${process.pid}-`));
+  const { connect } = await import("node:net");
+  const sock = connect(join(baseDir, dir, "s"));
+  t.after(() => sock.destroy());
+  const request = { file: "sleep", args: ["30"], cwd: process.cwd(), env: process.env, detached: false, timeout: 400, stdio: [true, true, true] };
+  const body = Buffer.from(JSON.stringify(request));
+  const frame = Buffer.concat([Buffer.from([0x53, 0, 0, 0, 0]), body]);
+  frame.writeUInt32BE(body.length, 1);
+  sock.write(frame);
+  const pid = await new Promise((res, rej) => {
+    let buf = Buffer.alloc(0);
+    sock.on("data", (c) => {
+      buf = Buffer.concat([buf, c]);
+      if (buf.length >= 5 && buf.length >= 5 + buf.readUInt32BE(1) && buf[0] === 0x50) res(JSON.parse(buf.subarray(5, 5 + buf.readUInt32BE(1))).pid);
+    });
+    sock.on("error", rej);
+  });
+  t.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } });
+  assert.ok(alive(pid));
+  sock.destroy();
+  await sleep(150);
+  assert.ok(alive(pid), "not killed at once: the caller going away is not a reason to cut a command in half");
+  await until(() => !alive(pid), "the command to get SIGTERM after its own timeout (it would run 30 s otherwise)", 4000);
 });
 
 function harness(body) {

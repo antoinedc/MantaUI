@@ -271,7 +271,7 @@ export function planSpawn(file, args, options, allowed = SPAWN_KEYS) {
   if (!Array.isArray(args) || args.some((a) => typeof a !== "string" || a.includes("\0"))) return null;
   const o = options ?? {};
   if (typeof o !== "object") return null;
-  for (const [k, v] of Object.entries(o)) if (v !== undefined && !allowed.has(k)) return null;
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && !allowed.has(k) && !(k === "shell" && v === false)) return null; // `shell: false` is the default
   if (o.cwd != null && typeof o.cwd !== "string") return null;
   if (o.env != null && typeof o.env !== "object") return null;
   if (o.timeout != null && (typeof o.timeout !== "number" || !(o.timeout >= 0))) return null;
