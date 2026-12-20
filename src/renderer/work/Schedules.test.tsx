@@ -145,14 +145,15 @@ describe("a schedule's page", () => {
     const onChanged = vi.fn();
     const onBack = vi.fn();
     const onOpenRun = vi.fn();
+    const onOpenSettings = vi.fn();
     const { api, bus } = installMockApi(
       { agentsList: () => Promise.resolve([lead]), routinesGet: over.get ?? (() => Promise.resolve(detail)), routinesUpdate: over.update ?? (() => Promise.resolve(r)), routinesRunNow: over.runNow ?? (() => Promise.resolve({ run: run(), alreadyQueued: false })) },
       { absent: over.absent },
     );
-    h = mount(<SchedulePage routineId="rtn00001" onBack={onBack} onOpenRun={onOpenRun} onChanged={onChanged} />);
+    h = mount(<SchedulePage routineId="rtn00001" onBack={onBack} onOpenRun={onOpenRun} onOpenSettings={onOpenSettings} onChanged={onChanged} />);
     await h.flush();
     await h.flush();
-    return { api, bus, onChanged, onBack, onOpenRun, detail };
+    return { api, bus, onChanged, onBack, onOpenRun, onOpenSettings, detail };
   };
   const sw = () => q('input[role="switch"]') as HTMLInputElement | null;
 
@@ -264,23 +265,17 @@ describe("a schedule's page", () => {
     });
   });
 
-  describe("A8.3 Change it…", () => {
-    it("types 'Change the schedule “<name>” to ' into Manta's conversation and sends nothing", async () => {
-      const { api } = await open();
+  describe("Change it…", () => {
+    it("opens the routine's settings page; it opens nothing in Manta's conversation and changes nothing itself", async () => {
+      const { api, onOpenSettings } = await open();
       await press(button(/^Change it…/));
-      expect(opens.typeIn).toHaveBeenCalledTimes(1);
-      expect(opens.typeIn).toHaveBeenCalledWith("manta", "Change the schedule “Weekly duplicate-merge review” to ");
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      expect(opens.typeIn).not.toHaveBeenCalled();
       expect(api.calls.routinesUpdate).toBeUndefined();
     });
-    it("when Manta's conversation can't be opened, the person is told", async () => {
-      opens.typeIn.mockRejectedValue(new Error("opencode is not running"));
-      await open();
-      await press(button(/^Change it…/));
-      expect(toasts().join(" ")).toContain("opencode is not running");
-    });
-    it("E1: no way to open Manta's conversation, no Change it…", async () => {
+    it("is there whether or not Manta's conversation can be opened (it is a page, not a message)", async () => {
       await open({ absent: ["agentsOpenChat"] });
-      expect(button(/^Change it…/)).toBeUndefined();
+      expect(button(/^Change it…/)).toBeTruthy();
       expect(button(/^Run now/)).toBeTruthy();
     });
   });
@@ -302,7 +297,7 @@ describe("a schedule's page", () => {
       const get = vi.fn(() => Promise.resolve({ routine: routine(), memory: "", runs: [], hasMore: false, stats: { runCount: 0, firstRunAt: null, avgTokens: null } }));
       let hint: () => void = () => {};
       installMockApi({ agentsList: () => Promise.resolve([lead]), routinesGet: get, onRoutinesUpdated: (cb: () => void) => ((hint = cb), () => {}) });
-      h = mount(<SchedulePage routineId="rtn00001" onBack={() => {}} onOpenRun={() => {}} onChanged={() => {}} />);
+      h = mount(<SchedulePage routineId="rtn00001" onBack={() => {}} onOpenRun={() => {}} onOpenSettings={() => {}} onChanged={() => {}} />);
       await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
       expect(get).toHaveBeenCalledTimes(1);
       await act(async () => void (await vi.advanceTimersByTimeAsync(10 * 60_000)));

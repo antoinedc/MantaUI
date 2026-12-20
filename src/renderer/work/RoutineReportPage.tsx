@@ -11,17 +11,19 @@
 // The read is `routines:run-get`, which also marks a finished run read (the box does it as it answers), asked again on the box's `routines.updated` hint (no polling). A control without its action is not drawn:
 // See transcript needs a session and a project to open it in; Answer needs the run's task. Every press ends visibly: a page opens, or a toast says why not.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Routine, RoutineRun } from "../../shared/routines";
 import { MarkdownBody, MarkdownTablesFocusable } from "../MarkdownBody";
 import { nowMs } from "../clock";
 import { RoutineComposer } from "../RoutineComposer";
 import { sentLine } from "../routineSentLine";
+import { useModelCatalog } from "../modelCatalog";
 import { errMessage, useAlive, useRoutinesRefetch } from "../routinesData";
 import { projectLabel } from "../routinesView";
 import { WmNavButton } from "../shell/WmNarrow";
 import { openFailure } from "../shell/openProject";
 import { useStore } from "../store";
+import { catalogueOf, modelText, type PillTone } from "./projectView";
 import { ReadState } from "./ReadState";
 import { ScheduleControls } from "./ScheduleControls";
 import { Pill } from "./StatusPill";
@@ -30,7 +32,6 @@ import { openNeedAction } from "./openNeed";
 import { ITEM_WORD, itemCounts, memoryLine, noReportLine, replacesRefs, reportState, runLine, runWhen, sortedItems, type ReportState } from "./routineReportView";
 import { hasProject, projectSlugOf } from "./routineProject";
 import { cadenceWords, lastRunKind, logoOf, runLabel, tellsYou } from "./schedulesView";
-import type { PillTone } from "./projectView";
 
 type Loaded = { run: RoutineRun; routine: Routine; prevRunId: string | null; nextRunId: string | null };
 
@@ -41,7 +42,7 @@ const ChatGlyph = () => (
     <path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" />
   </svg>
 );
-const BackGlyph = () => (
+export const BackGlyph = () => (
   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
     <path d="m10 3-5 5 5 5" />
   </svg>
@@ -50,7 +51,7 @@ const BackGlyph = () => (
 /** What opens a run's session: the report page hands over the run, and says where back leads. */
 export type OpenRunSession = { slug: string; key: string; sessionId: string; title: string };
 
-export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules, onOpenSchedule, onOpenRun, onOpenSession, onShowWhere, onChanged, onOpenMenu, menuOpen = false }: {
+export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules, onOpenSchedule, onOpenSettings, onOpenRun, onOpenSession, onShowWhere, onChanged, onOpenMenu, menuOpen = false }: {
   runId: string;
   /** Where the person came from ("Home", "Ronda"): the back link says it and `onBackTo` goes there. Absent: no back link (the crumbs lead to Schedules). */
   backLabel?: string;
@@ -58,6 +59,8 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
   onOpenSchedules: () => void;
   /** The schedule's own page (its runs). */
   onOpenSchedule: (routineId: string) => void;
+  /** Change it…: this routine's settings page. */
+  onOpenSettings: () => void;
   /** Another run of this schedule: Previous, Next, a "Replaces #n" or "Folded into #n" link. */
   onOpenRun: (runId: string) => void;
   /** See transcript: the run's session, read-only, in its project's Sessions. */
@@ -71,6 +74,8 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
 }) {
   const alive = useAlive();
   const pushAppToast = useStore((s) => s.pushAppToast);
+  const { models } = useModelCatalog();
+  const catalogue = useMemo(() => catalogueOf(models), [models]);
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
@@ -187,7 +192,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
   const memory = memoryLine(run);
   const replaces = replacesRefs(run);
   const report = run.report;
-  const meta = runLine(run, now);
+  const meta = runLine(run, now, modelText(run.model, run.modelAuto, catalogue));
   const items = sortedItems(report?.items);
 
   const heading = (text: string) => (
@@ -374,7 +379,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
           </div>
         </div>
         <div className="wm-btns wm-rr-btns">
-          <ScheduleControls routine={routine} reload={load} onChanged={onChanged} />
+          <ScheduleControls routine={routine} reload={load} onChanged={onChanged} onOpenSettings={onOpenSettings} />
         </div>
       </div>
       <div className="wm-rr-col">

@@ -149,6 +149,62 @@ describe("App — Schedules (P8)", () => {
     expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
   });
 
+  /** The pulse's own page (a chat card's "Open routine"), then Change it…. */
+  const openSettingsFromSchedule = async () => {
+    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "rondapuls" } })));
+    await h!.flush();
+    await press([...h!.container.querySelectorAll<HTMLElement>(".wm-sched-btns button")].find((b) => /^Change it…/.test(b.textContent ?? ""))!);
+  };
+
+  it("Change it… opens the routine's settings page; leaving it with unsaved edits asks first, whoever moves the page (the sidebar too)", async () => {
+    await mountApp();
+    await openSettingsFromSchedule();
+    expect(q('[data-screen="wm-routine-settings"]')).toBeTruthy();
+    expect(q('[data-screen="wm-schedule"]')).toBeNull();
+    const area = () => q('textarea[name="prompt"]') as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area(), "Changed");
+      area().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press(rail(/^Home/));
+    expect(q("dialog[open] h1")!.textContent).toBe("Leave without saving?");
+    expect(q('[data-screen="wm-routine-settings"]')).toBeTruthy();
+    await press([...h!.container.querySelectorAll<HTMLElement>("dialog[open] button")].find((b) => b.textContent === "Keep editing")!);
+    expect(q('[data-screen="wm-routine-settings"]')).toBeTruthy();
+    expect(area().value).toBe("Changed");
+    await press(rail(/^Home/));
+    await press([...h!.container.querySelectorAll<HTMLElement>("dialog[open] button")].find((b) => b.textContent === "Discard changes")!);
+    expect(q('[data-screen="wm-routine-settings"]')).toBeNull();
+    expect(q('[data-screen="wm-home"]')).toBeTruthy();
+  });
+
+  it("⌘N or + with unsaved edits asks first; Keep editing takes the new-session screen away too, so the page is not left under it", async () => {
+    await mountApp();
+    await openSettingsFromSchedule();
+    const area = q('textarea[name="prompt"]') as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "Changed");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => void useStore.getState().createDraft("new-project"));
+    await h!.flush();
+    expect(q("dialog[open] h1")!.textContent).toBe("Leave without saving?");
+    expect(q('[data-screen="welcome"]')).toBeTruthy(); // the screen the shortcut opened is over the page
+    await press([...h!.container.querySelectorAll<HTMLElement>("dialog[open] button")].find((b) => b.textContent === "Keep editing")!);
+    expect(q('[data-screen="welcome"]')).toBeNull();
+    expect(useStore.getState().activeDraftId).toBeNull();
+    expect(q('[data-screen="wm-routine-settings"]')).toBeTruthy();
+    expect((q('textarea[name="prompt"]') as HTMLTextAreaElement).value).toBe("Changed");
+  });
+
+  it("with nothing unsaved the settings page is left without a question", async () => {
+    await mountApp();
+    await openSettingsFromSchedule();
+    await press(rail(/^Home/));
+    expect(q("dialog[open]")).toBeNull();
+    expect(q('[data-screen="wm-home"]')).toBeTruthy();
+  });
+
   it("Home takes the page back from Schedules", async () => {
     await mountApp();
     await press(rail(/^Schedules/));

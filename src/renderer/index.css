@@ -15,6 +15,7 @@
 @import "./work/wmSessions.css";
 @import "./work/wmSchedules.css";
 @import "./work/wmRoutineReport.css";
+@import "./work/wmRoutineSettings.css";
 @import "./work/workConversation.css";
 
 @tailwind base;

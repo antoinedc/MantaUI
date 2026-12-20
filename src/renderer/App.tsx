@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SetStateAction } from "react";
 import { launcherSpawnPayload } from "./launcherSpawn";
 import { MotionConfig } from "framer-motion";
 import { Bell, Terminal as TerminalIcon, type LucideIcon } from "lucide-react";
@@ -67,6 +67,7 @@ import { pageBack } from "./work/pageBack";
 import { setRoutineReportOpener } from "./work/routineReportStore";
 import { WmDrawer, WmNarrowBar, useNarrow } from "./shell/WmNarrow";
 import type { PageBack, WmView } from "./shell/wmView";
+import { runLeave } from "./shell/leaveGuard";
 import { keepWmView, useWmProject } from "./shell/useWmProject";
 import { Overview } from "./work/Overview";
 import { ArtifactPanels } from "./work/ArtifactPanels";
@@ -305,7 +306,9 @@ function Shell() {
   }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // The shell's own page (null: a conversation or a terminal is on screen). Home is where it starts.
-  const [wmView, setWmView] = useState<WmView>({ page: "home" });
+  const [wmView, setWmViewNow] = useState<WmView>({ page: "home" });
+  // every move of the shell's page asks the page that has unsaved edits first (the routine's settings page); with none it is `setState`
+  const setWmView = useCallback((v: SetStateAction<WmView>) => runLeave(() => setWmViewNow(v)), []);
   // What waits for the user, box-wide: one read for the rail's count and Home's and the Overview's Needs you (kept fresh by the box's
   // hints). A pre-pairing transport has no such method, an older box no such channel: both read as nothing waiting.
   const needs = useAgentsRead(window.api?.agentsNeedsYou ? () => window.api.agentsNeedsYou() : null, apiGeneration);
