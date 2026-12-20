@@ -1065,7 +1065,7 @@ const MECHANICS = [
   "- When the user says a tracker item of this project is finished, superseded or cancelled, close or drop it yourself with `tracker_set` (state `done` or `dropped`, with a one-line reason); `tracker_label` with `remove` and a note closes one of its steps. Don't ask the sorter to do it with `tracker_suggest`. Priority, owner and merging stay with the sorter.",
   "- Name the item (`item`) on every handoff that continues known work; give new work a title that names the deliverable. Without an item the box uses the task you continue or its branch, else files one from your title.",
   "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`; in your own conversation you must name one). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
-  "- Leave `model` empty on `agent_handoff` so the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit. A fix round keeps the model the task last ran on unless you set a new one.",
+  "- Leave `model` empty on `agent_handoff` so the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit (not an OpenCode Go model: when that one is at Go's limit the box asks the user whether to switch, so never switch it yourself). A fix round keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in one question call (all questions of that turn at once, recommended option first, using the block's options; state its "Concern:" plainly). Don't answer on the user's behalf or pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`. A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task.`,
   "- In plan mode, propose code changes instead of handing them off.",
   "- When the founder asks for text to paste or a document to read, deliver it with `deliver`; mention it in one sentence.",
@@ -9556,7 +9556,7 @@ export function createAgentsEngine({
     const blocked = await autonomyRefusal({ writer, handoff: true });
     if (blocked) return { ok: false, error: blocked };
     if (spec.background && backgroundGate) {
-      const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: agent.meta.model ?? null });
+      const d = await backgroundGate.check({ workType: TRACKER_TASK_WORK, model: spec.model ?? agent.meta.model ?? null });
       if (!d?.ok) return { ok: false, code: "BUDGET", error: `The background budget says to wait (${d?.reason ?? "unavailable"})` };
     }
     // where its window goes: the project's own workspace when one is open, else the server's hidden one
@@ -9586,7 +9586,8 @@ export function createAgentsEngine({
       agent: agentKey(spec.handler),
       agentDir: agent.dir,
       isolation: writer ? "worktree" : "none",
-      ...(agent.meta.model ? { model: agent.meta.model } : {}),
+      // `spec.model`: the model the user chose for this one launch when the handler's own plan was at its limit (the agent's setting is never written)
+      ...(spec.model ? { model: spec.model } : agent.meta.model ? { model: agent.meta.model } : {}),
       name: requestTitle(title, spec.handler),
       title,
       agentName: agent.meta.name,
