@@ -218,7 +218,7 @@ aside.side2{min-width:0;grid-template-columns:minmax(0,1fr);position:sticky;top:
 @media (max-width:900px){.rpg,.shd{padding:16px 14px 0}.rcard{padding:18px 18px 22px}.shd .btns{margin-left:0}}
 
 /* ===== settings view (this mockup) ===== */
-.fpage{max-width:760px;margin:0 auto;padding:30px 32px 40px}
+.fpage{width:100%;max-width:760px;margin:0 auto;padding:30px 32px 40px}
 .fhead{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:26px}
 .fhead h1{font-size:24px}.fhead h1:focus{outline:none}
 .fhead .lede{font-size:14px;margin-top:6px}
@@ -279,12 +279,12 @@ dialog.cf:modal{overscroll-behavior:contain}
 dialog.cf h1{font:620 18px/1.3 var(--sans);margin:0 0 8px}
 dialog.cf p{margin:0 0 10px;font-size:13.5px;color:var(--tx2)}
 dialog.cf form{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
-.ann{font:12px/1.45 var(--sans);color:#86198F;background:light-dark(#FDF4FF,#2A1030);border:1px dashed #E879F9;border-radius:8px;padding:6px 9px;margin:8px 0 0}
+.ann{font:12px/1.45 var(--sans);color:light-dark(#86198F,#F0ABFC);background:light-dark(#FDF4FF,#2A1030);border:1px dashed #E879F9;border-radius:8px;padding:6px 9px;margin:8px 0 0}
 .stub{padding:22px 30px;margin:0 32px}.stub h3{font:620 19px/1.3 var(--sans);margin:6px 0 6px}
 .cmark{position:relative}
 @media (max-width:760px){.opts.two{grid-template-columns:1fr}.fpage{padding:22px 16px 30px}.savebar .in{padding:0 16px}.fhead .askm{margin-left:0}}
 </style></head><body>
-<details class="dnote" open><summary>Routine settings · the “Change it…” view</summary><div>
+<details class="dnote"><summary>Routine settings · the “Change it…” view</summary><div>
 <p><b>Decision: a page, not a panel.</b> It holds two long texts you edit (instructions, memory) next to seven short settings. A 500 px side sheet would squeeze both texts. It would also stack a second overlay on top of the task panel. The page sits one level under the report page: <i>Schedules / Daily ronda pulse / Settings</i>. “← Report” brings you back to the run you were reading.</p>
 <p><b>Opens from:</b> <b>Change it…</b> in the report page header. Today that button opens Manta's chat with a sentence already typed. Asking Manta stays possible from a small link on the page.</p>
 <p><b>Saving:</b> the Active switch saves at once, as it does today. Everything else waits for one <b>Save changes</b> bar, which shows only after you change something. Leaving with unsaved changes asks first.</p>

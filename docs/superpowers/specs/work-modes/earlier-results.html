@@ -116,10 +116,7 @@ button.srow small{display:block;color:var(--tx3);font-size:12.5px;overflow:hidde
 .ichip .tt{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
 .ichip .no{color:var(--tx3);flex:none}
 .ichip[aria-disabled=true]{cursor:default}.ichip[aria-disabled=true]:hover{background:var(--surface);border-color:var(--line)}
-/* sent line + memory */
-.sent{all:unset;cursor:pointer;display:inline-flex;gap:8px;align-items:center;font-size:12.5px;color:var(--tx3);margin-top:16px}
-.sent:hover{color:var(--tx1)}.sent:focus-visible{outline:2px solid var(--brand);border-radius:4px}
-.sent svg{width:13px;height:13px}
+/* memory */
 details.mem{font-size:12.5px;color:var(--tx3);margin-top:8px}
 details.mem summary{cursor:pointer;width:fit-content}details.mem summary:hover{color:var(--tx1)}
 details.mem pre{white-space:pre-wrap;font:12px/1.5 var(--mono);background:var(--sunk);border-radius:8px;padding:8px 10px;margin:8px 0 0;max-height:180px;overflow:auto;color:var(--tx2)}
@@ -244,9 +241,9 @@ aside.side2{min-width:0;grid-template-columns:minmax(0,1fr);position:sticky;top:
 .backlog{margin:6px 0 0 102px;font-size:12.5px;color:var(--tx3)}
 /* ===== the Earlier summary (this mockup) ===== */
 .esum2{grid-column:3/5;padding:7px 10px 8px;min-width:0}
-.esum2 .sent{margin:0;font-size:14.5px;line-height:1.55;color:var(--tx1);max-width:68ch;text-wrap:pretty}
-.esum2 .sent.old{font-size:14px}
-.esum2 .sent.old .l2{display:block;color:var(--tx2);font-size:13px}
+.esum2 .esent{margin:0;font-size:14.5px;line-height:1.55;color:var(--tx1);max-width:68ch;text-wrap:pretty}
+.esum2 .esent.old{font-size:14px}
+.esum2 .esent.old .l2{display:block;color:var(--tx2);font-size:13px}
 .ref{all:unset;cursor:pointer;color:var(--brand);font-weight:550;border-radius:4px;padding:0 1px}.ref:hover{text-decoration:underline}.ref:focus-visible{outline:2px solid var(--brand)}
 .emeta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:12.5px;color:var(--tx3)}
 .emeta .dot{color:var(--line2)}
@@ -255,6 +252,7 @@ aside.side2{min-width:0;grid-template-columns:minmax(0,1fr);position:sticky;top:
 .seeall svg{width:12px;height:12px;transition:transform .2s}.seeall[aria-expanded=true] svg{transform:rotate(180deg)}
 .writing{display:inline-flex;gap:6px;align-items:center;color:var(--tx3)}
 .ev{margin:12px 0 4px;display:grid;gap:14px}
+.eg{margin:0}
 .eg h3{font:600 12.5px/1.3 var(--sans);color:var(--tx2);margin:0 0 4px;display:flex;gap:8px;align-items:center}
 .eg h3 .n{color:var(--tx3);font-weight:500}
 .eg ul{list-style:none;margin:0;padding:0}
@@ -266,9 +264,7 @@ aside.side2{min-width:0;grid-template-columns:minmax(0,1fr);position:sticky;top:
 .tag{font:550 11px/1 var(--sans);color:var(--tx2);background:var(--sunk);border-radius:99px;padding:4px 8px;white-space:nowrap}
 .tag.big{color:var(--brand);background:var(--brand-bg)}
 .erow.quiet{font-size:13px;color:var(--tx2)}
-details.chores summary{cursor:pointer;font:600 12.5px/1.3 var(--sans);color:var(--tx2);width:fit-content;padding:2px 0}
-details.chores summary .n{color:var(--tx3);font-weight:500}
-details.chores p{margin:2px 0 6px 0;font-size:12.5px;color:var(--tx3)}
+#bg .page,#bg .pipe{width:100%}
 .pipe{max-width:880px;margin:0 auto;padding:18px 32px 0}
 .pipe .card{padding:12px 16px;font-size:13px;color:var(--tx2);background:light-dark(#FDF4FF,#21102A);border:1px dashed #E879F9}
 .pipe ol{margin:6px 0 0;padding-left:20px}.pipe li{margin:2px 0}.pipe b{color:var(--tx1)}
@@ -291,16 +287,16 @@ const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelecto
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const CHEV='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>';
 // result groups, in the order the list shows them
-const GROUPS=[["you","Needs you","you"],["failed","Failed","bad"],["landed","Landed","ok"],["waiting","Built, waiting","wait"],["progress","In progress","run"]];
-const RES={you:"Needs you",failed:"Failed",landed:"Landed",waiting:"Built, waiting",progress:"In progress"};
+const GROUPS=[["you","Needs you","you"],["failed","Failed","bad"],["landed","Landed","ok"],["waiting","Built, not landed","wait"],["progress","In progress","run"]];
+const RES={you:"Needs you",failed:"Failed",landed:"Landed",waiting:"Built, not landed",progress:"In progress"};
 
 /* ---------- 1 · Envie's real night: items that moved Sat 19 Dec 20:00 → Sun 20 Dec 13:35, read from the request store.
    Names and tags are what the small model would write; result and time come from the store. Items whose only events were
-   chases or comments (#13, #62, #81) are left out: nothing about them changed. ---------- */
+   chases or comments (#13, #62, #81) are left out, and so are 21 reviews, design checks, re-runs and empty re-dispatches (none had news of its own). ---------- */
 const ENVIE={
  since:"20:00 yesterday",word:"Since last night",
  lede:"Work is moving as planned. <b>1 task is running</b> and 10 finished since you last looked. Nothing needs you.",
- sent:`Since last night the menu-recognition fix ({235}) shipped, along with three parts of the share page and a name-check fix. The moment page ({261}) and shared links that survive restaurant merges ({240}) are built and waiting to ship.`,
+ sent:`Since last night the menu-recognition fix ({235}) shipped, along with three parts of the share page and a name-check fix. The moment page ({261}) and shared links that survive restaurant merges ({240}) are reviewed and next to ship.`,
  items:[
   [235,"landed","Menu recognition: every open menu miss fixed","Bug fix",1,"06:44","You asked · 15 runs · high"],
   [251,"landed","Share page: sharer links and public media","Feature",0,"21:41"],
@@ -310,18 +306,18 @@ const ENVIE={
   [242,"landed","Smoother map zoom","Follow-up",0,"20:46"],
   [245,"landed","Sharing opens the restaurant page","Follow-up",0,"20:27"],
   [260,"landed","Refused autoplay no longer leaves a spinner","Follow-up",0,"01:15"],
-  [261,"waiting","Moment page","Feature",0,"05:08","Reviewed; waiting to ship"],
-  [240,"waiting","Shared links survive restaurant merges","Bug fix",0,"23:56","Reviewed; waiting to ship"],
+  [261,"waiting","Moment page","Feature",0,"05:08","Reviewed"],
+  [240,"waiting","Shared links survive restaurant merges","Bug fix",0,"23:56","Reviewed"],
   [270,"progress","Share page: your feedback round","Follow-up",0,"13:18"]],
- chores:[[255,"Review: restaurant web page"],[256,"Design check: restaurant web page"],[257,"Restaurant web page fix round (already built)"],[258,"Re-check of the retaken stills"],[254,"Restaurant web page brief (closed into the fix round)"],[252,"Review: onboarding first-name screen"],[263,"Review: moment page"],[264,"Design check: moment page"],[265,"Fix round: moment page"],[269,"Review: moment page fix round"],[266,"Review: onboarding carry-over"],[267,"Design check: onboarding carry-over"],[253,"Web page plan reconciled (nothing to build)"],[248,"Brief A (closed)"],[249,"Brief D (closed)"],[112,"Re-check: no other venue's dishes found"],[236,"Location checks (already on main)"],[237,"Share mockups (already finished)"],[238,"Menu sources: not started, waits on #235"],[262,"Untitled task"],[271,"Untitled task"]],
+ chores:[],
  now:[[270,"Share page: your feedback round","Product designer is on it","5 min","designer"]]};
 
 /* ---------- 2 · A busy day (invented sample) ---------- */
 const BUSY={since:"08:10",word:"Since this morning",
  lede:"Work is moving as planned. <b>3 tasks are running</b> and 15 finished since you last looked. Nothing needs you.",
- sent:`Since this morning 10 features shipped, led by the redesigned map ({301}) and offline saved lists ({296}), plus 3 bug fixes. Two more features are built and waiting for review.`,
- items:[[301,"landed","Redesigned map","Feature",1,"11:20","You asked · 9 runs"],[296,"landed","Offline saved lists","Feature",1,"12:05"],[288,"landed","Place page: opening-hours card","Feature",0,"09:40"],[289,"landed","Share to a friend from a list","Feature",0,"09:55"],[290,"landed","Search: recent places","Feature",0,"10:12"],[292,"landed","Photos: swipe between reels","Feature",0,"10:30"],[293,"landed","List covers","Feature",0,"10:48"],[294,"landed","Onboarding: pick your city","Feature",0,"11:02"],[297,"landed","Map: cluster pins when zoomed out","Feature",0,"12:20"],[299,"landed","Settings: delete my account","Feature",0,"12:41"],[302,"landed","Saved count wrong after undo","Bug fix",0,"09:31"],[303,"landed","Dark mode: unreadable list titles","Bug fix",0,"10:05"],[304,"landed","Crash opening a deleted place","Bug fix",0,"11:47"],[305,"waiting","Visit history","Feature",0,"12:58","Waiting for review"],[306,"waiting","Friends' lists on the map","Feature",0,"13:10","Waiting for review"]],
- chores:[[307,"Review: redesigned map"],[308,"Design check: redesigned map"],[309,"Review: offline saved lists"]],
+ sent:`Since this morning 10 features shipped, led by the redesigned map ({301}) and offline saved lists ({296}), plus 3 bug fixes. Two more features are built and in review.`,
+ items:[[301,"landed","Redesigned map","Feature",1,"11:20","You asked · 9 runs"],[296,"landed","Offline saved lists","Feature",1,"12:05"],[288,"landed","Place page: opening-hours card","Feature",0,"09:40"],[289,"landed","Share to a friend from a list","Feature",0,"09:55"],[290,"landed","Search: recent places","Feature",0,"10:12"],[292,"landed","Photos: swipe between reels","Feature",0,"10:30"],[293,"landed","List covers","Feature",0,"10:48"],[294,"landed","Onboarding: pick your city","Feature",0,"11:02"],[297,"landed","Map: cluster pins when zoomed out","Feature",0,"12:20"],[299,"landed","Settings: delete my account","Feature",0,"12:41"],[302,"landed","Saved count wrong after undo","Bug fix",0,"09:31"],[303,"landed","Dark mode: unreadable list titles","Bug fix",0,"10:05"],[304,"landed","Crash opening a deleted place","Bug fix",0,"11:47"],[305,"waiting","Visit history","Feature",0,"12:58","Not reviewed yet"],[306,"waiting","Friends' lists on the map","Feature",0,"13:10","Not reviewed yet"]],
+ chores:[],
  now:[[310,"Map: remember the last zoom","Dev is building it","12 min","dev"]]};
 
 /* ---------- 3 · A quiet night (invented sample) ---------- */
@@ -335,7 +331,7 @@ const TROUBLE={since:"18:00 yesterday",word:"Since yesterday",
  lede:"<b>1 decision needs you</b> and 1 task failed. 4 tasks finished since you last looked.",
  sent:`{13} needs you: choose how place pages treat other accounts' reels before App Review. The fix for menu sites that block our reader ({238}) failed, and 4 features shipped since yesterday, led by the moment page ({261}).`,
  items:[[13,"you","Other accounts' reels on place pages: report button or hide them?","Feature",1,"21:46","Blocks inviting outside testers"],[238,"failed","Menu sources: get past sites that block our reader","Bug fix",0,"03:12","The sites still refuse every read"],[261,"landed","Moment page","Feature",1,"05:40"],[251,"landed","Share page: sharer links and public media","Feature",0,"21:41"],[259,"landed","Restaurant web page","Feature",0,"01:37"],[268,"landed","Onboarding carry-over","Feature",0,"06:01"],[244,"landed","Name check no longer “unsure” about taglines","Bug fix",0,"02:06"]],
- chores:[[263,"Review: moment page"],[264,"Design check: moment page"]],now:[]};
+ chores:[],now:[]};
 
 const SETS={envie:ENVIE,busy:BUSY,quiet:QUIET,trouble:TROUBLE,expanded:ENVIE,writing:ENVIE,fallback:ENVIE,empty:null};
 const S={state:"envie",open:false};
@@ -344,7 +340,7 @@ const ITEM={};Object.values(SETS).forEach(d=>d&&d.items.forEach(i=>ITEM[i[0]]=i)
 function refHTML(n){const i=ITEM[n];return `<button class="ref" data-task="${n}" aria-label="Task #${n}: ${esc(i?i[2]:"")}">#${n}</button>`}
 function sentHTML(d){return d.sent.replace(/\{(\d+)\}/g,(_,n)=>refHTML(+n))}
 function countsLine(d){const c=k=>d.items.filter(i=>i[1]===k).length;const p=[`Since ${d.since.replace(" yesterday","")}`];
- if(c("landed"))p.push(`${c("landed")} shipped`);if(d.chores.length)p.push(`${d.chores.length} checks ran`);if(c("failed"))p.push(`${c("failed")} didn’t finish`);
+ if(c("landed"))p.push(`${c("landed")} shipped`);if(c("failed"))p.push(`${c("failed")} didn’t finish`);
  const big=d.items.filter(i=>i[1]==="landed").slice(0,3).map(i=>`#${i[0]} ${i[2]}`);
  return `<span class="l1" style="font-weight:500">${p.join(" · ")}</span><span class="l2">Shipped ${esc(big.join(", "))}${c("landed")>3?`, and ${c("landed")-3} more`:""}</span>`}
 function total(d){return d.items.length+d.chores.length}
@@ -352,20 +348,20 @@ function rowsHTML(items){return items.map(i=>`<li><button class="erow" data-task
 function everythingHTML(d){
  const g=GROUPS.map(([k,l,logo])=>{const it=d.items.filter(i=>i[1]===k).sort((a,b)=>b[4]-a[4]||["Feature","Bug fix","Follow-up","Chore"].indexOf(a[3])-["Feature","Bug fix","Follow-up","Chore"].indexOf(b[3]));
   return it.length?`<section class="eg" aria-labelledby="eg-${k}"><h3 id="eg-${k}"><i class="logo ${logo}"></i>${l} <span class="n">${it.length}</span></h3><ul>${rowsHTML(it)}</ul></section>`:""}).join("");
- const ch=d.chores.length?`<details class="chores"><summary>Checks, reviews and housekeeping <span class="n">${d.chores.length}</span> <span class="new" title="My proposal: chores are tagged by the small model. They are listed, but folded, so the results above stay easy to scan.">Proposed</span></summary><p>Done, nothing of their own to ship.</p><ul style="list-style:none;margin:0;padding:0">${d.chores.map(([n,t])=>`<li><button class="erow quiet" data-task="${n}"><span class="id">#${n}</span><span class="nm">${esc(t)}</span><span class="tags"><span class="tag">Chore</span></span><span class="tm"></span></button></li>`).join("")}</ul></details>`:"";
+ const ch="";
  return `<div class="ev" id="everything">${g}${ch}</div>`}
 
 function earlierHTML(){
  const st=S.state,d=SETS[st];
- if(!d)return `<li class="row first"><span class="ph">Earlier</span><span class="rl"><span class="dotbg"><i class="logo idle"></i></span></span><div class="esum2"><p class="sent" style="color:var(--tx2)">Nothing moved since you last looked at 20:00 yesterday.</p></div></li>`;
+ if(!d)return `<li class="row first"><span class="ph">Earlier</span><span class="rl"><span class="dotbg"><i class="logo idle"></i></span></span><div class="esum2"><p class="esent" style="color:var(--tx2)">Nothing moved since you last looked at 20:00 yesterday.</p></div></li>`;
  const logo=d.items.some(i=>i[1]==="you")?"you":d.items.some(i=>i[1]==="failed")?"bad":"ok";
  const open=S.open||st==="expanded";
  let body;
- if(st==="writing")body=`<p class="sent old">${countsLine(d)}</p>`;
- else if(st==="fallback")body=`<p class="sent old">${countsLine(d)}</p>`;
- else body=`<p class="sent">${sentHTML(d)}</p>`;
- const meta=`<div class="emeta">${st==="writing"?`<span class="writing" role="status"><i class="logo run" aria-hidden="true"></i>Writing the summary…</span><span class="new" title="Proposed: shown only on the first look after a night's work, while the one model call runs (a few seconds). Today's counts line stays readable underneath; the sentences replace it in place.">Proposed</span><span class="dot">·</span>`:""}
-  <span>${d.word} · since ${d.since} · ${total(d)} tasks moved</span><span class="dot">·</span>
+ if(st==="writing")body=`<p class="esent old">${countsLine(d)}</p>`;
+ else if(st==="fallback")body=`<p class="esent old">${countsLine(d)}</p>`;
+ else body=`<p class="esent">${sentHTML(d)}</p>`;
+ const meta=`<div class="emeta">${st==="writing"?`<span class="writing" role="status"><i class="logo run" aria-hidden="true"></i>Writing the summary…</span><span class="dot">·</span>`:""}
+  <span>Since ${d.since} · ${total(d)} tasks moved</span><span class="dot">·</span>
   <button class="seeall" aria-expanded="${open}" aria-controls="everything" data-see>${open?"Hide the list":"See everything"}${CHEV}</button>
   ${st==="fallback"?`<span class="dot">·</span><span title="The model call failed or timed out; the counts line the page shows today stands in. Nothing for you to do.">Summary unavailable, showing counts</span>`:""}</div>`;
  return `<li class="row first"><span class="ph">Earlier</span><span class="rl"><span class="dotbg"><i class="logo ${logo}"></i></span></span><div class="esum2">${body}${meta}${open?everythingHTML(d):""}</div></li>`}
@@ -390,10 +386,11 @@ function page(){
  $("#side").innerHTML=sideHTML();
  $("#bg").innerHTML=`<div class="top"><span class="crumb">Projects</span><span class="crumb">/</span><b>Envie</b><div class="seg" role="tablist" aria-label="Project view"><a role="tab" aria-selected="true" href="#">Overview</a><a role="tab" aria-selected="false" aria-disabled="true" href="#">Conversation</a><a role="tab" aria-selected="false" aria-disabled="true" href="#">Artifacts</a><a role="tab" aria-selected="false" aria-disabled="true" href="#">Sessions</a></div></div>
  <div class="pipe"><details class="card" open><summary>Mockup note · how the summary is written (approved pipeline)</summary><ol>
-  <li><b>Collect.</b> The server takes each task that moved since your last look: its title, its result (landed / built and waiting / failed / needs you / in progress) and size clues (runs, time, code changed, whether you asked for it, priority, labels). Tasks that were only chased or commented on are left out.</li>
+  <li><b>Collect.</b> The server takes each task that moved since your last look: its title, its result (landed / built, not landed / failed / needs you / in progress) and size clues (runs, time, code changed, whether you asked for it, priority, labels). Tasks that were only chased or commented on are left out. So are reviews, design checks and re-runs, unless something happened there you should know (a review that blocked a ship, a check that found a real problem).</li>
   <li><b>Tag.</b> A small model tags each task: feature, bug fix, follow-up or chore; big or small; a short plain name.</li>
-  <li><b>Write.</b> One model call writes at most 2 sentences, about 250 characters. Needs you, failures and big features come first. It names things when they're few or big and counts them when there are many. It links only the important tasks as #n. It gives results only, never steps, runs, ids or paths, and uses the right time word (overnight, today, since Tuesday).</li>
-  <li><b>See everything.</b> Under the sentences, the full list grouped by result. Every #n opens the task panel.</li></ol>
+  <li><b>Write.</b> One model call writes at most 2 sentences, about 250 characters. Needs you, failures and big features come first. It names things when they're few or big and counts them when there are many. It links only the important tasks as #n. It gives results only, never steps, runs, ids or paths, and uses the right time word (overnight, today, since Tuesday). How it words work that is built but not landed ("next to ship", "waiting for you", "in review") is the model's call, from how this user and project actually work: nothing is hardcoded.</li>
+  <li><b>When.</b> Written when you open the page. Until it arrives (a few seconds) today's counts line shows with “Writing the summary…”; the sentences then replace it in place. If that proves too slow, it moves ahead of time.</li>
+  <li><b>See everything.</b> Under the sentences, every task that moved, grouped by its result in neutral words (Needs you, Failed, Landed, Built, not landed, In progress). Reviews and checks are not listed; each stays reachable from its task's history in the task panel. Every #n opens the task panel.</li></ol>
   <p class="small" style="margin:6px 0 0">Purple badges: changed or proposed. State 1 uses Envie's real tasks (19 Dec 20:00 to 20 Dec 13:35); the sentences are mine, written to these rules. States 2 to 4 are invented samples.</p></details></div>
  <div class="page" style="padding-top:22px">
   <h1>Envie ${pill}</h1><p class="lede">${d.lede}</p>
@@ -412,7 +409,7 @@ function openTask(n){const i=ITEM[n];const ch=Object.values(SETS).flatMap(d=>d?d
  $("#taskp").showModal()}
 (function lightDismiss(d){if("closedBy" in HTMLDialogElement.prototype)return;const out=e=>{const r=d.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom};let p=false;d.addEventListener("pointerdown",e=>{p=out(e)});d.addEventListener("pointerup",e=>{if(p&&out(e))d.close();p=false})})($("#taskp"));
 
-const STATES=[["envie","1 · Envie's real night"],["busy","2 · Busy day"],["quiet","3 · Quiet night"],["trouble","4 · Failure + needs you"],["expanded","5 · See everything"],["writing","6 · Writing (proposed)"],["fallback","Model failed"],["empty","Nothing moved"]];
+const STATES=[["envie","1 · Envie's real night"],["busy","2 · Busy day"],["quiet","3 · Quiet night"],["trouble","4 · Failure + needs you"],["expanded","5 · See everything"],["writing","6 · Writing the summary"],["fallback","Model failed"],["empty","Nothing moved"]];
 document.body.insertAdjacentHTML("beforeend",`<div class="mock" id="mock" aria-label="Mockup controls"><button class="hidebtn" onclick="this.parentElement.classList.toggle('min')" aria-label="Collapse mock controls">–</button><b>Mock · state</b>${STATES.map(([k,l])=>`<button data-st="${k}" aria-pressed="false">${l}</button>`).join("")}<b>Theme</b><button data-th="light" aria-pressed="true">Light</button><button data-th="dark" aria-pressed="false">Dark</button></div>`);
 function setState(k){S.state=k;S.open=k==="expanded";$$("#mock [data-st]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.st===k));page()}
 $$("#mock [data-st]").forEach(b=>b.onclick=()=>setState(b.dataset.st));
