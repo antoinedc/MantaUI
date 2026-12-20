@@ -156,12 +156,12 @@ Within 30 minutes of the restart, `journalctl --user -u manta-server`:
 
 ## 8. Decisions for the user (recommendation first)
 
-1. **opencode's own stalls** (about 20 probes ≥ 5 s an hour, independent of this fix). Recommended: fix the hourly prune job so it reads the V2 schema. It has failed every run since the V2 upgrade, and the database is 14 GB. Then decide on restarting opencode at a quiet hour to give back its 2.2 GB of swap. Both touch the box, not MantaUI code, and a restart interrupts running sessions, so it is your call. (Filed as a tracker item.)
+1. **opencode's own stalls** (about 20 probes ≥ 5 s an hour, independent of this fix). Recommended: fix the hourly prune job so it reads the V2 schema. It has failed every run since the V2 upgrade, and the database is 14 GB. Then decide on restarting opencode at a quiet hour to give back its 2.2 GB of swap. Both touch the box, not MantaUI code, and a restart interrupts running sessions, so it is your call. (Not filed: the tracker refused new items today, daily limit.)
 2. None needed for the fix itself: no user-visible change.
 
-## 9. Also seen, not in this fix (filed)
+## 9. Also seen, not in this fix (not filed: tracker daily limit)
 
-- **Opening a project chat** (`agents:open-project-chat`) made 134–362 opencode requests in a minute and took 44–73 s. It reads every chat window to find the most recently active one. A person waits on that click, so it needs its own fix design (filed).
+- **Opening a project chat** (`agents:open-project-chat`) made 134–362 opencode requests in a minute and took 44–73 s. It reads every chat window to find the most recently active one. A person waits on that click, so it needs its own fix design.
 
 ## Unverified
 
