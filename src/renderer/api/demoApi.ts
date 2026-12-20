@@ -684,7 +684,7 @@ const onAutoUpdateError = (cb: (info: { message: string; raw: string }) => void)
 
 // A newer box release, served by the "update-available" state only (the update row and, once the person confirms, its in-progress row). Every other state keeps the Proxy fallback (null:
 // "couldn't check", which is no update).
-const serverUpdateCheck = (): Promise<ServerUpdateCheck> => Promise.resolve({ available: true, version: "0.0.14", ok: true });
+const serverUpdateCheck = (): Promise<ServerUpdateCheck> => Promise.resolve({ available: true, version: "1.0.1", ok: true });
 const serverUpdateApply = (): Promise<{ ok: boolean }> => Promise.resolve({ ok: true });
 
 // Subscription provider auth (BET-308 / BET-309). Demo returns the three

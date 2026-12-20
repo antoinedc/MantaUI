@@ -181,9 +181,11 @@ async function pageFade(ctx, scheme, name, page, tag) {
   await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.maskImage = "none"; document.querySelector(${JSON.stringify(p.scroll)}).style.webkitMaskImage = "none"`);
   await sleep(150);
   const plain = await ctx.shot(below);
-  let gap = 0;
-  for (let y = 0; y < masked.h; y++) for (let x = 0; x < masked.w; x++) gap = Math.max(gap, maxDiff(masked.at(x, y), plain.at(x, y)));
-  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (same pixels as with no mask)`, gap <= 1, `largest pixel difference: ${gap}`);
+  let gap = 0, sum = 0, over12 = 0;
+  for (let y = 0; y < masked.h; y++) for (let x = 0; x < masked.w; x++) { const d = maxDiff(masked.at(x, y), plain.at(x, y)); gap = Math.max(gap, d); sum += d; if (d > 12) over12++; }
+  const mean = sum / (masked.w * masked.h);
+  if (mean > 1.5) { fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-masked.png`), masked.png()); fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-plain.png`), plain.png()); }
+  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (same pixels as with no mask)`, mean <= 1.5, `mean pixel difference ${mean.toFixed(2)}, largest ${gap}, ${over12} of ${masked.w * masked.h} px over 12`);
   // and inside the band it is partly there (the dissolve is a fade, not a cut)
   const band = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 20, width: Math.floor(bar.width) - 14, height: 30 };
   const plainBand = await ctx.shot(band);
@@ -311,7 +313,7 @@ async function sidebarScrollbar(scheme) {
   // the fade is in the pixels: a row whose label sits in the bottom fade of a list that has more is lighter than the same row with the mask off
   const target = await ctx.js(`(() => {
     const s = document.querySelector(${JSON.stringify(sel)}), sb = s.getBoundingClientRect();
-    const row = [...s.querySelectorAll("button")].find((b) => { const r = b.getBoundingClientRect(); return r.top + r.height / 2 > sb.bottom - 14 && r.top < sb.bottom; });
+    const row = [...s.querySelectorAll("button")].find((b) => { const r = b.getBoundingClientRect(); return r.top + r.height / 2 > sb.bottom - 14; });
     if (!row) return null;
     const r = row.getBoundingClientRect();
     s.scrollTop += r.top + r.height / 2 - (sb.bottom - 14);

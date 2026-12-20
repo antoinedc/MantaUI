@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // The demo's version pair per state. The wire major is 1 (DEFAULT_COMPATIBILITY_MATRIX), so a 0.0.13 pair reads "incompatible" and raises the blocking bar, which hides the update row.
 // The three update-row states must show their own row, so they run on an aligned pair.
 
