@@ -150,3 +150,9 @@ Evidence after #1988/#1989: `oc-main-queue` peaked at 172–266 a minute while `
 | (re)connect | resync, hydrate, reconcile, supervisor adopt, delegate and routines re-reads started at once | one source, cap 4 |
 
 Not done: the 465 s of `tracker-sweep` is model-ask time, not fan-out; the 149 s / 126 s of the `research-*` sweeps are file walks. Neither adds to the pool queue; they need their own look. The `[latency] oc-req` line settles the real per-source counts after release.
+
+## 10. Round 4: the remaining ~20 s tail
+
+Not opencode and not the pool. Once per tracker pass, one SQL statement freezes manta-server's main thread for 15–19 s; the planner walks the
+event log by kind instead of by item. Reproduced offline (15 s to 0.2 s with one index). Fix design and @dev brief:
+`2026-12-20-fix-design-tracker-pass-freeze.md`.
