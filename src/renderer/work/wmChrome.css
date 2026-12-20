@@ -1,0 +1,147 @@
+/* The window chrome of the work-modes shell. Approved mockup D, version 4: docs/superpowers/specs/work-modes/chrome/d-b-colours-a-layout.html (branch wm-chrome-blend); its "What changes" is the spec.
+   Tests: wmChrome.test.ts (the declarations) and scripts/visual/wm-chrome-electron.cjs (the pixels, the scrollbar and the drag regions, in the Electron the desktop ships: Chromium 126).
+   Guides: customize-scrollbar-color-and-thickness, browser-ui-theming, scrollability-affordance-hints, adapt-scrollbar-to-contrast-preferences, state-aware-sticky-headers (modern-web-guidance). */
+
+/* ---- B's colours: one wash for the whole window ------------------------------------------------------------------------------------------------------------ */
+/* The sidebar, the update row, the top bar and the page paint nothing of their own, and there are no borders: this is the only fill. --sunk on the left eases into --canvas by about 560 px, and the
+   page's cyan glow sits over the left of the page (kept off the sidebar's text, where any cyan drops --tx3 under 4.5:1 in light). One static layer. */
+:root .wm-window {
+  --wm-glow: 14%;
+  background-color: var(--canvas);
+  background-image: radial-gradient(460px 280px at 440px -50px, color-mix(in srgb, var(--brand-2) var(--wm-glow), transparent), transparent 75%),
+    linear-gradient(100deg, var(--sunk) 0, var(--sunk) 150px, var(--canvas) 560px);
+  background-repeat: no-repeat;
+}
+:root[data-theme="dark"] .wm-window { --wm-glow: 12%; }
+:root [data-testid="sidebar"] { background: none; border-width: 0; }
+/* the conversation is a page too: its own fill would hide the wash */
+:root .manta-chat-panel { background: none; }
+/* the sidebar is told apart by its rows and the wash, not a line; where the person asked for more contrast, or the system draws its own colours, a line comes back */
+@media (prefers-contrast: more) {
+  :root [data-testid="sidebar"] { box-shadow: inset -1px 0 0 var(--line2); }
+}
+@media (forced-colors: active) {
+  :root [data-testid="sidebar"] { border-right: 1px solid CanvasText; }
+}
+
+/* ---- the sidebar's list: scrollbar hidden at rest, edge fades ---------------------------------------------------------------------------------------------- */
+/* Hidden at rest means a transparent colour, not `scrollbar-width: none` (the width stays `auto`: the thumb is full size when it shows, and the list keeps its bar for the pointer). The gutter is
+   kept, so showing the thumb never moves a row. Hover covers wheel and trackpad scrolling; keyboard focus inside the list shows it too. --border-strong against the wash is above 3:1 in both themes.
+   scrollbar-color is never transitioned (it flickers in WebKit). */
+:root .wm-side {
+  --wm-thumb: var(--border-strong);
+  --wm-fade: 28px;
+  --wm-sbw: 16px;
+  scrollbar-width: auto;
+  scrollbar-color: transparent transparent;
+  scrollbar-gutter: stable;
+  /* a focused row never stops inside a fade */
+  scroll-padding-block: 28px;
+  /* the fade is the cue that the list scrolls while its bar is hidden: an opaque layer minus a band at each end that has more, each as tall as the list has been scrolled away from that end (0 → 28 px),
+     driven by the list's own scroll (scroll-state queries are not in Chromium 126). The bar's own width stays out of the mask. */
+  mask: linear-gradient(#000, #000) no-clip subtract,
+    linear-gradient(#000, transparent) 0 0 / calc(100% - var(--wm-sbw)) var(--wm-fs) no-repeat no-clip,
+    linear-gradient(transparent, #000) 0 100% / calc(100% - var(--wm-sbw)) var(--wm-fe) no-repeat no-clip;
+  animation: wm-side-fs linear both, wm-side-fe linear both;
+  animation-timeline: scroll(self block), scroll(self block);
+  animation-range: 0 var(--wm-fade), calc(100% - var(--wm-fade)) 100%;
+}
+:root .wm-side:hover, :root .wm-side:has(:focus-visible) { scrollbar-color: var(--wm-thumb) transparent; }
+@property --wm-fs { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --wm-fe { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes wm-side-fs { to { --wm-fs: var(--wm-fade); } }
+@keyframes wm-side-fe { from { --wm-fe: var(--wm-fade); } }
+@media (prefers-contrast: more) {
+  :root .wm-side { scrollbar-color: var(--tx2) transparent; }
+}
+@media (forced-colors: active) {
+  :root .wm-side { scrollbar-color: auto; }
+}
+
+/* ---- the top bar: transparent, a drag region, and the page dissolving under it ------------------------------------------------------------------------ */
+/* The bar's empty part drags the window (`.wm-top` says `-webkit-app-region: drag`); what can be pressed or typed in must not: a drag region swallows the mouse, so every control opts out. */
+:root :is(.wm-top, .wm-narrow-bar) :is(button, a, input, select, textarea, summary, [role="button"], .wm-seg) { -webkit-app-region: no-drag; }
+
+/* The scroller is the page below the bar, not a layer behind it, so nothing can sit under the bar. What is left to do is the dissolve: the first 8 px past the bar are fully transparent (alpha 0, not a
+   dimmed colour: a filled blue button vanishes as completely as grey text, and the wash shows through), then it fades back in on an eased curve over the next 56 px (116 px from the bar's top edge).
+   The band only exists once the page has scrolled: --wm-tf is 0 at the top of a page (every stop sits on the scroller's edge, so nothing is under it) and grows 0 → 56 px over the first 56 px of scroll.
+   The mask leaves the page's own scrollbar (10 px; 12 px here) out of it. */
+@property --wm-tf { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes wm-top-fade { to { --wm-tf: 56px; } }
+:root .wm-scroll {
+  --wm-m: linear-gradient(transparent calc(var(--wm-tf) * .1429), rgb(0 0 0 / .12) calc(var(--wm-tf) * .4286), rgb(0 0 0 / .5) calc(var(--wm-tf) * .7857), #000 calc(var(--wm-tf) * 1.1429));
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  /* a focused control is scrolled into view below the fade, not into it (WCAG 2.4.11) */
+  scroll-padding-block-start: 64px;
+  mask: linear-gradient(#000, #000) right / 12px 100% no-repeat, var(--wm-m) left / calc(100% - 12px) 100% no-repeat;
+  animation: wm-top-fade linear both;
+  animation-timeline: scroll(self block);
+  animation-range: 0 56px;
+}
+/* the pages whose content is a column of its own (a session's conversation, a routine's report and its settings) */
+:root .wm-screen:is([data-screen="wm-agent-session"], [data-screen="wm-routine-report"], [data-screen="wm-routine-settings"]) > .wm-scroll { display: flex; flex-direction: column; }
+
+/* ---- the update row ---------------------------------------------------------------------------------------------------------------------------------------- */
+/* Its own full-width row above the top bar (UpdateBar.tsx). No box and no border: a tint that fades out to the right, a dot for the tone, the product's secondary button for the action. It is the window's
+   top edge, so it drags the window and owns the clearance for the macOS traffic lights (--banner-inset-x) and the Windows caption buttons (--titlebar-inset-right). The message stays in body ink in every
+   tone: red text on the red tint is under 4.5:1 in light. */
+:root .wm-ubar {
+  --wm-tone: var(--accent);
+  --wm-tint: 9%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-height: 40px;
+  padding: 6px calc(32px + var(--titlebar-inset-right, 0px)) 6px max(32px, var(--banner-inset-x, 0px));
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--tx1);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--wm-tone) var(--wm-tint), transparent), color-mix(in srgb, var(--wm-tone) 3%, transparent) 55%, transparent 85%);
+}
+:root[data-theme="dark"] .wm-ubar { --wm-tint: 14%; }
+:root .wm-ubar::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--wm-tone); }
+:root .wm-ubar-text { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+:root .wm-ubar-act { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+/* the action: the secondary button (.wm-btn), compact. Ink on the card is above 4.5:1 in both themes; the old accent text on a 20 % accent fill was 3.8:1 in light. */
+:root .wm-ubar-btn {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--tx1);
+  font: 550 12.5px var(--font-sans);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+}
+:root .wm-ubar-btn:hover { background: var(--hover); }
+:root .wm-ubar-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:root .wm-ubar-x { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--tx3); cursor: pointer; }
+:root .wm-ubar-x:hover { background: var(--hover); color: var(--tx1); }
+:root .wm-ubar-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* failed: the same row in a red tint, a red dot, red button text */
+:root .wm-ubar[data-tone="danger"] { --wm-tone: var(--danger); }
+:root .wm-ubar[data-tone="danger"] .wm-ubar-btn { color: var(--danger); }
+/* must update: the same row, loud. A solid accent fill across the whole row, white text, a "!" mark (the empty alt keeps it out of the accessibility tree), a white button, no dismiss */
+:root .wm-ubar[data-tone="must"] { background: var(--accent); color: var(--on-accent); font-weight: 550; }
+:root .wm-ubar[data-tone="must"]::before {
+  content: "!" / "";
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  background: var(--on-accent);
+  color: var(--accent);
+  font: 700 12px/1 var(--font-sans);
+}
+:root .wm-ubar[data-tone="must"] .wm-ubar-btn { border-color: transparent; background: var(--on-accent); color: var(--accent); box-shadow: 0 1px 2px rgb(0 0 0 / 0.15); }
+:root .wm-ubar[data-tone="must"] .wm-ubar-btn:hover { background: var(--on-accent); filter: brightness(0.96); }
+:root .wm-ubar[data-tone="must"] .wm-ubar-btn:focus-visible { outline-color: var(--on-accent); }
+/* forced colours drop every background: keep a line under the row, and the dot */
+@media (forced-colors: active) {
+  :root .wm-ubar { border-bottom: 1px solid CanvasText; }
+  :root .wm-ubar::before { background: CanvasText; }
+}

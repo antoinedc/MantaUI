@@ -62,29 +62,31 @@ export function Overview({ slug, name, needs, onOpenNeed }: {
 
   return (
     <div className="wm-screen" data-screen="wm-project">
-      <div className="wm-page">
-        <div className="wm-titlerow">
-          <h1>{name}</h1>
-          {data && <StatusPill status={data.status} name={name} />}
-        </div>
-        {project.error != null || project.unsupported ? (
-          <div className="wm-card">
-            <ReadState loading={false} error={project.error ?? "This box doesn’t answer that yet."} subject={name} onRetry={() => void project.reload()} />
+      <div className="wm-scroll">
+        <div className="wm-page">
+          <div className="wm-titlerow">
+            <h1>{name}</h1>
+            {data && <StatusPill status={data.status} name={name} />}
           </div>
-        ) : data == null ? (
-          <ReadState loading={project.loading} error={null} subject={name} onRetry={() => void project.reload()} />
-        ) : (
-          <>
-            <p className="wm-lede" data-testid="wm-sentence">
-              <TaskRefs text={statusSentence(data.facts)} project={slug} />
-            </p>
-            <NeedsSection needs={mineRead} projectName={() => null} leadName={lead?.name || "Manta"} onOpenNeed={onOpenNeed} />
-            <ReadySection ready={ready} showProject={false} />
-            <Activity project={slug} data={data} earlier={earlier} />
-          </>
-        )}
+          {project.error != null || project.unsupported ? (
+            <div className="wm-card">
+              <ReadState loading={false} error={project.error ?? "This box doesn’t answer that yet."} subject={name} onRetry={() => void project.reload()} />
+            </div>
+          ) : data == null ? (
+            <ReadState loading={project.loading} error={null} subject={name} onRetry={() => void project.reload()} />
+          ) : (
+            <>
+              <p className="wm-lede" data-testid="wm-sentence">
+                <TaskRefs text={statusSentence(data.facts)} project={slug} />
+              </p>
+              <NeedsSection needs={mineRead} projectName={() => null} leadName={lead?.name || "Manta"} onOpenNeed={onOpenNeed} />
+              <ReadySection ready={ready} showProject={false} />
+              <Activity project={slug} data={data} earlier={earlier} />
+            </>
+          )}
+        </div>
+        {(data != null || project.error != null || project.unsupported) && canTell() && <InstructBox slug={slug} name={name} />}
       </div>
-      {(data != null || project.error != null || project.unsupported) && canTell() && <InstructBox slug={slug} name={name} />}
     </div>
   );
 }

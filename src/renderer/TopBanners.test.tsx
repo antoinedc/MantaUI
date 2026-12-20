@@ -20,6 +20,8 @@
 // jsdom loads no stylesheet and does not implement `env()`, so — as with
 // SessionRow — the contract is asserted on the exact class string.
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import { act } from "react";
 import { mount, mountSessionHeader, resetStore, type Harness } from "./testHarness";
@@ -45,7 +47,7 @@ describe("top-of-window bars clear the Windows caption buttons", () => {
     h = null;
   });
 
-  it("UpdateBar reserves the caption strip instead of padding symmetrically", () => {
+  it("UpdateBar is the window's top edge: it drags, its buttons don't, and its padding (wmChrome.css) owns both corners", () => {
     h = mount(
       <UpdateBar
         text="Server update available: 0.0.20"
@@ -55,8 +57,8 @@ describe("top-of-window bars clear the Windows caption buttons", () => {
       />,
     );
     const el = h.container.firstElementChild as HTMLElement;
-    expect(el.className).toContain(INSET);
-    expect(el.style.paddingLeft).toBe(BANNER_PAD);
+    // The caption-button strip (right) and the traffic-light clearance (left) are the row's own CSS now: wmChrome.test.ts pins the declarations.
+    expect(el.className).toContain("wm-ubar");
     // A symmetric px-3 is what put the buttons under the caption controls.
     expect(el.className).not.toContain("px-3");
     // As the window's top edge it drags the window; its buttons stay clickable.
@@ -95,18 +97,13 @@ describe("top-of-window bars clear the Windows caption buttons", () => {
     expect(el.className).not.toMatch(/pr-\[\d+px\]/);
   });
 
-  it("the reservation is token-driven, so macOS/Linux collapse it to zero", () => {
-    // --titlebar-inset-right is `100vw - titlebar-area-x - titlebar-area-width`
-    // with fallbacks of 0px/100vw, so a platform that defines neither env var
-    // yields 0 and the bar keeps a plain 12px right pad. Asserting the class
-    // references the VARIABLE (not a hardcoded Windows width) is what keeps
-    // that true.
-    h = mount(
-      <UpdateBar text="x" actionLabel="Go" onAction={() => {}} onDismiss={() => {}} />,
-    );
-    const el = h.container.firstElementChild as HTMLElement;
-    expect(el.className).toContain("var(--titlebar-inset-right)");
-    expect(el.className).not.toMatch(/pr-\[\d+px\]/);
+  it("the UpdateBar's reservation is token-driven (its stylesheet reads the variable, no hardcoded Windows width), so macOS/Linux collapse it to zero", () => {
+    // --titlebar-inset-right is `100vw - titlebar-area-x - titlebar-area-width` with fallbacks of 0px/100vw, so a platform that defines neither env var yields 0
+    // and the row keeps a plain 32px right pad. The row's padding is in wmChrome.css (jsdom loads no stylesheet, so the source is read).
+    const css = readFileSync(resolve(process.cwd(), "src/renderer/work/wmChrome.css"), "utf8");
+    const rule = /:root \.wm-ubar \{([^}]*)\}/.exec(css)![1];
+    expect(rule).toMatch(/padding:[^;]*calc\(32px \+ var\(--titlebar-inset-right, 0px\)\)/);
+    expect(rule).not.toMatch(/padding:[^;]*\d+px \d+px \d+px \d+px;/);
   });
 });
 

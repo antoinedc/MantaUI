@@ -1,0 +1,265 @@
+// The window chrome (approved mockup D, v4: docs/superpowers/specs/work-modes/chrome/d-b-colours-a-layout.html on branch wm-chrome-blend): one gradient wash behind the whole window, a
+// sidebar and top bar that paint nothing, a sidebar scrollbar that shows only on hover or keyboard focus, a page that dissolves under a transparent top bar, the update row restyled, and the
+// bar as a drag region. jsdom loads no stylesheet, so these read the CSS source: they pin the declarations. What the browser does with them (computed scrollbar colour, the pixels behind the
+// bar, the drag regions) is `scripts/visual/wm-chrome-electron.cjs`, in the Electron the desktop ships.
+
+import { readFileSync, readdirSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { contrastRatio, parseThemeVars } from "../../shared/contrast.mjs";
+
+const read = (rel: string) => readFileSync(resolve(process.cwd(), "src/renderer", rel), "utf8");
+const chrome = read("work/wmChrome.css");
+const shell = read("work/wmShell.css");
+const tokens = read("tokens.css");
+
+type Rule = { media: string | null; selector: string; body: string };
+
+/** Every rule of a stylesheet (one level of @media / @supports nesting; @keyframes and @property are kept as one rule each, selector = their prelude). */
+function parse(source: string): Rule[] {
+  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const out: Rule[] = [];
+  const walk = (text: string, media: string | null) => {
+    let i = 0;
+    while (i < text.length) {
+      const open = text.indexOf("{", i);
+      if (open < 0) break;
+      const prelude = text.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      while (j < text.length && depth > 0) {
+        if (text[j] === "{") depth += 1;
+        else if (text[j] === "}") depth -= 1;
+        j += 1;
+      }
+      const body = text.slice(open + 1, j - 1);
+      if (/^@(media|supports)/.test(prelude)) walk(body, prelude);
+      else out.push({ media, selector: prelude.replace(/\s+/g, " "), body });
+      i = j;
+    }
+  };
+  walk(css, null);
+  return out;
+}
+
+const decl = (rule: Rule | undefined, prop: string): string | undefined => {
+  if (!rule) return undefined;
+  const m = new RegExp(`(?:^|[;\\s])${prop.replace(/[-]/g, "\\-")}\\s*:\\s*([^;]+)`).exec(rule.body);
+  return m?.[1].trim();
+};
+
+const chromeRules = parse(chrome);
+const shellRules = parse(shell);
+const find = (rules: Rule[], selector: string, media: string | null = null) => rules.find((r) => r.selector === selector && r.media === media);
+const must = (rules: Rule[], selector: string, media: string | null = null): Rule => {
+  const r = find(rules, selector, media);
+  if (!r) throw new Error(`no ${media ? `${media} ` : ""}${selector} rule`);
+  return r;
+};
+
+describe("B's colours: one wash, and nothing else paints", () => {
+  it("the window root carries the wash: a cyan glow and the sunk-to-canvas ramp over the canvas", () => {
+    const root = must(chromeRules, ":root .wm-window");
+    expect(decl(root, "background-color")).toBe("var(--canvas)");
+    const image = decl(root, "background-image") ?? "";
+    expect(image).toMatch(/radial-gradient\(460px 280px at 440px -50px, color-mix\(in srgb, var\(--brand-2\) var\(--wm-glow\), transparent\), transparent 75%\)/);
+    expect(image).toMatch(/linear-gradient\(100deg, var\(--sunk\) 0, var\(--sunk\) 150px, var\(--canvas\) 560px\)/);
+    expect(decl(root, "background-repeat")).toBe("no-repeat");
+  });
+
+  it("the glow is 14 % in light and 12 % in dark", () => {
+    expect(decl(must(chromeRules, ":root .wm-window"), "--wm-glow")).toBe("14%");
+    expect(decl(must(chromeRules, ':root[data-theme="dark"] .wm-window'), "--wm-glow")).toBe("12%");
+  });
+
+  it("the sidebar paints nothing: no fill and no border (the shell's old fill is gone)", () => {
+    expect(find(shellRules, ':root [data-testid="sidebar"]')).toBeUndefined();
+    const side = must(chromeRules, ':root [data-testid="sidebar"]');
+    expect(decl(side, "background")).toBe("none");
+    expect(decl(side, "border-width")).toBe("0");
+  });
+
+  it("the page, the top bar and the narrow bar paint nothing: no fill, no blur, no border, no hairline", () => {
+    const screen = must(shellRules, ".wm-screen");
+    expect(screen.body).not.toMatch(/background/);
+    const top = must(shellRules, ".wm-top");
+    expect(top.body).not.toMatch(/background|backdrop-filter/);
+    expect(find(shellRules, ".wm-top::after")).toBeUndefined();
+    const narrow = must(shellRules, ".wm-narrow-bar");
+    expect(narrow.body).not.toMatch(/background|border/);
+  });
+
+  it("the conversation page paints nothing either, so the wash shows behind it", () => {
+    expect(decl(must(chromeRules, ":root .manta-chat-panel"), "background")).toBe("none");
+  });
+
+  it("high contrast and forced colours keep a line where the sidebar ends", () => {
+    expect(decl(must(chromeRules, ':root [data-testid="sidebar"]', "@media (prefers-contrast: more)"), "box-shadow")).toBe("inset -1px 0 0 var(--line2)");
+    expect(decl(must(chromeRules, ':root [data-testid="sidebar"]', "@media (forced-colors: active)"), "border-right")).toBe("1px solid CanvasText");
+  });
+});
+
+describe("the sidebar's scrollbar: hidden at rest, there on hover and keyboard focus", () => {
+  const side = () => must(chromeRules, ":root .wm-side");
+
+  it("is transparent at rest, full width (`auto`), with its space kept so rows never shift", () => {
+    expect(decl(side(), "scrollbar-color")).toBe("transparent transparent");
+    expect(decl(side(), "scrollbar-width")).toBe("auto");
+    expect(decl(side(), "scrollbar-gutter")).toBe("stable");
+  });
+
+  it("shows the thumb on hover and when a control inside has keyboard focus", () => {
+    const shown = must(chromeRules, ":root .wm-side:hover, :root .wm-side:has(:focus-visible)");
+    expect(decl(shown, "scrollbar-color")).toBe("var(--wm-thumb) transparent");
+    expect(decl(side(), "--wm-thumb")).toBe("var(--border-strong)");
+  });
+
+  it("never animates scrollbar-color (it flickers in WebKit)", () => {
+    expect(chrome).not.toMatch(/transition[^;]*scrollbar-color/);
+  });
+
+  it("fades the list at the edge that has more, driven by its own scroll, and keeps the bar out of the mask", () => {
+    const mask = decl(side(), "mask") ?? "";
+    expect(mask).toMatch(/var\(--wm-fs\)/);
+    expect(mask).toMatch(/var\(--wm-fe\)/);
+    expect(mask).toMatch(/calc\(100% - var\(--wm-sbw\)\)/);
+    expect(decl(side(), "animation-timeline")).toMatch(/scroll\(self block\)/);
+    expect(decl(side(), "scroll-padding-block")).toBe("28px");
+    expect(chrome).toMatch(/@property --wm-fs\s*\{[^}]*syntax:\s*"<length>"/);
+    expect(chrome).toMatch(/@property --wm-fe\s*\{[^}]*syntax:\s*"<length>"/);
+  });
+
+  it("high contrast draws a visible thumb at rest; forced colours leave the system's own bar", () => {
+    expect(decl(must(chromeRules, ":root .wm-side", "@media (prefers-contrast: more)"), "scrollbar-color")).toBe("var(--tx2) transparent");
+    expect(decl(must(chromeRules, ":root .wm-side", "@media (forced-colors: active)"), "scrollbar-color")).toBe("auto");
+  });
+});
+
+describe("the top bar: transparent, a drag region, clear of the traffic lights", () => {
+  it("drags the window; its buttons, links and fields do not", () => {
+    expect(decl(must(shellRules, ".wm-top"), "-webkit-app-region")).toBe("drag");
+    expect(decl(must(shellRules, ".wm-narrow-bar"), "-webkit-app-region")).toBe("drag");
+    const no = must(chromeRules, ":root :is(.wm-top, .wm-narrow-bar) :is(button, a, input, select, textarea, summary, [role=\"button\"], .wm-seg)");
+    expect(decl(no, "-webkit-app-region")).toBe("no-drag");
+  });
+
+  it("leaves room for the macOS traffic lights when the sidebar is hidden (wide and narrow)", () => {
+    expect(decl(must(shellRules, ".wm-top"), "padding")).toBe("0 32px 0 max(32px, var(--pane-inset-x, 0px))");
+    expect(decl(must(shellRules, ".wm-top", "@media (max-width: 760px)"), "padding")).toBe("0 12px 0 max(12px, var(--pane-inset-x, 0px))");
+    expect(decl(must(shellRules, ".wm-narrow-bar"), "padding")).toBe("0 12px 0 max(12px, var(--pane-inset-x, 0px))");
+  });
+});
+
+describe("the page dissolves under the bar, only once it has scrolled", () => {
+  const scroll = () => must(chromeRules, ":root .wm-scroll");
+
+  it("the scroller sits below the bar and is the one thing that scrolls", () => {
+    expect(decl(scroll(), "overflow")).toBe("auto");
+    expect(decl(scroll(), "flex")).toBe("1 1 auto");
+    expect(decl(must(shellRules, ".wm-screen"), "overflow")).toBe("clip");
+    expect(decl(scroll(), "scroll-padding-block-start")).toBe("64px");
+  });
+
+  it("is fully transparent for 8 px past the bar and fully back at 64 px (116 px from the bar's top), scaled by --wm-tf", () => {
+    const m = decl(scroll(), "--wm-m") ?? "";
+    expect(m).toMatch(/transparent calc\(var\(--wm-tf\) \* \.1429\)/);
+    expect(m).toMatch(/rgb\(0 0 0 \/ \.12\) calc\(var\(--wm-tf\) \* \.4286\)/);
+    expect(m).toMatch(/rgb\(0 0 0 \/ \.5\) calc\(var\(--wm-tf\) \* \.7857\)/);
+    expect(m).toMatch(/#000 calc\(var\(--wm-tf\) \* 1\.1429\)/);
+    // 0.1429 × 56 = 8 px, 1.1429 × 56 = 64 px
+    expect(0.1429 * 56).toBeCloseTo(8, 0);
+    expect(1.1429 * 56).toBeCloseTo(64, 0);
+  });
+
+  it("--wm-tf is 0 at the top of a page (nothing under the fade) and grows 0 → 56 px over the first 56 px of scroll", () => {
+    expect(chrome).toMatch(/@property --wm-tf\s*\{[^}]*syntax:\s*"<length>";[^}]*inherits:\s*false;[^}]*initial-value:\s*0px/);
+    expect(chrome).toMatch(/@keyframes wm-top-fade\s*\{\s*to\s*\{\s*--wm-tf:\s*56px/);
+    expect(decl(scroll(), "animation-timeline")).toBe("scroll(self block)");
+    expect(decl(scroll(), "animation-range")).toBe("0 56px");
+    expect(decl(scroll(), "animation")).toBe("wm-top-fade linear both");
+  });
+
+  it("the mask leaves the page's own scrollbar out (12 px at the right)", () => {
+    expect(decl(scroll(), "mask")).toBe("linear-gradient(#000, #000) right / 12px 100% no-repeat, var(--wm-m) left / calc(100% - 12px) 100% no-repeat");
+  });
+});
+
+describe("every page of the shell has its scroller", () => {
+  it("a component that draws a `.wm-screen` draws a `.wm-scroll` under it (a page without one would scroll the whole screen, bar included)", () => {
+    const dirs = ["work", "agents"].map((d) => resolve(process.cwd(), "src/renderer", d));
+    const files = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".tsx") && !f.includes(".test.")).map((f) => resolve(d, f)));
+    const pages = files.filter((f) => /className="wm-screen[ "]/.test(readFileSync(f, "utf8")));
+    expect(pages.length).toBeGreaterThanOrEqual(10);
+    for (const f of pages) {
+      const src = readFileSync(f, "utf8");
+      const screens = src.match(/className="wm-screen[ "]/g)!.length;
+      const scrolls = src.match(/className="wm-scroll"/g)?.length ?? 0;
+      expect(scrolls, f).toBe(screens);
+    }
+  });
+});
+
+describe("the update row", () => {
+  const bar = () => must(chromeRules, ":root .wm-ubar");
+
+  it("paints no box and no border: a tint of the tone that fades out to the right, and a dot for the tone", () => {
+    expect(decl(bar(), "--wm-tone")).toBe("var(--accent)");
+    expect(decl(bar(), "background")).toMatch(/^linear-gradient\(90deg, color-mix\(in srgb, var\(--wm-tone\) var\(--wm-tint\), transparent\), color-mix\(in srgb, var\(--wm-tone\) 3%, transparent\) 55%, transparent 85%\)$/);
+    expect(bar().body).not.toMatch(/border(?!-radius)/);
+    expect(decl(must(chromeRules, ":root .wm-ubar::before"), "background")).toBe("var(--wm-tone)");
+    expect(decl(bar(), "--wm-tint")).toBe("9%");
+    expect(decl(must(chromeRules, ':root[data-theme="dark"] .wm-ubar'), "--wm-tint")).toBe("14%");
+  });
+
+  it("failed is a red tint with a red dot and red button text", () => {
+    expect(decl(must(chromeRules, ':root .wm-ubar[data-tone="danger"]'), "--wm-tone")).toBe("var(--danger)");
+    expect(decl(must(chromeRules, ':root .wm-ubar[data-tone="danger"] .wm-ubar-btn'), "color")).toBe("var(--danger)");
+  });
+
+  it("must update is loud: a solid accent fill, white text, a ! mark and a white button", () => {
+    const loud = must(chromeRules, ':root .wm-ubar[data-tone="must"]');
+    expect(decl(loud, "background")).toBe("var(--accent)");
+    expect(decl(loud, "color")).toBe("var(--on-accent)");
+    expect(decl(must(chromeRules, ':root .wm-ubar[data-tone="must"]::before'), "content")).toBe('"!" / ""');
+    const btn = must(chromeRules, ':root .wm-ubar[data-tone="must"] .wm-ubar-btn');
+    expect(decl(btn, "background")).toBe("var(--on-accent)");
+    expect(decl(btn, "color")).toBe("var(--accent)");
+  });
+
+  it("clears the traffic lights when it is the window's top edge over a hidden sidebar, and the Windows caption buttons", () => {
+    expect(decl(bar(), "padding")).toBe("6px calc(32px + var(--titlebar-inset-right, 0px)) 6px max(32px, var(--banner-inset-x, 0px))");
+  });
+
+  it("forced colours: it keeps a line under it and a visible dot", () => {
+    expect(decl(must(chromeRules, ":root .wm-ubar", "@media (forced-colors: active)"), "border-bottom")).toBe("1px solid CanvasText");
+    expect(decl(must(chromeRules, ":root .wm-ubar::before", "@media (forced-colors: active)"), "background")).toBe("CanvasText");
+  });
+});
+
+describe("the update row's contrast, in both themes (the old button was accent on 20 % accent: 3.8:1 in light)", () => {
+  it("the action reads at 4.5:1: ink on the card, the product's secondary button", () => {
+    const btn = must(chromeRules, ":root .wm-ubar-btn");
+    expect(decl(btn, "background")).toBe("var(--card)");
+    expect(decl(btn, "color")).toBe("var(--tx1)");
+    for (const theme of ["light", "dark"] as const) {
+      const v = parseThemeVars(theme, tokens);
+      expect(contrastRatio(v.tx1, v.card), theme).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("failed: the action's red text on the card clears 4.5:1; the message stays in body ink", () => {
+    const btn = must(chromeRules, ':root .wm-ubar[data-tone="danger"] .wm-ubar-btn');
+    expect(decl(btn, "color")).toBe("var(--danger)");
+    for (const theme of ["light", "dark"] as const) {
+      const v = parseThemeVars(theme, tokens);
+      expect(contrastRatio(v.danger, v.card), theme).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("must update: the text on the accent fill, and the accent text on the white button, clear 4.5:1", () => {
+    for (const theme of ["light", "dark"] as const) {
+      const v = parseThemeVars(theme, tokens);
+      expect(contrastRatio(v["on-accent"], v.accent), theme).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});

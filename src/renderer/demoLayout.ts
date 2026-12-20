@@ -31,6 +31,8 @@
 //                  failure so the update-failed banner renders.
 // "server-update" — the box is older than the desktop on the same major so
 //                  the "Box needs an upgrade" (server-update) card renders.
+// "update-available" — the box has a newer release: the accent update row ("Update"), and pressing it
+//                  (then confirming) shows the in-progress row. The window chrome's captures (wm-chrome-electron.cjs).
 // "upgrade-failed" — the box's V2 migration failed pre-flight on disk space,
 //                  so the blocking upgrade screen renders its failed state with
 //                  the "needs X GB free, has Y GB" numbers (OpenCode V2 C4).
@@ -75,6 +77,7 @@ export const DEMO_STATES = [
   "incompatible",
   "update-failed",
   "server-update",
+  "update-available",
   "upgrade-failed",
   "stream",
   "artifacts",

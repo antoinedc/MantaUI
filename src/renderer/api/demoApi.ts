@@ -34,7 +34,7 @@
 // is the single install point).
 
 import type { Api } from "../../shared/api.js";
-import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, WorktreeInfo, DirListing } from "../../shared/types.js";
+import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, ServerUpdateCheck, WorktreeInfo, DirListing } from "../../shared/types.js";
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
 import { demoArtifactsList } from "./demoArtifacts.js";
 import { WM_STATE, demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
@@ -679,6 +679,11 @@ const onAutoUpdateError = (cb: (info: { message: string; raw: string }) => void)
   return () => {};
 };
 
+// A newer box release, served by the "update-available" state only (the update row and, once the person confirms, its in-progress row). Every other state keeps the Proxy fallback (null:
+// "couldn't check", which is no update).
+const serverUpdateCheck = (): Promise<ServerUpdateCheck> => Promise.resolve({ available: true, version: "0.0.14", ok: true });
+const serverUpdateApply = (): Promise<{ ok: boolean }> => Promise.resolve({ ok: true });
+
 // Subscription provider auth (BET-308 / BET-309). Demo returns the three
 // disconnected rows so the connect-card UI still renders the registry
 // correctly; the `start` / `code` / `key` / `disconnect` actions are
@@ -749,6 +754,7 @@ export const explicitMethods = {
   getServerVersion,
   apiVersion: getServerVersion,
   onAutoUpdateError,
+  ...(DEMO_STATE === "update-available" ? { serverUpdateCheck, serverUpdateApply } : {}),
   opencodeProviderAuth,
   claudeLoginCancel,
   routinesSummary: routinesStore.summary,

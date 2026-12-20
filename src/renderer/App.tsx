@@ -2162,7 +2162,7 @@ function Shell() {
     // or a DOM position — both of which a redesign is expected to change.
     <div
       data-screen="session"
-      className="h-full w-full flex bg-bg text-text relative"
+      className="wm-window h-full w-full flex bg-bg text-text relative"
       // The OS window controls overlay the app's corners (macOS traffic lights
       // top-left while the sidebar is hidden). Exactly one element owns each
       // corner — the banner if one shows, else the pane header — and reads these.
@@ -2268,6 +2268,8 @@ function Shell() {
             onAction={onUpdateBannerAction}
             onDismiss={onUpdateBannerDismiss}
             dismissible={updateBanner.dismissible}
+            // the one update that can't be dismissed is the mandatory one (describeUpdateBanner): the row is loud
+            must={!updateBanner.dismissible}
             tone={updateBanner.tone}
             // BET-1160: treat ANY in-flight update (a per-CLI run sets
             // updatingTargetId; the box leg sets boxUpgrading) as busy — the
