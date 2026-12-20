@@ -10,6 +10,7 @@ import { installMockApi, mount, resetStore, type Harness } from "../testHarness"
 import { useShowWhere } from "../work/showWhere";
 import { keepWmView, useWmProject } from "./useWmProject";
 import { openProject, openSessionWindow, projectWindowIsActive } from "./openProject";
+import { rememberedTab } from "./projectTabMemory";
 import type { WmView } from "./wmView";
 
 const PROJECTS = [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 0, name: "Manta", opencodeSessionId: "ses_main" }, { index: 4, name: "Reader debugging", opencodeSessionId: "ses_reader" }], attached: false } as never];
@@ -33,6 +34,7 @@ describe("the project page's windows", () => {
   });
   beforeEach(() => {
     resetStore();
+    localStorage.clear();
     activate.mockClear();
     useStore.setState({ projects: PROJECTS, activeProjectName: "envie", activeWindowByProject: { envie: 0 }, refresh: (() => Promise.resolve()) as never, activateWindow: activate as never });
     installMockApi({ agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }), workHome: () => Promise.resolve({ version: 1, box: { needs: 0, ready: 0, facts: {} }, projects: [{ slug: "envie", name: "Envie", status: "quiet", facts: {}, strip: [] }] }) });
@@ -115,5 +117,93 @@ describe("the project page's windows", () => {
     expect(hook.name).toBe("envie");
     await h.flush();
     expect(hook.name).toBe("Envie");
+  });
+
+  describe("coming back to a project opens the tab it was on", () => {
+    const openAndSettle = async (slug: string, tab?: Parameters<typeof hook.open>[1]) => {
+      await act(async () => hook.open(slug, tab));
+      await h!.flush();
+    };
+
+    it("a project never opened goes to Overview, and opens no window", async () => {
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      await openAndSettle("ronda");
+      expect(view()).toEqual({ page: "project", slug: "ronda", tab: "overview" });
+      expect(activate).not.toHaveBeenCalled();
+    });
+
+    it("leaving a project on its Conversation, visiting another and coming back is Conversation again, with the project's window selected first", async () => {
+      h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "overview" }} />);
+      await h.flush();
+      await act(async () => void (await hook.selectTab("conversation")));
+      expect(view().tab).toBe("conversation");
+      activate.mockClear();
+      act(() => moveTo({ page: "project", slug: "ronda", tab: "overview" }));
+      await openAndSettle("envie");
+      expect(view()).toEqual({ page: "project", slug: "envie", tab: "conversation" });
+      expect(activate).toHaveBeenCalledWith("envie", 0);
+    });
+
+    it("each project keeps its own tab, whatever tab it was (Artifacts, Sessions, File explorer need no more than their page or window)", async () => {
+      h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "artifacts" }} />);
+      await h.flush();
+      act(() => moveTo({ page: "project", slug: "ronda", tab: "sessions" }));
+      act(() => moveTo({ page: "home" }));
+      await openAndSettle("envie");
+      expect(view().tab).toBe("artifacts");
+      await openAndSettle("ronda");
+      expect(view().tab).toBe("sessions");
+      act(() => moveTo({ page: "project", slug: "envie", tab: "files" }));
+      act(() => moveTo({ page: "home" }));
+      await openAndSettle("envie");
+      expect(view()).toEqual({ page: "project", slug: "envie", tab: "files" });
+    });
+
+    it("a link that names its tab goes there and is what is remembered next; asking for a tab outright never reads the memory", async () => {
+      h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "sessions" }} />);
+      await h.flush();
+      act(() => moveTo({ page: "home" }));
+      await openAndSettle("envie", "overview"); // a notification naming the project only as its place
+      expect(view().tab).toBe("overview");
+      act(() => moveTo({ page: "home" }));
+      await openAndSettle("envie"); // the Overview is what it was left on now
+      expect(view().tab).toBe("overview");
+      // "Show where it started" names the Conversation: it goes there whatever was remembered, and that becomes the memory
+      await act(async () => hook.showWhere("envie", { sessionId: "ses_main", messageId: "msg_9" }));
+      expect(view().tab).toBe("conversation");
+      expect(rememberedTab("envie")).toBe("conversation");
+    });
+
+    it("the memory is the app's local UI-state storage, so it is there after a restart", async () => {
+      h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "sessions" }} />);
+      await h.flush();
+      expect(JSON.parse(localStorage.getItem("manta:wm:projectTabs")!)).toEqual({ envie: "sessions" });
+      h.unmount();
+      h = mount(<Probe initial={{ page: "home" }} />); // a new app session
+      await h.flush();
+      await openAndSettle("envie");
+      expect(view().tab).toBe("sessions");
+    });
+
+    it("a stored record that isn't a tab (an older or damaged one) is a first visit", async () => {
+      localStorage.setItem("manta:wm:projectTabs", JSON.stringify({ envie: "settings", ronda: 4 }));
+      expect(rememberedTab("envie")).toBe("overview");
+      expect(rememberedTab("ronda")).toBe("overview");
+      localStorage.setItem("manta:wm:projectTabs", "{nope");
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(rememberedTab("envie")).toBe("overview");
+    });
+
+    it("when the Conversation it was on can't be opened, it says why and lands on the Overview, not on a page with the wrong chat", async () => {
+      h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "conversation" }} />);
+      await h.flush();
+      act(() => moveTo({ page: "home" }));
+      installMockApi({ agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn't be found")) });
+      await openAndSettle("envie");
+      expect(view()).toEqual({ page: "project", slug: "envie", tab: "overview" });
+      expect(useStore.getState().appToasts.at(-1)).toMatchObject({ tone: "error" });
+      expect(useStore.getState().appToasts.at(-1)!.message).toContain("its folder couldn't be found");
+    });
   });
 });

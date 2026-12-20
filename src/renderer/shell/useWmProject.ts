@@ -7,7 +7,7 @@
 //   File explorer  today's Explorer, open and expanded over that same chat panel; leaving the tab closes it again
 //   Sessions       the new page (work/SessionsTab.tsx); one of its sessions opens in the same slot (an agent's read-only view) or, for a terminal, as today's terminal under its own bar
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errText } from "../agents/agentsView";
 import { setExpanded, setRightPanel, setTreeOpen } from "../explorer/explorerStore";
 import { useStore } from "../store";
@@ -16,6 +16,7 @@ import { endVisit } from "../work/projectVisit";
 import type { SessionsActions } from "../work/SessionsTab";
 import { requestShowWhere } from "../work/showWhere";
 import { openFailure, openProject, openSessionWindow, projectWindowIsActive } from "./openProject";
+import { rememberedTab, rememberTab } from "./projectTabMemory";
 import { tabNeedsWindow, type ProjectTab, type SessionTarget, type WmView } from "./wmView";
 
 /** Is the terminal window the project's page opened (its terminal view) the one on screen? */
@@ -42,7 +43,36 @@ export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
   const name = slug ? (home.data?.projects.find((p) => p.slug === slug)?.name ?? slug) : "";
   const tab = view?.tab ?? null;
 
-  const open = useCallback((s: string) => setWmView({ page: "project", slug: s, tab: "overview" }), [setWmView]);
+  // The tab a page was on is remembered as it changes, so that the next plain "open this project" returns to it (`projectTabMemory.ts`).
+  useEffect(() => {
+    if (slug && tab) rememberTab(slug, tab);
+  }, [slug, tab]);
+
+  // Open a project's page: on `to` where the caller names a tab, otherwise on the tab it was left on (Overview for a project never opened). Conversation and File explorer are today's chat panel and
+  // Explorer, so the project's window is selected first; a window that can't be opened is said in a toast and the page opens on the Overview instead, where nothing needs the window.
+  const homeProjects = home.data?.projects;
+  const latestOpen = useRef(0);
+  const open = useCallback(
+    (s: string, to?: ProjectTab) => {
+      const want = to ?? rememberedTab(s);
+      const mine = ++latestOpen.current;
+      if (!tabNeedsWindow(want)) {
+        setWmView({ page: "project", slug: s, tab: want });
+        return;
+      }
+      void (async () => {
+        let tabNow: ProjectTab = want;
+        try {
+          await openProject(s);
+        } catch (e) {
+          pushAppToast({ tone: "error", message: openFailure(homeProjects?.find((p) => p.slug === s)?.name ?? s, e) });
+          tabNow = "overview";
+        }
+        if (mine === latestOpen.current) setWmView({ page: "project", slug: s, tab: tabNow });
+      })();
+    },
+    [setWmView, pushAppToast, homeProjects],
+  );
 
   const selectTab = useCallback(
     async (next: ProjectTab) => {

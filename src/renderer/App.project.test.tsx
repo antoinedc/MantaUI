@@ -142,6 +142,35 @@ describe("a project's page in App", () => {
     expect(q('[data-testid="wm-rail-project"][data-slug="envie"]')!.hasAttribute("aria-current")).toBe(false);
   });
 
+  it("returning to a project from the rail or a Home card opens the tab it was left on; a project never opened goes to its Overview", async () => {
+    await mountApp();
+    await press(q('[data-testid="wm-rail-project"][data-slug="envie"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Overview"); // a first visit
+    await press(tab("Conversation"));
+    await h!.flush();
+    expect(selectedTab()).toBe("Conversation");
+    await press(q('[data-testid="wm-rail-project"][data-slug="leasebot"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Overview"); // another project, also a first visit: it did not inherit Envie's tab
+    await press(tab("Sessions"));
+    await h!.flush();
+    activate.mockClear();
+    await press(q('[data-testid="wm-rail-project"][data-slug="envie"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Conversation");
+    expect(activate).toHaveBeenCalledWith("envie", 0); // its window was selected, as the tab itself does
+    expect(panelOf("chat-ses_envie").style.display).toBe("block");
+    await press(q('[data-testid="wm-rail-project"][data-slug="leasebot"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Sessions");
+    await press([...h!.container.querySelectorAll<HTMLElement>("nav button")].find((b) => /^Home/.test(b.textContent ?? ""))!);
+    await h!.flush();
+    await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Conversation");
+  });
+
   it("A2.6 Conversation is today's chat panel and keeps what was typed; coming back to Overview and again changes nothing in it", async () => {
     await mountApp();
     const draft = q('[data-testid="draft-ses_envie"]') as HTMLTextAreaElement;
