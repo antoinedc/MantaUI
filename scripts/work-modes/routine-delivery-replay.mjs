@@ -28,7 +28,7 @@ const recent = store.runs.filter((r) => (r.endedAt ?? 0) >= since);
 const verdicts = {};
 const wouldCreate = [];
 for (const run of recent) {
-  const v = artifactVerdict(run);
+  const v = artifactVerdict(run, store.routines.find((r) => r.id === run.routineId));
   const key = v.ok ? "artifact" : run.status === "done" ? v.reason : `not-done:${run.status}`;
   verdicts[key] = (verdicts[key] ?? 0) + 1;
   if (v.ok) wouldCreate.push(run);
