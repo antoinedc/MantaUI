@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Window chrome · work modes · options</title>
+<style>:root{color-scheme:light dark}body{margin:0;background:light-dark(#F5F6F8,#0B0E13);color:light-dark(#1D2430,#DCE2EA);font:15px/1.6 "Inter Variable",Inter,-apple-system,system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:40px 24px 80px}h1{font:650 26px/1.25 inherit;letter-spacing:-.015em;margin:0 0 6px}p.sub{color:light-dark(#5B6575,#98A2B3);margin:0 0 24px}
+blockquote{margin:0 0 24px;padding:10px 16px;border-left:3px solid #C026D3;background:light-dark(#fff,#131821);border-radius:0 8px 8px 0}
+ol{padding:0;list-style:none;display:grid;gap:12px}li a{display:block;padding:14px 18px;border:1px solid light-dark(#DDE2E9,#262D38);border-radius:12px;background:light-dark(#fff,#131821);color:inherit;text-decoration:none}
+li a:hover{border-color:#1764D8}li b{display:block;font-size:16px}li span{color:light-dark(#5B6575,#98A2B3);font-size:14px}h2{font:600 16px inherit;margin:28px 0 8px}ul{padding-left:20px}a{color:#1764D8}</style></head><body><main>
+<h1>Window chrome: options</h1><p class="sub">Work-modes shell · mockups only · each file shows light and dark, Home and a project page, every update state, the sidebar at rest and scrolling, and the page scrolled under the top bar (controls at the top of each file).</p>
+<blockquote>“is it possible to not show the scrolling bar on the sidebar and to have the background of the sidebar kind of morphing into the background of the main section with a gradient? Same with the update bar and the top bar that is above the main section to have something cleaner.”</blockquote>
+<ol>
+<li><a href="today.html"><b>Today</b><span>The baseline, as built. Measurements and two things found while measuring (drag region, traffic-light inset).</span></a></li>
+<li><a href="a-subtle.html"><b>A · Subtle</b><span>Same layout; no lines. Sidebar blends into the page, scrollbar shows on hover, top bar frosts only when content is under it, update bar loses its fill.</span></a></li>
+<li><a href="b-gradient-wash.html"><b>B · Gradient wash</b><span>One gradient across the whole window, chrome floats on it, the page dissolves under the top bar, the update becomes a pill in the top bar.</span></a></li>
+<li><a href="c-inset-panel.html"><b>C · Inset panel</b><span>The sidebar’s surface becomes the window and the page a rounded panel in it; updates move to a small card at the bottom of the sidebar.</span></a></li>
+</ol>
+<h2>Recommendation</h2>
+<p>A for the surfaces, with B’s update pill instead of A’s unfilled row. A meets the ask with the least risk (no contrast pair moves, opaque page, no truncation in the sidebar); the pill takes the update strip out of the layout so the page stops jumping, and it is the one placement that stays visible on every page. C is the cleanest result but changes the frame of the app: worth it only if you want that look, not to solve this ask.</p>
+<p>Whatever is chosen: make the top bar’s empty space a window drag region, and give it the traffic-light inset when the sidebar is hidden (both are gaps in today’s build).</p>
+<h2>Shared across A, B and C</h2>
+<ul><li>Sidebar scrollbar: hidden by colour, not by width (<code>scrollbar-color</code> transparent at rest, <code>--border-strong</code> on hover, keyboard focus and while scrolling; <code>scrollbar-width</code> stays <code>auto</code>, so the thumb keeps its full size).</li>
+<li>Scroll cue while hidden: the list fades at the edge that has more, driven by the sidebar’s own scroll position (no listeners).</li>
+<li><code>prefers-contrast: more</code> keeps the thumb and a line; forced colours bring back a system border.</li></ul>
+</main></body></html>
