@@ -513,7 +513,10 @@ async function pageProbe(ctx, scheme, name, spec) {
       ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
       await sleep(500);
       const got = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'), sr = s.getBoundingClientRect(), r = t.getBoundingClientRect(); return { focused: document.activeElement === t, top: Math.round(r.top - sr.top), bottom: Math.round(sr.bottom - r.bottom) }; })()`);
-      check(`${tag}: Tab to "${pick.label}" (it was ${Math.round(before)} px below the bar, in the fade) scrolls it into view below the fade`, got.focused && got.top >= 63 && got.bottom >= -1, JSON.stringify(got));
+      // a page with the fade (`.wm-scroll`) keeps a focused control 64 px below the bar's bottom edge, where the page is fully back; the conversation's transcript has no fade (it starts at the bar's
+      // bottom edge and is cut there), so a control only has to be inside it
+      const need = sc.wm ? 63 : 0;
+      check(`${tag}: Tab to "${pick.label}" (it was ${Math.round(before)} px below the bar${sc.wm ? ", in the fade" : ""}) scrolls it into view${sc.wm ? " below the fade" : " (this page has no fade: inside its scroller)"}`, got.focused && got.top >= need && got.bottom >= -1, JSON.stringify(got));
       await ctx.js(`document.querySelector('[data-chrome-focus-target="1"]')?.removeAttribute("data-chrome-focus-target")`);
     }
   }
