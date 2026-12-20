@@ -98,6 +98,19 @@ async function browserChecks(browser, baseURL, scheme) {
   check("no page errors", errors.length === 0, errors.join(" | "));
   await ctx.close();
 
+  // a run that didn't finish says why in red: the reason's colour is the danger token, not the page's grey
+  const failed = await checksPage(browser, baseURL, { viewport: WIDE, scheme, extra: DEMO, open: openRun(4) });
+  const colours = await failed.page.evaluate(() => {
+    const probe = document.createElement("i");
+    probe.style.color = "var(--danger)";
+    document.body.append(probe);
+    const danger = getComputedStyle(probe).color;
+    probe.remove();
+    return { reason: getComputedStyle(document.querySelector(".wm-rsum")).color, danger };
+  });
+  check("a failed run's reason is drawn in the danger colour", colours.reason === colours.danger, JSON.stringify(colours));
+  await failed.ctx.close();
+
   // the heading takes focus when a run opens (Previous moves to another run: the same)
   const c2 = await checksPage(browser, baseURL, { viewport: WIDE, scheme, extra: DEMO, open: openRun(0) });
   check("the heading has focus when the page opens", await c2.page.evaluate(() => document.activeElement?.tagName === "H1"));

@@ -232,6 +232,7 @@ describe("states", () => {
     await open("pulse53", { run: { status: "needs_input", report: null, endedAt: null, memoryDiff: null, question: "Use the key from the Ronda .env instead?" } });
     expect(q("h1")!.textContent).toBe("Use the key from the Ronda .env instead?");
     expect(q(".wm-pill")!.textContent).toBe("Needs you");
+    expect(q(".wm-rmeta")!.textContent).toBe("Scheduled run · started 9:02"); // waiting for you, not running: no duration
     expect(button("Answer", q(".wm-rr-col")!)!.className).toContain("wm-btn-p");
     expect(button("See transcript")).toBeUndefined();
   });

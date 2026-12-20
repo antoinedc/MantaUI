@@ -39,15 +39,17 @@ export function runWhen(run: Pick<RoutineRun, "startedAt" | "queuedAt">, now: nu
   return `${dayLabel(at(run), now, "long", locale)} at ${clockHM(at(run))}`;
 }
 
-/** The run line under the title: trigger · start · duration · tokens · notified or filed quietly. A run that is still going says how long it has been going; one still waiting says so. */
+/** The run line under the title: trigger · start · duration · tokens · notified or filed quietly. A run that is still going says how long it has been going; one still in line says so. */
 export function runLine(run: Pick<RoutineRun, "trigger" | "status" | "startedAt" | "endedAt" | "tokens" | "notifiedAt">, now: number): string[] {
   const trigger = triggerLabel(run.trigger);
   if (run.startedAt == null) return [trigger, "waiting in line"];
   const parts = [trigger, `started ${clockHM(run.startedAt)}`];
-  if (run.status === "running" || run.status === "needs_input") {
+  // a run that is going says how long it has been going; one waiting for the person has been waiting, not running, so it says no duration
+  if (run.status === "running") {
     parts.push(`running for ${runDuration(now - run.startedAt)}`);
     return parts;
   }
+  if (run.status === "needs_input") return parts;
   if (run.endedAt != null) parts.push(runDuration(run.endedAt - run.startedAt));
   if (run.tokens != null) parts.push(`${formatTokenCount(run.tokens)} tokens`);
   parts.push(run.notifiedAt != null ? `Notified you at ${clockHM(run.notifiedAt)}` : "Filed quietly");

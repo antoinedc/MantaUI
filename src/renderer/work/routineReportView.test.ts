@@ -41,6 +41,10 @@ describe("runLine", () => {
     const r = run({ status: "running", trigger: "manual", startedAt: T(18, 10, 9), endedAt: null, tokens: null });
     expect(runLine(r, now)).toEqual(["Manual run", "started 10:09", "running for 4m 00s"]);
   });
+  it("a run waiting for the person has been waiting, not running: it says when it started and no duration", () => {
+    const r = run({ status: "needs_input", trigger: "scheduled", startedAt: T(17, 9, 2), endedAt: null, tokens: null });
+    expect(runLine(r, now)).toEqual(["Scheduled run", "started 9:02"]);
+  });
   it("a run still in line has no start", () => {
     expect(runLine(run({ status: "queued", startedAt: null, endedAt: null }), now)).toEqual(["Scheduled run", "waiting in line"]);
   });

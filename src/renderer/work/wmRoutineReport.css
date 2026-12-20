@@ -61,6 +61,7 @@ button.wm-run-row small { display: block; overflow: hidden; color: var(--tx3); f
 .wm-rmeta { display: flex; flex-wrap: wrap; gap: 4px 0; margin-top: 6px; color: var(--tx3); font-size: 12.5px; }
 .wm-dot { color: var(--line2); white-space: pre; }
 .wm-rsum { max-width: var(--measure, 72ch); margin: 12px 0 0; color: var(--tx2); font-size: 15px; line-height: 1.55; }
+.wm-rsum.wm-bad { color: var(--danger); }
 .wm-callout { max-width: var(--measure, 72ch); margin: 14px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--sunk); color: var(--tx2); font-size: 13px; }
 .wm-linkb { padding: 0; border: 0; background: none; color: var(--accent); font: 550 inherit; font-size: inherit; cursor: pointer; }
 .wm-linkb:hover { text-decoration: underline; }

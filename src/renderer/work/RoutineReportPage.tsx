@@ -200,12 +200,12 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
     <div className="wm-rmeta">
       {meta.map((m, i) => (
         <span key={i}>
-          {i > 0 && (
+          {m}
+          {i < meta.length - 1 && (
             <span className="wm-dot" aria-hidden="true">
               {" · "}
             </span>
           )}
-          {m}
         </span>
       ))}
     </div>
