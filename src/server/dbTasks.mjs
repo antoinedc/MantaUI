@@ -224,11 +224,11 @@ const SESSION_RECORD_COLUMNS = ["parent_id", "directory", "agent", "metadata", "
  * Session records by id, in the shape `oc.readSession` gives after `sessionFromV2` (`{ id, parentID, directory, agent, metadata, time: { created, updated } }`), for
  * the callers that need the record of many sessions at once (the chat windows' pass): primary-key lookups only, in chunks of at most 400 ids; no message is read.
  * A session that does not exist is absent from the answer; a column the store's schema lacks leaves that field out (never a throw); `metadata` is the parsed object, or
- * omitted when null or unreadable; `parentID` is omitted for a top-level session.
- * @returns {Record<string, { id: string, parentID?: string, directory?: string, agent?: string, metadata?: object, time: { created?: number, updated?: number } }>}
+ * omitted when null or unreadable; `parentID` is omitted for a top-level session; `title` is there only when asked for (`withTitle`).
+ * @returns {Record<string, { id: string, parentID?: string, directory?: string, agent?: string, title?: string, metadata?: object, time: { created?: number, updated?: number } }>}
  */
-function sessionsById(db, { ids = [] } = {}) {
-  const cols = sessionRecordColumns(db, false);
+function sessionsById(db, { ids = [], withTitle = false } = {}) {
+  const cols = sessionRecordColumns(db, withTitle === true);
   const unique = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === "string" && x))];
   const out = {};
   for (let i = 0; i < unique.length; i += SESSION_RECORD_CHUNK) {
