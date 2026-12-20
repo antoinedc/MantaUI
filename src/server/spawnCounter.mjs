@@ -35,7 +35,7 @@ export function withSpawnSource(label, fn) {
 }
 
 const SRC_FRAME = /[\\/]src[\\/]((?:server|shared)[\\/][^:)\s]+\.(?:mjs|js|ts|cjs)):(\d+)/;
-const SELF_FILE = /spawnCounter\.mjs|spawnHelper[A-Za-z]*\.mjs|spawnSeam\.mjs/;
+const SELF_FILE = /spawnCounter\.mjs|execPromisified\.mjs|spawnHelper\.mjs|spawnSeam\.mjs/;
 
 /** The first `src/` frame of a stack text that is not this seam's own file, as `server/file.mjs:47`, or null. */
 export function callerFromStack(stack) {
