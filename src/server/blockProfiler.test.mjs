@@ -64,10 +64,12 @@ test("a freeze under the threshold leaves no file and no line, and a healthy pro
   assert.deepEqual(idle.lines, []);
 });
 
-test("a second freeze inside the cooldown is not profiled: one file for two freezes", async () => {
+test("a second freeze inside the cooldown is not profiled: one file for two freezes, and a line saying the second was not profiled", async () => {
   const { files, lines } = await run({ spins: [1200, 1200], options: { limits: { minFreeBytes: 0, cooldownMs: 60_000 } } });
   assert.equal(files.length, 1, `files: ${files}`);
-  assert.equal(lines.length, 1);
+  assert.equal(lines.length, 2, lines.join("\n"));
+  assert.match(lines[0], /main thread frozen \d+\.\ds.*top self time/);
+  assert.match(lines[1], /^\[cpu-profile\] main thread frozen 1\.\ds \(not profiled: cooldown\)$/); // the second freeze is not profiled, but it is not silent either
 });
 
 test("with no room on the disk only the file is skipped: the profiler still samples and the summary line is logged", async () => {

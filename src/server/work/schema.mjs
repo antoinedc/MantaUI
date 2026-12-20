@@ -34,13 +34,16 @@ export const WORK_SCHEMA_SQL = `
 /**
  * Creates the run table, its indexes and `work_meta` on an open request-store handle that is already at schema 4 (it needs `item_link`). The project feed (W4)
  * reads item events by their project, so `item_event` gains a nullable `project_slug` (written with each event) and the index `item_event_feed (project, kind, at)`;
- * an existing store is altered once (no rows are rewritten).
+ * an existing store is altered once (no rows are rewritten). `item_event_item_kind (item, kind, seq)` serves the tracker's per-item reads by kind.
  */
 export function ensureWorkSchema(db) {
   db.exec(WORK_SCHEMA_SQL);
   if (!db.prepare("PRAGMA table_info(item_event)").all().some((c) => c.name === "project_slug")) db.exec("ALTER TABLE item_event ADD COLUMN project_slug TEXT");
   if (!db.prepare("PRAGMA table_info(item_run)").all().some((c) => c.name === "auto_routed")) db.exec("ALTER TABLE item_run ADD COLUMN auto_routed INTEGER");
   db.exec("CREATE INDEX IF NOT EXISTS item_event_feed ON item_event(project_slug, kind, at)");
+  // The tracker's per-item reads (`item_id=? AND kind='…'`). Without it the planner answers them from item_event_kind and walks every event of the kind for each
+  // item: one pass cost 15 s of main-thread time on the live history (spec 2026-12-20-fix-design-tracker-pass-freeze).
+  db.exec("CREATE INDEX IF NOT EXISTS item_event_item_kind ON item_event(item_id, kind, seq)");
 }
 
 /** The kinds of item event the project feed reads (`feedSql.mjs`). */

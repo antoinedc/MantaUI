@@ -41,7 +41,11 @@ export function createWatchdog({
   let lastStartAt = null;
   /** The daily cap has been said (once) since a profile was last allowed: a refusal repeats every few minutes of a bad day, and the line would too. */
   let capSaid = false;
-  /** The freeze being handled: { from (the stamp it froze at), closing, started: Promise<boolean>, noFile, postedNs, ackNs }. */
+  /** When a freeze that was not profiled was last logged: at most one such line a minute. */
+  let lastSkipLineAt = null;
+  /** Why the last profile was refused, while that is still the reason (a freeze inside the start gap that follows a refusal is refused for it too). */
+  let lastRefusal = null;
+  /** The freeze being handled: { from (the stamp it froze at), closing, started: Promise<boolean>, skipped (why no profile was started, or null), noFile, postedNs, ackNs }. */
   let episode = null;
   const pending = new Set();
   const track = (p) => {
@@ -53,10 +57,12 @@ export function createWatchdog({
   const warn = (line) => post({ type: "log", level: "warn", line });
 
   async function begin(ep) {
-    if (lastStartAt !== null && nowMs() - lastStartAt < minGapMs) return false;
+    if (lastStartAt !== null && nowMs() - lastStartAt < minGapMs) { ep.skipped = lastRefusal ?? "too soon after the last profile"; return false; }
     lastStartAt = nowMs();
     const verdict = await may({ dir, now: nowMs(), lastAttemptAt, limits });
+    lastRefusal = !verdict.ok && verdict.reason === "daily-cap" ? "daily cap" : !verdict.ok && verdict.reason === "cooldown" ? "cooldown" : null;
     if (!verdict.ok && verdict.reason === "daily-cap") {
+      ep.skipped = "daily cap";
       // (box saturation 2026-12-19, F5) This refusal used to be silent: a day of freezes left no profile and no line saying why.
       if (!capSaid) {
         capSaid = true;
@@ -65,7 +71,7 @@ export function createWatchdog({
       return false;
     }
     if (verdict.ok || verdict.reason !== "cooldown") capSaid = false;
-    if (!verdict.ok && verdict.reason === "cooldown") return false;
+    if (!verdict.ok && verdict.reason === "cooldown") { ep.skipped = "cooldown"; return false; }
     // no room (or no usable directory): still sample and log, only the file is skipped
     ep.noFile = verdict.ok ? null : `${verdict.reason === "no-room" ? "no room" : "directory unusable"}: ${verdict.detail}`;
     // One batch, not three round trips: inside a native-heavy freeze (JSON.parse, a big sqlite read) V8 can take most of a second to serve the
@@ -86,7 +92,14 @@ export function createWatchdog({
   }
 
   async function finish(ep, observedMs) {
-    if (!(await ep.started)) return;
+    if (!(await ep.started)) {
+      // No profile, but the freeze itself is still a fact worth a line (a capped day used to leave nothing): its length and why, at most one a minute
+      if (ep.skipped && observedMs >= thresholdMs && (lastSkipLineAt === null || nowMs() - lastSkipLineAt >= 60_000)) {
+        lastSkipLineAt = nowMs();
+        post({ type: "log", level: "log", line: `[cpu-profile] main thread frozen ${(observedMs / 1000).toFixed(1)}s (not profiled: ${ep.skipped})` });
+      }
+      return;
+    }
     let profile;
     try {
       profile = (await send("Profiler.stop")).profile;
@@ -117,7 +130,7 @@ export function createWatchdog({
     const staleMs = ms(nowNs() - stamped);
     if (!episode) {
       if (staleMs < startAfterMs) return;
-      const ep = { from: stamped, closing: false, started: null, noFile: null, postedNs: 0n, ackNs: 0n };
+      const ep = { from: stamped, closing: false, started: null, skipped: null, noFile: null, postedNs: 0n, ackNs: 0n };
       ep.started = track(begin(ep));
       ep.started.catch(failed);
       episode = ep;

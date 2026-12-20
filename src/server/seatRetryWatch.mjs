@@ -58,6 +58,8 @@ export const RECOVER_MIN_WAIT_MS = 30_000;
  * (`reconsider`, which reads the current usage and changes nothing else).
  */
 export const SWEEP_HANDLER_REPEAT_MS = 5 * 60_000;
+/** How many directories one `sweep()` asks opencode about; the next sweep takes the next ones. */
+export const SWEEP_DIRECTORIES = 15;
 
 const PRUNE_ABOVE = 500;
 
@@ -93,6 +95,7 @@ export function lastUserModelFromMessages(messages) {
  * @param {(provider: string, sessionId: string) => Promise<{moved?: boolean, from?: string, to?: string}|null>} [deps.reconsider]
  *        re-decide the conversation without marking its seat limited
  * @param {() => Promise<string[]>|string[]} [deps.listDirectories]  directories to scan in `sweep()`
+ * @param {(directory: string) => Promise<boolean>} [deps.directoryExists]  false when a directory is gone from the disk (a deleted worktree): `sweep()` never asks opencode about it
  * @param {(directory: string) => Promise<Record<string, {type?: string, message?: string, next?: number}>>} [deps.listStatuses]
  *        opencode's `GET /session/status?directory=` map; must throw on failure
  * @param {(sessionId: string) => string|null|undefined} [deps.sessionDirectory]  where a session lives, if known
@@ -110,6 +113,7 @@ export function createSeatRetryWatch({
   conversationSeatFull = () => null,
   reconsider = async () => ({ moved: false }),
   listDirectories = async () => [],
+  directoryExists = async () => true,
   listStatuses = async () => ({}),
   sessionDirectory = () => null,
   deliver,
@@ -121,6 +125,7 @@ export function createSeatRetryWatch({
   const signalAt = new Map();
   const recoverAt = new Map();
   let sweeping = false;
+  let sweepCursor = 0; // where the next sweep starts in the sorted list of directories
 
   const warn = (...a) => log.warn?.(...a);
 
@@ -286,11 +291,18 @@ export function createSeatRetryWatch({
     try {
       let dirs;
       try {
-        dirs = [...new Set((await listDirectories()) ?? [])];
+        dirs = [...new Set((await listDirectories()) ?? [])].sort();
+        dirs = (await Promise.all(dirs.map(async (d) => ((await directoryExists(d)) ? d : null)))).filter((d) => d !== null);
       } catch (e) {
         warn("[seat-retry] sweep: listing directories failed:", e?.message ?? e);
         return { retrying: 0, woken: 0 };
       }
+      // One status read per directory is the cost of a sweep, and a retry's wake-up is minutes to hours away: each sweep asks about the next
+      // SWEEP_DIRECTORIES of them in rotation, so every directory is still visited within a few minutes.
+      const all = dirs;
+      if (sweepCursor >= all.length) sweepCursor = 0;
+      dirs = all.slice(sweepCursor, sweepCursor + SWEEP_DIRECTORIES);
+      sweepCursor += dirs.length;
       const answered = new Set();
       const inRetry = new Map(); // sessionId → status
       for (const dir of dirs) {
@@ -318,7 +330,7 @@ export function createSeatRetryWatch({
           } catch {
             /* unknown */
           }
-          if (dir ? answered.has(dir) : answered.size === dirs.length) retrying.delete(sid);
+          if (dir ? answered.has(dir) : answered.size === all.length) retrying.delete(sid);
         }
       }
       for (const [sid, st] of inRetry) {
