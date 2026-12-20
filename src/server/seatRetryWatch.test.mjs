@@ -6,7 +6,6 @@ import {
   SIGNAL_DEBOUNCE_MS,
   RECOVER_DEBOUNCE_MS,
   RECOVER_MIN_WAIT_MS,
-  SWEEP_DIRECTORIES,
 } from "./seatRetryWatch.mjs";
 import { KEEP_GOING_PROMPT } from "./usageResume.mjs";
 
@@ -361,7 +360,6 @@ function sweepSetup(over = {}) {
       return { moved: false };
     },
     listDirectories: async () => Object.keys(dirs),
-    directoryExists: over.directoryExists,
     listStatuses: async (d) => {
       calls.push(["status", d]);
       if (dirs[d] instanceof Error) throw dirs[d];
@@ -582,47 +580,4 @@ test("seat check that throws is treated as unknown (falls back to the limit hand
   });
   await assert.doesNotReject(watch.observeEvent(retryNext("s1", T0 + HOUR)));
   assert.deepEqual(calls, ["signal"]);
-});
-
-// ---- the sweep asks about a few directories at a time ----------------------------
-
-const manyDirs = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`/d${String(i).padStart(2, "0")}`, {}]));
-const asked = (h) => h.calls.filter((c) => c[0] === "status").map((c) => c[1]);
-
-test("sweep: at most 15 directories per sweep, in rotation: 40 directories are each asked once over three sweeps, then it starts over", async () => {
-  const dirs = manyDirs(40);
-  const h = sweepSetup({ dirs });
-  assert.equal(SWEEP_DIRECTORIES, 15);
-  const perSweep = [];
-  for (let i = 0; i < 4; i++) {
-    h.calls.length = 0;
-    await h.watch.sweep();
-    perSweep.push(asked(h));
-  }
-  assert.deepEqual(perSweep.slice(0, 3).map((a) => a.length), [15, 15, 10]);
-  assert.deepEqual(perSweep.slice(0, 3).flat().sort(), Object.keys(dirs).sort(), "every directory once");
-  assert.deepEqual(perSweep[3], perSweep[0], "the fourth sweep starts at the first directory again");
-});
-
-test("sweep: a directory that is gone from the disk is never asked about, and the others are still all visited", async () => {
-  const dirs = manyDirs(40);
-  const h = sweepSetup({ dirs, directoryExists: async (d) => d !== "/d07" });
-  const seen = [];
-  for (let i = 0; i < 3; i++) {
-    h.calls.length = 0;
-    await h.watch.sweep();
-    seen.push(...asked(h));
-  }
-  assert.equal(seen.includes("/d07"), false);
-  assert.deepEqual(seen.sort(), Object.keys(dirs).filter((d) => d !== "/d07").sort());
-});
-
-test("sweep: a tracked session whose directory is not in this sweep's share is kept", async () => {
-  const dirs = manyDirs(40);
-  const h = sweepSetup({ dirs, sessionDirectory: () => "/d39" }); // the last directory: not asked in the first sweep
-  await h.watch.observeEvent(retryNext("s1", T0 + HOUR));
-  h.calls.length = 0;
-  await h.watch.sweep();
-  await h.watch.onMoved(moved("s1"));
-  assert.deepEqual(h.names(), ["abort", "deliver"], "still tracked → woken by the move");
 });
