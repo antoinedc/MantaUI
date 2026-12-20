@@ -473,7 +473,7 @@ function Shell() {
   const wmPings = useWmPings({
     pageSlug: wmProject.view?.slug ?? null,
     conversationOnScreen: !paneAside && !settingsOpen,
-    links: { goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug); } },
+    links: { goHome: () => { wmLeavePages(); setWmView({ page: "home" }); }, openProject: (slug) => { wmLeavePages(); wmProject.open(slug, "overview"); } }, // a notification names the project as its place: the Overview, not the tab it was left on
   });
   const wmPingsRef = useRef(wmPings);
   wmPingsRef.current = wmPings;

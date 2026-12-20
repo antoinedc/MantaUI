@@ -11,7 +11,7 @@ import "./spawnSeam.mjs";
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
 import { startBlockProfiler } from "./blockProfiler.mjs";
-import { resolveProfileDir } from "./cpuProfile.mjs";
+import { listProfiles, resolveProfileDir } from "./cpuProfile.mjs";
 import { latency, startGaugeSampler, startLatencyReporter, trackHttpLatency } from "./latencyStats.mjs";
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
@@ -59,6 +59,7 @@ import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matc
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
+import { createCpuProfileRoute } from "./cpuProfileRoute.mjs";
 import { HOOK_SAFE_500_MESSAGE, respondSafe500 } from "./safeApiError.mjs";
 import { createLogShipper, captureConsole, resolveAxiomConfig } from "../shared/logShip.mjs";
 import { setTelemetrySink, shipCtxEvent } from "./optimizer/telemetry.mjs";
@@ -2762,7 +2763,8 @@ void stopMemoryGauge;
 // Send-responsiveness spec, step 2 (see the box). `[latency] rpc|http|poller 60s | name n= p50= p95= max= sum= | ...` once a minute: how long each
 // rpc channel, plain HTTP route and background sweep took (src/server/latencyStats.mjs). And an automatic CPU profile of any main-thread freeze
 // over 2 s (src/server/blockProfiler.mjs): one `[cpu-profile]` line with the top 10 functions, the file in MANTA_PROFILE_DIR (else the config's
-// trialDir, else ~/.manta), capped, rotated and written only when the disk has room (docs/repo-notes/release-box-runtime.md).
+// trialDir, else ~/.manta), no budget on how often; only the disk bounds the files: 512 MiB in total, written only with 5 GiB free
+// (docs/repo-notes/release-box-runtime.md). POST /api/diagnostics/cpu-profile takes a profile on demand (cpuProfileRoute.mjs).
 // eslint-disable-next-line no-unused-vars
 const stopLatencyReporter = startLatencyReporter();
 // opencode's two pools in the same minute line (`[latency] gauge`): requests waiting for a socket and sockets in use, peak and latest; plus the
@@ -2775,9 +2777,8 @@ const stopPoolGauge = startGaugeSampler({
 });
 void stopPoolGauge;
 void stopLatencyReporter;
-// eslint-disable-next-line no-unused-vars
-const stopBlockProfiler = startBlockProfiler({ dir: resolveProfileDir(process.env, await local.configGet()) });
-void stopBlockProfiler;
+const cpuProfileDir = resolveProfileDir(process.env, await local.configGet());
+const stopBlockProfiler = startBlockProfiler({ dir: cpuProfileDir }); // also the on-demand capture: POST /api/diagnostics/cpu-profile
 
 // Out-of-memory forensics (src/server/heapSnapshots.mjs): sweep the snapshot directory (newest 1, 14 days), log the one a previous crash left,
 // and ask V8 for ONE snapshot near the heap limit — only when the disk has heap limit x 1.5 + 1 GB free (else one line says why).
@@ -4362,6 +4363,7 @@ const UPLOAD_ROOT = uploadRoot();
 const uploadHandler = createUploadHandler({ uploadRoot: UPLOAD_ROOT });
 // OS-kill diagnostics the iOS app forwards from MetricKit (stored on the box; retention swept on write and hourly).
 const iosDiagnostics = createIosDiagnosticsHandler();
+const cpuProfileRoute = createCpuProfileRoute({ capture: (r) => stopBlockProfiler.capture(r), list: () => listProfiles(cpuProfileDir), dir: cpuProfileDir, readJsonBody: (req) => readJsonBody(req), respondJson });
 startPoller(() => iosDiagnostics.sweep(), { intervalMs: 60 * 60 * 1000, label: "ios-diagnostics", immediate: false });
 const handoffHandler = createHandoffHandler({ engine: handoffEngine, readJson: (req) => readJsonBody(req) });
 
@@ -4779,6 +4781,7 @@ const handleRequest = async (req, res) => {
   if (req.method === "POST" && path === "/api/diagnostics/ios") {
     return iosDiagnostics.handle(req, res);
   }
+  if (await cpuProfileRoute(req, res, url)) return;
 
   // Auto-handoff REST routes (§11); the rpc channels twin them (rpc.mjs).
   if (await handoffHandler(req, res, url)) return;
