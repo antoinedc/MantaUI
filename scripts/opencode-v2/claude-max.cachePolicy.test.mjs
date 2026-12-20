@@ -225,6 +225,150 @@ describe("createCacheTtlPolicy", () => {
   });
 });
 
+describe("a background session that pauses keeps a 1-hour cache from then on (job-cache-1h-after-first-pause, US-1..US-4)", () => {
+  const MIN = 60_000;
+  const TABLE = {
+    chat: { root: true, internal: false },
+    job: { root: false, internal: false },
+    routine: { root: true, internal: true },
+  };
+  /** A policy with an injected clock and (by default) its own empty history, i.e. a freshly started process. */
+  const rig = ({ stored = "never-chosen", table = TABLE, history = policy.createRequestHistory() } = {}) => {
+    const clock = { t: 1_000_000 };
+    const ask = policy.createCacheTtlPolicy({ facts: async (id) => table[id] ?? null, stored: () => stored, now: () => clock.t, history });
+    return { ask, clock, history };
+  };
+
+  test("US-1: a job whose request comes 10 minutes after its previous one gets 1h on that request and every later one", async () => {
+    const { ask, clock } = rig();
+    assert.equal(await ask("job", "primary"), "5m", "the first request: as OpenCode built it");
+    clock.t += 2 * MIN;
+    assert.equal(await ask("job", "primary"), "5m", "a 2-minute gap is not a pause");
+    clock.t += 10 * MIN;
+    assert.equal(await ask("job", "primary"), "1h", "after the 10-minute pause");
+    clock.t += 1_000;
+    assert.equal(await ask("job", "primary"), "1h", "and for the rest of the session");
+    clock.t += 59 * MIN;
+    assert.equal(await ask("job", "primary"), "1h");
+  });
+
+  test("the threshold is MORE than 5 minutes between two request starts", async () => {
+    const exact = rig();
+    await exact.ask("job", "primary");
+    exact.clock.t += 5 * MIN;
+    assert.equal(await exact.ask("job", "primary"), "5m", "exactly 5 minutes: the cache is still warm");
+    const over = rig();
+    await over.ask("job", "primary");
+    over.clock.t += 5 * MIN + 1;
+    assert.equal(await over.ask("job", "primary"), "1h");
+  });
+
+  test("US-2: a job that never pauses is never switched (every gap is at most 5 minutes, however long it runs)", async () => {
+    const { ask, clock } = rig();
+    for (let i = 0; i < 40; i++) {
+      assert.equal(await ask("job", "primary"), "5m", `request ${i}`);
+      clock.t += 4 * MIN;
+    }
+  });
+
+  test("a routine run (internal root) switches the same way; a conversation is 1h regardless", async () => {
+    const { ask, clock } = rig();
+    await ask("routine", "primary");
+    await ask("chat", "primary");
+    clock.t += 8 * MIN;
+    assert.equal(await ask("routine", "primary"), "1h");
+    assert.equal(await ask("chat", "primary"), "1h");
+  });
+
+  test("US-3: a stored choice wins whatever the gap", async () => {
+    for (const stored of ["5m", "1h"]) {
+      const { ask, clock } = rig({ stored });
+      await ask("job", "primary");
+      clock.t += 30 * MIN;
+      assert.equal(await ask("job", "primary"), stored);
+    }
+  });
+
+  test("US-3: …and the requests are still stamped while a choice is stored, so removing the choice later sees the real gap", async () => {
+    const state = { stored: "5m" };
+    const clock = { t: 1_000_000 };
+    const ask = policy.createCacheTtlPolicy({ facts: async (id) => TABLE[id] ?? null, stored: () => state.stored, now: () => clock.t, history: policy.createRequestHistory() });
+    await ask("job", "primary");
+    clock.t += 10 * MIN;
+    await ask("job", "primary");
+    state.stored = "never-chosen";
+    clock.t += 1_000;
+    assert.equal(await ask("job", "primary"), "1h", "the 10-minute gap was seen while the choice was in force");
+  });
+
+  test("US-4: an unreadable setting or unknown session stays null, but the request is still stamped (the next request sees the gap)", async () => {
+    const unknown = rig({ table: {} });
+    assert.equal(await unknown.ask("job", "primary"), null);
+    unknown.clock.t += 10 * MIN;
+    assert.equal(await unknown.ask("job", "primary"), null, "unknown session: nothing imposed");
+
+    const state = { stored: "unreadable" };
+    const clock = { t: 1_000_000 };
+    const ask = policy.createCacheTtlPolicy({ facts: async (id) => TABLE[id] ?? null, stored: () => state.stored, now: () => clock.t, history: policy.createRequestHistory() });
+    assert.equal(await ask("job", "primary"), null);
+    clock.t += 10 * MIN;
+    state.stored = "never-chosen";
+    assert.equal(await ask("job", "primary"), "1h", "the unreadable request still counted as the previous request");
+  });
+
+  test("US-4: a throwing clock or history never throws out of the policy", async () => {
+    const boom = () => { throw new Error("boom"); };
+    const ask = policy.createCacheTtlPolicy({ facts: async (id) => TABLE[id] ?? null, stored: () => "never-chosen", now: boom });
+    assert.equal(await ask("job", "primary"), "5m", "no stamp possible: the job is simply not switched");
+  });
+
+  test("a session's requests of different kinds keep their own history", async () => {
+    const { ask, clock } = rig();
+    await ask("job", "primary");
+    clock.t += 10 * MIN;
+    assert.equal(await ask("job", "compaction"), "5m", "the first compaction request has no previous request of its kind");
+    assert.equal(await ask("job", "primary"), "1h");
+  });
+
+  test("a plugin RELOAD keeps the switch: a second policy built the same way (same process) sees the first one's history", async () => {
+    const clock = { t: 1_000_000 };
+    const id = `job-reload-${Math.random()}`; // unique: the default history is shared by the whole process
+    const table = { [id]: { root: false, internal: false } };
+    const setup = () => policy.createCacheTtlPolicy({ facts: async (s) => table[s] ?? null, stored: () => "never-chosen", now: () => clock.t });
+    const first = setup();
+    await first(id, "primary");
+    clock.t += 10 * MIN;
+    assert.equal(await first(id, "primary"), "1h");
+    const reloaded = setup();
+    clock.t += 1_000;
+    assert.equal(await reloaded(id, "primary"), "1h", "a reload does not send the job back to 5 minutes");
+  });
+
+  test("a process RESTART loses it (fresh history): 5m again until the next pause, which switches again", async () => {
+    const one = rig();
+    await one.ask("job", "primary");
+    one.clock.t += 10 * MIN;
+    assert.equal(await one.ask("job", "primary"), "1h");
+    const restarted = rig({ history: policy.createRequestHistory() });
+    restarted.clock.t = one.clock.t + 1_000;
+    assert.equal(await restarted.ask("job", "primary"), "5m");
+    restarted.clock.t += 12 * MIN;
+    assert.equal(await restarted.ask("job", "primary"), "1h");
+  });
+
+  test("the history is bounded and least-recently-used: the longest-idle session is forgotten, a recently used one is kept", () => {
+    const h = policy.createRequestHistory(3);
+    h.note("a", "primary", 1);
+    h.note("b", "primary", 2);
+    h.note("c", "primary", 3);
+    h.note("a", "primary", 4); // refreshes a
+    h.note("d", "primary", 5); // evicts b
+    assert.equal(h.size(), 3);
+    assert.equal(h.note("a", "primary", 4 + 10 * MIN), true, "a survived and its gap counts");
+    assert.equal(h.note("b", "primary", 6 + 10 * MIN), false, "b was forgotten: no previous request");
+  });
+});
+
 describe("exchange applies the session's cache policy to Anthropic requests", () => {
   const liveFile = join(scratch, "policy-live.json");
   writeFileSync(liveFile, JSON.stringify({ claudeAiOauth: { accessToken: "LIVE", expiresAt: Date.now() + 3_600_000 } }));
@@ -301,6 +445,22 @@ describe("exchange applies the session's cache policy to Anthropic requests", ()
     await make({ cacheTtlFor: async () => (asked++, "1h") }, false).onRequest(event);
     assert.equal(asked, 0);
     assert.equal(event.request, original);
+  });
+
+  test("the policy is told the session and the request's kind; a job's request after a 10-minute pause goes out with 1h on every breakpoint", async () => {
+    const asked = [];
+    const clock = { t: 1_000_000 };
+    const real = policy.createCacheTtlPolicy({ facts: async () => ({ root: false, internal: false }), stored: () => "never-chosen", now: () => clock.t, history: policy.createRequestHistory() });
+    const cacheTtlFor = (sessionID, kind) => (asked.push([sessionID, kind]), real(sessionID, kind));
+    const bodyAt = async () => {
+      const event = { request: request(), sessionID: "j", kind: "primary" };
+      await make({ cacheTtlFor }, false).onRequest(event);
+      return breakpoints(JSON.parse(await event.request.text()));
+    };
+    assert.ok((await bodyAt()).every((c) => c.ttl === undefined));
+    clock.t += 10 * 60_000;
+    assert.deepEqual(await bodyAt(), [eph("1h"), eph("1h"), eph("1h"), eph("1h")]);
+    assert.deepEqual(asked, [["j", "primary"], ["j", "primary"]]);
   });
 
   test("an explicit top-level cache_control (a 1h pick, folded by OpenCode) keeps working with the policy on: all 1h, ≤ 4", async () => {

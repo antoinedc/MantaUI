@@ -4,7 +4,8 @@
 //                                                                        session, whatever the model
 //   The user never chose, the session is a CONVERSATION ................. "1h" on every breakpoint
 //       (no parent session, not marked `metadata.manta.internal`)
-//   The user never chose, anything else (jobs, subagents, routine runs, one-shots) ... "5m" (OpenCode's own default)
+//   The user never chose, anything else (jobs, subagents, routine runs, one-shots) ... "5m" (OpenCode's own default) UNTIL the
+//       session has paused: once two of its request starts were more than 5 minutes apart it is "1h" from then on (below)
 //   Anything unknown (the setting or the session record can't be read) .. as OpenCode built it
 //
 // The lifetime is applied HERE, to the request, not by a per-model option in OpenCode's config: that option is written once
@@ -13,6 +14,10 @@
 //
 // Why: a conversation pauses 5-60 minutes and then rewrites its whole history on a cold cache; background work makes
 // requests seconds apart, so the 1-hour write (2x) only costs it.
+//
+// Background work that pauses (a long build or test run it waits for) comes back to a cold 5-minute cache and rewrites its whole
+// prefix; measured at 45 % of all cache writes. The request that comes after the first such pause rewrites anyway, so it is written
+// for an hour (spec docs/superpowers/specs/2026-12-20-job-cache-1h-after-first-pause.md): the later pauses of that session then read.
 //
 // The server keeps the same rule to predict when a cache goes cold (src/shared/cacheTtlPolicy.mjs): keep the two in step.
 // This file is copied to the box on its own, so it cannot import from there.
@@ -33,6 +38,44 @@ export const CONFIG_FILE = join(".manta", "config.json");
 const INTERNAL_AGENTS = new Set(["title", "compaction", "summary"]);
 
 const MAX_SESSION_CACHE = 500;
+
+/** A gap between two request STARTS of one session longer than this means its 5-minute cache has expired (Anthropic counts from the start). */
+export const PAUSE_SWITCH_MS = 5 * 60_000;
+
+/** How many (session, kind) pairs the request history remembers; the least recently used are forgotten. */
+const MAX_REQUEST_HISTORY = 2000;
+
+/** When each (session, kind) last sent an Anthropic request, and whether it has paused. */
+export interface RequestHistory {
+  /**
+   * Records a request of `sessionID` / `kind` that starts at `at` (epoch ms) and returns whether that pair has had a gap of more
+   * than PAUSE_SWITCH_MS between two request starts, this one included. Once true it stays true while the pair is remembered.
+   */
+  note(sessionID: string, kind: string, at: number): boolean;
+  size(): number;
+}
+
+export function createRequestHistory(max: number = MAX_REQUEST_HISTORY): RequestHistory {
+  const entries = new Map<string, { at: number; switched: boolean }>();
+  return {
+    note(sessionID, kind, at) {
+      const key = `${sessionID}\u0000${kind}`;
+      const prev = entries.get(key);
+      const switched = !!prev && (prev.switched || at - prev.at > PAUSE_SWITCH_MS);
+      entries.delete(key); // re-inserted last: Map order is least- to most-recently used
+      entries.set(key, { at, switched });
+      if (entries.size > max) entries.delete(entries.keys().next().value as string);
+      return switched;
+    },
+    size: () => entries.size,
+  };
+}
+
+/**
+ * The history of THIS PROCESS, at module level on purpose: a config edit hot-reloads OpenCode and runs the plugin's setup again, and a
+ * session that has paused must not go back to 5 minutes because of it. Only a real process restart forgets it.
+ */
+const processHistory = createRequestHistory();
 
 // path -> last read, keyed on mtime so a request costs one stat, not a read + parse.
 const fileCache = new Map<string, { mtimeMs: number; value: StoredCacheTtl }>();
@@ -103,16 +146,28 @@ export function createSessionFactsLookup(get: (sessionID: string) => Promise<unk
 export function createCacheTtlPolicy(deps: {
   facts: (sessionID: string) => Promise<SessionFacts | null>;
   stored?: () => StoredCacheTtl;
-}): (sessionID: string) => Promise<CacheTtl | null> {
+  now?: () => number;
+  history?: RequestHistory;
+}): (sessionID: string, kind?: string | null) => Promise<CacheTtl | null> {
   const stored = deps.stored ?? (() => storedCacheTtl());
-  return async (sessionID) => {
+  const now = deps.now ?? Date.now;
+  const history = deps.history ?? processHistory;
+  return async (sessionID, kind) => {
+    // Stamped first, for every request, whatever is decided below: the next request's gap is measured from this start.
+    let paused = false;
+    try {
+      paused = history.note(sessionID, kind ?? "", now());
+    } catch {
+      /* no clock: this request is simply not counted as a pause */
+    }
     try {
       const choice = stored();
       if (choice === "5m" || choice === "1h") return choice; // a choice: every session, every model
       if (choice !== "never-chosen") return null; // an unreadable setting: change nothing
       const facts = await deps.facts(sessionID);
       if (!facts) return null;
-      return facts.root && !facts.internal ? "1h" : "5m";
+      if (facts.root && !facts.internal) return "1h"; // a conversation
+      return paused ? "1h" : "5m"; // background work: 5 minutes until its first pause
     } catch {
       return null;
     }

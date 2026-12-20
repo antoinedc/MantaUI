@@ -155,9 +155,10 @@ export interface ExchangeDeps {
   parentOf(sessionID: string): Promise<string | null>;
   /**
    * The cache lifetime to impose on `sessionID`'s Anthropic requests (every breakpoint gets it), or null = leave the request
-   * as OpenCode built it (see cachePolicy.ts). Never throws. Absent = never imposes anything.
+   * as OpenCode built it (see cachePolicy.ts). `kind` is OpenCode's request kind: the policy records this request's start per
+   * (session, kind), so it is asked for EVERY Anthropic request that has a session. Never throws. Absent = never imposes anything.
    */
-  cacheTtlFor?(sessionID: string): Promise<CacheTtl | null>;
+  cacheTtlFor?(sessionID: string, kind?: string | null): Promise<CacheTtl | null>;
   /** Sends a REPLAYED request (the real fetch in production). */
   send(request: Request): Promise<Response>;
   now?: () => number;
@@ -412,7 +413,7 @@ export function createExchange(deps: ExchangeDeps) {
       let cacheTtl: CacheTtl | null = null;
       if (provider === "claude" && deps.cacheTtlFor) {
         try {
-          cacheTtl = await deps.cacheTtlFor(event.sessionID);
+          cacheTtl = await deps.cacheTtlFor(event.sessionID, typeof event.kind === "string" ? event.kind : null);
         } catch (e) {
           log("cache_ttl_error", { msg: String((e as any)?.message ?? e) });
         }
