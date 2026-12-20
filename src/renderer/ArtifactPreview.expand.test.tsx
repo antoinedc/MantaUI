@@ -10,6 +10,7 @@ import { installMockApi, mount, resetStore, type Harness } from "./testHarness";
 import { ArtifactPreview } from "./ArtifactPreview";
 import { ArtifactsPanel } from "./ArtifactsPanel";
 import { resetExpandedPanels } from "./work/expandPanel";
+import { mainAt, resetMainArea } from "./work/mainAreaTestSupport";
 import type { Artifact } from "./artifacts";
 
 const file = (label: string, mime: string): Artifact => ({ id: label, kind: "file", origin: "agent", label, href: `/home/dev/outbox/${label}`, mime, size: null, at: 0, messageId: null, context: null, isHosted: false, expiry: null, plan: null });
@@ -23,22 +24,11 @@ const stubText = (text: string) =>
     ),
   );
 
-const rect = (left: number, width: number): DOMRect => ({ left, right: left + width, top: 0, bottom: 900, width, height: 900, x: left, y: 0, toJSON() {} });
-/** The shell's main area, as App draws it: right of a 256 px sidebar. */
-const mainAt = (left: number, windowWidth = 1200) => {
-  document.querySelector("main")?.remove();
-  const main = document.createElement("main");
-  document.body.appendChild(main);
-  vi.spyOn(main, "getBoundingClientRect").mockReturnValue(rect(left, windowWidth - left));
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: windowWidth });
-};
-
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   resetExpandedPanels();
-  document.querySelector("main")?.remove();
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+  resetMainArea();
 });
 
 describe("ArtifactPreview: Expand", () => {

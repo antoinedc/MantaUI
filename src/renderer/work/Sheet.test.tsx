@@ -8,6 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { mount, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
+import { mainAt, resetMainArea } from "./mainAreaTestSupport";
 import { Sheet } from "./Sheet";
 
 beforeAll(() => {
@@ -30,8 +31,7 @@ describe("Sheet", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     resetExpandedPanels();
-    document.querySelector("main")?.remove();
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    resetMainArea();
   });
   const dlg = () => h!.container.querySelector("dialog") as HTMLDialogElement;
   const heading = () => dlg().querySelector("h1") as HTMLHeadingElement;
@@ -123,16 +123,6 @@ describe("Sheet", () => {
 
   describe("expand", () => {
     const expandBtn = () => dlg().querySelector<HTMLButtonElement>('button[aria-label="Expand"], button[aria-label="Collapse"]')!;
-    const rect = (left: number, width: number): DOMRect => ({ left, right: left + width, top: 0, bottom: 900, width, height: 900, x: left, y: 0, toJSON() {} });
-    /** The shell's main area, as App draws it: to the right of a 256 px sidebar, in a 1200 px window. */
-    const mainAt = (left: number, windowWidth = 1200) => {
-      document.querySelector("main")?.remove();
-      const main = document.createElement("main");
-      document.body.appendChild(main);
-      vi.spyOn(main, "getBoundingClientRect").mockReturnValue(rect(left, windowWidth - left));
-      Object.defineProperty(window, "innerWidth", { configurable: true, value: windowWidth });
-    };
-
     it("has an expand button at the top right, next to the close button, named Expand; it is a button of its own, not the ×", async () => {
       h = mount(sheet());
       await h.flush();
