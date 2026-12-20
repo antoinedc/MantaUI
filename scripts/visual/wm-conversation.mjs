@@ -17,7 +17,7 @@
  * Also records, per scheme, the geometry the checks in the PR description quote.
  */
 
-import { MOCKUP_R9, appUrl, main, mockupScheme, reporter, shootPage, withBrowser, writePair } from "./wmPairs.mjs";
+import { MOCKUP_R9, appUrl, main, openProjectChat, mockupScheme, reporter, shootPage, withBrowser, writePair } from "./wmPairs.mjs";
 
 const MOCKUP = MOCKUP_R9;
 const VIEWPORT = { width: 1300, height: 900 };
@@ -25,16 +25,8 @@ const { log } = reporter("wm-chat");
 
 const chatUrl = (base) => appUrl(base, "&state=work-chat");
 
-/** What the project's page does when its Conversation tab is chosen, so the conversation knows its project: the rail's Envie, then the tab. */
-const openChat = async (page) => {
-  await page.waitForSelector('[data-testid="wm-rail-project"][data-slug="envie"]', { state: "visible", timeout: 30_000 });
-  await page.locator('[data-testid="wm-rail-project"][data-slug="envie"]').click();
-  await page.waitForSelector('[data-screen="wm-project"]', { state: "visible" });
-  await page.locator('[data-testid="wm-project-bar"] nav button', { hasText: "Conversation" }).click();
-  await page.waitForSelector('[data-testid="wm-steps"]', { state: "visible", timeout: 30_000 });
-  await page.waitForSelector(".wm-st", { state: "visible", timeout: 30_000 }); // the tasks' pills (the job store has been read)
-  await page.mouse.move(0, 0);
-};
+/** What the project's page does when its Conversation tab is chosen, so the conversation knows its project: the rail's Envie, then the tab; the tasks' pills show once the job store has been read. */
+const openChat = (page) => openProjectChat(page, "envie", ['[data-testid="wm-steps"]', ".wm-st"]);
 const APP_CHAT = { union: ['[data-testid="wm-project-bar"]', ".manta-chat-panel"] };
 const TALL = { width: 1300, height: 1500 };
 const READY = '[data-testid="wm-rail-project"]';

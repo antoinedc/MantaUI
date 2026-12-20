@@ -16,7 +16,7 @@
 
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MOCKUP_R9, OUT_DIR, appUrl, main, reporter, shootPage, withBrowser, checksPage } from "./wmPairs.mjs";
+import { MOCKUP_R9, OUT_DIR, appUrl, checksPage, main, openProjectChat, reporter, shootPage, withBrowser } from "./wmPairs.mjs";
 
 const { log, check, failures } = reporter("wm-job-chip");
 const VIEWPORT = { width: 1300, height: 1100 };
@@ -24,16 +24,7 @@ const URL_EXTRA = "&state=work-chat";
 const READY = '[data-testid="wm-rail-project"]';
 const CHAT = { union: ['[data-testid="wm-project-bar"]', ".manta-chat-panel"] };
 
-/** The project's page, then its Conversation tab, so the conversation knows its project (and the chips know their tasks). */
-const openChat = async (page) => {
-  await page.waitForSelector(READY, { state: "visible", timeout: 30_000 });
-  await page.locator('[data-testid="wm-rail-project"][data-slug="envie"]').click();
-  await page.waitForSelector('[data-screen="wm-project"]', { state: "visible" });
-  await page.locator('[data-testid="wm-project-bar"] nav button', { hasText: "Conversation" }).click();
-  await page.waitForSelector('[data-testid="wm-steps"]', { state: "visible", timeout: 30_000 });
-  await page.waitForSelector(".wm-st", { state: "visible", timeout: 30_000 });
-  await page.mouse.move(0, 0);
-};
+const openChat = (page) => openProjectChat(page, "envie", ["[data-testid='wm-steps']", ".wm-st"]);
 const chip = (page, text) => page.locator(".wm-st", { hasText: text });
 const PANEL = { task: "dialog[data-testid='wm-task-panel'][open]", job: "dialog[data-testid='wm-job-panel'][open]" };
 const pressChip = async (page, text, panel) => {
