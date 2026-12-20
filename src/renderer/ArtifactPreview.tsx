@@ -38,6 +38,7 @@ import {
 } from "./chatUtils";
 import { CodeBlock } from "./MarkdownBody";
 import { IconButton } from "./IconButton";
+import { ExpandButton, useExpandedKind, useMainBox } from "./work/expandPanel";
 import { MediaBody } from "./explorer/MediaBody";
 import { fetchPeekBlob } from "./explorer/filePeek";
 import type { Artifact } from "./artifacts";
@@ -123,6 +124,8 @@ async function loadArtifact(
   };
 }
 
+const READING_LANGUAGES: ReadonlySet<string> = new Set(["markdown", "text"]);
+
 export function ArtifactPreview({
   artifacts,
   index,
@@ -192,6 +195,11 @@ export function ArtifactPreview({
     };
   }, []);
 
+  // Expanded: the card takes the whole main area (`work/expandPanel.tsx`: the same button and rule as the side panels), remembered for the session. The dimmed window stays under it, the sidebar
+  // included, as the side panels' backdrop does, so a click outside the card still closes it.
+  const [expanded, setExpanded] = useExpandedKind("artifact-preview");
+  const box = useMainBox(expanded);
+
   // Focus the overlay so arrow keys + Escape work immediately (no click first).
   useEffect(() => {
     rootRef.current?.focus();
@@ -250,8 +258,16 @@ export function ArtifactPreview({
       {/* Backdrop click closes. */}
       <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
 
-      {/* Centred card — max-width 560px like the mockup `.pv`. */}
-      <div className="relative w-full max-w-[560px] max-h-[85vh] flex flex-col bg-bg-elev border border-border rounded-lg shadow-lg overflow-hidden mx-6">
+      {/* Centred card — max-width 560px like the mockup `.pv`; expanded, it is the main area. */}
+      <div
+        data-expanded={box ? "" : undefined}
+        style={box ? { position: "absolute", top: 0, bottom: 0, left: box.left, width: box.width } : undefined}
+        className={
+          box
+            ? "flex flex-col bg-bg-elev border-l border-border shadow-lg overflow-hidden"
+            : "relative w-full max-w-[560px] max-h-[85vh] flex flex-col bg-bg-elev border border-border rounded-lg shadow-lg overflow-hidden mx-6"
+        }
+      >
         {/* Header — filename, then attach / download / close. */}
         <div className="flex items-center gap-3 px-3 py-[9px] border-b border-border-subtle">
           <span className="flex-1 min-w-0 font-mono text-meta text-text truncate" title={artifact.href}>
@@ -271,12 +287,13 @@ export function ArtifactPreview({
             title="Download"
             onClick={() => onDownload(artifact)}
           />
+          <ExpandButton expanded={expanded} onToggle={() => setExpanded(!expanded)} />
           <IconButton icon={<X />} label="Close preview" title="Close" onClick={onClose} />
         </div>
 
         {/* Body — the per-type renderer on the inset surface. Images sit
             centred/contained; text/pdf scroll. */}
-        <div className="flex-1 bg-inset overflow-auto min-h-[240px] flex">
+        <div className="flex-1 min-h-[240px] bg-inset overflow-auto flex">
           {loaded.status === "loading" && (
             <div className="m-auto text-text-faint">
               <Loader2 className="animate-spin" size={20} aria-hidden="true" />
@@ -332,8 +349,9 @@ export function ArtifactPreview({
           )}
 
           {loaded.status === "ready" && loaded.kind === "text" && (
-            <div className="w-full p-1">
-              <CodeBlock lang={loaded.language} body={loaded.text} />
+            // Expanded, prose (a markdown or plain-text file) is read in one column of at most 40rem with its long lines wrapped, the side panels' reading measure; code keeps the full width.
+            <div className={box && READING_LANGUAGES.has(loaded.language) ? "w-full max-w-[40rem] mx-auto p-1 py-4" : "w-full p-1"} data-testid="artifact-preview-text">
+              <CodeBlock lang={loaded.language} body={loaded.text} wrap={box != null && READING_LANGUAGES.has(loaded.language)} />
             </div>
           )}
         </div>
@@ -350,7 +368,8 @@ export function ArtifactPreview({
           type="button"
           aria-label="Previous artifact"
           onClick={prev}
-          className="absolute left-4 top-1/2 -translate-y-1/2 w-[34px] h-[34px] rounded-full bg-raised border border-border grid place-items-center text-text hover:bg-fill-hover"
+          style={box ? { left: box.left + 16 } : undefined}
+          className={`absolute ${box ? "" : "left-4 "}top-1/2 -translate-y-1/2 w-[34px] h-[34px] rounded-full bg-raised border border-border grid place-items-center text-text hover:bg-fill-hover`}
         >
           <ChevronLeft size={16} aria-hidden="true" />
         </button>
