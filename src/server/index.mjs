@@ -97,6 +97,7 @@ import {
 } from "./rpc.mjs";
 import { startStatusPoller } from "./status.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
+import { createPendingAsks } from "./pendingAsks.mjs";
 import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
 import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting } from "./ocSource.mjs";
 import { createSyncState } from "./syncState.mjs";
@@ -2918,6 +2919,14 @@ const readProjectBriefing = async (slug) => {
 const topicsLeadRef = { current: null };
 // a handoff or job that names the topic it continues: is it a topic of the calling chat? (the lead's own guard)
 const topicInChat = (sessionId, topicId) => (topicsLeadRef.current ? topicsLeadRef.current.lead.topicInChat({ sessionId, topicId }) : { ok: false, error: "Topics exist only in a project's chat with Manta." });
+// The open questions and permission requests, held from the event stream so Needs you asks opencode for none of them per load (src/server/pendingAsks.mjs).
+// Each reconcile also reads the sessions of the agents' conversations and those with a turn running (opencode scopes its box-wide lists to one folder).
+const pendingAsks = createPendingAsks({
+  listQuestions: (sid, o) => oc.listQuestions(sid, o),
+  listPermissions: (sid, o) => oc.listPermissions(sid, o),
+  sessionIds: async () => [...new Set([...Object.values(await agentsEngine.chats()), ...(await oc.listActiveSessionIds())])],
+  log: console,
+});
 const agentsEngine = createAgentsEngine({
   handoffClusters,
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
@@ -3011,7 +3020,11 @@ const agentsEngine = createAgentsEngine({
   // A job's session is led only once the job has ended; a live job's is answered from the delegate's in-memory index
   jobSessionState: (sid, opts) => delegateEngine.jobSessionState(sid, opts),
   // the chat windows' session records, all in one read of opencode's own database (a worker thread, a 5 s budget) instead of one opencode request per window
-  readSessionRecords: (ids) => knowledgeRunDbTask("sessionsById", { ids }, { timeoutMs: 5_000 }),
+  readSessionRecords: (ids, opts) => knowledgeRunDbTask("sessionsById", { ids, withTitle: opts?.title === true }, { timeoutMs: 5_000 }),
+  // the agents' conversation lists: every agent home's sessions in one read of the same database (the HTTP listing, one per agent, is the fallback)
+  readSessionsInDirectories: async (dirs, opts) => (await knowledgeRunDbTask("sessionsInDirectories", { dirs, topLevelOnly: opts?.topLevelOnly === true }, { timeoutMs: 5_000 })).sessions,
+  // the open questions and permission requests, from the event stream (reconciled with opencode once a minute and at every (re)connect)
+  pendingAsks,
   configGet: () => local.configGet(), // the box trust setting for a handoff is read here, never from the request
   // Phase 3: every autonomy decision reads the user's settings strictly from disk; an unreadable file throws and refuses
   autonomyPolicy,
@@ -4020,6 +4033,7 @@ const missedQuestions = createMissedQuestionSweep({
   },
   log: console,
 });
+startPoller(() => pendingAsks.reconcile(), { intervalMs: 60_000, label: "pending-asks-reconcile", immediate: false, skip: backoffWhileOcQueued("pending-asks-reconcile") });
 startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-question-sweep", immediate: false, skip: backoffWhileOcQueued("missed-question-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD }) });
 // Level 1 of the chat supervision tree (spec 2026-12-17 §4.C, src/server/chatSupervisor.mjs): a lead chat whose last turn ended abnormally and that still
 // has work in flight is woken (1, 5, 30 min; at its own plan's reset) or reported once to the user's Manta conversation. Reads only what the box holds;
@@ -4091,6 +4105,7 @@ foreignResume.start();
 // eslint-disable-next-line no-unused-vars
 // (every opencode request an event causes is counted under "event-pump" in `[latency] oc-req`, ocSource.mjs)
 const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump", () => {
+  pendingAsks.observe(raw);
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
@@ -4146,6 +4161,7 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
   // Enqueues may have been missed: open command windows can no longer prove
   // anything, and an in-flight inbox hydration is stale.
   onDisconnect: () => {
+    pendingAsks.invalidate(); // events may have been missed: Needs you reads opencode until the reconnect has reconciled
     foreignResume.onDisconnect();
     commandCorrelator.noteDisconnect();
     streamInterp.inboxDisconnected();
@@ -4153,6 +4169,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
   // A (re)connect starts several re-reads at once (resync, requests, supervisor, reconcile, hydrate, delegate, routines): together they get a
   // few requests in flight, not one burst of everything the box knows (ocSource.mjs).
   onConnect: ({ reconnect }) => runAsOcSource("opencode-reconnect", () => {
+    pendingAsks.connected(); // before the reconcile: a pass that started while the stream was down can't vouch for the index
+    void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
     void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
