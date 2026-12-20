@@ -12,6 +12,8 @@
 //    the history of every run stays on the Schedules page. The source key is per run and revision, so asking twice changes nothing;
 //  - the body is the report's summary and body, in a file (the row never holds it), written before the row; the row is one idempotent step on
 //    `routine-run:<run>:<report revision>`; it is dated when its run ended (also a late revision), so a late report of an older run never supersedes a newer run's;
+//  - a run of a WATCH routine (a check that informs a later decision) makes one only when its report says it tripped its threshold or reached its conclusion (`escalate`); its other
+//    runs stay on the Schedules page, never Ready and never a ping (`isQuietWatchRun`). A digest's runs follow the rules above unchanged;
 //  - it pings once through the Ready rule (S3: `ping` in the record; the engine says whether the routine's notify setting allows it), and the routine sends no notification of its own for findings;
 //  - nothing here opens routines.json, delegate-jobs.json or the opencode database: the run record is handed in, the producer comes from the request store by key.
 import { randomUUID } from "node:crypto";
@@ -30,13 +32,26 @@ export function bodyOf(report) {
  */
 export const isAlreadyOpen = (run) => run?.delivery?.post === false && run.delivery.stillOpen > 0 && !(run.sent?.length > 0);
 
-/** Does this run's report become an artifact? A reason (the tests and the replay read it) when not. */
-export function artifactVerdict(run) {
+/** Why a watch run reaches the person: it tripped its threshold or reached its conclusion (the report's `escalate`), else null. */
+export const escalationOf = (run) => {
+  const e = run?.report?.escalate;
+  return e === "threshold" || e === "conclusion" ? e : null;
+};
+
+/**
+ * A run of a watch (a check that informs a later decision) that didn't escalate: it stays in the routine's history, never Ready, no ping, no card in the project chat.
+ * Not one whose task ended needing a decision (`endedBlocked`): that has to reach the person, as a digest's would.
+ */
+export const isQuietWatchRun = (run, routine) => routine?.reportKind === "watch" && escalationOf(run) === null && run?.endedBlocked !== true;
+
+/** Does this run's report become an artifact? A reason (the tests and the replay read it) when not. `routine` is the stored routine; without one the run is judged as a digest's. */
+export function artifactVerdict(run, routine) {
   if (!run || run.status !== "done") return { ok: false, reason: "not-done" };
   const report = run.report;
   if (!report || report.outcome !== "findings") return { ok: false, reason: report ? "nothing-to-report" : "no-report" };
   if (!(run.reportCount > 0)) return { ok: false, reason: "synthesized" };
   if (isAlreadyOpen(run)) return { ok: false, reason: "already-sent" };
+  if (isQuietWatchRun(run, routine)) return { ok: false, reason: "watch-not-escalated" };
   return { ok: true };
 }
 
@@ -58,7 +73,7 @@ export const readRunOnSeen = (markRead, warn = console.warn) => ({ source, paylo
  */
 export function createRoutineReports({ book, runs, writeBody, removeBody, now = Date.now }) {
   async function deliver({ run, routine, project, ping = true }) {
-    const verdict = artifactVerdict(run);
+    const verdict = artifactVerdict(run, routine);
     if (!verdict.ok) return { status: "skipped", reason: verdict.reason };
     if (typeof project !== "string" || !project) return { status: "skipped", reason: "no-project" };
     const report = run.report;
