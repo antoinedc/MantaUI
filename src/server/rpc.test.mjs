@@ -13,6 +13,7 @@ import {
 import { gunzipSync } from "node:zlib";
 import { rm } from "node:fs/promises";
 import { savePages } from "./servePage.mjs";
+import { shipPush } from "./shipPush.mjs";
 import { snapshotFrom, saveTopology, planRestore, TOPOLOGY_PATH } from "./topology.mjs";
 import { statePath } from "../shared/paths.mjs";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -1354,6 +1355,26 @@ test("forge:ship returns the forge result unchanged and performs no config write
   // The box adds a plain-language `message` beside the raw error (WS05 G4).
   assert.deepEqual(res, { ok: false, error: "no_forge", message: "This folder isn't linked to a GitHub repository." });
   assert.equal(calls.projectMetaUpsert.length, 0);
+});
+
+test("forge:ship pushes through shipPush, never the checkout's own git push (#73 F4/F6)", async () => {
+  // The Ship push must run from Manta's own copy: an agent can write core.sshCommand / credential.helper into the checkout. If the handler
+  // stopped passing `shipPush`, shipPullRequest would fall back to the plain in-checkout push and nothing else would notice.
+  const { deps } = makeDeps([]);
+  const seen = [];
+  const handlers = buildHandlers({
+    ...deps,
+    shipPullRequest: async (cwd, input, forgeDeps) => {
+      seen.push({ cwd, input, forgeDeps });
+      return { ok: true, pr: null, url: "" };
+    },
+  });
+  const res = await handlers["forge:ship"]({ cwd: "/repo", title: "T", body: "B" });
+  assert.deepEqual(res, { ok: true, pr: null, url: "" });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].cwd, "/repo");
+  assert.equal(seen[0].input.title, "T");
+  assert.equal(seen[0].forgeDeps.gitPush, shipPush);
 });
 
 test("opencode:context derives a breakdown from a billed assistant message", async () => {
