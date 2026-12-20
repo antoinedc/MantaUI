@@ -71,8 +71,9 @@ dialog.wm-sheet::backdrop {
   padding: 22px 24px 18px;
   border-bottom: 1px solid var(--border-subtle);
 }
-.wm-sheet-x {
-  float: right;
+/* the two icon buttons at the top right: Expand / Collapse, then Close. The cluster floats so the title wraps beside it, as the lone × did. */
+.wm-sheet-tools { float: right; display: flex; align-items: center; gap: 2px; }
+.wm-sheet-x, .wm-sheet-expand {
   border: 0;
   background: none;
   font-size: 20px;
@@ -82,8 +83,9 @@ dialog.wm-sheet::backdrop {
   padding: 4px 8px;
   border-radius: 6px;
 }
-.wm-sheet-x:hover { color: var(--tx1); }
-.wm-sheet-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wm-sheet-expand { display: inline-flex; align-items: center; }
+.wm-sheet-x:hover, .wm-sheet-expand:hover { color: var(--tx1); }
+.wm-sheet-x:focus-visible, .wm-sheet-expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .wm-sheet-title {
   margin: 8px 0 4px;
   font-size: 18px;
@@ -93,13 +95,33 @@ dialog.wm-sheet::backdrop {
 .wm-sheet-title:focus { outline: none; }
 .wm-sheet-sub { color: var(--tx3); font-size: 12.5px; }
 
+/* Expanded: the panel takes the whole main area (Sheet.tsx sets its width from <main>'s left edge to the window's). Its text keeps a reading measure: everything under the head is one column
+   of at most --wm-sheet-measure (44rem is about 80 characters at the panel's 14px), centred, and the head's text lines up with it; the buttons stay at the panel's top right. */
+dialog.wm-sheet[data-expanded] {
+  --wm-sheet-measure: 44rem;
+  --wm-sheet-gutter: max(24px, calc((100% - var(--wm-sheet-measure)) / 2));
+  max-width: 100vw;
+}
+dialog.wm-sheet[data-expanded] > :not(.wm-sheet-head) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--wm-sheet-measure);
+  margin-inline: auto;
+}
+dialog.wm-sheet[data-expanded] .wm-sheet-head {
+  position: relative;
+  padding-inline: var(--wm-sheet-gutter);
+  padding-right: max(88px, var(--wm-sheet-gutter));
+}
+dialog.wm-sheet[data-expanded] .wm-sheet-tools { position: absolute; top: 12px; right: 16px; }
+
 /* Slide in from the right and fade; out the same way (guide `animate-to-from-top-layer`: the discrete display and overlay transitions keep the panel in the top
    layer while it leaves). Only where motion is allowed: under reduced motion it simply appears and disappears. */
 @media (prefers-reduced-motion: no-preference) {
   dialog.wm-sheet {
     opacity: 0;
     transform: translateX(24px);
-    transition: opacity 0.26s var(--ease-out), transform 0.26s var(--ease-out), display 0.26s, overlay 0.26s;
+    transition: opacity 0.26s var(--ease-out), transform 0.26s var(--ease-out), width 0.26s var(--ease-out), display 0.26s, overlay 0.26s;
     transition-behavior: allow-discrete;
   }
   dialog.wm-sheet[open] {
