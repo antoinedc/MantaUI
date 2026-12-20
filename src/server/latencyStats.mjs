@@ -18,6 +18,8 @@ export const MAX_KEYS = 80;
 export const MAX_SAMPLES = 4096;
 /** Names printed per line; the remainder is folded into one "(rest)" entry. */
 export const MAX_PRINTED = 20;
+/** Kinds whose line is cut shorter than MAX_PRINTED and printed with one decimal: the spawn line lists the top 12 callers by cost (B2a). */
+export const MAX_PRINTED_BY_KIND = { spawn: 12 };
 export const OTHER_KEY = "(other)";
 
 /** Nearest-rank percentile of an ascending list. */
@@ -27,14 +29,16 @@ function pick(sorted, q) {
 }
 
 const ms = (n) => `${Math.round(n)}ms`;
+/** One decimal: a child-process start is a few milliseconds through the helper, and "0ms" would hide the difference that B2 exists to show. */
+const ms1 = (n) => `${(Math.round(n * 10) / 10).toFixed(1)}ms`;
 
 function stat(entry) {
   const sorted = entry.samples.slice().sort((a, b) => a - b);
   return { n: entry.n, p50: pick(sorted, 0.5), p95: pick(sorted, 0.95), max: entry.max, sum: entry.sum };
 }
 
-function fmt(name, s) {
-  return `${name} n=${s.n} p50=${ms(s.p50)} p95=${ms(s.p95)} max=${ms(s.max)} sum=${ms(s.sum)}`;
+function fmt(name, s, f = ms) {
+  return `${name} n=${s.n} p50=${f(s.p50)} p95=${f(s.p95)} max=${f(s.max)} sum=${f(s.sum)}`;
 }
 
 /**
@@ -111,11 +115,13 @@ export function createLatencyRecorder({ windowMs = LATENCY_WINDOW_MS } = {}) {
     const window = drain();
     for (const [kind, rows] of Object.entries(window)) {
       if (rows.length === 0) continue;
-      const shown = rows.slice(0, MAX_PRINTED).map((r) => fmt(r.name, r));
-      const rest = rows.slice(MAX_PRINTED);
+      const printed = MAX_PRINTED_BY_KIND[kind] ?? MAX_PRINTED;
+      const f = kind in MAX_PRINTED_BY_KIND ? ms1 : ms;
+      const shown = rows.slice(0, printed).map((r) => fmt(r.name, r, f));
+      const rest = rows.slice(printed);
       if (rest.length) {
         shown.push(
-          `(rest) names=${rest.length} n=${rest.reduce((a, r) => a + r.n, 0)} max=${ms(Math.max(...rest.map((r) => r.max)))} sum=${ms(rest.reduce((a, r) => a + r.sum, 0))}`,
+          `(rest) names=${rest.length} n=${rest.reduce((a, r) => a + r.n, 0)} max=${f(Math.max(...rest.map((r) => r.max)))} sum=${f(rest.reduce((a, r) => a + r.sum, 0))}`,
         );
       }
       log(`[latency] ${kind} ${Math.round(windowMs / 1000)}s | ${shown.join(" | ")}`);
