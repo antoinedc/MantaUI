@@ -6,6 +6,8 @@
 // this server over HTTPS (paired, Bearer-token auth). One less moving part,
 // one less auth surface.
 
+// B2: patches child_process (spawn counter, later the spawn helper) — it must stay the first import, see spawnSeam.mjs
+import "./spawnSeam.mjs";
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
 import { startBlockProfiler } from "./blockProfiler.mjs";

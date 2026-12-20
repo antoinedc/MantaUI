@@ -16,9 +16,9 @@ async function versions(state: string) {
   return { client: client.version, server: server.version, minClient: server.minClient };
 }
 
-async function updateApi(state: string) {
+async function updateApi(state: string, extra = "") {
   vi.resetModules();
-  window.history.pushState({}, "", `/?demo&desktop&state=${state}`);
+  window.history.pushState({}, "", `/?demo&desktop&state=${state}${extra}`);
   // wrapped: the demo api is a Proxy that answers every name, `then` included, so an async function can't return it bare
   return { api: (await import("./demoApi.js")).demoApi };
 }
@@ -56,6 +56,17 @@ describe("demo versions: the update-row states raise no wire-contract bar", () =
     const v = await versions("update-available");
     expect(compareVersions(got.version, v.server)).toBeGreaterThan(0);
     expect(await api.serverUpdateCheck!()).toMatchObject({ available: true, version: got.version });
+  });
+
+  it("&wmtools: over any state, two of the box's tools have an update and the box itself none (\"2 updates available · Claude Code, Codex\"), on an aligned version pair", async () => {
+    const { api } = await updateApi("work-chat", "&wmtools");
+    const check = (await api.serverUpdateCheck!()) as { available: boolean; targets: { id: string; label: string; available: boolean; manual: boolean }[] };
+    expect(check.available).toBe(false);
+    expect(check.targets.map((t) => [t.id, t.label, t.available, t.manual])).toEqual([["claude", "Claude Code", true, false], ["codex", "Codex", true, false]]);
+    await new Promise<{ version: string }>((ok) => api.onServerUpdateAvailable!(ok));
+    const client = ((await api.getClientVersion!()) as { version: string }).version;
+    const server = ((await api.getServerVersion!()) as { version: string }).version;
+    expect(isCompatible({ desktopVersion: client, boxVersion: server })).toBe("match");
   });
 
   it("the other states answer no update check (the Proxy's null: couldn't check)", async () => {

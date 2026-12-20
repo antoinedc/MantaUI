@@ -1,7 +1,7 @@
 // scripts/visual/wm-chrome-electron.cjs — the window chrome (approved mockup D, v4) in the Electron the desktop ships (31, Chromium 126), with real pixels and real input.
 //
 //   xvfb-run -a <electron binary> --no-sandbox scripts/visual/wm-chrome-electron.cjs      (after `npm run build`; on a Freestyle VM, as wm-polish-electron.cjs)
-//   CHROME_OUT=<dir> sets where the screenshots go (default .visual-out/wm-chrome).
+//   CHROME_OUT=<dir> sets where the screenshots go (default .visual-out/wm-chrome). CHROME_ONLY=conversations runs only the lead's chat and an agent's conversation.
 //
 // What it proves (declarations alone, `src/renderer/work/wmChrome.test.ts`, cannot):
 //   - the sidebar's scrollbar: no thumb drawn at rest (the pixels of its gutter are smooth), a thumb on hover and with keyboard focus, and the edge fades follow the scroll;
@@ -10,7 +10,10 @@
 //   - the drag regions (computed `-webkit-app-region`) of the top bars and the update row, and that their buttons, tabs and inputs opt out;
 //   - the traffic-light clearance: with the sidebar hidden and the inset the macOS build sets, the menu button and the title start to its right;
 //   - every update state (available, in progress, failed, must update): tone, no border, contrast, the "!" mark, no dismiss on must, the row above the top bar;
-//   - light and dark. Screenshots: Home and a project page, top and scrolled, light and dark, with "update available" and "must update", and the other states.
+//   - the lead's chat (Manta, "your chat") and an agent's conversation (Dev), under the update row of the box's tools ("2 updates available · Claude Code, Codex"), light and dark: one wash (the sidebar and
+//     the conversation meet with no step, and nothing in the main area paints a fill of its own), a bare header, the update row's tint fading out into the same wash, and the transcript dissolving under the
+//     header with nothing readable behind it (and nothing under the fade at the top);
+//   - light and dark. Screenshots: Home and a project page, top and scrolled, light and dark, with "update available" and "must update", and the other states; the conversations (`chrome-lead-*`, `chrome-agent-*`).
 // Exits 1 on a failed check.
 
 const { app, BrowserWindow, nativeTheme } = require("electron");
@@ -54,10 +57,12 @@ const parseColor = (s) => {
   }
   throw new Error(`unparsed colour ${s}`);
 };
+/** CIE lightness L* (0–100) of an sRGB colour: "x % lightness apart" in the mockup is a difference of this */
+const lstar = ([r, g, b]) => { const y = lum([r, g, b]); return y > 216 / 24389 ? 116 * Math.cbrt(y) - 16 : (24389 / 27) * y; };
 const over = (fg, bg) => [0, 1, 2].map((i) => fg[i] * fg[3] + bg[i] * (1 - fg[3]));
 
 // ---- one window ------------------------------------------------------------------------------------------------------------------------------------------------
-async function open(scheme, state, { width = 1120, height = 700, hash = "" } = {}) {
+async function open(scheme, state, { width = 1120, height = 700, hash = "", keepBars = false } = {}) {
   nativeTheme.themeSource = scheme;
   const win = new BrowserWindow({ show: true, width, height, useContentSize: true, webPreferences: { sandbox: false, contextIsolation: true } });
   const wc = win.webContents;
@@ -68,7 +73,7 @@ async function open(scheme, state, { width = 1120, height = 700, hash = "" } = {
   await js(`new Promise((ok) => { const t = setInterval(() => { if (document.querySelector('[data-testid="wm-project-card"]')) { clearInterval(t); ok(); } }, 50); })`);
   await sleep(600);
   // The demo's default pair of versions (0.0.13) is under the wire major, so every default demo shows the blocking "not supported" bar. The "no update" captures are of the window without it: it is dismissed, by its ×.
-  if (!/^(update-|version-skew)/.test(state)) await js(`document.querySelector('.wm-ubar [aria-label="Dismiss update"]')?.click()`);
+  if (!keepBars && !/^(update-|version-skew)/.test(state)) await js(`document.querySelector('.wm-ubar [aria-label="Dismiss update"]')?.click()`);
   await sleep(300);
   const ctx = {
     win,
@@ -138,6 +143,9 @@ const maxDiff = (a, b) => {
 const PAGES = {
   home: { bar: '[data-screen="wm-home"] > .wm-top', scroll: '[data-screen="wm-home"] > .wm-scroll', heading: '[data-screen="wm-home"] .wm-page h1' },
   project: { bar: '[data-testid="wm-project-bar"]', scroll: '[data-screen="wm-project"] > .wm-scroll', heading: '[data-screen="wm-project"] .wm-page h1' },
+  // a conversation (the lead's, an agent's): the header above, the transcript under it; a transcript starts with a message, not a heading
+  // (conversations stay mounted behind the one on screen: `tagConversation` marks the visible header and transcript)
+  chat: { bar: "[data-chrome-bar]", scroll: "[data-chrome-scroll]", heading: null },
 };
 /** resolves when `cond` (a JS expression) is true; fails loudly, with a screenshot and what is on screen, after `ms` (a wait with no end would hang the whole run) */
 async function waitFor(ctx, cond, what, ms = 10000) {
@@ -171,11 +179,13 @@ async function pageFade(ctx, scheme, name, page, tag) {
   await ctx.scrollTo(p.scroll, 0);
   const tf0 = await ctx.js(`getComputedStyle(document.querySelector(${JSON.stringify(p.scroll)})).getPropertyValue("--wm-tf").trim()`);
   check(`${scheme} ${name}: at the top the fade has no size (--wm-tf is 0)`, parseFloat(tf0) === 0, tf0);
-  const h = await ctx.rect(p.heading);
-  const hs = await ctx.shot({ x: Math.floor(h.x), y: Math.floor(h.y), width: Math.ceil(Math.min(h.width, 220)), height: Math.ceil(h.height) });
-  let best = null;
-  for (let y = 0; y < hs.h; y++) for (let x = 0; x < hs.w; x++) { const d = maxDiff(hs.at(x, y), ink(scheme)); if (best == null || d < best) best = d; }
-  check(`${scheme} ${name}: at the top the heading is drawn at full ink (nothing fades it)`, best != null && best <= 12, `closest glyph pixel is ${best} off the ink`);
+  if (p.heading) {
+    const h = await ctx.rect(p.heading);
+    const hs = await ctx.shot({ x: Math.floor(h.x), y: Math.floor(h.y), width: Math.ceil(Math.min(h.width, 220)), height: Math.ceil(h.height) });
+    let best = null;
+    for (let y = 0; y < hs.h; y++) for (let x = 0; x < hs.w; x++) { const d = maxDiff(hs.at(x, y), ink(scheme)); if (best == null || d < best) best = d; }
+    check(`${scheme} ${name}: at the top the heading is drawn at full ink (nothing fades it)`, best != null && best <= 12, `closest glyph pixel is ${best} off the ink`);
+  }
   await ctx.save(`chrome-${page}-top-${scheme}-${tag}`);
 
   // ---- scrolled
@@ -355,19 +365,19 @@ async function sidebarScrollbar(scheme) {
   ctx.win.destroy();
 }
 
-async function updateRow(scheme, state, tone, label) {
-  const ctx = await open(scheme, state);
+/** The update row on screen: its tone, no border, a drag region, the dot, the tint (a gradient) and the contrast of its text and button, whatever page is under it. Answers what it read (null: no row). */
+async function inspectUpdateRow(ctx, scheme, tone, label) {
   await ctx.js(`new Promise((ok) => { const t = setInterval(() => { if (document.querySelector(".wm-ubar")) { clearInterval(t); ok(); } }, 50); setTimeout(ok, 4000); })`);
   await sleep(400);
   const row = await ctx.js(`(() => {
     const e = document.querySelector(".wm-ubar"); if (!e) return null;
-    const cs = getComputedStyle(e), b = e.querySelector(".wm-ubar-btn"), bs = b && getComputedStyle(b), bef = getComputedStyle(e, "::before"), r = e.getBoundingClientRect(), top = document.querySelector('[data-screen="wm-home"] > .wm-top');
+    const cs = getComputedStyle(e), b = e.querySelector(".wm-ubar-btn"), bs = b && getComputedStyle(b), bef = getComputedStyle(e, "::before"), r = e.getBoundingClientRect(), top = [...document.querySelectorAll('[data-screen="wm-home"] > .wm-top, .manta-session-header')].find((b) => b.getBoundingClientRect().height > 0);
     return { tone: e.dataset.tone, text: e.querySelector(".wm-ubar-text").textContent, drag: cs.getPropertyValue("-webkit-app-region"), border: ["Top", "Right", "Bottom", "Left"].map((s) => cs[\`border\${s}Width\`]).join(" "), bg: cs.backgroundImage.slice(0, 60), bgColor: cs.backgroundColor, color: cs.color, before: bef.content, beforeBg: bef.backgroundColor,
       btn: b ? { drag: bs.getPropertyValue("-webkit-app-region"), color: bs.color, bg: bs.backgroundColor, border: bs.borderTopWidth } : null, dismiss: !!e.querySelector('[aria-label="Dismiss update"]'), dismissDrag: e.querySelector('[aria-label="Dismiss update"]') ? getComputedStyle(e.querySelector('[aria-label="Dismiss update"]')).getPropertyValue("-webkit-app-region") : null,
       progress: !!e.querySelector('[role="progressbar"]'), buttons: e.querySelectorAll("button").length, bottom: r.bottom, topBarTop: top ? top.getBoundingClientRect().top : null, rect: { x: r.left, y: r.top, width: r.width, height: r.height } };
   })()`);
   check(`${scheme} ${label}: the update row is there`, row != null);
-  if (!row) { ctx.win.destroy(); return; }
+  if (!row) return null;
   check(`${scheme} ${label}: its tone is ${tone}`, row.tone === tone, row.tone);
   check(`${scheme} ${label}: it has no border`, row.border === "0px 0px 0px 0px", row.border);
   check(`${scheme} ${label}: it is its own row above the top bar`, row.topBarTop != null && row.bottom <= row.topBarTop + 0.5, `row bottom ${row.bottom}, bar top ${row.topBarTop}`);
@@ -399,6 +409,13 @@ async function updateRow(scheme, state, tone, label) {
   if (tone === "danger") {
     check(`${scheme} ${label}: the dot is red`, row.beforeBg === (await ctx.js(`(() => { const d = document.createElement("i"); d.style.color = "var(--danger)"; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`)), row.beforeBg);
   }
+  return row;
+}
+
+async function updateRow(scheme, state, tone, label) {
+  const ctx = await open(scheme, state);
+  const row = await inspectUpdateRow(ctx, scheme, tone, label);
+  if (!row) { ctx.win.destroy(); return; }
   // screenshots: Home and the project page, top and scrolled
   await openHome(ctx);
   await pageFade(ctx, scheme, label, "home", state || "none");
@@ -621,9 +638,99 @@ async function otherPages(scheme) {
   ctx.win.destroy();
 }
 
+// ---- the conversations: the lead's chat and an agent's, under the box's tool-update row ---------------------------------------------------------------------------
+/** Marks the header and the transcript of the conversation on screen (the others stay mounted, hidden), so the page checks can address them. */
+async function tagConversation(ctx) {
+  await waitFor(ctx, `document.querySelector("textarea")`, "the conversation's composer");
+  await sleep(900);
+  const ok = await ctx.js(`(() => {
+    const seen = (e) => e.getBoundingClientRect().height > 0;
+    const h = [...document.querySelectorAll(".manta-session-header")].find(seen), t = [...document.querySelectorAll(".manta-transcript")].find(seen);
+    document.querySelectorAll("[data-chrome-bar], [data-chrome-scroll]").forEach((e) => { e.removeAttribute("data-chrome-bar"); e.removeAttribute("data-chrome-scroll"); });
+    if (h) h.setAttribute("data-chrome-bar", "1");
+    if (t) t.setAttribute("data-chrome-scroll", "1");
+    return !!h && !!t;
+  })()`);
+  if (!ok) { await ctx.save("stuck-conversation"); throw new Error("the conversation's header or transcript is not on screen"); }
+}
+
+/**
+ * One conversation, whoever's it is: one wash across the sidebar and the conversation (no step where they meet, nothing in the main area painting a fill of its own), a bare header, the update row's tint
+ * fading into that same wash, and the transcript dissolving under the header (nothing behind it, the page fully back below, nothing under the fade at the top).
+ */
+async function conversationChecks(ctx, scheme, name, shot) {
+  const tag = `${scheme} ${name}`;
+  await tagConversation(ctx);
+  await ctx.save(`chrome-${shot}-${scheme}`);
+
+  // nothing as wide as the main area paints a fill (a colour, an image, a blur), but the update row's own tint; so the wash is all that is seen
+  const fills = await ctx.js(`(() => {
+    const main = document.querySelector("main"), mr = main.getBoundingClientRect(), out = [];
+    const label = (e) => e.tagName.toLowerCase() + "." + String(e.className).split(/\\s+/).filter(Boolean).slice(0, 3).join(".");
+    for (const e of main.querySelectorAll("*")) {
+      const r = e.getBoundingClientRect();
+      if (r.width < mr.width * 0.9 || r.height < 30 || e.closest(".wm-ubar")) continue;
+      const cs = getComputedStyle(e);
+      if (!/^(rgba\\(0, 0, 0, 0\\)|transparent)$/.test(cs.backgroundColor) || cs.backgroundImage !== "none" || cs.backdropFilter !== "none") out.push(label(e) + " " + cs.backgroundColor + " " + cs.backgroundImage.slice(0, 30) + " " + cs.backdropFilter);
+    }
+    return out;
+  })()`);
+  check(`${tag}: nothing in the main area paints a fill of its own (the one wash shows)`, fills.length === 0, fills.join("; "));
+  const header = await ctx.js(`(() => { const h = document.querySelector("[data-chrome-bar]"), cs = getComputedStyle(h), a = getComputedStyle(h, "::after"); return { bg: cs.backgroundColor, bf: cs.backdropFilter, bb: cs.borderBottomWidth, after: a.content, region: cs.getPropertyValue("-webkit-app-region"), text: h.textContent }; })()`);
+  check(`${tag}: the header paints nothing: no fill, no blur, no border, no hairline`, parseColor(header.bg)[3] === 0 && header.bf === "none" && header.bb === "0px" && (header.after === "none" || header.after === "normal"), JSON.stringify(header));
+  check(`${tag}: the header drags the window`, header.region === "drag", header.region);
+
+  // the sidebar and the conversation meet with no step: a column of pixels each side of the sidebar's edge, over the rows below the update row, compared as lightness
+  const sb = await ctx.rect('[data-testid="sidebar"]');
+  const ub = await ctx.rect(".wm-ubar");
+  const y0 = Math.ceil((ub ? ub.bottom : 0) + 70);
+  const strip = await ctx.shot({ x: Math.floor(sb.right) - 44, y: y0, width: 88, height: 640 - y0 });
+  const edge = 44; // the strip's x of the sidebar's edge
+  const colL = (x) => { const v = []; for (let y = 0; y < strip.h; y++) v.push(lstar(strip.at(x, y))); return v.sort((a, b) => a - b)[Math.floor(v.length / 2)]; };
+  const step = Math.abs(colL(edge - 3) - colL(edge + 3));
+  const far = Math.abs(colL(edge - 40) - colL(edge + 40));
+  check(`${tag}: no step where the sidebar meets the conversation (lightness 3 px each side of the edge differs by 0.35 or less)`, step <= 0.35, `L* ${colL(edge - 3).toFixed(2)} | ${colL(edge + 3).toFixed(2)}: ${step.toFixed(2)}`);
+  check(`${tag}: the sidebar and the conversation are about 2 % lightness apart or less, 40 px each side (the mockup's bound)`, far <= 2, `L* ${colL(edge - 40).toFixed(2)} | ${colL(edge + 40).toFixed(2)}: ${far.toFixed(2)}`);
+
+  // the update row fades into the wash: where its tint is gone (near its right end, left of the buttons) the pixels above and below its bottom edge are the same
+  if (ub) {
+    const a = await ctx.shot({ x: Math.floor(ub.right) - 220, y: Math.floor(ub.bottom) - 4, width: 40, height: 8 });
+    const above = lstar(a.at(20, 1)), below = lstar(a.at(20, 6));
+    check(`${tag}: the update row ends in no edge (lightness 3 px above and below its bottom edge, where its tint has faded, left of its buttons)`, Math.abs(above - below) <= 0.35, `L* ${above.toFixed(2)} | ${below.toFixed(2)}`);
+  }
+
+  // the transcript dissolves under the header like a page; the composer stays put
+  await pageFade(ctx, scheme, name, "chat", shot);
+}
+
+async function conversations(scheme) {
+  const ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmtools", keepBars: true });
+  // the box's tools have updates: the same row as the box's own, over the conversation
+  const row = await inspectUpdateRow(ctx, scheme, "accent", "tool updates");
+  check(`${scheme} tool updates: the row reads "2 updates available · Claude Code, Codex" with "Update all"`, row != null && /^2 updates available · Claude Code, Codex$/.test(row.text) && row.dismiss, row && row.text);
+  check(`${scheme} tool updates: its action is "Update all"`, (await ctx.js(`document.querySelector(".wm-ubar-btn")?.textContent`)) === "Update all");
+  // the lead's chat, from the rail's Manta row
+  await ctx.clickText("nav.wm-side button", "^Manta");
+  await tagConversation(ctx);
+  const lead = await ctx.js(`document.querySelector("[data-chrome-bar]").textContent`);
+  check(`${scheme} lead chat: it is Manta's (New conversation and Profile in the header)`, /New conversation/.test(lead) && /Profile/.test(lead), lead);
+  await conversationChecks(ctx, scheme, "lead chat", "lead");
+  ctx.win.destroy();
+  // an agent's conversation: Dev's, opened by the same row (`&wmagents=dev`: the demo has no other way to a specialist's window)
+  const dev = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents=dev&wmtools", keepBars: true });
+  await dev.clickText("nav.wm-side button", "^Manta");
+  await tagConversation(dev);
+  const agent = await dev.js(`document.querySelector("[data-chrome-bar]").textContent`);
+  check(`${scheme} agent conversation: it is Dev's (Profile, and no New conversation: a specialist has none)`, /Profile/.test(agent) && !/New conversation/.test(agent) && /Reader timeouts/.test(agent), agent);
+  await conversationChecks(dev, scheme, "agent conversation", "agent");
+  dev.win.destroy();
+}
+
 app.whenReady().then(async () => {
   try {
     for (const scheme of ["light", "dark"]) {
+      // CHROME_ONLY=conversations: just the lead's chat and an agent's (the fast loop of that part)
+      if (process.env.CHROME_ONLY === "conversations") { await conversations(scheme); continue; }
       const ctx = await open(scheme, "");
       const ua = await ctx.js(`navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]`);
       process.stdout.write(`[wm-chrome] ${scheme}: Electron ${process.versions.electron}, Chromium ${ua}\n`);
@@ -658,6 +765,7 @@ app.whenReady().then(async () => {
       await updateRow(scheme, "update-failed", "danger", "update failed");
       await updateRow(scheme, "version-skew", "must", "must update");
       await otherPages(scheme);
+      await conversations(scheme);
     }
   } catch (e) {
     failed += 1;
