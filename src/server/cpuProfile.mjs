@@ -2,9 +2,10 @@
 // worker takes it): what a profile says in one line, whether one may be taken now, and writing it without ever filling a disk.
 //
 // WHY. manta-server's one thread freezes for 3–7 s every 2–3 minutes and nothing says who does it (send-responsiveness spec, §2.1 "Not yet
-// attributed"). A CPU profile of a freeze names it. The box's root disk is at 95%, so everything here is bounded: a profile is written only
-// into a configured directory, only when the filesystem has room, at most one per cooldown and `dailyCap` per 24 h (counted from the files
-// themselves, so a restart loop cannot reset the budget), each file at most `maxBytes`, the newest `keep` files kept.
+// attributed"). A CPU profile of a freeze names it. NO BUDGET ON HOW OFTEN (owner decision 2026-12-20: "if we need a profile and if we need
+// some tracing, we should be able to do it"): there is no cooldown, no daily cap, no count limit. Only the DISK is guarded, because the box's
+// root disk is at 95%: a profile is written only into a configured directory (the big volume), only when its filesystem has 5 GiB free, each
+// file at most `maxBytes` (64 MiB), and after every write the oldest files go until the directory totals at most `maxTotalBytes` (512 MiB).
 //
 // PRIVACY. A V8 CPU profile holds function names, script URLs and line numbers and timings: no heap contents, no request data, no secrets.
 
@@ -15,14 +16,10 @@ import { statePath } from "../shared/paths.mjs";
 export const PROFILE_DIRNAME = "cpu-profiles";
 export const PROFILE_SUFFIX = ".cpuprofile";
 export const DEFAULT_LIMITS = Object.freeze({
-  /** No new profile for this long after the last one (written or attempted). */
-  cooldownMs: 30 * 60_000,
-  /** At most this many profile files in any 24 h. */
-  dailyCap: 12,
-  /** Newest files kept; older ones are deleted after every write. Equal to the daily cap, so a day of profiles survives to the morning. */
-  keep: 12,
-  /** A profile larger than this (serialised) is not written; its one-line summary still is. 12 files x 8 MiB is the worst case on disk. */
-  maxBytes: 8 * 1024 * 1024,
+  /** A profile larger than this (serialised) is not written; its one-line summary still is. */
+  maxBytes: 64 * 1024 * 1024,
+  /** After every write the oldest profile files are deleted until the directory's profiles total at most this (the newest is always kept). */
+  maxTotalBytes: 512 * 1024 * 1024,
   /** Refuse to write when the filesystem of the directory has less than this free: the root disk of the box is well under it. */
   minFreeBytes: 5 * 1024 ** 3,
 });
@@ -83,7 +80,7 @@ export function summarizeProfile(profile, topN = 10) {
 /**
  * What starting the profiler cost the main thread, in ms. V8 stamps `profile.startTime` (µs, the same monotonic clock as `hrtime`) when the
  * start command begins to RUN on the main thread, i.e. after any wait for the interrupt to be served; the ack comes back when it is done. So
- * ack − startTime is the main thread's own cost (measured 0.5 s at a 470 MB heap). If that clock does not line up (not within the ack time
+ * ack − startTime is the main thread's own cost (measured 1.1–2.4 s on the prod box, 26 profiles; 0.5 s on a 470 MB heap in a test VM). If that clock does not line up (not within the ack time
  * we measured), fall back to the whole post → ack time, which is an upper bound.
  */
 export function estimateStartCostMs({ postedNs, ackNs, startTimeUs }) {
@@ -92,13 +89,27 @@ export function estimateStartCostMs({ postedNs, ackNs, startTimeUs }) {
   return Number.isFinite(own) && own >= 0 && own <= whole + 50 ? own : Math.max(0, whole);
 }
 
+const topText = (summary) => summary.top.map((f) => `${f.name}${f.where ? ` ${f.where}` : ""} ${f.pct}%`).join(" | ") || "none";
+const fileText = ({ file, bytes, why }) => {
+  const size = bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`;
+  return file ? `file=${file} (${size})` : `file=not written (${why})`;
+};
+
 /** The one journal line for a taken profile. `file` is the path written, or null with `why` (too large, no room, write failed). */
 export function formatProfileLine({ blockedMs, startCostMs = 0, summary, file, bytes, why }) {
-  const top = summary.top.map((f) => `${f.name}${f.where ? ` ${f.where}` : ""} ${f.pct}%`).join(" | ");
-  const size = bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`;
-  const where = file ? `file=${file} (${size})` : `file=not written (${why})`;
   const cost = startCostMs >= 50 ? ` (starting the profiler cost ${Math.round(startCostMs)}ms, not counted)` : "";
-  return `[cpu-profile] main thread frozen ${(blockedMs / 1000).toFixed(1)}s${cost}; sampled ${(summary.totalMs / 1000).toFixed(1)}s (${summary.samples} samples); top self time: ${top || "none"}; ${where}`;
+  return `[cpu-profile] main thread frozen ${(blockedMs / 1000).toFixed(1)}s${cost}; sampled ${(summary.totalMs / 1000).toFixed(1)}s (${summary.samples} samples); top self time: ${topText(summary)}; ${fileText({ file, bytes, why })}`;
+}
+
+/**
+ * The journal line for an on-demand capture: how long and how finely it sampled, the top functions, the file (or why none), and the freezes
+ * the watchdog saw while it ran (`freezes` = their lengths in ms; a freeze during a capture is noted here, not profiled a second time).
+ */
+export function formatCaptureLine({ seconds, intervalUs, startCostMs = 0, summary, file, bytes, why, freezes = [] }) {
+  const cost = startCostMs >= 50 ? ` (starting the profiler cost ${Math.round(startCostMs)}ms)` : "";
+  const idle = summary.totalMs > 0 ? `, ${Math.round((100 * summary.idleMs) / summary.totalMs)}% idle` : "";
+  const froze = freezes.length ? `; ${freezes.length} freeze${freezes.length === 1 ? "" : "s"} during the capture (${freezes.map((f) => `${(f / 1000).toFixed(1)}s`).join(", ")})` : "; no freeze during the capture";
+  return `[cpu-profile] capture ${seconds}s at ${intervalUs}µs${cost}; sampled ${(summary.totalMs / 1000).toFixed(1)}s (${summary.samples} samples${idle}); top self time: ${topText(summary)}; ${fileText({ file, bytes, why })}${froze}`;
 }
 
 const NAME_RE = /^cpu-\d{8}T\d{6}Z-\d+ms\.cpuprofile$/;
@@ -125,27 +136,17 @@ async function profileFiles(dir) {
 }
 
 /**
- * May a profile be taken now? Reads only the directory and statfs; creates the directory (0700) when missing.
- * @returns {Promise<{ok:true}|{ok:false, reason:"cooldown"|"daily-cap"|"no-room"|"unusable", detail:string}>}
+ * May a profile FILE be written? Only the disk decides, never a count or a clock: the directory is usable (created 0700 when missing) and its
+ * filesystem has room. Sampling does not depend on it: with no room the profiler still runs and the summary line is still logged.
+ * @returns {Promise<{ok:true}|{ok:false, reason:"no-room"|"unusable", detail:string}>}
  */
-export async function mayProfile({ dir, now = Date.now(), lastAttemptAt = 0, limits = DEFAULT_LIMITS, statfsFn = statfs } = {}) {
-  if (now - lastAttemptAt < limits.cooldownMs) return { ok: false, reason: "cooldown", detail: `last profile ${Math.round((now - lastAttemptAt) / 1000)}s ago` };
+export async function mayProfile({ dir, limits = DEFAULT_LIMITS, statfsFn = statfs } = {}) {
   try {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     await chmod(dir, 0o700);
   } catch (e) {
     return { ok: false, reason: "unusable", detail: `cannot use ${dir}: ${e?.message ?? e}` };
   }
-  let files;
-  try {
-    files = await profileFiles(dir);
-  } catch (e) {
-    return { ok: false, reason: "unusable", detail: `cannot read ${dir}: ${e?.message ?? e}` };
-  }
-  const newest = Math.max(files[0]?.mtimeMs ?? 0, lastAttemptAt);
-  if (now - newest < limits.cooldownMs) return { ok: false, reason: "cooldown", detail: `last profile ${Math.round((now - newest) / 1000)}s ago` };
-  const today = files.filter((f) => now - f.mtimeMs < 24 * 3600_000).length;
-  if (today >= limits.dailyCap) return { ok: false, reason: "daily-cap", detail: `${today} profiles in the last 24h` };
   try {
     const s = await statfsFn(dir);
     const free = Number(s.bavail) * Number(s.bsize);
@@ -158,6 +159,11 @@ export async function mayProfile({ dir, now = Date.now(), lastAttemptAt = 0, lim
   return { ok: true };
 }
 
+/** The profile files in `dir`, newest first: `[{name, size, mtime (ISO)}]`. A directory that does not exist yet has none; any other read error throws. */
+export async function listProfiles(dir) {
+  return (await profileFiles(dir)).map((f) => ({ name: f.name, size: f.size, mtime: new Date(f.mtimeMs).toISOString() }));
+}
+
 const pad = (n) => String(n).padStart(2, "0");
 function stamp(ms) {
   const d = new Date(ms);
@@ -165,8 +171,9 @@ function stamp(ms) {
 }
 
 /**
- * Write `profile` (an object) as `cpu-<UTC stamp>-<blockedMs>ms.cpuprofile` (0600; written under a temp name, then renamed), then delete all
- * but the newest `keep` profile files and any stray temp file. A profile over `maxBytes` is not written.
+ * Write `profile` (an object) as `cpu-<UTC stamp>-<blockedMs>ms.cpuprofile` (0600; written under a temp name, then renamed), then delete the
+ * oldest profile files until the directory's profiles total at most `maxTotalBytes` (the file just written always stays), and any stray temp
+ * file. A profile over `maxBytes` is not written.
  * @returns {Promise<{file:string|null, bytes:number, why?:string, removed:string[]}>}
  */
 export async function writeProfile({ dir, profile, blockedMs, now = Date.now(), limits = DEFAULT_LIMITS }) {
@@ -184,8 +191,13 @@ export async function writeProfile({ dir, profile, blockedMs, now = Date.now(), 
   }
   const removed = [];
   const all = await profileFiles(dir).catch(() => []);
-  for (const f of all.slice(limits.keep)) {
-    await unlink(f.path).then(() => removed.push(f.path), () => {});
+  let total = bytes; // the new file counts first: it is never the one to go
+  let full = false; // once one file does not fit, every older one goes too: the newest files are what is kept
+  for (const f of all) {
+    if (f.path === file) continue;
+    full ||= total + f.size > limits.maxTotalBytes;
+    if (full) await unlink(f.path).then(() => removed.push(f.path), () => {});
+    else total += f.size;
   }
   const leftovers = await readdir(dir).catch(() => []);
   for (const name of leftovers) {

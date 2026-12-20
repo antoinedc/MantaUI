@@ -16,3 +16,6 @@ const send = (method, params) =>
 
 const watchdog = createWatchdog({ ...config, beat: new BigInt64Array(sab), send, post: (msg) => parentPort.postMessage(msg) });
 setInterval(watchdog.tick, pollMs);
+parentPort.on("message", (m) => {
+  if (m?.type === "capture") watchdog.capture(m).catch((e) => parentPort.postMessage({ type: "captured", id: m.id, error: String(e?.message ?? e) }));
+});
