@@ -65,7 +65,7 @@ import {
 import { demoBackgroundJobs } from "./demoBackground.js";
 import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBackgroundMessagesVariant } from "./demoBackgroundMessages.js";
 import { demoAgentsApi } from "./demoAgents.js";
-import { workChatActivity, workChatArtifacts, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
+import { workChatActivity, workChatArtifacts, workChatItem, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
   ROUTINES_ACTIVE_SESSION,
@@ -784,6 +784,8 @@ export const explicitMethods = {
         artifactsGet: () => Promise.resolve({ row: workChatArtifacts()[0], body: "What changed: …", context: null, availability: "available" as const }),
         // "Show where it started" lands in this conversation: #210 began with the user's message about PostHog
         workItem: async (input: { item: string | number; project?: string }) => {
+          const own = workChatItem(Number(String(input.item).replace(/^itm_/, "")));
+          if (own) return own;
           const r = await demoWorkApi.workItem(input);
           const from = r.header.startedFrom;
           return from ? { ...r, header: { ...r.header, startedFrom: { ...from, sessionId: demoActiveSessionId, messageId: "wc_u3" } } } : r;

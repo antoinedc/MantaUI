@@ -3,7 +3,7 @@
 // Tool calls are real opencode parts; the box's own annotation (`viewed` in demoApi) turns them into runs, so the "N steps" line is computed exactly as live.
 
 import type { DelegateJob, OpencodeMessage, OpencodePart } from "../../shared/types";
-import type { ActivityRow, ArtifactRow } from "../../shared/workTypes";
+import type { ActivityRow, ArtifactRow, WorkItem } from "../../shared/workTypes";
 import { demoActiveSessionId, demoState } from "./demoFixture.js";
 
 // Dec 18 2026, local: the mockup's "today". The clock stamps on the step rows are local time.
@@ -81,7 +81,7 @@ const TASKS = [
 
 /** The three tasks of the first reply: two running, the review finished (its result is in the transcript). */
 export function workChatJobs(): DelegateJob[] {
-  return TASKS.map(
+  return [...TASKS.map(
     (t) =>
       ({
         id: t.id,
@@ -115,7 +115,87 @@ export function workChatJobs(): DelegateJob[] {
         startedFrom: "agent-chat",
         project: { slug: "envie", name: "Envie" },
       }) as unknown as DelegateJob,
-  );
+  ), workChatLooseJob()];
+}
+
+/**
+ * A run the box lists under no task: its chip opens the job's own panel (work/JobPanel). It reports a checklist, so the panel shows steps.
+ * Not in TASKS, so the feed has no row for it.
+ */
+export function workChatLooseJob(): DelegateJob {
+  const startedAt = at(9, 44);
+  const items = [
+    { text: "Read the sitemap", status: "done" },
+    { text: "Rebuild the index", status: "current" },
+    { text: "Compare the result counts", status: "pending" },
+  ] as const;
+  return {
+    id: "job_wc_loose",
+    name: "reindex-the-search",
+    title: "Reindex the search",
+    prompt: "",
+    model: null,
+    modelUsed: MODEL.sonnet,
+    agent: "agent-dev",
+    agentName: "Dev",
+    parentSessionID: demoActiveSessionId,
+    parentDirectory: "/home/dev/projects/envie",
+    childSessionID: "ses_wc_loose",
+    tmuxSession: null,
+    windowIndex: null,
+    worktree: null,
+    branch: null,
+    baseSha: null,
+    status: "running",
+    activity: null,
+    createdAt: startedAt,
+    startedAt,
+    finishedAt: null,
+    result: null,
+    error: null,
+    filesChanged: null,
+    origin: "delegate",
+    engine: "v2",
+    completionOwner: "manta",
+    launchState: "running",
+    attempt: 1,
+    project: { slug: "envie", name: "Envie" },
+    view: {
+      rev: { epoch: 1, n: 1 },
+      asOf: startedAt,
+      state: "working",
+      headline: "Rebuilding the index",
+      headlineSource: "model",
+      steps: { done: 1, total: 3, current: "Rebuild the index", items: [...items], source: "checklist", planRevision: 1, grewAt: null },
+      bar: null,
+      live: null,
+      startedAt,
+      endedAt: null,
+      lastProgressAt: null,
+      ceilingAt: null,
+      milestones: [],
+      files: null,
+      usage: null,
+      model: MODEL.sonnet,
+    },
+  } as unknown as DelegateJob;
+}
+
+/** What the box would answer for the three tasks' own panels (`work:item`): the run of each, so "Open session" has the run to open. */
+export function workChatItem(n: number): WorkItem | null {
+  const t = TASKS.find((x) => x.n === n);
+  if (!t) return null;
+  const running = n !== 212;
+  const started = { at: t.at, kind: "run-started", agent: t.agent, agentName: t.agentName, model: t.model, text: t.title };
+  return {
+    item: { id: t.itemId, number: t.n, title: t.title, state: running ? "active" : "done", priority: "normal" },
+    header: { pill: running ? "running" : "done" },
+    now: running ? { itemId: t.itemId, number: t.n, title: t.title, runs: 1, agent: t.agent, agentName: t.agentName, model: t.model, startedAt: t.at, line: "Working through the change", step: null, jobId: t.id, sessionId: `ses_wc_${t.n}` } : null,
+    result: running ? null : { status: "done", at: at(9, 36), text: "The change is sound" },
+    history: running ? [started] : [{ at: at(9, 36), kind: "run-ended", agent: t.agent, agentName: t.agentName, model: t.model, status: "done", text: "The change is sound" }, started],
+    artifacts: [],
+    runs: [{ jobId: t.id, sessionId: `ses_wc_${t.n}`, status: running ? "running" : "done", live: running }],
+  };
 }
 
 /** The finished review's result, which reached the conversation after the reply that started it. */
