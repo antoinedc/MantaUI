@@ -12,6 +12,18 @@ const ICONS = ["calendar-clock", "chart", "bug", "alert", "package", "book", "ta
 const ROLL_UP_HELP =
   "true (default): while the user hasn't read the last report, each run receives the unread reports and its report replaces them, so the user reads one up-to-date report. false: every run adds its own report.";
 
+const KIND_HELP =
+  "What the routine is for. 'digest': a recurring report the user asked to read (a daily pulse, a quality digest); every report with findings reaches the user's Ready list. " +
+  "'watch': a check that informs a later decision (a shadow or canary period, 'check again in a week'); its runs stay in the routine's history and reach Ready only when " +
+  "a run reports that it tripped its threshold or reached its conclusion (routine_report `escalate`). Who creates the routine does not decide this, its purpose does: " +
+  "choose it every time. Omitted, it defaults to 'digest'.";
+
+const ESCALATE_HELP =
+  "Only for a routine of kind 'watch': say that this run should reach the user. 'threshold': a limit you were told to watch was crossed (act now). " +
+  "'conclusion': the watch has run its course and this report is its result, even when the result is good news (file it with outcome 'findings'). " +
+  "Omit it on every other run: a watch run without it is kept in the routine's history for the user to read, but is not put in front of them and sends no notification. " +
+  "Goes with outcome 'findings' only. A digest ignores it.";
+
 const AGENT_HELP =
   "Optional: the slug of one of the user's agents (a slug from the roster) whose role the runs take; each run also gets that agent's brief for the folder's project. Omit for none. On update, null clears it.";
 const agentSchema = (): Record<string, unknown> => ({ type: ["string", "null"], description: AGENT_HELP });
@@ -41,7 +53,10 @@ export const tools: ToolDef[] = [
       "informed; every run reads the routine's memory and updates it. access 'read' (default) blocks",
       "file edits; 'edit' lets each run work on its own git branch. By default (`rollUp`) a run that",
       "finds the user's last report still unread receives it and writes one up-to-date report that",
-      "replaces it.",
+      "replaces it. Always choose `kind`: 'digest' for a recurring report the user asked to read;",
+      "'watch' for a check that informs a later decision (a shadow or canary period, 'check again in",
+      "a week'), whose runs reach the user only when one trips a threshold or reaches its conclusion.",
+      "If you omit it the routine is a digest.",
     ].join(" "),
     input: input(
       {
@@ -51,6 +66,7 @@ export const tools: ToolDef[] = [
           "5-field cron in the box's LOCAL time, e.g. '0 9 * * 1-5' = weekdays 9am. At most one run every 15 minutes.",
         ),
         access: oneOf(["read", "edit"], "read (default): file edits blocked. edit: works on its own git branch each run."),
+        kind: oneOf(["digest", "watch"], KIND_HELP),
         notify: oneOf(
           ["findings", "always", "failures", "never"],
           "When to notify the user: findings (default), always, failures, never.",
@@ -62,13 +78,14 @@ export const tools: ToolDef[] = [
         directory: str(DIRECTORY_HELP),
         item: str(ITEM_HELP),
       },
-      ["access", "notify", "icon", "memory", "rollUp", "agent", "directory", "item"],
+      ["access", "kind", "notify", "icon", "memory", "rollUp", "agent", "directory", "item"],
     ),
     async execute(args, context) {
       const result = await call("POST", "/api/routines", {
         name: args.name,
         prompt: args.prompt,
         cron: args.cron,
+        ...(args.kind ? { kind: args.kind } : {}),
         ...(args.access ? { access: args.access } : {}),
         ...(args.notify ? { notify: args.notify } : {}),
         ...(args.icon ? { icon: args.icon } : {}),
@@ -80,7 +97,7 @@ export const tools: ToolDef[] = [
         directory: typeof args.directory === "string" && args.directory.trim() ? args.directory : context.directory,
       });
       const r = result.routine;
-      return `Routine "${r.name}" created. Id ${r.id}. Runs ${r.cron} (box time). Next run: ${when(r.nextRunAt)}. It starts a fresh session each time; results appear on the Routines page.`;
+      return `Routine "${r.name}" created as a ${r.kind}. Id ${r.id}. Runs ${r.cron} (box time). Next run: ${when(r.nextRunAt)}. It starts a fresh session each time; results appear on the Routines page.`;
     },
   },
   {
@@ -94,7 +111,7 @@ export const tools: ToolDef[] = [
       return rows
         .map((r: any) => {
           const last = r.lastRun ? `${r.lastRun.status}${r.lastRun.title ? ` — ${r.lastRun.title}` : ""}` : "never run";
-          return `• [${r.id}] ${r.name} — ${r.cron}${r.enabled ? "" : " (paused)"} · next ${when(r.nextRunAt)} · last: ${last}${r.rollUp === false ? " · new report each run" : ""}`;
+          return `• [${r.id}] ${r.name} (${r.kind ?? "digest"}) — ${r.cron}${r.enabled ? "" : " (paused)"} · next ${when(r.nextRunAt)} · last: ${last}${r.rollUp === false ? " · new report each run" : ""}`;
         })
         .join("\n");
     },
@@ -102,8 +119,10 @@ export const tools: ToolDef[] = [
   {
     name: "routine_update",
     description:
-      "Change a routine (name, prompt, schedule, access, notification policy, icon, rolling updates) or pause/resume it with " +
-      "enabled. Get the id from routine_list or from routine_create.",
+      "Change a routine (name, prompt, schedule, access, kind, notification policy, icon, rolling updates) or pause/resume it with " +
+      "enabled. `kind` switches it between 'digest' (a recurring report the user reads) and 'watch' (a check that informs a later decision; " +
+      "its runs reach the user only on a threshold or a conclusion): change it when the routine's purpose changes or the user asks. " +
+      "Get the id from routine_list or from routine_create.",
     input: input(
       {
         id: str("The routine id (8 hex characters)."),
@@ -111,6 +130,7 @@ export const tools: ToolDef[] = [
         prompt: str("New instructions."),
         cron: str("New 5-field cron in the box's LOCAL time (at most one run every 15 minutes)."),
         access: oneOf(["read", "edit"], "read or edit."),
+        kind: oneOf(["digest", "watch"], KIND_HELP.replace(" Omitted, it defaults to 'digest'.", " Omit to keep the current kind.")),
         notify: oneOf(["findings", "always", "failures", "never"], "When to notify the user."),
         icon: oneOf(ICONS, "Glyph shown on the Routines page."),
         enabled: bool("false pauses the routine, true resumes it."),
@@ -119,7 +139,7 @@ export const tools: ToolDef[] = [
         directory: str("Move the routine to another folder: a project's folder on this box (for example /home/dev/projects/envie). Omit to keep it where it is."),
         item: str(ITEM_HELP + " Pass an empty string to clear it."),
       },
-      ["name", "prompt", "cron", "access", "notify", "icon", "enabled", "rollUp", "agent", "directory", "item"],
+      ["name", "prompt", "cron", "access", "kind", "notify", "icon", "enabled", "rollUp", "agent", "directory", "item"],
     ),
     async execute(args) {
       const { id, ...patch } = args;
@@ -158,7 +178,8 @@ export const tools: ToolDef[] = [
       "what to ignore; under 60 lines; not a list of open issues: file each actionable finding with tracker_file, and this report links the items you filed); omit it to keep the notes unchanged. " +
       "If your prompt lists reports the user hasn't read, your report replaces them: cover what is new, still open and resolved. " +
       "`items` lists the separate problems you found (at most 20): a short stable key per problem (reuse the key your prompt lists for the same problem), a title, an optional detail and a status " +
-      "'new', 'still-open' or 'resolved'. Only problems the project chat has not been told about are sent to it.",
+      "'new', 'still-open' or 'resolved'. Only problems the project chat has not been told about are sent to it. " +
+      "In a routine of kind 'watch', `escalate` decides whether this run reaches the user at all (see its description); without it the run is only recorded.",
     input: input(
       {
         outcome: oneOf(["findings", "nothing"], "findings if anything deserves the user's attention, otherwise nothing."),
@@ -178,8 +199,9 @@ export const tools: ToolDef[] = [
           ),
           "The separate problems found, at most 20.",
         ),
+        escalate: oneOf(["threshold", "conclusion"], ESCALATE_HELP),
       },
-      ["body", "memory", "items"],
+      ["body", "memory", "items", "escalate"],
     ),
     async execute(args, context) {
       await call("POST", "/api/routines/report", {
@@ -190,6 +212,7 @@ export const tools: ToolDef[] = [
         ...(args.body ? { body: args.body } : {}),
         ...(typeof args.memory === "string" ? { memory: args.memory } : {}),
         ...(Array.isArray(args.items) ? { items: args.items } : {}),
+        ...(args.escalate ? { escalate: args.escalate } : {}),
       });
       return "Report filed.";
     },
