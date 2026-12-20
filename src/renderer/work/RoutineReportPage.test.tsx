@@ -354,16 +354,14 @@ describe("marked read when opened", () => {
     expect(m.onChanged).toHaveBeenCalledTimes(1);
   });
 
-  it("opening it is not a thing that is asked again and again: a hint is one more read, and nothing polls", async () => {
+  it("left open for a quarter of an hour it asks nothing more; a hint from the box is one more read", async () => {
     vi.useFakeTimers();
     const run = byId("pulse53");
     const get = vi.fn(() => Promise.resolve({ run, routine: pulseRoutine(), prevRunId: null, nextRunId: null }));
     let hint: () => void = () => {};
     installMockApi({ agentsList: () => Promise.resolve([LEAD]), routinesRunGet: get, onRoutinesUpdated: (cb: () => void) => ((hint = cb), () => {}) });
     h = mount(<RoutineReportPage runId="pulse53" onBackTo={() => {}} onOpenSchedules={() => {}} onOpenSchedule={() => {}} onOpenRun={() => {}} onOpenSession={() => {}} onChanged={() => {}} />);
-    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
-    expect(get).toHaveBeenCalledTimes(1);
-    await act(async () => void (await vi.advanceTimersByTimeAsync(10 * 60_000)));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15 * 60_000)));
     expect(get).toHaveBeenCalledTimes(1);
     act(() => hint());
     await act(async () => void (await vi.advanceTimersByTimeAsync(1000)));
