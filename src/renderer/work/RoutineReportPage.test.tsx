@@ -65,6 +65,7 @@ async function open(runId = "pulse53", o: Opts = {}) {
       routinesRunGet: o.get ?? (() => Promise.resolve({ run, routine, prevRunId: o.prev !== undefined ? o.prev : (runs[at - 1]?.id ?? null), nextRunId: o.next !== undefined ? o.next : (runs[at + 1]?.id ?? null) })),
       workHome: () => Promise.resolve({ version: 1, box: { needs: 0, ready: 0, facts: {} }, projects: [{ slug: "ronda", name: "Ronda", status: "quiet", facts: {}, strip: [] }] }),
       routinesSendToChat: () => Promise.resolve({ ok: true, sessionId: "ses_ronda_chat", messageId: "msg_new", chatName: "Ronda" }),
+      routinesRunNow: () => Promise.resolve({ run: runs[runs.length - 1], alreadyQueued: false }),
       ...o.api,
     },
     { absent: o.absent ?? [] },
@@ -102,7 +103,7 @@ describe("the report (run #53, findings)", () => {
     expect(q(".wm-rsum")!.textContent).toContain("2 signups, 3 new sites, 8 edits, 1 PR");
     const md = q(".wm-rmd")!;
     expect([...md.querySelectorAll("h2")].map((e) => e.textContent)).toEqual(["Numbers", "Users who did something", "Problems", "Needs you"]);
-    expect(md.querySelector("table th")!.textContent).toBe("Count");
+    expect([...md.querySelectorAll("table th")].map((e) => e.textContent)).toEqual(["", "Count", "Note"]);
     expect(md.querySelectorAll("table tbody tr")).toHaveLength(5);
     expect(md.querySelector("strong")).toBeTruthy();
     expect(md.querySelectorAll("li").length).toBeGreaterThan(8);
