@@ -1,7 +1,7 @@
 // Every run of a project belongs to an item (spec 2026-12-18-work-modes-backend §1, acceptance A1.*): the binder against a real request store.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BACKFILL_MARKER } from "./runItem.mjs";
+import { BACKFILL_MARKER, REPAIR_MARKER } from "./runItem.mjs";
 import { P, Q, runWorld, you } from "./runItemWorld.mjs";
 
 const howOf = (w, job) => w.sql("SELECT how FROM item_run WHERE job_id=?", job.id)?.how;
@@ -383,4 +383,142 @@ test("a title the launch didn't give (a first sentence, a name slug, none) never
   const given1 = await w.bind(w.job({ title: "Ship the report" }));
   const given2 = await w.bind(w.job({ title: "ship the report" }));
   assert.equal(given1.item.id, given2.item.id, "a title the launch gave still dedupes");
+});
+
+// ---- the run table holds launches that really started, and follows them to their real end (tracker #149) ----
+
+const noRows = (w, jobId) => w.rows("SELECT * FROM item_run WHERE job_id=?", jobId).length === 0;
+
+test("#149 C: a request reservation is no run: the sweep binds nothing for it and files no item; the real launch under the same id then binds to the item it names", async (t) => {
+  const w = runWorld(t);
+  w.binder.backfill([]); // (records made after the backfill are the sweep's to bind)
+  w.now += 1000;
+  const mine = await w.file("Named by the launch");
+  const items = w.items().length;
+  const reservation = { id: "job_reserved_1", origin: "delegate", completionOwner: "manta", status: "running", launchState: "request-reserved", engine: "v2",
+    parentSessionID: "ses_chat", parentDirectory: "/repo", projectKey: P, requestTracking: { request: { requestId: "req_9" } }, createdAt: w.now, startedAt: w.now };
+  assert.deepEqual(await w.binder.sweep([reservation]), { stamps: [] });
+  assert.deepEqual(await w.bind(reservation), { skip: "not-started" });
+  assert.equal(w.rows().length, 0);
+  assert.equal(w.items().length, items, "no \"Untitled task\" item");
+  const real = w.job({ id: "job_reserved_1", launchState: "creating", requestTracking: { request: { requestId: "req_9" } } });
+  assert.equal((await w.bind(real, { named: { item: `#${mine.number}` } })).item.id, mine.id);
+  assert.equal(howOf(w, real), "named");
+  // a queued request-bound launch is a real run waiting for a slot: it is bound
+  const queued = w.job({ id: "job_reserved_2", status: "queued", startedAt: null, launchState: "request-reserved" });
+  assert.equal((await w.bind(queued)).item.how, "filed");
+  assert.equal(w.sql("SELECT status FROM item_run WHERE job_id=?", queued.id).status, "queued");
+});
+
+test("#149 B: a launch the box rolled back takes its row back; the retry under the same job id binds again and its real end reaches the row", async (t) => {
+  const w = runWorld(t);
+  const { item, jobId } = await w.dispatchJob();
+  const startsBefore = w.events(item.id, "work-started").length;
+  const job = w.job({ id: jobId });
+  await w.bind(job);
+  w.now += 1000;
+  assert.deepEqual(w.binder.unbindRun(jobId), { removed: true });
+  assert.ok(noRows(w, jobId));
+  assert.ok(!w.sql("SELECT 1 AS x FROM item_link WHERE item_id=? AND kind='job' AND ref=?", item.id, jobId), "its job link goes too");
+  assert.equal(w.item(item.id).state_category, "active", "R6: the item still has its waiting launch");
+  await w.binder.sweep([]); // (the record is gone: the sweep must not mark anything lost)
+  assert.ok(noRows(w, jobId));
+  w.now += 60_000;
+  await w.bind(job); // the retry, same id
+  w.now += 800_000;
+  assert.deepEqual(w.end(job), { ended: true });
+  const rows = w.rows();
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].status, rows[0].ended_at, rows[0].end_reason], ["done", w.now, null]);
+  assert.equal(w.events(item.id, "work-started").length, startsBefore, "the binder wrote no second start for a dispatch");
+});
+
+test("#149 B: a named launch rolled back and relaunched under a new job id: the first id has no row, the second binds to the named item; only a live row is taken back", async (t) => {
+  const w = runWorld(t);
+  const mine = await w.file("15 job worktree placement");
+  const first = w.job({ id: "job_e64b" });
+  assert.equal((await w.bind(first, { named: { item: `#${mine.number}` } })).item.id, mine.id);
+  assert.equal(w.item(mine.id).state_category, "active");
+  assert.deepEqual(w.binder.unbindRun(first.id), { removed: true });
+  assert.ok(noRows(w, first.id));
+  assert.equal(w.item(mine.id).state_category, "open", "R6: nothing runs for it now");
+  const second = w.job({ id: "job_f1bc" });
+  assert.equal((await w.bind(second, { named: { item: `#${mine.number}` } })).item.id, mine.id);
+  assert.equal(howOf(w, second), "named");
+  assert.equal(w.rows().length, 1);
+  // a run that ended is history, never taken back; an unknown id is nothing
+  w.end(second);
+  assert.deepEqual(w.binder.unbindRun(second.id), { removed: false });
+  assert.deepEqual(w.binder.unbindRun("job_nobody"), { removed: false });
+  assert.equal(w.sql("SELECT status FROM item_run WHERE job_id=?", second.id).status, "done");
+});
+
+test("#149 B2: a row lost because its record vanished comes back when the record is live again; a lost row for another reason or an ended one never does", async (t) => {
+  const w = runWorld(t);
+  const job = w.job();
+  const { item } = await w.bind(job);
+  w.now += 1000;
+  await w.binder.sweep([]);
+  assert.deepEqual([w.rows()[0].status, w.rows()[0].end_reason], ["lost", "record-gone"]);
+  assert.equal(w.item(item.id).state_category, "open");
+  w.now += 5000;
+  assert.equal((await w.bind({ ...job, childSessionID: "ses_again" })).item.id, item.id);
+  const row = w.rows()[0];
+  assert.deepEqual([row.status, row.ended_at, row.end_reason, row.session_id, w.item(item.id).state_category], ["running", null, null, "ses_again", "active"]);
+  // done is done
+  w.end(job);
+  await w.bind(job);
+  assert.equal(w.rows()[0].status, "done");
+  // lost for another reason stays lost
+  const other = w.job({ title: "Other" });
+  await w.bind(other);
+  w.store.trackerHandle().run("UPDATE item_run SET status='lost', ended_at=1, end_reason='something-else' WHERE job_id=?", other.id);
+  await w.bind(other);
+  assert.equal(w.sql("SELECT status FROM item_run WHERE job_id=?", other.id).status, "lost");
+});
+
+test("#149 A: the backfill writes a run only for a launch it can prove started, and only with times it observed", async (t) => {
+  const w = runWorld(t);
+  const h = w.store.trackerHandle();
+  // an ended dispatch whose current job id never launched, its back-off pushed into the future
+  const never = await w.file("Never launched");
+  await w.file("Makes the labels"); // (the engine sets a project's labels up with its first item)
+  h.run("INSERT INTO dispatch(id,item_id,label_id,round,state,handler,job_id,session_id,message_id,completion_message_id,attempts,next_at) SELECT 'dsp_never',?,id,1,'ended','h3','job_never_0001','ses_x','msg_x','msg_y',3,? FROM label LIMIT 1", never.id, w.now + 86_400_000);
+  // a job link with no record and no event
+  const linked = await w.file("Linked");
+  h.run("INSERT INTO item_link(item_id,kind,ref) VALUES (?,'job','job_bare_00001')", linked.id);
+  // a job link whose item says it started
+  h.run("INSERT INTO item_link(item_id,kind,ref) VALUES (?,'job','job_seen_00001')", linked.id);
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,'work-started','{}',?,1234)", linked.id, JSON.stringify({ jobId: "job_seen_00001", agent: "agent-dev" }));
+  const out = w.binder.backfill([]);
+  assert.equal(out.rows, 1);
+  assert.ok(noRows(w, "job_never_0001"));
+  assert.ok(noRows(w, "job_bare_00001"));
+  assert.deepEqual(w.rows().map((r) => [r.job_id, r.created_at, r.started_at]), [["job_seen_00001", 1234, 1234]]);
+  assert.ok(w.rows().every((r) => r.created_at <= w.now), "no invented time");
+});
+
+test("#149 repair: once, phantom backfill rows go, lost rows that really ended take their end from the item's own event, the items settle; a second boot does nothing", async (t) => {
+  const w = runWorld(t);
+  const h = w.store.trackerHandle();
+  w.binder.backfill([]); // (marks the backfill done on an empty world; the rows below are what the old backfill wrote)
+  const item = await w.file("Reviewed");
+  h.run("UPDATE item SET state_category='active' WHERE id=?", item.id);
+  const insert = (jobId, status, startedAt, endedAt, reason, created) => h.run(
+    "INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,created_at,started_at,ended_at,end_reason) VALUES (?,?,?,'tracker','backfill','t',?,?,?,?,?)", jobId, item.id, P, status, created, startedAt, endedAt, reason);
+  insert("job_phantom_a", "lost", null, null, null, w.now + 86_400_000); // never launched, a future invented time
+  insert("job_phantom_b", "lost", null, null, null, w.now);
+  insert("job_proved", "lost", 500, null, null, 500); // it did start: stays
+  insert("job_wrongly_lost", "lost", 600, w.now - 10, "record-gone", 600); // really ended done
+  insert("job_lost_for_real", "lost", 700, w.now - 10, "record-gone", 700); // no end event: stays lost
+  h.run("INSERT INTO item_event(item_id,kind,actor,data,at) VALUES (?,'work-ended','{}',?,9000)", item.id, JSON.stringify({ jobId: "job_wrongly_lost", status: "done", agent: "h3" }));
+  const out = w.binder.repair();
+  assert.deepEqual(out, { phantom: 2, ended: 1, already: false });
+  const status = Object.fromEntries(w.rows().map((r) => [r.job_id, [r.status, r.ended_at, r.end_reason]]));
+  assert.deepEqual(status, { job_proved: ["lost", null, null], job_wrongly_lost: ["done", 9000, null], job_lost_for_real: ["lost", w.now - 10, "record-gone"] });
+  assert.equal(w.item(item.id).state_category, "open", "R6 for the item it touched");
+  assert.ok(w.sql("SELECT 1 AS x FROM work_meta WHERE key=?", REPAIR_MARKER));
+  assert.equal(w.rows("SELECT * FROM item_run WHERE created_at>?", w.now).length, 0);
+  assert.deepEqual(w.binder.repair(), { phantom: 0, ended: 0, already: true });
+  assert.equal(w.rows().length, 3);
 });

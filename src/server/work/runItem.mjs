@@ -24,6 +24,11 @@ export const SQL = Object.freeze({
   refreshRun: "UPDATE item_run SET status=?, started_at=COALESCE(started_at,?), model=COALESCE(?,model), session_id=COALESCE(?,session_id), branch=COALESCE(?,branch) WHERE job_id=? AND status IN ('queued','running')",
   // the model a live run first turns out to run on (the activity poller stamps it on the record once the child has answered): only a row that has none yet
   learnModel: "UPDATE item_run SET model=? WHERE job_id=? AND model IS NULL AND status IN ('queued','running')",
+  // a row the sweep marked lost only because its record was gone, for a record that is live again (a rolled-back launch the same id retried; a crash between the rollback and the unbind)
+  reviveRun: "UPDATE item_run SET status=?, ended_at=NULL, end_reason=NULL, started_at=COALESCE(started_at,?), model=COALESCE(?,model), session_id=COALESCE(?,session_id), branch=COALESCE(?,branch) WHERE job_id=? AND status='lost' AND end_reason='record-gone'",
+  // a launch the box took back (rolled back, cancelled while queued) was never a run: only a live row goes
+  deleteLiveRun: "DELETE FROM item_run WHERE job_id=? AND status IN ('queued','running')",
+  unlinkJob: "DELETE FROM item_link WHERE item_id=? AND kind='job' AND ref=?",
   endRun: "UPDATE item_run SET status=?, ended_at=?, end_reason=?, model=COALESCE(?,model), code_version=? WHERE job_id=? AND status IN ('queued','running')",
   liveRuns: "SELECT job_id, status, project_slug, model FROM item_run WHERE status IN ('queued','running')",
   liveRunOnItem: "SELECT 1 AS x FROM item_run WHERE item_id=? AND status IN ('queued','running') LIMIT 1",
@@ -44,7 +49,16 @@ export const BACKFILL_SQL = Object.freeze({
   insertRun: "INSERT OR IGNORE INTO item_run(job_id,item_id,project_slug,kind,how,agent,agent_name,model,title,branch,directory,session_id,parent_session_id,routine_id,run_id,status,created_at,started_at,ended_at,end_reason) VALUES (?,?,?,?,'backfill',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 });
 
+/** The one-time repair of what the first backfill wrote (tracker #149): whole-table reads of the run table, once at boot, like the backfill's own. */
+export const REPAIR_SQL = Object.freeze({
+  phantoms: "SELECT job_id, item_id FROM item_run WHERE how='backfill' AND status='lost' AND started_at IS NULL AND ended_at IS NULL",
+  deletePhantom: "DELETE FROM item_run WHERE job_id=? AND how='backfill' AND status='lost' AND started_at IS NULL AND ended_at IS NULL",
+  lostGone: "SELECT job_id, item_id FROM item_run WHERE status='lost' AND end_reason='record-gone'",
+  endLost: "UPDATE item_run SET status=?, ended_at=?, end_reason=NULL WHERE job_id=? AND status='lost' AND end_reason='record-gone'",
+});
+
 export const BACKFILL_MARKER = "item_run_backfill";
+export const REPAIR_MARKER = "item_run_repair_1";
 export const PENDING_LOG_AFTER_MS = 10 * 60_000;
 const SWEEP_BIND_MAX = 20;
 const ACTOR = Object.freeze({ kind: "system", id: "runs" });
@@ -61,6 +75,12 @@ const liveStatusOf = (job) => (job?.status === "queued" ? "queued" : "running");
  * `null`: a record that isn't a delegate launch says nothing. (A named model is `requestedModel`, set only by a caller that named one.)
  */
 const autoRoutedOf = (job) => (job?.origin !== "delegate" ? null : typeof job.requestedModel === "string" && job.requestedModel.includes("/") ? 0 : 1);
+
+/**
+ * The record a request-bound launch saves before it has a session, a worktree or a title: `request-reserved` and `running`. (A queued launch of
+ * a request keeps `request-reserved` too, but it is a real run waiting for a slot.)
+ */
+const isReservation = (job) => job?.launchState === "request-reserved" && job.status !== "queued";
 
 /** Is this the record of a delegate job the box owns (the only kind that is a run)? Adopted sessions and observed ones are not. */
 const isDelegateRun = (job) => job?.origin === "delegate" && (job.completionOwner ?? "manta") === "manta" && !job.architect;
@@ -185,11 +205,20 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
    * the caller marks the record pending and the sweep binds it later.
    */
   async function bindRun(job, ctx = {}) {
+    // a request's reservation only holds the launch's ids until the real launch is made: it is no run, and the launch binds its own record
+    if (isReservation(job)) return { skip: "not-started" };
     const row = get(SQL.runOfJob, job.id);
     if (row?.item_id) {
       // already bound (a queued run that starts, a resume, a second call): only its facts move
       const status = liveStatusOf(job);
-      seam.tx(() => run(SQL.refreshRun, status, status === "running" ? Number(job.startedAt) || now() : null, jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id), { projects: [row.project_slug] });
+      const startedAt = status === "running" ? Number(job.startedAt) || now() : null;
+      seam.tx(() => {
+        // (a row lost only because its record was gone, for a record that is live again: the run is real after all; an ended or otherwise lost row is history)
+        if (row.status === "lost" && row.end_reason === "record-gone" && !ENDED.has(job.status)) {
+          const revived = run(SQL.reviveRun, status, startedAt, jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id);
+          if (Number(revived.changes) > 0) run(SQL.activate, row.item_id);
+        } else run(SQL.refreshRun, status, startedAt, jobModelOf(job), job.childSessionID ?? null, job.branch ?? null, job.id);
+      }, { projects: [row.project_slug] });
       return { item: stampOf(row.item_id, row.how) };
     }
     const p = await plan(job, ctx);
@@ -246,7 +275,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     let bound = 0;
     for (const job of records) {
       if (bound >= SWEEP_BIND_MAX) break;
-      if (job.item || job.itemSkip || ENDED.has(job.status) || job.status === "paused" || !isDelegateRun(job)) continue;
+      if (job.item || job.itemSkip || ENDED.has(job.status) || job.status === "paused" || !isDelegateRun(job) || isReservation(job)) continue;
       if (!job.itemPending && !(Number(job.createdAt) > backfilledAt())) continue;
       if (job.itemPending && now() - (job.itemPendingAt ?? now()) > PENDING_LOG_AFTER_MS && !loggedPending.has(job.id)) {
         loggedPending.add(job.id);
@@ -281,9 +310,27 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
   }
 
   /**
-   * Once (marker `work_meta.item_run_backfill`): one row, `how = backfill`, for every launched or ended dispatch and every job link. Facts come from
-   * the job record when it is still kept (`records`), else from the item's own `work-started` / `work-ended` events. A job with no item is not
-   * backfilled, and neither is a dispatch that has not launched (it is not a run yet).
+   * A launch the box took back (proven not admitted and rolled back, or a queued one cancelled) was never a run: its live row and job link go and R6
+   * applies to its item. An ended row is history and stays. The run that is retried under the same job id binds a fresh row.
+   */
+  function unbindRun(jobId) {
+    const row = get(SQL.runOfJob, jobId);
+    if (!row || !(row.status === "queued" || row.status === "running")) return { removed: false };
+    return seam.tx(() => {
+      if (Number(run(SQL.deleteLiveRun, jobId).changes) === 0) return { removed: false };
+      if (row.item_id) {
+        run(SQL.unlinkJob, row.item_id, jobId);
+        settleItem(row.item_id);
+      }
+      return { removed: true };
+    }, { projects: [row.project_slug] });
+  }
+
+  /**
+   * Once (marker `work_meta.item_run_backfill`): one row, `how = backfill`, for every launched or ended dispatch and every job link that is PROVEN to
+   * have started: its record is still kept, or its item has a `work-started` event naming the job. Facts come from the record, else from the item's
+   * own `work-started` / `work-ended` events, and times are only ones they carry (never a dispatch's scheduling time, never the backfill's own
+   * clock). A job with no item is not backfilled, and neither is a dispatch that has not launched (it is not a run yet).
    */
   function backfill(records) {
     if (get(SQL.metaOf, BACKFILL_MARKER)) return { rows: 0, already: true };
@@ -293,7 +340,7 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     for (const l of all(BACKFILL_SQL.jobLinks)) if (!candidates.has(l.job_id)) candidates.set(l.job_id, { itemId: l.item_id, kind: "task", dispatch: null });
     const eventsOf = new Map();
     const events = (itemId) => {
-      if (!eventsOf.has(itemId)) eventsOf.set(itemId, all(BACKFILL_SQL.itemEvents, itemId).map((e) => ({ kind: e.kind, at: e.at, data: JSON.parse(e.data) })));
+      if (!eventsOf.has(itemId)) eventsOf.set(itemId, workEventsOf(itemId));
       return eventsOf.get(itemId);
     };
     const at = now();
@@ -306,12 +353,13 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
         const own = events(c.itemId).filter((e) => e.data?.jobId === jobId);
         const started = own.find((e) => e.kind === "work-started");
         const ended = own.find((e) => e.kind === "work-ended");
+        const createdAt = Number(job?.createdAt) || Number(job?.startedAt) || started?.at || null;
+        if (!createdAt) continue; // nothing says it ever started
         let status;
         if (job) status = ENDED.has(job.status) ? job.status : job.status === "queued" ? "queued" : "running";
         else if (ended && ENDED.has(ended.data.status)) status = ended.data.status;
         else status = "lost";
         const doneAt = job ? (ENDED.has(job.status) ? Number(job.finishedAt) || null : null) : ended?.at ?? null;
-        const createdAt = Number(job?.createdAt) || started?.at || c.dispatch?.next_at || at;
         const result = run(BACKFILL_SQL.insertRun, jobId, c.itemId, item.project_slug, job?.routine ? "routine" : c.kind,
           job?.agent ?? c.dispatch?.handler ?? started?.data.agent ?? null, job?.agentName ?? null, job ? jobModelOf(job) : started?.data.model ?? ended?.data.model ?? null,
           oneLine(job?.title || job?.name || item.title, 200), job?.branch ?? null, job?.parentDirectory ?? null, job?.childSessionID ?? null, job?.parentSessionID ?? null, job?.routine?.routineId ?? null, job?.routine?.runId ?? null,
@@ -325,6 +373,37 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
   }
 
   /**
+   * Once (marker `work_meta.item_run_repair_1`), for a box whose first backfill wrote what it could not prove (tracker #149): the rows of launches that
+   * never started go (`phantom`; the job links and item events they were built from stay), and a lost row whose item has a `work-ended` event for its
+   * job id takes the status and end time of that event (`ended`). R6 applies to every item touched. A second boot does nothing.
+   */
+  function repair() {
+    if (get(SQL.metaOf, REPAIR_MARKER)) return { phantom: 0, ended: 0, already: true };
+    const at = now();
+    let phantom = 0;
+    let ended = 0;
+    seam.tx(() => {
+      const touched = new Set();
+      for (const r of all(REPAIR_SQL.phantoms)) {
+        phantom += Number(run(REPAIR_SQL.deletePhantom, r.job_id).changes);
+        touched.add(r.item_id);
+      }
+      for (const r of all(REPAIR_SQL.lostGone)) {
+        const end = workEventsOf(r.item_id).find((e) => e.kind === "work-ended" && e.data?.jobId === r.job_id && ENDED.has(e.data.status));
+        if (!end) continue;
+        ended += Number(run(REPAIR_SQL.endLost, end.data.status, end.at, r.job_id).changes);
+        touched.add(r.item_id);
+      }
+      for (const itemId of touched) if (itemId) settleItem(itemId);
+      run(SQL.setMeta, REPAIR_MARKER, String(at), at);
+    });
+    return { phantom, ended, already: false };
+  }
+
+  /** An item's `work-started` / `work-ended` events, parsed. */
+  const workEventsOf = (itemId) => all(BACKFILL_SQL.itemEvents, itemId).map((e) => ({ kind: e.kind, at: e.at, data: JSON.parse(e.data) }));
+
+  /**
    * The runs that ended since `since` and left commits on their own branch, as the PR artifacts read them (`pullArtifacts.endedRuns`): one bounded
    * read of `item_run_ended_at`, never the job store. `code_version` is only set when the head moved off its base, so it stands for both.
    */
@@ -335,5 +414,5 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     }));
   }
 
-  return { bindRun, runEnded, sweep, backfill, plan, endedRuns };
+  return { bindRun, unbindRun, runEnded, sweep, backfill, repair, plan, endedRuns };
 }
