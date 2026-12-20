@@ -72,36 +72,41 @@ export async function ensureScratchLink({
 }
 
 /**
- * Runs `ensureScratchLink` now and every ten minutes, logging a line only when the outcome changes (a box whose volume is gone would
- * otherwise repeat the same line all day). The timer never keeps the process alive. Returns a stop function.
+ * One checker for the whole server: `ensureScratchLink` plus the log line (only when the outcome changes: a box whose volume is gone would
+ * otherwise repeat the same line all day, and a real folder would be reported at every job launch). The keeper's timer and every job launch
+ * share it, so they share the "last outcome" and the line is written once. Asks that arrive while a pass runs join it. Never throws.
  */
-export function startScratchLinkKeeper(opts = {}) {
+export function createScratchLinkChecker(opts = {}) {
   const log = opts.log ?? ((m) => console.warn(m));
   const linkPath = opts.linkPath ?? SCRATCH_LINK_PATH;
   let last = null;
-  let running = false;
-  const tick = async () => {
-    if (running) return;
-    running = true;
-    try {
-      const r = await ensureScratchLink(opts);
-      const key = `${r.status}:${r.error ?? ""}`;
-      if (key !== last && !["ok", "no-record"].includes(r.status)) {
-        log(
-          r.status === "linked"
-            ? `[scratch-link] ${linkPath} was gone: linked it to the data volume again`
-            : r.status === "real-folder"
-              ? `[scratch-link] ${linkPath} is a real folder on the root disk, not a link to the data volume: re-link it once by hand while no job runs`
-              : `[scratch-link] ${linkPath}: ${r.status}${r.error ? ` (${r.error})` : ""}`,
-        );
-      }
-      last = key;
-    } finally {
-      running = false;
+  let inFlight = null;
+  const pass = async () => {
+    const r = await ensureScratchLink(opts);
+    const key = `${r.status}:${r.error ?? ""}`;
+    if (key !== last && !["ok", "no-record"].includes(r.status)) {
+      log(
+        r.status === "linked"
+          ? `[scratch-link] ${linkPath} was gone: linked it to the data volume again`
+          : r.status === "real-folder"
+            ? `[scratch-link] ${linkPath} is a real folder on the root disk, not a link to the data volume: re-link it once by hand while no job runs`
+            : `[scratch-link] ${linkPath}: ${r.status}${r.error ? ` (${r.error})` : ""}`,
+      );
     }
+    last = key;
+    return r;
   };
-  void tick();
-  const timer = setInterval(() => void tick(), opts.everyMs ?? EVERY_MS);
+  return () => (inFlight ??= pass().finally(() => { inFlight = null; }));
+}
+
+/**
+ * Runs the checker now and every ten minutes. The timer never keeps the process alive. Pass `check` (from `createScratchLinkChecker`) to
+ * share one with the job launches. Returns a stop function.
+ */
+export function startScratchLinkKeeper(opts = {}) {
+  const check = opts.check ?? createScratchLinkChecker(opts);
+  void check();
+  const timer = setInterval(() => void check(), opts.everyMs ?? EVERY_MS);
   timer.unref();
   return () => clearInterval(timer);
 }

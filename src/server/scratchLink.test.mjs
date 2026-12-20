@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, readdir, lstat, readlink, symlink, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureScratchLink, startScratchLinkKeeper } from "./scratchLink.mjs";
+import { ensureScratchLink, createScratchLinkChecker, startScratchLinkKeeper } from "./scratchLink.mjs";
 
 // Every test builds its own little world in a temp dir: `root-tmp` stands in for the root disk's /tmp, `volume/opencode-tmp` for the
 // data volume's folder, `record` for the state file. Real files, no mocks.
@@ -130,5 +130,28 @@ test("the keeper says once that /tmp/opencode is a real folder, and once when it
   assert.equal(lines.length, 1, lines.join("\n"));
   assert.match(lines[0], /linked it to the data volume again/);
   assert.equal(await readlink(w.link), w.target);
+  await rm(w.base, { recursive: true, force: true });
+});
+
+test("a checker shared by the keeper and a job launch says a real folder once, however many times either asks; concurrent asks share one pass", async () => {
+  const w = await world();
+  await w.remember();
+  await mkdir(w.link);
+  const lines = [];
+  const check = createScratchLinkChecker({ ...w.opts(), log: (m) => lines.push(m) });
+  const [a, b] = await Promise.all([check(), check()]);
+  assert.equal(a.status, "real-folder");
+  assert.equal(b, a, "the second ask joined the pass already running");
+  assert.equal((await check()).status, "real-folder");
+  assert.equal(lines.length, 1, lines.join("\n"));
+  assert.match(lines[0], /real folder/);
+  assert.equal(await isLink(w.link), false, "the real folder is left as it is");
+
+  // a job launch finds the link deleted: it is back when the check returns, before anything could write there
+  await rm(w.link, { recursive: true });
+  assert.equal((await check()).status, "linked");
+  assert.equal(await readlink(w.link), w.target);
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /linked it to the data volume again/);
   await rm(w.base, { recursive: true, force: true });
 });

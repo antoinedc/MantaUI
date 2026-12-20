@@ -1124,6 +1124,34 @@ export async function listActiveSessionIds() {
   return Object.keys(await readActive());
 }
 
+// opencode keeps one "location" per folder it has opened (its services, and an MCP server process per configured MCP server, whose
+// working folder is that folder) until the location is evicted or opencode restarts. Evicting is the V2 form of V1's instance dispose:
+// `DELETE /api/debug/location?location[directory]=<dir>` ("Dispose the requested location's cached services so its next use boots
+// them fresh"; confirmed on 2.0.30: 204, stops that folder's MCP processes, touches no other folder). Not in the typed client's
+// stable surface, so it goes through `ocFetch` like the other raw calls.
+const locationQuery = (directory) => `location%5Bdirectory%5D=${encodeURIComponent(directory)}`;
+
+/** Every folder opencode currently holds a location for (`GET /api/debug/location`). Throws on failure. @returns {Promise<string[]>} */
+export async function listLoadedLocations({ signal } = {}) {
+  const res = await ocFetch(apiUrl("/api/debug/location"), { method: "GET", headers: { accept: "application/json" }, signal });
+  if (!res.ok) throw statusError("listLoadedLocations", { status: res.status, text: await res.text(), headers: res.headers });
+  const body = await res.json();
+  if (!Array.isArray(body)) throw new Error("opencode listLoadedLocations: unexpected answer (not a list)");
+  return body.map((l) => l?.directory).filter((d) => typeof d === "string" && d !== "");
+}
+
+/**
+ * Evict one folder's location: its services stop (its MCP processes exit) and it boots fresh on next use. Only that folder is
+ * touched. Throws on failure; a folder opencode holds no location for is not an error.
+ * @param {string} directory absolute folder
+ */
+export async function disposeLocation(directory, { signal } = {}) {
+  if (typeof directory !== "string" || !path.isAbsolute(directory)) throw new Error("disposeLocation needs an absolute directory");
+  const res = await ocFetch(apiUrl(`/api/debug/location?${locationQuery(directory)}`), { method: "DELETE", headers: { accept: "application/json" }, signal });
+  if (!res.ok) throw statusError("disposeLocation", { status: res.status, text: await res.text(), headers: res.headers });
+  await res.text();
+}
+
 /**
  * A running shell's output from `cursor` on (V2 pushes no per-chunk event):
  * `GET /api/shell/{id}/output?cursor=N` → only the bytes after N.
