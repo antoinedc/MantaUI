@@ -135,6 +135,16 @@ function mountWith(over: { cards?: BackgroundCard[]; messages?: OpencodeMessage[
 }
 const useStoreProjects = () => [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 0, name: "Manta", opencodeSessionId: "s1" }], attached: false }];
 
+/** Press the n-th chip and let the panel it opens read. */
+const pressChip = async (n = 0) => {
+  press(qa(".wm-st")[n]);
+  await settle();
+};
+/** Press the panel's first action button (Open session) and let it answer. */
+const pressOpenSession = async (panel: HTMLElement) => {
+  press(panel.querySelector<HTMLElement>(".wm-acts button")!);
+  await h!.flush();
+};
 const taskPanel = () => q('dialog[data-testid="wm-task-panel"]') as HTMLDialogElement;
 const jobPanel = () => q('dialog[data-testid="wm-job-panel"]') as HTMLDialogElement;
 const facts = (d: HTMLElement) => [...d.querySelectorAll(".wm-kv-row")].map((r) => r.textContent);
@@ -167,8 +177,7 @@ describe("status lines replace the run cards ", () => {
     await openAsProject("envie");
     mountWith();
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(shown).toMatchObject({ item: "itm_53", number: 53, project: "envie", run: { jobId: "1a2b3c4d", canOpen: true, agentName: "Dev" } });
     expect(taskPanel().querySelector("h1")!.textContent).toBe("#53 Fix the table");
     expect(facts(taskPanel())).toContain("WhoDev");
@@ -179,10 +188,8 @@ describe("status lines replace the run cards ", () => {
     await openAsProject("envie");
     mountWith();
     await settle();
-    press(q(".wm-st"));
-    await settle();
-    press(taskPanel().querySelector<HTMLElement>(".wm-acts button")!);
-    await h!.flush();
+    await pressChip();
+    await pressOpenSession(taskPanel());
     expect(mock.api.calls.delegateOpenSession).toEqual([[{ jobId: "1a2b3c4d" }]]);
   });
 
@@ -192,8 +199,7 @@ describe("status lines replace the run cards ", () => {
     // the task's live run is on Sonnet (`work:item`'s now); the chip's own run, an older one that is no longer live, ran on Opus
     mountWith({ job: job({ modelUsed: "anthropic/claude-opus-5-5", model: "anthropic/claude-opus-5-5", requestedModel: "anthropic/claude-opus-5-5" }) });
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(facts(taskPanel())).toContain("ModelOpus 5.5");
     expect(taskPanel().querySelector(".wm-acts button small")!.textContent).toBe("The transcript of the run that did it, read-only.");
   });
@@ -203,8 +209,7 @@ describe("status lines replace the run cards ", () => {
     await openAsProject("envie");
     mountWith({ cards: [card({ kind: "starting" })] });
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(taskPanel().hasAttribute("open")).toBe(true);
     expect([...taskPanel().querySelectorAll(".wm-acts button")].map((b) => b.firstChild!.textContent)).toEqual(["Show where it started"]);
   });
@@ -214,8 +219,7 @@ describe("status lines replace the run cards ", () => {
     await openAsProject("envie");
     mountWith();
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(taskPanel().hasAttribute("open")).toBe(false);
     const p = jobPanel();
     expect(p.hasAttribute("open")).toBe(true);
@@ -233,15 +237,13 @@ describe("status lines replace the run cards ", () => {
     await openAsProject("envie");
     mountWith({ job: job({ model: "anthropic/claude-sonnet-5-5", requestedModel: "anthropic/claude-sonnet-5-5" }) });
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(facts(jobPanel())).toContain("ModelSonnet 5.5");
     act(() => jobPanel().close());
     h!.unmount();
     mountWith({ job: job({ modelUsed: null }), cards: [card()] });
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(facts(jobPanel()).some((f) => f!.startsWith("Model"))).toBe(false);
   });
 
@@ -251,8 +253,7 @@ describe("status lines replace the run cards ", () => {
     const view = { rev: { epoch: 1, n: 1 }, asOf: T0, state: "working", headline: "Editing the table", headlineSource: "model", steps: { done: 1, total: 3, current: "Write the test", source: "checklist", planRevision: 1, grewAt: null, items: [{ text: "Read the code", status: "done" }, { text: "Write the test", status: "current" }, { text: "Fix it", status: "pending" }] }, bar: null, live: null, startedAt: T0, endedAt: null, lastProgressAt: null, ceilingAt: null, milestones: [], files: null, usage: null, model: null };
     mountWith({ job: job({ view } as never) });
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(jobPanel().querySelector(".wm-sb h2")!.textContent).toBe("Steps · 1 of 3");
     expect([...jobPanel().querySelectorAll(".wm-sb .wm-t")].map((e) => e.textContent)).toEqual(["Read the code", "Write the test", "Fix it"]);
     expect([...jobPanel().querySelectorAll(".wm-sb .wm-logo")].map((e) => e.getAttribute("data-state"))).toEqual(["ok", "run", "queued"]);
@@ -264,10 +265,8 @@ describe("status lines replace the run cards ", () => {
     await openAsProject("envie");
     mountWith();
     await settle();
-    press(q(".wm-st"));
-    await settle();
-    press(jobPanel().querySelector<HTMLElement>(".wm-acts button")!);
-    await h!.flush();
+    await pressChip();
+    await pressOpenSession(jobPanel());
     expect(jobPanel().querySelector('[role="alert"]')!.textContent).toBe("The window is gone");
     expect(jobPanel().hasAttribute("open")).toBe(true);
   });
@@ -282,13 +281,10 @@ describe("status lines replace the run cards ", () => {
     mountWith();
     useStore.setState({ activateWindow: activateWindow as never });
     await settle();
-    press(q(".wm-st"));
-    await settle();
-    press(jobPanel().querySelector<HTMLElement>(".wm-acts button")!);
-    await h!.flush();
+    await pressChip();
+    await pressOpenSession(jobPanel());
     expect(jobPanel().hasAttribute("open")).toBe(false);
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(jobPanel().hasAttribute("open")).toBe(true);
     act(() => jobPanel().close()); // what Esc and a click outside do to a native modal: a `close` event
     await settle();
@@ -303,15 +299,12 @@ describe("status lines replace the run cards ", () => {
     await openAsProject("envie");
     mountWith({ cards: [card({ key: "a", jobId: "1a2b3c4d" }), card({ key: "b", jobId: "2b3c4d5e", name: "second-job" })] });
     await settle();
-    press(qa(".wm-st")[0]);
-    await settle();
-    press(jobPanel().querySelector<HTMLElement>(".wm-acts button")!);
-    await h!.flush();
+    await pressChip(0);
+    await pressOpenSession(jobPanel());
     expect(jobPanel().querySelector('[role="alert"]')!.textContent).toBe("The window is gone");
     act(() => jobPanel().close());
     await settle();
-    press(qa(".wm-st")[1]);
-    await settle();
+    await pressChip(1);
     expect(jobPanel().querySelector("h1")!.textContent).toBe("second-job");
     expect(jobPanel().querySelector(".wm-acts button")).not.toBeNull();
     expect(jobPanel().querySelector('[role="alert"]')).toBeNull();
@@ -322,8 +315,7 @@ describe("status lines replace the run cards ", () => {
     await openAsProject("envie");
     mountWith({ cards: [card({ kind: "starting" })], job: job({ status: "queued", launchState: "starting" }) });
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(jobPanel().querySelector(".wm-pill")!.textContent).toBe("Starting");
     expect(jobPanel().querySelector(".wm-acts")).toBeNull();
     act(() => useStore.setState({ jobs: { ses_c1: job({ status: "running" }) } }));
@@ -376,8 +368,7 @@ describe("a finished task is a status line ", () => {
     await settle();
     expect(q('[data-testid="background-result-card"], [data-testid="chat-task-card"]')).toBeNull();
     expect(q(".wm-st-text")!.textContent).toBe("Fix the table · done");
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     const p = jobPanel();
     expect(p.querySelector(".wm-pill")!.textContent).toBe("Done");
     expect(facts(p)).toEqual(["WhoDev", "ModelSonnet 5.5 (auto)", "Ran for1 min"]);
@@ -391,8 +382,7 @@ describe("a finished task is a status line ", () => {
     await openAsProject("envie");
     mountWith({ cards: [], messages: convo([result()]), job: job({ status: "done" }) });
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     const labels = [...taskPanel().querySelectorAll("dt, h2")].map((e) => e.textContent);
     expect(labels.filter((l) => l === "Result")).toHaveLength(1);
     expect(labels).toContain("This run");
@@ -403,8 +393,7 @@ describe("a finished task is a status line ", () => {
     await openAsProject("envie");
     mountWith({ cards: [], messages: convo([result()]), job: job({ status: "done" }) });
     await settle();
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(taskPanel().querySelector('[data-testid="background-result-text"]')!.textContent).toContain("The table now keeps its header row.");
     expect(jobPanel().hasAttribute("open")).toBe(false);
   });
@@ -428,8 +417,7 @@ describe("a finished task is a status line ", () => {
     mountWith({ job: job({ status: "failed", error: "Timed out", finishedAt: T0 + 120_000 }) });
     await settle();
     expect(q(".wm-st-text")!.textContent).toBe("Fix the table · running");
-    press(q(".wm-st"));
-    await settle();
+    await pressChip();
     expect(jobPanel().querySelector(".wm-pill")!.textContent).toBe("Failed");
     expect(jobPanel().querySelector('[data-testid="background-failure"]')!.textContent).toBe("Timed out");
   });
