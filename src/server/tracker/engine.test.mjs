@@ -235,6 +235,95 @@ test("a lead's settling always carries a reason, and stays inside its own projec
   assert.deepEqual([w.engine.item(mine).state, w.engine.item(other).state], ["open", "open"]);
 });
 
+const P2 = "proj-2";
+const twoProjects = { projectChoices: async () => [{ slug: P, name: "One" }, { slug: P2, name: "Two" }] };
+const leadOfBox = { ...lead, project: "box-1" }; // Manta in its own conversation: a project of no folder of its own
+
+test("the lead files into any project by id, from its own conversation or a chat of another project; a task or a routine run only into its own; an id the box doesn't know is refused", async (t) => {
+  const w = world(t, twoProjects);
+  for (const caller of [leadOfBox, lead]) {
+    const r = await w.engine.file(caller, { title: `From ${caller.project}`, why: "the user asked for it", project: P2 });
+    assert.deepEqual({ project: r.item.project, filer: r.item.filer }, { project: P2, filer: { kind: "agent", id: "manta" } });
+  }
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item WHERE project_slug=?", P2).n, 2);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item WHERE project_slug=?", "box-1").n, 0, "nothing landed in the lead's own project");
+  // with no project named it is the caller's own, as before
+  assert.equal((await w.engine.file(leadOfBox, { title: "No project named", why: "w" })).item.project, "box-1");
+  // a mistyped id makes no project: nothing stored, nothing set up
+  await rejects(w.engine.file(leadOfBox, { title: "Typo", why: "w", project: "proj-3" }), "INVALID", /No project with the id "proj-3" on this box/);
+  assert.deepEqual([sql(w, "SELECT COUNT(*) AS n FROM item WHERE project_slug='proj-3'").n, sql(w, "SELECT COUNT(*) AS n FROM label WHERE project_slug='proj-3'").n], [0, 0]);
+  // a task and a routine run keep to their own project
+  await rejects(w.engine.file(filer("a"), { title: "Elsewhere", why: "w", project: P2 }), "NOT_ALLOWED", /own project only/);
+  await rejects(w.engine.file(routine("run-1"), { title: "Elsewhere", why: "w", project: P2 }), "NOT_ALLOWED", /own project only/);
+  await rejects(w.engine.file(dutyOf("x", "y"), { title: "Elsewhere", why: "w", project: P2 }), "NOT_ALLOWED", /own project only/);
+});
+
+test("a move keeps the item's id, events and links, renumbers it in the target project and records where it came from; the lead can move an item of any project by its id", async (t) => {
+  const w = world(t, twoProjects);
+  await w.engine.file(you, { title: "Already in the target", why: "w", project: P2 }); // the target's #1
+  const id = await idOf(w, "Wrong place", filer("author"));
+  await w.engine.comment(you, { item: id, text: "seen on a Friday" });
+  await w.engine.label(you, { item: id, add: ["L1"], note: "start" });
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item_link WHERE item_id=?", id).n, 1, "the filer's task is linked");
+  const before = events(w, id).length;
+  // a lead of ANOTHER project reaches the item by its id; a #number is read in the lead's own project
+  await rejects(w.engine.set(leadOfBox, { item: "#1", project: P2 }), "NOT_FOUND");
+  const r = await w.engine.set(leadOfBox, { item: id, project: P2 });
+  assert.deepEqual({ id: r.item.id, project: r.item.project, number: r.item.number, movedFrom: r.movedFrom }, { id, project: P2, number: 2, movedFrom: { project: P, number: 1 } });
+  // history kept, and one moved event says where it came from, who moved it and what happened to the open step
+  assert.ok(events(w, id).length > before);
+  assert.deepEqual(events(w, id, "commented").map((e) => JSON.parse(e.data).text), ["seen on a Friday"]);
+  assert.equal(events(w, id, "created").length, 1);
+  const moved = events(w, id, "moved");
+  assert.equal(moved.length, 1);
+  assert.deepEqual(JSON.parse(moved[0].data), { from: { project: P, number: 1 }, project: P2, number: 2, carried: ["L1"], dropped: [] });
+  assert.deepEqual(JSON.parse(moved[0].actor), { kind: "lead", id: "manta", principal: "build" });
+  assert.deepEqual([...new Set(events(w, id).map((e) => e.project_slug))], [P2], "the history follows the item");
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item_link WHERE item_id=?", id).n, 1, "its links are kept");
+  // the step: closed in the old project, open again in the new one with a launch of its own
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L1"]);
+  assert.equal(sql(w, "SELECT l.project_slug AS p FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.item_id=? AND il.removed_at IS NULL", id).p, P2);
+  assert.deepEqual(w.engine.dispatchRows(id).map((d) => d.state).sort(), ["ended", "waiting"]);
+  assert.equal(sql(w, "SELECT l.project_slug AS p FROM dispatch d JOIN label l ON l.id=d.label_id WHERE d.item_id=? AND d.state='waiting'", id).p, P2);
+  // the target has the next number, and the source's #1 is free
+  assert.equal((await w.engine.read(you, { project: P })).items.length, 0);
+  assert.deepEqual((await w.engine.read(you, { project: P2 })).items.map((i) => i.number).sort(), [1, 2]);
+});
+
+test("a move to a project with no step of that name closes the step, says so, and leaves the item for the sorter; the project's own lead moves by #number", async (t) => {
+  const w = world(t, { ...twoProjects, capabilities: async (project) => (project === P ? teamFor(SETUP) : []) }); // the second project's team declares nothing
+  const id = await idOf(w, "Wrong place", you);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "start" });
+  await w.engine.set(you, { item: id, priority: "high" });
+  const r = await w.engine.set(lead, { item: "#1", project: P2 }); // the lead's own project is P: #1 is this item
+  assert.equal(r.item.project, P2);
+  assert.deepEqual(JSON.parse(events(w, id, "moved")[0].data).dropped, ["L1"]);
+  assert.deepEqual(JSON.parse(events(w, id, "moved")[0].data).carried, []);
+  assert.deepEqual(w.engine.item(id).labels, [], "no step is open in the new project");
+  assert.ok(sql(w, "SELECT sort_due_at FROM item WHERE id=?", id).sort_due_at, "the sorter is due to look at it");
+  assert.deepEqual(w.engine.dispatchRows(id).map((d) => d.state), ["ended"], "no launch is left in the old project");
+});
+
+test("a move is refused for a caller that may not, into the same project, into an unknown one, onto an open twin and while a task works on the item; the item is unchanged", async (t) => {
+  const { w, id } = await itemBuilding(t, twoProjects);
+  const unchanged = () => assert.deepEqual([w.engine.item(id).project, w.engine.item(id).number], [P, 1]);
+  await rejects(w.engine.set(filer("a"), { item: id, project: P2 }), "NOT_ALLOWED", /Only the user or Manta can place or move an item to a project/);
+  await rejects(w.engine.set({ ...dutyOf(id, labelId(w, "L3")) }, { item: id, project: P2 }), "NOT_ALLOWED");
+  await rejects(w.engine.set(lead, { item: id, project: P2 }), "INVALID", /A task is working on #1 right now/); // L3's handler has started
+  await rejects(w.engine.set(you, { item: id, project: P2 }), "INVALID", /A task is working on #1 right now/);
+  unchanged();
+  w.jobs.get(w.launches[0].ids.jobId).status = "done";
+  await w.engine.jobEnded(endJob(w, w.launches[0]));
+  await rejects(w.engine.set(lead, { item: id, project: P }), "INVALID", /already in that project/);
+  await rejects(w.engine.set(lead, { item: id, project: "proj-3" }), "INVALID", /No project with the id "proj-3"/);
+  unchanged();
+  // an open item of the same wording in the target
+  const twin = await w.engine.file(you, { title: "Something is wrong", why: "again", project: P2 });
+  await rejects(w.engine.set(lead, { item: id, project: P2 }), "INVALID", /already has an open item like this one \(#1\)/);
+  await w.engine.set(you, { item: twin.item.id, state: "done" });
+  assert.equal((await w.engine.set(lead, { item: id, project: P2 })).item.number, 2, "with the twin closed it goes, after the twin's number");
+});
+
 test("a session can't close or clear an item it didn't file: another agent's item, a different agent, a routine run, an unplaced item", async (t) => {
   const w = world(t);
   const item = await idOf(w, "Author's item", filer("author"));
@@ -356,15 +445,15 @@ test("re-filing the same thing updates the existing item: one item, a seen-again
   assert.equal((await w.engine.file(routine("run-6"), { title: "Signup is slow", why: "again" })).deduped, false);
 });
 
-test("filing caps: three per job, none per routine run, thirty per project per day", async (t) => {
+test("filing caps: none per task, none per routine run, thirty per project per day", async (t) => {
   const w = world(t);
+  // a task is not limited per task: a fourth and more are filed (it was three before)
   const job = filer("job-1");
-  for (const n of [1, 2, 3]) await w.engine.file(job, { title: `Finding ${n}`, why: "w" });
-  await rejects(w.engine.file(job, { title: "Finding 4", why: "w" }), "FILE_CAP", /already filed 3 items; put the rest in your report/);
-  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 3, "nothing was stored for the refused one");
-  // a routine run is not limited per run: a fourth and more are filed
+  for (const n of [1, 2, 3, 4, 5, 6]) assert.equal((await w.engine.file(job, { title: `Finding ${n}`, why: "w" })).ok, true, `task finding ${n}`);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 6);
+  // a routine run is not limited per run either
   for (const n of [1, 2, 3, 4, 5, 6]) assert.equal((await w.engine.file(routine("run-1"), { title: `Routine finding ${n}`, why: "w" })).ok, true, `routine finding ${n}`);
-  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 9);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 12);
   // thirty a day for the project
   let n = 0;
   while (sql(w, "SELECT COUNT(*) AS c FROM item").c < FILE_CAP_PER_PROJECT_DAY) await w.engine.file(filer(`job-${100 + n}`), { title: `Bulk ${n++}`, why: "w" });

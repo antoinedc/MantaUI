@@ -19,7 +19,7 @@ test("the route passes the bound caller and the tool's own arguments (not the ca
 
 test("a call that is not bound is refused with its sentence; an engine refusal keeps its code and status; anything else is a plain 503", async () => {
   let bound = { refused: "Couldn't verify this call; try again" };
-  const { out, run } = make({ file: async () => { throw new RequestError("FILE_CAP", "already filed 3 items", 429); }, read: async () => { throw new Error("disk is full: /secret/path"); } }, async () => bound);
+  const { out, run } = make({ file: async () => { throw new RequestError("FILE_CAP", "already got 30 new items", 429); }, read: async () => { throw new Error("disk is full: /secret/path"); } }, async () => bound);
   await run("/api/tracker/file", {});
   assert.deepEqual([out.status, out.body.code], [403, "NOT_ALLOWED"]);
   bound = { caller: {} };

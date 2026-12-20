@@ -250,6 +250,31 @@ export const tools: ToolDef[] = [
     },
   },
   {
+    name: "project_remove",
+    description:
+      "Remove a project from the box's project list: it is no longer in the list the box offers (for example in agent_projects). Only Manta, in a chat it leads. " +
+      "This counts as \"delete data\" under the user's autonomy settings: follow the user's setting for it (ask first, tell afterwards or never), as for any other delete. " +
+      "It never deletes the project's folder or its git repository, and the project's tracker items stay stored: move them to another project first with tracker_set if the user wants them there. " +
+      "It is refused while a task is running, queued or paused in that project, and for Manta's own folders (the Box project). " +
+      "A project is listed again by itself if a conversation is opened in its folder later.",
+    input: input({ project: str("The project's id (not its name), e.g. an id from agent_projects or from a tracker item.") }),
+    async execute(args, context) {
+      let res: any;
+      try {
+        res = await call("POST", "/api/agents/project-remove", {
+          sessionID: context.sessionID,
+          messageID: context.messageID,
+          callID: context.callID,
+          project: args.project,
+        });
+      } catch (e: any) {
+        return `Not removed: ${e?.message ?? e}`;
+      }
+      if (res?.ok === true) return `Removed ${res.name} (${res.project}) from the project list. ${res.kept}`;
+      return `Not removed: ${res?.error ?? "the removal was refused"}`;
+    },
+  },
+  {
     name: "agent_start_task",
     description:
       "Start a task in one of your projects from your own conversation. It runs in the background in that project (your own branch if you edit files). " +

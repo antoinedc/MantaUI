@@ -2958,6 +2958,12 @@ const agentsEngine = createAgentsEngine({
     // agent chat tasks: one project by id (its folders), and a READ-ONLY "which project is this folder?" that never registers anything
     get: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
     lookup: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory)) ?? null,
+    // project_remove: takes one project out of the list (nothing else); throws when the registry isn't open yet, so the refusal is never "no such project"
+    remove: async (slug) => {
+      const r = knowledgeEngine.registry;
+      if (!r) throw new Error("the project registry isn't open yet");
+      return r.remove(slug);
+    },
   },
   taskQuestions,
   onReviewed: (jobIds) => withQuestionContext((c) => c.settleReviews(jobIds)), // the user marked finished tasks Done: their decisions are answered (work modes W5b)
@@ -5028,6 +5034,22 @@ const handleRequest = async (req, res) => {
       respondJson(res, 200, await (path === "/api/agents/chat-projects" ? agentsEngine.chatProjects(body) : agentsEngine.chatStart(body)));
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (agent_projects / agent_start_task tools) — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // POST /api/agents/project-remove body {sessionID, messageID, callID, project} → {ok:true, project, name, ...} | {ok:false, error}
+  // Takes a project out of the box's project list, for Manta in a chat it leads. A refusal is HTTP 200 (the tool relays the sentence). Consumer is the `manta` plugin (project_remove).
+  if (path === "/api/agents/project-remove") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respondJson(res, 200, await agentsEngine.projectRemove((await readJsonBody(req)) ?? {}));
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin (project_remove tool) — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;

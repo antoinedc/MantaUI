@@ -45,7 +45,7 @@ const KEYED_BY_NAME = [
   "todo_write", "send_file", "serve_page", "deliver", "media_begin", "media_save", "media_show", "handoff", "notify",
   "routine_create", "routine_update", "routine_report", "agent_start_task", "research_library_save", "request_context", "request_report",
   "delegate", "delegate_list", "delegate_send", "delegate_stop", "delegate_extend",
-  "agent_handoff", "agent_change", "agent_projects", "agent_propose", "agent_read", "agent_trial", "agent_trial_read", "agent_trial_wait", "skills_installed",
+  "agent_handoff", "agent_change", "agent_projects", "agent_propose", "agent_read", "agent_trial", "agent_trial_read", "agent_trial_wait", "skills_installed", "project_remove",
   "topic_start", "topic_suggest", "topic_done", "topic_title",
   "webhook_create", "widget_show",
 ];

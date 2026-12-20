@@ -5,7 +5,8 @@
 //   duty    a job the tracker's dispatcher started, with rights for that one item only
 //   lead    the lead of a chat that is led, on a turn nobody typed (a task's result, a scheduled prompt): the user's own delegate in ITS project
 //           only. It settles that project's items (done / dropped / reopened with a reason, a step closed with a note) as itself, never as "you";
-//           priority, owner, merging, placing and duties stay the sorter's and the user's. On a turn a person typed it is "you".
+//           priority, owner, merging and duties stay the sorter's and the user's. It also files into ANY project and moves or places an item
+//           in ANY project (an item of another project by its id). On a turn a person typed it is "you".
 //   filer   any other job, routine run or agent conversation: it can file, suggest and read; on an item it filed, also close it
 //           and clear its holds (OWN_ITEM_ACTIONS; a duty caller likewise, and it may clear a hold it placed)
 //   sorter  the batch that sorts new items (applied by the box from the model's JSON, not through a tool)
@@ -16,7 +17,7 @@ export const CALLER_KINDS = Object.freeze(["you", "lead", "duty", "filer", "sort
 
 const TABLE = {
   you: ["file", "read", "suggest", "comment", "label-add", "label-remove", "set-priority", "set-owner", "set-state", "set-project", "set-duty", "merge", "drop", "ask", "ask-clear", "undo-settle"],
-  lead: ["file", "read", "suggest", "label-remove", "set-state", "drop"],
+  lead: ["file", "read", "suggest", "label-remove", "set-state", "drop", "set-project"],
   sorter: ["read", "comment", "label-add", "label-remove", "set-priority", "set-owner", "set-state", "merge", "drop", "ask"],
   chaser: ["read", "suggest", "comment", "ask"],
   duty: ["file", "read", "suggest", "comment", "label-remove", "label-next", "ask"],
@@ -42,7 +43,7 @@ export const WHY_NOT = Object.freeze({
   "set-priority": "Priority, owner and state are set by the sorter or the user. Suggest a priority with tracker_suggest",
   "set-owner": "Priority, owner and state are set by the sorter or the user. Suggest it with tracker_suggest",
   "set-state": "Priority, owner and state are set by the sorter or the user. Suggest it with tracker_suggest",
-  "set-project": "Only the user, or Manta on the user's words, can place an item in a project",
+  "set-project": "Only the user or Manta can place or move an item to a project",
   merge: "Only the sorter or the user can merge items",
   drop: "Only the sorter or the user can drop an item",
   ask: "This caller can't ask the user",

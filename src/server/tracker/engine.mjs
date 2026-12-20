@@ -25,7 +25,6 @@ export const HOUR = 3_600_000;
 export const ACTIVE_MS = 24 * HOUR;
 export const UNSORTED_MS = 48 * HOUR;
 export const SORT_DEBOUNCE_MS = 10 * 60_000;
-export const FILE_CAP_PER_JOB = 3;
 export const FILE_CAP_PER_PROJECT_DAY = 30;
 export const LABEL_REPEAT_LIMIT = 3; // the third time the same label would be added on one item, it is held instead
 export const CHASES_BEFORE_STUCK = 2;
@@ -730,6 +729,13 @@ export function createTrackerEngine({
     return { id, number, title, why };
   }
 
+  /** The project is one of the box's registered projects (`projectChoices`); refuses with the sentence to use otherwise. */
+  async function knownProject(project) {
+    let known;
+    try { known = await projectChoices(); } catch (e) { log.warn?.(`[tracker] couldn't read the project list: ${e?.message ?? e}`); fail("UNAVAILABLE", "The tracker couldn't read the box's project list. Try again in a moment", 503); }
+    if (!known.some((p) => p.slug === project)) fail("INVALID", `No project with the id "${oneLine(project, 60)}" on this box. Call agent_projects for the ids`);
+  }
+
   async function file(caller, input = {}) {
     need(caller, "file");
     const title = oneLine(input.title, 400), why = oneLine(input.why, 2000);
@@ -737,7 +743,10 @@ export function createTrackerEngine({
     if (!why || why.length > 500) fail("INVALID", "A why is 1 to 500 characters: what is wrong or wanted, and for whom");
     if (input.suggestPriority != null && !PRIORITY_SET.has(input.suggestPriority)) fail("INVALID", `suggestPriority is one of ${PRIORITIES.join(", ")}`);
     const notBefore = parseNotBefore(input.notBefore);
-    if (input.project != null && caller.kind !== "you" && caller.kind !== "system" && input.project !== caller.project) fail("NOT_ALLOWED", "You can file items in your own project only", 403);
+    // The user, the box and the lead (Manta, in its own conversation or any chat it leads) may file into any project; a task or a routine run only into its own.
+    const elsewhere = input.project != null && input.project !== caller.project;
+    if (elsewhere && caller.kind !== "you" && caller.kind !== "system" && caller.kind !== "lead") fail("NOT_ALLOWED", "You can file items in your own project only", 403);
+    if (elsewhere && caller.kind === "lead") await knownProject(input.project); // a mistyped id must not mint a project of its own
     const project = input.project ?? caller.project ?? null;
     if (project) await ensureProject(project);
     const filerKind = caller.kind === "you" ? "user" : caller.filerKind ?? "agent";
@@ -752,9 +761,6 @@ export function createTrackerEngine({
         if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", existing.id, caller.runId);
         event(existing.id, "seen-again", actor, { title });
         return { ok: true, deduped: true, item: view(itemRow(existing.id)) };
-      }
-      if (caller.capKey && caller.filerKind !== "routine" && Number(get("SELECT COUNT(*) AS n FROM item_event WHERE kind='created' AND json_extract(actor,'$.capKey')=?", caller.capKey).n) >= FILE_CAP_PER_JOB) {
-        fail("FILE_CAP", `This task already filed ${FILE_CAP_PER_JOB} items; put the rest in your report`, 429);
       }
       if (Number(get("SELECT COUNT(*) AS n FROM item i JOIN item_event e ON e.item_id=i.id AND e.kind='created' WHERE COALESCE(i.project_slug,'')=COALESCE(?,'') AND e.at>?", project, now() - 24 * HOUR).n) >= FILE_CAP_PER_PROJECT_DAY) {
         fail("FILE_CAP", `This project already got ${FILE_CAP_PER_PROJECT_DAY} new items in the last day; put the rest in your report`, 429);
@@ -918,6 +924,35 @@ export function createTrackerEngine({
     event(target.id, "project-set", actor, { project });
   }
 
+  /**
+   * Moves an item that is in one project to another (in a transaction). The item keeps its id, its events and its links; it gets the next number of the target project and a
+   * `moved` event that names the old project and number. Its open steps (labels) are rows of the OLD project: each is closed there (a note says why) and, when the target has a
+   * step of the same name, opened again there, so its handler is worked out afresh; a step the target doesn't have is not carried. The item is then due for the sorter. Refused while a task is working on it.
+   */
+  function moveTx(target, project, from, actor, seats) {
+    if (target.project_slug !== from) fail("INVALID", "The item was moved or placed by someone else just now. Read it again");
+    if (target.project_slug === project) fail("INVALID", `#${target.number} is already in that project`);
+    if (get("SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('claimed','launched')", target.id) || get("SELECT 1 AS x FROM item_run WHERE item_id=? AND status IN ('queued','running')", target.id) || handedOver.has(target.id)) {
+      fail("INVALID", `A task is working on #${target.number} right now. Move it when the task has ended`);
+    }
+    const twin = get("SELECT number FROM item WHERE project_slug=? AND dedupe_key=? AND state_category IN ('open','active')", project, target.dedupe_key);
+    if (twin && ["open", "active"].includes(target.state_category)) fail("INVALID", `That project already has an open item like this one (#${twin.number})`);
+    const note = "the item moved to another project";
+    const openNow = openLabels(target.id).map((l) => ({ name: l.name, note: l.note }));
+    for (const l of openLabels(target.id)) removeLabel(itemRow(target.id), labelRow(l.id), actor, { note, seats });
+    const number = Number(get("SELECT COALESCE(MAX(number),0)+1 AS n FROM item WHERE project_slug=?", project).n);
+    const due = isClosed(target) || hidden(target) ? null : now();
+    run("UPDATE item SET project_slug=?, number=?, sort_due_at=? WHERE id=?", project, number, due, target.id);
+    run("UPDATE item_event SET project_slug=? WHERE item_id=?", project, target.id); // the history follows the item: the feed reads events by the item's project
+    const carried = [], dropped = [];
+    for (const l of openNow) {
+      const same = labelsOfProject(project).find((x) => sameName(x.name, l.name));
+      if (same) { addLabel(itemRow(target.id), same, actor, { note: l.note, seats, soft: true }); carried.push(same.name); } else dropped.push(l.name);
+    }
+    event(target.id, "moved", actor, { from: { project: from, number: target.number }, project, number, carried, dropped });
+    return { project: from, number: target.number };
+  }
+
   async function set(caller, input = {}, { expectSeq = null } = {}) {
     const wants = [];
     if (input.priority !== undefined) wants.push("set-priority");
@@ -935,8 +970,12 @@ export function createTrackerEngine({
     // what the caller's kind may not do at all is refused now; what a filer or a handler may do on its own item or hold is decided once the item is read
     const ownOnly = wants.filter((w) => !can(caller.kind, w));
     for (const w of ownOnly) if (!canOnOwnItem(caller.kind, w) || (w === "set-state" && input.state === "open")) deny(caller, w);
-    let target = find(caller, input.item, { input });
+    // `project` names where the item goes, so a #number is the number in the caller's own project; the lead (a chat Manta leads) may reach an item of any project to move it
+    const toProject = input.project ?? null;
+    const reach = toProject != null && caller.kind === "lead" ? { ...caller, kind: "system" } : caller;
+    let target = find(reach, input.item, { input: toProject != null ? { ...input, project: undefined } : input });
     for (const w of ownOnly) if (!ownsFor(caller, target, w)) deny(caller, w);
+    const fromProject = target.project_slug;
     if (input.priority != null && !PRIORITY_SET.has(input.priority)) fail("INVALID", `priority is one of ${PRIORITIES.join(", ")}`);
     if (input.state != null && !["open", "done", "dropped"].includes(input.state)) fail("INVALID", "state is open, done or dropped");
     if (input.state === "dropped" && !oneLine(input.reason, 200)) fail("INVALID", "Dropping an item needs a one-line reason");
@@ -946,11 +985,15 @@ export function createTrackerEngine({
       if (!ASK_REASONS.includes(input.ask.reason) || !oneLine(input.ask.text, 300)) fail("INVALID", `ask is {reason, text}; reason is one of ${MODEL_ASK_REASONS.join(", ")}`);
       askMore = askExtra(input.ask);
     }
-    if (input.project != null) {
-      if (target.project_slug != null) fail("INVALID", "This item is already in a project; items stay in one project for life");
-      await ensureProject(input.project);
+    let moveSeats = null;
+    if (toProject != null) {
+      if (fromProject === toProject) fail("INVALID", `#${target.number} is already in that project`);
+      if (fromProject != null) await knownProject(toProject); // a move to an id the box doesn't know would make a project out of a typo
+      await ensureProject(toProject);
+      if (fromProject != null) moveSeats = await seatsFor(toProject);
     }
-    return transact(() => {
+    let movedFrom = null;
+    const out = transact(() => {
       target = itemRow(target.id);
       // a decision made from facts read earlier (the sorter's answer) is dropped when the item has had an event since
       if (expectSeq != null && lastSeq(target.id) !== expectSeq) throw staleError();
@@ -958,7 +1001,11 @@ export function createTrackerEngine({
       let lapsed = false; // this call's close or merge already reported the user's question as answered by the facts
       // reopening gives "active" when work is under way on it; a request for the state the item already has changes nothing
       const nextState = input.state === undefined ? null : input.state === "open" ? (openLabels(target.id).length || get("SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('claimed','launched')", target.id) ? "active" : "open") : input.state;
-      if (input.project != null) placeTx(target, input.project, actor);
+      if (toProject != null) {
+        if (fromProject == null) placeTx(target, toProject, actor);
+        else movedFrom = moveTx(target, toProject, fromProject, actor, moveSeats);
+        target = itemRow(target.id);
+      }
       if (input.priority !== undefined) {
         run("UPDATE item SET priority=?, sort_due_at=NULL WHERE id=?", input.priority, target.id);
         if ((input.priority ?? null) !== (target.priority ?? null)) event(target.id, "priority-set", actor, { priority: input.priority });
@@ -997,8 +1044,10 @@ export function createTrackerEngine({
         }
         if (closed.length) markNoNextStep(target.id, closed); // the answer closed a round: if it was the item's only label, nothing follows it
       } else if (input.ask) hold(target.id, input.ask.reason, input.ask.text, actor, null, askMore);
-      return { ok: true, item: view(itemRow(target.id)) };
+      return { ok: true, item: view(itemRow(target.id)), ...(movedFrom ? { movedFrom } : {}) };
     });
+    if (movedFrom) wrote({ projects: [movedFrom.project], kick: false }); // the project it left changed too (the write log names only the one it joined)
+    return out;
   }
 
   // ---------------------------------------------------------------------------------------------------------------------------

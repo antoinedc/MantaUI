@@ -288,6 +288,24 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
       const p = (await ensure()).projects[slug];
       return p ? { ...p, aliases: [...p.aliases], paths: [...p.paths] } : null;
     },
+    /**
+     * Takes a project out of the registry (the project list); returns the removed record, or null when there is none with that slug. It touches nothing else:
+     * not the folder, not the repository, not what is stored under the slug (tracker items, notes). The project is registered again, with the same slug, the
+     * next time a folder that resolves to it is identified. A save that fails puts the record back and throws.
+     */
+    async remove(slug) {
+      const d = await ensure();
+      const p = d.projects[slug];
+      if (!p) return null;
+      delete d.projects[slug];
+      try {
+        await persist(`Remove project ${slug}`);
+      } catch (e) {
+        d.projects[slug] = p;
+        throw e;
+      }
+      return { ...p, aliases: [...p.aliases], paths: [...p.paths] };
+    },
     async findById(id) {
       const p = byId(await ensure(), id);
       return p ? { ...p } : null;
