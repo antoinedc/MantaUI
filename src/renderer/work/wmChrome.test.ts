@@ -143,6 +143,16 @@ describe("the top bar: transparent, a drag region, clear of the traffic lights",
     expect(decl(no, "-webkit-app-region")).toBe("no-drag");
   });
 
+  it("everything that opens over the header is no-drag for itself (drag regions ignore stacking: a panel's Expand and Close under the bar's `drag` would take no press)", () => {
+    const rule = chromeRules.find((r) => decl(r, "-webkit-app-region") === "no-drag" && /\bdialog\b/.test(r.selector) && /\[popover\]/.test(r.selector));
+    expect(rule, "a no-drag rule for the overlay surfaces").toBeDefined();
+    const listed = rule!.selector.replace(/^:root :is\(/, "").replace(/\)$/, "").split(/,\s*/);
+    // the native dialog (Sheet, ConfirmDialog, the narrow drawer), the popover attribute (ContextMenu, StatusPill, toasts), the roles of the portalled chat surfaces, the full-window overlays
+    for (const s of ["dialog", "[popover]", '[role="dialog"]', '[role="alertdialog"]', '[role="menu"]', '[role="listbox"]', '[role="tooltip"]', '[aria-modal="true"]', ".manta-artifact-preview", ".manta-palette-overlay"]) {
+      expect(listed, s).toContain(s);
+    }
+  });
+
   it("leaves room for the macOS traffic lights when the sidebar is hidden (wide and narrow)", () => {
     expect(decl(must(shellRules, ".wm-top"), "padding")).toBe("0 32px 0 max(32px, var(--pane-inset-x, 0px))");
     expect(decl(must(shellRules, ".wm-top", "@media (max-width: 760px)"), "padding")).toBe("0 12px 0 max(12px, var(--pane-inset-x, 0px))");

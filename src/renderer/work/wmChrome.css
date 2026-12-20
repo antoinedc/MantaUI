@@ -61,6 +61,12 @@
 /* ---- the top bar: transparent, a drag region, and the page dissolving under it ------------------------------------------------------------------------ */
 /* The bar's empty part drags the window (`.wm-top` says `-webkit-app-region: drag`); what can be pressed or typed in must not: a drag region swallows the mouse, so every control opts out. */
 :root :is(.wm-top, .wm-narrow-bar) :is(button, a, input, select, textarea, summary, [role="button"], .wm-seg) { -webkit-app-region: no-drag; }
+/* Drag regions ignore stacking: whatever opens over the header and has a control in its strip (a side panel's Expand and Close, a menu, a popover, the artifact preview, a dialog) is under the bar's
+   `drag` and the window takes the press for the window manager, so nothing reaches the page. Every surface that opens over the page says `no-drag` for itself: the native <dialog> (Sheet, the
+   confirm and the narrow drawer), a [popover], and the portalled menus, listboxes, tooltips and dialogs of the chat (`Popover.tsx`, `ModelMenu`, `EffortMenu`: their `role`), the artifact preview and
+   the palettes (full-window overlays). A surface with a drag strip of its own (Settings) says `drag` on that strip, which is a descendant and so comes after this. Pinned by wmChrome.test.ts; seen
+   with native clicks by scripts/visual/wm-chrome-overlays-electron.cjs. */
+:root :is(dialog, [popover], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [aria-modal="true"], .manta-artifact-preview, .manta-palette-overlay) { -webkit-app-region: no-drag; }
 
 /* The scroller is the page below the bar, not a layer behind it, so nothing can sit under the bar. What is left to do is the dissolve: the first 8 px past the bar are fully transparent (alpha 0, not a
    dimmed colour: a filled blue button vanishes as completely as grey text, and the wash shows through), then it fades back in on an eased curve over the next 56 px (116 px from the bar's top edge).
