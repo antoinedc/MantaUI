@@ -136,6 +136,65 @@ describe("manta: one event reader per folder", () => {
     assert.deepEqual(seen.b, ["x.b"]);
   });
 
+  test("a reader keeps nothing per event: 200 000 events through a live reader leave the heap where it was", async () => {
+    v8.setFlagsFromString("--expose-gc");
+    const gc = vm.runInNewContext("gc");
+    const EVENTS = 200_000;
+    let delivered = 0;
+    let returned = false;
+    const waiting = []; // the idle stream holds its reader's pending read, as a real stream does: without this the reader would simply be collected
+    // a stream that hands out events as fast as they are asked for, then waits for good, like an idle process-wide stream
+    const iterable = {
+      [Symbol.asyncIterator]: () => ({
+        async next() {
+          if (delivered < EVENTS) return { done: false, value: { type: "x.event", n: delivered } };
+          return new Promise((resolve) => waiting.push(resolve));
+        },
+        async return() {
+          returned = true;
+          return { done: true, value: undefined };
+        },
+      }),
+    };
+    const c = await briefingCopy(4);
+    const collect = async () => {
+      for (let i = 0; i < 3; i++) {
+        gc();
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      return process.memoryUsage().heapUsed;
+    };
+    const before = await collect();
+    await c.installBriefing(
+      { location: { directory: "/work/retention" }, session: { hook: async () => {} }, event: { subscribe: () => iterable } },
+      {},
+      { contextHook: false, onEvent: () => void delivered++ },
+    );
+    for (let i = 0; i < 400 && delivered < EVENTS; i++) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(delivered, EVENTS, "the reader took every event");
+    const after = await collect();
+    assert.ok(after - before < 1024 * 1024, `the reader retained ${((after - before) / 1048576).toFixed(1)} MB over ${EVENTS} events`);
+    assert.equal(returned, false, "and it is still reading");
+    assert.equal(waiting.length, 1, "parked on the idle stream");
+  });
+
+  test("liveReaders counts readers started minus ended: a stopped reader and a finished stream both leave it", async () => {
+    const live = () => globalThis[Symbol.for("manta.event-readers")]?.live ?? 0;
+    const c = await briefingCopy(5);
+    const base = live();
+    const s1 = fakeStream();
+    await c.installBriefing(ctxFor("/work/count", s1), {}, { contextHook: false });
+    assert.equal(live(), base + 1);
+    const s2 = fakeStream();
+    await c.installBriefing(ctxFor("/work/count", s2), {}, { contextHook: false }); // takes over: the first one ends at its release
+    await settle();
+    assert.equal(live(), base + 1, "one ended, one started");
+    s2.returned = true; // the stream ends by itself
+    s2.push({ type: "x.last" });
+    await settle();
+    assert.equal(live(), base);
+  });
+
   test("the registry holds one weak entry per folder and no reader strongly", async () => {
     const reg = globalThis[Symbol.for("manta.event-streams")];
     assert.ok(reg instanceof Map);

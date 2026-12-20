@@ -31,7 +31,11 @@ export default Plugin.define({
     // The plugin-load probe lives in the `manta` plugin (one copy for all three). It never throws; if the file is missing only the probe is lost.
     void import("../manta/lib/loadProbe.ts")
       .then((m) => m.recordPluginLoad("manta.optimizer", ctx, gen))
-      .catch((e) => console.log(`[manta-optimizer] plugin_load_probe_error ${JSON.stringify({ msg: String((e as any)?.message ?? e) })}`));
+      .catch((e) => {
+        const msg = String((e as any)?.message ?? e); // once per message per process (this module is a new copy per boot, so the memory is on globalThis)
+        if ((globalThis as any)[Symbol.for("manta.probe-import-error")] !== msg) console.log(`[manta-optimizer] plugin_load_probe_error ${JSON.stringify({ msg })}`);
+        (globalThis as any)[Symbol.for("manta.probe-import-error")] = msg;
+      });
     // Plugins are instantiated PER LOCATION, so `ctx.location.directory` is this
     // instance's project directory (verified on 2.0.30). Fallback for a
     // location-less context: the session record's `location.directory`, cached per

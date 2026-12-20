@@ -62,7 +62,7 @@ describe("probe line", () => {
     assert.equal(b1.directory, null, "a location-less context has no folder");
   });
 
-  test("the engine's cell counts ride the line at most once per 10 minutes", async () => {
+  test("the engine's cell counts ride the line at most once per hour", async () => {
     const dir = freshDir();
     let walks = 0;
     const heapStats = async () => (walks++, heap);
@@ -75,6 +75,44 @@ describe("probe line", () => {
     const lines = linesIn(dir);
     assert.deepEqual(lines.map((l) => l.heap ?? null), [heap, null, null, heap]);
     assert.equal(walks, 2);
+  });
+
+  test("no census on a heap at or over the limit (it freezes the process for seconds); MANTA_PLUGIN_PROBE_HEAP=1 allows it, still hourly; the rest of the line is written", async () => {
+    const dir = freshDir();
+    let walks = 0;
+    const heapStats = async () => (walks++, heap);
+    const big = () => ({ rss: 6e9, heapUsed: probe.HEAP_SAMPLE_MAX_BYTES });
+    const small = () => ({ rss: 1e9, heapUsed: probe.HEAP_SAMPLE_MAX_BYTES - 1 });
+    const base = 50 * probe.HEAP_SAMPLE_EVERY_MS; // after the hourly test's 10×, before the later tests' 100×, 200×, 300×
+    const at = (t, memory, env = {}) => probe.recordPluginLoad("probe.limit", {}, 1, { dir: () => dir, now: () => t, heapStats, memory, env });
+    await at(base, big);
+    await at(base + 1, big);
+    assert.equal(walks, 0, "a big heap is not walked");
+    await at(base + 2, small);
+    assert.equal(walks, 1, "a heap just under the limit is");
+    await at(base + 3, big, { MANTA_PLUGIN_PROBE_HEAP: "1" });
+    assert.equal(walks, 1, "the opt-in does not lift the hourly rate");
+    await at(base + probe.HEAP_SAMPLE_EVERY_MS + 2, big, { MANTA_PLUGIN_PROBE_HEAP: "1" });
+    assert.equal(walks, 2, "opted in, a later sample is taken on a big heap");
+    const lines = linesIn(dir);
+    assert.deepEqual(lines.map((l) => "heap" in l), [false, false, true, false, true]);
+    assert.equal(lines[0].rss, 6e9, "the other fields are still written");
+  });
+
+  test("every line says how many event readers are alive in the process", async () => {
+    const dir = freshDir();
+    const key = Symbol.for("manta.event-readers");
+    const prev = globalThis[key];
+    try {
+      delete globalThis[key];
+      await probe.recordPluginLoad("probe.readers", {}, 1, { dir: () => dir, now: () => 1, heapStats: async () => null });
+      globalThis[key] = { live: 7 };
+      await probe.recordPluginLoad("probe.readers", {}, 2, { dir: () => dir, now: () => 2, heapStats: async () => null });
+    } finally {
+      if (prev === undefined) delete globalThis[key];
+      else globalThis[key] = prev;
+    }
+    assert.deepEqual(linesIn(dir).map((l) => l.liveReaders), [0, 7]);
   });
 
   test("a runtime without bun:jsc (this one) still writes the line, without cell counts, and nothing is thrown", async () => {
@@ -111,6 +149,38 @@ describe("probe line", () => {
     const file = join(dir, probe.PLUGIN_LOADS_FILE);
     assert.ok(existsSync(`${file}.1`), "rotated");
     assert.ok(readFileSync(file, "utf8").length < 1200 && !existsSync(`${file}.2`));
+  });
+});
+
+describe("the probe-import error is logged once per process, whichever plugin or boot hits it", () => {
+  test("claude-max and the optimizer, set up repeatedly with the probe module failing to load, log it once", async () => {
+    const broken = join(scratch, "broken-probe.mjs");
+    writeFileSync(broken, 'throw new Error("probe module is broken");\n');
+    const missing = pathToFileURL(broken).href;
+    const gone = (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`).replaceAll("../manta/lib/loadProbe.ts", missing);
+    const cm = await transpileTree(join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-claude-max"), { rewrite: gone });
+    const op = await transpileTree(join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-optimizer"), { rewrite: gone });
+    const key = Symbol.for("manta.probe-import-error");
+    const prev = globalThis[key];
+    delete globalThis[key];
+    const logged = [];
+    const realLog = console.log;
+    console.log = (...a) => logged.push(a.join(" "));
+    try {
+      const ctx = { location: { directory: "/work/x" }, provider: { transform: async () => {} }, session: { hook: async () => {}, get: async () => ({}) } };
+      for (let i = 0; i < 3; i++) {
+        await (await import(`${pathToFileURL(join(cm.dir, "index.mjs")).href}?boot=${i}`)).default.setup(ctx);
+        await (await import(`${pathToFileURL(join(op.dir, "index.mjs")).href}?boot=${i}`)).default.setup(ctx);
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    } finally {
+      console.log = realLog;
+      if (prev === undefined) delete globalThis[key];
+      else globalThis[key] = prev;
+      await cm.cleanup();
+      await op.cleanup();
+    }
+    assert.equal(logged.filter((l) => l.includes("plugin_load_probe_error")).length, 1);
   });
 });
 
