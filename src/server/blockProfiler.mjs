@@ -59,7 +59,7 @@ export function startBlockProfiler({
     Atomics.store(beat, 0, process.hrtime.bigint());
     worker = new Worker(workerUrl, {
       workerData: { beat: sab, dir, thresholdMs, startAfterMs, pollMs, maxWindowMs, samplingIntervalUs, limits: { ...DEFAULT_LIMITS, ...limits } },
-      resourceLimits: { maxOldGenerationSizeMb: 128 },
+      resourceLimits: { maxOldGenerationSizeMb: 512 }, // a capture of 300 s at 250 µs is ~1.2M samples: the profile is parsed in this thread; the limit is a cap, not a reservation
       execArgv: [], // the watchdog needs none of the main thread's flags (an inherited one the worker does not accept would stop it at start)
     });
     worker.unref();
