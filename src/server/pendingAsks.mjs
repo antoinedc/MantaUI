@@ -8,6 +8,10 @@
 // What `reconcile` reads: opencode's box-wide lists (which opencode scopes to one folder), and each session's own lists for the sessions `sessionIds()` names (the agents'
 // conversations, the sessions with a turn running: a pending ask holds its turn) and for every session the index already holds an ask for (so an ask answered elsewhere
 // whose event was missed is dropped). Every outside read is injected.
+//
+// A reconcile vouches for the index only if the stream was up when it started and stayed up until it ended (`connected()` / `invalidate()` say which): an ask made while the stream
+// was down arrives as no event, and a read that began before the stream was back may not have seen it. A reconcile asked for while a pass that can't vouch is running waits for it
+// and then runs one fresh pass of its own.
 import { isQuestionForm, questionFromForm, permissionFromV2 } from "../shared/opencodeV2.mjs";
 
 /** The raw events that end a turn: a pending ask dies with its turn (opencode cancels the form). */
@@ -17,7 +21,8 @@ const READ_CONCURRENCY = 4;
 
 /**
  * @param {object} deps
- * @param {(sessionId?: string, o?: { strict: boolean }) => Promise<object[]>} deps.listQuestions   pending questions in the `QuestionRequest` shape (`id`, `sessionID`, `questions`); box-wide without a session; rejects on a failed read under `strict`
+ * @param {(sessionId?: string, o?: { strict: boolean }) => Promise<object[]>} deps.listQuestions   pending questions in the `QuestionRequest` shape (`id`, `sessionID`, `questions`); box-wide without a session; rejects on a failed read under `strict`;
+ *   a session that no longer exists (opencode's 404 for it, or its folder gone) rejects with `sessionGone: true`, decided by the HTTP status, never by the message
  * @param {(sessionId?: string, o?: { strict: boolean }) => Promise<object[]>} deps.listPermissions  pending permissions in the V1 shape (`id`, `sessionID`, `permission`, `patterns`, `metadata`)
  * @param {() => Promise<string[]>} [deps.sessionIds]  sessions to read one by one at each reconcile (beyond the box-wide lists and the sessions the index holds an ask for)
  * @param {{ warn?: Function }} [deps.log]
@@ -26,9 +31,11 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
   let questions = new Map(); // form id → the question
   let permissions = new Map(); // permission id → the permission
   let trusted = false; // a reconcile has read opencode since the last gap in the stream
+  let up = false; // the stream is connected (false until the first connect and from each disconnect to the next connect)
   let epoch = 0; // counts the gaps: a reconcile that started before one cannot vouch for the index
   let journal = null; // the events seen while a reconcile's reads are out, put on top of what they found
-  let inFlight = null;
+  let running = null; // the pass in progress: { promise, vouches() }
+  let queued = null; // the one fresh pass waiting for the running pass that can't vouch
   let failing = false;
 
   function dropSession(sessionID) {
@@ -80,6 +87,8 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
         const [q, p] = await Promise.all([listQuestions(sid, { strict: true }), listPermissions(sid, { strict: true })]);
         take(q, p);
       } catch (e) {
+        // the session no longer exists: it holds nothing, so nothing is kept for it (its deletion event was lost)
+        if (e?.sessionGone === true) return;
         // what this session holds is unknown: what the index held for it stays (a failed read never clears an ask)
         log.warn?.(`[pending-asks] couldn't read the asks of ${sid}, keeping what is held: ${e?.message ?? e}`);
         for (const [id, v] of questions) if (v.sessionID === sid) qs.set(id, v);
@@ -89,18 +98,19 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
     return { qs, ps };
   }
 
-  /** Read opencode and make the index equal to what it reports, keeping the events that arrived during the read. Joins a pass already running. Never throws. */
-  function reconcile() {
-    if (inFlight) return inFlight;
+  /** One pass: read opencode and make the index equal to what it reports, keeping the events that arrived during the read. Never throws. */
+  function start() {
     const startEpoch = epoch;
+    const startedUp = up;
     journal = [];
-    inFlight = (async () => {
+    const pass = { vouches: () => startedUp && startEpoch === epoch };
+    pass.promise = (async () => {
       try {
         const { qs, ps } = await read();
         questions = qs;
         permissions = ps;
         for (const raw of journal) apply(raw);
-        if (startEpoch === epoch) trusted = true;
+        if (pass.vouches()) trusted = true;
         failing = false;
         return true;
       } catch (e) {
@@ -109,10 +119,26 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
         return false;
       } finally {
         journal = null;
-        inFlight = null;
+        running = null;
       }
     })();
-    return inFlight;
+    running = pass;
+  }
+
+  /** Read opencode and make the index equal to what it reports. Joins the pass already running when that one can vouch for the index; otherwise one fresh pass runs after it. Never throws. */
+  function reconcile() {
+    if (queued) return queued;
+    if (!running) {
+      start();
+      return running.promise;
+    }
+    if (running.vouches()) return running.promise;
+    queued = running.promise.then(() => {
+      queued = null;
+      start();
+      return running.promise;
+    });
+    return queued;
   }
 
   return {
@@ -122,8 +148,13 @@ export function createPendingAsks({ listQuestions, listPermissions, sessionIds =
       journal?.push(raw);
       apply(raw);
     },
+    /** The stream is connected (call it before the connect's `reconcile()`): a pass that starts from now on can vouch for the index. */
+    connected() {
+      up = true;
+    },
     /** The stream was cut: events may have been missed. The index answers nothing until the next reconcile has read opencode. */
     invalidate() {
+      up = false;
       epoch++;
       trusted = false;
     },

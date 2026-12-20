@@ -4168,6 +4168,7 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
   // A (re)connect starts several re-reads at once (resync, requests, supervisor, reconcile, hydrate, delegate, routines): together they get a
   // few requests in flight, not one burst of everything the box knows (ocSource.mjs).
   onConnect: ({ reconnect }) => runAsOcSource("opencode-reconnect", () => {
+    pendingAsks.connected(); // before the reconcile: a pass that started while the stream was down can't vouch for the index
     void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
     void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)

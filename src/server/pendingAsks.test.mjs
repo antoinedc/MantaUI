@@ -1,6 +1,7 @@
 // pendingAsks.mjs — the box's index of open questions and permission requests: kept from the event stream, rebuilt from opencode at a (re)connect, corrected once a minute.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createPendingAsks } from "./pendingAsks.mjs";
 
 const form = (id, sessionID, text = "Which one?") => ({ id, sessionID, metadata: { kind: "question" }, fields: [{ key: "q0", title: "Pick", description: text, type: "string", options: [{ value: "a", label: "A" }] }] });
@@ -9,11 +10,13 @@ const asked = (id, sessionID) => ({ type: "permission.asked", data: { id, sessio
 // what opencode's own lists give for the same asks (`oc.listQuestions` / `oc.listPermissions`)
 const q = (id, sessionID, text = "Which one?") => ({ id, sessionID, questions: [{ question: text, header: "Pick", options: [{ label: "A" }], custom: true }] });
 const p = (id, sessionID) => ({ id, sessionID, permission: "bash", patterns: ["npm test"], always: [], metadata: { command: "npm test" } });
+/** What opencode.mjs throws for a strict read of one session's list: a 404 is `sessionGone`; any other failure is not. */
+const readFailure = (message, sessionGone = false) => Object.assign(new Error(message), sessionGone ? { sessionGone: true } : {});
 const ids = (list) => list.map((x) => x.id).sort();
 
 /** An index over a fake opencode: `world.box` is the box-wide list (opencode's is scoped to one folder), `world.sessions[sid]` a session's own. */
 function setup({ sessionIds = [] } = {}) {
-  const world = { box: { questions: [], permissions: [] }, sessions: {}, fail: new Set(), failBox: false, calls: [] };
+  const world = { box: { questions: [], permissions: [] }, sessions: {}, fail: new Set(), gone: new Set(), failure: null, failBox: false, calls: [] };
   const warned = [];
   const asks = createPendingAsks({
     listQuestions: async (sid, o) => {
@@ -22,7 +25,8 @@ function setup({ sessionIds = [] } = {}) {
         if (world.failBox) throw new Error("opencode down");
         return world.box.questions;
       }
-      if (world.fail.has(sid)) throw new Error(`no ${sid}`);
+      if (world.gone.has(sid)) throw readFailure(`opencode 404 for ${sid}`, true);
+      if (world.fail.has(sid)) throw world.failure ?? new Error(`no ${sid}`);
       return world.sessions[sid]?.questions ?? [];
     },
     listPermissions: async (sid, o) => {
@@ -31,12 +35,14 @@ function setup({ sessionIds = [] } = {}) {
         if (world.failBox) throw new Error("opencode down");
         return world.box.permissions;
       }
-      if (world.fail.has(sid)) throw new Error(`no ${sid}`);
+      if (world.gone.has(sid)) throw readFailure(`opencode 404 for ${sid}`, true);
+      if (world.fail.has(sid)) throw world.failure ?? new Error(`no ${sid}`);
       return world.sessions[sid]?.permissions ?? [];
     },
     sessionIds: async () => sessionIds,
     log: { warn: (m) => warned.push(m) },
   });
+  asks.connected(); // the stream is up
   return { asks, world, warned };
 }
 
@@ -106,6 +112,7 @@ test("a reconnect: the index answers nothing until the reconcile has read openco
   // while the stream was down the question was answered and another was asked, both unseen
   world.box.questions = [q("f_new", "ses_b")];
   world.box.permissions = [p("per_new", "ses_b")];
+  asks.connected(); // the stream is back
   await asks.reconcile();
   assert.deepEqual(asks.questions(), [q("f_new", "ses_b")]);
   assert.deepEqual(asks.permissions(), [p("per_new", "ses_b")]);
@@ -144,6 +151,7 @@ test("an event that arrives while the reconcile's reads are out is kept (a new a
     },
     listPermissions: async () => [],
   });
+  asks.connected();
   const done = asks.reconcile();
   asks.observe(formCreated("f_during", "ses_b")); // asked after the read began
   asks.observe({ type: "form.replied", data: { sessionID: "ses_a", id: "f_old" } }); // answered after the read began
@@ -156,11 +164,13 @@ test("a gap in the stream during a reconcile: that reconcile can't vouch for the
   let release;
   const gate = new Promise((r) => (release = r));
   const asks = createPendingAsks({ listQuestions: async () => (await gate, []), listPermissions: async () => [] });
+  asks.connected();
   const first = asks.reconcile();
   asks.invalidate(); // the stream dropped while the read was out
   release();
   await first;
   assert.equal(asks.questions(), null);
+  asks.connected(); // the stream is back
   await asks.reconcile();
   assert.deepEqual(asks.questions(), []);
 });
@@ -189,4 +199,141 @@ test("one session's read failing keeps what the index held for that session (and
   await asks.reconcile();
   assert.deepEqual(ids(asks.questions()), ["f_bad"]);
   assert.equal(warned.length, 1, "one line for the failed session");
+});
+
+// ---- a session that no longer exists; a pass that can't vouch (spec: owner review round 2, F1, F2) ----
+
+test("F1 a session that no longer exists (its deletion event lost during a gap) loses its ask at the first reconcile and is not read again", async () => {
+  const { asks, world } = setup();
+  await asks.reconcile();
+  asks.observe(formCreated("f_ghost", "ses_del"));
+  asks.observe(asked("per_ghost", "ses_del"));
+  asks.invalidate(); // the gap: `session.deleted` is missed
+  asks.connected();
+  world.gone = new Set(["ses_del"]);
+  await asks.reconcile();
+  assert.deepEqual(asks.questions(), [], "the ghost question is dropped");
+  assert.deepEqual(asks.permissions(), [], "and the ghost permission");
+  world.calls.length = 0;
+  await asks.reconcile();
+  assert.ok(world.calls.every((c) => c[1] !== "ses_del"), "no longer held, so no longer read every minute");
+});
+
+test("F1 a session that is gone drops only its own asks, the other sessions' asks stay", async () => {
+  const { asks, world } = setup({ sessionIds: ["ses_ok"] });
+  await asks.reconcile();
+  asks.observe(formCreated("f_ghost", "ses_del"));
+  world.gone = new Set(["ses_del"]);
+  world.sessions.ses_ok = { questions: [q("f_ok", "ses_ok")], permissions: [] };
+  await asks.reconcile();
+  assert.deepEqual(ids(asks.questions()), ["f_ok"]);
+});
+
+test("F1 a 5xx, a network error, or a 404-looking message with no typed outcome keeps the ask: only the typed 'gone' outcome drops it", async () => {
+  for (const failure of [readFailure("opencode listQuestions 500: boom"), readFailure("fetch failed"), readFailure('opencode listQuestions 404: {"_tag":"SessionNotFoundError"}')]) {
+    const { asks, world } = setup();
+    await asks.reconcile();
+    asks.observe(formCreated("f_kept", "ses_x"));
+    world.failure = failure;
+    world.fail.add("ses_x");
+    await asks.reconcile();
+    assert.deepEqual(ids(asks.questions()), ["f_kept"], failure.message);
+  }
+});
+
+test("F2 a pass that started while the stream was down can't vouch: the reconnect's own fresh pass does, and finds the ask made in the gap", async () => {
+  const world = { q: [] };
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let gated = false;
+  const asks = createPendingAsks({
+    listQuestions: async (sid) => {
+      if (sid === undefined && gated) {
+        gated = false; // only the pass in the gap is held
+        await gate;
+      }
+      return sid === "ses_a" ? [...world.q] : [];
+    },
+    listPermissions: async () => [],
+    sessionIds: async () => ["ses_a"],
+  });
+  asks.connected();
+  await asks.reconcile();
+  asks.invalidate(); // the stream is down
+  gated = true;
+  const during = asks.reconcile(); // the once-a-minute check, started while the stream is down (its reads resolve after the ask below exists)
+  asks.connected(); // the stream is back
+  const onConnect = asks.reconcile(); // the reconnect's reconcile
+  assert.notEqual(onConnect, during, "it doesn't join the pass that began in the gap");
+  world.q = [q("f_new", "ses_a")]; // asked before the stream was back: no event, and the pass in the gap may not have seen it
+  release();
+  await during;
+  assert.equal(asks.questions(), null, "the pass that began while the stream was down vouches for nothing");
+  await onConnect;
+  assert.deepEqual(ids(asks.questions()), ["f_new"], "the reconnect's pass is trusted and found the ask");
+});
+
+test("F2 a pass that began before a gap is not joined by the reconnect: one fresh pass runs after it, and it vouches without waiting for the next minute", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let reads = 0;
+  const asks = createPendingAsks({
+    listQuestions: async (sid) => {
+      if (sid === undefined && reads++ === 0) await gate;
+      return [];
+    },
+    listPermissions: async () => [],
+  });
+  asks.connected();
+  const minute = asks.reconcile();
+  asks.invalidate();
+  asks.connected();
+  const onConnect = asks.reconcile();
+  const again = asks.reconcile();
+  assert.notEqual(onConnect, minute);
+  assert.equal(again, onConnect, "any number of requests meanwhile share the one fresh pass");
+  release();
+  await onConnect;
+  assert.deepEqual(asks.questions(), [], "trusted");
+  assert.equal(reads, 2, "the interrupted pass and one fresh pass, no more");
+});
+
+test("F2 a stream that goes down again while the reconnect's fresh pass reads: that pass can't vouch either", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const asks = createPendingAsks({ listQuestions: async () => (await gate, []), listPermissions: async () => [] });
+  asks.connected();
+  const pass = asks.reconcile();
+  asks.invalidate();
+  asks.connected();
+  const fresh = asks.reconcile();
+  asks.invalidate(); // down again before the fresh pass has ended
+  release();
+  await fresh;
+  await pass;
+  assert.equal(asks.questions(), null);
+});
+
+test("F2 before the first connect no pass vouches (the stream has never been up)", async () => {
+  const asks = createPendingAsks({ listQuestions: async () => [], listPermissions: async () => [] });
+  await asks.reconcile();
+  assert.equal(asks.questions(), null);
+  asks.connected();
+  await asks.reconcile();
+  assert.deepEqual(asks.questions(), []);
+});
+
+// ---- wiring in index.mjs (the three hooks that feed the index) ----
+
+test("wiring: index.mjs feeds the index from the stream: every event observed, a disconnect invalidates, a connect marks it up and reconciles", () => {
+  const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
+  const pump = index.slice(index.indexOf("const stopOpencodePump = oc.subscribeEvents("));
+  const onDisconnect = pump.slice(pump.indexOf("onDisconnect:"), pump.indexOf("onConnect:"));
+  const onConnect = pump.slice(pump.indexOf("onConnect:"), pump.indexOf("onConnect:") + 700);
+  assert.ok(pump.indexOf("pendingAsks.observe(raw);") > 0 && pump.indexOf("pendingAsks.observe(raw);") < pump.indexOf("onDisconnect:"), "the event handler observes every raw event");
+  assert.ok(onDisconnect.includes("pendingAsks.invalidate();"), "a disconnect invalidates the index");
+  assert.ok(onConnect.includes("pendingAsks.connected();"), "a connect marks the stream up");
+  assert.ok(onConnect.includes("pendingAsks.reconcile();"), "a connect reconciles");
+  assert.ok(onConnect.indexOf("pendingAsks.connected();") < onConnect.indexOf("pendingAsks.reconcile();"), "marked up before the reconcile starts");
+  assert.match(index, /startPoller\(\(\) => pendingAsks\.reconcile\(\), \{ intervalMs: 60_000, label: "pending-asks-reconcile"/, "and it is reconciled once a minute");
 });
