@@ -16,7 +16,7 @@ import { backfillArtifacts } from "./artifactBackfill.mjs";
 import { createArtifactBook, KINDS } from "./artifactBook.mjs";
 import { createWorkFeed } from "./feed.mjs";
 import { createMarkReader, createStatusBlock } from "./feedWiring.mjs";
-import { createRunBinder } from "./runItem.mjs";
+import { BACKFILL_MARKER, createRunBinder } from "./runItem.mjs";
 import { createRunLookup } from "./runLookup.mjs";
 import { backfillEventProjects } from "./schema.mjs";
 import { createStatusReads } from "./statusReads.mjs";
@@ -56,6 +56,25 @@ const asList = (parsed, key) => { const v = Array.isArray(parsed) ? parsed : par
 const isDelegateRun = (j) => j?.origin === "delegate" && (j.completionOwner ?? "manta") === "manta" && !j.architect;
 const pct = (n, d) => (d ? Math.round((n / d) * 1000) / 10 : null);
 
+/**
+ * How honest the run table is (tracker #149), read from the table itself: rows dated after `now`, backfill rows that no evidence of a start backs
+ * (`phantom`), lost rows whose item has the tracker's own `work-ended` for their job (`lostButEnded`), the items that show a phantom run, and the share
+ * of runs made since the backfill (the box's go-live of the table; backfill rows excluded) that have an item.
+ */
+export function runTableHealth(h, now) {
+  const one = (sql, ...args) => Number(h.get(sql, ...args).n);
+  const since = Number(h.get("SELECT value FROM work_meta WHERE key=?", BACKFILL_MARKER)?.value) || 0;
+  const real = one("SELECT COUNT(*) AS n FROM item_run WHERE how<>'backfill' AND created_at>=?", since);
+  const withItem = one("SELECT COUNT(*) AS n FROM item_run WHERE how<>'backfill' AND created_at>=? AND item_id IS NOT NULL", since);
+  return {
+    futureRows: one("SELECT COUNT(*) AS n FROM item_run WHERE created_at>?", now),
+    phantomBackfillRows: one("SELECT COUNT(*) AS n FROM item_run WHERE how='backfill' AND status='lost' AND started_at IS NULL AND ended_at IS NULL"),
+    lostButEnded: one("SELECT COUNT(*) AS n FROM item_run r WHERE r.status='lost' AND r.end_reason='record-gone' AND EXISTS (SELECT 1 FROM item_event e WHERE e.item_id=r.item_id AND e.kind='work-ended' AND json_extract(e.data,'$.jobId')=r.job_id AND json_extract(e.data,'$.status') IN ('done','failed','stopped'))"),
+    itemsShowingAPhantom: one("SELECT COUNT(DISTINCT item_id) AS n FROM item_run WHERE how='backfill' AND status='lost' AND started_at IS NULL AND ended_at IS NULL"),
+    runsSinceBackfill: real, withItemSinceBackfill: withItem, sharePercentSinceBackfill: pct(withItem, real),
+  };
+}
+
 /** Today's agents' configured models by slug (`model:` in each agent.md front matter), for the "next" rows. */
 export function agentModelsOf(agentsDir = statePath("agents")) {
   const out = {};
@@ -70,10 +89,11 @@ export function agentModelsOf(agentsDir = statePath("agents")) {
 /**
  * @param {{ copies: {store: string, jobs: string, projects: string, routines?: string}, needs: {byProject: Record<string, number>, total: number}|null,
  *   now?: number, days?: number, project?: string|null, models?: Record<string, string|null>, outbox?: () => Promise<object[]>, pages?: () => object[] }} o
+ *   `repair`: apply the one-time run-table repair to the COPY and report the table's health before and after (`out.repair`).
  *   `needs`: the box's Needs-you counts (null = not asked; the status of a project with a question waiting would then read too calm, and the report says so).
  *   `outbox` and `pages` list the box's sent files and served pages (read only) for the artifact backfill of the copy.
  */
-export async function coverageReport({ copies, needs, now = Date.now(), days = 7, project = null, models = {}, outbox = () => listOutbox(), pages = () => loadPages() }) {
+export async function coverageReport({ copies, needs, now = Date.now(), days = 7, project = null, repair = false, models = {}, outbox = () => listOutbox(), pages = () => loadPages() }) {
   const since = now - days * DAY;
   const records = asList(readJson(copies.jobs), "jobs");
   const registry = asList(readJson(copies.projects), "projects").filter((p) => p && typeof p.slug === "string");
@@ -84,10 +104,18 @@ export async function coverageReport({ copies, needs, now = Date.now(), days = 7
     const out = { at: new Date(now).toISOString(), windowDays: days };
 
     // ---- runs: which share has an item ----
-    const binder = createRunBinder({ seam: { ...h, tx: (fn) => h.tx(fn) }, now: () => now });
+    // (the two helpers are the repair's: R6 reads an item and writes a state-set event; in the copy the tracker's deadline bookkeeping around an event is not needed)
+    const seam = { ...h, tx: (fn) => h.tx(fn), itemRow: (id) => h.get("SELECT * FROM item WHERE id=?", id),
+      event: (itemId, kind, actor, data = {}) => h.run("INSERT INTO item_event(item_id,kind,actor,data,at,project_slug) VALUES (?,?,?,?,?,(SELECT project_slug FROM item WHERE id=?))", itemId, kind, JSON.stringify(actor), JSON.stringify(data), now, itemId) };
+    const binder = createRunBinder({ seam, now: () => now });
     const hadTable = Number(h.get("SELECT COUNT(*) AS n FROM item_run").n) > 0;
     const backfill = hadTable ? null : binder.backfill(records);
     out.runTable = hadTable ? "the box's own run table" : `replayed: the box hasn't built its run table yet; ${backfill.rows} runs were made from the job records in the COPY (each run the tracker already linked to an item)`;
+    if (repair) {
+      const before = runTableHealth(h, now);
+      const applied = binder.repair();
+      out.repair = { applied, before, after: runTableHealth(h, now) };
+    }
     const rowOf = new Map(h.all("SELECT job_id, item_id, project_slug, how FROM item_run").map((r) => [r.job_id, r]));
     const itemProject = new Map(h.all("SELECT l.ref AS job_id, i.project_slug AS project_slug FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job'").map((r) => [r.job_id, r.project_slug]));
     const recent = records.filter((j) => isDelegateRun(j) && Number(j.createdAt) >= since);
@@ -165,6 +193,7 @@ export function renderReport(r) {
   L.push(`RUNS WITH AN ITEM: ${share(r.runs.sharePercent)} (${r.runs.withItem} of ${r.runs.inProjects} runs of a project; ${r.runs.noProject} runs belong to no project) · target ${r.runs.targetPercent}% · ${r.runs.meetsTarget ? "meets it" : "BELOW IT"}`);
   L.push(`  by how the item was found: ${JSON.stringify(r.runs.how)}`);
   for (const [slug, v] of Object.entries(r.runs.byProject)) L.push(`  ${slug.padEnd(28)} ${String(v.withItem).padStart(4)} / ${String(v.runs).padEnd(4)} ${share(v.sharePercent)}`);
+  if (r.repair) L.push(`  run table repair (on the copy): ${JSON.stringify(r.repair.applied)}`, `    before: ${JSON.stringify(r.repair.before)}`, `    after:  ${JSON.stringify(r.repair.after)}`);
   L.push(`  items filed for launches, busiest day by project (baseline ${r.filedForLaunches.perProjectPerDayBaseline}/day): ${JSON.stringify(r.filedForLaunches.busiestDayByProject)}${r.filedForLaunches.overBaseline.length ? ` · OVER: ${r.filedForLaunches.overBaseline.join(", ")}` : ""}`, "");
   L.push(`ARTIFACTS: ${r.artifacts.total} (${Object.entries(r.artifacts.byKind).map(([k, n]) => `${k} ${n}`).join(", ")}) · Ready ${r.artifacts.ready} · by source ${JSON.stringify(r.artifacts.bySource)}`, `  ${r.artifacts.source}`, "");
   L.push(`PROJECT STATUS (Needs you ${r.needs.included ? `${r.needs.total}` : "NOT INCLUDED"}${r.needs.warning ? ` — ${r.needs.warning}` : ""})`);

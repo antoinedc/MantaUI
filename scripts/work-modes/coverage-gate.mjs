@@ -2,12 +2,13 @@
 // The real-data coverage check of the work-modes backend (spec docs/superpowers/specs/2026-12-18-work-modes-backend.md §8 A1.11, W7). It reports, over the last N days:
 // the share of runs that have an item, artifact counts by kind, every project's status, and the Overview (`work:project`) of one project (Envie by default).
 //
-//   node scripts/work-modes/coverage-gate.mjs [--days 7] [--project <slug>] [--no-needs] [--strict] [--json]
+//   node scripts/work-modes/coverage-gate.mjs [--days 7] [--project <slug>] [--no-needs] [--strict] [--json] [--repair]
 //     [--store ~/.manta/requests/state.sqlite] [--jobs ~/.manta/delegate-jobs.json] [--projects ~/.manta/knowledge/projects.json] [--routines ~/.manta/routines.json]
 //
 // SAFE ON THE BOX: it copies first and never writes a live store. The request store is read through a read-only connection into a temp folder, the JSON files are
 // copied there, and everything runs on the copies (the run table and artifact backfill the live box doesn't have yet are made in the copy). The one call to the live
 // server is the read-only `agents:needs-you`, the same the sidebar makes; without it the statuses would read too calm, so a failure stops the run unless --no-needs.
+// --repair: apply the one-time run-table repair to the COPY and print the table's health before and after (tracker #149).
 // --strict: exit 1 when fewer than 99 % of runs have an item, or a project had more filed items in a day than the topic baseline (for a daily routine).
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,7 +37,7 @@ let code = 0;
 try {
   const copies = copyStores({ live, dir });
   const needs = has("no-needs") ? null : needsCountsOf(await needsYou());
-  const report = await coverageReport({ copies, needs, days: Number(flag("days")) || 7, project: flag("project"), models: agentModelsOf() });
+  const report = await coverageReport({ copies, needs, days: Number(flag("days")) || 7, project: flag("project"), repair: has("repair"), models: agentModelsOf() });
   console.log(has("json") ? JSON.stringify(report, null, 2) : renderReport(report));
   if (has("strict") && (!report.runs.meetsTarget || report.filedForLaunches.overBaseline.length)) code = 1;
 } catch (e) {
