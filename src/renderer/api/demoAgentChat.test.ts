@@ -18,7 +18,7 @@ afterEach(() => window.history.pushState({}, "", "/"));
 describe("demo: agent conversations", () => {
   it("the box's tmux has the agents' session with a window for Manta (the lead) and one for Dev, each in its agent's home", async () => {
     const { api } = await demo("&wmagents");
-    const snap = (await api.syncSnapshot!()) as { changed: { projects: { tmuxSession: string; windows: { index: number; name: string; paneCurrentPath: string; opencodeSessionId: string }[] }[] } };
+    const snap = (await api.syncSnapshot!({})) as { changed: { projects: { tmuxSession: string; windows: { index: number; name: string; paneCurrentPath: string; opencodeSessionId: string }[] }[] } };
     const agents = snap.changed.projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)!;
     const list = (await api.agentsList!()) as { slug: string; name: string; role: string }[];
     expect(agents.windows.map((w) => agentOfHome(w.paneCurrentPath, list)?.slug)).toEqual(["manta", "dev"]);
@@ -34,7 +34,7 @@ describe("demo: agent conversations", () => {
 
   it("without the flag the box has no agents' session", async () => {
     const { api } = await demo("");
-    const snap = (await api.syncSnapshot!()) as { changed: { projects: { tmuxSession: string }[] } };
+    const snap = (await api.syncSnapshot!({})) as { changed: { projects: { tmuxSession: string }[] } };
     expect(snap.changed.projects.some((p) => p.tmuxSession === AGENTS_TMUX_SESSION)).toBe(false);
   });
 });
