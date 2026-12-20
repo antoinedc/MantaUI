@@ -106,18 +106,19 @@ async function open(scheme, state, { width = 1120, height = 700, hash = "" } = {
 }
 
 const ink = (scheme) => (scheme === "dark" ? [231, 236, 243] : [20, 27, 38]);
-/** The mask makes Chromium draw text in greyscale where the unmasked page has subpixel (LCD) fringes (the mockup names this cost). Compared as luminance, averaged over 5 px across, the two agree. */
+/** The mask makes Chromium draw text in greyscale where the unmasked page has subpixel (LCD) fringes (the mockup names this cost): glyph edges differ by tens of levels while the ink is the same. Compared as the
+ *  average luminance of 8x8 blocks, the two agree; a page that is still partly faded would not (the ink it hides is the difference). */
 const lumaDiff = (a, b) => {
   const g = (s, x, y) => { const p = s.at(x, y); return (p[0] + p[1] + p[2]) / 3; };
-  let sum = 0, max = 0;
-  for (let y = 0; y < a.h; y++) for (let x = 2; x < a.w - 2; x++) {
+  let sum = 0, max = 0, n = 0;
+  for (let by = 0; by + 8 <= a.h; by += 8) for (let bx = 0; bx + 8 <= a.w; bx += 8) {
     let da = 0, db = 0;
-    for (let k = -2; k <= 2; k++) { da += g(a, x + k, y); db += g(b, x + k, y); }
-    const d = Math.abs(da - db) / 5;
-    sum += d;
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { da += g(a, bx + x, by + y); db += g(b, bx + x, by + y); }
+    const d = Math.abs(da - db) / 64;
+    sum += d; n++;
     if (d > max) max = d;
   }
-  return { mean: sum / (a.h * (a.w - 4)), max };
+  return { mean: sum / n, max };
 };
 const maxDiff = (a, b) => {
   let m = 0;
@@ -195,8 +196,8 @@ async function pageFade(ctx, scheme, name, page, tag) {
   await sleep(150);
   const plain = await ctx.shot(below);
   const gap = lumaDiff(masked, plain);
-  if (gap.max > 12) { fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-masked.png`), masked.png()); fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-plain.png`), plain.png()); }
-  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (same luminance as with no mask)`, gap.max <= 12, `largest 5 px luminance difference ${gap.max.toFixed(1)}, mean ${gap.mean.toFixed(2)}`);
+  if (gap.max > 2.5) { fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-masked.png`), masked.png()); fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-plain.png`), plain.png()); }
+  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (same ink as with no mask)`, gap.max <= 2.5, `largest 8x8 block luminance difference ${gap.max.toFixed(1)}, mean ${gap.mean.toFixed(2)}`);
   // and inside the band it is partly there (the dissolve is a fade, not a cut)
   const band = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 20, width: Math.floor(bar.width) - 14, height: 30 };
   const plainBand = await ctx.shot(band);
@@ -321,6 +322,7 @@ async function sidebarScrollbar(scheme) {
   check(`${scheme} sidebar: at the top of the list only the bottom edge fades`, top.fs === 0 && top.fe > 20, JSON.stringify(top));
   check(`${scheme} sidebar: mid-list both edges fade`, mid.fs > 20 && mid.fe > 20, JSON.stringify(mid));
   check(`${scheme} sidebar: at the end of the list only the top edge fades`, end.fs > 20 && end.fe === 0, JSON.stringify(end));
+  await ctx.scrollTo(sel, 0);
   // the fade is in the pixels: a row whose label sits in the bottom fade of a list that has more is lighter than the same row with the mask off
   const target = await ctx.js(`(() => {
     const s = document.querySelector(${JSON.stringify(sel)}), sb = s.getBoundingClientRect();

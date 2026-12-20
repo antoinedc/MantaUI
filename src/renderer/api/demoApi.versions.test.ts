@@ -19,7 +19,8 @@ async function versions(state: string) {
 async function updateApi(state: string) {
   vi.resetModules();
   window.history.pushState({}, "", `/?demo&desktop&state=${state}`);
-  return (await import("./demoApi.js")).demoApi;
+  // wrapped: the demo api is a Proxy that answers every name, `then` included, so an async function can't return it bare
+  return { api: (await import("./demoApi.js")).demoApi };
 }
 
 afterEach(() => window.history.pushState({}, "", "/"));
@@ -50,7 +51,7 @@ describe("demo versions: the update-row states raise no wire-contract bar", () =
   });
 
   it("update-available: the box says a release is out as the window opens (the row's trigger), newer than the box", async () => {
-    const api = await updateApi("update-available");
+    const { api } = await updateApi("update-available");
     const got = await new Promise<{ version: string }>((ok) => api.onServerUpdateAvailable!(ok));
     const v = await versions("update-available");
     expect(compareVersions(got.version, v.server)).toBeGreaterThan(0);
@@ -58,6 +59,6 @@ describe("demo versions: the update-row states raise no wire-contract bar", () =
   });
 
   it("the other states answer no update check (the Proxy's null: couldn't check)", async () => {
-    expect(await (await updateApi("full")).serverUpdateCheck!()).toBeNull();
+    expect(await (await updateApi("full")).api.serverUpdateCheck!()).toBeNull();
   });
 });
