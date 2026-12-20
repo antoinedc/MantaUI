@@ -327,6 +327,66 @@ export interface InstallOptions {
   onSessionCreated?(data: any): void;
 }
 
+const STREAMS_KEY = Symbol.for("manta.event-streams");
+/** Readers running in this process (started minus ended), on `globalThis` so every module copy counts into the same cell; the load probe reads it. */
+export const READERS_KEY = Symbol.for("manta.event-readers");
+
+function readerCount(): { live: number } {
+  return ((globalThis as any)[READERS_KEY] ??= { live: 0 });
+}
+
+export interface EventConsumer {
+  stopped: boolean;
+  /** Hand over the stream's iterator once it exists; a consumer stopped before that releases it at once. */
+  attach(iterator: any): void;
+  /** Ask the reader to end: it ends at its next event, and its subscription is released now. Safe to call twice. */
+  stop(): void;
+}
+
+/**
+ * Each location boot subscribes to the plugin event stream and reads it forever; OpenCode gives a plugin no dispose hook, so a location it
+ * evicted can leave its reader (and the context, hooks and caches the reader's closures hold) running beside the next boot of the same folder.
+ * This registry is process-wide (on `globalThis`, so every fresh copy of this module sees it) and holds ONE weak entry per folder: a new setup
+ * for a folder stops the previous reader of that folder. Nothing here keeps a reader alive, and dead entries are dropped at each boot.
+ * The reader itself is a plain `await iterator.next()` loop that checks `stopped` after each event: the stream is process-wide, every reader
+ * takes every event, and anything allocated per event and tied to a long-lived promise would be kept for good.
+ */
+export function takeOverEventStream(directory: string | undefined): EventConsumer {
+  let iterator: any;
+  let released = false;
+  const release = () => {
+    if (released || !iterator) return;
+    released = true;
+    try {
+      Promise.resolve(iterator.return?.()).catch(closeError);
+    } catch (e) {
+      closeError(e);
+    }
+  };
+  const consumer: EventConsumer = {
+    stopped: false,
+    attach(it) {
+      iterator = it;
+      if (consumer.stopped) release();
+    },
+    stop() {
+      consumer.stopped = true;
+      release();
+    },
+  };
+  if (directory === undefined) return consumer; // a location-less context: nothing to take over from
+  const g = globalThis as any;
+  const readers: Map<string, WeakRef<{ stop(): void }>> = (g[STREAMS_KEY] ??= new Map());
+  for (const [dir, ref] of readers) if (!ref.deref()) readers.delete(dir);
+  readers.get(directory)?.deref()?.stop();
+  readers.set(directory, new WeakRef(consumer));
+  return consumer;
+}
+
+function closeError(e: unknown): void {
+  console.log(`[manta] event_stream_close_error ${JSON.stringify({ msg: String((e as any)?.message ?? e) })}`);
+}
+
 /** Wire the briefing into a plugin context: the two hooks + the session event stream. */
 export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps> = {}, options: InstallOptions = {}) {
   const learned = new Map<string, string>();
@@ -357,12 +417,20 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
   // The prefetch is an optimisation: without the stream the hook still fetches within its wait.
   const subscribe = ctx?.event?.subscribe;
   if (typeof subscribe === "function") {
+    const mine = ctx?.location?.directory;
+    const consumer = takeOverEventStream(typeof mine === "string" && mine !== "" ? mine : undefined);
+    const readers = readerCount();
+    readers.live++;
     void (async () => {
       try {
         const stream = await subscribe.call(ctx.event);
         briefing.setEventsLive(true);
-        const mine = ctx?.location?.directory;
-        for await (const ev of stream) {
+        const iterator = (stream[Symbol.asyncIterator] ?? stream[Symbol.iterator]).call(stream);
+        consumer.attach(iterator);
+        while (!consumer.stopped) {
+          const next = await iterator.next();
+          if (consumer.stopped || next.done) break;
+          const ev = next.value;
           try {
             options.onEvent?.(ev);
           } catch {
@@ -389,8 +457,9 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
       } catch {
         /* stream unavailable — fail open */
       }
-      // The stream ended or never came up: `session.compacted` can no longer be relied on.
+      // The stream ended, was replaced by a newer setup of this folder, or never came up: `session.compacted` can no longer be relied on.
       briefing.setEventsLive(false);
+      readers.live--;
     })();
   }
   return briefing;

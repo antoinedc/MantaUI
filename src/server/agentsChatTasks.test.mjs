@@ -1053,6 +1053,44 @@ test("needsYou lists a chat waiting for a permission (its project, what it asks,
   }
 });
 
+// B4: the open questions and permission requests come from the box's own index (fed by the event stream); opencode is asked only when the index can't vouch for them
+test("needsYou: open questions and permissions are read from the index when it can vouch for them — opencode's own lists are not asked (its decoys never show)", async () => {
+  const f = await fixture({
+    pendingAsks: {
+      questions: () => [
+        { id: "form_idx", sessionID: SES, questions: [{ question: "From the index?", options: [{ label: "Yes" }] }] },
+        { id: "form_led", sessionID: "ses_led_chat", questions: [{ question: "A chat's form" }] },
+        { id: "form_other_dir", sessionID: "ses_somewhere", questions: [{ question: "Another folder's chat" }] },
+      ],
+      permissions: () => [{ id: "per_idx", sessionID: "ses_wait", permission: "bash", patterns: ["npm test"], always: [], metadata: {} }],
+    },
+    readSessionRecords: async (ids, opts) => (assert.deepEqual(ids, ["ses_wait"]), assert.equal(opts.title, true), { ses_wait: { id: "ses_wait", title: "Ship the reels fix", directory: f.folders[RONDA] } }),
+  });
+  try {
+    f.world.questions[SES] = [{ id: "form_decoy", sessionID: SES, questions: [{ question: "opencode's own list" }] }]; // would show if opencode were asked
+    f.world.permissions.ses_decoy = [{ id: "per_decoy", sessionID: "ses_decoy", permission: "bash", patterns: ["x"], always: [], metadata: {} }];
+    const n = await f.engine.needsYou();
+    assert.deepEqual(n.chatQuestions.map((q) => [q.id, q.slug, q.sessionId]).sort(), [["form_idx", "dev", SES], ["form_led", "manta", "ses_led_chat"], ["form_other_dir", "manta", "ses_somewhere"]]);
+    assert.deepEqual(n.chatPermissions.map((p) => [p.id, p.sessionId, p.project, p.chatTitle, p.permission, p.target]), [["per_idx", "ses_wait", RONDA, "Ship the reels fix", "bash", "npm test"]], "the chat's folder and title came from the database read, not from a session read (the session is unknown to opencode here)");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("needsYou: an index that can't vouch (null) leaves the reads to opencode as before; an unreadable database leaves each chat's folder and title to a session read", async () => {
+  const f = await fixture({ pendingAsks: { questions: () => null, permissions: () => null }, readSessionRecords: async () => { throw new Error("db busy"); } });
+  try {
+    f.world.sessions.ses_wait = { id: "ses_wait", title: "Ship the reels fix", directory: f.folders[RONDA] };
+    f.world.questions[SES] = [{ id: "form_1", sessionID: SES, questions: [{ question: "Which project?" }] }];
+    f.world.permissions.ses_wait = [{ id: "per_1", sessionID: "ses_wait", permission: "bash", patterns: ["npm test"], always: [], metadata: {} }];
+    const n = await f.engine.needsYou();
+    assert.deepEqual(n.chatQuestions.map((q) => q.id), ["form_1"]);
+    assert.deepEqual(n.chatPermissions.map((p) => [p.id, p.project, p.chatTitle]), [["per_1", RONDA, "Ship the reels fix"]]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("D1 needsYou: a form whose placeholder reply is still being retried is already a stored question — its pending form is not listed a second time", async () => {
   const f = await fixture({ taskQuestions: { listOpen: async () => [], pendingReplyFormIds: async () => ["form_retrying"] } });
   try {
