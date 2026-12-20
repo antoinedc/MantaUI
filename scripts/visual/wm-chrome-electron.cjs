@@ -62,11 +62,13 @@ async function open(scheme, state, { width = 1120, height = 700, hash = "" } = {
   const win = new BrowserWindow({ show: true, width, height, useContentSize: true, webPreferences: { sandbox: false, contextIsolation: true } });
   const wc = win.webContents;
   const js = (code) => wc.executeJavaScript(code);
+  // every window starts as a first launch: the app remembers a project's last tab, the sidebar's visibility and more in localStorage, which the windows of one run would otherwise share
+  await wc.session.clearStorageData({ storages: ["localstorage"] });
   await win.loadFile(path.join(__dirname, "../../out/renderer/index.html"), { search: `demo&desktop${state ? `&state=${state}` : ""}${hash}` });
   await js(`new Promise((ok) => { const t = setInterval(() => { if (document.querySelector('[data-testid="wm-project-card"]')) { clearInterval(t); ok(); } }, 50); })`);
   await sleep(600);
   // The demo's default pair of versions (0.0.13) is under the wire major, so every default demo shows the blocking "not supported" bar. The "no update" captures are of the window without it: it is dismissed, by its ×.
-  if (!state) await js(`document.querySelector('.wm-ubar [aria-label="Dismiss update"]')?.click()`);
+  if (!/^(update-|version-skew)/.test(state)) await js(`document.querySelector('.wm-ubar [aria-label="Dismiss update"]')?.click()`);
   await sleep(300);
   const ctx = {
     win,
@@ -535,16 +537,14 @@ async function projectTab(ctx, tab) {
   await sleep(900);
 }
 async function otherPages(scheme) {
-  // Envie: Artifacts, Sessions, Conversation (with its composer), File explorer
-  let ctx = await open(scheme, "");
+  // Envie's Artifacts and Sessions tabs (`&wmsessions`)
+  let ctx = await open(scheme, "", { hash: "&wmsessions" });
   await projectTab(ctx, "Artifacts");
   await pageProbe(ctx, scheme, "Artifacts", { bar: PROJECT_BAR });
   await projectTab(ctx, "Sessions");
+  await waitFor(ctx, `document.querySelector('[data-screen="wm-sessions"] .wm-card, [data-screen="wm-sessions"] [data-testid]')`, "the Sessions list");
   await pageProbe(ctx, scheme, "Sessions", { bar: PROJECT_BAR });
-  await projectTab(ctx, "Conversation");
-  await pageProbe(ctx, scheme, "Conversation", { bar: PROJECT_BAR, composer: "textarea" });
-  await projectTab(ctx, "File explorer");
-  await pageProbe(ctx, scheme, "File explorer", { bar: PROJECT_BAR });
+  // the expanded panel is on the Artifacts tab of this same window, below
   // an expanded panel: a long Read panel of a report on Envie's Artifacts tab, expanded
   await projectTab(ctx, "Artifacts");
   await ctx.js(`(() => { const md = Array.from({ length: 60 }, (_, i) => "Paragraph " + (i + 1) + ": the reader keeps one connection per host, so a stalled body on one profile also delays the next read of the same host.").join("\\n\\n"); const get = window.api.artifactsGet.bind(window.api); window.api.artifactsGet = async (a) => { const r = await get(a); return { ...r, body: md }; }; })()`);
@@ -572,6 +572,17 @@ async function otherPages(scheme) {
   } else {
     check(`${scheme} expanded panel: a Read panel opened`, false, "no Read button on the Artifacts tab, or no panel");
   }
+  ctx.win.destroy();
+
+  // Envie's Conversation (with its composer) and File explorer: the demo's conversation (`state=work-chat`)
+  ctx = await open(scheme, "work-chat");
+  await projectTab(ctx, "Conversation");
+  await waitFor(ctx, `document.querySelector("textarea")`, "the conversation's composer");
+  await sleep(500);
+  await pageProbe(ctx, scheme, "Conversation", { bar: PROJECT_BAR, composer: "textarea" });
+  await projectTab(ctx, "File explorer");
+  await sleep(600);
+  await pageProbe(ctx, scheme, "File explorer", { bar: PROJECT_BAR });
   ctx.win.destroy();
 
   // Team
