@@ -90,10 +90,11 @@ async function holdingServer() {
 
 test("a poller with 300 items never has more than its cap of opencode requests in flight, and gets through all of them", async () => {
   const seen = gatedTransport();
+  let p;
   try {
     let finished;
     const done = new Promise((r) => (finished = r));
-    const p = startPoller(
+    p = startPoller(
       async () => {
         await Promise.all(Array.from({ length: 300 }, () => oc.listActiveSessionIds()));
         finished();
@@ -102,10 +103,10 @@ test("a poller with 300 items never has more than its cap of opencode requests i
     );
     await waitUntil(() => seen.held() === DEFAULT_POLLER_CAP && ocSourceWaiting() === 300 - DEFAULT_POLLER_CAP, "the poller's cap to be full and the rest to wait");
     await seen.settle(done);
-    p.stop();
     assert.equal(seen.arrived, 300, "every item was read");
     assert.equal(seen.peak, DEFAULT_POLLER_CAP, `never more than ${DEFAULT_POLLER_CAP} in flight (and the cap was really used)`);
   } finally {
+    p?.stop(); // also when an assert failed: a live interval would keep the test process from exiting
     oc._setOcTransport(null);
   }
 });
@@ -132,9 +133,10 @@ test("a poller can set its own cap, and a source without a cap is counted but no
 test("a burst from one poller never queues in the main pool: its own queue holds the rest", async () => {
   const srv = await holdingServer();
   oc._setApiBase(srv.base);
+  let watch;
   try {
     let queuedPeak = 0;
-    const watch = setInterval(() => (queuedPeak = Math.max(queuedPeak, oc.mainPoolQueued())), 2);
+    watch = setInterval(() => (queuedPeak = Math.max(queuedPeak, oc.mainPoolQueued())), 2);
     const burst = runAsOcSource("burst-test", () => Promise.all(Array.from({ length: 300 }, () => oc.listActiveSessionIds().catch(() => "failed"))), { cap: 3 });
     await waitUntil(() => srv.held() === 3 && ocSourceWaiting() === 297, "opencode to hold the cap's 3 and the other 297 to wait in the poller's queue");
     assert.equal(srv.held(), 3, "opencode sees exactly the cap");
@@ -147,6 +149,7 @@ test("a burst from one poller never queues in the main pool: its own queue holds
     assert.ok(srv.peak() <= 3, `opencode never saw more than 3 at once (saw ${srv.peak()})`);
     assert.equal(ocSourceWaiting(), 0);
   } finally {
+    clearInterval(watch); // also when an assert failed: a live interval would keep the test process from exiting
     oc._setApiBase(null);
     await srv.close();
   }
