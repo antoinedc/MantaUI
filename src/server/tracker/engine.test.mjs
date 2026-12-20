@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine, liveJobIds } from "./engine.mjs";
+import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine, liveJobIds } from "./engine.mjs";
 import { parseSetup } from "./setup.mjs";
 import { effectivePolicy } from "../autonomy.mjs";
 
@@ -78,6 +78,24 @@ async function itemBuilding(t, extra) {
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
   await w.engine.dispatchDue();
+  return { w, id };
+}
+/** Items at normal priority with a step open whose task has started, then a day and a bit on with no progress: due for the chaser. */
+async function stallItems(w, ids) {
+  for (const id of ids) { await w.engine.set(you, { item: id, priority: "normal" }); await w.engine.label(you, { item: id, add: ["L1"], note: "n" }); }
+  await w.engine.dispatchDue();
+  w.now += ACTIVE_MS + 1;
+}
+/** A world whose setup also has L6, a second one-at-a-time label, and one item. */
+async function worldWithSecondFlagged(t) {
+  const w = world(t, { setupData: { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] } });
+  return { w, id: await idOf(w) };
+}
+/** A world whose lead says to ask for the step only Manta handles, with an item at that step ("waiting on your OK"). */
+async function itemWaitingOnOk(t) {
+  const w = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" });
   return { w, id };
 }
 const endJob = (w, spec, patch = {}) => ({ id: spec.ids.jobId, status: "done", tracker: spec.tracker, ...patch });
@@ -445,29 +463,13 @@ test("re-filing the same thing updates the existing item: one item, a seen-again
   assert.equal((await w.engine.file(routine("run-6"), { title: "Signup is slow", why: "again" })).deduped, false);
 });
 
-test("filing caps: none per task, none per routine run, thirty per project per day", async (t) => {
+test("no filing cap: a task and a routine run file as many items as they find, and a project takes more than thirty in a day", async (t) => {
   const w = world(t);
-  // a task is not limited per task: a fourth and more are filed (it was three before)
   const job = filer("job-1");
-  for (const n of [1, 2, 3, 4, 5, 6]) assert.equal((await w.engine.file(job, { title: `Finding ${n}`, why: "w" })).ok, true, `task finding ${n}`);
-  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 6);
-  // a routine run is not limited per run either
-  for (const n of [1, 2, 3, 4, 5, 6]) assert.equal((await w.engine.file(routine("run-1"), { title: `Routine finding ${n}`, why: "w" })).ok, true, `routine finding ${n}`);
-  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 12);
-  // thirty a day for the project
-  let n = 0;
-  while (sql(w, "SELECT COUNT(*) AS c FROM item").c < FILE_CAP_PER_PROJECT_DAY) await w.engine.file(filer(`job-${100 + n}`), { title: `Bulk ${n++}`, why: "w" });
-  await rejects(w.engine.file(filer("job-final"), { title: "One too many", why: "w" }), "FILE_CAP", /30 new items/);
-  w.now += 25 * HOUR;
-  assert.equal((await w.engine.file(filer("job-final"), { title: "One too many", why: "w" })).ok, true, "the day passed");
-});
-
-test("a routine run still stops at the thirty-per-project-per-day cap", async (t) => {
-  const w = world(t);
-  let n = 0;
-  while (sql(w, "SELECT COUNT(*) AS c FROM item").c < FILE_CAP_PER_PROJECT_DAY) await w.engine.file(routine("run-big"), { title: `Routine bulk ${n++}`, why: "w" });
-  assert.equal(n, FILE_CAP_PER_PROJECT_DAY, "one run filed all thirty");
-  await rejects(w.engine.file(routine("run-big"), { title: "Routine one too many", why: "w" }), "FILE_CAP", /30 new items/);
+  for (let n = 1; n <= 6; n++) assert.equal((await w.engine.file(job, { title: `Finding ${n}`, why: "w" })).ok, true, `task finding ${n}`);
+  for (let n = 1; n <= 6; n++) assert.equal((await w.engine.file(routine("run-1"), { title: `Routine finding ${n}`, why: "w" })).ok, true, `routine finding ${n}`);
+  for (let n = 1; n <= 30; n++) assert.equal((await w.engine.file(filer(`job-${100 + n}`), { title: `Bulk ${n}`, why: "w" })).ok, true, `bulk ${n}`);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 42, "all of them, in one day");
 });
 
 test("a label commits with its event and one launch row; a handler launches once even when the dispatcher runs concurrently", async (t) => {
@@ -1174,10 +1176,7 @@ test("a handler that is idle once its command ended, and still names nothing, ge
 
 test("a label with no label allowed after it has nothing to name: it is held at once, with the last report", async (t) => {
   const state = { nudges: [] };
-  const w = world(t, { nudge: async (n) => { state.nudges.push(n); }, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L3"], note: "n" }); // L3 lists no next label
-  await w.engine.dispatchDue();
+  const { w, id } = await itemBuilding(t, { nudge: async (n) => { state.nudges.push(n); }, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." }); // L3 lists no next label
   await w.engine.jobEnded(endJob(w, w.launches[0]));
   assert.equal(state.nudges.length, 0);
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
@@ -1250,9 +1249,7 @@ test("stalled items are chased as one batch per project; a budget refusal leaves
   const w = world(t);
   const ids = [];
   for (const n of [1, 2, 3]) ids.push(await idOf(w, `Stalled ${n}`));
-  for (const id of ids) { await w.engine.set(you, { item: id, priority: "normal" }); await w.engine.label(you, { item: id, add: ["L1"], note: "n" }); }
-  await w.engine.dispatchDue();
-  w.now += ACTIVE_MS + 1;
+  await stallItems(w, ids);
   w.askResult = () => ({ ok: false, code: "budget" });
   await w.engine.tick();
   assert.equal(w.asks.length, 1, "one call for all three");
@@ -1346,9 +1343,7 @@ test("the sorter and the chaser tell the ask which answer they expect, so an unr
   w.askResult = () => ({ ok: true, text: "[]" });
   await w.engine.tick();
   assert.deepEqual(w.askOpts, [{ kind: "sort" }]);
-  for (const id of ids) { await w.engine.set(you, { item: id, priority: "normal" }); await w.engine.label(you, { item: id, add: ["L1"], note: "n" }); }
-  await w.engine.dispatchDue();
-  w.now += ACTIVE_MS + 1;
+  await stallItems(w, ids);
   await w.engine.tick();
   assert.deepEqual(w.askOpts.at(-1), { kind: "chase" });
 });
@@ -1558,9 +1553,7 @@ test("the actor of every event keeps the verified source message and the assista
 });
 
 test("two one-at-a-time labels queued before the same pass run one after the other; an unflagged label still launches beside them", async (t) => {
-  const seed = { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
-  const w = world(t, { setupData: seed });
-  const id = await idOf(w);
+  const { w, id } = await worldWithSecondFlagged(t);
   await w.engine.label(you, { item: id, add: ["L3", "L6", "L1"], note: "n" });
   await w.engine.dispatchDue();
   assert.deepEqual(w.launches.map((l) => l.label.name).sort(), ["L1", "L3"], "one flagged label and the unflagged one");
@@ -1573,9 +1566,7 @@ test("two one-at-a-time labels queued before the same pass run one after the oth
 });
 
 test("competing claimants that start from the same stale list cannot both win: one row, or two flagged rows of one item, goes to exactly one", async (t) => {
-  const seed = { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
-  const w = world(t, { setupData: seed });
-  const id = await idOf(w);
+  const { w, id } = await worldWithSecondFlagged(t);
   await w.engine.label(you, { item: id, add: ["L3", "L6"], note: "n" });
   const [a, b] = w.engine.dispatchRows(id);
   const stale = [a.id, b.id]; // both listed as waiting before either is claimed
@@ -2548,6 +2539,16 @@ test("split: the parts add up to the open items, and a project that has had item
 // ---------------------------------------------------------------------------------------------------------------------------
 const dueAt = (w, id) => sql(w, "SELECT sort_due_at FROM item WHERE id=?", id).sort_due_at;
 const clearDue = (w, id) => w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL WHERE id=?", id);
+/** Opens a step on the item, lets a day pass with no progress, and has the chaser (not the sorter) answer with a scope question `text`. */
+async function chaserAsks(w, id, text) {
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  clearDue(w, id);
+  w.now += ACTIVE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, ask: { reason: "scope", text } }]) });
+  await w.engine.tick();
+  assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
+}
 
 test("a handler's round that ends with no label added makes the item due for the sorter, which then picks a next step", async (t) => {
   const w = world(t);
@@ -2597,10 +2598,7 @@ test("a late close with no next label enrols the item when the round was not hel
 });
 
 test("a late close of a terminal round (no label allowed after it) enrols nothing and clears the item's pending sorter entry", async (t) => {
-  const w = world(t, { nudge: async () => {}, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L3"], note: "n" }); // L3 lists no next label
-  await w.engine.dispatchDue();
+  const { w, id } = await itemBuilding(t, { nudge: async () => {}, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." }); // L3 lists no next label
   const spec = w.launches[0];
   await w.engine.jobEnded(endJob(w, spec));
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
@@ -3162,13 +3160,7 @@ test("A2: an answer to a question of another reason in between doesn't let the f
 test("A2: the chaser isn't allowed to ask the same answered question either; a different one stands", async (t) => {
   for (const [text, held] of [["Which part?", null], ["Is the deadline still Friday?", "Is the deadline still Friday?"]]) {
     const { w, id } = await itemAnswered(t);
-    await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
-    await w.engine.dispatchDue();
-    clearDue(w, id);
-    w.now += ACTIVE_MS + 1;
-    w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, ask: { reason: "scope", text } }]) });
-    await w.engine.tick();
-    assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
+    await chaserAsks(w, id, text);
     assert.equal(w.engine.item(id).held?.text ?? null, held);
   }
 });
@@ -3182,13 +3174,7 @@ test("A2: answering many other questions in 7 days doesn't let an answered one t
     }
     if (who === "sorter") await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Which part?" } }]);
     else {
-      await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
-      await w.engine.dispatchDue();
-      clearDue(w, id);
-      w.now += ACTIVE_MS + 1;
-      w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, ask: { reason: "scope", text: "Which part?" } }]) });
-      await w.engine.tick();
-      assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
+      await chaserAsks(w, id, "Which part?");
     }
     assert.equal(w.engine.item(id).held, null, `${who}: still the answered question`);
   }
@@ -3552,9 +3538,7 @@ test("AC-7: dismissing records it as the user's, makes the sorter due, and the s
 });
 
 test("AC-7: dismissing a question about a step only Manta handles closes the step with the note; dismissing a handler's question starts no new round and hands the item to the sorter", async (t) => {
-  const w = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" });
+  const { w, id } = await itemWaitingOnOk(t);
   assert.deepEqual(await w.engine.dismissWait(answerOf(w, id)), { ok: true, route: "manta-step" });
   assert.deepEqual(w.engine.item(id).labels, []);
   assert.equal(events(w, id, "label-removed").some((e) => JSON.parse(e.data).note === "dismissed by the user"), true);
@@ -3600,9 +3584,7 @@ test("AC-8: a question the facts lapsed says so", async (t) => {
 });
 
 test("AC-9: a question the box asked is kept on the list by the facts alone, at 24 and 48 hours, with no model call and an event each; at 72 hours nothing changes", async (t) => {
-  const w = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" }); // "waiting on your OK": the box's own question about an open step
+  const { w, id } = await itemWaitingOnOk(t); // "waiting on your OK": the box's own question about an open step
   const since = w.engine.item(id).held.since;
   const recheckAsks = () => w.askOpts.filter((o) => o?.kind === "recheck").length;
   await w.engine.tick();

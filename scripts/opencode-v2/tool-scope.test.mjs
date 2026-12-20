@@ -8,22 +8,12 @@
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
+import { loadManta } from "./manta-plugin-kit.mjs";
 import { TOOL_SCOPE_NAMES } from "../../src/server/toolScopes.mjs";
 import { ARCHITECT_SKILL_TOOLS, ARCHITECT_TRIAL_TOOLS } from "../../src/shared/agentsShared.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const stub = (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`);
-
-process.env.MANTA_SERVER_URL = "http://manta.test";
-process.env.MANTA_BOX_TOKEN = "9a8b".repeat(8);
-
-const tree = await transpileTree(MANTA_DIR, { rewrite: stub });
+const { tree, imp } = await loadManta("9a8b".repeat(8));
 after(() => tree.cleanup());
-const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { createToolScope, TOOL_SCOPE_FAIL_TTL_MS } = await imp("lib/toolScope.mjs");
 const { TOOL_SCOPES } = await imp("tools/scopes.mjs");
 const { allTools } = await imp("tools/index.mjs");

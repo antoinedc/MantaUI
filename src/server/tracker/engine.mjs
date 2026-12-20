@@ -25,7 +25,6 @@ export const HOUR = 3_600_000;
 export const ACTIVE_MS = 24 * HOUR;
 export const UNSORTED_MS = 48 * HOUR;
 export const SORT_DEBOUNCE_MS = 10 * 60_000;
-export const FILE_CAP_PER_PROJECT_DAY = 30;
 export const LABEL_REPEAT_LIMIT = 3; // the third time the same label would be added on one item, it is held instead
 export const CHASES_BEFORE_STUCK = 2;
 export const DAY_MS = 24 * HOUR;
@@ -761,9 +760,6 @@ export function createTrackerEngine({
         if (caller.runId) run("INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'routine-run',?)", existing.id, caller.runId);
         event(existing.id, "seen-again", actor, { title });
         return { ok: true, deduped: true, item: view(itemRow(existing.id)) };
-      }
-      if (Number(get("SELECT COUNT(*) AS n FROM item i JOIN item_event e ON e.item_id=i.id AND e.kind='created' WHERE COALESCE(i.project_slug,'')=COALESCE(?,'') AND e.at>?", project, now() - 24 * HOUR).n) >= FILE_CAP_PER_PROJECT_DAY) {
-        fail("FILE_CAP", `This project already got ${FILE_CAP_PER_PROJECT_DAY} new items in the last day; put the rest in your report`, 429);
       }
       let parentId = null;
       if (input.parent != null) {

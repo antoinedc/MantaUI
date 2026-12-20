@@ -8,9 +8,7 @@
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { transpileTree } from "./ts-loader.mjs";
+import { loadManta } from "./manta-plugin-kit.mjs";
 import { shellCapArmOf } from "../../src/server/shellCapTrial.mjs";
 import { buildReadOnlyAgentRuleset, buildArchitectRuleset, buildWorktreeAgentRuleset, buildPermissionRuleset, WORKTREE_AGENT_GRANTS } from "../../src/server/delegate.mjs";
 import { buildTrialRuleset } from "../../src/server/agentTrials.mjs";
@@ -18,16 +16,8 @@ import { buildRoutineRuleset } from "../../src/server/routines.mjs";
 import { jobRules, ACTION_KINDS } from "../../src/server/autonomy.mjs";
 import { mantaPlanAgentBlock } from "../../src/server/providers.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const MANTA_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const stub = (code) => code.replace(/from\s+["']@opencode\/plugin["']/, `from "${pathToFileURL(join(HERE, "v2-plugin-stub.mjs")).href}"`);
-
-process.env.MANTA_SERVER_URL = "http://manta.test";
-process.env.MANTA_BOX_TOKEN = "9a8b".repeat(8);
-
-const tree = await transpileTree(MANTA_DIR, { rewrite: stub });
+const { tree, imp } = await loadManta("9a8b".repeat(8));
 after(() => tree.cleanup());
-const imp = (rel) => import(pathToFileURL(join(tree.dir, rel)).href);
 const { armOf, trialEnabled, cutGroup, asCompleteCatalog, createCodeMode, TRIAL_ENV } = await imp("lib/codemode.mjs");
 const { createToolScope } = await imp("lib/toolScope.mjs");
 const { CODE_MODE_TOOLS, KEPT_DIRECT_BY_NAME, KEPT_DIRECT_BY_USE, KEPT_DIRECT_BY_NEIGHBOUR, CODE_MODE_NAMESPACE, isCodeModeTool } = await imp("tools/codemode.mjs");
