@@ -1143,7 +1143,8 @@ async function readActive({ timeoutMs = 8000 } = {}) {
 }
 
 /** Ids of every session with a turn in flight right now (GET /api/session/active). Throws on failure.
- *  `timeoutMs`: how long the read may take, queue wait included (default 8 s; a backstop sweep that has nobody waiting on it may allow more). */
+ *  `timeoutMs`: how long the read may take, queue wait included (default 8 s; a backstop sweep that has nobody waiting on it may allow more).
+ *  @param {{ timeoutMs?: number }} [opts] */
 export async function listActiveSessionIds({ timeoutMs } = {}) {
   return Object.keys(await readActive({ timeoutMs }));
 }
