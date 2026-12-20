@@ -122,6 +122,9 @@ export type ArtifactRow = {
   /** The run that made it and the session it was made in (the task's own, or Manta's when Manta made it): a conversation shows an artifact under its reply only when one of these is its own. Absent on an older box. */
   jobId?: string;
   sessionId?: string;
+  /** A routine's report: the run it is the report of, and its routine (the Schedules page with that run selected). Absent on every other row, and on a box that predates it. */
+  runId?: string;
+  routineId?: string;
   kind: ArtifactKind;
   source: string;
   title: string;

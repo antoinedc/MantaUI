@@ -10,7 +10,9 @@ import { installCanvasStub, installMockApi, mount, type Harness } from "./testHa
 import { useStore } from "./store";
 import { appDom, prepareApp } from "./work/appTestSupport";
 import { countsData, homeData } from "./work/homeFixtures";
-import { schedulesFixture } from "./work/schedulesFixtures";
+import { openRoutineReport } from "./work/routineReportStore";
+import { pulseRoutine, pulseRuns } from "./work/routineReportFixtures";
+import { SCHEDULES_NOW, schedulesFixture } from "./work/schedulesFixtures";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).__MANTA_CHANNEL__ = "prod";
@@ -36,8 +38,16 @@ describe("App — Schedules (P8)", () => {
       agentsList: () => Promise.resolve([]),
       agentsProjects: () => Promise.resolve([]),
       routinesSummary: () => Promise.resolve(summary),
-      routinesRunGet: (runId: string) => Promise.resolve(runId === "gone" ? null : { run: { id: runId, routineId: "wk0duplic" } }),
-      routinesGet: (id: string) => Promise.resolve(detail[id] ?? { ...detail.wk0duplic, routine: summary.routines.find((r) => r.id === id) ?? detail.wk0duplic.routine, runs: [] }),
+      routinesRunGet: (runId: string) => {
+        const run = pulseRuns(SCHEDULES_NOW).find((r) => r.id === runId);
+        return Promise.resolve(runId === "gone" || !run ? null : { run, routine: pulseRoutine(), prevRunId: null, nextRunId: null });
+      },
+      routinesGet: (id: string) =>
+        Promise.resolve(
+          id === "rondapuls"
+            ? { routine: pulseRoutine(), memory: "", runs: pulseRuns(SCHEDULES_NOW).reverse(), hasMore: false, stats: { runCount: 6, firstRunAt: null, avgTokens: null } }
+            : (detail[id] ?? { ...detail.wk0duplic, routine: summary.routines.find((r) => r.id === id) ?? detail.wk0duplic.routine, runs: [] }),
+        ),
     });
     h = mount(<App />);
     for (let i = 0; i < 4; i++) await h.flush();
@@ -77,21 +87,66 @@ describe("App — Schedules (P8)", () => {
     expect(q('[data-screen="wm-schedules"]')).toBeTruthy();
   });
 
-  it("a chat card's 'Open routine' and a notification for a run open the schedule's new page, not today's pane; a run that is gone is said so", async () => {
+  it("a chat card's 'Open routine' opens the schedule's new page, not today's pane", async () => {
     await mountApp();
     await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "mantadisk" } })));
     await h!.flush();
     expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
     expect(q('[data-screen="routines"]')).toBeNull();
-    await press(rail(/^Home/));
+  });
+
+  it("a notification for a run opens that run's report page, with a back link to where you were; a run that is gone is said so", async () => {
+    await mountApp();
+    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { runId: "pulse53" } })));
+    await h!.flush();
+    await h!.flush();
+    expect(q('[data-screen="wm-routine-report"] h1')!.textContent).toContain("Pulse Dec 20");
     expect(q('[data-screen="wm-schedule"]')).toBeNull();
-    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { runId: "run1" } })));
-    await h!.flush();
-    await h!.flush();
-    expect(q('[data-screen="wm-schedule"] h1')!.textContent).toBe("Weekly duplicate-merge and announced-count review");
+    expect(q(".wm-back")!.textContent).toBe("Home");
+    await press(q(".wm-back")!);
+    expect(q('[data-screen="wm-home"]')).toBeTruthy();
     await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { runId: "gone" } })));
     await h!.flush();
     expect(useStore.getState().appToasts.map((t) => String(t.message)).join(" ")).toContain("That run no longer exists.");
+  });
+
+  it("Read on a routine's report (the Ready row's action) opens the run's page from wherever you are; back says where that was, and goes there", async () => {
+    await mountApp();
+    await press(q('[data-testid="wm-rail-project"][data-slug="envie"]')!);
+    expect(q('[data-screen="wm-project"]')).toBeTruthy();
+    await act(async () => void openRoutineReport({ routineId: "rondapuls", runId: "pulse53" }));
+    await h!.flush();
+    await h!.flush();
+    expect(q('[data-screen="wm-routine-report"]')).toBeTruthy();
+    expect(q('[data-screen="wm-project"]')).toBeNull();
+    expect(q(".wm-back")!.textContent).toBe("Envie");
+    await press(q(".wm-back")!);
+    expect(q('[data-screen="wm-project"]')).toBeTruthy();
+    expect(q('[data-screen="wm-routine-report"]')).toBeNull();
+  });
+
+  it("Read on a report while you are on the schedule's own page comes back to that page, named by the schedule", async () => {
+    await mountApp();
+    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "rondapuls" } })));
+    await h!.flush();
+    await act(async () => void openRoutineReport({ routineId: "rondapuls", runId: "pulse53" }));
+    await h!.flush();
+    await h!.flush();
+    expect(q(".wm-back")!.textContent).toBe("Daily Ronda pulse");
+    await press(q(".wm-back")!);
+    expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
+    expect(q('[data-screen="wm-routine-report"]')).toBeNull();
+  });
+
+  it("a run row on the schedule's page opens its report, and the schedule's crumb comes back to the page", async () => {
+    await mountApp();
+    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "rondapuls" } })));
+    await h!.flush();
+    await press(q('[data-testid="wm-schedule-run"]')!);
+    expect(q('[data-screen="wm-routine-report"]')).toBeTruthy();
+    expect(q(".wm-back")).toBeNull();
+    await press([...h!.container.querySelectorAll<HTMLElement>('[data-testid="wm-report-crumbs"] button')].find((b) => b.textContent === "Daily ronda pulse")!);
+    expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
   });
 
   it("Home takes the page back from Schedules", async () => {

@@ -28,12 +28,17 @@ import { openWorkItem } from "./taskPanelStore";
 /** The stream frames that mean the session's messages changed (not the text deltas: the view draws no text). */
 const CHANGED = new Set(["messageChanged", "toolRuns", "running", "turnComplete"]);
 
-export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpenTerminal, onOpenMenu, menuOpen }: {
+export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBack, onOpenTerminal, onOpenMenu, menuOpen }: {
   slug: string;
   name: string;
   /** The row's key in `agents:tasks`. */
   sessionKey: string;
   tasks: AgentsRead<FleetTasks>;
+  /**
+   * Opened from a routine run's report page: the run's session (the box's list holds today's rows only, so an older run has no row to find it by), what to call it, and where back goes (the report
+   * page, not the Sessions tab). With a row in the list the header is the row's; without one the steps are all there is to say.
+   */
+  fromRun?: { sessionId: string; title: string; backLabel: string; onBack: () => void };
   /** Back to the project's Sessions tab. */
   onBack: () => void;
   onOpenTerminal: (tmuxSession: string, windowIndex: number) => void;
@@ -46,7 +51,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
   const end = run ? undefined : tasks.data?.ended.find((t) => rowKey(t) === sessionKey);
   const row = run ? ({ kind: "running", task: run } as const) : end ? ({ kind: "ended", task: end } as const) : null;
   const head = row ? sessionHead(row, now, catalogue, agentName) : null;
-  const sessionId = row?.task.sessionId ?? null;
+  const sessionId = row?.task.sessionId ?? fromRun?.sessionId ?? null;
 
   const read = useAgentsRead(sessionId ? () => opencodeMessagesTracked(sessionId, { view: true }) : null, sessionId, {
     hints: (fire) => [window.api.onStreamEvent?.((ev) => ev.sessionId === sessionId && CHANGED.has(ev.sub) && fire())],
@@ -97,11 +102,11 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
   };
 
   const about = head ? aboutSession(head) : null;
-  const title = head ? `${head.number != null ? `#${head.number} ` : ""}${head.title}` : "Session";
+  const title = head ? `${head.number != null ? `#${head.number} ` : ""}${head.title}` : (fromRun?.title ?? "Session");
 
   return (
     <div className="wm-screen" data-screen="wm-agent-session">
-      <SessionBar project={name} title={title} onBack={onBack} onOpenMenu={onOpenMenu} menuOpen={menuOpen}>
+      <SessionBar project={name} crumb={fromRun?.backLabel} title={title} onBack={fromRun ? fromRun.onBack : onBack} onOpenMenu={onOpenMenu} menuOpen={menuOpen}>
         {head?.number != null && (
           <Button tone="ghost" onClick={() => openWorkItem({ item: head.number as number, project: slug, number: head.number, title: head.title })}>
             Task #{head.number}
@@ -125,9 +130,9 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
         {stop.done && <span className="wm-top-note">Stopped</span>}
       </SessionBar>
       <div className="wm-conv">
-        {tasks.error != null && head == null ? (
+        {fromRun == null && tasks.error != null && head == null ? (
           <ReadState loading={false} error={tasks.error} subject="this session" onRetry={() => void tasks.reload()} />
-        ) : head == null ? (
+        ) : head == null && fromRun == null ? (
           tasks.data == null ? (
             <ReadState loading={tasks.loading} error={null} subject="this session" onRetry={() => void tasks.reload()} />
           ) : (
@@ -137,12 +142,14 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
           )
         ) : (
           <>
-            <div className="wm-sesshead">
-              <StatusLogo state={head.logo} />
-              <span>
-                <b>{head.state}</b> · {head.line}
-              </span>
-            </div>
+            {head && (
+              <div className="wm-sesshead">
+                <StatusLogo state={head.logo} />
+                <span>
+                  <b>{head.state}</b> · {head.line}
+                </span>
+              </div>
+            )}
             {stop.error && (
               <p className="wm-err" role="alert">
                 Couldn’t stop it: {stop.error.replace(/[.\s]+$/, "")}.
@@ -166,7 +173,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
                 {brief && (
                   <div className="wm-mt">
                     <span className="wm-av" aria-hidden="true">
-                      {head.agent.slice(0, 1).toUpperCase()}
+                      {(head?.agent ?? "Manta").slice(0, 1).toUpperCase()}
                     </span>
                     <div className="wm-bub">
                       <p>
@@ -177,12 +184,12 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, onBack, onOpen
                     </div>
                   </div>
                 )}
-                {(steps.length > 0 || head.now) && (
+                {(steps.length > 0 || head?.now) && (
                   <ol className="wm-step-list wm-step-list-session" aria-label="Steps">
                     {steps.map((r) => (
                       <StepItem key={r.key} row={r} showThinking={false} />
                     ))}
-                    {head.now && (
+                    {head?.now && (
                       <li className="wm-step wm-step-now">
                         <StatusLogo state="run" />
                         <span className="wm-step-text">

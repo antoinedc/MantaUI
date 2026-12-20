@@ -67,6 +67,16 @@ export const readRunOnSeen = (markRead, warn = console.warn) => ({ source, paylo
 };
 
 /**
+ * The other way round (work modes, the report page): a run that is read — opened on the Schedules page, from a chat card, anywhere — has its report artifacts seen too, so the Ready list and the run's
+ * unread mark agree whichever was opened first. `runs` is `[{ id, rev }]`, `rev` the newest report revision handed to the book (`artifactRev`): the artifact of each revision up to it is looked up by its source
+ * key and set seen (a revision that made none, or one already seen, changes nothing). Seeing an artifact reads its run (`readRunOnSeen`), which is already read: it stops there.
+ * @param {{ seenBySourceKey: (key: string) => boolean }} book
+ */
+export function seeReportsOfRuns(book, runs) {
+  for (const { id, rev } of runs) for (let r = 1; r <= rev; r++) book.seenBySourceKey(`routine-run:${id}:${r}`);
+}
+
+/**
  * @param {{ book: { record: Function }, runs: { producerOf: Function }, writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>,
  *   now?: () => number }} deps
  * @returns {{ deliver(a: { run: object, routine: object, project: string, ping?: boolean }): Promise<{ status: "recorded"|"already"|"skipped", id?: string, reason?: string }> }}
@@ -107,5 +117,5 @@ export function createRoutineReports({ book, runs, writeBody, removeBody, now = 
     }
     return { status: "recorded", id: out.row.id };
   }
-  return { deliver };
+  return { deliver, seeReports: (runs) => seeReportsOfRuns(book, runs) };
 }

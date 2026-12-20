@@ -5,6 +5,7 @@ import { formatBytes } from "../../shared/formatBytes.mjs";
 import { saveToDownloads } from "../downloadFeedback";
 import { nowMs } from "../clock";
 import { errText } from "../agents/agentsView";
+import { canOpenRoutineReport, openRoutineReport, routineReportOf, type RoutineReportRef } from "./routineReportStore";
 
 /** What the row's primary button says, from the box's `action`. */
 export const ACTION_LABEL: Record<ArtifactRow["action"], string> = { copy: "Copy", open: "Open", download: "Download", read: "Read" };
@@ -42,8 +43,8 @@ export function availabilityNote(kind: ArtifactRow["kind"], availability: "avail
 /** The size token of the Context panel's line ("48 KB"); "" when the box has none. */
 export const sizeText = (size: number | undefined): string => (size ? formatBytes(size) : "");
 
-/** What a finished action leaves: a line under the row (Copy), or the text of a report to read. */
-export type Performed = { note: string } | { read: { title: string; body: string } };
+/** What a finished action leaves: a line under the row (Copy), the text of a report to read, or a routine's report page that is open now (its run's page: the person is already there). */
+export type Performed = { note: string } | { read: { title: string; body: string } } | { opened: RoutineReportRef };
 
 const sentence = (e: unknown) => errText(e).replace(/[.\s]+$/, "");
 
@@ -77,6 +78,15 @@ export async function perform(row: ArtifactRow): Promise<Performed> {
       return { note: "" };
     }
     case "read": {
+      // a routine's report is read on its own page (the run selected on the Schedules page): the box marks the row seen, and with it the run, then the page opens
+      const report = routineReportOf(row);
+      if (report) {
+        if (!canOpenRoutineReport()) throw new Error("The report can’t be opened from here.");
+        const seen = await api.artifactsSeen({ id: row.id });
+        if (!seen.ok) throw new Error("The box didn’t mark the report as read, so it stays in Ready.");
+        openRoutineReport(report);
+        return { opened: report };
+      }
       const got = await api.artifactsGet({ id: row.id, markSeen: true });
       if (got.availability !== "available" || typeof got.body !== "string") throw new Error("The report isn’t there any more.");
       return { read: { title: got.row.title, body: got.body } };
@@ -87,7 +97,7 @@ export async function perform(row: ArtifactRow): Promise<Performed> {
 /** The row's action, then (for all but Read) marking it seen. A failure of the second says so, since the first did happen. */
 export async function actOn(row: ArtifactRow): Promise<Performed> {
   const done = await perform(row);
-  if ("read" in done) return done;
+  if ("read" in done || "opened" in done) return done;
   try {
     const r = await window.api.artifactsSeen({ id: row.id });
     if (!r.ok) throw new Error("the box didn’t take it");
