@@ -1,0 +1,60 @@
+v26.13.0
+no node_modules
+[binary] downloading @opencode/cli-linux-x64@2.0.30
+[binary] integrity verified, extracting
+[main] boot d0 session=ses_d6b51522bffe1YM6b3sHbfL8VI plugins= 714ms
+[main] boot d1 session=ses_d6b514f66ffeKcpWQEwJY3i5L3 plugins= 271ms
+[main] boot d2 session=ses_d6b514e54ffetBGmOqVsMN7Bkd plugins= 273ms
+[main] boot d3 session=ses_d6b514d46ffe5lVpC5Xpav95aE plugins= 277ms
+[main] boot d4 session=ses_d6b514c30ffeSE7BM8giucWlCC plugins= 303ms
+[main] boot d5 session=ses_d6b514affffeNJ2pW7cv4djmof plugins= 336ms
+[main] boot d6 session=ses_d6b5149a7ffef2wIl7iUv3mu90 plugins= 310ms
+[main] boot d7 session=ses_d6b51487bffe5vgowWMbHG0tg6 plugins= 319ms
+[main] boot d8 session=ses_d6b51473bffe2gLjl0MuPUiOzB plugins= 308ms
+[main] boot d9 session=ses_d6b514608ffe6KbqSNBS44KD1W plugins= 276ms
+[main] boot d10 session=ses_d6b5144f3ffeh751dbi3yTLgHF plugins= 310ms
+[main] boot d11 session=ses_d6b5143bfffeR6AxKatie1UaIS plugins= 280ms
+[main] boot d12 session=ses_d6b5142a5ffee3I0sZfqazZum6 plugins= 294ms
+[main] boot d13 session=ses_d6b51417fffemq0Abx4bsG8UnE plugins= 252ms
+[main] boot d14 session=ses_d6b514084ffeTDoOedJ8ZLyvgi plugins= 322ms
+
+===== main =====
+spy setups=16 gen=1 exitListeners=2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17 rssMB=278,296,306,333,339,355,358,371,381,386,399,394,417,419,451,443
+spy events seen=120 cross-folder=119 distinct readers=15 ended=0 errors=0
+serve.log lines of interest: 0
+[branch] boot d0 session=ses_d6b512de7ffeUW9qlG7Lrg2imU plugins= 1198ms
+[branch] boot d1 session=ses_d6b51293cffew4AD9QdxMYCv2i plugins= 271ms
+[branch] boot d2 session=ses_d6b51282cffe4wT3l2leA0irW4 plugins= 303ms
+[branch] boot d3 session=ses_d6b5126fdffevuE5aRF0aAu9AL plugins= 264ms
+[branch] boot d4 session=ses_d6b5125f4ffegpdr1Ol1p7mBqh plugins= 271ms
+[branch] boot d5 session=ses_d6b5124e7ffe5rr1rMCEXBMGIb plugins= 239ms
+[branch] boot d6 session=ses_d6b5123f7ffeYlxLXJH2IlgoS5 plugins= 326ms
+[branch] boot d7 session=ses_d6b5122b3ffeimFYGFk2kqJ0sD plugins= 261ms
+[branch] boot d8 session=ses_d6b5121a6ffe8d770sKNB8B1RE plugins= 259ms
+[branch] boot d9 session=ses_d6b5120aaffe6O2AUdXDh5yA8n plugins= 274ms
+[branch] boot d10 session=ses_d6b511f97ffenVWcIVXyDR9FfA plugins= 306ms
+[branch] boot d11 session=ses_d6b511e66ffeFbNpjFa4TsLjJf plugins= 288ms
+[branch] boot d12 session=ses_d6b511d45ffe0sh8XYUXSfpxKc plugins= 276ms
+[branch] boot d13 session=ses_d6b511c30ffeSE8q4Z7wng6hz7 plugins= 315ms
+[branch] boot d14 session=ses_d6b511af5ffel5jQwbIt6BBcP2 plugins= 275ms
+
+===== branch =====
+probe manta: lines=16 loadSeq=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 moduleGen=1 exitListeners=1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2 heapLines=1
+probe manta.claude-max: lines=16 loadSeq=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 moduleGen=1 exitListeners=2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2 heapLines=0
+probe manta.optimizer: lines=16 loadSeq=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 moduleGen=1 exitListeners=2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2 heapLines=0
+spy setups=16 gen=1 exitListeners=2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2 rssMB=422,421,483,493,484,501,529,517,519,535,566,546,563,591,577,607
+spy events seen=120 cross-folder=119 distinct readers=15 ended=0 errors=0
+serve.log lines of interest: 0
+[heap] boot d0 session=ses_d6b510862ffexoZsbPXbSbb1pK plugins= 18326ms
+
+===== heap =====
+spy setups=1 gen=1 exitListeners=1 rssMB=360
+spy events seen=0 cross-folder=0 distinct readers=0 ended=0 errors=0
+heapStats baseline: 76 ms, objects=1204490, heapSize=117 MB, rss=353 MB
+heapStats baseline2: 76 ms, objects=1204490, heapSize=117 MB, rss=353 MB
+heapStats +5000000: 730 ms, objects=21019223, heapSize=738 MB, rss=986 MB
+heapStats +10000000: 1215 ms, objects=36151339, heapSize=1276 MB, rss=2305 MB
+heapStats +15000000: 2708 ms, objects=80260650, heapSize=2737 MB, rss=4307 MB
+heapStats +15000000: 4588 ms, objects=142958425, heapSize=4765 MB, rss=6302 MB
+serve.log lines of interest: 0
+[fs-run] exit=0

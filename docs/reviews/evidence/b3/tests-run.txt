@@ -1,0 +1,20 @@
+== opencode-v2 unit tests
+ℹ tests 770
+ℹ pass 770
+ℹ fail 0
+== typecheck
+== mutation 1: claude-max makes a recorder per setup
+✖ manta-claude-max: one recorder and one exit hook per process (749.543786ms)
+ℹ tests 6
+ℹ pass 5
+ℹ fail 1
+✖ failing tests:
+✖ whole plugin setups from fresh copies of the plugin do not add exit listeners or recorders either (657.903283ms)
+== mutation 2: no takeover
+✖ manta: one event reader per folder (100.430836ms)
+ℹ tests 6
+ℹ pass 5
+ℹ fail 1
+✖ failing tests:
+✖ a new setup for a folder releases the previous reader of that folder, even from a fresh module copy; other folders keep theirs (66.698887ms)
+[fs-run] exit=0
