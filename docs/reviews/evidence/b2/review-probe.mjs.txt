@@ -1,0 +1,125 @@
+// Owner-review probes for B2b (tech lead, 2026-12-20). Not part of the product. Run: node review-probe.mjs <probe>
+import { createRequire } from "node:module";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installSpawnHelper } from "./src/server/spawnHelper.mjs";
+
+const real = createRequire(import.meta.url)("node:child_process");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const probe = process.argv[2];
+const out = (o) => console.log(`PROBE ${probe} ${JSON.stringify(o)}`);
+
+async function ready() {
+  const cp = { spawn: real.spawn, execFile: real.execFile };
+  const h = installSpawnHelper({ cp, log: (m) => console.error(m) });
+  while (h.status().state !== "ready") await sleep(20);
+  return { cp, h };
+}
+
+if (probe === "hang") {
+  // The helper stops answering (SIGSTOP) instead of dying. Do calls with a timeout still end?
+  const { cp, h } = await ready();
+  const pid = h.helperPid();
+  process.kill(pid, "SIGSTOP");
+  const t0 = Date.now();
+  const r = {};
+  const a = new Promise((res) => cp.execFile("sleep", ["30"], { timeout: 1000 }, (e) => res({ ended: Date.now() - t0, err: e?.code ?? null, killed: e?.killed })));
+  const b = new Promise((res) => {
+    const c = cp.spawn("true", [], { stdio: ["ignore", "pipe", "pipe"] });
+    c.on("close", (code) => res({ ended: Date.now() - t0, code }));
+    c.on("error", (e) => res({ ended: Date.now() - t0, err: e.code }));
+  });
+  r.execFileTimeout1s = await Promise.race([a, sleep(8000).then(() => "STILL PENDING after 8 s")]);
+  r.spawnTrue = await Promise.race([b, sleep(1000).then(() => "STILL PENDING after 9 s")]);
+  r.state = h.status().state;
+  process.kill(pid, "SIGCONT");
+  out(r);
+  h.stop();
+  process.exit(0);
+}
+
+if (probe === "lost-no-listener") {
+  // The helper dies; the server, mid-stall, has not yet seen its exit event. A spawn() caller without an 'error' listener.
+  const { cp, h } = await ready();
+  let uncaught = [];
+  process.on("uncaughtException", (e) => uncaught.push(e.code ?? e.message));
+  process.kill(h.helperPid(), "SIGKILL");
+  const until = Date.now() + 50; // the main thread is busy for 50 ms (a stall) before it can notice
+  while (Date.now() < until);
+  const n = 20;
+  for (let i = 0; i < n; i++) {
+    const c = cp.spawn("true", [], { stdio: ["ignore", "pipe", "pipe"] });
+    c.on("close", () => {});
+  }
+  await sleep(1500);
+  out({ spawned: n, uncaughtErrors: uncaught.length, codes: [...new Set(uncaught)], status: h.status() });
+  h.stop();
+  process.exit(0);
+}
+
+if (probe === "slow-reader") {
+  // A child writes 400 MB to stdout; the reader is paused for 3 s (a slow HTTP client, a paused stream). How much memory does the caller hold?
+  const mode = process.argv[3];
+  let cp = { spawn: real.spawn, execFile: real.execFile }, h = null;
+  if (mode === "helper") ({ cp, h } = await ready());
+  const rss0 = process.memoryUsage().rss;
+  const c = cp.spawn("head", ["-c", String(400 * 2 ** 20), "/dev/zero"], { stdio: ["ignore", "pipe", "pipe"] });
+  c.stdout.pause();
+  await sleep(3000);
+  const rss1 = process.memoryUsage().rss;
+  let helperRss = null;
+  if (h) helperRss = Number(execFileSync("ps", ["-o", "rss=", "-p", String(h.helperPid())]).toString().trim()) * 1024;
+  out({ mode, callerRssGrowthMiB: Math.round((rss1 - rss0) / 2 ** 20), helperRssMiB: helperRss && Math.round(helperRss / 2 ** 20), readableLengthMiB: Math.round(c.stdout.readableLength / 2 ** 20) });
+  c.kill("SIGKILL");
+  h?.stop();
+  process.exit(0);
+}
+
+if (probe === "server-dies-child") {
+  // Child of probe "server-dies": a mini server that starts `sleep 2 && touch <mark>` and a git add over many files, then is SIGKILLed.
+  const mode = process.argv[3];
+  const dir = process.argv[4];
+  let cp = { spawn: real.spawn, execFile: real.execFile };
+  if (mode === "helper") ({ cp } = await ready());
+  cp.spawn("sh", ["-c", `sleep 2 && touch ${dir}/mark`], { stdio: ["ignore", "pipe", "pipe"] });
+  cp.execFile("git", ["-C", `${dir}/repo`, "add", "-A"], () => {});
+  console.log("STARTED");
+  await sleep(60_000);
+}
+
+if (probe === "server-dies") {
+  // The server exits (crash, restart, self-update) while children run. With KillMode=process they used to finish.
+  const res = {};
+  for (const mode of ["direct", "helper"]) {
+    const dir = mkdtempSync(join(tmpdir(), `probe-${mode}-`));
+    mkdirSync(`${dir}/repo/f`, { recursive: true });
+    execFileSync("git", ["init", "-q", `${dir}/repo`]);
+    for (let i = 0; i < 60000; i++) writeFileSync(`${dir}/repo/f/${i}.txt`, `x${i}\n`);
+    const child = real.spawn(process.execPath, [process.argv[1], "server-dies-child", mode, dir], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise((r) => child.stdout.on("data", (b) => String(b).includes("STARTED") && r()));
+    await sleep(150);
+    child.kill("SIGKILL");
+    await sleep(4000);
+    // wait for any surviving git add to finish
+    for (let i = 0; i < 60 && spawnSync("pgrep", ["-f", `${dir}/repo add`]).status === 0; i++) await sleep(500);
+    res[mode] = { lateChildFinished: existsSync(`${dir}/mark`), staleIndexLock: existsSync(`${dir}/repo/.git/index.lock`) };
+  }
+  out(res);
+  process.exit(0);
+}
+
+if (probe === "connect-race") {
+  // Calls made between the helper's death and the server noticing it, by a caller that has an error listener (all of src/ does).
+  const { cp, h } = await ready();
+  process.kill(h.helperPid(), "SIGKILL");
+  const until = Date.now() + 50;
+  while (Date.now() < until);
+  const results = await Promise.all(Array.from({ length: 20 }, () => new Promise((res) => cp.execFile("true", [], (e) => res(e?.code ?? "ok")))));
+  const counts = {};
+  for (const r of results) counts[r] = (counts[r] ?? 0) + 1;
+  out({ results: counts });
+  h.stop();
+  process.exit(0);
+}

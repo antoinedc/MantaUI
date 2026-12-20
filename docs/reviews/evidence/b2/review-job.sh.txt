@@ -1,0 +1,13 @@
+set -u
+cd /work
+git config --global user.email r@r; git config --global user.name r
+NODE22="$(npx -y node@22.22.2 -e 'console.log(process.execPath)' 2>/dev/null | tail -1)"
+echo "node22=$NODE22 $($NODE22 -p 'process.version+" uv "+process.versions.uv')"
+(npm ci --ignore-scripts --no-audit --no-fund >/tmp/npmci.log 2>&1 && echo "npm ci ok") || (echo "npm ci failed"; tail -20 /tmp/npmci.log)
+for p in hang lost-no-listener connect-race "slow-reader direct" "slow-reader helper" server-dies; do
+  timeout 120 $NODE22 review-probe.mjs $p 2>&1 | grep -E "PROBE|Error|error" | head -5
+done
+echo "=== tests"
+timeout 600 $NODE22 --import ./scripts/testSandbox.mjs --test src/server/spawnHelper.test.mjs src/server/spawnCounter.test.mjs src/server/latencyStats.test.mjs src/server/knowledge/identity.test.mjs 2>&1 | tail -25
+echo "=== bench"
+timeout 300 $NODE22 scripts/bench-spawn-helper.mjs 1.5 40

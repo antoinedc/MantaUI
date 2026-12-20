@@ -1,0 +1,12 @@
+node22=/root/.npm/_npx/5705de4b80ce9477/node_modules/node/bin/node v22.22.2 uv 1.51.0
+PROBE hang {"execFileTimeout1s":"STILL PENDING after 8 s","spawnTrue":"STILL PENDING after 9 s","state":"ready"}
+PROBE lost-no-listener {"spawned":20,"uncaughtErrors":20,"codes":["ESPAWNHELPER"],"status":{"state":"ready","proxied":20,"direct":0,"restarts":1}}
+PROBE connect-race {"results":{"ESPAWNHELPER":20}}
+PROBE slow-reader {"mode":"direct","callerRssGrowthMiB":1,"helperRssMiB":null,"readableLengthMiB":0}
+PROBE slow-reader {"mode":"helper","callerRssGrowthMiB":610,"helperRssMiB":440,"readableLengthMiB":0}
+PROBE server-dies {"direct":{"lateChildFinished":true,"staleIndexLock":false},"helper":{"lateChildFinished":false,"staleIndexLock":true}}
+# tests 72
+# pass 72
+# fail 0
+{"uv":"1.51.0","node":"v22.22.2","rssGiB":1.55,"runs":40,"directMs":{"p50":54,"p95":59.14,"max":63.61},"helperMs":{"p50":0.2,"p95":0.53,"max":2.68},"proxiedCalls":40,"heldBytes":1610612736}
+[fs-run] exit=0
