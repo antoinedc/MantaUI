@@ -173,6 +173,7 @@ async function pageFade(ctx, scheme, name, page, tag) {
   for (let y = 0; y < withPage.h; y++) for (let x = 0; x < withPage.w; x++) behind = Math.max(behind, maxDiff(withPage.at(x, y), without.at(x, y)));
   check(`${scheme} ${name}: scrolled, nothing of the page shows behind the breadcrumb and tabs, nor in the 8 px past the bar`, behind <= 1, `largest pixel difference from the page hidden: ${behind}`);
   await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = ""`);
+  await sleep(250); // the page has to be painted again before it is sampled
 
   // 64 px below the bar the page is fully back: the same pixels as with the mask off
   const below = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 66, width: Math.floor(bar.width) - 14, height: 120 };
@@ -307,16 +308,25 @@ async function sidebarScrollbar(scheme) {
   check(`${scheme} sidebar: at the top of the list only the bottom edge fades`, top.fs === 0 && top.fe > 20, JSON.stringify(top));
   check(`${scheme} sidebar: mid-list both edges fade`, mid.fs > 20 && mid.fe > 20, JSON.stringify(mid));
   check(`${scheme} sidebar: at the end of the list only the top edge fades`, end.fs > 20 && end.fe === 0, JSON.stringify(end));
-  // the fade is in the pixels: the last row visible at the bottom of a list that has more is lighter than the same row with the mask off
-  await ctx.scrollTo(sel, 0);
+  // the fade is in the pixels: a row whose label sits in the bottom fade of a list that has more is lighter than the same row with the mask off
+  const target = await ctx.js(`(() => {
+    const s = document.querySelector(${JSON.stringify(sel)}), sb = s.getBoundingClientRect();
+    const row = [...s.querySelectorAll("button")].find((b) => { const r = b.getBoundingClientRect(); return r.top + r.height / 2 > sb.bottom - 14 && r.top < sb.bottom; });
+    if (!row) return null;
+    const r = row.getBoundingClientRect();
+    s.scrollTop += r.top + r.height / 2 - (sb.bottom - 14);
+    return true;
+  })()`);
+  await sleep(300);
   const rows = { x: Math.floor(sb.x) + 10, y: Math.floor(sb.bottom) - 26, width: Math.floor(sb.width) - 40, height: 24 };
   const fadedRows = await ctx.shot(rows);
+  await ctx.save(`chrome-sidebar-fade-${scheme}`);
   await ctx.js(`document.querySelector(${JSON.stringify(sel)}).style.maskImage = "none"; document.querySelector(${JSON.stringify(sel)}).style.webkitMaskImage = "none"`);
-  await sleep(150);
+  await sleep(250);
   const plainRows = await ctx.shot(rows);
   let d = 0;
   for (let y = 0; y < fadedRows.h; y++) for (let x = 0; x < fadedRows.w; x++) d = Math.max(d, maxDiff(fadedRows.at(x, y), plainRows.at(x, y)));
-  check(`${scheme} sidebar: the bottom 24 px of a list that has more are faded (pixels differ from the unmasked list)`, d > 8, `largest pixel difference: ${d}`);
+  check(`${scheme} sidebar: a row inside the bottom fade of a list that has more is faded (pixels differ from the unmasked list)`, target === true && d > 8, `largest pixel difference: ${d}`);
   ctx.win.destroy();
 }
 
@@ -371,9 +381,11 @@ async function updateRow(scheme, state, tone, label) {
   await pageFade(ctx, scheme, label, "project", state || "none");
   if (state === "update-available") {
     // pressing Update, then confirming, shows the in-progress row: a progress bar and no buttons
-    await ctx.clickText(".wm-ubar button", "Update");
+    await ctx.clickText(".wm-ubar button", "^Update");
     await sleep(500);
-    await ctx.clickText("button", "^Update & restart$");
+    // the confirm of a disruptive update ("Update everything?" / "Update & restart") is a dialog whose own button is the last one
+    await ctx.save(`chrome-home-confirm-${scheme}`);
+    await ctx.clickText('dialog[open] button, [role="dialog"] button', "^Update( & restart)?$");
     await sleep(900);
     const busy = await ctx.js(`(() => { const e = document.querySelector(".wm-ubar"); return e ? { progress: !!e.querySelector('[role="progressbar"]'), buttons: e.querySelectorAll("button").length, text: e.querySelector(".wm-ubar-text").textContent, tone: e.dataset.tone, drag: getComputedStyle(e).getPropertyValue("-webkit-app-region") } : null; })()`);
     check(`${scheme} in progress: the row shows a progress bar and no buttons, and still drags`, busy != null && busy.progress && busy.buttons === 0 && busy.drag === "drag", JSON.stringify(busy));

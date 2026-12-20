@@ -607,7 +607,7 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 // server are the aligned default unless the demo state needs a specific version
 // pair to drive a banner — the renderer reads these in an effect and derives
 // the mismatch/skew/behind state from them:
-//   - "version-skew"  → minClient raised above the client (0.0.13), which is
+//   - "version-skew"  → minClient raised above the client (1.0.0 here), which is
 //                       what drives App.tsx's non-dismissible skew banner.
 //   - "incompatible"  → the box on a different major (1.0.0) than the desktop
 //                       (0.0.13), which drives the wire-contract card.
@@ -618,13 +618,16 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 // The wire major is 1 (DEFAULT_COMPATIBILITY_MATRIX), so the 0.0.13 pair reads "incompatible" and
 // raises the blocking banner over the screen under review. The explorer rows are captured without it.
 const EXPLORER_DEMO_VERSION = "1.0.0";
+// The update rows (window chrome) are captured over a window that has no wire-contract card of its own: those three states run on an aligned 1.0.0 pair, and "version-skew" raises minClient above it.
+const IS_UPDATE_ROW = DEMO_STATE === "update-available" || DEMO_STATE === "update-failed" || DEMO_STATE === "version-skew";
+const ALIGNED_DEMO_VERSION = IS_EXPLORER || IS_UPDATE_ROW;
 const getClientVersion = (): Promise<{ version: string }> =>
-  Promise.resolve({ version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : "0.0.13" });
+  Promise.resolve({ version: ALIGNED_DEMO_VERSION ? EXPLORER_DEMO_VERSION : "0.0.13" });
 
 const getServerVersion = (): Promise<{ version: string; minClient: string; opencodeVersion: string; capabilities?: string[] }> =>
   Promise.resolve({
-    version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
-    minClient: DEMO_STATE === "version-skew" ? "0.1.0" : "0.0.0",
+    version: ALIGNED_DEMO_VERSION ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
+    minClient: DEMO_STATE === "version-skew" ? "1.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).
     capabilities: ["transcript-runs-1", "work-reads-1", "needs-context-1"],
