@@ -178,7 +178,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .mk{position:absolute;z-index:3;display:grid;place-items:center;width:24px;height:24px;border-radius:50% 50% 50% 2px;border:0;background:var(--accent);color:var(--on-accent);font:700 12px/1 var(--sans);box-shadow:0 2px 6px rgb(16 40 80/.35),0 0 0 2px #fff;cursor:pointer;padding:0}
 .mk.ask{background:#fff;color:var(--accent);box-shadow:0 2px 6px rgb(16 40 80/.25),inset 0 0 0 2px var(--accent)}
 .mk.sent{background:#7C8899;color:#fff}
-.mk.res{background:var(--ok);color:#fff;opacity:.85}
+.mk.res{background:var(--ok);color:#fff;opacity:.9;box-shadow:0 2px 6px rgb(16 40 80/.35),0 0 0 2px #fff}
 .win:not([data-fb=on]) .mk{display:none}
 .win[data-hideold=on] .mk.res{display:none}
 .mk.free{border-radius:50% 50% 50% 2px}
@@ -374,7 +374,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
  <div class="sh-tools"><button type="button" class="ib" data-act="panel-expand" aria-label="Expand" title="Expand"><span class="side-only"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></span><span class="ex-only"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13 7H9V3M9 7l4.5-4.5M3 9h4v4M7 9l-4.5 4.5"/></svg></span></button><button type="button" class="ib" data-act="panel-close" aria-label="Close" title="Close"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
  <span class="pill you"><i></i>Page<span class="new" style="margin-left:2px">New</span></span>
  <h2 class="sh-title">Onboarding checklist: mockup</h2>
- <div class="sh-sub">v3 · from @product-designer · task #212 · 25 min ago</div>
+ <div class="sh-sub"><span class="subver">v3 · 25 min ago</span> · from @product-designer · task #212</div>
 </div>
 <div class="sh-body"><div class="pv">
  <div class="pv-bar">
@@ -508,7 +508,7 @@ function render(w){positionMarks(w);const s=st(w);const mine=$('.np-mine',w),ask
     notes.forEach(n=>{const a=ASKS[n];h+=item(n,s.sent?'sent':'',a.t+(s.sent?' · sent':''),(s.notes[n]?'<div class="tx">'+esc(s.notes[n])+'</div>':'')+(s.voice[n]?'<span class="vn"><span class="pl">'+"<svg viewBox=\"0 0 16 16\" width=\"12\" height=\"12\" fill=\"currentColor\" aria-hidden=\"true\"><path d=\"M5 3.5v9l7-4.5z\"/></svg>"+'</span>'+vbars+'0:07 · voice note</span>':''))});
     if(!notes.length)h='<p class="np-empty">No notes yet. Click a dashed spot, or anywhere on the page.</p>';
   }
-  [1,2,3].filter(n=>!notes.includes(String(n))).forEach(n=>{k+=item(n,'ask','Waiting for your note','<div class="tx q">'+ASKS[n].q+'</div>')});
+  [1,2,3].filter(n=>!notes.includes(String(n))&&!(w.dataset.fbstep==='resolved'&&n!==2)).forEach(n=>{k+=item(n,'ask','Waiting for your note','<div class="tx q">'+ASKS[n].q+'</div>')});
   if(!k)k='<p class="np-empty">Every spot has a note.</p>';
   mine.innerHTML=h;asks.innerHTML=k;old.innerHTML=o;
   const c=notes.length+(($('.cmp textarea',w)||{}).value?1:0);
@@ -543,8 +543,8 @@ const _on=window.ON_SET;window.ON_SET=(w,k,v)=>{_on&&_on(w,k,v);
     if(v!=='marked'){s.notes[1]='Too generic, say what we do: getting paid.';s.notes[3]='Fine, but is bank first the right order?';}
     if(v==='sent'){s.notes[4]='Make skipping less prominent.';s.voice[1]=true;s.sent=true}
     if(v==='ready'){s.notes[4]='Make skipping less prominent.';s.voice[1]=true}
-    if(v==='resolved'){w.dataset.ver='v4';$$('.verlabel',w).forEach(x=>x.textContent='v4')}else{$$('.verlabel',w).forEach(x=>x.textContent='v3')}
-    requestAnimationFrame(()=>{render(w);if(v==='popover'||v==='recording'){const p=$('.mk[data-pin="4"]',w);p.style.display='';placePop(w,p);if(v==='recording')$('.pop',w).classList.add('recording')}});
+    if(v==='resolved'){s.notes={};s.voice={};w.dataset.ver='v4';$$('.subver',w).forEach(x=>x.textContent='v4 · replaces v3 · 4 min ago');$$('.verlabel',w).forEach(x=>x.textContent='v4')}else{$$('.verlabel',w).forEach(x=>x.textContent='v3');$$('.subver',w).forEach(x=>x.textContent='v3 · 25 min ago')}
+    requestAnimationFrame(()=>{render(w);if(v==='popover'||v==='recording'){const p=$('.mk[data-pin="4"]',w);p.style.display='';positionMarks(w);const sc=$('.pv-scroll',w);sc.scrollTop=Math.max(0,parseFloat(p.style.top)-160);placePop(w,p);if(v==='recording')$('.pop',w).classList.add('recording')}});
   }
   if(k==='share'){const m=$('.share-pop',w);if(!m)return;m.classList.toggle('on',v==='creating'||v==='shared'||v==='failed');$$('.sh-st',m).forEach(x=>x.style.display=x.classList.contains('sh-'+v)?'':'none')}
 };

@@ -216,7 +216,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .mk{position:absolute;z-index:3;display:grid;place-items:center;width:24px;height:24px;border-radius:50% 50% 50% 2px;border:0;background:var(--accent);color:var(--on-accent);font:700 12px/1 var(--sans);box-shadow:0 2px 6px rgb(16 40 80/.35),0 0 0 2px #fff;cursor:pointer;padding:0}
 .mk.ask{background:#fff;color:var(--accent);box-shadow:0 2px 6px rgb(16 40 80/.25),inset 0 0 0 2px var(--accent)}
 .mk.sent{background:#7C8899;color:#fff}
-.mk.res{background:var(--ok);color:#fff;opacity:.85}
+.mk.res{background:var(--ok);color:#fff;opacity:.9;box-shadow:0 2px 6px rgb(16 40 80/.35),0 0 0 2px #fff}
 .win:not([data-fb=on]) .mk{display:none}
 .win[data-hideold=on] .mk.res{display:none}
 .mk.free{border-radius:50% 50% 50% 2px}
@@ -515,7 +515,7 @@ function render(w){positionMarks(w);const s=st(w);const mine=$('.np-mine',w),ask
     notes.forEach(n=>{const a=ASKS[n];h+=item(n,s.sent?'sent':'',a.t+(s.sent?' · sent':''),(s.notes[n]?'<div class="tx">'+esc(s.notes[n])+'</div>':'')+(s.voice[n]?'<span class="vn"><span class="pl">'+${JSON.stringify(ic.play)}+'</span>'+vbars+'0:07 · voice note</span>':''))});
     if(!notes.length)h='<p class="np-empty">No notes yet. Click a dashed spot, or anywhere on the page.</p>';
   }
-  [1,2,3].filter(n=>!notes.includes(String(n))).forEach(n=>{k+=item(n,'ask','Waiting for your note','<div class="tx q">'+ASKS[n].q+'</div>')});
+  [1,2,3].filter(n=>!notes.includes(String(n))&&!(w.dataset.fbstep==='resolved'&&n!==2)).forEach(n=>{k+=item(n,'ask','Waiting for your note','<div class="tx q">'+ASKS[n].q+'</div>')});
   if(!k)k='<p class="np-empty">Every spot has a note.</p>';
   mine.innerHTML=h;asks.innerHTML=k;old.innerHTML=o;
   const c=notes.length+(($('.cmp textarea',w)||{}).value?1:0);
@@ -550,8 +550,8 @@ const _on=window.ON_SET;window.ON_SET=(w,k,v)=>{_on&&_on(w,k,v);
     if(v!=='marked'){s.notes[1]='Too generic, say what we do: getting paid.';s.notes[3]='Fine, but is bank first the right order?';}
     if(v==='sent'){s.notes[4]='Make skipping less prominent.';s.voice[1]=true;s.sent=true}
     if(v==='ready'){s.notes[4]='Make skipping less prominent.';s.voice[1]=true}
-    if(v==='resolved'){w.dataset.ver='v4';$$('.verlabel',w).forEach(x=>x.textContent='v4')}else{$$('.verlabel',w).forEach(x=>x.textContent='v3')}
-    requestAnimationFrame(()=>{render(w);if(v==='popover'||v==='recording'){const p=$('.mk[data-pin="4"]',w);p.style.display='';placePop(w,p);if(v==='recording')$('.pop',w).classList.add('recording')}});
+    if(v==='resolved'){s.notes={};s.voice={};w.dataset.ver='v4';$$('.subver',w).forEach(x=>x.textContent='v4 · replaces v3 · 4 min ago');$$('.verlabel',w).forEach(x=>x.textContent='v4')}else{$$('.verlabel',w).forEach(x=>x.textContent='v3');$$('.subver',w).forEach(x=>x.textContent='v3 · 25 min ago')}
+    requestAnimationFrame(()=>{render(w);if(v==='popover'||v==='recording'){const p=$('.mk[data-pin="4"]',w);p.style.display='';positionMarks(w);const sc=$('.pv-scroll',w);sc.scrollTop=Math.max(0,parseFloat(p.style.top)-160);placePop(w,p);if(v==='recording')$('.pop',w).classList.add('recording')}});
   }
   if(k==='share'){const m=$('.share-pop',w);if(!m)return;m.classList.toggle('on',v==='creating'||v==='shared'||v==='failed');$$('.sh-st',m).forEach(x=>x.style.display=x.classList.contains('sh-'+v)?'':'none')}
 };
@@ -617,7 +617,7 @@ const tpl1 = `<div class="win" data-panel="side" data-pstate="ready" data-fb="of
  <div class="entry e-chat" hidden>${projectTop("Envie", "Conversation")}<div class="screen">${chatEntry}</div></div>
 </div></main>
 <div class="scrim" data-act="panel-close"></div>
-<section class="sheet" role="dialog" aria-label="Onboarding checklist: mockup">${viewer({ title: "Onboarding checklist: mockup", sub: "v3 · from @product-designer · task #212 · 25 min ago", to: "@product-designer · task #212" })}</section>
+<section class="sheet" role="dialog" aria-label="Onboarding checklist: mockup">${viewer({ title: "Onboarding checklist: mockup", sub: '<span class="subver">v3 · 25 min ago</span> · from @product-designer · task #212', to: "@product-designer · task #212" })}</section>
 <div class="toast" role="status"></div></div>`;
 
 const m1 = pageHtml({
