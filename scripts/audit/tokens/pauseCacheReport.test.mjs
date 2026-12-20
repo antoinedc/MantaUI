@@ -45,6 +45,15 @@ describe("summarizePauseCache", () => {
     assert.equal(r.rewritesPer1000, 200); // 2 of 10 requests
   });
 
+  test("a rewrite 5 minutes or less after the previous request, or more than 60 minutes after it, is not a pause rewrite", () => {
+    const lines = [
+      req("a", 0, { cw: 100 }), req("a", 5, { cw: 100 }), // exactly 5 minutes: the cache was still warm
+      req("b", 0, { cw: 100 }), req("b", 61, { cw: 100 }), // over an hour: the 1-hour cache cannot cover it either
+      req("c", 0, { cw: 100 }), req("c", 60, { cw: 100 }), // exactly 60 minutes: counts
+    ];
+    assert.equal(summarizePauseCache(lines).pauseRewrites, 1);
+  });
+
   test("weighted cache cost per request: writes x1.25 (5 minutes) or x2 (1 hour, by the lifetime the request recorded), reads x0.1", () => {
     // job-a: 1000*1.25 + (1000*.1 + 100*1.25) + 1100*1.25            = 1250 + 225 + 1375 = 2850
     // job-b: 2000*1.25 + 2000*1.25 + (2000*.1 + 50*2) + (2050*.1 + 10*2) = 2500 + 2500 + 300 + 225 = 5525
