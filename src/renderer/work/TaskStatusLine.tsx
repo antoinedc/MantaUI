@@ -1,24 +1,16 @@
-// Status lines (UI build plan row 15, mockup r9 `.st.exp`): a task Manta started is ONE thin pill in the conversation, led by the state's logo, that expands on its own to say which task it is
-// (its number opens the task panel), which agent ran it on which model, and, once it ended, what it reported. They replace the run cards (`BackgroundRunCards`) and the finished job cards
-// (`BackgroundResultCard`) when the switch is on; off, those are drawn as they always were.
-//
-// A disclosure button with `aria-expanded`, not <details>: the open state lives in the shared group-expansion store, so it survives Virtuoso unmounting an off-screen row (as the steps line's
-// does). Nothing that was on a card is lost: the model-written result, the autonomy lines (told / blocked / exceeded), a failure's reason, the Architect's proposals and "Open session" are
-// in the body (the Architect's proposals stay outside the fold, because they are waiting for a click).
+// Status lines (UI build plan row 15, mockup r9 `.st`): a task Manta started is ONE thin pill in the conversation, led by the state's logo. Pressing it opens a side panel (not an inline fold):
+// the task's own panel (`TaskPanel`, focused on this run) when the box says which task it is, else the job's (`JobPanel`). Everything the old expanded body said is in the panel: which task it is
+// (the heading), the agent and the model (the facts), the report, the autonomy lines (told / blocked / exceeded) and a start failure's reason (the Result block, `runDetail.tsx`), and
+// "Open session". The Architect's proposals stay outside, under the pill, because they are waiting for a click.
 
-import { memo, useContext, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
-import { CardMount } from "../components/CardMount";
-import { ClampedMarkdown } from "../ClampedMarkdown";
+import { memo, useContext } from "react";
 import { ArchitectChanges } from "../ArchitectChanges";
-import { OpenQuestionsByJobContext, useOpenSession } from "./openSession";
+import { OpenQuestionsByJobContext } from "./openSession";
 import { usePackageAgents } from "../packageAgents";
 import { ARCHITECT_AGENT_KEY, PACKAGE_AGENT_PREFIX, rootJobOf } from "../agentDispatch";
 import { findJobById } from "../jobProgress";
 import { useStore } from "../store";
-import { useTaskModelLabel } from "../taskModel";
 import { formatClockTime } from "../chatUtils";
-import { useGroupExpanded } from "../toolGroupExpansion";
 import { cleanResultText } from "../chatTask";
 import {
   describeBlockedActions,
@@ -29,9 +21,12 @@ import {
 } from "../backgroundRun";
 import { StatusLogo } from "./StatusLogo";
 import { TaskProjectContext } from "./chatRefs";
+import { openJobPanel } from "./jobPanelStore";
+import { jobAuto } from "./jobPanelView";
+import type { RunDetail } from "./runDetail";
 import { openWorkItem } from "./taskPanelStore";
-import { agentSlug, type TaskFacts, type TaskQuery } from "./taskIndex";
-import { lineSentence, lineWords, whoRanIt, type LineState } from "./taskLines";
+import { agentSlug, type TaskQuery } from "./taskIndex";
+import { lineSentence, lineWords, type LineState } from "./taskLines";
 import { useTaskFacts } from "./WorkChatProvider";
 
 /** The agent list's name for an opencode agent key (`agent-dev`); null while the list isn't read or doesn't have it, so a fuller name (the box's feed) can still be used before the bare slug. */
@@ -40,8 +35,6 @@ const listedName = (agents: ReadonlyArray<{ slug: string; name: string }> | null
 
 /** What the pill and its body are drawn from. */
 type LineModel = {
-  /** Keys the open state. */
-  key: string;
   state: LineState;
   title: string;
   at: number | null;
@@ -50,70 +43,42 @@ type LineModel = {
   agentName: string | null;
   /** "provider/model" as recorded. */
   model: string | null;
+  /** Auto chose that model. */
+  auto: boolean;
   jobId: string | null;
   query: Pick<TaskQuery, "kind">;
-  /** Under the "who" line: the failure's reason, the result, the autonomy lines. */
-  body?: ReactNode;
-  /** The job's session can be opened from here (not while starting, not when it never started). */
+  /** What the panel says under the facts: the failure's reason, the report, the autonomy lines. */
+  report?: string | null;
+  notes?: string[];
+  error?: string | null;
+  /** The job's session can be opened from the panel (not while starting, not when it never started). */
   canOpen: boolean;
 };
 
-const Pill = memo(function Pill({ slot, tone, sentence, at, children }: { slot: string; tone: Parameters<typeof StatusLogo>[0]["state"]; sentence: string; at: number | null; children: ReactNode }) {
-  const [open, toggle] = useGroupExpanded(slot);
+function Pill({ tone, sentence, at, onOpen }: { tone: Parameters<typeof StatusLogo>[0]["state"]; sentence: string; at: number | null; onOpen: () => void }) {
   const time = formatClockTime(at);
   return (
     <div className="wm-stline">
-      <button type="button" className="wm-st" aria-expanded={open} onClick={toggle} title={sentence}>
+      <button type="button" className="wm-st" aria-haspopup="dialog" onClick={onOpen} title={sentence}>
         <StatusLogo state={tone} />
         <span className="wm-st-text">{sentence}</span>
         {time && <span className="wm-st-tm">{time}</span>}
-        <ChevronRight size={12} aria-hidden="true" className="wm-st-chev" />
       </button>
-      <CardMount show={open} k={slot}>
-        <div className="wm-st-body">{children}</div>
-      </CardMount>
     </div>
   );
-});
+}
 
 function TaskLine({ m }: { m: LineModel }) {
   const project = useContext(TaskProjectContext);
   const facts = useTaskFacts({ kind: m.query.kind, jobId: m.jobId, at: m.at, agent: m.agent, title: m.title });
-  const modelLabel = useTaskModelLabel(m.model ?? facts?.model);
-  const { open, busy, error } = useOpenSession(m.canOpen ? m.jobId : null);
   const words = lineWords(m.state);
-  const who = whoRanIt(m.agentName ?? facts?.agentName ?? m.agent, modelLabel);
-  return (
-    <Pill slot={`task:${m.key}`} tone={words.tone} sentence={lineSentence(m.title, words)} at={m.at}>
-      <p className="wm-st-who">
-        {facts && <TaskRef facts={facts} project={project} />}
-        {who && <span>{who}</span>}
-        {who && m.title ? " · " : ""}
-        <span>{m.title}</span>
-      </p>
-      {m.body}
-      {m.canOpen && m.jobId && (
-        <p className="wm-st-acts">
-          <button type="button" className="wm-ref wm-st-open" disabled={busy} onClick={() => void open()}>
-            {busy ? "Opening…" : "Open session"}
-          </button>
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="wm-st-err">
-          {error}
-        </p>
-      )}
-    </Pill>
-  );
-}
-
-function TaskRef({ facts, project }: { facts: TaskFacts; project: string | null }) {
-  return (
-    <button type="button" className="wm-ref" onClick={() => openWorkItem({ item: facts.itemId, number: facts.number, title: facts.title, project: project ?? undefined })}>
-      #{facts.number}
-    </button>
-  );
+  const model = m.model ?? facts?.model ?? null;
+  const agentName = m.agentName ?? facts?.agentName ?? m.agent;
+  // the run's own model (not the task's newest run's): only what this chip carries
+  const run: RunDetail = { jobId: m.jobId, canOpen: m.canOpen, agentName, report: m.report ?? null, notes: m.notes ?? [], error: m.error ?? null, model: m.model, auto: m.model != null && m.auto };
+  // the task's own panel when the box says which task this run is; else the job's
+  const open = () => (facts ? openWorkItem({ item: facts.itemId, number: facts.number, title: facts.title, project: project ?? undefined, run }) : openJobPanel({ title: m.title, state: m.state, at: m.at, model, run }));
+  return <Pill tone={words.tone} sentence={lineSentence(m.title, words)} at={m.at} onOpen={open} />;
 }
 
 // ---- a task from the job store: starting, running, or one that did not start ----
@@ -130,17 +95,17 @@ const RunLine = memo(function RunLine({ card }: { card: BackgroundCard }) {
   return (
     <TaskLine
       m={{
-        key: card.key,
         state: { phase, questions },
         title,
         at: card.createdAt,
         agent: agentSlug(job?.agent),
         agentName,
         model: job?.modelUsed ?? job?.model ?? null,
+        auto: jobAuto(job),
         jobId: card.jobId,
         query: { kind: "start" },
         canOpen: card.kind !== "starting" && card.kind !== "failed",
-        body: card.kind === "failed" ? <p className="wm-st-err" data-testid="background-failure">{card.error}</p> : null,
+        error: card.kind === "failed" ? card.error : null,
       }}
     />
   );
@@ -167,32 +132,23 @@ export const ResultStatusLine = memo(function ResultStatusLine({ part, at }: { p
   const agentName = listedName(agents, part.agent);
   const title = job?.title?.trim() || part.name || agentName || agentSlug(part.agent) || "Background task";
   const text = cleanResultText(part.text).trim();
-  const lines = [describeExceededActions(part.exceededActions), describeToldActions(part.toldActions), describeBlockedActions(part.blockedActions)].filter((l): l is string => !!l);
-  const body = (
-    <>
-      {text && <ClampedMarkdown text={text} bodyTestId="background-result-text" toggleTestId="background-result-toggle" />}
-      {lines.map((l) => (
-        <p key={l} className="wm-st-note">
-          {l}
-        </p>
-      ))}
-    </>
-  );
+  const notes = [describeExceededActions(part.exceededActions), describeToldActions(part.toldActions), describeBlockedActions(part.blockedActions)].filter((l): l is string => !!l);
   return (
     <>
       <TaskLine
         m={{
-          key: `${part.jobId ?? part.childSessionId}`,
           state: { phase: "ended", state: part.state, endedBlocked: part.endedBlocked === true },
           title,
           at,
           agent: agentSlug(part.agent),
           agentName,
           model: part.model ?? job?.modelUsed ?? job?.model ?? null,
+          auto: jobAuto(job),
           jobId,
           query: { kind: "end" },
           canOpen: jobId != null,
-          body,
+          report: text || null,
+          notes,
         }}
       />
       {/* what an Architect task proposed waits for a click: it stays in view, outside the fold */}

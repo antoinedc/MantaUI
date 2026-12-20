@@ -24,8 +24,22 @@ describe("workConversation.css", () => {
   });
 
   it("draws the status lines, the compact artifact card and the show-where ring, with no ring motion where motion is reduced", () => {
-    for (const sel of [".wm-st", ".wm-st-body", ".wm-chatart", ".wm-message-hl"]) expect(css).toContain(`${sel} {`);
+    for (const sel of [".wm-st", ".wm-chatart", ".wm-message-hl"]) expect(css).toContain(`${sel} {`);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.wm-message-hl,\s*\.wm-message-hl \[data-user-bubble\] \{\s*animation: none;/);
+  });
+
+  it("keeps a status line's air to half of what it was: 8px above and below (14px before), 1px between lines (2px before), in the spacing tokens", () => {
+    const tokens = (name: string) => Number(/--sp-[\w]+:\s*(\d+)px/.exec(read("../tokens.css").match(new RegExp(`--${name}:[^;]+;`))![0])![1]);
+    const margin = /\.wm-st \{[^}]*?margin:\s*var\(--(sp-\w+)\) auto;/.exec(css);
+    const gap = /\.wm-stlines \{[^}]*?gap:\s*var\(--(sp-\w+)\);/.exec(css);
+    expect(margin, "the chip's margin is a spacing token").not.toBeNull();
+    expect(gap, "the lines' gap is a spacing token").not.toBeNull();
+    expect(tokens(margin![1])).toBeLessThanOrEqual(8);
+    expect(tokens(gap![1])).toBeLessThanOrEqual(1);
+  });
+
+  it("has no inline fold for a status line any more (the chip opens a panel)", () => {
+    for (const gone of [".wm-st-body", ".wm-st-chev", ".wm-st-who"]) expect(css).not.toContain(gone);
   });
 
   it("is imported after the palette and the primitives", () => {

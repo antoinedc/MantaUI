@@ -188,3 +188,13 @@ export async function narrowChecks(browser, baseURL, scheme, check, opens, after
     await ctx.close();
   }
 }
+
+/** The project's page, then its Conversation tab, so the conversation knows its project (`#n` links, status lines and the artifact card are live). `ready`: what to wait for in the conversation once it is up. */
+export async function openProjectChat(page, slug, ready = ['[data-testid="wm-steps"]']) {
+  await page.waitForSelector('[data-testid="wm-rail-project"]', { state: "visible", timeout: 30_000 });
+  await page.locator(`[data-testid="wm-rail-project"][data-slug="${slug}"]`).click();
+  await page.waitForSelector('[data-screen="wm-project"]', { state: "visible" });
+  await page.locator('[data-testid="wm-project-bar"] nav button', { hasText: "Conversation" }).click();
+  for (const sel of ready) await page.waitForSelector(sel, { state: "visible", timeout: 30_000 });
+  await page.mouse.move(0, 0);
+}
