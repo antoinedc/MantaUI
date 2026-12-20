@@ -96,10 +96,10 @@ dialog.wm-sheet::backdrop {
 .wm-sheet-sub { color: var(--tx3); font-size: 12.5px; }
 
 /* Expanded: the panel takes the whole main area (Sheet.tsx sets its width from <main>'s left edge to the window's). Its text keeps a reading measure: everything under the head is one column
-   of at most --wm-sheet-measure (44rem is about 80 characters at the panel's 14px), centred, and the head's text lines up with it; the buttons stay at the panel's top right. */
+   of at most --wm-sheet-measure (40rem is about 80 characters at the panel's 14px), centred, and the head's text lines up with it; the buttons stay at the panel's top right. */
 dialog.wm-sheet[data-expanded] {
-  --wm-sheet-measure: 44rem;
-  --wm-sheet-gutter: max(24px, calc((100% - var(--wm-sheet-measure)) / 2));
+  --wm-sheet-measure: 40rem;
+  --wm-sheet-gutter: calc(max(0px, (100% - var(--wm-sheet-measure)) / 2) + 24px); /* the column's edge plus the body's own 24px padding, so the title lines up with the text */
   max-width: 100vw;
 }
 dialog.wm-sheet[data-expanded] > :not(.wm-sheet-head) {
