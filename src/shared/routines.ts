@@ -120,6 +120,10 @@ export interface RoutineRun {
   alreadyOpen?: number;
   /** The run's task waits for a free slot: it has no session to show yet. */
   waitingForSlot?: boolean;
+  /** The model the run's task ran on, "provider/model", once the box knows it (a run as a job of the project chat). Absent: not known, the page says nothing. */
+  model?: string | null;
+  /** True when Auto chose `model` (the launch named none), so the page says "Sonnet 5.5 (auto)". */
+  modelAuto?: boolean;
 }
 
 /** `routines:send-to-chat` input and answer (§6.2). */

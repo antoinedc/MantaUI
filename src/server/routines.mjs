@@ -27,6 +27,7 @@ import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { permissionKeysFor, mintSessionId } from "./delegate.mjs";
+import { jobModelOf } from "./jobModel.mjs";
 import { buildReport, bytesOf, instructionFiles } from "./contextReport.mjs";
 import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { artifactVerdict, isAlreadyOpen, isQuietWatchRun } from "./work/routineReports.mjs";
@@ -483,6 +484,16 @@ export function notifyTitle(name, kind) {
 
 /** Is a terminal run one the user has to look at? (spec §6.4: the only runs that can be unread) */
 const isFindingRun = (run) => (run.status === "done" && run.report?.outcome === "findings") || run.status === "failed" || run.status === "timed_out" || isResolvedUpdate(run);
+
+/**
+ * The model a run's task ran on ("provider/model") and whether Auto chose it (the launch named none: the box's routing or its default decided). Nothing for a task
+ * that recorded no model, so the report page says nothing rather than guess.
+ */
+function modelOfJob(job) {
+  const model = jobModelOf(job);
+  if (!model) return {};
+  return { model, modelAuto: !(typeof job.requestedModel === "string" && job.requestedModel.includes("/")) };
+}
 
 export function runWire(run, { memory = true } = {}) {
   const out = { ...run };
@@ -1268,6 +1279,7 @@ export function createRoutinesEngine(deps) {
           job = null;
         }
         if (job?.status === "queued") out.run = { ...out.run, waitingForSlot: true };
+        if (job) out.run = { ...out.run, ...modelOfJob(job) };
       }
       if (out.run.sent?.length > 0) {
         await refreshSent(out.run.id).catch((e) => log("[routines] re-reading a run's chat failed:", e?.message ?? e));
@@ -2398,6 +2410,7 @@ export function createRoutinesEngine(deps) {
       const routine = store.routines.find((r) => r.id === run.routineId);
       if (job) {
         if (job.contextReport && !run.contextReport) run.contextReport = job.contextReport;
+        Object.assign(run, modelOfJob(job));
         decideCard(run, routine, job);
       }
       touch({ routineId: run.routineId, runId });

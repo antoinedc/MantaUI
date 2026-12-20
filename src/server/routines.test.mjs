@@ -3038,6 +3038,39 @@ test("AC-10: an edit routine's task asks for its own worktree; the run shows the
   assert.equal(w.git.removes.length, 0, "the job engine owns the worktree");
 });
 
+test("a run records the model its task ran on, and whether Auto chose it (the launch named none); the report page says it", async () => {
+  // named: the routine's own model is the launch's
+  const named = await jobRun({ model: { providerID: "anthropic", modelID: "opus" } });
+  await named.w.report(named.run.sessionID, { outcome: "findings" });
+  await named.w.endJob(named.run.id, { requestedModel: "anthropic/opus", launch: { model: { providerID: "anthropic", modelID: "opus" } } });
+  assert.equal(named.w.run(named.run.id).model, "anthropic/opus");
+  assert.equal(named.w.run(named.run.id).modelAuto, false);
+  assert.equal(runWire(named.w.run(named.run.id)).model, "anthropic/opus", "it is on the wire");
+
+  // no model named: the box's routing chose, and the job record says which
+  const auto = await jobRun();
+  await auto.w.report(auto.run.sessionID, { outcome: "findings" });
+  await auto.w.endJob(auto.run.id, { launch: { model: { providerID: "openai", modelID: "gpt-5" } } });
+  assert.equal(auto.w.run(auto.run.id).model, "openai/gpt-5");
+  assert.equal(auto.w.run(auto.run.id).modelAuto, true);
+
+  // a task that recorded no model leaves the run with none: the page says nothing rather than guess
+  const none = await jobRun();
+  await none.w.report(none.run.sessionID, { outcome: "findings" });
+  await none.w.endJob(none.run.id);
+  assert.equal("model" in none.w.run(none.run.id), false);
+});
+
+test("a run that is still going answers with its task's model when the page asks for it", async () => {
+  const { w, run } = await jobRun();
+  assert.equal((await w.engine.runGet(run.id)).run.model, undefined, "nothing recorded yet: nothing said");
+  w.jobsDb.get(run.jobId).launch = { model: { providerID: "openai", modelID: "gpt-5" } };
+  const live = (await w.engine.runGet(run.id)).run;
+  assert.equal(live.status, "running");
+  assert.equal(live.model, "openai/gpt-5");
+  assert.equal(live.modelAuto, true);
+});
+
 test("AC-2: a run with 3 new problems posts exactly one card, titled with the first and '(+2 more)', and the run stays unread (AC-6)", async () => {
   const { w, r, run } = await jobRun();
   const { job, verdict } = await endWithItems(w, run, [item("a"), item("b"), item("c")]);
