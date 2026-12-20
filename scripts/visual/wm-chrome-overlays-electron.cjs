@@ -83,47 +83,27 @@ async function waitFor(ctx, cond, what, ms = 10000) {
 }
 
 /** does the element's rect overlap the top bar's strip? (the case the check is about) */
+const HOME_BAR = '[data-screen="wm-home"] > .wm-top';
 const overlapsBar = (r, bar) => r.y < bar.bottom && r.bottom > bar.y && r.x < bar.right && r.right > bar.x;
 
-async function projectArtifacts(ctx) {
-  await ctx.js(`(() => { const b = [...document.querySelectorAll("nav.wm-side button")].find((e) => /^Envie/.test(e.textContent || "")); b.click(); })()`);
-  await waitFor(ctx, `document.querySelector('[data-testid="wm-project-bar"]')`, "the project page");
-  await ctx.js(`(() => { const b = [...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((e) => /^Artifacts$/.test(e.textContent || "")); b.click(); })()`);
-  await waitFor(ctx, `document.querySelector('[data-screen="wm-artifacts-project"] [data-testid="wm-artifact"]')`, "the Artifacts tab");
-  await sleep(300);
-}
-
 async function dragStillWorks(ctx, scheme, label) {
-  // the empty part of the top bar: between the breadcrumb and the tabs
-  const spot = await ctx.js(`(() => {
-    const bar = document.querySelector('[data-testid="wm-project-bar"]'), seg = bar.querySelector('.wm-seg'), crumb = bar.querySelector('nav, b');
-    const r = bar.getBoundingClientRect(), s = seg.getBoundingClientRect();
-    return { x: (r.left + s.left) / 2 + 60, y: r.top + r.height / 2, bar: { x: r.left, y: r.top, right: r.right, bottom: r.bottom } };
-  })()`);
-  const downs = await ctx.nativeClickAt(spot.x, spot.y);
+  // the empty part of Home's top bar: right of its title, where a panel's buttons will sit
+  const bar = await ctx.rect(HOME_BAR);
+  const downs = await ctx.nativeClickAt(bar.x + bar.width * 0.6, bar.y + bar.height / 2);
   check(`${scheme} ${label}: a press in the empty part of the top bar does not reach the page (the window drags)`, downs.length === 0, JSON.stringify(downs));
 }
 
 async function sheetClicks(ctx, scheme) {
-  await projectArtifacts(ctx);
-  const bar = await ctx.rect('[data-testid="wm-project-bar"]');
+  const bar = await ctx.rect(HOME_BAR);
   await dragStillWorks(ctx, scheme, "before any panel");
-  await ctx.js(`[...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((e) => /^Artifacts$/.test(e.textContent || "")).setAttribute("data-chrome-tab", "1")`);
-  const tab = await ctx.nativeClick('[data-chrome-tab="1"]');
-  check(`${scheme}: a press on a top-bar tab reaches the page`, tab.downs.length === 1, JSON.stringify(tab.downs));
-  await sleep(300);
-  // the Read panel of a report
-  await ctx.js(`(() => { const row = [...document.querySelectorAll('[data-testid="wm-artifact"]')].find((e) => /Reader timeouts: round 2 findings/.test(e.textContent || "")); row.querySelector(".wm-abtn:not(.wm-adis)").setAttribute("data-chrome-read", "1"); })()`);
-  const read = await ctx.js(`!!document.querySelector('[data-chrome-read="1"]')`);
-  if (!read) throw new Error("no Read button");
-  const rb = await ctx.nativeClick('[data-chrome-read="1"]');
-  await waitFor(ctx, `document.querySelector("dialog.wm-sheet[open]")`, "the Read panel");
+  // a Ready row's title opens its Context panel (a Sheet)
+  await ctx.js(`(() => { const b = [...document.querySelectorAll('[data-screen="wm-home"] [data-testid="wm-artifact"] button')].find((e) => !e.classList.contains("wm-abtn") && !e.classList.contains("wm-adis") && (e.textContent || "").trim().length > 8); b.click(); })()`);
+  await waitFor(ctx, `document.querySelector("dialog.wm-sheet[open]")`, "the Context panel");
   await sleep(400);
-  check(`${scheme}: the Read panel opened from a native click`, rb.downs.length === 1);
   const dlg = "dialog.wm-sheet[open]";
   const expandR = await ctx.rect(`${dlg} .wm-sheet-expand`);
   const closeR = await ctx.rect(`${dlg} .wm-sheet-x`);
-  check(`${scheme} Sheet: its Expand and Close buttons sit in the top bar's strip (the case under test)`, overlapsBar(expandR, bar) && overlapsBar(closeR, bar), `bar ${Math.round(bar.y)}–${Math.round(bar.bottom)}, buttons ${Math.round(expandR.y)}–${Math.round(expandR.bottom)}`);
+  check(`${scheme} Sheet: its Expand and Close buttons sit in the top bar's strip, over its empty part (the case under test)`, overlapsBar(expandR, bar) && overlapsBar(closeR, bar), `bar ${Math.round(bar.y)}–${Math.round(bar.bottom)}, buttons ${Math.round(expandR.y)}–${Math.round(expandR.bottom)}`);
   await ctx.save(`chrome-overlay-sheet-${scheme}`);
   const state = () => ctx.js(`(() => { const d = document.querySelector("dialog.wm-sheet[open]"); return d ? { expanded: d.hasAttribute("data-expanded"), label: d.querySelector(".wm-sheet-expand")?.getAttribute("aria-label") } : null; })()`);
   const e1 = await ctx.nativeClick(`${dlg} .wm-sheet-expand`);
@@ -151,16 +131,18 @@ async function previewClicks(ctx, scheme) {
   await waitFor(ctx, `document.querySelector('[data-testid="artifact-preview-text"]')`, "the artifact preview");
   await sleep(300);
   const pv = "[role='dialog'][aria-label^='Preview']";
-  const bar = await ctx.rect('[data-testid="wm-project-bar"]');
-  const ex = await ctx.rect(`${pv} button[aria-label='Expand'], ${pv} button[aria-label='Collapse']`);
-  const cl = await ctx.rect(`${pv} button[aria-label='Close preview']`);
-  check(`${scheme} Preview: its Expand and Close buttons sit in the top bar's strip (the case under test)`, overlapsBar(ex, bar) && overlapsBar(cl, bar), `bar ${Math.round(bar.y)}–${Math.round(bar.bottom)}, buttons ${Math.round(ex.y)}–${Math.round(ex.bottom)}`);
+  const bar = await ctx.rect(HOME_BAR);
   await ctx.save(`chrome-overlay-preview-${scheme}`);
   const sel = `${pv} button[aria-label='Expand'], ${pv} button[aria-label='Collapse']`;
   const label = () => ctx.js(`document.querySelector(${JSON.stringify(sel)})?.getAttribute("aria-label") ?? null`);
   const a = await ctx.nativeClick(sel);
   check(`${scheme} Preview: a native click on Expand expands it`, a.downs.length === 1 && (await label()) === "Collapse", JSON.stringify(a.downs));
   await sleep(300);
+  // expanded, the card is the main area and its buttons are in the strip
+  const ex = await ctx.rect(sel);
+  const cl = await ctx.rect(`${pv} button[aria-label='Close preview']`);
+  check(`${scheme} Preview: expanded, its Collapse and Close buttons sit in the top bar's strip, over its empty part (the case under test)`, overlapsBar(ex, bar) && overlapsBar(cl, bar), `bar ${Math.round(bar.y)}–${Math.round(bar.bottom)}, buttons ${Math.round(ex.y)}–${Math.round(ex.bottom)}`);
+  await ctx.save(`chrome-overlay-preview-expanded-${scheme}`);
   const b = await ctx.nativeClick(sel);
   check(`${scheme} Preview: a native click on Collapse collapses it`, b.downs.length === 1 && (await label()) === "Expand", JSON.stringify(b.downs));
   await sleep(300);
@@ -169,9 +151,24 @@ async function previewClicks(ctx, scheme) {
   check(`${scheme} Preview: a native click on Close closes it`, c.downs.length === 1 && (await ctx.js(`!document.querySelector("[role='dialog'][aria-label^='Preview']")`)), JSON.stringify(c.downs));
 }
 
+async function tabsStillWork(ctx, scheme) {
+  await ctx.js(`[...document.querySelectorAll("nav.wm-side button")].find((e) => /^Envie/.test(e.textContent || "")).click()`);
+  await waitFor(ctx, `document.querySelector('[data-testid="wm-project-bar"]')`, "the project page");
+  await sleep(300);
+  await ctx.js(`[...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((e) => /^Artifacts$/.test(e.textContent || "")).setAttribute("data-chrome-tab", "1")`);
+  const tab = await ctx.nativeClick('[data-chrome-tab="1"]');
+  check(`${scheme}: a press on a project tab reaches the page`, tab.downs.length === 1, JSON.stringify(tab.downs));
+  const bar = await ctx.rect('[data-testid="wm-project-bar"]');
+  const spot = await ctx.js(`(() => { const bar = document.querySelector('[data-testid="wm-project-bar"]'), s = bar.querySelector(".wm-seg").getBoundingClientRect(), r = bar.getBoundingClientRect(); return { x: (r.left + s.left) / 2 + 60, y: r.top + r.height / 2 }; })()`);
+  const downs = await ctx.nativeClickAt(spot.x, spot.y);
+  check(`${scheme}: a press in the empty part of the project's top bar does not reach the page (the window drags)`, downs.length === 0 && bar != null, JSON.stringify(downs));
+  await ctx.js(`[...document.querySelectorAll("nav.wm-side button")].find((e) => /^Home/.test(e.textContent || "")).click()`);
+  await sleep(400);
+}
+
 async function surfacesOverHeader(ctx, scheme) {
   // the surfaces App draws over the header, made by hand at the top of the window (a menu, a popover, a listbox, a modal dialog): each with a button inside, native-clicked
-  const bar = await ctx.rect('[data-testid="wm-project-bar"]');
+  const bar = await ctx.rect(HOME_BAR);
   const y = Math.round(bar.y + 8);
   const kinds = {
     menu: `<div id="chrome-x" role="menu" style="position:fixed;z-index:40;top:${y}px;left:380px;width:200px;height:36px;display:flex"><button role="menuitem" id="chrome-x-btn" style="flex:1">Item</button></div>`,
@@ -199,6 +196,7 @@ app.whenReady().then(async () => {
       await sheetClicks(ctx, scheme);
       await previewClicks(ctx, scheme);
       await surfacesOverHeader(ctx, scheme);
+      await tabsStillWork(ctx, scheme);
       ctx.win.destroy();
     }
   } catch (e) {
