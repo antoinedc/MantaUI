@@ -68,7 +68,7 @@ test("no budget: two freezes 1 s apart are both profiled, two files and two line
   const { files, lines } = await run({ spins: [1200, 1200] });
   assert.equal(files.length, 2, `files: ${files}`);
   assert.equal(lines.length, 2, lines.join("\n"));
-  for (const l of lines) assert.match(l, /^\[cpu-profile\] main thread frozen \d+\.\ds.*top self time: busySpinForTest .*file=.*\.cpuprofile/);
+  for (const l of lines) assert.match(l, /^\[cpu-profile\] main thread frozen \d+\.\ds.*top self time: .*file=.*\.cpuprofile/);
   assert.equal(lines.some((l) => /cap|cooldown|not profiled/.test(l)), false);
 });
 

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, open, readdir, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, estimateStartCostMs, formatCaptureLine, formatProfileLine, listProfiles, mayProfile, resolveProfileDir, summarizeProfile, writeProfile } from "./cpuProfile.mjs";
@@ -119,7 +119,9 @@ test("writeProfile: 600 files of 1 MiB are trimmed to at most 512 MiB, the oldes
   for (let i = 0; i < 600; i++) {
     const name = `cpu-20261101T${String(Math.floor(i / 60)).padStart(2, "0")}${String(i % 60).padStart(2, "0")}00Z-4000ms.cpuprofile`;
     const f = join(dir, name);
-    await truncate(f, MiB); // sparse: reads as 1 MiB, takes no disk
+    const fh = await open(f, "w");
+    await fh.truncate(MiB); // sparse: reads as 1 MiB, takes no disk
+    await fh.close();
     const t = new Date(now - (1000 - i) * 60_000); // i = 599 is the newest
     await utimes(f, t, t);
     names.push(name);
