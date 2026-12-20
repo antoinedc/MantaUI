@@ -10,6 +10,7 @@
 import { proposedRoot } from "./sessionNaming.mjs";
 import { run } from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -646,7 +647,7 @@ export function spawnGitLong(
     let settled = false;
     let p;
     try {
-      p = spawn("git", ["-C", cwd, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+      p = spawn("git", hardenGitArgs(["-C", cwd, ...args]), { stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
       reject(e);
       return;

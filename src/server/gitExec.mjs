@@ -5,6 +5,7 @@
 // execFile (no shell, the argv is never parsed), a timeout that suits the command, and errors that name git.
 import { execFile as nodeExecFile } from "node:child_process";
 import { tmuxSpawnEnv } from "./tmux.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 
 export const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const MAX_BUFFER = 32 * 1024 * 1024;
@@ -13,14 +14,16 @@ const MAX_BUFFER = 32 * 1024 * 1024;
  * `createGitRunner({ execFileImpl?, defaultTimeoutMs? })` → `git(args, { timeoutMs? }) → Promise<{ stdout, stderr }>`.
  * A timed-out git is killed (SIGKILL) and rejects with "git <subcommand> timed out after <n>s"; a failing git rejects with
  * "git exited <code>: <stderr>" (the same shape the tmux helper used, so callers that show it keep reading the same).
+ * Every command runs hardened (gitHardening.mjs): the folder may hold a hook or setting an agent planted.
+ * `env` (per call) is added to the process's own, for the one command (e.g. GIT_TERMINAL_PROMPT=0 on a network call).
  */
 export function createGitRunner({ execFileImpl = nodeExecFile, defaultTimeoutMs = DEFAULT_GIT_TIMEOUT_MS } = {}) {
-  return function git(args, { timeoutMs = defaultTimeoutMs } = {}) {
+  return function git(args, { timeoutMs = defaultTimeoutMs, env } = {}) {
     return new Promise((resolve, reject) => {
       execFileImpl(
         "git",
-        args,
-        { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER, encoding: "utf8", env: tmuxSpawnEnv() },
+        hardenGitArgs(args),
+        { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER, encoding: "utf8", env: { ...tmuxSpawnEnv(), ...(env ?? {}) } },
         (err, stdout, stderr) => {
           if (!err) return resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
           if (err.killed || err.signal === "SIGKILL" || err.signal === "SIGTERM") {

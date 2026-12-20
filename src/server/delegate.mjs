@@ -577,10 +577,15 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
     (allowPr
       ? "You may open a draft pull\n" +
         "request for it (never a non-draft one without a human confirming), but you may\n" +
-        "never merge, never force-push, and never touch any other checkout.\n\n"
+        "never merge, never force-push, and never touch any other checkout.\n" +
+        // publishing goes through Manta (agent-isolation spec, US-7): it pushes with the owner's credentials, under its own branch rules
+        "To publish it, use the git_publish tool: Manta pushes the branch and opens the draft pull request. Use git_fetch, not git fetch, to get\n" +
+        "the remote's latest work.\n\n"
       : // An instruction, not an enforcement: the shell grants are unchanged, so a job could still run `gh pr create`.
         "Do not open pull requests; the lead and the user decide what ships.\n" +
-        "Never merge, never force-push, and never touch any other checkout.\n\n") +
+        "Never merge, never force-push, and never touch any other checkout.\n" +
+        "To publish the branch (no pull request), use the git_publish tool: Manta pushes it. Use git_fetch, not git fetch, to get the remote's\n" +
+        "latest work.\n\n") +
     autonomySection +
     deliverLine +
     budget +
@@ -832,8 +837,19 @@ export function buildReadOnlyAgentRuleset({ agentDir, home = homedir() } = {}) {
  * added here: they are not a file or shell permission.
  */
 export function withResearchToolAllows(rules) {
+  return withToolAllows(rules, SPECIALIST_TASK_TOOLS);
+}
+
+/** The tools a job that works in its own worktree uses to publish and fetch through Manta (agent-isolation spec FR-015 / FR-016); the job prompt tells it to use them. */
+export const GIT_PUBLISH_TOOLS = Object.freeze(["git_publish", "git_fetch"]);
+/** `rules` with `git_publish` and `git_fetch` allowed, once, under the leading catch-all deny. Idempotent. Only for a job with a worktree: a read-only job gets nothing. */
+export function withGitToolAllows(rules) {
+  return withToolAllows(rules, GIT_PUBLISH_TOOLS);
+}
+
+function withToolAllows(rules, tools) {
   const list = Array.isArray(rules) ? rules : [];
-  const missing = SPECIALIST_TASK_TOOLS.filter((t) => !list.some((r) => r?.permission === t && r.pattern === "*" && r.action === "allow"));
+  const missing = tools.filter((t) => !list.some((r) => r?.permission === t && r.pattern === "*" && r.action === "allow"));
   if (missing.length === 0) return list;
   const adds = missing.map((t) => ({ permission: t, pattern: "*", action: "allow" }));
   const first = list[0];
@@ -884,7 +900,7 @@ export const WORKTREE_AGENT_GRANTS = Object.freeze([
 ]);
 
 export function buildWorktreeAgentRuleset({ home = homedir() } = {}) {
-  return withResearchToolAllows(buildPermissionRuleset(WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), { home }));
+  return withGitToolAllows(withResearchToolAllows(buildPermissionRuleset(WORKTREE_AGENT_GRANTS.map((g) => ({ ...g })), { home })));
 }
 
 // Find the tmux session that owns a given opencode sessionID. Mirrors the
@@ -3706,6 +3722,32 @@ export async function jobStatusOf(sessionId, deps = {}) {
   const mine = jobs.filter((j) => j?.childSessionID === sessionId && completionOwnerOf(j) === "manta");
   if (mine.length === 0) return null;
   return (mine.find((j) => j.status === "running") ?? mine[mine.length - 1]).status ?? null;
+}
+
+/**
+ * May the job whose own session is `sessionId` open pull requests? A session that is no job (a lead chat) may; a job started with
+ * `allowPr: false` may not. A store that can't be read answers no: the branch is still pushed, and the lead decides what ships.
+ */
+export async function jobAllowsPr(sessionId, deps = {}) {
+  let jobs;
+  try {
+    jobs = (await (deps.load ?? loadJobs)()) ?? [];
+  } catch {
+    return false;
+  }
+  const job = newestRecordFor(jobs, sessionId);
+  return !job || job.allowPr !== false;
+}
+
+/**
+ * The folder the job whose own session is `sessionId` was launched from (the project Manta knows it belongs to), or null for a session
+ * that is no job. Publishing keys its remote pin on this folder, never on the git directory the job's worktree names (the job writes that).
+ * A store that can't be read throws: the caller refuses rather than falling back to the job's own folder.
+ */
+export async function jobProjectDirectory(sessionId, deps = {}) {
+  const jobs = (await (deps.load ?? loadJobs)()) ?? [];
+  const dir = newestRecordFor(jobs, sessionId)?.parentDirectory;
+  return typeof dir === "string" && dir ? dir : null;
 }
 
 /** V2 session ids are `ses…`, message ids `msg…`; both are minted here so a lost response stays reconcilable by id. */
@@ -6639,7 +6681,9 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
           ? buildWorktreeAgentRuleset()
           : null);
     // every specialist's task may research (also under a grant list edited on the approval card)
-    const basePermission = specialist && !architect && baseChosen ? withResearchToolAllows(baseChosen) : baseChosen;
+    const withResearch = specialist && !architect && baseChosen ? withResearchToolAllows(baseChosen) : baseChosen;
+    // a job in its own worktree publishes and fetches through Manta (also under a grant list edited on the approval card)
+    const basePermission = !architect && !readOnly && input?.isolation === "worktree" && withResearch ? withGitToolAllows(withResearch) : withResearch;
     // A specialist's autonomy denies are appended ONCE, last, after the base selection (caller ruleset → approval-resolved
     // grants → read-only / worktree default); the base itself is kept so a resume can recompute the final ruleset.
     const agentDir = typeof input?.agentDir === "string" && input.agentDir ? input.agentDir : null;
@@ -8198,6 +8242,10 @@ export function createDelegateEngine(baseDeps) {
     /** Is `sessionId` the own session of a job that is still running (whoever completes it)? */
     /** The status of the manta-completed job record on `sessionId` (any status), or null. */
     jobStatusOf: (sessionId) => jobStatusOf(sessionId, deps),
+    /** May the job on `sessionId` open pull requests (a session that is no job may)? */
+    jobAllowsPr: (sessionId) => jobAllowsPr(sessionId, deps),
+    /** The folder the job on `sessionId` was launched from, or null when the session is no job. */
+    jobProjectDirectory: (sessionId) => jobProjectDirectory(sessionId, deps),
     isRunningJobSession: async (sessionId) => (await runningJobOwner(sessionId, deps)) !== null,
     getJob: (id) => getJob(id, deps),
     // ---- liveness + progress (spec 2026-11-14) ----

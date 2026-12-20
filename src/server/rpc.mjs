@@ -67,6 +67,7 @@ import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
 import { toDeliverModel } from "./delegate.mjs";
+import { shipPush } from "./shipPush.mjs";
 import { buildRoutingServices } from "./routingServices.mjs";
 import { restartOpencode, runServerSelfUpdate } from "./opencodeAdmin.mjs";
 import { pollClaudeLogin, claudeCliStatus, listRoutableModels } from "./opencode.mjs";
@@ -1303,9 +1304,11 @@ export function buildHandlers({
     // distinguished failure kind (sha_mismatch / cannot_merge / permission).
     "forge:ship": async (input) => {
       const cwd = typeof input === "object" && input !== null ? input.cwd : "";
+      // the push runs from a Manta-owned copy, never with the checkout's own network settings (an agent may have written them)
       const res = await shipPullRequest(
         cwd,
         typeof input === "object" && input !== null ? input : {},
+        { gitPush: shipPush },
       );
       return res;
     },

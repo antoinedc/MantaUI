@@ -38,6 +38,7 @@ import {
   buildReadOnlyAgentRuleset,
   buildArchitectRuleset,
   withResearchToolAllows,
+  withGitToolAllows,
   listJobs,
   MAX_RUNNING_JOBS,
   CAP_ERROR,
@@ -2510,6 +2511,9 @@ test("buildJobPrompt: allowPr:false replaces the pull-request sentence (a worktr
   assert.doesNotMatch(no, /draft pull/);
   assert.match(no, /Do not open pull requests; the lead and the user decide what ships\./);
   assert.match(no, /never merge, never force-push|Never merge, never force-push/);
+  // either way the branch is published through Manta; only the one with the right says a pull request opens
+  assert.match(yes, /use the git_publish tool: Manta pushes the branch and opens the draft pull request/);
+  assert.match(no, /To publish the branch \(no pull request\), use the git_publish tool/);
   assert.equal(buildJobPrompt({ ...base, allowPr: true }), yes);
 });
 
@@ -2652,11 +2656,12 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   const w = specialistWorld();
   const caller = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }];
   const id = await start(w, autonomyInput(w, { permission: caller }));
-  // research and the library ride along, right under the leading deny (they are not a file or shell permission)
-  const withResearch = withResearchToolAllows(caller);
+  // research, the library and (a worktree job) git_publish / git_fetch ride along, right under the leading deny (they are not a file or shell permission)
+  const withResearch = withGitToolAllows(withResearchToolAllows(caller));
   assert.deepEqual(withResearch.slice(0, 1), caller.slice(0, 1));
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
-  assert.equal(withResearch.length, caller.length + 6);
+  assert.equal(withResearch.length, caller.length + 6 + 2);
+  for (const t of ["git_publish", "git_fetch"]) assert.ok(ruleAt(w.job(id).permission, t, "*", "allow") > 0, `${t} under an approval-edited grant list`);
   assert.deepEqual(w.job(id).basePermission, withResearch);
   assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
   const plain = world();
@@ -3376,6 +3381,21 @@ test("research tools: a launched specialist job — read-only, worktree, or with
   assert.deepEqual(rules[0], { permission: "*", pattern: "**", action: "deny" });
   assert.ok(ruleAt(rules, "bash", "**", "allow") > 0);
   assert.equal(hasQuestionDeny(rules), false, "a specialist's task may ask: no question deny");
+});
+
+test("#73 review F1: a worktree job may call git_publish and git_fetch (the job prompt tells it to); a read-only job may not", async () => {
+  const GIT_TOOLS = ["git_publish", "git_fetch"];
+  const wt = buildWorktreeAgentRuleset({ home: "/h" });
+  for (const t of GIT_TOOLS) assert.ok(ruleAt(wt, t, "*", "allow") > 0, `${t} sits under the catch-all deny`);
+  const ro = buildReadOnlyAgentRuleset({ home: "/h" });
+  for (const t of GIT_TOOLS) assert.equal(ro.some((r) => r.permission === t && r.action === "allow"), false, `${t} stays off a read-only job`);
+  // a launched worktree job (specialist and plain) carries them in its final ruleset
+  const specialist = specialistWorld();
+  const sid = await start(specialist, autonomyInput(specialist));
+  for (const t of GIT_TOOLS) assert.ok(ruleAt(specialist.job(sid).permission, t, "*", "allow") > 0, `specialist ${t}`);
+  const plain = world();
+  const pid = await start(plain, { isolation: "worktree" });
+  for (const t of GIT_TOOLS) assert.ok(ruleAt(plain.job(pid).permission, t, "*", "allow") > 0, `plain ${t}`);
 });
 
 test("research tools: the Architect's ruleset also allows the library tools, and still denies bash, edit and webfetch last", () => {
