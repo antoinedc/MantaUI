@@ -42,3 +42,15 @@ export function rememberTab(slug: string, tab: ProjectTab): void {
     console.warn("project tab memory: storage can't be written", e);
   }
 }
+
+/** Forget the tabs of projects that are not in `slugs` (the box's list of projects): a removed project keeps nothing. */
+export function forgetTabsExcept(slugs: readonly string[]): void {
+  const all = read();
+  const kept = Object.fromEntries(Object.entries(all).filter(([slug]) => slugs.includes(slug)));
+  if (Object.keys(kept).length === Object.keys(all).length) return;
+  try {
+    localStorage.setItem(KEY, JSON.stringify(kept));
+  } catch (e) {
+    console.warn("project tab memory: storage can't be written", e);
+  }
+}

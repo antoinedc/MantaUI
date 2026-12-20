@@ -10,7 +10,7 @@ import { installMockApi, mount, resetStore, type Harness } from "../testHarness"
 import { useShowWhere } from "../work/showWhere";
 import { keepWmView, useWmProject } from "./useWmProject";
 import { openProject, openSessionWindow, projectWindowIsActive } from "./openProject";
-import { rememberedTab } from "./projectTabMemory";
+import { rememberedTab, rememberTab } from "./projectTabMemory";
 import type { WmView } from "./wmView";
 
 const PROJECTS = [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 0, name: "Manta", opencodeSessionId: "ses_main" }, { index: 4, name: "Reader debugging", opencodeSessionId: "ses_reader" }], attached: false } as never];
@@ -204,6 +204,144 @@ describe("the project page's windows", () => {
       expect(view()).toEqual({ page: "project", slug: "envie", tab: "overview" });
       expect(useStore.getState().appToasts.at(-1)).toMatchObject({ tone: "error" });
       expect(useStore.getState().appToasts.at(-1)!.message).toContain("its folder couldn't be found");
+    });
+  });
+
+  describe("a slow request that has been overtaken does nothing", () => {
+    /** A box that answers `agents:open-project-chat` when the test says, per project. */
+    function slowBox() {
+      const waiting = new Map<string, (r: { tmuxSession: string; windowIndex: number }) => void>();
+      installMockApi({
+        agentsOpenProjectChat: ({ project }: { project: string }) => new Promise((resolve) => waiting.set(project, resolve as never)),
+        workHome: () => Promise.resolve({ version: 1, box: { needs: 0, ready: 0, facts: {} }, projects: [{ slug: "envie", name: "Envie", status: "quiet", facts: {}, strip: [] }, { slug: "ronda", name: "Ronda", status: "quiet", facts: {}, strip: [] }] }),
+      });
+      return { answer: (project: string) => act(async () => void waiting.get(project)!({ tmuxSession: project, windowIndex: 0 })) };
+    }
+    beforeEach(() => {
+      useStore.setState({ projects: [...PROJECTS, { tmuxSession: "ronda", defaultCwd: "~", windows: [{ index: 0, name: "Manta", opencodeSessionId: "ses_ronda" }], attached: false } as never] });
+      rememberTab("envie", "conversation");
+      rememberTab("ronda", "conversation");
+    });
+
+    it("open a project whose tab is Conversation, then Home before the box answers: the window is never selected and Home stays", async () => {
+      const box = slowBox();
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      act(() => hook.open("envie"));
+      act(() => moveTo({ page: "home" })); // a new Home view: the person pressed Home
+      await box.answer("envie");
+      await h.flush();
+      expect(activate).not.toHaveBeenCalled();
+      expect(view()).toEqual({ page: "home" });
+    });
+
+    it("open project A, then project B before the box answers A: A's late answer selects nothing and does not replace B", async () => {
+      const box = slowBox();
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      act(() => hook.open("envie"));
+      act(() => hook.open("ronda", "overview"));
+      expect(view()).toEqual({ page: "project", slug: "ronda", tab: "overview" });
+      await box.answer("envie");
+      await h.flush();
+      expect(activate).not.toHaveBeenCalled();
+      expect(view()).toEqual({ page: "project", slug: "ronda", tab: "overview" });
+    });
+
+    it("A then B, both on Conversation, B answering first: only B's window is selected, and A's late answer changes nothing", async () => {
+      const box = slowBox();
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      act(() => hook.open("envie"));
+      act(() => hook.open("ronda"));
+      await box.answer("ronda");
+      await h.flush();
+      expect(view()).toEqual({ page: "project", slug: "ronda", tab: "conversation" });
+      expect(activate.mock.calls).toEqual([["ronda", 0]]);
+      await box.answer("envie");
+      await h.flush();
+      expect(activate.mock.calls).toEqual([["ronda", 0]]);
+      expect(view()).toEqual({ page: "project", slug: "ronda", tab: "conversation" });
+      expect(projectWindowIsActive("ronda")).toBe(true);
+    });
+
+    it("the box answered, but the person moved on while the tree was being re-listed: the window is still not selected", async () => {
+      let finishRefresh!: () => void;
+      useStore.setState({ refresh: (() => new Promise<void>((r) => (finishRefresh = r))) as never });
+      const box = slowBox();
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      act(() => hook.open("envie"));
+      await box.answer("envie"); // now waiting on refresh
+      act(() => moveTo({ page: "home" }));
+      await act(async () => finishRefresh());
+      await h.flush();
+      expect(activate).not.toHaveBeenCalled();
+      expect(view()).toEqual({ page: "home" });
+    });
+
+    it("pressing the Conversation tab and then Home before the box answers does the same", async () => {
+      const box = slowBox();
+      h = mount(<Probe initial={{ page: "project", slug: "envie", tab: "overview" }} />);
+      await h.flush();
+      act(() => void hook.selectTab("conversation"));
+      act(() => moveTo({ page: "home" }));
+      await box.answer("envie");
+      await h.flush();
+      expect(activate).not.toHaveBeenCalled();
+      expect(view()).toEqual({ page: "home" });
+      expect(hook.busy).toBeNull();
+    });
+
+    it("a request nobody has overtaken still lands (the same sequence without the second move)", async () => {
+      const box = slowBox();
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      act(() => hook.open("envie"));
+      await box.answer("envie");
+      await h.flush();
+      expect(activate).toHaveBeenCalledWith("envie", 0);
+      expect(view()).toEqual({ page: "project", slug: "envie", tab: "conversation" });
+    });
+
+    it("an overtaken request that fails says nothing", async () => {
+      useStore.setState({ appToasts: [] });
+      installMockApi({ agentsOpenProjectChat: () => Promise.reject(new Error("its folder couldn't be found")) });
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      act(() => hook.open("envie"));
+      act(() => moveTo({ page: "home" }));
+      await h.flush();
+      expect(useStore.getState().appToasts).toEqual([]);
+      expect(view()).toEqual({ page: "home" });
+    });
+  });
+
+  describe("the remembered tab of a project the box no longer lists is forgotten", () => {
+    const home = (slugs: string[]) => () => Promise.resolve({ version: 1, box: { needs: 0, ready: 0, facts: {} }, projects: slugs.map((slug) => ({ slug, name: slug, status: "quiet", facts: {}, strip: [] })) });
+    const stored = () => JSON.parse(localStorage.getItem("manta:wm:projectTabs") ?? "{}");
+
+    it("a project missing from the box's list loses its entry; the listed ones keep theirs", async () => {
+      rememberTab("envie", "sessions");
+      rememberTab("removed", "conversation");
+      installMockApi({ workHome: home(["envie", "ronda"]) });
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      expect(stored()).toEqual({ envie: "sessions" });
+      expect(rememberedTab("removed")).toBe("overview");
+    });
+
+    it("a read that failed, or that listed no project at all, forgets nothing", async () => {
+      rememberTab("envie", "sessions");
+      installMockApi({ workHome: () => Promise.reject(new Error("box unreachable")) });
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      expect(stored()).toEqual({ envie: "sessions" });
+      h.unmount();
+      installMockApi({ workHome: home([]) });
+      h = mount(<Probe initial={{ page: "home" }} />);
+      await h.flush();
+      expect(stored()).toEqual({ envie: "sessions" });
     });
   });
 });
