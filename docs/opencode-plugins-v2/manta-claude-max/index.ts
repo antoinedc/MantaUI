@@ -26,8 +26,14 @@ import { cliVersion } from "./lib/config.ts";
 import { createCredentialReader, liveClaudeCredentialsFile, seatsRootDir } from "./lib/creds.ts";
 import { createCacheTtlPolicy, createSessionFactsLookup } from "./lib/cachePolicy.ts";
 import { createExchange, createParentLookup } from "./lib/exchange.ts";
-import { createFingerprinter } from "./lib/fingerprint.ts";
+import { processFingerprinter } from "./lib/fingerprint.ts";
 import { createSeatResolver, serverBase } from "./lib/seats.ts";
+
+// Module level, so it closes over nothing of a setup: the process-wide fingerprinter keeps it for the life of the process.
+// Never logs a token — the exchange only ever passes sha12 fingerprints.
+const log = (tag: string, fields: Record<string, unknown>) => {
+  if (process.env.MANTA_CLAUDE_MAX_DEBUG === "1" || tag.endsWith("_error")) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
+};
 
 const IDENTITY_HOOK_KINDS = ["context", "compaction", "generate", "title"] as const;
 
@@ -41,20 +47,27 @@ function haveClaudeCredentials(): boolean {
   }
 }
 
+/** Setups of THIS module copy (a fresh copy per location boot reads 1: the probe's evidence that plugins are reloaded). */
+let moduleGen = 0;
+
 export default Plugin.define({
   id: "manta.claude-max",
   async setup(ctx: any) {
-    const debug = process.env.MANTA_CLAUDE_MAX_DEBUG === "1";
-    // Never logs a token — the exchange only ever passes sha12 fingerprints.
-    const log = (tag: string, fields: Record<string, unknown>) => {
-      if (debug || tag.endsWith("_error")) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
-    };
+    const gen = ++moduleGen;
+    // The plugin-load probe lives in the `manta` plugin (one copy for all three). It never throws; if the file is missing only the probe is lost.
+    void import("../manta/lib/loadProbe.ts")
+      .then((m) => m.recordPluginLoad("manta.claude-max", ctx, gen))
+      .catch((e) => {
+        const msg = String((e as any)?.message ?? e); // once per message per process (this module is a new copy per boot, so the memory is on globalThis)
+        if ((globalThis as any)[Symbol.for("manta.probe-import-error")] !== msg) console.log(`[manta-claude-max] plugin_load_probe_error ${JSON.stringify({ msg })}`);
+        (globalThis as any)[Symbol.for("manta.probe-import-error")] = msg;
+      });
     log("setup", { cliVersion: cliVersion() });
 
     // The http hooks go FIRST. A reload that re-registers this plugin's hooks leaves a
     // window in which OpenCode sees none and signs with its own stored key; the
     // earlier they are registered, the smaller that window is.
-    const fingerprints = createFingerprinter({ log }); // one content-free line per request (lib/fingerprint.ts)
+    const fingerprints = processFingerprinter({ log }); // one content-free line per request; ONE recorder for the process (lib/fingerprint.ts)
     const exchange = createExchange({
       resolver: createSeatResolver({ fetch: (...args) => fetch(...args), base: () => serverBase() }),
       credentials: createCredentialReader(),
