@@ -110,6 +110,7 @@ async function rig({ mode = "direct", files = { "README.md": "# Widgets\n" }, al
 }
 
 const rules = (...r) => r;
+const prTip = async (t) => (await t.g.run(["--git-dir", t.remote, "rev-parse", PR_BRANCH])).trim();
 
 test("box-only never touches the repository or even clones it", async () => {
   const t = await rig({ mode: "box-only" });
@@ -535,12 +536,12 @@ test("R2-S1: a reviewer's edit on the PR branch is adopted, not overwritten or f
   const t = await rig({ mode: "pull-request" });
   await t.writer.applyRules(SLUG, rules("A"));
   await peerCommit(t, PR_BRANCH, "AGENTS.md", (c) => c.replace("- A", "- A, reviewer reworded"), "review fix");
-  const tip = (await t.g.run(["--git-dir", t.remote, "rev-parse", PR_BRANCH])).trim();
+  const tip = await prTip(t);
   const r = await t.writer.applyRules(SLUG, rules("A", "B"));
   assert.equal(r.ok, false);
   assert.match(r.error, /reviewer edited/);
   assert.match(r.handEdit, /reviewer reworded/);
-  assert.equal((await t.g.run(["--git-dir", t.remote, "rev-parse", PR_BRANCH])).trim(), tip);
+  assert.equal(await prTip(t), tip);
   const s = await t.writer.sync(SLUG);
   assert.equal(s.prState, "open");
   assert.match(s.handEdit, /reviewer reworded/);
@@ -560,11 +561,11 @@ test("R2-S1: a PR branch with a person's commits that no longer merges is left a
   await t.writer.applyRules(SLUG, rules("A"));
   await peerCommit(t, PR_BRANCH, "README.md", () => "reviewer note\n", "reviewer commit");
   await conflictingDefault(t);
-  const tip = (await t.g.run(["--git-dir", t.remote, "rev-parse", PR_BRANCH])).trim();
+  const tip = await prTip(t);
   const r = await t.writer.applyRules(SLUG, rules("A", "B"));
   assert.equal(r.ok, false);
   assert.match(r.error, /commits from people/);
-  assert.equal((await t.g.run(["--git-dir", t.remote, "rev-parse", PR_BRANCH])).trim(), tip);
+  assert.equal(await prTip(t), tip);
 });
 
 test("R2-S1: a branch made only of Manta's commits is rebuilt from the new default (force-with-lease)", async () => {

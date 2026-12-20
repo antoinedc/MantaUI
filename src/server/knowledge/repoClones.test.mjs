@@ -23,6 +23,9 @@ async function clone(reposDir, slug, { mib = 1, daysAgo = 0 } = {}) {
   return path;
 }
 
+/** Several clones at once: `[slug, options]` pairs → their paths, in order. */
+const clones = (reposDir, specs) => Promise.all(specs.map(([slug, o]) => clone(reposDir, slug, o)));
+
 const exists = (p) => stat(p).then(() => true, () => false);
 
 async function rig({ live = [], ...opts } = {}) {
@@ -64,10 +67,8 @@ test("a clone not used for the age limit is removed, one used just inside it sta
 
 test("the total is bounded: least recently used clones go first, until the rest fits", async () => {
   const t = await rig({ live: ["a-0000000001", "b-0000000002", "c-0000000003", "d-0000000004"] });
-  const a = await clone(t.reposDir, "a-0000000001", { mib: 2, daysAgo: 1 }); // newest
-  const b = await clone(t.reposDir, "b-0000000002", { mib: 2, daysAgo: 9 }); // oldest
-  const c = await clone(t.reposDir, "c-0000000003", { mib: 2, daysAgo: 5 });
-  const d = await clone(t.reposDir, "d-0000000004", { mib: 2, daysAgo: 3 });
+  // a is the newest, b the oldest
+  const [a, b, c, d] = await clones(t.reposDir, [["a-0000000001", { mib: 2, daysAgo: 1 }], ["b-0000000002", { mib: 2, daysAgo: 9 }], ["c-0000000003", { mib: 2, daysAgo: 5 }], ["d-0000000004", { mib: 2, daysAgo: 3 }]]);
   const r = await t.run({ maxBytes: 5 * MiB }); // 8 MiB + git bookkeeping: two oldest must go, the two newest fit
   assert.deepEqual(r.removed.map((x) => [x.slug, x.reason]), [["b-0000000002", "over-size"], ["c-0000000003", "over-size"]]);
   assert.equal(await exists(b) || (await exists(c)), false);
@@ -77,9 +78,7 @@ test("the total is bounded: least recently used clones go first, until the rest 
 
 test("a clone in use counts towards the total but is skipped, and the next least recently used goes instead", async () => {
   const t = await rig({ live: ["a-0000000001", "b-0000000002", "c-0000000003"] });
-  const a = await clone(t.reposDir, "a-0000000001", { mib: 2, daysAgo: 1 });
-  const b = await clone(t.reposDir, "b-0000000002", { mib: 2, daysAgo: 9 }); // oldest, but in use
-  const c = await clone(t.reposDir, "c-0000000003", { mib: 2, daysAgo: 5 });
+  const [a, b, c] = await clones(t.reposDir, [["a-0000000001", { mib: 2, daysAgo: 1 }], ["b-0000000002", { mib: 2, daysAgo: 9 }], ["c-0000000003", { mib: 2, daysAgo: 5 }]]); // b is the oldest, but in use
   const r = await t.run({ maxBytes: 4.5 * MiB, isBusy: (slug) => slug === "b-0000000002" });
   assert.deepEqual(r.removed.map((x) => x.slug), ["c-0000000003"]);
   assert.equal(await exists(b), true);
