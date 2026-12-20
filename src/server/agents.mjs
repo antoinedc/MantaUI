@@ -1329,6 +1329,7 @@ async function readJsonOptional(fs, path) {
  * @param {object} [deps.registry]      { identify(directory) → { slug } | null }
  * @param {object} [deps.delegateView]  { assertWritable(sessionId) }
  * @param {(sessionId:string, opts?:{memoryOnly?:boolean})=>Promise<"live"|"ended"|"none"|null>} [deps.jobSessionState]    a Manta-owned job's child session: live (running / paused), ended, or none; throws on an unreadable store; `memoryOnly` answers "live" or null from memory alone
+ * @param {(ids:string[])=>Promise<Record<string, object>>} [deps.readSessionRecords]    the session records of many sessions in ONE read of opencode's own database (id → the record `oc.readSession` gives; an absent id is a session that does not exist); rejects when that store can't be read. Unset: each window is read through `oc.readSession`
  * @param {()=>Promise<{chatAutoAllow?:boolean}>} [deps.configGet]           the box trust setting is read here, never from a request
  * @param {()=>Promise<object>} [deps.autonomyPolicy]  the user's CURRENT autonomy policy `{kind: level}`, read strictly (throws when the settings can't be read)
  * @param {object} [deps.syncState]     { refreshNow() }
@@ -1353,6 +1354,7 @@ export function createAgentsEngine({
   registry = null,
   delegateView = null,
   jobSessionState = null,
+  readSessionRecords = null,
   configGet = null,
   autonomyPolicy = async () => autonomy.DEFAULT_POLICY,
   syncState = null,
@@ -9340,14 +9342,26 @@ export function createAgentsEngine({
     const pass = (async () => {
       const projects = (await tmux.listProjects()) ?? [];
       const windows = projects.flatMap((p) => (p.windows ?? []).filter((w) => typeof w?.opencodeSessionId === "string" && w.opencodeSessionId).map((w) => ({ tmuxSession: p.tmuxSession, windowIndex: w.index ?? 0, sessionId: w.opencodeSessionId })));
-      const read = await mapWithLimit(windows, CHAT_WINDOW_READS, async (w) => {
+      const entry = (w, rs) => (rs?.state === "found" ? { ...w, rs, at: Number(rs.session?.time?.updated ?? rs.session?.time?.created) || 0 } : null);
+      // One query over opencode's own store answers every window (an absent id is a session that does not exist, as a 404 is). Only when it can't be
+      // read does the pass ask opencode about each window; the two sources are never mixed within one pass.
+      let records = null;
+      if (readSessionRecords) {
         try {
-          const rs = await oc.readSession(w.sessionId);
-          return rs?.state === "found" ? { ...w, rs, at: Number(rs.session?.time?.updated ?? rs.session?.time?.created) || 0 } : null;
-        } catch {
-          return null;
+          records = (await readSessionRecords(windows.map((w) => w.sessionId))) ?? {};
+        } catch (e) {
+          log.warn?.(`[agents] couldn't read the chat windows from opencode's database (${e?.code ?? e?.message ?? e}): reading each session`);
         }
-      });
+      }
+      const read = records
+        ? windows.map((w) => entry(w, records[w.sessionId] ? { state: "found", session: records[w.sessionId] } : { state: "missing" }))
+        : await mapWithLimit(windows, CHAT_WINDOW_READS, async (w) => {
+            try {
+              return entry(w, await oc.readSession(w.sessionId));
+            } catch {
+              return null;
+            }
+          });
       const list = read.filter(Boolean).sort((a, b) => b.at - a.at || b.windowIndex - a.windowIndex);
       chatWindowsKept = { at: now(), list };
       return list;
