@@ -321,6 +321,33 @@ test("registry loader drops hand-edited entries with malformed slugs", async () 
   assert.deepEqual(list[0].aliases, ["x"]);
 });
 
+test("registry.remove: takes one project out of the list and saves; the folder is untouched and identifying it registers the same project again; a failed save changes nothing", async () => {
+  const saved = [];
+  const reg = registry(saved);
+  const [one, two] = [await makeRepo({ remote: "https://github.com/acme/widget.git" }), await makeRepo({ remote: "https://github.com/acme/other.git" })];
+  const [a, b] = [await reg.identify(one), await reg.identify(two)];
+  assert.equal(await reg.remove("nope-0123456789"), null, "an unknown slug removes nothing");
+  const removed = await reg.remove(a.slug);
+  assert.equal(removed.slug, a.slug);
+  assert.deepEqual((await reg.list()).map((p) => p.slug), [b.slug]);
+  assert.equal(await reg.get(a.slug), null);
+  assert.equal(saved.at(-1), `Remove project ${a.slug}`);
+  assert.equal(await reg.lookup(one), null, "the folder no longer answers with the project");
+  assert.deepEqual(await reg.removedSlugs(), [a.slug]);
+  assert.equal(await reg.identify(one), null, "a background read of the folder doesn't list it again");
+  assert.deepEqual((await reg.list()).map((p) => p.slug), [b.slug]);
+  assert.equal((await reg.identify(one, { userOpened: true })).slug, a.slug, "a conversation the user opens in the folder lists the same project");
+  assert.deepEqual(await reg.removedSlugs(), []);
+  // a save that fails puts the project back and says so
+  let failing = false;
+  const flaky = createProjectRegistry({ resolver: resolver(), load: async () => emptyRegistry(), save: async () => { if (failing) throw new Error("disk full"); } });
+  const c = await flaky.identify(one);
+  failing = true;
+  await assert.rejects(flaky.remove(c.slug), /disk full/);
+  assert.equal((await flaky.get(c.slug))?.slug, c.slug);
+  assert.deepEqual(await flaky.removedSlugs(), [], "and it isn't listed as removed");
+});
+
 test("N7: a plain resolve (and a repeat identify of a known project) never runs rev-list; registration does, once", async () => {
   const root = await makeRepo({ remote: "https://github.com/acme/lazyroot.git" });
   const calls = [];

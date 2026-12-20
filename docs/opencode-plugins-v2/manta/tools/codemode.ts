@@ -98,6 +98,7 @@ export const KEPT_DIRECT_BY_NAME: readonly string[] = [
   "agent_trial",
   "agent_trial_read",
   "agent_trial_wait",
+  "project_remove",
   "skills_installed",
   "topic_start",
   "topic_suggest",

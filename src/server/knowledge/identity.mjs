@@ -253,6 +253,8 @@ export const emptyRegistry = () => ({ version: 1, projects: {} });
  * `{ version: 1, projects: { <slug>: { canonicalId, slug, displayName, aliases[], paths[] } } }`.
  * `paths` are the main-worktree real paths seen for the project; they are how a
  * changed id (a remote added later, a remote renamed) finds its project again.
+ * `removed: { <slug>: { canonicalId, aliases[], at } }` lists the projects the user's lead took out of the list (`remove`): `identify` registers none of them
+ * again for a background read (it answers null, "no project"), only for a conversation the user opens in its folder (`identify(dir, { userOpened: true })`).
  * deps: resolver, load() → doc, save(doc, message) (persists + commits).
  */
 export function createProjectRegistry({ resolver, load, save, now = Date.now } = {}) {
@@ -269,8 +271,16 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
         p.paths = Array.isArray(p.paths) ? p.paths.filter((a) => typeof a === "string") : [];
       }
     }
+    const removed = doc.removed && typeof doc.removed === "object" && !Array.isArray(doc.removed) ? doc.removed : {};
+    for (const [key, p] of Object.entries(removed)) {
+      if (!SLUG_RE.test(key) || !p || typeof p !== "object" || typeof p.canonicalId !== "string") delete removed[key];
+      else p.aliases = Array.isArray(p.aliases) ? p.aliases.filter((a) => typeof a === "string") : [];
+    }
+    doc.removed = removed;
     return doc;
   };
+  /** The removed project this identity belongs to (by canonical id, alias or the folder's path id), or null. */
+  const removedMatch = (d, r) => Object.entries(d.removed).find(([slug, p]) => [r.canonicalId, r.pathId].some((id) => id && (p.canonicalId === id || p.aliases.includes(id))) || slug === slugFor(r.canonicalId, r.name))?.[0] ?? null;
   const byId = (d, id) => Object.values(d.projects).find((p) => p.canonicalId === id || p.aliases.includes(id));
   const addUnique = (arr, v) => {
     if (v && !arr.includes(v)) arr.push(v);
@@ -287,6 +297,31 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
     async get(slug) {
       const p = (await ensure()).projects[slug];
       return p ? { ...p, aliases: [...p.aliases], paths: [...p.paths] } : null;
+    },
+    /**
+     * Takes a project out of the registry (the project list); returns the removed record, or null when there is none with that slug. It touches nothing else:
+     * not the folder, not the repository, not what is stored under the slug (tracker items, notes). The slug goes on the `removed` list: no background read
+     * (Fleet, Needs you, routines, the tracker's caller, a session's pin) registers it again; the next conversation the user opens in its folder
+     * (`identify(dir, { userOpened: true })`) does, with the same slug. A save that fails puts the record back and throws.
+     */
+    async remove(slug) {
+      const d = await ensure();
+      const p = d.projects[slug];
+      if (!p) return null;
+      delete d.projects[slug];
+      d.removed[slug] = { canonicalId: p.canonicalId, aliases: [...p.aliases], at: now() };
+      try {
+        await persist(`Remove project ${slug}`);
+      } catch (e) {
+        d.projects[slug] = p;
+        delete d.removed[slug];
+        throw e;
+      }
+      return { ...p, aliases: [...p.aliases], paths: [...p.paths] };
+    },
+    /** The slugs of the removed projects (the tracker stops sorting and launching for them). */
+    async removedSlugs() {
+      return Object.keys((await ensure()).removed);
     },
     async findById(id) {
       const p = byId(await ensure(), id);
@@ -307,18 +342,28 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
      * sight. `movedFrom` (an old directory) lets a caller that knows a
      * directory moved carry the project across the move. Returns
      * `{ slug, canonicalId, displayName, created, changed }` or null when the
-     * directory cannot be resolved.
+     * directory cannot be resolved, or belongs to a removed project and `userOpened`
+     * is not set: only a conversation the user opens there (`userOpened: true`) lists it again.
      */
-    async identify(directory, { movedFrom } = {}) {
+    async identify(directory, { movedFrom, userOpened = false } = {}) {
       const r = await resolver.resolve(directory);
       if (!r) return null;
       const d = await ensure();
       let project = byId(d, r.canonicalId);
-      // resolvers (and tests) may hand a ready `rootCommit`; the real one gives a lazy `rootCommitOf()`
-      const rootOf = async () => ("rootCommit" in r ? (r.rootCommit ?? null) : r.rootCommitOf ? ((await r.rootCommitOf()) ?? null) : null);
       let changed = false;
       let created = false;
       let message = "";
+      if (!project) {
+        const gone = removedMatch(d, r);
+        if (gone) {
+          if (!userOpened) return null;
+          delete d.removed[gone]; // saved with the registration below
+          changed = true;
+          message = `Register project ${gone} again`;
+        }
+      }
+      // resolvers (and tests) may hand a ready `rootCommit`; the real one gives a lazy `rootCommitOf()`
+      const rootOf = async () => ("rootCommit" in r ? (r.rootCommit ?? null) : r.rootCommitOf ? ((await r.rootCommitOf()) ?? null) : null);
 
       if (!project) {
         // The id changed (remote added/renamed, directory moved): find the project by the

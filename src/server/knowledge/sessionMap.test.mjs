@@ -6,9 +6,11 @@ import { memState } from "./testHelpers.mjs";
 // A registry fake: directory → project by a lookup table.
 function fakes({ sessions = {}, dirs = {}, pages = [] } = {}) {
   const identified = [];
+  const userOpened = []; // for each identify call: was it the user's own send?
   const registry = {
-    async identify(dir) {
+    async identify(dir, opts = {}) {
       identified.push(dir);
+      userOpened.push(opts.userOpened === true);
       const d = dirs[dir];
       return d ? { slug: d.slug, canonicalId: d.id, displayName: d.slug } : null;
     },
@@ -28,7 +30,7 @@ function fakes({ sessions = {}, dirs = {}, pages = [] } = {}) {
       log: () => {},
     });
   const advance = () => (t += 120_000); // past the re-pin throttle
-  return { registry, identified, map, advance };
+  return { registry, identified, userOpened, map, advance };
 }
 
 // opencode-minted (task child) and Manta-minted (background job) session ids
@@ -267,7 +269,7 @@ test("a forced pin overrides a parent-inherited mapping; the throttle does not b
   await m.observe({ type: "session.created", data: { sessionID: TASK_ID, parentID: "ses_p" } });
   assert.equal(m.get(TASK_ID).source, "parent");
   assert.equal((await m.pin({ sessionID: TASK_ID, directory: "/repo/a", force: true })).slug, A.slug);
-  // same directory forced: confirms an inherited mapping without re-identifying
+  // same directory forced: confirms an inherited mapping
   const g = fakes({ sessions: { ses_p: { directory: "/repo/b" } }, dirs: { "/repo/b": B } });
   const m3 = g.map(await memState());
   await m3.observe({ type: "session.execution.started", data: { sessionID: "ses_p" } });
@@ -279,6 +281,18 @@ test("a forced pin overrides a parent-inherited mapping; the throttle does not b
   const m4 = h.map(await memState());
   await m4.pin({ sessionID: "s1" });
   assert.equal((await m4.pin({ sessionID: "s1", directory: "/repo/a" })).slug, A.slug);
+});
+
+test("only the user's own send (a forced pin, also in the folder the session was already pinned to) may list a removed project again; a pin from a session event may not", async () => {
+  const state = await memState();
+  const f = fakes({ sessions: { s1: { directory: "/repo/a" }, s2: { directory: "/repo/a" } }, dirs: { "/repo/a": A } });
+  const m = f.map(state);
+  await m.pin({ sessionID: "s1" }); // a session event: background
+  await m.pin({ sessionID: "s2", directory: "/repo/a", force: true }); // the first prompt of a conversation the user typed in
+  assert.deepEqual(f.userOpened, [false, true]);
+  f.advance();
+  await m.pin({ sessionID: "s2", directory: "/repo/a", force: true }); // the same folder again: still the user's send
+  assert.deepEqual(f.userOpened, [false, true, true]);
 });
 
 test("backfill: skips sessions created at/after the first-start boundary, internal ids, and metadata exclusions (a title never excludes)", async () => {

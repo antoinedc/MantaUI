@@ -1237,6 +1237,8 @@ const seatRetryWatch = createSeatRetryWatch({
   // The sweep asks opencode itself which sessions are asleep in a retry. Only
   // directories holding a session that has a seat matter (a box can know ~100).
   listDirectories: () => oc.knownSessionDirectories((sid) => !!seatAssigner.sessionAssignment(sid)),
+  // A deleted worktree is never asked about (its status read only fails); any other stat error leaves the question to opencode.
+  directoryExists: (dir) => stat(dir).then(() => true, (e) => e?.code !== "ENOENT"),
   listStatuses: (dir) => oc.listSessionStatuses(dir),
   sessionDirectory: (sid) => oc.cachedSessionDirectory(sid),
   onLimitSignal: seatLimitSignal,
@@ -1251,7 +1253,7 @@ const seatRetryWatch = createSeatRetryWatch({
 });
 // A retry event fires once per attempt (hours apart for a plan limit) and is
 // lost across a restart, and nothing else moves a sleeping conversation — so the
-// watch also polls opencode. One run shortly after startup, then every minute;
+// watch also polls opencode. One run shortly after startup, then every minute (15 directories a time, in rotation);
 // `sweep()` carries its own in-flight guard and never rejects.
 setTimeout(() => void seatRetryWatch.sweep(), 10_000).unref();
 // eslint-disable-next-line no-unused-vars
@@ -2739,12 +2741,13 @@ const stopTuner = startPoller(async () => {
 // eslint-disable-next-line no-unused-vars
 void stopTuner;
 
-// The internal-session provenance list is bounded: 100 ids per 30 s are checked against opencode, and an id is dropped only
-// once its session is confirmed gone twice, hours apart (internalSessions.mjs). `readSession` answers found / missing / unknown.
+// The internal-session provenance list is bounded: 50 ids per 5 min are checked against opencode (each id about every 40 min), and an id is
+// dropped only once its session is confirmed gone twice, at least 6 h apart (internalSessions.mjs), so more reads than that buy nothing.
+// `readSession` answers found / missing / unknown.
 // eslint-disable-next-line no-unused-vars
 const stopInternalSessionPruner = startPoller(
-  () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 100 }),
-  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false, skip: backoffWhileOcQueued("internal-sessions-prune") },
+  () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 50 }),
+  { intervalMs: 5 * 60_000, label: "internal-sessions-prune", immediate: false, skip: backoffWhileOcQueued("internal-sessions-prune") },
 );
 void stopInternalSessionPruner;
 
@@ -2965,6 +2968,14 @@ const agentsEngine = createAgentsEngine({
     // agent chat tasks: one project by id (its folders), and a READ-ONLY "which project is this folder?" that never registers anything
     get: async (slug) => (await knowledgeEngine.registry?.get?.(slug)) ?? null,
     lookup: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory)) ?? null,
+    // project_remove: takes one project out of the list (nothing else); throws when the registry isn't open yet, so the refusal is never "no such project"
+    remove: async (slug) => {
+      const r = knowledgeEngine.registry;
+      if (!r) throw new Error("the project registry isn't open yet");
+      return r.remove(slug);
+    },
+    // the removed projects' ids: the tracker stops sorting and launching for them (a registry that isn't open has removed none)
+    removedSlugs: async () => (await knowledgeEngine.registry?.removedSlugs?.()) ?? [],
   },
   taskQuestions,
   onReviewed: (jobIds) => withQuestionContext((c) => c.settleReviews(jobIds)), // the user marked finished tasks Done: their decisions are answered (work modes W5b)
@@ -3336,6 +3347,7 @@ const trackerEngine = createTrackerEngine({
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
   folderOf: trackerHost.folderOf, // an inline answer to a step only Manta handles needs a folder to post in
   projectChoices: trackerHost.projectChoices, // the projects a "which project?" question offers
+  removedProjects: trackerHost.removedProjects, // projects taken off the list: nothing is sorted, chased or launched for them
   // a handler isn't finished while its session works; one that ends idle without naming what comes next is asked once; the hold carries its last message
   sessionWorking: trackerHost.sessionWorking,
   nudge: trackerHost.nudge,
@@ -5038,6 +5050,22 @@ const handleRequest = async (req, res) => {
       respondJson(res, 200, await (path === "/api/agents/chat-projects" ? agentsEngine.chatProjects(body) : agentsEngine.chatStart(body)));
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (agent_projects / agent_start_task tools) — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // POST /api/agents/project-remove body {sessionID, messageID, callID, project} → {ok:true, project, name, ...} | {ok:false, error}
+  // Takes a project out of the box's project list, for Manta in a chat it leads. A refusal is HTTP 200 (the tool relays the sentence). Consumer is the `manta` plugin (project_remove).
+  if (path === "/api/agents/project-remove") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      respondJson(res, 200, await agentsEngine.projectRemove((await readJsonBody(req)) ?? {}));
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin (project_remove tool) — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;
