@@ -4,6 +4,7 @@
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
+import { createPageFeedback } from "./work/pageFeedback.mjs";
 import { buildFeedHandlers } from "./work/feedRpc.mjs";
 import { buildContextHandlers } from "./work/contextRpc.mjs";
 import { buildWorkStatusHandlers } from "./work/statusRpc.mjs";
@@ -634,6 +635,8 @@ export function buildHandlers({
   requests = null,
   // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
   artifactBook = null,
+  // Share link of a page (work/pageShare.mjs). Null when not wired (tests): `artifacts:share-page` then answers 503.
+  pageShare = null,
   // The registry slug of the project a session belongs to (work/wiring.mjs `projectOfSession`), or null. Not wired (tests): `artifacts:list` then says nothing about it, as an older box does.
   projectOfSession = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
@@ -2842,7 +2845,7 @@ export function buildHandlers({
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
-    ...buildArtifactHandlers(artifactBook),
+    ...buildArtifactHandlers(artifactBook, { pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
     ...buildContextHandlers(contextText),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----

@@ -7,22 +7,30 @@ import { ArtifactError } from "./artifactBook.mjs";
 
 const UNAVAILABLE = "Couldn't load artifacts. Try again";
 
-/** @param {ReturnType<import('./artifactBook.mjs').createArtifactBook> | null} book  null when not wired (tests): the channels then answer 503. */
-export function buildArtifactHandlers(book, { warn = console.warn } = {}) {
-  const channel = (name, fn) => async (input) => {
-    if (!book) throw new ArtifactError("unavailable", UNAVAILABLE, 503);
+/**
+ * @param {ReturnType<import('./artifactBook.mjs').createArtifactBook> | null} book  null when not wired (tests): the channels then answer 503.
+ * @param {{ warn?: Function, pages?: { share: Function, feedbackTarget: Function, sendFeedback: Function } | null }} [o]  `pages` (the page tools of the box): without it its channels answer 503.
+ */
+export function buildArtifactHandlers(book, { warn = console.warn, pages = null } = {}) {
+  const channel = (name, fn, unavailable = UNAVAILABLE) => async (input) => {
+    if (!book) throw new ArtifactError("unavailable", unavailable, 503);
     try { return await fn(book, input && typeof input === "object" ? input : {}); }
     catch (e) {
       if (e instanceof ArtifactError) throw e;
       warn(`[artifacts] ${name} failed:`, e?.code ?? e?.message ?? e);
-      throw new ArtifactError("unavailable", UNAVAILABLE, 503);
+      throw new ArtifactError("unavailable", unavailable, 503);
     }
   };
+  const page = (name, fn, unavailable) => channel(name, (_b, i) => { if (!pages) throw new ArtifactError("unavailable", unavailable, 503); return fn(pages, i); }, unavailable);
   return {
     "artifacts:ready": channel("artifacts:ready", (b, i) => b.ready({ project: i.project })),
     "artifacts:all": channel("artifacts:all", (b, i) => b.all(i)),
     "artifacts:get": channel("artifacts:get", (b, i) => b.get({ id: i.id, markSeen: i.markSeen })),
     "artifacts:seen": channel("artifacts:seen", (b, i) => b.seen(i.id)),
     "artifacts:dismiss": channel("artifacts:dismiss", (b, i) => b.dismiss(i.id)),
+    // a page (spec §4.A, §4.D): the public copy, and where the person's note about it goes
+    "artifacts:share-page": page("artifacts:share-page", (p, i) => p.share({ id: i.id }), "Couldn’t make the link. Try again"),
+    "artifacts:feedback-target": page("artifacts:feedback-target", (p, i) => p.feedbackTarget({ id: i.id }), "Couldn’t tell where this page’s feedback goes. Try again"),
+    "artifacts:send-feedback": page("artifacts:send-feedback", (p, i) => p.sendFeedback({ id: i.id, text: i.text, messageId: i.messageId }), "Couldn’t send your note. Try again"),
   };
 }
