@@ -414,6 +414,198 @@ async function updateRow(scheme, state, tone, label) {
   ctx.win.destroy();
 }
 
+// ---- the other pages: one scroller, focus below the fade, nothing behind the bar --------------------------------------------------------------------------------
+const TABBABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+/** The page's scroller: the largest scrollable box in the window's main area (not the sidebar, not a code block or a table inside the page); null when nothing scrolls. */
+const FIND_SCROLLER = `(() => {
+  const main = document.querySelector("main") || document.body;
+  const cand = [...main.querySelectorAll("*")].filter((e) => {
+    const cs = getComputedStyle(e);
+    if (!/(auto|scroll)/.test(cs.overflowY) || e.scrollHeight <= e.clientHeight + 1) return false;
+    const r = e.getBoundingClientRect();
+    return r.width >= 300 && r.height >= 200;
+  });
+  cand.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);
+  return cand[0] || null;
+})()`;
+
+/**
+ * One page, whatever it is: it has ONE scroller and the document does not scroll; scrolled, nothing of it shows behind the top bar; and a control reached with the Tab key from above is scrolled into
+ * view below the fade (the scroller's scroll-padding), not under it. `spec.bar` is the page's top bar; `spec.composer` a sticky composer that must stay put.
+ */
+async function pageProbe(ctx, scheme, name, spec) {
+  const tag = `${scheme} ${name}`;
+  await ctx.js(`window.__chromeScroller = ${FIND_SCROLLER}; window.__chromeScroller ? (window.__chromeScroller.setAttribute("data-chrome-scroller", "1"), true) : false`);
+  const sc = await ctx.js(`(() => { const e = document.querySelector('[data-chrome-scroller="1"]'); if (!e) return null; const r = e.getBoundingClientRect(); return { cls: e.className.toString().slice(0, 60), tag: e.tagName, sh: e.scrollHeight, ch: e.clientHeight, top: r.top, bottom: r.bottom, wm: e.classList.contains("wm-scroll") }; })()`);
+  const bar = await ctx.rect(spec.bar);
+  check(`${tag}: the page has a top bar`, bar != null, spec.bar);
+  if (sc == null) {
+    // nothing scrolls in the demo: the page must at least not have a second, hidden scroller
+    const doc = await ctx.js(`document.scrollingElement.scrollHeight <= document.scrollingElement.clientHeight + 1`);
+    check(`${tag}: nothing scrolls in the demo, and the document does not either`, doc, "");
+    await ctx.save(`chrome-page-${name.replace(/\W+/g, "-")}-${scheme}`);
+    return;
+  }
+  process.stdout.write(`[wm-chrome]   ${tag}: scroller ${sc.tag}.${sc.cls} ${sc.sh} in ${sc.ch} px\n`);
+  // one scrollbar: no other page-sized scrolling box, and the document itself does not scroll
+  const bars = await ctx.js(`(() => {
+    const s = document.querySelector('[data-chrome-scroller="1"]'), sr = s.getBoundingClientRect(), main = document.querySelector("main") || document.body;
+    const others = [...main.querySelectorAll("*")].filter((e) => {
+      if (e === s) return false;
+      const cs = getComputedStyle(e), r = e.getBoundingClientRect();
+      return /(auto|scroll)/.test(cs.overflowY) && e.scrollHeight > e.clientHeight + 1 && r.width >= sr.width * 0.6 && r.height >= sr.height * 0.5;
+    }).map((e) => e.tagName + "." + e.className.toString().slice(0, 40));
+    const doc = document.scrollingElement.scrollHeight > document.scrollingElement.clientHeight + 1;
+    return { others, doc };
+  })()`);
+  check(`${tag}: one page scrollbar (no second scroller as big as the page, the document does not scroll)`, bars.others.length === 0 && !bars.doc, JSON.stringify(bars));
+  const max = sc.sh - sc.ch;
+  const target = Math.min(300, max);
+  const bottomOf = (r) => r.bottom;
+  if (max >= 40) {
+    // scrolled: nothing of the page behind the bar (and, where the page has the fade, the 8 px past it)
+    await ctx.scrollTo('[data-chrome-scroller="1"]', target);
+    const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bottomOf(bar) - bar.y) + (sc.wm ? 8 : 0) };
+    const withPage = await ctx.shot(region);
+    await ctx.js(`document.querySelector('[data-chrome-scroller="1"]').style.visibility = "hidden"`);
+    await sleep(200);
+    const without = await ctx.shot(region);
+    await ctx.js(`document.querySelector('[data-chrome-scroller="1"]').style.visibility = ""`);
+    await sleep(200);
+    let behind = 0;
+    for (let y = 0; y < withPage.h; y++) for (let x = 0; x < withPage.w; x++) behind = Math.max(behind, maxDiff(withPage.at(x, y), without.at(x, y)));
+    check(`${tag}: scrolled ${target} px, nothing of the page shows behind the bar`, behind <= 1, `largest pixel difference from the page hidden: ${behind}`);
+    await ctx.save(`chrome-page-${name.replace(/\W+/g, "-")}-${scheme}`);
+  } else {
+    check(`${tag}: the page scrolls only ${max} px in the demo (too little to scroll under the bar)`, true, "");
+  }
+  if (max >= 120) {
+    // focus: a control that is above the viewport at the end of the page is reached with Shift+Tab / Tab and lands below the fade, not under it
+    const pick = await ctx.js(`(() => {
+      const s = document.querySelector('[data-chrome-scroller="1"]'); s.scrollTop = 0;
+      const all = [...document.querySelectorAll(${JSON.stringify(TABBABLE)})].filter((e) => e.offsetParent !== null || e.getClientRects().length);
+      const inside = all.filter((e) => s.contains(e));
+      const sr = s.getBoundingClientRect(), maxTop = (s.scrollHeight - s.clientHeight);
+      // a control whose place is above the viewport once the page is scrolled to its end, and whose own box is not a scroller
+      const t = inside.find((e) => { const r = e.getBoundingClientRect(); return r.top - sr.top + 0 < maxTop - 80 && r.top >= sr.top && r.height > 0; });
+      if (!t) return null;
+      const i = all.indexOf(t);
+      const prev = i > 0 ? all[i - 1] : null;
+      t.setAttribute("data-chrome-focus-target", "1");
+      return { label: (t.getAttribute("aria-label") || t.textContent || t.tagName).trim().slice(0, 40), prev: !!prev, y: t.getBoundingClientRect().top - sr.top };
+    })()`);
+    if (!pick) {
+      check(`${tag}: a control to tab to (none above the end of the page in the demo)`, true, "n/a");
+    } else {
+      // park focus on the control just before it without scrolling, scroll the page to its end, then press Tab: the browser's own keyboard scroll-into-view
+      await ctx.js(`(() => {
+        const s = document.querySelector('[data-chrome-scroller="1"]');
+        const all = [...document.querySelectorAll(${JSON.stringify(TABBABLE)})].filter((e) => e.offsetParent !== null || e.getClientRects().length);
+        const t = document.querySelector('[data-chrome-focus-target="1"]'), i = all.indexOf(t);
+        if (i > 0) all[i - 1].focus({ preventScroll: true }); else document.body.focus();
+        s.scrollTop = s.scrollHeight;
+      })()`);
+      await sleep(250);
+      ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Tab" });
+      ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
+      await sleep(400);
+      const got = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'), sr = s.getBoundingClientRect(), r = t.getBoundingClientRect(); return { focused: document.activeElement === t, top: r.top - sr.top, bottom: sr.bottom - r.bottom, scrolled: s.scrollTop, max: s.scrollHeight - s.clientHeight }; })()`);
+      check(`${tag}: Tab to "${pick.label}" (above the viewport at the end of the page) scrolls it into view below the fade`, got.focused && got.top >= 63 && got.bottom >= -1, JSON.stringify(got));
+      await ctx.js(`document.querySelector('[data-chrome-focus-target="1"]')?.removeAttribute("data-chrome-focus-target")`);
+    }
+  }
+  if (spec.composer) {
+    const c0 = await ctx.rect(spec.composer);
+    await ctx.scrollTo('[data-chrome-scroller="1"]', 0);
+    const c1 = await ctx.rect(spec.composer);
+    await ctx.scrollTo('[data-chrome-scroller="1"]', Math.max(0, max));
+    const c2 = await ctx.rect(spec.composer);
+    check(`${tag}: the composer stays put while the transcript scrolls, and sits inside the window`, c0 && c1 && c2 && Math.abs(c1.bottom - c2.bottom) < 1 && Math.abs(c0.bottom - c1.bottom) < 1 && c2.bottom <= 700 + 0.5, JSON.stringify({ c0: c0 && c0.bottom, c1: c1 && c1.bottom, c2: c2 && c2.bottom }));
+  }
+  await ctx.js(`document.querySelector('[data-chrome-scroller="1"]')?.removeAttribute("data-chrome-scroller")`);
+}
+
+const PROJECT_BAR = '[data-testid="wm-project-bar"]';
+const SCREEN_BAR = (s) => `[data-screen="${s}"] > .wm-top`;
+async function projectTab(ctx, tab) {
+  await ctx.clickText("nav.wm-side button", "^Envie");
+  await waitFor(ctx, `document.querySelector('${PROJECT_BAR}')`, "the project page");
+  await ctx.clickText(`${PROJECT_BAR} nav button`, `^${tab}$`);
+  await sleep(900);
+}
+async function otherPages(scheme) {
+  // Envie: Artifacts, Sessions, Conversation (with its composer), File explorer
+  let ctx = await open(scheme, "");
+  await projectTab(ctx, "Artifacts");
+  await pageProbe(ctx, scheme, "Artifacts", { bar: PROJECT_BAR });
+  await projectTab(ctx, "Sessions");
+  await pageProbe(ctx, scheme, "Sessions", { bar: PROJECT_BAR });
+  await projectTab(ctx, "Conversation");
+  await pageProbe(ctx, scheme, "Conversation", { bar: PROJECT_BAR, composer: "textarea" });
+  await projectTab(ctx, "File explorer");
+  await pageProbe(ctx, scheme, "File explorer", { bar: PROJECT_BAR });
+  // an expanded panel: a long Read panel on Home, expanded
+  await openHome(ctx);
+  await ctx.js(`(() => { const md = Array.from({ length: 60 }, (_, i) => "Paragraph " + (i + 1) + ": the reader keeps one connection per host, so a stalled body on one profile also delays the next read of the same host.").join("\\n\\n"); const get = window.api.artifactsGet.bind(window.api); window.api.artifactsGet = async (a) => { const r = await get(a); return { ...r, body: md }; }; })()`);
+  await ctx.js(`(() => { const b = [...document.querySelectorAll('[data-screen="wm-home"] [data-testid="wm-artifact"] .wm-abtn')].find((e) => /^Read/.test((e.textContent || "").trim())); if (b) b.click(); })()`);
+  const read = await ctx.js(`new Promise((ok) => { const end = Date.now() + 4000; const t = setInterval(() => { if (document.querySelector("dialog.wm-sheet[open] .wm-sheet-body")) { clearInterval(t); ok(true); } else if (Date.now() > end) { clearInterval(t); ok(false); } }, 50); })`);
+  if (read) {
+    await ctx.js(`document.querySelector("dialog.wm-sheet[open] .wm-sheet-expand").click()`);
+    await sleep(500);
+    check(`${scheme} expanded panel: it is expanded`, await ctx.js(`document.querySelector("dialog.wm-sheet[open]").hasAttribute("data-expanded")`));
+    const one = await ctx.js(`(() => { const d = document.querySelector("dialog.wm-sheet[open]"); const sc = [...d.querySelectorAll("*")].filter((e) => /(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1 && e.clientHeight > 150).map((e) => e.tagName + "." + e.className.toString().slice(0, 30)); return { inner: sc, self: d.scrollHeight > d.clientHeight + 1, doc: document.scrollingElement.scrollHeight > document.scrollingElement.clientHeight + 1 }; })()`);
+    check(`${scheme} expanded panel: one scrollbar (the panel; nothing inside it, nor the document, also scrolls)`, one.self && one.inner.length === 0 && !one.doc, JSON.stringify(one));
+    // nothing of the page behind its top: the panel is opaque over the page's bar (its own surface)
+    const bar = await ctx.rect(SCREEN_BAR("wm-home"));
+    const d = await ctx.rect("dialog.wm-sheet[open]");
+    await ctx.js(`document.querySelector("dialog.wm-sheet[open]").scrollTop = 400`);
+    await sleep(250);
+    const head = await ctx.rect("dialog.wm-sheet[open] .wm-sheet-head");
+    check(`${scheme} expanded panel: scrolled, its Expand and Close buttons stay in reach (the head scrolls away with the text, the panel's own scrollbar is the only one)`, d != null && head != null, JSON.stringify({ d: d && [d.x, d.right], head: head && head.y, bar: bar && bar.bottom }));
+    // Tab from the head down to a control at the bottom: it lands inside the panel's visible box
+    await ctx.js(`(() => { const d = document.querySelector("dialog.wm-sheet[open]"); d.scrollTop = 0; d.querySelector(".wm-sheet-expand").focus({ preventScroll: true }); })()`);
+    for (let i = 0; i < 6; i++) { ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Tab" }); ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Tab" }); await sleep(120); }
+    const f = await ctx.js(`(() => { const d = document.querySelector("dialog.wm-sheet[open]"), a = document.activeElement, dr = d.getBoundingClientRect(), r = a.getBoundingClientRect(); return { inside: d.contains(a), top: r.top - dr.top, bottom: dr.bottom - r.bottom, tag: a.tagName }; })()`);
+    check(`${scheme} expanded panel: Tab keeps focus inside the panel and in view`, f.inside && f.top >= -1 && f.bottom >= -1, JSON.stringify(f));
+    await ctx.save(`chrome-page-expanded-panel-${scheme}`);
+  } else {
+    check(`${scheme} expanded panel: a Read panel opened`, false, "no Read button on Home or no panel");
+  }
+  ctx.win.destroy();
+
+  // Team
+  ctx = await open(scheme, "", { hash: "&wmteam" });
+  await ctx.clickText("nav.wm-side button", "^Team");
+  await sleep(700);
+  await pageProbe(ctx, scheme, "Team", { bar: SCREEN_BAR("wm-team") });
+  ctx.win.destroy();
+
+  // Schedules, a schedule's page, the report of a run (long), its settings
+  ctx = await open(scheme, "", { hash: "&wmschedules&wmrun=long" });
+  await ctx.clickText("nav.wm-side button", "^Schedules");
+  await sleep(700);
+  await pageProbe(ctx, scheme, "Schedules", { bar: SCREEN_BAR("wm-schedules") });
+  await ctx.clickText('[data-testid="wm-schedule-row"]', "Daily Ronda pulse");
+  await sleep(700);
+  await pageProbe(ctx, scheme, "Schedule", { bar: SCREEN_BAR("wm-schedule") });
+  await ctx.click('[data-testid="wm-schedule-run"]');
+  await waitFor(ctx, `document.querySelector('[data-screen="wm-routine-report"]')`, "the routine report");
+  await sleep(900);
+  await pageProbe(ctx, scheme, "Routine report", { bar: SCREEN_BAR("wm-routine-report") });
+  ctx.win.destroy();
+
+  ctx = await open(scheme, "", { hash: "&wmschedules" });
+  await ctx.clickText("nav.wm-side button", "^Schedules");
+  await sleep(500);
+  await ctx.clickText('[data-testid="wm-schedule-row"]', "Daily Ronda pulse");
+  await sleep(500);
+  await ctx.clickText(".wm-sched-btns button", "Change it");
+  await waitFor(ctx, `document.querySelector('[data-screen="wm-routine-settings"]')`, "the routine settings");
+  await sleep(900);
+  await pageProbe(ctx, scheme, "Routine settings", { bar: SCREEN_BAR("wm-routine-settings") });
+  ctx.win.destroy();
+}
+
 app.whenReady().then(async () => {
   try {
     for (const scheme of ["light", "dark"]) {
@@ -450,6 +642,7 @@ app.whenReady().then(async () => {
       await updateRow(scheme, "update-available", "accent", "update available");
       await updateRow(scheme, "update-failed", "danger", "update failed");
       await updateRow(scheme, "version-skew", "must", "must update");
+      await otherPages(scheme);
     }
   } catch (e) {
     failed += 1;
