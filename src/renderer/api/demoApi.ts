@@ -42,6 +42,7 @@ import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
 import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
 import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
+import { AGENT_CHAT_SESSIONS, WM_AGENT_CHAT, demoAgentChatApi, demoAgentChatSessionList, demoAgentsTmux } from "./demoAgentChat.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
 import { useStore } from "../store.js";
@@ -397,7 +398,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : WM_AGENT_CHAT ? [...demoState.projects, demoAgentsTmux] : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -430,7 +431,7 @@ const onStatusEvent = (
 // pending-ask channels may omit it, and `opencodeMessages`' signature makes
 // it required, so unifying the two shapes cannot change behaviour.
 const forActiveSession = <T>(sessionId: string | undefined, value: T[]): Promise<T[]> =>
-  Promise.resolve(!sessionId || sessionId === demoState.activeSessionId ? value : []);
+  Promise.resolve(!sessionId || sessionId === demoState.activeSessionId || (WM_AGENT_CHAT && AGENT_CHAT_SESSIONS.has(sessionId)) ? value : []);
 
 const isStream = DEMO_STATE === "stream";
 
@@ -525,7 +526,7 @@ const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
 // carries `time.updated` for each session; the renderer stamps that onto
 // the sidebar's age label so even idle windows show a sensible elapsed.
 const opencodeListSessions = (_directory?: string): Promise<typeof demoState.sessions> =>
-  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : demoState.sessions);
+  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : WM_AGENT_CHAT ? [...demoState.sessions, ...demoAgentChatSessionList] : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
   Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : WM_SESSIONS || WM_STATE === "live" ? [...demoState.models, ...demoWmModels] : demoState.models);
@@ -619,7 +620,9 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 // raises the blocking banner over the screen under review. The explorer rows are captured without it.
 const EXPLORER_DEMO_VERSION = "1.0.0";
 // The update rows (window chrome) are captured over a window that has no wire-contract card of its own: those three states run on an aligned 1.0.0 pair, and "version-skew" raises minClient above it.
-const IS_UPDATE_ROW = DEMO_STATE === "update-available" || DEMO_STATE === "update-failed" || DEMO_STATE === "version-skew";
+// `&wmtools` is the box's CLI tools having updates (Claude Code and Codex): "2 updates available · Claude Code, Codex" with "Update all", over any state.
+const WM_TOOLS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmtools");
+const IS_UPDATE_ROW = DEMO_STATE === "update-available" || DEMO_STATE === "update-failed" || DEMO_STATE === "version-skew" || WM_TOOLS;
 const ALIGNED_DEMO_VERSION = IS_EXPLORER || IS_UPDATE_ROW;
 const getClientVersion = (): Promise<{ version: string }> =>
   Promise.resolve({ version: ALIGNED_DEMO_VERSION ? EXPLORER_DEMO_VERSION : "0.0.13" });
@@ -684,7 +687,14 @@ const onAutoUpdateError = (cb: (info: { message: string; raw: string }) => void)
 
 // A newer box release, served by the "update-available" state only (the update row and, once the person confirms, its in-progress row). Every other state keeps the Proxy fallback (null:
 // "couldn't check", which is no update).
-const serverUpdateCheck = (): Promise<ServerUpdateCheck> => Promise.resolve({ available: true, version: "1.0.1", ok: true });
+const demoCli = (id: "claude" | "codex", label: string, current: string, latest: string) =>
+  ({ id, label, current, latest, available: true, ok: true, manual: false, disruption: "none" as const });
+const serverUpdateCheck = (): Promise<ServerUpdateCheck> =>
+  Promise.resolve(
+    WM_TOOLS
+      ? { available: false, ok: true, targets: [demoCli("claude", "Claude Code", "2.1.0", "2.1.4"), demoCli("codex", "Codex", "0.50.0", "0.52.1")] }
+      : { available: true, version: "1.0.1", ok: true },
+  );
 const serverUpdateApply = (): Promise<{ ok: boolean }> => Promise.resolve({ ok: true });
 // The box's own poller tells the window about the release (the demo has no connection state that triggers the on-connect check): one event, as the window opens.
 const onServerUpdateAvailable = (cb: (info: { version: string; notesUrl?: string | null }) => void): (() => void) => {
@@ -762,7 +772,7 @@ export const explicitMethods = {
   getServerVersion,
   apiVersion: getServerVersion,
   onAutoUpdateError,
-  ...(DEMO_STATE === "update-available" ? { serverUpdateCheck, serverUpdateApply, onServerUpdateAvailable } : {}),
+  ...(DEMO_STATE === "update-available" || WM_TOOLS ? { serverUpdateCheck, serverUpdateApply, onServerUpdateAvailable } : {}),
   opencodeProviderAuth,
   claudeLoginCancel,
   routinesSummary: routinesStore.summary,
@@ -814,6 +824,8 @@ export const explicitMethods = {
   ...(WM_SESSIONS ? demoWmSessionsApi : {}),
   // the work-modes Schedules (`&wmschedules`): the mockup's thirteen schedules, three of them failed
   ...(WM_SCHEDULES ? demoWmSchedulesApi : {}),
+  // the agents' own conversations (`&wmagents`): Manta's and Dev's, opened from the rail and the palette
+  ...(WM_AGENT_CHAT ? demoAgentChatApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;
