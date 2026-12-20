@@ -72,3 +72,49 @@ test("sessionsById: asks for at most 400 ids per query and repeats are asked onc
   assert.deepEqual(TASKS.sessionsById(db, { ids: [...ids, "ses_1", "ses_2"] }), {});
   assert.deepEqual(asked, [400, 400, 200]);
 });
+
+test("sessionsInDirectories: the sessions of the named folders only, each as the HTTP record after sessionFromV2 (with its title), newest update first; topLevelOnly leaves out children", { skip }, async () => {
+  const fx = await createFixtureDb({
+    sessions: [
+      { id: "ses_old", directory: "/agents/dev/home", title: "Old one", agent: "build", timeCreated: 10, timeUpdated: 50 },
+      { id: "ses_new", directory: "/agents/dev/home", title: "New one", timeCreated: 20, timeUpdated: 90 },
+      { id: "ses_child", parentId: "ses_new", directory: "/agents/dev/home", title: "A subagent", agent: "plan", timeCreated: 30, timeUpdated: 95 },
+      { id: "ses_real", directory: "/real/agents/qa/home", title: "Via the real path", timeCreated: 40, timeUpdated: 70 },
+      { id: "ses_other", directory: "/work/envie", title: "A project chat", timeCreated: 50, timeUpdated: 99 },
+      { id: "ses_untitled", directory: "/agents/dev/home", timeCreated: 60, timeUpdated: 60 },
+    ],
+  });
+  addMetadata(fx, { ses_old: MARK, ses_child: "{not json" });
+  await inWorker(fx, async () => {
+    const dirs = ["/agents/dev/home", "/real/agents/qa/home", "/agents/gone/home"];
+    const all = await runDbTask("sessionsInDirectories", { dirs }, { timeoutMs: 10_000 });
+    assert.ok(_stats().workers > 0, "the read ran in the worker pool, not on the main thread");
+    assert.deepEqual(all.sessions.map((s) => s.id), ["ses_child", "ses_new", "ses_real", "ses_untitled", "ses_old"], "only the named folders, newest update first");
+    // what opencode's HTTP list gives for the session, after sessionFromV2 (absent fields dropped, as JSON does; the list's `location` is not read by the conversation list)
+    const fromHttp = (s) => (({ location, ...rest }) => JSON.parse(JSON.stringify(rest)))(sessionFromV2({ id: s.id, parentID: s.parentID, agent: s.agent, metadata: s.metadata, title: s.title, location: { directory: s.directory }, time: s.time }));
+    const old = all.sessions.find((s) => s.id === "ses_old");
+    assert.deepEqual(old, fromHttp({ id: "ses_old", agent: "build", metadata: MARK, title: "Old one", directory: "/agents/dev/home", time: { created: 10, updated: 50 } }), "the HTTP record, title included");
+    assert.equal(all.sessions.find((s) => s.id === "ses_untitled").title, "", "an unset title is the empty string, as sessionFromV2 gives it");
+    assert.equal(all.sessions.find((s) => s.id === "ses_child").parentID, "ses_new");
+    assert.equal(all.sessions.find((s) => s.id === "ses_child").metadata, undefined, "unreadable metadata is left out, not thrown");
+    const top = await runDbTask("sessionsInDirectories", { dirs, topLevelOnly: true }, { timeoutMs: 10_000 });
+    assert.deepEqual(top.sessions.map((s) => s.id), ["ses_new", "ses_real", "ses_untitled", "ses_old"], "no child session");
+    assert.deepEqual((await runDbTask("sessionsInDirectories", { dirs: [] }, { timeoutMs: 10_000 })).sessions, [], "no folder: nothing");
+  });
+});
+
+test("sessionsInDirectories: more than 400 folders are asked in chunks and every session comes back", () => {
+  const asked = [];
+  const db = {
+    prepare: (sql) => ({
+      all: (...p) =>
+        sql.startsWith("PRAGMA")
+          ? ["parent_id", "directory", "title", "time_created", "time_updated"].map((name) => ({ name }))
+          : (asked.push(p.length), p.map((d, i) => ({ id: `s${asked.length}_${i}`, directory: d, parent_id: null, title: "t", time_created: 1, time_updated: i }))),
+    }),
+  };
+  const dirs = Array.from({ length: 1000 }, (_, i) => `/d/${i}`);
+  const got = TASKS.sessionsInDirectories(db, { dirs: [...dirs, "/d/1"], topLevelOnly: true });
+  assert.deepEqual(asked, [400, 400, 200], "400 folders per query, a repeated folder asked once");
+  assert.equal(got.sessions.length, 1000);
+});

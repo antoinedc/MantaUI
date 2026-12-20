@@ -2080,7 +2080,7 @@ async function fetchPendingList(read, label, { strict = false, signal, sessionId
   if (gone) {
     if (!existsSync(gone.directory)) {
       // still gone: opencode would answer the same 404, so it is not asked (the answer a strict reader gets is the one it got)
-      if (strict) throw plainError(label, gone.failure);
+      if (strict) throw readError(label, gone.failure, sessionId);
       return [];
     }
     goneLocations.delete(sessionId); // the folder is back (a resumed job's worktree): read for real again
@@ -2093,10 +2093,10 @@ async function fetchPendingList(read, label, { strict = false, signal, sessionId
         if (!goneLocations.has(sessionId)) console.warn(`opencode ${label}: the folder of ${sessionId} is gone (${directory}); its pending items are not asked for again until the folder exists`);
         goneLocations.set(sessionId, { directory, failure: { status: f.status, text: f.text } });
         while (goneLocations.size > GONE_LOCATIONS_MAX) goneLocations.delete(goneLocations.keys().next().value);
-        if (strict) throw plainError(label, f);
+        if (strict) throw readError(label, f, sessionId);
         return [];
       }
-      if (strict) throw plainError(label, f);
+      if (strict) throw readError(label, f, sessionId);
       console.warn(`opencode ${label}: non-OK ${f.status} (${f.text}); treating as no pending items`);
       return [];
     },
@@ -2114,6 +2114,12 @@ const GONE_LOCATIONS_MAX = 500;
 /** Test seam: forget every gone folder. */
 export function _resetGoneLocations() {
   goneLocations.clear();
+}
+/** The error a strict pending-items read throws. A 404 on one session's own list means the session (or its folder) no longer exists: `sessionGone`, so the reconcile can tell "gone" from "unknown". */
+function readError(label, f, sessionId) {
+  const err = /** @type {Error & { sessionGone?: boolean }} */ (plainError(label, f));
+  if (sessionId && f.status === 404) err.sessionGone = true;
+  return err;
 }
 /** The folder a 404 `LocationNotFoundError` names, or null for any other failure. */
 function locationNotFoundDirectory(f) {

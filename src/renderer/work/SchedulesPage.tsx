@@ -60,53 +60,55 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
           </div>
         )}
       </div>
-      <div className="wm-page">
-        <h1>Schedules</h1>
-        {summary == null ? (
-          <ReadState loading={error == null} error={error} subject="schedules" onRetry={() => void reload()} />
-        ) : (
-          rows.length > 0 && (
-            <>
-              <div className="wm-fgroups" data-testid="wm-schedule-filters">
-                <FilterRow
-                  label="Project"
-                  chips={[{ value: "*", label: "All", on: on.project == null }, ...projectChips(rows).map((p) => ({ value: p, label: p, on: on.project === p }))]}
-                  onPick={(v) => setFilter({ ...on, project: v === "*" ? null : v })}
-                />
-                <FilterRow
-                  label="Last run"
-                  chips={[{ value: "*", label: "All", on: on.last == null }, ...LAST_RUN_CHIPS.map((c) => ({ value: c.value, label: c.label, on: on.last === c.value }))]}
-                  onPick={(v) => setFilter({ ...on, last: v === "*" ? null : (v as LastRunFilter) })}
-                />
-              </div>
-              <div className="wm-sched-list" data-testid="wm-schedule-list">
-                {shown.length === 0 ? (
-                  <div className="wm-card">
-                    <p className="wm-fnone">No schedules match these filters.</p>
-                  </div>
-                ) : (
-                  groupByProject(shown).map((g) => (
-                    <section key={g.project} className="wm-card wm-dayc" aria-label={g.project} data-testid="wm-schedule-group">
-                      <h2 className="wm-dayh">{g.project}</h2>
-                      {g.rows.map((r) => (
-                        <button key={r.id} type="button" className="wm-srow2" data-testid="wm-schedule-row" data-id={r.id} data-kind={r.kind} onClick={() => onOpen(r.id)}>
-                          <StatusLogo state={r.logo} still />
-                          <span className="wm-sr-main">
-                            <b>{r.name}</b>
-                            <small>{r.when}</small>
-                          </span>
-                          <span className="wm-sr-out" data-tone={r.paused || r.inChat ? undefined : r.kind === "fail" ? "bad" : r.kind === "rep" ? "rep" : undefined}>
-                            {r.outcome}
-                          </span>
-                        </button>
-                      ))}
-                    </section>
-                  ))
-                )}
-              </div>
-            </>
-          )
-        )}
+      <div className="wm-scroll">
+        <div className="wm-page">
+          <h1>Schedules</h1>
+          {summary == null ? (
+            <ReadState loading={error == null} error={error} subject="schedules" onRetry={() => void reload()} />
+          ) : (
+            rows.length > 0 && (
+              <>
+                <div className="wm-fgroups" data-testid="wm-schedule-filters">
+                  <FilterRow
+                    label="Project"
+                    chips={[{ value: "*", label: "All", on: on.project == null }, ...projectChips(rows).map((p) => ({ value: p, label: p, on: on.project === p }))]}
+                    onPick={(v) => setFilter({ ...on, project: v === "*" ? null : v })}
+                  />
+                  <FilterRow
+                    label="Last run"
+                    chips={[{ value: "*", label: "All", on: on.last == null }, ...LAST_RUN_CHIPS.map((c) => ({ value: c.value, label: c.label, on: on.last === c.value }))]}
+                    onPick={(v) => setFilter({ ...on, last: v === "*" ? null : (v as LastRunFilter) })}
+                  />
+                </div>
+                <div className="wm-sched-list" data-testid="wm-schedule-list">
+                  {shown.length === 0 ? (
+                    <div className="wm-card">
+                      <p className="wm-fnone">No schedules match these filters.</p>
+                    </div>
+                  ) : (
+                    groupByProject(shown).map((g) => (
+                      <section key={g.project} className="wm-card wm-dayc" aria-label={g.project} data-testid="wm-schedule-group">
+                        <h2 className="wm-dayh">{g.project}</h2>
+                        {g.rows.map((r) => (
+                          <button key={r.id} type="button" className="wm-srow2" data-testid="wm-schedule-row" data-id={r.id} data-kind={r.kind} onClick={() => onOpen(r.id)}>
+                            <StatusLogo state={r.logo} still />
+                            <span className="wm-sr-main">
+                              <b>{r.name}</b>
+                              <small>{r.when}</small>
+                            </span>
+                            <span className="wm-sr-out" data-tone={r.paused || r.inChat ? undefined : r.kind === "fail" ? "bad" : r.kind === "rep" ? "rep" : undefined}>
+                              {r.outcome}
+                            </span>
+                          </button>
+                        ))}
+                      </section>
+                    ))
+                  )}
+                </div>
+              </>
+            )
+          )}
+        </div>
       </div>
     </div>
   );

@@ -58,63 +58,65 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
         <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
         <b>Home</b>
       </div>
-      <div className="wm-page">
-        <h1>{greeting(new Date(nowMs()))}</h1>
-        {home.error != null || home.unsupported ? (
-          <div className="wm-card">
-            <ReadState loading={false} error={home.error ?? "This box doesn’t answer that yet."} subject="your projects" onRetry={() => void home.reload()} />
-          </div>
-        ) : data == null ? (
-          <ReadState loading={home.loading} error={null} subject="your projects" onRetry={() => void home.reload()} />
-        ) : (
-          <>
-            {lede.length > 0 && (
-              <ul className="wm-lede wm-lede-list" data-testid="wm-lede">
-                {lede.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            )}
-            <NeedsSection needs={needs} projectName={(slug) => (slug ? (names.get(slug) ?? null) : null)} leadName={lead?.name || "Manta"} onOpenNeed={onOpenNeed} />
-            <ReadySection ready={ready} showProject />
-            {data.projects.length > 0 && (
-              <section className="wm-sec" aria-labelledby="wm-projects-h">
-                <h2 id="wm-projects-h">Projects</h2>
-                <div className="wm-grid">
-                  {projects.map((p) => {
-                    const line = cardSentence(p, nowMs());
-                    return (
-                      <button key={p.slug} type="button" className="wm-card wm-pc" data-testid="wm-project-card" data-slug={p.slug} onClick={() => onOpenProject(p.slug)}>
-                        <span className="wm-pc-h">
-                          <StatusLogo state={logoForStatus(p.status)} still />
-                          {p.name}
-                          {(p.facts.needs > 0 || p.facts.ready > 0) && (
-                            <span className="wm-chips">
-                              {p.facts.needs > 0 && <span className="wm-chip">{p.facts.needs} need you</span>}
-                              {p.facts.ready > 0 && <span className="wm-chip wm-chip-ok">{p.facts.ready} ready</span>}
-                            </span>
-                          )}
-                        </span>
-                        <span className="wm-sent" title={line}>
-                          {line}
-                        </span>
-                        <span className="wm-strip" aria-hidden="true">
-                          {stripBars(p.strip).map((b, i) => (
-                            <i key={i} className={b.zero ? "zero" : b.now ? "now" : undefined} style={{ height: `${b.height}%` }} />
-                          ))}
-                        </span>
-                        <span className="wm-axis">
-                          <span>24 h</span>
-                          {p.facts.running > 0 && <span className="wm-run">{p.facts.running} running</span>}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-          </>
-        )}
+      <div className="wm-scroll">
+        <div className="wm-page">
+          <h1>{greeting(new Date(nowMs()))}</h1>
+          {home.error != null || home.unsupported ? (
+            <div className="wm-card">
+              <ReadState loading={false} error={home.error ?? "This box doesn’t answer that yet."} subject="your projects" onRetry={() => void home.reload()} />
+            </div>
+          ) : data == null ? (
+            <ReadState loading={home.loading} error={null} subject="your projects" onRetry={() => void home.reload()} />
+          ) : (
+            <>
+              {lede.length > 0 && (
+                <ul className="wm-lede wm-lede-list" data-testid="wm-lede">
+                  {lede.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              )}
+              <NeedsSection needs={needs} projectName={(slug) => (slug ? (names.get(slug) ?? null) : null)} leadName={lead?.name || "Manta"} onOpenNeed={onOpenNeed} />
+              <ReadySection ready={ready} showProject />
+              {data.projects.length > 0 && (
+                <section className="wm-sec" aria-labelledby="wm-projects-h">
+                  <h2 id="wm-projects-h">Projects</h2>
+                  <div className="wm-grid">
+                    {projects.map((p) => {
+                      const line = cardSentence(p, nowMs());
+                      return (
+                        <button key={p.slug} type="button" className="wm-card wm-pc" data-testid="wm-project-card" data-slug={p.slug} onClick={() => onOpenProject(p.slug)}>
+                          <span className="wm-pc-h">
+                            <StatusLogo state={logoForStatus(p.status)} still />
+                            {p.name}
+                            {(p.facts.needs > 0 || p.facts.ready > 0) && (
+                              <span className="wm-chips">
+                                {p.facts.needs > 0 && <span className="wm-chip">{p.facts.needs} need you</span>}
+                                {p.facts.ready > 0 && <span className="wm-chip wm-chip-ok">{p.facts.ready} ready</span>}
+                              </span>
+                            )}
+                          </span>
+                          <span className="wm-sent" title={line}>
+                            {line}
+                          </span>
+                          <span className="wm-strip" aria-hidden="true">
+                            {stripBars(p.strip).map((b, i) => (
+                              <i key={i} className={b.zero ? "zero" : b.now ? "now" : undefined} style={{ height: `${b.height}%` }} />
+                            ))}
+                          </span>
+                          <span className="wm-axis">
+                            <span>24 h</span>
+                            {p.facts.running > 0 && <span className="wm-run">{p.facts.running} running</span>}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

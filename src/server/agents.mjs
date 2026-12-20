@@ -1339,7 +1339,9 @@ async function readJsonOptional(fs, path) {
  * @param {object} [deps.registry]      { identify(directory) → { slug } | null }
  * @param {object} [deps.delegateView]  { assertWritable(sessionId) }
  * @param {(sessionId:string, opts?:{memoryOnly?:boolean})=>Promise<"live"|"ended"|"none"|null>} [deps.jobSessionState]    a Manta-owned job's child session: live (running / paused), ended, or none; throws on an unreadable store; `memoryOnly` answers "live" or null from memory alone
- * @param {(ids:string[])=>Promise<Record<string, object>>} [deps.readSessionRecords]    the session records of many sessions in ONE read of opencode's own database (id → the record `oc.readSession` gives; an absent id is a session that does not exist); rejects when that store can't be read. Unset: each window is read through `oc.readSession`
+ * @param {(ids:string[], opts?:{title?:boolean})=>Promise<Record<string, object>>} [deps.readSessionRecords]    the session records of many sessions in ONE read of opencode's own database (id → the record `oc.readSession` gives, with its `title` when `opts.title`; an absent id is a session that does not exist); rejects when that store can't be read. Unset: each window is read through `oc.readSession`
+ * @param {(dirs:string[], opts?:{topLevelOnly?:boolean})=>Promise<Array<object>>} [deps.readSessionsInDirectories]    the sessions that run in any of these folders, as the records `oc.listSessions` gives, in ONE read of opencode's own database; rejects when that store can't be read. Unset: each agent's home is listed through `oc.listSessions`
+ * @param {{questions:()=>object[]|null, permissions:()=>object[]|null}} [deps.pendingAsks]    the open questions and permission requests the box holds from opencode's event stream (src/server/pendingAsks.mjs); `null` from either: not trustworthy now (read from opencode instead). Unset: read from opencode
  * @param {()=>Promise<{chatAutoAllow?:boolean}>} [deps.configGet]           the box trust setting is read here, never from a request
  * @param {()=>Promise<object>} [deps.autonomyPolicy]  the user's CURRENT autonomy policy `{kind: level}`, read strictly (throws when the settings can't be read)
  * @param {object} [deps.syncState]     { refreshNow() }
@@ -1365,6 +1367,8 @@ export function createAgentsEngine({
   delegateView = null,
   jobSessionState = null,
   readSessionRecords = null,
+  readSessionsInDirectories = null,
+  pendingAsks = null,
   configGet = null,
   autonomyPolicy = async () => autonomy.DEFAULT_POLICY,
   syncState = null,
@@ -7722,6 +7726,9 @@ export function createAgentsEngine({
    */
   async function openChatQuestions(scanned = null) {
     const out = [];
+    // the questions the box holds from opencode's event stream when it can vouch for them (no opencode request); null: ask opencode, as before
+    const held = pendingAsks?.questions?.() ?? null;
+    const questionsOf = async (sessionId) => (held ? held.filter((q) => q.sessionID === sessionId) : ((await oc.listQuestions?.(sessionId)) ?? []));
     try {
       const entries = (scanned ?? (await scan())).entries.filter((e) => !e.info.error && !isArchitect(e));
       // every conversation is asked at once; the answers are put back in folder order
@@ -7731,7 +7738,7 @@ export function createAgentsEngine({
           const sessionId = (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId;
           if (typeof sessionId !== "string" || !sessionId) return found;
           try {
-            for (const q of (await oc.listQuestions?.(sessionId)) ?? []) {
+            for (const q of await questionsOf(sessionId)) {
               const first = Array.isArray(q?.questions) ? q.questions[0] : null;
               const text = String(first?.question || first?.header || "").trim();
               if (!q?.id || !text) continue;
@@ -7755,7 +7762,7 @@ export function createAgentsEngine({
         const lead = everyone.find((e) => e.info.role === "lead");
         // the agents' own conversations were read above (the Architect's is never listed): the box-wide read below is for every other session
         const agentChats = new Set((await Promise.all(everyone.map(async (e) => (await readJsonOptional(fs, join(e.dir, CHAT_FILE)))?.sessionId))).filter((x) => typeof x === "string" && x));
-        for (const q of (await oc.listQuestions?.()) ?? []) {
+        for (const q of held ?? (await oc.listQuestions?.()) ?? []) {
           const first = Array.isArray(q?.questions) ? q.questions[0] : null;
           const text = String(first?.question || first?.header || "").trim();
           if (!q?.id || !text || covered.has(String(q.id)) || awaitingReply.has(String(q.id)) || agentChats.has(q.sessionID) || delegate?.ownsSession?.(q.sessionID) || trials?.ownsSession?.(q.sessionID)) continue;
@@ -7781,20 +7788,34 @@ export function createAgentsEngine({
   async function openChatPermissions() {
     const out = [];
     try {
-      const pending = (await oc.listPermissions?.()) ?? [];
+      const pending = pendingAsks?.permissions?.() ?? (await oc.listPermissions?.()) ?? [];
       const projectOf = projectCache();
-      for (const p of pending) {
-        if (!p?.id || !p.sessionID || delegate?.ownsSession?.(p.sessionID) || trials?.ownsSession?.(p.sessionID)) continue;
+      const listed = pending.filter((p) => p?.id && p.sessionID && !delegate?.ownsSession?.(p.sessionID) && !trials?.ownsSession?.(p.sessionID));
+      // the folder and title of every chat waiting: one read of opencode's database, else one session read each
+      let records = null;
+      if (readSessionRecords && listed.length > 0) {
+        try {
+          records = (await readSessionRecords([...new Set(listed.map((p) => p.sessionID))], { title: true })) ?? {};
+        } catch (err) {
+          log.warn?.(`[agents] couldn't read the chats waiting for a permission from opencode's database (${err?.code ?? err?.message ?? err}): reading each session`);
+        }
+      }
+      for (const p of listed) {
         let directory = null;
         let title = "";
-        try {
-          const read = await oc.readSession(p.sessionID);
-          if (read?.state === "found") {
-            directory = read.session?.directory ?? null;
-            title = typeof read.session?.title === "string" ? read.session.title : "";
+        if (records) {
+          directory = records[p.sessionID]?.directory ?? null;
+          title = typeof records[p.sessionID]?.title === "string" ? records[p.sessionID].title : "";
+        } else {
+          try {
+            const read = await oc.readSession(p.sessionID);
+            if (read?.state === "found") {
+              directory = read.session?.directory ?? null;
+              title = typeof read.session?.title === "string" ? read.session.title : "";
+            }
+          } catch (err) {
+            log.warn?.(`[agents] couldn't read the chat waiting for a permission (${p.sessionID}): ${err?.message ?? err}`);
           }
-        } catch (err) {
-          log.warn?.(`[agents] couldn't read the chat waiting for a permission (${p.sessionID}): ${err?.message ?? err}`);
         }
         const id = String(p.id);
         if (!permissionSeenAt.has(id)) permissionSeenAt.set(id, now());
@@ -8923,10 +8944,29 @@ export function createAgentsEngine({
     return Promise.all(entries.map(async (entry) => ({ entry, slug: entry.slug, homes: await homeSpellings(entry) })));
   }
 
-  /** One agent's conversations, newest first (`without`: sessions that are being deleted and may still be listed). */
-  async function conversationsOfAgent(a, jobs, without = new Set()) {
-    const sessions = (await oc.listSessions(join(a.entry.dir, "home"))) ?? [];
-    const mine = sessions.filter((s) => !without.has(s.id) && !s.parentID && !isMarkedInternal(s) && agentOfDirectory(s.directory, [a]) === a.slug);
+  /**
+   * The top-level sessions of these agents' home folders (every spelling of each), from opencode's own database in ONE read: slug → its sessions. null when that store
+   * can't be read (or no reader is wired): the caller lists each home through opencode instead.
+   */
+  async function homeSessionsFromDb(agents) {
+    if (!readSessionsInDirectories || agents.length === 0) return null;
+    try {
+      const sessions = (await readSessionsInDirectories(agents.flatMap((a) => a.homes), { topLevelOnly: true })) ?? [];
+      const bySlug = new Map(agents.map((a) => [a.slug, []]));
+      for (const s of sessions) bySlug.get(agentOfDirectory(s.directory, agents))?.push(s);
+      return bySlug;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the agents' conversations from opencode's database (${e?.code ?? e?.message ?? e}): asking opencode`);
+      return null;
+    }
+  }
+
+  const homeSessionsFromOpencode = async (a) => (await oc.listSessions(join(a.entry.dir, "home"))) ?? [];
+
+  /** One agent's conversations, newest first (`without`: sessions that are being deleted and may still be listed; `sessions`: the agent's home sessions, when already read). */
+  async function conversationsOfAgent(a, jobs, without = new Set(), sessions = null) {
+    const all = sessions ?? (await homeSessionsFromDb([a]))?.get(a.slug) ?? (await homeSessionsFromOpencode(a));
+    const mine = all.filter((s) => !without.has(s.id) && !s.parentID && !isMarkedInternal(s) && agentOfDirectory(s.directory, [a]) === a.slug);
     return buildAgentConversations({ slug: a.slug, sessions: mine, successorOf, jobs });
   }
 
@@ -8944,7 +8984,9 @@ export function createAgentsEngine({
     } catch (e) {
       log.warn?.(`[agents] couldn't read the tasks for the conversations' projects: ${e?.message ?? e}`);
     }
-    const perAgent = await Promise.all(agents.map((a) => conversationsOfAgent(a, jobs ?? [])));
+    // every agent's home in one read of opencode's database; only when that can't be read, one opencode listing per agent
+    const fromDb = await homeSessionsFromDb(agents);
+    const perAgent = await Promise.all(agents.map(async (a) => conversationsOfAgent(a, jobs ?? [], new Set(), fromDb ? fromDb.get(a.slug) : await homeSessionsFromOpencode(a))));
     const list = perAgent.flat().map((c) => (jobs ? c : { ...c, projects: null }));
     if (input?.lines === true && sessionLines) {
       try {

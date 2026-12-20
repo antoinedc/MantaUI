@@ -17,20 +17,20 @@ const tick = () => new Promise((r) => setImmediate(r));
 const settle = () => new Promise((r) => setTimeout(r, 150));
 
 /** The real engine over a stub opencode whose session list answers only when the test says so. */
-async function fixture() {
+async function fixture(extra = {}) {
   const base = await mkdtemp(join(tmpdir(), "agent-reads-"));
   const templatesDir = join(base, "templates");
   await mkdir(templatesDir, { recursive: true });
   for (const t of ["dev", "manta", "architect"]) await cp(join(REAL_TEMPLATES, t), join(templatesDir, t), { recursive: true });
   const w = { clock: Date.parse("2026-12-19T09:00:00Z"), level: "auto", pubs: [] };
-  const stub = { listSessions: 0, fleetTasks: 0, pending: [], hold: false };
+  const stub = { listSessions: 0, fleetTasks: 0, pending: [], hold: false, httpSessions: [] };
   const engine = createAgentsEngine({
     ...baseEngineDeps({ root: join(base, "agents"), templatesDir, config: { cfg: { agent: {} }, edits: [], reloads: 0 }, w }),
     oc: {
       listMessages: async () => [],
       listSessions: () => {
         stub.listSessions += 1;
-        return stub.hold ? new Promise((resolve) => stub.pending.push(() => resolve([]))) : Promise.resolve([]);
+        return stub.hold ? new Promise((resolve) => stub.pending.push(() => resolve([]))) : Promise.resolve(stub.httpSessions);
       },
     },
     delegate: { loadRecords: async () => [], loadRecordsStrict: async () => [] },
@@ -40,9 +40,10 @@ async function fixture() {
     trials: { list: () => [], activeTrialKeys: () => new Set() },
     lsRemote: async () => null,
     loadSecretsStrict: async () => [],
+    ...extra,
   });
   await engine.init();
-  return { engine, stub, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { engine, stub, root: join(base, "agents"), cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 const release = async (stub) => { stub.hold = false; await tick(); for (const r of stub.pending.splice(0)) r(); };
 
@@ -150,4 +151,46 @@ test("a hint is what drops the kept answers: other events don't, and deleting a 
   assert.equal(calls, 1);
   await handlers["agents:delete-conversation"]({ slug: "dev", sessionId: "ses_1" });
   assert.deepEqual(await handlers["agents:conversations"]({}), { conversations: [{ id: "r2" }] }, "the list read after a delete never shows the deleted one");
+});
+
+// B4: the conversation list is read from opencode's database in one query, the per-agent HTTP listing is the fallback
+test("conversations: every agent home is read in ONE database query (top-level sessions only, every spelling of each home); opencode is asked nothing", async () => {
+  const asked = [];
+  let root;
+  const records = () => [
+    { id: "ses_dev_new", directory: join(root, "dev", "home"), title: "Fix the upload", time: { created: 100, updated: 900 } },
+    { id: "ses_dev_old", directory: join(root, "dev", "home"), title: "Older", time: { created: 10, updated: 50 } },
+    { id: "ses_manta", directory: join(root, "manta", "home"), title: "Manta's", time: { created: 20, updated: 500 } },
+    { id: "ses_internal", directory: join(root, "dev", "home"), title: "title helper", agent: "title", time: { created: 300, updated: 950 } },
+    { id: "ses_child", parentID: "ses_dev_new", directory: join(root, "dev", "home"), title: "subagent", time: { created: 400, updated: 960 } },
+    { id: "ses_elsewhere", directory: "/work/envie", title: "a project chat", time: { created: 1, updated: 2 } },
+  ];
+  const f = await fixture({ readSessionsInDirectories: async (dirs, opts) => (asked.push({ dirs, opts }), records().filter((r) => dirs.includes(r.directory))) });
+  root = f.root;
+  try {
+    const { conversations } = await f.engine.conversations({});
+    assert.deepEqual(conversations.map((c) => [c.slug, c.id, c.title]), [["dev", "ses_dev_new", "Fix the upload"], ["manta", "ses_manta", "Manta's"], ["dev", "ses_dev_old", "Older"]], "newest first; no helper session, no child session, no project chat");
+    assert.equal(asked.length, 1, "one query for every agent");
+    assert.deepEqual(asked[0].opts, { topLevelOnly: true });
+    assert.ok(asked[0].dirs.includes(join(root, "dev", "home")) && asked[0].dirs.includes(join(root, "manta", "home")));
+    assert.equal(f.stub.listSessions, 0, "opencode was asked for no session list");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("conversations: the database can't be read → the same list comes from opencode, one listing per agent (the fallback), and the failure is logged", async () => {
+  const warned = [];
+  let root;
+  const f = await fixture({ readSessionsInDirectories: async () => { throw Object.assign(new Error("db busy"), { code: "timeout" }); }, log: { warn: (m) => warned.push(m) } });
+  root = f.root;
+  try {
+    f.stub.httpSessions = [{ id: "ses_dev_new", directory: join(root, "dev", "home"), title: "Fix the upload", time: { created: 100, updated: 900 } }];
+    const { conversations } = await f.engine.conversations({});
+    assert.deepEqual(conversations.map((c) => [c.slug, c.id, c.title]), [["dev", "ses_dev_new", "Fix the upload"]]);
+    assert.ok(f.stub.listSessions >= 2, "each agent home was listed through opencode");
+    assert.equal(warned.filter((m) => /couldn't read the agents' conversations from opencode's database/.test(m)).length, 1, "logged once for the whole list, not once per agent");
+  } finally {
+    await f.cleanup();
+  }
 });
