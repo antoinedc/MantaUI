@@ -47,6 +47,7 @@ import { statePath } from "../../shared/paths.mjs";
 const ENABLED_MEMO_MS = 5000;
 const PAUSE_MEMO_MS = 60_000;
 const DAY_MS = 24 * 3600 * 1000;
+const REPO_GC_EVERY_MS = 3600 * 1000;
 const OBSERVE_TYPES = new Set(["session.created", "session.execution.started", "session.status"]);
 
 const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("disabled", reason, { status: 503 });
@@ -86,6 +87,7 @@ const disabled = (reason = "Shared knowledge is off.") => new KnowledgeError("di
  *   globalAgentsPath                         the global opencode AGENTS.md (absent → no global block)
  *   refResolves(ref) → boolean|null          tidy re-verification override (default: messages, pages and files)
  *   curatorMs                                curator poll interval (default 60 s)
+ *   repoGcMs / skipRepoGc                    the repository-clone clean-up interval (default 1 h) and its back-off (true = skip this tick)
  *   createParts(foundation) → parts          wiring.mjs `createKnowledgeParts` bound to its collaborators: capture,
  *                                            corrections, repoWriter, skills + trial, weekly notice
  */
@@ -103,6 +105,7 @@ export function createKnowledgeEngine(deps = {}) {
   let readyP = null;
   let poller = null;
   let curatorPoller = null;
+  let repoGcPoller = null;
   let curatorTick = null;
   let enabledMemo = { at: 0, value: null };
   let derivedRunning = null;
@@ -286,6 +289,12 @@ export function createKnowledgeEngine(deps = {}) {
     }
   }
 
+  /** One clean-up of the repository writer's clones: `{removed, errors, totalBytes}`, or null when nothing can write to repositories. */
+  async function collectRepoClones() {
+    await ready();
+    return c?.parts?.collectRepoClones?.() ?? null;
+  }
+
   async function start() {
     await ready();
     if (c && !poller) poller = startPoller(maintenance, { intervalMs: deps.maintenanceMs ?? 60_000, label: "knowledge", now });
@@ -304,11 +313,14 @@ export function createKnowledgeEngine(deps = {}) {
         { intervalMs: deps.curatorMs ?? 60_000, label: "knowledge-curator", now, immediate: deps.curatorImmediate ?? false },
       );
     }
+    if (c && !repoGcPoller) repoGcPoller = startPoller(collectRepoClones, { intervalMs: deps.repoGcMs ?? REPO_GC_EVERY_MS, label: "knowledge-repo-gc", now, immediate: false, skip: deps.skipRepoGc });
     return status();
   }
   async function stop() {
     poller?.stop();
     poller = null;
+    repoGcPoller?.stop();
+    repoGcPoller = null;
     curatorPoller?.stop();
     curatorPoller = null;
     if (curatorTick) await Promise.race([curatorTick.catch(() => {}), new Promise((r) => setTimeout(r, 3000).unref())]);
@@ -578,6 +590,7 @@ export function createKnowledgeEngine(deps = {}) {
     changes: changesList,
     undo,
     maintenance,
+    collectRepoClones,
     refreshDerived: scheduleDerived,
     settings,
     deps,
