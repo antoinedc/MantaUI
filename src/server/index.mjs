@@ -3009,6 +3009,8 @@ const agentsEngine = createAgentsEngine({
   // Phase 2 (the lead): "is this chat led?" must never read an unreadable store as "no" — the reader THROWS instead.
   // A job's session is led only once the job has ended; a live job's is answered from the delegate's in-memory index
   jobSessionState: (sid, opts) => delegateEngine.jobSessionState(sid, opts),
+  // the chat windows' session records, all in one read of opencode's own database (a worker thread, a 5 s budget) instead of one opencode request per window
+  readSessionRecords: (ids) => knowledgeRunDbTask("sessionsById", { ids }, { timeoutMs: 5_000 }),
   configGet: () => local.configGet(), // the box trust setting for a handoff is read here, never from the request
   // Phase 3: every autonomy decision reads the user's settings strictly from disk; an unreadable file throws and refuses
   autonomyPolicy,

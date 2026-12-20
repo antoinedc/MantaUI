@@ -217,6 +217,47 @@ function sessionEmptiness(db, { ids }) {
   return { results };
 }
 
+const SESSION_RECORD_CHUNK = 400; // ids per primary-key IN-query (well under SQLite's bound-variable limit)
+const SESSION_RECORD_COLUMNS = ["parent_id", "directory", "agent", "metadata", "time_created", "time_updated"];
+
+/**
+ * Session records by id, in the shape `oc.readSession` gives after `sessionFromV2` (`{ id, parentID, directory, agent, metadata, time: { created, updated } }`), for
+ * the callers that need the record of many sessions at once (the chat windows' pass): primary-key lookups only, in chunks of at most 400 ids; no message is read.
+ * A session that does not exist is absent from the answer; a column the store's schema lacks leaves that field out (never a throw); `metadata` is the parsed object, or
+ * omitted when null or unreadable; `parentID` is omitted for a top-level session.
+ * @returns {Record<string, { id: string, parentID?: string, directory?: string, agent?: string, metadata?: object, time: { created?: number, updated?: number } }>}
+ */
+function sessionsById(db, { ids = [] } = {}) {
+  const have = new Set(db.prepare("PRAGMA table_info(session_v2)").all().map((c) => c.name));
+  const cols = SESSION_RECORD_COLUMNS.filter((c) => have.has(c));
+  const unique = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === "string" && x))];
+  const out = {};
+  for (let i = 0; i < unique.length; i += SESSION_RECORD_CHUNK) {
+    const chunk = unique.slice(i, i + SESSION_RECORD_CHUNK);
+    const rows = db.prepare(`SELECT id${cols.map((c) => `, ${c}`).join("")} FROM session_v2 WHERE id IN (${chunk.map(() => "?").join(",")})`).all(...chunk);
+    for (const r of rows) {
+      const rec = { id: String(r.id) };
+      if (typeof r.parent_id === "string" && r.parent_id) rec.parentID = r.parent_id;
+      if (typeof r.directory === "string") rec.directory = r.directory;
+      if (typeof r.agent === "string") rec.agent = r.agent;
+      if (typeof r.metadata === "string" && r.metadata) {
+        try {
+          const md = JSON.parse(r.metadata);
+          if (md && typeof md === "object" && !Array.isArray(md)) rec.metadata = md;
+        } catch {
+          /* unreadable metadata: left out, as a marker nobody can read marks nothing */
+        }
+      }
+      const time = {};
+      if (typeof r.time_created === "number") time.created = r.time_created;
+      if (typeof r.time_updated === "number") time.updated = r.time_updated;
+      rec.time = time;
+      out[rec.id] = rec;
+    }
+  }
+  return out;
+}
+
 /**
  * Facts about sessions for the topic planner (consolidated work, phase 2): one primary-key read, one `LIMIT 1` emptiness seek and the metadata
  * marker per id (`parent`, folder, title, times, routine / internal marks), and — when `scanHomes` — the ids of every top-level session whose folder
@@ -367,4 +408,4 @@ function topicHistory(db, args) {
   }
 }
 
-export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, topicSessionFacts, topicUnitMessages, topicHistory };
+export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, topicSessionFacts, topicUnitMessages, topicHistory };

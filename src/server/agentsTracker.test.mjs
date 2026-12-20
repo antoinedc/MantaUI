@@ -515,6 +515,66 @@ test("ledChatsByProject: 300 chat windows are read four at a time, callers that 
   } } });
 });
 
+/**
+ * 300 chat windows, a mix the pass must tell apart: the project's own older chat, newer non-led sessions (a live task, a hidden internal one, another project's),
+ * a window whose session doesn't exist, and 296 chats elsewhere. Answers = what the three callers of the pass get: the project's chat, the newest anywhere, the sidebar's map.
+ */
+async function chatWindowsScenario(f) {
+  const { world } = f;
+  const at = (sid, dir, updated, extra = {}) => { world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated }, ...extra }; };
+  const windows = [];
+  const add = (sid, dir) => windows.push({ index: windows.length + 1, opencodeSessionId: sid, paneCurrentPath: dir });
+  at("ses_ronda_old", f.folders[RONDA], 500); add("ses_ronda_old", f.folders[RONDA]);
+  world.sessions.ses_job.time = { created: 1, updated: 99_999 }; add("ses_job", f.folders[RONDA]); // a live task: never led, however recent
+  world.sessions.ses_hidden.time = { created: 1, updated: 98_000 }; add("ses_hidden", f.folders[RONDA]); // an internal session
+  add("ses_nowhere", f.folders[RONDA]); // a window whose session is gone
+  for (let i = 0; i < 295; i++) { at(`ses_w${i}`, join(f.base, "elsewhere", String(i)), 1000 + i); add(`ses_w${i}`, f.folders[RONDA]); }
+  at("ses_w299", join(f.base, "elsewhere", "299"), 1299); add("ses_w299", f.folders[RONDA]);
+  world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows });
+  const ronda = await f.engine.openProjectChat({ project: RONDA });
+  const anywhere = await f.engine.openProjectChat({ project: null });
+  const byProject = await f.engine.ledChatsByProject([RONDA]);
+  return { ronda, anywhere, byProject, windows: windows.length };
+}
+const SCENARIO_ANSWERS = { ronda: { tmuxSession: "ws", windowIndex: 1 }, anywhere: { tmuxSession: "ws", windowIndex: 300 }, byProject: { [RONDA]: "ses_ronda_old" }, windows: 300 };
+
+test("the chat windows' pass with the one-read dep: 300 windows make no opencode session read and give the answers the per-window path gives; no warning either way", async () => {
+  let world = null, reads = 0, dbReads = 0;
+  const warns = [];
+  const oc = { readSession: async (sid) => { reads += 1; return world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" }; } };
+  const viaHttp = await run(async (f) => { world = f.world; return chatWindowsScenario(f); }, { oc, extra: { log: { warn: (m) => warns.push(m) } } });
+  const httpReads = reads;
+  assert.deepEqual(viaHttp, SCENARIO_ANSWERS);
+  assert.ok(httpReads >= 300, `the per-window path reads every window (saw ${httpReads})`);
+  reads = 0;
+  const readSessionRecords = async (ids) => { dbReads += 1; return Object.fromEntries(ids.filter((id) => world.sessions[id]).map((id) => [id, structuredClone(world.sessions[id])])); };
+  const viaDb = await run(async (f) => { world = f.world; return chatWindowsScenario(f); }, { oc, extra: { readSessionRecords, log: { warn: (m) => warns.push(m) } } });
+  assert.deepEqual(viaDb, viaHttp, "the same answers as the per-window path");
+  assert.equal(reads, 0, "no opencode session read at all");
+  assert.equal(dbReads, 2, "one database read per pass for all 300 windows (two fresh calls make two passes; the sidebar's call is answered from the last one)");
+  assert.deepEqual(warns, [], "nothing is logged, with the dep or without it");
+});
+
+test("the chat windows' pass when the database read rejects: one warning per pass, then the per-window path as before (four at a time), with the same answers", async () => {
+  let world = null;
+  const warns = [];
+  const s = { reads: 0, live: 0, peak: 0 };
+  const lookUp = (sid) => (world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" });
+  const oc = { readSession: async (sid) => {
+    s.reads += 1; s.live += 1; s.peak = Math.max(s.peak, s.live);
+    await new Promise((r) => setTimeout(r, 1));
+    s.live -= 1;
+    return lookUp(sid);
+  } };
+  const readSessionRecords = async () => { throw Object.assign(new Error("no readable opencode.db"), { code: "no_db" }); };
+  const got = await run(async (f) => { world = f.world; return chatWindowsScenario(f); }, { oc, extra: { readSessionRecords, log: { warn: (m) => warns.push(m) } } });
+  assert.deepEqual(got, SCENARIO_ANSWERS);
+  assert.ok(s.reads >= 300, `each window was read through opencode (saw ${s.reads})`);
+  assert.ok(s.peak <= 4, `at most 4 reads in flight (saw ${s.peak})`);
+  assert.equal(warns.filter((m) => m.includes("couldn't read the chat windows from opencode's database")).length, 2, "one warning per pass (the scenario makes two passes: its two fresh calls; the sidebar's call reuses the last)");
+  assert.equal(warns[0], "[agents] couldn't read the chat windows from opencode's database (no_db): reading each session");
+});
+
 test("a caller that wants a fresh chat list never gets a pass that began before its call: it waits, then shares one new pass with the other fresh callers", () => {
   let world = null, gate = null, passes = 0;
   return run(async (f) => {
