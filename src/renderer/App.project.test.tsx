@@ -14,6 +14,7 @@ import { installDialogShim } from "./work/dialogShim";
 import { closeWorkItem } from "./work/taskPanelStore";
 import { resetInstructDrafts } from "./work/instructDraft";
 import { endVisit } from "./work/projectVisit";
+import { pushPingToast, resetPingToasts } from "./work/pingToasts";
 import { art, countsData, homeData } from "./work/homeFixtures";
 import { itemData, projectData } from "./work/projectFixtures";
 import { closeArtifactContext } from "./work/artifactPanelStore";
@@ -140,6 +141,52 @@ describe("a project's page in App", () => {
     expect(q('[data-testid="wm-project-bar"] b')!.textContent).toBe("Leasebot");
     expect(q('[data-testid="wm-rail-project"][data-slug="leasebot"]')!.getAttribute("aria-current")).toBe("page");
     expect(q('[data-testid="wm-rail-project"][data-slug="envie"]')!.hasAttribute("aria-current")).toBe(false);
+  });
+
+  it("returning to a project from the rail or a Home card opens the tab it was left on; a project never opened goes to its Overview", async () => {
+    await mountApp();
+    await press(q('[data-testid="wm-rail-project"][data-slug="envie"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Overview"); // a first visit
+    await press(tab("Conversation"));
+    await h!.flush();
+    expect(selectedTab()).toBe("Conversation");
+    await press(q('[data-testid="wm-rail-project"][data-slug="leasebot"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Overview"); // another project, also a first visit: it did not inherit Envie's tab
+    await press(tab("Sessions"));
+    await h!.flush();
+    activate.mockClear();
+    await press(q('[data-testid="wm-rail-project"][data-slug="envie"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Conversation");
+    expect(activate).toHaveBeenCalledWith("envie", 0); // its window was selected, as the tab itself does
+    expect(panelOf("chat-ses_envie").style.display).toBe("block");
+    await press(q('[data-testid="wm-rail-project"][data-slug="leasebot"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Sessions");
+    await press([...h!.container.querySelectorAll<HTMLElement>("nav button")].find((b) => /^Home/.test(b.textContent ?? ""))!);
+    await h!.flush();
+    await press(q('[data-testid="wm-project-card"][data-slug="envie"]'));
+    await h!.flush();
+    expect(selectedTab()).toBe("Conversation");
+  });
+
+  it("a notification that names only the project opens its Overview, not the tab the project was left on", async () => {
+    await mountApp();
+    await press(q('[data-testid="wm-rail-project"][data-slug="envie"]'));
+    await h!.flush();
+    await press(tab("Sessions"));
+    await h!.flush();
+    await press([...h!.container.querySelectorAll<HTMLElement>("nav button")].find((b) => /^Home/.test(b.textContent ?? ""))!);
+    await h!.flush();
+    act(() => pushPingToast({ id: "failure-j9", kind: "failure", title: "Envie: a check failed", body: "Nobody has picked it up.", action: "Open", target: { kind: "failure", itemId: null, number: null, runId: "j9" }, project: "envie", ttl: null }));
+    await h!.flush();
+    await press(q('[data-testid="wm-toast"] .wm-btn'));
+    await h!.flush();
+    expect(q('[data-testid="wm-project-bar"] b')!.textContent).toBe("Envie");
+    expect(selectedTab()).toBe("Overview"); // not the Sessions tab it was left on
+    resetPingToasts();
   });
 
   it("A2.6 Conversation is today's chat panel and keeps what was typed; coming back to Overview and again changes nothing in it", async () => {

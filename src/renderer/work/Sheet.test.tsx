@@ -7,6 +7,8 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { mount, type Harness } from "../testHarness";
+import { resetExpandedPanels } from "./expandPanel";
+import { mainAt, resetMainArea } from "./mainAreaTestSupport";
 import { Sheet } from "./Sheet";
 
 beforeAll(() => {
@@ -27,6 +29,9 @@ describe("Sheet", () => {
     h?.unmount();
     h = null;
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    resetExpandedPanels();
+    resetMainArea();
   });
   const dlg = () => h!.container.querySelector("dialog") as HTMLDialogElement;
   const heading = () => dlg().querySelector("h1") as HTMLHeadingElement;
@@ -114,5 +119,71 @@ describe("Sheet", () => {
     expect(dlg().textContent).toContain("body");
     await act(async () => void vi.advanceTimersByTime(300));
     expect(dlg().textContent).not.toContain("body");
+  });
+
+  describe("expand", () => {
+    const expandBtn = () => dlg().querySelector<HTMLButtonElement>('button[aria-label="Expand"], button[aria-label="Collapse"]')!;
+    it("has an expand button at the top right, next to the close button, named Expand; it is a button of its own, not the ×", async () => {
+      h = mount(sheet());
+      await h.flush();
+      expect(expandBtn().getAttribute("aria-label")).toBe("Expand");
+      expect(expandBtn().type).toBe("button");
+      expect(expandBtn()).not.toBe(dlg().querySelector('[aria-label="Close"]'));
+      expect(expandBtn().parentElement).toBe(dlg().querySelector('[aria-label="Close"]')!.parentElement);
+      expect(dlg().hasAttribute("data-expanded")).toBe(false);
+    });
+
+    it("toggles: pressed it is Collapse and the panel is marked expanded; pressed again it is the side panel it was", async () => {
+      h = mount(sheet());
+      await h.flush();
+      act(() => expandBtn().click());
+      expect(expandBtn().getAttribute("aria-label")).toBe("Collapse");
+      expect(dlg().hasAttribute("data-expanded")).toBe(true);
+      act(() => expandBtn().click());
+      expect(expandBtn().getAttribute("aria-label")).toBe("Expand");
+      expect(dlg().hasAttribute("data-expanded")).toBe(false);
+      expect(dlg().style.width).toBe("");
+    });
+
+    it("expanded, it covers the main area: from the main section's left edge (not the sidebar's) to the window's right edge", async () => {
+      mainAt(256);
+      h = mount(sheet());
+      await h.flush();
+      act(() => expandBtn().click());
+      expect(dlg().style.width).toBe("944px");
+      mainAt(0, 700); // the narrow layout: the sidebar is behind a button, main is the whole window
+      act(() => void window.dispatchEvent(new Event("resize")));
+      expect(dlg().style.width).toBe("700px");
+    });
+
+    it("keeps focus on the button it pressed, and Esc (the browser's close) still closes it while expanded", async () => {
+      const onClose = vi.fn();
+      h = mount(sheet({ onClose }));
+      await h.flush();
+      const btn = expandBtn();
+      btn.focus();
+      act(() => btn.click());
+      expect(document.activeElement).toBe(btn);
+      expect(expandBtn()).toBe(btn); // the same element, relabelled, not replaced
+      act(() => dlg().close()); // what Esc does
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(dlg().hasAttribute("open")).toBe(false);
+    });
+
+    it("is remembered for the session per kind of panel: reopened it is still expanded; another kind starts as a side panel", async () => {
+      h = mount(sheet({ testId: "wm-task-panel" }));
+      await h.flush();
+      act(() => expandBtn().click());
+      h.rerender(sheet({ testId: "wm-task-panel", open: false }));
+      await h.flush();
+      h.rerender(sheet({ testId: "wm-task-panel" }));
+      await h.flush();
+      expect(dlg().hasAttribute("data-expanded")).toBe(true);
+      expect(expandBtn().getAttribute("aria-label")).toBe("Collapse");
+      h.unmount();
+      h = mount(sheet({ testId: "wm-job-panel" }));
+      await h.flush();
+      expect(dlg().hasAttribute("data-expanded")).toBe(false);
+    });
   });
 });
