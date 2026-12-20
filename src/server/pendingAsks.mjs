@@ -22,7 +22,7 @@ const READ_CONCURRENCY = 4;
 /**
  * @param {object} deps
  * @param {(sessionId?: string, o?: { strict: boolean }) => Promise<object[]>} deps.listQuestions   pending questions in the `QuestionRequest` shape (`id`, `sessionID`, `questions`); box-wide without a session; rejects on a failed read under `strict`;
- *   a session that no longer exists (opencode's 404 for it, or its folder gone) rejects with `sessionGone: true`, decided by the HTTP status, never by the message
+ *   a session that no longer exists (a 404 whose body carries opencode's typed `SessionNotFoundError` or `LocationNotFoundError` tag) rejects with `sessionGone: true`, decided by that typed error tag, never by the message text; a bare 404 (an unknown route) is not "gone"
  * @param {(sessionId?: string, o?: { strict: boolean }) => Promise<object[]>} deps.listPermissions  pending permissions in the V1 shape (`id`, `sessionID`, `permission`, `patterns`, `metadata`)
  * @param {() => Promise<string[]>} [deps.sessionIds]  sessions to read one by one at each reconcile (beyond the box-wide lists and the sessions the index holds an ask for)
  * @param {{ warn?: Function }} [deps.log]

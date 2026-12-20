@@ -2114,11 +2114,23 @@ const GONE_LOCATIONS_MAX = 500;
 export function _resetGoneLocations() {
   goneLocations.clear();
 }
-/** The error a strict pending-items read throws. A 404 on one session's own list means the session (or its folder) no longer exists: `sessionGone`, so the reconcile can tell "gone" from "unknown". */
+/** The error a strict pending-items read throws. A 404 on one session's own list whose body names a typed `SessionNotFoundError` or `LocationNotFoundError`
+ *  means the session (or its folder) no longer exists: `sessionGone`, so the reconcile can tell "gone" from "unknown". A bare 404 (what opencode answers for a
+ *  route it doesn't have) stays "unknown": it must never empty Needs you. */
 function readError(label, f, sessionId) {
   const err = /** @type {Error & { sessionGone?: boolean }} */ (plainError(label, f));
-  if (sessionId && f.status === 404) err.sessionGone = true;
+  if (sessionId && namesSessionGone(f)) err.sessionGone = true;
   return err;
+}
+/** True for a 404 whose JSON body carries the `_tag` of a typed "session not found" / "location not found" error. */
+function namesSessionGone(f) {
+  if (f?.status !== 404) return false;
+  try {
+    const tag = JSON.parse(f.text)?._tag;
+    return tag === "SessionNotFoundError" || tag === "LocationNotFoundError";
+  } catch {
+    return false; // (not JSON: a bare 404, read as "unknown")
+  }
 }
 /** The folder a 404 `LocationNotFoundError` names, or null for any other failure. */
 function locationNotFoundDirectory(f) {
