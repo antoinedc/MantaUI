@@ -13,6 +13,7 @@ import type { Attachment } from "../chatShared";
 import { errText } from "../agents/agentsView";
 import { useLiteVoice } from "../hooks/useLiteVoice";
 import { InputArea } from "../InputArea";
+import { ComposerOutcome } from "../ComposerOutcome";
 import { MeasureColumn } from "../MeasureColumn";
 import { NOT_DRAWN } from "../RoutineComposer";
 import { mintMessageId } from "../sendRetry";
@@ -122,17 +123,7 @@ export function PageComposer({ row, shown, latest }: { row: ArtifactRow; shown: 
             <span className="text-text-faint">Finding who made this page…</span>
           )}
         </div>
-        <div className="min-h-5 text-meta">
-          {error ? (
-            <p role="alert" className="text-danger">
-              {error}
-            </p>
-          ) : (
-            <p role="status" className="text-text-faint">
-              {transcribing ? "Transcribing the recording…" : (notice ?? "")}
-            </p>
-          )}
-        </div>
+        <ComposerOutcome error={error} notice={notice} transcribing={transcribing} />
       </MeasureColumn>
       <InputArea
         {...NOT_DRAWN_HERE}

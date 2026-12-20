@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Routine, RoutineRun } from "../shared/routines";
 import { InputArea } from "./InputArea";
+import { ComposerOutcome } from "./ComposerOutcome";
 import { MeasureColumn } from "./MeasureColumn";
 import { splitSendableAttachments, type Attachment } from "./chatShared";
 import { useComposerAttachments } from "./hooks/useComposerAttachments";
@@ -111,18 +112,7 @@ export function RoutineComposer({ run, routine, onSent }: { run: RoutineRun; rou
   return (
     <div className="manta-routine-composer shrink-0 border-t border-border-subtle bg-bg" data-testid="routine-composer">
       <MeasureColumn>
-        {/* The outcome of the last send or voice take: a polite status for what worked, an alert for what did not. */}
-        <div className="min-h-5 pt-2 text-meta">
-          {error ? (
-            <p role="alert" className="text-danger">
-              {error}
-            </p>
-          ) : (
-            <p role="status" className="text-text-faint">
-              {transcribing ? "Transcribing the recording…" : (notice ?? "")}
-            </p>
-          )}
-        </div>
+        <ComposerOutcome error={error} notice={notice} transcribing={transcribing} padTop />
       </MeasureColumn>
       <InputArea
         {...NOT_DRAWN}
