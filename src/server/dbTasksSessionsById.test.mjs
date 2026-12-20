@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createFixtureDb, withFixtureDb, assertNoLiveDbFallback, sqliteAvailable } from "./fixtures/opencodeV2DbFixture.mjs";
+import { TASKS } from "./dbTasks.mjs";
 import { runDbTask, _setOffloadMode, _shutdownOffload, _stats } from "./dbOffload.mjs";
 import { sessionFromV2 } from "../shared/opencodeV2.mjs";
 
@@ -62,4 +63,12 @@ test("sessionsById: more than 400 ids are read in chunks and every one comes bac
     assert.deepEqual(got.ses_999, { id: "ses_999", directory: "/d/999", time: { created: 999, updated: 1004 } });
     assert.deepEqual(await runDbTask("sessionsById", { ids: [] }, { timeoutMs: 10_000 }), {});
   });
+});
+
+test("sessionsById: asks for at most 400 ids per query and repeats are asked once", () => {
+  const asked = [];
+  const db = { prepare: (sql) => ({ all: (...p) => (sql.startsWith("PRAGMA") ? ["parent_id", "directory", "agent", "metadata", "time_created", "time_updated"].map((name) => ({ name })) : (asked.push(p.length), [])) }) };
+  const ids = Array.from({ length: 1000 }, (_, i) => `ses_${i}`);
+  assert.deepEqual(TASKS.sessionsById(db, { ids: [...ids, "ses_1", "ses_2"] }), {});
+  assert.deepEqual(asked, [400, 400, 200]);
 });
