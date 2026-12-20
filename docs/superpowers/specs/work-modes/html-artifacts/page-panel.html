@@ -203,9 +203,10 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .vn .pl{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
 .vn .bars{display:flex;gap:1.5px;align-items:center;height:14px}.vn .bars i{width:2px;border-radius:1px;background:var(--tx3)}
 /* notes pane (pin list) */
-.np{width:300px;flex:none;border-left:1px solid var(--line);display:none;flex-direction:column;min-height:0;background:var(--card)}
-.win[data-fb=on][data-panel=expanded] .np{display:flex}
-.win[data-panel=side] .np{display:none}
+.np{position:absolute;z-index:7;top:44px;left:var(--npl,200px);width:340px;max-height:440px;display:none;flex-direction:column;background:var(--card);border:1px solid var(--line2);border-radius:12px;box-shadow:0 16px 40px -12px rgb(16 40 80/.4)}
+.win[data-fb=on][data-notes=open] .np{display:flex}
+.notesbtn .cnum{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--on-accent);font:700 11px var(--sans)}
+.notesbtn .cnum.z{background:var(--sunk);color:var(--tx3)}
 .np-h{padding:12px 16px 8px;display:flex;align-items:center;gap:8px;font:600 13px var(--sans)}
 .np-h .c{color:var(--tx3);font-weight:500}
 .np-l{flex:1;min-height:0;overflow:auto;padding:0 8px 8px}
@@ -302,15 +303,44 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .win[data-lib=stale] .state-fresh,.win[data-lib=thin] .state-fresh{display:none}
 .win[data-rstate=loading] .rr-body{display:none}.rr-load{display:none;padding:60px;text-align:center;color:var(--tx3)}
 .win[data-rstate=loading] .rr-load{display:block}
+
+/* ---------------- transcript with inline HTML ---------------- */
+.chat{max-width:760px;margin:0 auto;padding:12px 32px 150px;display:grid;gap:18px}
+.msg.u{justify-self:end;max-width:78%;background:var(--card);border:1px solid var(--line);border-radius:14px 14px 4px 14px;padding:9px 13px}
+.msg.a p{margin:0 0 8px}
+.msg .who{font-size:12.5px;color:var(--tx3);margin:0 0 4px;display:flex;align-items:center;gap:6px}
+.hx{margin:10px 0 6px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);box-shadow:var(--shadow-sm)}
+.hx-h{display:flex;align-items:center;gap:8px;padding:7px 8px 7px 12px;border-bottom:1px solid var(--line);font-size:13px}
+.hx-h b{font-weight:600}.hx-h .sp{flex:1}
+.hx-b{background:#fff;color-scheme:light;position:relative}
+.hx-ph{display:none;place-items:center;color:var(--tx3);font-size:13px;text-align:center;background:var(--card)}
+.win[data-snip=loading] .hx-ph.ld,.win[data-snip=error] .hx-ph.er{display:grid}
+.win[data-snip=loading] .hx-b,.win[data-snip=error] .hx-b{display:none}
+.hx-more{display:none;position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(transparent,#fff 70%);align-items:end;justify-content:center;padding-bottom:12px}
+.win[data-cap=on] .hx.capme .hx-b{max-height:300px;overflow:hidden}
+.win[data-cap=on] .hx.capme .hx-more{display:flex}
+.tall{display:none}.win[data-cap=on] .tall{display:block}
+.sn{font:13px/1.4 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1C2530;padding:14px 16px}
+.sn .st{display:flex;align-items:baseline;gap:8px;margin:0 0 8px}.sn .st b{font-size:13.5px}.sn .st span{color:#64748B;font-size:12px}
+.eo{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.eo .o{border:1px solid #E3E8EF;border-radius:10px;padding:14px;text-align:center;background:#FBFCFE}
+.eo .o .k{font:700 11px system-ui;color:#64748B;text-align:left;margin:0 0 8px}
+.eo .o .ill{width:46px;height:46px;border-radius:12px;margin:4px auto 8px;background:linear-gradient(160deg,#E6F5EE,#FFF4DA)}
+.eo .o h5{margin:0 0 4px;font:650 14px system-ui;color:#13201A}.eo .o p{margin:0 0 10px;color:#5D6D65;font-size:12px}
+.eo .o .b{display:inline-block;background:#0E9F6E;color:#fff;border-radius:7px;padding:5px 10px;font-weight:600;font-size:12px}
+.eo .o .b2{display:inline-block;border:1px solid #0E9F6E;color:#0E7A57;border-radius:7px;padding:4px 10px;font-weight:600;font-size:12px}
+.chatc{position:absolute;left:0;right:12px;bottom:0;padding:12px 32px 16px;background:linear-gradient(transparent,var(--canvas) 35%);z-index:3}
+.chatc form{max-width:696px;margin:0 auto;display:flex;gap:8px;align-items:center;border:1px solid var(--line2);border-radius:14px;padding:6px 6px 6px 12px;background:var(--card);box-shadow:0 10px 30px -14px rgb(16 60 140/.25)}
+.chatc input{flex:1;border:0;background:none;min-height:30px;font-size:14px}.chatc input:focus{outline:none}
 </style></head><body>
-<header class="doc"><p class="ver"><b>Version 1 · 20 Dec 2026</b> · mockup only, no product code. Window 1120 × 720, the approved chrome (D: B’s colours, A’s layout), light and dark.</p>
+<header class="doc"><p class="ver"><b>Version 2 · 20 Dec 2026 · after your review</b> · mockup only, no product code. Window 1120 × 720, the approved chrome (D: B’s colours, A’s layout), light and dark.</p>
 <p class="sub"><a href="index.html">← All mockups</a> · <a href="../../2026-12-20-html-artifacts-proposal.md">Proposal</a></p>
 <h1>1 · A page opens inside Manta</h1><p class="sub">An agent delivers an HTML page; Open shows it in the side panel, and Expand gives it the whole main area (the expand control @dev is building now).</p>
 <div class="legend"><span><span class="new">New</span> a concept the product doesn't have, that you asked for</span><span><span class="prop">Proposed</span> my addition: needs your OK</span></div>
 <h2>What it shows</h2><ul>
 <li><b>Entry points</b> are the ones the product already has: an Artifacts row, a Ready for you row, the chat's artifact card. Their Open now opens the panel, not a browser.</li>
-<li><b>The panel</b> is today's side panel (<code>Sheet</code>) with Expand / Collapse and ×. Under its head: the version (<span class="prop">Proposed</span> menu), <b>Comment</b> (pins, see mockup 4), <b>Share link</b> (mockup 5).</li>
-<li><b>The page</b> runs in a sandboxed frame: its own colours (it stays light in a dark app), no network, links go to your browser. The line under it always says so.</li>
+<li><b>The panel</b> is today's side panel (<code>Sheet</code>) with Expand / Collapse and ×. Under its head: the version picker (approved), <b>Comment</b> (pins, see mockup 4), <b>Share link</b> (mockup 5).</li>
+<li><b>The page</b> runs in a locked frame: its own colours (it stays light in a dark app), no network, links open in your browser. The lock is enforced, not labelled: no “sandboxed” line under the page.</li>
 <li><b>Global feedback</b>: the composer docked at the bottom sends to the agent or task that made the page, like the composer under a routine report.</li>
 <li><b>Expanded</b>, a page is not held to the 44 rem reading measure the expanded panel uses for text: it gets the full width.</li></ul>
 </header>
@@ -343,7 +373,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
  <div class="entry e-art"><div class="top"><span>Projects</span><span aria-hidden="true">/</span><b>Envie</b>
 <nav class="seg" aria-label="Project view"><button type="button"  data-act="mock">Overview</button><button type="button"  data-act="mock">Conversation</button><button type="button" aria-current="page" data-act="mock">Artifacts</button><button type="button"  data-act="mock">Sessions</button><button type="button"  data-act="mock">File explorer</button></nav></div><div class="screen">
 <div class="page"><h1>Envie</h1><p class="lede">Everything agents made for Envie, newest first.</p>
-<div class="chips"><button class="chip" type="button" aria-pressed="true" data-act="mock">All <span>14</span></button><button class="chip" type="button" data-act="mock">Text <span>2</span></button><button class="chip" type="button" data-act="mock">Links <span>3</span></button><button class="chip" type="button" data-act="mock">Files <span>4</span></button><button class="chip" type="button" data-act="mock">Reports <span>3</span></button><button class="chip" type="button" data-act="mock">Pages <span>2</span></button><span class="prop">Proposed chip</span></div>
+<div class="chips"><button class="chip" type="button" aria-pressed="true" data-act="mock">All <span>14</span></button><button class="chip" type="button" data-act="mock">Text <span>2</span></button><button class="chip" type="button" data-act="mock">Links <span>3</span></button><button class="chip" type="button" data-act="mock">Files <span>4</span></button><button class="chip" type="button" data-act="mock">Reports <span>3</span></button><button class="chip" type="button" data-act="mock">Pages <span>2</span></button><span class="new">New</span></div>
 <div class="card">
 <div class="arow hl"><div class="akind"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6h11M5 8.5h3M5 10.5h6"/></svg></div><div style="min-width:0"><div class="atitle" data-act="panel-open">Onboarding checklist: mockup</div><div class="am"><span class="tag">Page</span>v3 · from @product-designer · 25 min ago · replaces v2</div></div><button type="button" class="btn p" style="width:96px;justify-content:center" data-act="panel-open">Open</button></div>
 <div class="arow"><div class="akind"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6h11M5 8.5h3M5 10.5h6"/></svg></div><div style="min-width:0"><div class="atitle" data-act="panel-open">Pricing page: three layouts</div><div class="am"><span class="tag">Page</span>v1 · from @product-designer · yesterday</div></div><button type="button" class="btn" style="width:96px;justify-content:center" data-act="panel-open">Open</button></div>
@@ -376,13 +406,27 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 </div>
 <div class="sh-body"><div class="pv">
  <div class="pv-bar">
-  <button type="button" class="btn sm" data-act="menu" data-menu=".m-ver" aria-haspopup="menu"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.5H5M8 5v3l2 1"/></svg><span class="verlabel">v3</span><span class="prop" style="margin-left:2px">Proposed</span></button>
+  <button type="button" class="btn sm" data-act="menu" data-menu=".m-ver" aria-haspopup="menu"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.5H5M8 5v3l2 1"/></svg><span class="verlabel">v3</span></button>
   <div class="menu m-ver" role="menu" style="left:16px">
    <button type="button" class="mi" role="menuitem" data-act="ver" data-v="v3" aria-current="true"><span>v3 · latest</span><small>25 min ago</small></button>
    <button type="button" class="mi" role="menuitem" data-act="ver" data-v="v2"><span>v2</span><small>2 h ago · 3 notes</small></button>
    <button type="button" class="mi" role="menuitem" data-act="ver" data-v="v1"><span>v1</span><small>yesterday</small></button>
   </div>
   <button type="button" class="btn sm fbtoggle" data-act="fb" aria-pressed="false"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3.5h10v7H8l-3 2.5v-2.5H3z"/></svg>Comment<span class="new" style="margin-left:2px">New</span></button>
+  <button type="button" class="btn sm fbk notesbtn" data-act="notes" aria-expanded="false">Notes <span class="cnum z">0</span><span class="new" style="margin-left:2px">New</span></button>
+  
+<div class="np" role="dialog" aria-label="Notes on this page">
+ <div class="np-h">Notes <span class="c npc">0 to send</span><span style="flex:1"></span><span class="prop" title="Proposed, needs your OK: keyboard shortcut">C to pin</span><button type="button" class="ib" style="width:24px;height:24px" data-act="notes" aria-label="Close notes"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+ <div class="np-l">
+  <div class="sentline" role="status"><span class="ck"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m2.5 6.5 2.3 2.3 4.7-5"/></svg></span><span>Sent to <b>@product-designer</b> · task #212 · 10:42. It will come back as v4 of this page.</span></div>
+  <div class="np-sec">Your notes</div>
+  <div class="np-mine"></div>
+  <div class="np-sec">Asked for feedback <span class="new">New</span></div>
+  <div class="np-asks"></div>
+  <div class="np-sec np-oldh" style="display:none">Earlier notes <span class="prop">Proposed</span><button type="button" data-act="toggle-old">Hide</button></div>
+  <div class="np-old"></div>
+ </div>
+</div>
   <span class="sp"></span>
   <span class="pill ok sharedchip"><i></i>Shared · 24 h left</span>
   <button type="button" class="btn sm" data-act="share"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 10V2.5M5 5.5l3-3 3 3M3.5 8.5v5h9v-5"/></svg>Share link</button>
@@ -425,7 +469,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
  <div class="pf"><button type="button" class="ib" data-act="rec" aria-label="Record a voice note" title="Record a voice note"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="6" y="2" width="4" height="7.5" rx="2"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5V14"/></svg></button><span class="sp"></span><button type="button" class="btn sm ghost" data-act="pop-close">Cancel</button><button type="button" class="btn sm p" data-act="pop-add">Add note</button></div>
 </div>
 </div>
-   <div class="pv-meta"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2 3 4v4c0 3 2.2 5 5 6 2.8-1 5-3 5-6V4z"/></svg><span>Runs sandboxed: no network, can't reach Manta. Links open in your browser.</span><span class="sp"></span><span class="fbk">Click a dashed spot, or anywhere, to leave a note</span></div>
+   <div class="pv-meta fbk"><span class="sp"></span><span>Click a dashed spot, or anywhere, to leave a note</span></div>
   </div>
   
 <div class="cmp">
@@ -435,19 +479,7 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
  <button type="button" class="btn p sendbtn" data-act="send">Send</button></form>
  <p class="note" role="status" hidden></p>
 </div>
- </div>
-<aside class="np" aria-label="Notes on this page">
- <div class="np-h">Notes <span class="c npc">0 to send</span><span style="flex:1"></span><span class="prop" title="Proposed, needs your OK: keyboard shortcut">C to pin</span></div>
- <div class="np-l">
-  <div class="sentline" role="status"><span class="ck"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m2.5 6.5 2.3 2.3 4.7-5"/></svg></span><span>Sent to <b>@product-designer</b> · task #212 · 10:42. It will come back as v4 of this page.</span></div>
-  <div class="np-sec">Your notes</div>
-  <div class="np-mine"></div>
-  <div class="np-sec">Asked for feedback <span class="new">New</span></div>
-  <div class="np-asks"></div>
-  <div class="np-sec np-oldh" style="display:none">Earlier notes <span class="prop">Proposed</span><button type="button" data-act="toggle-old">Hide</button></div>
-  <div class="np-old"></div>
- </div>
-</aside></div>
+ </div></div>
 </div></div></section>
 <div class="toast" role="status"></div></div></template>
 <script>window.INIT={"entry":"art","panel":"side","pstate":"ready"};
@@ -511,6 +543,7 @@ function render(w){positionMarks(w);const s=st(w);const mine=$('.np-mine',w),ask
   mine.innerHTML=h;asks.innerHTML=k;old.innerHTML=o;
   const c=notes.length+(($('.cmp textarea',w)||{}).value?1:0);
   $('.npc',w).textContent=s.sent?'sent':c+' to send';
+  $$('.notesbtn .cnum',w).forEach(x=>{x.textContent=notes.length;x.classList.toggle('z',!notes.length)});
   $$('.mk[data-pin]',w).forEach(p=>{const n=p.dataset.pin;p.classList.toggle('ask',!(s.notes[n]||s.voice[n]));p.classList.toggle('sent',!!s.sent&&!!(s.notes[n]||s.voice[n]));p.classList.toggle('res',w.dataset.fbstep==='resolved'&&(n==='1'||n==='3'));if(n==='4')p.style.display=(s.notes[4]||s.voice[4]||w.dataset.fbstep==='popover'||w.dataset.fbstep==='recording')&&w.dataset.fbstep!=='resolved'?'':'none';});
   const sb=$('.sendbtn',w);if(sb){sb.textContent=s.sent?'Sent':(notes.length?'Send '+(notes.length+(($('.cmp textarea',w)||{}).value?1:0))+' notes':'Send');sb.disabled=!!s.sent}
   $('.sentline',w).style.display=s.sent&&w.dataset.fbstep!=='resolved'?'flex':'none';
@@ -518,6 +551,7 @@ function render(w){positionMarks(w);const s=st(w);const mine=$('.np-mine',w),ask
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 Object.assign(window.ACTS,{
   'fb':(w)=>setK('fb',w.dataset.fb==='on'?'off':'on'),
+  'notes':(w)=>setK('notes',w.dataset.notes==='open'?'closed':'open'),
   'pin':(w,a,e)=>{e.stopPropagation();if(w.dataset.fb!=='on')return;placePop(w,a)},
   'free-pin':(w,a,e)=>{if(w.dataset.fb!=='on')return;if(e.target.closest('.mk,.pop'))return;
     const spot=e.target.closest('[data-fbid]');if(spot){const n={headline:1,steps:2,cta:3}[spot.dataset.fbid];placePop(w,$('.mk[data-pin="'+n+'"]',w));return}
@@ -526,7 +560,7 @@ Object.assign(window.ACTS,{
   'pop-add':(w)=>{const pop=$('.pop',w),n=pop.dataset.pin,v=$('textarea',pop).value.trim();if(!v&&!st(w).voice[n]){$('textarea',pop).focus();return}st(w).notes[n]=v;st(w).sent=false;pop.classList.remove('on');render(w)},
   'rec':(w)=>$('.pop',w).classList.add('recording'),
   'rec-stop':(w)=>{const pop=$('.pop',w),n=pop.dataset.pin;pop.classList.remove('recording');st(w).voice[n]=true;$('textarea',pop).value=$('textarea',pop).value||'Feels like a generic welcome. I want it to say we get people paid.';},
-  'goto':(w,a)=>{const p=$('.mk[data-pin="'+a.dataset.n+'"]',w);if(p&&p.style.display!=='none'){p.scrollIntoView({block:'center',behavior:'smooth'});placePop(w,p)}},
+  'goto':(w,a)=>{setK('notes','closed');const p=$('.mk[data-pin="'+a.dataset.n+'"]',w);if(p&&p.style.display!=='none'){p.scrollIntoView({block:'center',behavior:'smooth'});placePop(w,p)}},
   'send':(w)=>{const s=st(w);const n=Object.keys(s.notes).length;const ta=$('.cmp textarea',w);const note=$('.cmp .note',w);
     if(!n&&!ta.value.trim()){note.hidden=false;note.className='note err';note.textContent='Write something, or pin a note on the page, first.';ta.focus();return}
     s.sent=true;note.hidden=false;note.className='note';note.textContent='Sent to @product-designer (task #212) with '+n+' pinned note'+(n===1?'':'s')+'. It starts a new round.';ta.value='';render(w)},
@@ -536,11 +570,13 @@ Object.assign(window.ACTS,{
 });
 const _on=window.ON_SET;window.ON_SET=(w,k,v)=>{_on&&_on(w,k,v);
   if(k==='panel'||k==='entry'||k==='pstate')requestAnimationFrame(()=>render(w));
+  if(k==='notes'){$$('.notesbtn',w).forEach(b=>b.setAttribute('aria-expanded',v==='open'));const b=$('.notesbtn',w);if(b)w.style.setProperty('--npl',Math.min(b.offsetLeft,b.parentElement.clientWidth-352)+'px')}
   if(k==='fb'){const b=$('.fbtoggle',w);if(b)b.setAttribute('aria-pressed',v==='on');if(v!=='on')$$('.pop',w).forEach(p=>p.classList.remove('on'));}
   if(k==='fbstep'){const s=st(w);s.notes={};s.voice={};s.sent=false;w.dataset.ver='v3';$$('.pop',w).forEach(p=>p.classList.remove('on','recording'));
     if(v!=='marked'){s.notes[1]='Too generic, say what we do: getting paid.';s.notes[3]='Fine, but is bank first the right order?';}
     if(v==='sent'){s.notes[4]='Make skipping less prominent.';s.voice[1]=true;s.sent=true}
     if(v==='ready'){s.notes[4]='Make skipping less prominent.';s.voice[1]=true}
+    w.dataset.notes=(v==='ready'||v==='sent'||v==='resolved')?'open':'closed';$$('.notesbtn',w).forEach(b=>{b.setAttribute('aria-expanded',w.dataset.notes==='open');requestAnimationFrame(()=>w.style.setProperty('--npl',Math.min(b.offsetLeft,b.parentElement.clientWidth-352)+'px'))});
     if(v==='resolved'){s.notes={};s.voice={};w.dataset.ver='v4';$$('.subver',w).forEach(x=>x.textContent='v4 · replaces v3 · 4 min ago');$$('.verlabel',w).forEach(x=>x.textContent='v4')}else{$$('.verlabel',w).forEach(x=>x.textContent='v3');$$('.subver',w).forEach(x=>x.textContent='v3 · 25 min ago')}
     requestAnimationFrame(()=>{render(w);if(v==='popover'||v==='recording'){const p=$('.mk[data-pin="4"]',w);p.style.display='';positionMarks(w);const sc=$('.pv-scroll',w);sc.scrollTop=Math.max(0,parseFloat(p.style.top)-160);placePop(w,p);if(v==='recording')$('.pop',w).classList.add('recording')}});
   }

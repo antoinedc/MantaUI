@@ -203,9 +203,10 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .vn .pl{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
 .vn .bars{display:flex;gap:1.5px;align-items:center;height:14px}.vn .bars i{width:2px;border-radius:1px;background:var(--tx3)}
 /* notes pane (pin list) */
-.np{width:300px;flex:none;border-left:1px solid var(--line);display:none;flex-direction:column;min-height:0;background:var(--card)}
-.win[data-fb=on][data-panel=expanded] .np{display:flex}
-.win[data-panel=side] .np{display:none}
+.np{position:absolute;z-index:7;top:44px;left:var(--npl,200px);width:340px;max-height:440px;display:none;flex-direction:column;background:var(--card);border:1px solid var(--line2);border-radius:12px;box-shadow:0 16px 40px -12px rgb(16 40 80/.4)}
+.win[data-fb=on][data-notes=open] .np{display:flex}
+.notesbtn .cnum{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--on-accent);font:700 11px var(--sans)}
+.notesbtn .cnum.z{background:var(--sunk);color:var(--tx3)}
 .np-h{padding:12px 16px 8px;display:flex;align-items:center;gap:8px;font:600 13px var(--sans)}
 .np-h .c{color:var(--tx3);font-weight:500}
 .np-l{flex:1;min-height:0;overflow:auto;padding:0 8px 8px}
@@ -302,21 +303,51 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .win[data-lib=stale] .state-fresh,.win[data-lib=thin] .state-fresh{display:none}
 .win[data-rstate=loading] .rr-body{display:none}.rr-load{display:none;padding:60px;text-align:center;color:var(--tx3)}
 .win[data-rstate=loading] .rr-load{display:block}
+
+/* ---------------- transcript with inline HTML ---------------- */
+.chat{max-width:760px;margin:0 auto;padding:12px 32px 150px;display:grid;gap:18px}
+.msg.u{justify-self:end;max-width:78%;background:var(--card);border:1px solid var(--line);border-radius:14px 14px 4px 14px;padding:9px 13px}
+.msg.a p{margin:0 0 8px}
+.msg .who{font-size:12.5px;color:var(--tx3);margin:0 0 4px;display:flex;align-items:center;gap:6px}
+.hx{margin:10px 0 6px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);box-shadow:var(--shadow-sm)}
+.hx-h{display:flex;align-items:center;gap:8px;padding:7px 8px 7px 12px;border-bottom:1px solid var(--line);font-size:13px}
+.hx-h b{font-weight:600}.hx-h .sp{flex:1}
+.hx-b{background:#fff;color-scheme:light;position:relative}
+.hx-ph{display:none;place-items:center;color:var(--tx3);font-size:13px;text-align:center;background:var(--card)}
+.win[data-snip=loading] .hx-ph.ld,.win[data-snip=error] .hx-ph.er{display:grid}
+.win[data-snip=loading] .hx-b,.win[data-snip=error] .hx-b{display:none}
+.hx-more{display:none;position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(transparent,#fff 70%);align-items:end;justify-content:center;padding-bottom:12px}
+.win[data-cap=on] .hx.capme .hx-b{max-height:300px;overflow:hidden}
+.win[data-cap=on] .hx.capme .hx-more{display:flex}
+.tall{display:none}.win[data-cap=on] .tall{display:block}
+.sn{font:13px/1.4 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1C2530;padding:14px 16px}
+.sn .st{display:flex;align-items:baseline;gap:8px;margin:0 0 8px}.sn .st b{font-size:13.5px}.sn .st span{color:#64748B;font-size:12px}
+.eo{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.eo .o{border:1px solid #E3E8EF;border-radius:10px;padding:14px;text-align:center;background:#FBFCFE}
+.eo .o .k{font:700 11px system-ui;color:#64748B;text-align:left;margin:0 0 8px}
+.eo .o .ill{width:46px;height:46px;border-radius:12px;margin:4px auto 8px;background:linear-gradient(160deg,#E6F5EE,#FFF4DA)}
+.eo .o h5{margin:0 0 4px;font:650 14px system-ui;color:#13201A}.eo .o p{margin:0 0 10px;color:#5D6D65;font-size:12px}
+.eo .o .b{display:inline-block;background:#0E9F6E;color:#fff;border-radius:7px;padding:5px 10px;font-weight:600;font-size:12px}
+.eo .o .b2{display:inline-block;border:1px solid #0E9F6E;color:#0E7A57;border-radius:7px;padding:4px 10px;font-weight:600;font-size:12px}
+.chatc{position:absolute;left:0;right:12px;bottom:0;padding:12px 32px 16px;background:linear-gradient(transparent,var(--canvas) 35%);z-index:3}
+.chatc form{max-width:696px;margin:0 auto;display:flex;gap:8px;align-items:center;border:1px solid var(--line2);border-radius:14px;padding:6px 6px 6px 12px;background:var(--card);box-shadow:0 10px 30px -14px rgb(16 60 140/.25)}
+.chatc input{flex:1;border:0;background:none;min-height:30px;font-size:14px}.chatc input:focus{outline:none}
 </style></head><body>
-<header class="doc"><p class="ver"><b>Version 1 · 20 Dec 2026</b> · mockup only, no product code. Window 1120 × 720, the approved chrome (D: B’s colours, A’s layout), light and dark.</p>
+<header class="doc"><p class="ver"><b>Version 2 · 20 Dec 2026 · after your review</b> · mockup only, no product code. Window 1120 × 720, the approved chrome (D: B’s colours, A’s layout), light and dark.</p>
 <p class="sub"><a href="index.html">← All mockups</a> · <a href="../../2026-12-20-html-artifacts-proposal.md">Proposal</a></p>
 <h1>2 · A routine report with its chart</h1><p class="sub">The Ronda pulse draws its conversion funnel as a page in the same run; the report shows it in place, between the summary and the text.</p>
 <div class="legend"><span><span class="new">New</span> a concept the product doesn't have, that you asked for</span><span><span class="prop">Proposed</span> my addition: needs your OK</span></div>
 <h2>What it shows</h2><ul>
 <li><b>Same report page as today</b> (<code>RoutineReportPage</code>): top bar, schedule controls, the card, the problems, the docked composer with voice.</li>
-<li><b>The run's page sits in the card</b>, after the summary. Its height follows the page (no inner scrollbar, up to a cap). The ⤢ button opens it in the side panel; expanded, it takes the main area.</li>
+<li><b>The run's page sits in the card</b>, after the summary. Its header has the title, <b>“numbers as of 09:02”</b> and ⤢. No row under it. Its height follows the page (no inner scrollbar, up to a cap). ⤢ opens it in the side panel; expanded, it takes the main area.</li>
+<li><b>It is the inline HTML component</b>, not a chart component: any page (a chart, a table, a small mockup) shows this way. The same component shows HTML snippets in a chat (mockup 6).</li>
 <li><b>The data is in the page</b>: the run's own read-only query result, written into the HTML when it is made. The page fetches nothing (it can't), so the chart is a snapshot of that run, and old runs keep their own numbers.</li>
 <li><b>A failed page never hides the report</b>: the text is complete without it.</li></ul>
 </header>
 <div class="ctl" role="toolbar" aria-label="Mockup controls"><b>Mock controls</b><span class="g"><span>Embedded page</span><button type="button" data-k="embed" data-v="ready">Ready</button><button type="button" data-k="embed" data-v="loading">Loading</button><button type="button" data-k="embed" data-v="error">Didn't load</button><button type="button" data-k="embed" data-v="none">Run made no page (today)</button></span><span class="g"><span>Panel</span><button type="button" data-k="panel" data-v="closed">Closed</button><button type="button" data-k="panel" data-v="side">Opened ⤢</button><button type="button" data-k="panel" data-v="expanded">Expanded</button></span></div>
 <div class="wins"><figure class="frame"><figcaption>Light</figcaption><div class="slot" data-theme="light"></div></figure><figure class="frame"><figcaption>Dark</figcaption><div class="slot" data-theme="dark"></div></figure></div>
 <section class="notes"><table><tr><th>How the routine includes it</th><td>In its run, the agent makes the HTML (numbers inline, chart drawn with inline SVG or CSS, no library) and delivers it as a page. The box ties a page delivered in a run to that run's report; <code>routine_report</code> does not change.</td></tr>
-<tr><th>Where the numbers come from</th><td>The pulse's own read-only collection step (today the skill's script prints a FUNNEL section). The agent copies those numbers into the page. Nothing in the page can query anything.</td></tr>
+<tr><th>Where the numbers come from</th><td>The pulse's own read-only collection step (today the skill's script prints a FUNNEL section). The agent copies those numbers into the page and the box shows when the run collected them (“numbers as of 09:02”). Nothing in the page can query anything.</td></tr>
 <tr><th>Ready for you</th><td>Unchanged: one Ready row per routine (the report). The page is part of the report, not a second row.</td></tr></table></section>
 <template id="win"><div class="win" data-panel="closed" data-embed="ready">
 <div class="tl" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -346,13 +377,13 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 <h3>41 signups, 6 working previews: most people stop between session and preview</h3>
 <div class="runl">Scheduled · today 09:00 · 6 min · 182k tokens · told you</div>
 <p class="sum">Signups are steady, but only 6 of 17 people who opened a session got a working preview. Two bootstrap errors account for 8 of the 11 failures.</p>
-<div class="emb"><div class="emb-h"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6h11M5 8.5h3M5 10.5h6"/></svg><b>Signup funnel · 14 – 20 Dec</b><span class="tag">Page</span><span class="muted small">made by this run</span><span class="new">New</span><span class="sp"></span><button type="button" class="ib" data-act="panel-open" aria-label="Open in the panel" title="Open in the panel"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></button></div>
+<div class="emb"><div class="emb-h"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6h11M5 8.5h3M5 10.5h6"/></svg><b>Signup funnel · 14 – 20 Dec</b><span class="muted small">numbers as of 09:02</span><span class="new">New</span><span class="sp"></span><button type="button" class="ib" data-act="panel-open" aria-label="Open in the panel" title="Open in the panel"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></button></div>
 <div class="emb-ph ld" role="status"><div><div class="spin"></div><p>Drawing the funnel…</p></div></div>
 <div class="emb-ph er" role="alert"><div><p style="margin:0 0 8px;color:var(--tx1)">The funnel page didn't load. The report above and below is complete.</p><button type="button" class="btn sm" data-act="embed-retry">Retry</button></div></div>
 <div class="emb-b"><div class="fun"><div class="ft"><b>Signup funnel</b><span>14 – 20 Dec · 41 people, internal accounts left out</span></div>
 <div class="row"><span class="lab">Signed up</span><span><span class="bar " style="display:block;width:100%"></span></span><span class="val">41<small>100%</small></span></div><div class="row"><span class="lab">Connected GitHub</span><span><span class="bar " style="display:block;width:80%"></span></span><span class="val">33<small>80%</small></span></div><div class="row"><span class="lab">Created a project</span><span><span class="bar " style="display:block;width:51%"></span></span><span class="val">21<small>51%</small></span></div><div class="row"><span class="lab">Opened a session</span><span><span class="bar " style="display:block;width:41%"></span></span><span class="val">17<small>41%</small></span></div><div class="row"><span class="lab">Working preview</span><span><span class="bar drop" style="display:block;width:15%"></span></span><span class="val">6<small>15%</small></span></div><div class="row"><span class="lab">First edit</span><span><span class="bar " style="display:block;width:10%"></span></span><span class="val">4<small>10%</small></span></div>
 <div class="key"><span><i></i>people at each step</span><span><i class="d"></i>biggest drop (session → preview, −65 %)</span></div></div></div>
-<div class="emb-f"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2 3 4v4c0 3 2.2 5 5 6 2.8-1 5-3 5-6V4z"/></svg>Sandboxed, no network · numbers as of 09:02, from this run's read-only database query <span class="prop">Proposed line</span></div></div>
+</div>
 <div class="md">
 <h4>Users who did something</h4><ul><li>A new user on a trading-bot project: 12 edits through MCP, last one at 10:25 · new</li><li>A returning user on a portfolio site: preview worked, 3 edits in the editor · returning</li></ul>
 <h4>Bugs</h4><ol><li>Monorepo with the app in a subfolder isn't detected: 5 users, 5 projects · bootstrap gap · RON-88</li><li>Preview times out after 90 s on large installs: 3 users · ours · none</li></ol>
@@ -362,10 +393,10 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 <div class="dock"><form onsubmit="return false"><input aria-label="Reply about this report" placeholder="Reply about this report… it goes to Ronda's chat"><button type="button" class="ib" data-act="mock" data-msg="Mock: voice dictation, as today" aria-label="Dictate"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="6" y="2" width="4" height="7.5" rx="2"/><path d="M3.5 8a4.5 4.5 0 0 0 9 0M8 12.5V14"/></svg></button><button type="button" class="btn p" data-act="mock" data-msg="Mock: sent to Ronda's chat with the report, as today">Send</button></form></div>
 </div></main>
 <div class="scrim" data-act="panel-close"></div>
-<section class="sheet" role="dialog" aria-label="Signup funnel"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-expand" aria-label="Expand"><span class="side-only"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></span><span class="ex-only"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13 7H9V3M9 7l4.5-4.5M3 9h4v4M7 9l-4.5 4.5"/></svg></span></button><button type="button" class="ib" data-act="panel-close" aria-label="Close"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><span class="pill you"><i></i>Page</span><h2 class="sh-title">Signup funnel · 14 – 20 Dec</h2><div class="sh-sub">Ronda pulse · run #42 · today 09:02</div></div>
+<section class="sheet" role="dialog" aria-label="Signup funnel"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-expand" aria-label="Expand"><span class="side-only"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></span><span class="ex-only"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13 7H9V3M9 7l4.5-4.5M3 9h4v4M7 9l-4.5 4.5"/></svg></span></button><button type="button" class="ib" data-act="panel-close" aria-label="Close"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><span class="pill you"><i></i>Page</span><h2 class="sh-title">Signup funnel · 14 – 20 Dec</h2><div class="sh-sub">Ronda pulse · run #42 · numbers as of 09:02</div></div>
 <div class="sh-body"><div class="pv-scroll"><div class="gp-wrap"><div class="fun"><div class="ft"><b>Signup funnel</b><span>14 – 20 Dec · 41 people, internal accounts left out</span></div>
 <div class="row"><span class="lab">Signed up</span><span><span class="bar " style="display:block;width:100%"></span></span><span class="val">41<small>100%</small></span></div><div class="row"><span class="lab">Connected GitHub</span><span><span class="bar " style="display:block;width:80%"></span></span><span class="val">33<small>80%</small></span></div><div class="row"><span class="lab">Created a project</span><span><span class="bar " style="display:block;width:51%"></span></span><span class="val">21<small>51%</small></span></div><div class="row"><span class="lab">Opened a session</span><span><span class="bar " style="display:block;width:41%"></span></span><span class="val">17<small>41%</small></span></div><div class="row"><span class="lab">Working preview</span><span><span class="bar drop" style="display:block;width:15%"></span></span><span class="val">6<small>15%</small></span></div><div class="row"><span class="lab">First edit</span><span><span class="bar " style="display:block;width:10%"></span></span><span class="val">4<small>10%</small></span></div>
-<div class="key"><span><i></i>people at each step</span><span><i class="d"></i>biggest drop (session → preview, −65 %)</span></div></div></div><div class="pv-meta"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2 3 4v4c0 3 2.2 5 5 6 2.8-1 5-3 5-6V4z"/></svg><span>Runs sandboxed: no network, can't reach Manta.</span></div></div></div></section>
+<div class="key"><span><i></i>people at each step</span><span><i class="d"></i>biggest drop (session → preview, −65 %)</span></div></div></div></div></div></section>
 <div class="toast" role="status"></div></div></template>
 <script>window.INIT={"embed":"ready","panel":"closed"};
 const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];

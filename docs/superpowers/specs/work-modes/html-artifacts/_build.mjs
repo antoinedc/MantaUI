@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MARK = readFileSync(join(here, "_mark.b64"), "utf8").trim();
-const VERSION = "Version 1 · 20 Dec 2026";
+const VERSION = "Version 2 · 20 Dec 2026 · after your review";
 
 const ic = {
   home: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 7 8 2.5 13.5 7v6.5h-11z"/></svg>',
@@ -241,9 +241,10 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .vn .pl{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--on-accent)}
 .vn .bars{display:flex;gap:1.5px;align-items:center;height:14px}.vn .bars i{width:2px;border-radius:1px;background:var(--tx3)}
 /* notes pane (pin list) */
-.np{width:300px;flex:none;border-left:1px solid var(--line);display:none;flex-direction:column;min-height:0;background:var(--card)}
-.win[data-fb=on][data-panel=expanded] .np{display:flex}
-.win[data-panel=side] .np{display:none}
+.np{position:absolute;z-index:7;top:44px;left:var(--npl,200px);width:340px;max-height:440px;display:none;flex-direction:column;background:var(--card);border:1px solid var(--line2);border-radius:12px;box-shadow:0 16px 40px -12px rgb(16 40 80/.4)}
+.win[data-fb=on][data-notes=open] .np{display:flex}
+.notesbtn .cnum{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--on-accent);font:700 11px var(--sans)}
+.notesbtn .cnum.z{background:var(--sunk);color:var(--tx3)}
 .np-h{padding:12px 16px 8px;display:flex;align-items:center;gap:8px;font:600 13px var(--sans)}
 .np-h .c{color:var(--tx3);font-weight:500}
 .np-l{flex:1;min-height:0;overflow:auto;padding:0 8px 8px}
@@ -340,6 +341,35 @@ background-image:radial-gradient(460px 280px at 440px -50px,color-mix(in srgb,va
 .win[data-lib=stale] .state-fresh,.win[data-lib=thin] .state-fresh{display:none}
 .win[data-rstate=loading] .rr-body{display:none}.rr-load{display:none;padding:60px;text-align:center;color:var(--tx3)}
 .win[data-rstate=loading] .rr-load{display:block}
+
+/* ---------------- transcript with inline HTML ---------------- */
+.chat{max-width:760px;margin:0 auto;padding:12px 32px 150px;display:grid;gap:18px}
+.msg.u{justify-self:end;max-width:78%;background:var(--card);border:1px solid var(--line);border-radius:14px 14px 4px 14px;padding:9px 13px}
+.msg.a p{margin:0 0 8px}
+.msg .who{font-size:12.5px;color:var(--tx3);margin:0 0 4px;display:flex;align-items:center;gap:6px}
+.hx{margin:10px 0 6px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);box-shadow:var(--shadow-sm)}
+.hx-h{display:flex;align-items:center;gap:8px;padding:7px 8px 7px 12px;border-bottom:1px solid var(--line);font-size:13px}
+.hx-h b{font-weight:600}.hx-h .sp{flex:1}
+.hx-b{background:#fff;color-scheme:light;position:relative}
+.hx-ph{display:none;place-items:center;color:var(--tx3);font-size:13px;text-align:center;background:var(--card)}
+.win[data-snip=loading] .hx-ph.ld,.win[data-snip=error] .hx-ph.er{display:grid}
+.win[data-snip=loading] .hx-b,.win[data-snip=error] .hx-b{display:none}
+.hx-more{display:none;position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(transparent,#fff 70%);align-items:end;justify-content:center;padding-bottom:12px}
+.win[data-cap=on] .hx.capme .hx-b{max-height:300px;overflow:hidden}
+.win[data-cap=on] .hx.capme .hx-more{display:flex}
+.tall{display:none}.win[data-cap=on] .tall{display:block}
+.sn{font:13px/1.4 -apple-system,"Segoe UI",system-ui,sans-serif;color:#1C2530;padding:14px 16px}
+.sn .st{display:flex;align-items:baseline;gap:8px;margin:0 0 8px}.sn .st b{font-size:13.5px}.sn .st span{color:#64748B;font-size:12px}
+.eo{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.eo .o{border:1px solid #E3E8EF;border-radius:10px;padding:14px;text-align:center;background:#FBFCFE}
+.eo .o .k{font:700 11px system-ui;color:#64748B;text-align:left;margin:0 0 8px}
+.eo .o .ill{width:46px;height:46px;border-radius:12px;margin:4px auto 8px;background:linear-gradient(160deg,#E6F5EE,#FFF4DA)}
+.eo .o h5{margin:0 0 4px;font:650 14px system-ui;color:#13201A}.eo .o p{margin:0 0 10px;color:#5D6D65;font-size:12px}
+.eo .o .b{display:inline-block;background:#0E9F6E;color:#fff;border-radius:7px;padding:5px 10px;font-weight:600;font-size:12px}
+.eo .o .b2{display:inline-block;border:1px solid #0E9F6E;color:#0E7A57;border-radius:7px;padding:4px 10px;font-weight:600;font-size:12px}
+.chatc{position:absolute;left:0;right:12px;bottom:0;padding:12px 32px 16px;background:linear-gradient(transparent,var(--canvas) 35%);z-index:3}
+.chatc form{max-width:696px;margin:0 auto;display:flex;gap:8px;align-items:center;border:1px solid var(--line2);border-radius:14px;padding:6px 6px 6px 12px;background:var(--card);box-shadow:0 10px 30px -14px rgb(16 60 140/.25)}
+.chatc input{flex:1;border:0;background:none;min-height:30px;font-size:14px}.chatc input:focus{outline:none}
 `;
 
 // ---------------------------------------------------------------- shared runtime JS
@@ -431,8 +461,8 @@ const genPage = () => `
 </div>`;
 
 const notesPane = () => `
-<aside class="np" aria-label="Notes on this page">
- <div class="np-h">Notes <span class="c npc">0 to send</span><span style="flex:1"></span><span class="prop" title="Proposed, needs your OK: keyboard shortcut">C to pin</span></div>
+<div class="np" role="dialog" aria-label="Notes on this page">
+ <div class="np-h">Notes <span class="c npc">0 to send</span><span style="flex:1"></span><span class="prop" title="Proposed, needs your OK: keyboard shortcut">C to pin</span><button type="button" class="ib" style="width:24px;height:24px" data-act="notes" aria-label="Close notes">${ic.x}</button></div>
  <div class="np-l">
   <div class="sentline" role="status"><span class="ck">${ic.check}</span><span>Sent to <b>@product-designer</b> · task #212 · 10:42. It will come back as v4 of this page.</span></div>
   <div class="np-sec">Your notes</div>
@@ -442,7 +472,7 @@ const notesPane = () => `
   <div class="np-sec np-oldh" style="display:none">Earlier notes <span class="prop">Proposed</span><button type="button" data-act="toggle-old">Hide</button></div>
   <div class="np-old"></div>
  </div>
-</aside>`;
+</div>`;
 
 const composer = (to, ph) => `
 <div class="cmp">
@@ -462,13 +492,15 @@ const viewer = ({ title, sub, to }) => `
 </div>
 <div class="sh-body"><div class="pv">
  <div class="pv-bar">
-  <button type="button" class="btn sm" data-act="menu" data-menu=".m-ver" aria-haspopup="menu">${ic.hist}<span class="verlabel">v3</span><span class="prop" style="margin-left:2px">Proposed</span></button>
+  <button type="button" class="btn sm" data-act="menu" data-menu=".m-ver" aria-haspopup="menu">${ic.hist}<span class="verlabel">v3</span></button>
   <div class="menu m-ver" role="menu" style="left:16px">
    <button type="button" class="mi" role="menuitem" data-act="ver" data-v="v3" aria-current="true"><span>v3 · latest</span><small>25 min ago</small></button>
    <button type="button" class="mi" role="menuitem" data-act="ver" data-v="v2"><span>v2</span><small>2 h ago · 3 notes</small></button>
    <button type="button" class="mi" role="menuitem" data-act="ver" data-v="v1"><span>v1</span><small>yesterday</small></button>
   </div>
   <button type="button" class="btn sm fbtoggle" data-act="fb" aria-pressed="false">${ic.pin}Comment<span class="new" style="margin-left:2px">New</span></button>
+  <button type="button" class="btn sm fbk notesbtn" data-act="notes" aria-expanded="false">Notes <span class="cnum z">0</span><span class="new" style="margin-left:2px">New</span></button>
+  ${notesPane()}
   <span class="sp"></span>
   <span class="pill ok sharedchip"><i></i>Shared · 24 h left</span>
   <button type="button" class="btn sm" data-act="share">${ic.share}Share link</button>
@@ -486,10 +518,10 @@ const viewer = ({ title, sub, to }) => `
    <div class="pv-ph ld" role="status"><div><div class="spin"></div><p>Opening the page…</p></div></div>
    <div class="pv-ph er" role="alert"><div><p style="color:var(--tx1);font-weight:550;margin:0 0 4px">The page didn't load</p><p style="margin:0 0 10px">The box didn't answer. Nothing is lost; try again.</p><button type="button" class="btn sm" data-act="retry">Retry</button></div></div>
    ${genPage()}
-   <div class="pv-meta">${ic.shield}<span>Runs sandboxed: no network, can't reach Manta. Links open in your browser.</span><span class="sp"></span><span class="fbk">Click a dashed spot, or anywhere, to leave a note</span></div>
+   <div class="pv-meta fbk"><span class="sp"></span><span>Click a dashed spot, or anywhere, to leave a note</span></div>
   </div>
   ${composer(to, "Feedback on the whole page…")}
- </div>${notesPane()}</div>
+ </div></div>
 </div></div>`;
 
 // ---------------------------------------------------------------- feedback behaviour (shared by mockups 1, 4, 5)
@@ -520,6 +552,7 @@ function render(w){positionMarks(w);const s=st(w);const mine=$('.np-mine',w),ask
   mine.innerHTML=h;asks.innerHTML=k;old.innerHTML=o;
   const c=notes.length+(($('.cmp textarea',w)||{}).value?1:0);
   $('.npc',w).textContent=s.sent?'sent':c+' to send';
+  $$('.notesbtn .cnum',w).forEach(x=>{x.textContent=notes.length;x.classList.toggle('z',!notes.length)});
   $$('.mk[data-pin]',w).forEach(p=>{const n=p.dataset.pin;p.classList.toggle('ask',!(s.notes[n]||s.voice[n]));p.classList.toggle('sent',!!s.sent&&!!(s.notes[n]||s.voice[n]));p.classList.toggle('res',w.dataset.fbstep==='resolved'&&(n==='1'||n==='3'));if(n==='4')p.style.display=(s.notes[4]||s.voice[4]||w.dataset.fbstep==='popover'||w.dataset.fbstep==='recording')&&w.dataset.fbstep!=='resolved'?'':'none';});
   const sb=$('.sendbtn',w);if(sb){sb.textContent=s.sent?'Sent':(notes.length?'Send '+(notes.length+(($('.cmp textarea',w)||{}).value?1:0))+' notes':'Send');sb.disabled=!!s.sent}
   $('.sentline',w).style.display=s.sent&&w.dataset.fbstep!=='resolved'?'flex':'none';
@@ -527,6 +560,7 @@ function render(w){positionMarks(w);const s=st(w);const mine=$('.np-mine',w),ask
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 Object.assign(window.ACTS,{
   'fb':(w)=>setK('fb',w.dataset.fb==='on'?'off':'on'),
+  'notes':(w)=>setK('notes',w.dataset.notes==='open'?'closed':'open'),
   'pin':(w,a,e)=>{e.stopPropagation();if(w.dataset.fb!=='on')return;placePop(w,a)},
   'free-pin':(w,a,e)=>{if(w.dataset.fb!=='on')return;if(e.target.closest('.mk,.pop'))return;
     const spot=e.target.closest('[data-fbid]');if(spot){const n={headline:1,steps:2,cta:3}[spot.dataset.fbid];placePop(w,$('.mk[data-pin="'+n+'"]',w));return}
@@ -535,7 +569,7 @@ Object.assign(window.ACTS,{
   'pop-add':(w)=>{const pop=$('.pop',w),n=pop.dataset.pin,v=$('textarea',pop).value.trim();if(!v&&!st(w).voice[n]){$('textarea',pop).focus();return}st(w).notes[n]=v;st(w).sent=false;pop.classList.remove('on');render(w)},
   'rec':(w)=>$('.pop',w).classList.add('recording'),
   'rec-stop':(w)=>{const pop=$('.pop',w),n=pop.dataset.pin;pop.classList.remove('recording');st(w).voice[n]=true;$('textarea',pop).value=$('textarea',pop).value||'Feels like a generic welcome. I want it to say we get people paid.';},
-  'goto':(w,a)=>{const p=$('.mk[data-pin="'+a.dataset.n+'"]',w);if(p&&p.style.display!=='none'){p.scrollIntoView({block:'center',behavior:'smooth'});placePop(w,p)}},
+  'goto':(w,a)=>{setK('notes','closed');const p=$('.mk[data-pin="'+a.dataset.n+'"]',w);if(p&&p.style.display!=='none'){p.scrollIntoView({block:'center',behavior:'smooth'});placePop(w,p)}},
   'send':(w)=>{const s=st(w);const n=Object.keys(s.notes).length;const ta=$('.cmp textarea',w);const note=$('.cmp .note',w);
     if(!n&&!ta.value.trim()){note.hidden=false;note.className='note err';note.textContent='Write something, or pin a note on the page, first.';ta.focus();return}
     s.sent=true;note.hidden=false;note.className='note';note.textContent='Sent to @product-designer (task #212) with '+n+' pinned note'+(n===1?'':'s')+'. It starts a new round.';ta.value='';render(w)},
@@ -545,11 +579,13 @@ Object.assign(window.ACTS,{
 });
 const _on=window.ON_SET;window.ON_SET=(w,k,v)=>{_on&&_on(w,k,v);
   if(k==='panel'||k==='entry'||k==='pstate')requestAnimationFrame(()=>render(w));
+  if(k==='notes'){$$('.notesbtn',w).forEach(b=>b.setAttribute('aria-expanded',v==='open'));const b=$('.notesbtn',w);if(b)w.style.setProperty('--npl',Math.min(b.offsetLeft,b.parentElement.clientWidth-352)+'px')}
   if(k==='fb'){const b=$('.fbtoggle',w);if(b)b.setAttribute('aria-pressed',v==='on');if(v!=='on')$$('.pop',w).forEach(p=>p.classList.remove('on'));}
   if(k==='fbstep'){const s=st(w);s.notes={};s.voice={};s.sent=false;w.dataset.ver='v3';$$('.pop',w).forEach(p=>p.classList.remove('on','recording'));
     if(v!=='marked'){s.notes[1]='Too generic, say what we do: getting paid.';s.notes[3]='Fine, but is bank first the right order?';}
     if(v==='sent'){s.notes[4]='Make skipping less prominent.';s.voice[1]=true;s.sent=true}
     if(v==='ready'){s.notes[4]='Make skipping less prominent.';s.voice[1]=true}
+    w.dataset.notes=(v==='ready'||v==='sent'||v==='resolved')?'open':'closed';$$('.notesbtn',w).forEach(b=>{b.setAttribute('aria-expanded',w.dataset.notes==='open');requestAnimationFrame(()=>w.style.setProperty('--npl',Math.min(b.offsetLeft,b.parentElement.clientWidth-352)+'px'))});
     if(v==='resolved'){s.notes={};s.voice={};w.dataset.ver='v4';$$('.subver',w).forEach(x=>x.textContent='v4 · replaces v3 · 4 min ago');$$('.verlabel',w).forEach(x=>x.textContent='v4')}else{$$('.verlabel',w).forEach(x=>x.textContent='v3');$$('.subver',w).forEach(x=>x.textContent='v3 · 25 min ago')}
     requestAnimationFrame(()=>{render(w);if(v==='popover'||v==='recording'){const p=$('.mk[data-pin="4"]',w);p.style.display='';positionMarks(w);const sc=$('.pv-scroll',w);sc.scrollTop=Math.max(0,parseFloat(p.style.top)-160);placePop(w,p);if(v==='recording')$('.pop',w).classList.add('recording')}});
   }
@@ -587,7 +623,7 @@ const g = (label, k, vals) => `<span class="g"><span>${label}</span>${vals.map((
 // ================================================================ 1. page in side panel / expanded
 const envieArtifacts = `
 <div class="page"><h1>Envie</h1><p class="lede">Everything agents made for Envie, newest first.</p>
-<div class="chips"><button class="chip" type="button" aria-pressed="true" data-act="mock">All <span>14</span></button><button class="chip" type="button" data-act="mock">Text <span>2</span></button><button class="chip" type="button" data-act="mock">Links <span>3</span></button><button class="chip" type="button" data-act="mock">Files <span>4</span></button><button class="chip" type="button" data-act="mock">Reports <span>3</span></button><button class="chip" type="button" data-act="mock">Pages <span>2</span></button><span class="prop">Proposed chip</span></div>
+<div class="chips"><button class="chip" type="button" aria-pressed="true" data-act="mock">All <span>14</span></button><button class="chip" type="button" data-act="mock">Text <span>2</span></button><button class="chip" type="button" data-act="mock">Links <span>3</span></button><button class="chip" type="button" data-act="mock">Files <span>4</span></button><button class="chip" type="button" data-act="mock">Reports <span>3</span></button><button class="chip" type="button" data-act="mock">Pages <span>2</span></button><span class="new">New</span></div>
 <div class="card">
 <div class="arow hl"><div class="akind">${ic.pageI}</div><div style="min-width:0"><div class="atitle" data-act="panel-open">Onboarding checklist: mockup</div><div class="am"><span class="tag">Page</span>v3 · from @product-designer · 25 min ago · replaces v2</div></div><button type="button" class="btn p" style="width:96px;justify-content:center" data-act="panel-open">Open</button></div>
 <div class="arow"><div class="akind">${ic.pageI}</div><div style="min-width:0"><div class="atitle" data-act="panel-open">Pricing page: three layouts</div><div class="am"><span class="tag">Page</span>v1 · from @product-designer · yesterday</div></div><button type="button" class="btn" style="width:96px;justify-content:center" data-act="panel-open">Open</button></div>
@@ -626,8 +662,8 @@ const m1 = pageHtml({
   sub: "An agent delivers an HTML page; Open shows it in the side panel, and Expand gives it the whole main area (the expand control @dev is building now).",
   whatChanges: `<ul>
 <li><b>Entry points</b> are the ones the product already has: an Artifacts row, a Ready for you row, the chat's artifact card. Their Open now opens the panel, not a browser.</li>
-<li><b>The panel</b> is today's side panel (<code>Sheet</code>) with Expand / Collapse and ×. Under its head: the version (<span class="prop">Proposed</span> menu), <b>Comment</b> (pins, see mockup 4), <b>Share link</b> (mockup 5).</li>
-<li><b>The page</b> runs in a sandboxed frame: its own colours (it stays light in a dark app), no network, links go to your browser. The line under it always says so.</li>
+<li><b>The panel</b> is today's side panel (<code>Sheet</code>) with Expand / Collapse and ×. Under its head: the version picker (approved), <b>Comment</b> (pins, see mockup 4), <b>Share link</b> (mockup 5).</li>
+<li><b>The page</b> runs in a locked frame: its own colours (it stays light in a dark app), no network, links open in your browser. The lock is enforced, not labelled: no “sandboxed” line under the page.</li>
 <li><b>Global feedback</b>: the composer docked at the bottom sends to the agent or task that made the page, like the composer under a routine report.</li>
 <li><b>Expanded</b>, a page is not held to the 44 rem reading measure the expanded panel uses for text: it gets the full width.</li></ul>`,
   controls: g("Opened from", "entry", [["art", "Artifacts"], ["home", "Ready for you"], ["chat", "Chat card"]]) + g("Panel", "panel", [["closed", "Closed"], ["side", "Side panel"], ["expanded", "Expanded"]]) + g("Page", "pstate", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"], ["old", "Older version"]]),
@@ -656,11 +692,11 @@ const tpl2 = `<div class="win" data-panel="closed" data-embed="ready">
 <h3>41 signups, 6 working previews: most people stop between session and preview</h3>
 <div class="runl">Scheduled · today 09:00 · 6 min · 182k tokens · told you</div>
 <p class="sum">Signups are steady, but only 6 of 17 people who opened a session got a working preview. Two bootstrap errors account for 8 of the 11 failures.</p>
-<div class="emb"><div class="emb-h">${ic.pageI}<b>Signup funnel · 14 – 20 Dec</b><span class="tag">Page</span><span class="muted small">made by this run</span><span class="new">New</span><span class="sp"></span><button type="button" class="ib" data-act="panel-open" aria-label="Open in the panel" title="Open in the panel">${ic.expand}</button></div>
+<div class="emb"><div class="emb-h">${ic.pageI}<b>Signup funnel · 14 – 20 Dec</b><span class="muted small">numbers as of 09:02</span><span class="new">New</span><span class="sp"></span><button type="button" class="ib" data-act="panel-open" aria-label="Open in the panel" title="Open in the panel">${ic.expand}</button></div>
 <div class="emb-ph ld" role="status"><div><div class="spin"></div><p>Drawing the funnel…</p></div></div>
 <div class="emb-ph er" role="alert"><div><p style="margin:0 0 8px;color:var(--tx1)">The funnel page didn't load. The report above and below is complete.</p><button type="button" class="btn sm" data-act="embed-retry">Retry</button></div></div>
 <div class="emb-b">${funnel}</div>
-<div class="emb-f">${ic.shield}Sandboxed, no network · numbers as of 09:02, from this run's read-only database query <span class="prop">Proposed line</span></div></div>
+</div>
 <div class="md">
 <h4>Users who did something</h4><ul><li>A new user on a trading-bot project: 12 edits through MCP, last one at 10:25 · new</li><li>A returning user on a portfolio site: preview worked, 3 edits in the editor · returning</li></ul>
 <h4>Bugs</h4><ol><li>Monorepo with the app in a subfolder isn't detected: 5 users, 5 projects · bootstrap gap · RON-88</li><li>Preview times out after 90 s on large installs: 3 users · ours · none</li></ol>
@@ -670,8 +706,8 @@ const tpl2 = `<div class="win" data-panel="closed" data-embed="ready">
 <div class="dock"><form onsubmit="return false"><input aria-label="Reply about this report" placeholder="Reply about this report… it goes to Ronda's chat"><button type="button" class="ib" data-act="mock" data-msg="Mock: voice dictation, as today" aria-label="Dictate">${ic.mic}</button><button type="button" class="btn p" data-act="mock" data-msg="Mock: sent to Ronda's chat with the report, as today">Send</button></form></div>
 </div></main>
 <div class="scrim" data-act="panel-close"></div>
-<section class="sheet" role="dialog" aria-label="Signup funnel"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-expand" aria-label="Expand"><span class="side-only">${ic.expand}</span><span class="ex-only">${ic.collapse}</span></button><button type="button" class="ib" data-act="panel-close" aria-label="Close">${ic.x}</button></div><span class="pill you"><i></i>Page</span><h2 class="sh-title">Signup funnel · 14 – 20 Dec</h2><div class="sh-sub">Ronda pulse · run #42 · today 09:02</div></div>
-<div class="sh-body"><div class="pv-scroll"><div class="gp-wrap">${funnel}</div><div class="pv-meta">${ic.shield}<span>Runs sandboxed: no network, can't reach Manta.</span></div></div></div></section>
+<section class="sheet" role="dialog" aria-label="Signup funnel"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-expand" aria-label="Expand"><span class="side-only">${ic.expand}</span><span class="ex-only">${ic.collapse}</span></button><button type="button" class="ib" data-act="panel-close" aria-label="Close">${ic.x}</button></div><span class="pill you"><i></i>Page</span><h2 class="sh-title">Signup funnel · 14 – 20 Dec</h2><div class="sh-sub">Ronda pulse · run #42 · numbers as of 09:02</div></div>
+<div class="sh-body"><div class="pv-scroll"><div class="gp-wrap">${funnel}</div></div></div></section>
 <div class="toast" role="status"></div></div>`;
 const m2 = pageHtml({
   file: "report-funnel.html",
@@ -679,7 +715,8 @@ const m2 = pageHtml({
   sub: "The Ronda pulse draws its conversion funnel as a page in the same run; the report shows it in place, between the summary and the text.",
   whatChanges: `<ul>
 <li><b>Same report page as today</b> (<code>RoutineReportPage</code>): top bar, schedule controls, the card, the problems, the docked composer with voice.</li>
-<li><b>The run's page sits in the card</b>, after the summary. Its height follows the page (no inner scrollbar, up to a cap). The ⤢ button opens it in the side panel; expanded, it takes the main area.</li>
+<li><b>The run's page sits in the card</b>, after the summary. Its header has the title, <b>“numbers as of 09:02”</b> and ⤢. No row under it. Its height follows the page (no inner scrollbar, up to a cap). ⤢ opens it in the side panel; expanded, it takes the main area.</li>
+<li><b>It is the inline HTML component</b>, not a chart component: any page (a chart, a table, a small mockup) shows this way. The same component shows HTML snippets in a chat (mockup 6).</li>
 <li><b>The data is in the page</b>: the run's own read-only query result, written into the HTML when it is made. The page fetches nothing (it can't), so the chart is a snapshot of that run, and old runs keep their own numbers.</li>
 <li><b>A failed page never hides the report</b>: the text is complete without it.</li></ul>`,
   controls: g("Embedded page", "embed", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"], ["none", "Run made no page (today)"]]) + g("Panel", "panel", [["closed", "Closed"], ["side", "Opened ⤢"], ["expanded", "Expanded"]]),
@@ -687,7 +724,7 @@ const m2 = pageHtml({
   template: tpl2,
   extraJs: `Object.assign(window.ACTS,{'embed-retry':(w)=>{setK('embed','loading');setTimeout(()=>setK('embed','ready'),900)}});`,
   notes: `<table><tr><th>How the routine includes it</th><td>In its run, the agent makes the HTML (numbers inline, chart drawn with inline SVG or CSS, no library) and delivers it as a page. The box ties a page delivered in a run to that run's report; <code>routine_report</code> does not change.</td></tr>
-<tr><th>Where the numbers come from</th><td>The pulse's own read-only collection step (today the skill's script prints a FUNNEL section). The agent copies those numbers into the page. Nothing in the page can query anything.</td></tr>
+<tr><th>Where the numbers come from</th><td>The pulse's own read-only collection step (today the skill's script prints a FUNNEL section). The agent copies those numbers into the page and the box shows when the run collected them (“numbers as of 09:02”). Nothing in the page can query anything.</td></tr>
 <tr><th>Ready for you</th><td>Unchanged: one Ready row per routine (the report). The page is part of the report, not a second row.</td></tr></table>`,
 });
 
@@ -750,16 +787,16 @@ const m4 = pageHtml({
 <li><b>Marked spots</b>: the agent tags elements in its HTML (<code>data-feedback="headline"</code> with its question in <code>data-feedback-ask</code>). With Comment on, they show dashed, with a hollow number; their questions are listed under “Asked for feedback”.</li>
 <li><b>Free pins</b>: click anywhere else on the page to drop a numbered pin there.</li>
 <li><b>The note popover</b>: the agent's question, a text box, a mic for a voice note (the app's voice notes: transcript kept, audio playable). Add note keeps it as a draft.</li>
-<li><b>The notes list</b> (expanded panel): your notes in order, then the spots still waiting. Click one to jump to it.</li>
-<li><b>One Send</b> in the composer sends the pinned notes and the whole-page note as one message to the task that made the page. Until then nothing leaves.</li>
+<li><b>The notes list takes no width</b>: a <b>Notes</b> button with a count sits in the bar next to Comment and opens the list as a popover over the page. The page keeps the full width of the panel, side or expanded. Click a note to jump to its spot (the list closes).</li>
+<li><b>One Send</b> (your decision) in the composer sends the pinned notes and the whole-page note as one message to the task that made the page. Until then nothing leaves.</li>
 <li><b>A new version</b>: notes the agent addressed show as resolved (green) on their spot; a note whose element is gone is “Not placed” (<span class="prop">Proposed</span>) and keeps its words.</li></ul>`,
-  controls: g("Step", "fbstep", [["marked", "Marked spots"], ["popover", "Free pin + note"], ["recording", "Voice note"], ["ready", "Ready to send"], ["sent", "Sent"], ["resolved", "New version (v4)"]]) + g("Panel", "panel", [["expanded", "Expanded"], ["side", "Side panel"]]) + g("Comment", "fb", [["on", "On"], ["off", "Off"]]),
+  controls: g("Step", "fbstep", [["marked", "Marked spots"], ["popover", "Free pin + note"], ["recording", "Voice note"], ["ready", "Ready to send"], ["sent", "Sent"], ["resolved", "New version (v4)"]]) + g("Notes list", "notes", [["closed", "Closed"], ["open", "Open"]]) + g("Panel", "panel", [["expanded", "Expanded"], ["side", "Side panel"]]) + g("Comment", "fb", [["on", "On"], ["off", "Off"]]),
   init: { panel: "expanded", pstate: "ready", fb: "on", fbstep: "marked" },
   template: tpl4,
   feedback: true,
   notes: `<table>
 <tr><th>What the agent receives</th><td>One message in its task: the page and version, then per note its number, the spot (marked id and question, or “free pin”), the element (tag, a short CSS path, its visible text up to 120 characters), the note (typed text, or the voice note's transcript and a link to the audio), and on desktop a cropped screenshot of the spot. Then the whole-page note.</td></tr>
-<tr><th>Side panel (narrow)</th><td>Pins and the popover work the same; the notes list is not drawn (no room). The Send button counts the notes: “Send 3 notes”.</td></tr>
+<tr><th>Why a popover, not a rail or a drawer</th><td>A rail still costs width while you read; a bottom drawer hides the bottom of the page and fights the composer. The list is a place you visit (to check what you wrote), not something to watch while pinning: the pins on the page and the count on the button already show it. The same popover works in the narrow side panel, where a side pane never fit.</td></tr>
 <tr><th>Keyboard</th><td>Marked spots and pins are buttons in the page's tab order; Enter opens the note; Esc closes it. (Free pins need a pointer; with the keyboard, the whole-page note covers it.)</td></tr>
 <tr><th>Not settled without users</th><td>Whether people find free pins without a hint, and whether “Not placed” notes get re-attached or ignored.</td></tr></table>`,
 });
@@ -783,6 +820,57 @@ const m5 = pageHtml({
 <tr><th>Expiry</th><td>Today's default for hosted pages: 24 hours. Whether shared pages should last longer is an open question.</td></tr></table>`,
 });
 
+
+// ================================================================ 6. inline HTML in the transcript
+const bars = [[38,"Nov 3"],[44,"Nov 10"],[41,"Nov 17"],[52,"Nov 24"],[49,"Dec 1"],[61,"Dec 8"],[58,"Dec 15"],[71,"Dec 22"]];
+const chartSnip = (h) => `<div class="sn">
+<svg viewBox="0 0 520 ${h}" width="100%" role="img" aria-label="Invoices per week, rising from 38 to 71"><g font-family="system-ui" font-size="11" fill="#64748B">${bars.map(([v,l],i)=>{const bh=Math.round(v/75*(h-40));const x=20+i*62;return `<rect x="${x}" y="${h-22-bh}" width="40" height="${bh}" rx="4" fill="${i===7?'#0E9F6E':'#9FD9C3'}"/><text x="${x+20}" y="${h-26-bh}" text-anchor="middle" fill="#1C2530">${v}</text><text x="${x+20}" y="${h-6}" text-anchor="middle">${l}</text>`}).join("")}</g></svg></div>`;
+const emptySnip = `<div class="sn"><div class="eo">
+<div class="o"><p class="k">A · GUIDE</p><div class="ill"></div><h5>No invoices yet</h5><p>Send your first one in two minutes.</p><span class="b">Create an invoice</span></div>
+<div class="o"><p class="k">B · IMPORT</p><div class="ill"></div><h5>Bring your invoices over</h5><p>Import from a CSV or your old tool.</p><span class="b2">Import invoices</span></div>
+<div class="o tall"><p class="k">C · SAMPLE</p><div class="ill"></div><h5>See a sample invoice</h5><p>Explore with fake data first.</p><span class="b2">Open the sample</span></div>
+<div class="o tall"><p class="k">D · CHECKLIST</p><div class="ill"></div><h5>Finish setup first</h5><p>3 of 5 steps left.</p><span class="b2">Continue setup</span></div>
+</div></div>`;
+const hx = (title, meta, body, cls = "", which = "chart") => `<div class="hx ${cls}"><div class="hx-h">${ic.pageI}<b>${title}</b><span class="muted small">${meta}</span><span class="sp"></span><button type="button" class="ib" data-act="snip-open" data-which="${which}" aria-label="Open large" title="Open large">${ic.expand}</button></div>
+<div class="hx-ph ld" role="status" style="height:220px"><div><div class="spin"></div><p>Loading…</p></div></div>
+<div class="hx-ph er" role="alert" style="height:220px"><div><p style="margin:0 0 8px;color:var(--tx1)">This didn't load. The message is complete without it.</p><button type="button" class="btn sm" data-act="snip-retry">Retry</button></div></div>
+<div class="hx-b">${body}<div class="hx-more"><button type="button" class="btn sm" data-act="snip-open" data-which="${which}">${ic.expand}Show all</button></div></div></div>`;
+const tpl6 = `<div class="win" data-panel="closed" data-snip="ready" data-cap="off">
+<div class="tl" aria-hidden="true"><i></i><i></i><i></i></div>${sidebar("envie")}
+<main class="main"><div class="stage">${projectTop("Envie", "Conversation")}<div class="screen"><div class="chat">
+<div class="msg u">How did invoice volume move this month? And show me two options for the empty invoices list.</div>
+<div class="msg a"><p class="who"><span class="logo you"></span>Manta · 10:41</p>
+<p>Invoices are up 46 % since early November; last week was the best yet (71).</p>
+${hx("Invoices sent per week", "8 weeks · numbers as of 10:40", chartSnip(170), "", "chart")}
+<p style="margin-top:12px">Two directions for the empty list: A pushes the first invoice, B helps people who already have invoices elsewhere.</p>
+${hx("Empty invoices list", "two options", emptySnip, "capme", "empty")}
+<p class="small muted" style="margin:8px 0 0">Want me to turn one into a full mockup page with spots for your feedback?</p></div>
+</div></div>
+<div class="chatc"><form onsubmit="return false"><input aria-label="Message Manta" placeholder="Message Manta…"><button type="button" class="ib" data-act="mock" data-msg="Mock: voice dictation, as today" aria-label="Dictate">${ic.mic}</button><button type="button" class="btn p" data-act="mock" data-msg="Mock: the chat composer, as today">Send</button></form></div>
+</div></main>
+<div class="scrim" data-act="panel-close"></div>
+<section class="sheet" role="dialog" aria-label="Snippet"><div class="sh-head"><div class="sh-tools"><button type="button" class="ib" data-act="panel-expand" aria-label="Expand"><span class="side-only">${ic.expand}</span><span class="ex-only">${ic.collapse}</span></button><button type="button" class="ib" data-act="panel-close" aria-label="Close">${ic.x}</button></div><span class="pill you"><i></i>HTML</span><h2 class="sh-title sn-title">Invoices sent per week</h2><div class="sh-sub">In this conversation · Manta · 10:41 · <span class="sn-meta">numbers as of 10:40</span></div></div>
+<div class="sh-body"><div class="pv-scroll"><div class="gp-wrap sn-chart">${chartSnip(300)}</div><div class="gp-wrap sn-empty" hidden>${emptySnip.replace(/ tall/g, "")}</div></div></div></section>
+<div class="toast" role="status"></div></div>`;
+const m6 = pageHtml({
+  file: "transcript.html",
+  title: "6 · HTML snippets inline in a chat",
+  sub: "The same inline HTML component as in routine reports, in a conversation: a small chart and a small mockup inside Manta's answer, each opening large with ⤢.",
+  whatChanges: `<ul>
+<li><b>One component</b> for HTML shown in place: a header (title, a short meta such as “numbers as of 10:40”, ⤢) over a locked frame. It is today's inline widget card with three changes: <b>auto-height</b>, a <b>cap</b>, and <b>⤢</b>.</li>
+<li><b>Auto-height</b>: the snippet takes its content's height, so no inner scrollbar and no dead space. The agent still gives a starting size, so the transcript doesn't jump while it loads.</li>
+<li><b>Capped</b> at about 300 px in a chat: taller content fades out with <b>Show all</b>, which opens it in the side panel (try “Tall snippet”).</li>
+<li><b>Open large</b>: ⤢ opens the snippet in the side panel; Expand gives it the main area.</li>
+<li><b>Kept with the conversation</b>, not for 24 h: a snippet in an old chat still shows. It is not an artifact (no Ready row, not in Artifacts) unless the agent delivers it as a page.</li>
+<li>No pins or Share on a snippet: you answer in the chat. A snippet worth reviewing becomes a page.</li></ul>`,
+  controls: g("Snippets", "snip", [["ready", "Ready"], ["loading", "Loading"], ["error", "Didn't load"]]) + g("Tall snippet", "cap", [["off", "Fits"], ["on", "Over the cap"]]) + g("Panel", "panel", [["closed", "Closed"], ["side", "Opened ⤢"], ["expanded", "Expanded"]]),
+  init: { snip: "ready", cap: "off", panel: "closed" },
+  template: tpl6,
+  extraJs: `Object.assign(window.ACTS,{'snip-open':(w,a)=>{const c=a.dataset.which==='chart';$$('.sn-chart',w).forEach(x=>x.hidden=!c);$$('.sn-empty',w).forEach(x=>x.hidden=c);$('.sn-title',w).textContent=c?'Invoices sent per week':'Empty invoices list';$('.sn-meta',w).textContent=c?'numbers as of 10:40':'two options';setK('panel','side')},'snip-retry':(w)=>{setK('snip','loading');setTimeout(()=>setK('snip','ready'),900)}});`,
+  notes: `<table><tr><th>How the agent makes one</th><td><code>widget_show</code>, as today. Width and height become a starting size instead of a fixed box; a call that relies on the fixed box still works.</td></tr>
+<tr><th>Phone</th><td>Snippets show in the transcript as today's widget does (the same locked web view). The phone app gains auto-height and a tap to open full screen; until it updates, it keeps drawing the fixed box.</td></tr></table>`,
+});
+
 // ================================================================ index
 const idx = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HTML artifacts · mockups</title><style>${CSS}
 .ix{max-width:880px;margin:0 auto;padding:28px 0 60px}.ix a.it{display:block;padding:16px 18px;border:1px solid var(--d-line);border-radius:12px;background:var(--d-card);margin:10px 0;color:inherit;text-decoration:none}.ix a.it:hover{border-color:#1764D8}.ix a.it b{font-size:15px}.ix a.it span{display:block;color:var(--d-mu);font-size:13.5px;margin-top:2px}</style></head><body><main class="ix doc">
@@ -794,8 +882,9 @@ const idx = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta na
 <a class="it" href="research.html"><b>3 · A research artifact</b><span>A report with findings, quotes and sources, the research-library link, and the follow-up composer.</span></a>
 <a class="it" href="feedback.html"><b>4 · Feedback pinned on the page</b><span>Marked spots, a free pin, the type / voice popover, the notes list, one Send, and the next version with resolved notes.</span></a>
 <a class="it" href="share.html"><b>5 · Sharing a public link</b><span>Share link → a public copy on today's hosted pages; shared chip, Stop sharing, the failure when the box has no public address.</span></a>
+<a class="it" href="transcript.html"><b>6 · HTML snippets inline in a chat</b><span>The same inline component as the report chart: a small chart and a small mockup in Manta's answer, capped, opening large with ⤢.</span></a>
 </main></body></html>`;
 
-const out = { "page-panel.html": m1, "report-funnel.html": m2, "research.html": m3, "feedback.html": m4, "share.html": m5, "index.html": idx };
+const out = { "page-panel.html": m1, "report-funnel.html": m2, "research.html": m3, "feedback.html": m4, "share.html": m5, "transcript.html": m6, "index.html": idx };
 for (const [f, html] of Object.entries(out)) writeFileSync(join(here, f), html);
 console.log("wrote", Object.keys(out).join(", "));
