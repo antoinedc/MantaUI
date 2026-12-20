@@ -10,9 +10,12 @@ li a:hover{border-color:#1764D8}li b{display:block;font-size:16px}li span{color:
 <li><a href="today.html"><b>Today</b><span>The baseline, as built. Measurements and two things found while measuring (drag region, traffic-light inset).</span></a></li>
 <li><a href="a-subtle.html"><b>A · Subtle</b><span>Same layout; no lines. Sidebar blends into the page, scrollbar shows on hover, top bar frosts only when content is under it, update bar loses its fill.</span></a></li>
 <li><a href="b-gradient-wash.html"><b>B · Gradient wash</b><span>One gradient across the whole window, chrome floats on it, the page dissolves under the top bar, the update becomes a pill in the top bar.</span></a></li>
+<li><a href="d-b-colours-a-layout.html"><b>D · B’s colours, A’s layout (your pick)</b><span>B’s gradient wash; the update bar keeps its own full-width row above the top bar, untinted box-free, and loud when you must update. The top bar’s empty part drags the window.</span></a></li>
 <li><a href="c-inset-panel.html"><b>C · Inset panel</b><span>The sidebar’s surface becomes the window and the page a rounded panel in it; updates move to a small card at the bottom of the sidebar.</span></a></li>
 </ol>
-<h2>Recommendation</h2>
+<h2>Chosen direction</h2>
+<p><b>D</b> (B’s colours, A’s layout), with the top bar’s empty part as a drag area: both picked by you. The rest of this page is the earlier comparison.</p>
+<h2>Earlier recommendation</h2>
 <p>A for the surfaces, with B’s update pill instead of A’s unfilled row. A meets the ask with the least risk (no contrast pair moves, opaque page, no truncation in the sidebar); the pill takes the update strip out of the layout so the page stops jumping, and it is the one placement that stays visible on every page. C is the cleanest result but changes the frame of the app: worth it only if you want that look, not to solve this ask.</p>
 <p>Whatever is chosen: make the top bar’s empty space a window drag region, and give it the traffic-light inset when the sidebar is hidden (both are gaps in today’s build).</p>
 <h2>Shared across A, B and C</h2>
