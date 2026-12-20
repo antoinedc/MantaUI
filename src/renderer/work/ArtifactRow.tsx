@@ -23,6 +23,7 @@ const KIND_PATH: Record<Row["kind"], string> = {
   link: "M7 9a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.8.8M9 7a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.8-.8",
   file: "M4 2h5l3 3v9H4zM9 2v3h3",
   report: "M3 2.5h10v11H3zM5.5 6h5M5.5 8.5h5M5.5 11h3",
+  page: "M2.5 3h11v10h-11zM2.5 6h11M5 8.5h3M5 10.5h6",
 };
 const ACTION_PATH: Record<Row["action"], string> = {
   copy: "M5 5h8v8H5zM3 10.5V4a1 1 0 0 1 1-1h6.5",

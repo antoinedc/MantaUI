@@ -43,6 +43,7 @@ import {
   shouldAllowNavigation,
   externalUrlOrNull,
   openExternalChecked,
+  installFrameNavigationGuard,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
 import { registerInstallerHandlers } from "./installer/handlers.js";
@@ -105,6 +106,8 @@ function createWindow(): void {
       event.preventDefault();
     }
   });
+  // HTML artifacts: a page (or widget) runs in a sandboxed sub-frame that may load only its own page; a link or `location=` inside it goes nowhere. See windowSecurity.ts.
+  installFrameNavigationGuard(mainWindow.webContents);
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     const external = externalUrlOrNull(url);
     if (external) shell.openExternal(external.href);

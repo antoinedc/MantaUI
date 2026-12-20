@@ -41,6 +41,47 @@ export function shouldAllowNavigation(currentUrl: string, targetUrl: string): bo
   return target.href === current.href;
 }
 
+/** A box page or widget frame's address: `/artifact-pages/<256-bit id>` (a page artifact) or `/widgets/<256-bit id>` (an inline widget). Nothing else is a frame this app opens. */
+const FRAME_PATH = /^\/(?:artifact-pages|widgets)\/[0-9a-f]{64}\/?$/;
+
+/**
+ * Whether a sub-frame's navigation may go ahead (`will-frame-navigate`). Pages and widgets run in sandboxed frames; a frame may load ONLY its own page:
+ *   - the main frame is `shouldAllowNavigation`'s (`will-navigate`): not decided here;
+ *   - a navigation inside the same document (a #fragment) changes nothing;
+ *   - a frame that has not loaded anything yet (blank) may load a page or widget address of the box: its first load;
+ *   - a frame that has loaded something may only load that same address again.
+ * So a link, a `location = …`, a form post or a meta refresh inside a page goes nowhere, and a frame can't be turned into a browser. A frame with no known state, or an unparseable address, is refused (fail closed).
+ */
+export function shouldAllowFrameNavigation({ url, isMainFrame, isSameDocument = false, frameUrl }: { url: string; isMainFrame: boolean; isSameDocument?: boolean; frameUrl: string | null }): boolean {
+  if (isMainFrame) return true;
+  if (frameUrl === null) return false;
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    return false;
+  }
+  if (isSameDocument) return true;
+  if (frameUrl === "" || frameUrl === "about:blank") return (target.protocol === "https:" || target.protocol === "http:") && FRAME_PATH.test(target.pathname) && target.search === "" && target.hash === "";
+  try {
+    return new URL(frameUrl).href === target.href;
+  } catch {
+    return false;
+  }
+}
+
+/** The slice of Electron's `WebContents` the frame guard needs (a test hands a stand-in; the real one is the window's). */
+export type FrameNavigationSource = {
+  on(event: "will-frame-navigate", listener: (event: { url: string; isMainFrame: boolean; isSameDocument?: boolean; frame?: { url: string } | null; preventDefault(): void }) => void): unknown;
+};
+
+/** Install the sub-frame guard: `will-frame-navigate` is prevented unless `shouldAllowFrameNavigation` says the frame loads its own page. */
+export function installFrameNavigationGuard(contents: FrameNavigationSource): void {
+  contents.on("will-frame-navigate", (event) => {
+    if (!shouldAllowFrameNavigation({ url: event.url, isMainFrame: event.isMainFrame, isSameDocument: event.isSameDocument, frameUrl: event.frame ? event.frame.url : null })) event.preventDefault();
+  });
+}
+
 // The parsed http/https policy lives in src/shared so the renderer applies the
 // very same one (terminal links); re-exported here for the main-process callers.
 export { externalUrlOrNull };

@@ -12,7 +12,7 @@ import { nowMs } from "../clock.js";
 import { statusOf } from "../../server/work/statusRule.mjs";
 import type { Api } from "../../shared/api.js";
 import type {
-  ActivityRow, ArtifactGet, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
+  ActivityRow, ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactGet, ArtifactPage, ArtifactPageShare, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
   WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
 } from "../../shared/workTypes.js";
 import type { NeedsYou, TaskQuestion } from "../../shared/types.js";
@@ -75,11 +75,23 @@ const PROJECTS: ProjectSeed[] = LIVE ? LIVE_PROJECTS : MIXED_PROJECTS;
 
 // ---- artifacts ---------------------------------------------------------------------------------------------------------------------------------------------
 
-type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing" };
-const ACTION = { text: "copy", link: "open", file: "download", report: "read" } as const;
+type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing"; pageId?: string; superseded?: boolean };
+const ACTION = { text: "copy", link: "open", file: "download", report: "read", page: "open" } as const;
 const ART = (a: Omit<ArtifactSeed, "source">): ArtifactSeed => ({ source: "demo", ...a });
 
+/**
+ * `?wmpages=<box address>`: three versions of one page (Envie's onboarding mockup, v3 the newest and unopened), framed from `<address>/artifact-pages/<id>`. The check that drives it
+ * (scripts/visual/wm-pages-electron.cjs) serves the three documents at those addresses with the real page route. Not asked for: no page, and no other demo state moves.
+ */
+export const WM_PAGES = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmpages")) || "";
+export const DEMO_PAGE_IDS = { v1: "1".repeat(64), v2: "2".repeat(64), v3: "3".repeat(64) } as const;
+const PAGE_SEEDS: ArtifactSeed[] = WM_PAGES
+  ? (["v1", "v2", "v3"] as const).map((v, i) => ART({ id: `art_p${i + 1}`, project: "envie", kind: "page", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", model: MODEL.opus,
+      createdAt: [ago(26 * 60), ago(2 * 60), ago(25)][i], seen: v !== "v3", superseded: v !== "v3", pageId: DEMO_PAGE_IDS[v], size: 4_000 }))
+  : [];
+
 const ARTIFACT_SEEDS: ArtifactSeed[] = [
+  ...PAGE_SEEDS,
   ART({ id: "art_a1", project: "envie", kind: "text", title: "TestFlight “What to test” notes, build 0.9.14", preview: "What changed: Places now show “Closed” after Google's closing time…", itemId: "itm_212", number: 212, agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(17), seen: false,
     body: "What changed:\n• Places now show “Closed” after Google's closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”." }),
   ART({ id: "art_a2", project: "envie", kind: "file", title: "Instagram review templates", preview: "6 PNG · 2.4 MB", size: 2_400_000, agent: "product-designer", agentName: "Product designer", model: MODEL.astra, createdAt: ago(23 * 60 + 39), seen: false }),
@@ -101,7 +113,7 @@ const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
 const isReady = (a: ArtifactSeed) => !LIVE && WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
-  const { seen: _seen, body: _body, availability: _availability, ...rest } = a;
+  const { seen: _seen, body: _body, availability: _availability, pageId: _pageId, superseded: _superseded, ...rest } = a;
   const st = readyState.get(a.id) ?? {};
   const seenAt = st.seenAt ?? (a.seen ? a.createdAt + MIN : undefined);
   return { ...rest, projectName: nameOf(a.project), action: ACTION[a.kind], ready: isReady(a), ...(seenAt ? { seenAt } : {}), ...(st.dismissedAt ? { dismissedAt: st.dismissedAt } : {}) };
@@ -340,7 +352,7 @@ const needsContext = async ({ key }: { key: string }): Promise<NeedsContext> => 
 };
 
 const artifactsReady = async (input?: { project?: string }): Promise<ArtifactsReady> => {
-  const all = ARTIFACT_SEEDS.filter(isReady);
+  const all = ARTIFACT_SEEDS.filter((a) => !a.superseded).filter(isReady);
   const rows = newest(all.filter((a) => !input?.project || a.project === input.project)).map(rowOf);
   return { rows, counts: { byProject: count(all, (a) => a.project), total: all.length } };
 };
@@ -349,7 +361,7 @@ const artifactsAll = async (input?: ArtifactsAllInput): Promise<ArtifactsAll> =>
   const projects = input?.projects?.length ? new Set(input.projects) : null;
   const kinds = input?.kinds?.length ? new Set<string>(input.kinds) : null;
   const limit = Math.min(Math.max(input?.limit ?? 50, 1), 100);
-  const sorted = newest(ARTIFACT_SEEDS);
+  const sorted = newest(ARTIFACT_SEEDS.filter((a) => !a.superseded));
   const edge = input?.before ? Number(input.before.split(":")[0]) : Infinity;
   const rows = sorted.filter((a) => (!projects || projects.has(a.project)) && (!kinds || kinds.has(a.kind)) && a.createdAt < edge);
   const page = rows.slice(0, limit);
@@ -360,11 +372,34 @@ const artifactsAll = async (input?: ArtifactsAllInput): Promise<ArtifactsAll> =>
   };
 };
 
+/** A page's address and its versions (every seed with the same title, oldest first = v1). */
+function pageOf(a: ArtifactSeed): ArtifactPage {
+  const line = ARTIFACT_SEEDS.filter((x) => x.kind === "page" && x.title === a.title).sort((x, y) => x.createdAt - y.createdAt);
+  const versions = line.map((x, i) => ({ id: x.id, version: i + 1, createdAt: x.createdAt })).reverse();
+  return { url: `${WM_PAGES}/artifact-pages/${a.pageId}`, version: versions.find((v) => v.id === a.id)?.version ?? 1, latestId: versions[0].id, versions, feedback: [{ id: "headline", ask: "Does this say what Envie does?" }] };
+}
+/** What the demo does with a page's Share and feedback: nothing leaves the page; the answers are the box's shapes. */
+const demoPageWrites: Pick<Api, "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback"> = {
+  artifactsSharePage: async ({ id }): Promise<ArtifactPageShare> => {
+    if (bySeed.get(id)?.kind !== "page") throw new Error("This artifact is not a page");
+    return { ok: true, url: "https://demo.example/pages/share-0123456789abcdef", expiresAt: nowMs() + 7 * 24 * HOUR };
+  },
+  artifactsFeedbackTarget: async ({ id }): Promise<ArtifactFeedbackTarget> => {
+    if (bySeed.get(id)?.kind !== "page") throw new Error("Only a page takes feedback.");
+    return { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
+  },
+  artifactsSendFeedback: async ({ id, text }): Promise<ArtifactFeedbackSent> => {
+    if (bySeed.get(id)?.kind !== "page" || !text.trim()) throw new Error("Write something to send.");
+    return { ok: true, delivery: "continue", agent: "product-designer", agentName: "Product designer", number: 212 };
+  },
+};
+
 const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }): Promise<ArtifactGet> => {
   const a = bySeed.get(id);
   if (!a) throw new Error("Artifact not found");
   if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
   return {
+    ...(a.kind === "page" ? { page: pageOf(a) } : {}),
     row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null,
     ...(a.kind === "file" ? (() => { const name = a.title.replace(/[^\w.-]+/g, "-").toLowerCase() + ".zip"; return { file: { sessionId: "ses_demo_envie", name, mime: "application/zip", path: `/home/demo/.manta-outbox/ses_demo_envie/${name}` } }; })() : {}),
   };
@@ -380,10 +415,11 @@ const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => 
   return { ok: true, row: rowOf(a) };
 };
 
-export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
+export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
   workCounts, workHome, workProject, workActivity, workItem, workLooked, needsContext, artifactsReady, artifactsAll, artifactsGet,
   artifactsSeen: async ({ id }) => write(id, { seenAt: nowMs() }),
   artifactsDismiss: async ({ id }) => write(id, { dismissedAt: nowMs() }),
+  ...demoPageWrites,
   onWorkChanged: subscribe(workHeard), onArtifactsChanged: subscribe(artifactsHeard), onNeedsContext: subscribe(contextHeard),
 };
 

@@ -49,6 +49,9 @@ describe("the work-modes channels", () => {
     ["artifactsGet", () => httpApi.artifactsGet({ id: "art_1", markSeen: true }), "artifacts:get", [{ id: "art_1", markSeen: true }]],
     ["artifactsSeen", () => httpApi.artifactsSeen({ id: "art_1" }), "artifacts:seen", [{ id: "art_1" }]],
     ["artifactsDismiss", () => httpApi.artifactsDismiss({ id: "art_1" }), "artifacts:dismiss", [{ id: "art_1" }]],
+    ["artifactsSharePage", () => httpApi.artifactsSharePage({ id: "art_1" }), "artifacts:share-page", [{ id: "art_1" }]],
+    ["artifactsFeedbackTarget", () => httpApi.artifactsFeedbackTarget({ id: "art_1" }), "artifacts:feedback-target", [{ id: "art_1" }]],
+    ["artifactsSendFeedback", () => httpApi.artifactsSendFeedback({ id: "art_1", text: "hi", messageId: "msg_a" }), "artifacts:send-feedback", [{ id: "art_1", text: "hi", messageId: "msg_a" }]],
   ];
   for (const [name, call, channel, args] of cases) {
     it(`${name} is one call to ${channel}`, async () => {

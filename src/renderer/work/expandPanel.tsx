@@ -10,9 +10,9 @@ import { useCallback, useLayoutEffect, useState } from "react";
 const expandedKinds = new Map<string, boolean>();
 export const resetExpandedPanels = (): void => expandedKinds.clear();
 
-/** Whether panels of `kind` are expanded, and the way to change it (kept for the session). */
-export function useExpandedKind(kind: string): [boolean, (on: boolean) => void] {
-  const [expanded, setNow] = useState(() => expandedKinds.get(kind) ?? false);
+/** Whether panels of `kind` are expanded, and the way to change it (kept for the session). `initially`: what a kind nobody has changed yet is (a page opens expanded). */
+export function useExpandedKind(kind: string, initially = false): [boolean, (on: boolean) => void] {
+  const [expanded, setNow] = useState(() => expandedKinds.get(kind) ?? initially);
   const set = useCallback(
     (on: boolean) => {
       expandedKinds.set(kind, on);

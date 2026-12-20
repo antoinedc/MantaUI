@@ -15,14 +15,14 @@ import { dispatch } from "../rpc.mjs";
 
 const T0 = 1_800_000_000_000;
 
-function world({ rowOver = {}, hasFile = true } = {}) {
+function world({ rowOver = {} } = {}) {
   const fx = openFixture({ now: () => T0 });
   const dir = mkdtempSync(join(tmpdir(), "page-tools-"));
   const store = createPageStore({ dir });
   const pageId = genPageId();
   const book = createArtifactBook({ handle: fx.handle, now: () => T0, warn: () => {}, hasPage: (id) => store.has(id) });
   const row = book.record(input({ kind: "page", source: "deliver", title: "Onboarding", payload: { pageId, feedback: [] }, agent: "product-designer", agentName: "Product designer", ...rowOver })).row;
-  return { fx, dir, store, pageId, book, row, ready: async () => { if (hasFile) await store.write(pageId, "<html><body>the page</body></html>"); }, close: () => { fx.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { fx, dir, store, pageId, book, row, ready: async () => { await store.write(pageId, "<html><body>the page</body></html>"); }, close: () => { fx.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 // ---- Share ------------------------------------------------------------------------------------------------------------------------------------------
@@ -60,7 +60,7 @@ test("Share through the real hosted pages: the page is served at /pages/<sub> wi
 });
 
 test("Share says why when it can't: a box with no public address (the hosted pages' own sentence), a page whose file is gone, an artifact that is not a page", async () => {
-  const w = world({ hasFile: false });
+  const w = world();
   try {
     const share = createPageShare({ book: w.book, store: w.store, baseUrl: () => "" });
     await assert.rejects(share({ id: w.row.id }), (e) => e instanceof ArtifactError && e.rpcStatus === 404 && /isn’t there any more/.test(e.message));

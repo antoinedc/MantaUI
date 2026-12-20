@@ -110,7 +110,7 @@ export type ActivityRow = {
 export type WorkActivityInput = { project: string; after?: number; before?: number; cursor?: string | null; limit?: number };
 export type WorkActivity = { rows: ActivityRow[]; nextCursor: string | null };
 
-export type ArtifactKind = "text" | "link" | "file" | "report";
+export type ArtifactKind = "text" | "link" | "file" | "report" | "page";
 export type ArtifactAction = "copy" | "open" | "download" | "read";
 
 export type ArtifactRow = {
@@ -178,6 +178,18 @@ export type ContextBlock<T = ArtifactContextText | QuestionContextText> = {
   stale: boolean;
 };
 
+/**
+ * `page`: an HTML page artifact (only on a `page` row). `url` is what the frame loads (null when the box has no published address); `version` counts from 1 (the oldest); `versions` lists every
+ * version of the same title, newest first, each readable with `artifacts:get {id}`; `latestId` is the newest. `feedback` are the spots the agent marked (`data-feedback`), read when the page was stored.
+ */
+export type ArtifactPage = {
+  url: string | null;
+  version: number;
+  latestId: string;
+  versions: Array<{ id: string; version: number; createdAt: number }>;
+  feedback: Array<{ id: string; ask?: string }>;
+};
+
 /** `file`: a file artifact (only on a `file` row). `path` is the box path the download route serves (`/api/download?path=`), from the box's own record; null when the record has none. */
 export type ArtifactGet = {
   row: ArtifactRow;
@@ -185,7 +197,22 @@ export type ArtifactGet = {
   context: ContextBlock<ArtifactContextText> | null;
   availability: ArtifactAvailability;
   file?: { sessionId: string | null; name: string | null; mime: string | null; path: string | null };
+  page?: ArtifactPage;
 };
+
+/** `artifacts:share-page`: a public copy of the page version, on the hosted pages, with the time it stops working. */
+export type ArtifactPageShare = { ok: boolean; url: string; expiresAt: number | null };
+
+/**
+ * `artifacts:feedback-target`: where the person's note about a page goes. `task`: the task that made it (`running`: it is steered into the turn, else a new round starts); `project`: a routine's page, the
+ * project's chat; `chat`: a conversation (`sessionId`). `agent` / `agentName` / `number` say who and which task, when known.
+ */
+export type ArtifactFeedbackTarget = { to: "task"; running: boolean; agent: string | null; agentName: string | null; number: number | null; project: string }
+  | { to: "project"; agent: string | null; agentName: string | null; number: number | null; project: string }
+  | { to: "chat"; sessionId: string; agent: string | null; agentName: string | null; number: number | null; project: string };
+
+/** `artifacts:send-feedback` (a task's page): `delivery` is what the box did with the words. */
+export type ArtifactFeedbackSent = { ok: boolean; delivery: "steer" | "continue" | "continue-pending"; agent: string | null; agentName: string | null; number: number | null };
 
 /** `artifacts:seen` / `artifacts:dismiss`. */
 export type ArtifactWrite = { ok: boolean; row: ArtifactRow };

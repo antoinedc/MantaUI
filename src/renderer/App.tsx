@@ -71,6 +71,7 @@ import { runLeave } from "./shell/leaveGuard";
 import { keepWmView, useWmProject } from "./shell/useWmProject";
 import { Overview } from "./work/Overview";
 import { ArtifactPanels } from "./work/ArtifactPanels";
+import { PagePanel } from "./work/PagePanel";
 import { DecisionContextPanel } from "./work/DecisionContextPanel";
 import { AgentSessionView } from "./work/AgentSessionView";
 import { SessionsTab } from "./work/SessionsTab";
@@ -2544,6 +2545,7 @@ function Shell() {
       {/* The job panel: a chip in the conversation whose run is no task's opens it (work/jobPanelStore). */}
       <JobPanel />
       <ArtifactPanels onShowWhere={wmProject.showWhere} />
+      <PagePanel />
       <DecisionContextPanel />
       {/* BET-659: the Artifacts panel — a fixed-width sibling of <main>, so a
           chat pane is required for it to show (there's no panel to open in a
