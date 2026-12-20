@@ -13,6 +13,7 @@ import {
   type InstallerStageSnapshotRow,
   type OpenFileResult,
 } from "../shared/types.js";
+import { installPageLinkReporter } from "./pageLinkReporter.js";
 import type { ClaimOutcome } from "../shared/claim.mjs";
 import type { UnpairOutcome } from "../shared/unpair.mjs";
 import type { PreflightResult } from "../main/installer/preflight.js";
@@ -304,4 +305,6 @@ const api = {
 // "Cannot assign to read only property 'api'" if `api` is the contextBridge
 // property. So we bridge under `__mantaPreload` (immutable, always the genuine
 // Electron preload) and let main.tsx define a writable `window.api` from it.
-contextBridge.exposeInMainWorld("__mantaPreload", api);
+// The preload also runs in the sub-frames of the window (pages and widgets, `nodeIntegrationInSubFrames`), where it exposes NOTHING (their scripts must never see this bridge) and only reports a person's click on a link.
+if (process.isMainFrame) contextBridge.exposeInMainWorld("__mantaPreload", api);
+else installPageLinkReporter();

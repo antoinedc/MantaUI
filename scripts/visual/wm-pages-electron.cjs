@@ -65,7 +65,7 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
 const watchdog = setTimeout(() => { process.stdout.write("[wm-pages-electron] FAIL  watchdog: the run took more than 200 s\n"); app.exit(1); }, 200_000);
 app.whenReady().then(async () => {
   const { createPageStore, createPageView } = bundle(path.join(ROOT, "src/server/work/pageStore.mjs"), "box");
-  const { installFrameNavigationGuard, installLinkGate, openPageLinkChecked } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
+  const { installFrameNavigationGuard, createLinkGate, isTrustedPageFrame, openPageLinkChecked } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
   const { WIDGET_CSP } = bundle(path.join(ROOT, "src/server/widgets.mjs"), "csp");
 
   // ---- the box: the real page route on HTTPS ----
@@ -99,15 +99,18 @@ app.whenReady().then(async () => {
   for (const scheme of ["light", "dark"]) {
     nativeTheme.themeSource = scheme;
     hits.beacon.length = 0;
-    // the desktop's own bridge: the REAL preload the app ships (`openPageLink` among its methods); the main process answers it with the real gate (windowSecurity.ts) and "opens" into `systemOpened` instead of the OS
-    const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true, preload: path.join(ROOT, "out/preload/index.mjs") } });
+    // the desktop's own bridge: the REAL preload the app ships (in the page's frame too: `nodeIntegrationInSubFrames`, where it only reports a trusted click on a link); the main process answers `openPageLink`
+    // with the real gate (windowSecurity.ts) and "opens" into `systemOpened` instead of the OS
+    const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true, nodeIntegrationInSubFrames: true, preload: path.join(ROOT, "out/preload/index.mjs") } });
     const wc = win.webContents;
     const systemOpened = [];
-    const gate = installLinkGate(wc);
+    const asked = [];
+    const gate = createLinkGate();
+    const trust = () => ({ boxOrigin: new URL(BASE).origin, appUrl: wc.getURL() });
+    ipcMain.removeAllListeners("pages:link-clicked");
+    ipcMain.on("pages:link-clicked", (e, href) => { if (e.sender === wc && typeof href === "string" && isTrustedPageFrame(e.senderFrame, trust())) gate.noteLinkClick(href); });
     ipcMain.removeHandler("pages:open-link");
-    ipcMain.handle("pages:open-link", (e, url) => (e.sender === wc ? openPageLinkChecked(gate, url, (href) => { systemOpened.push(href); return Promise.resolve(); }) : { opened: false }));
-    // the real main-process guard, plus a recorder of what it was asked and what it did
-    installFrameNavigationGuard(wc, () => ({ boxOrigin: new URL(BASE).origin, appUrl: wc.getURL() }));
+    ipcMain.handle("pages:open-link", async (e, url) => { const out = e.sender === wc && e.senderFrame === wc.mainFrame ? await openPageLinkChecked(gate, url, (href) => { systemOpened.push(href); return Promise.resolve(); }) : { opened: false }; asked.push({ url, ...out }); return out; });
     const navs = [];
     wc.on("will-frame-navigate", (e) => navs.push({ url: e.url, main: e.isMainFrame, prevented: e.defaultPrevented, frameUrl: e.frame ? e.frame.url : null }));
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmpages=${encodeURIComponent(BASE)}` });
@@ -156,22 +159,30 @@ app.whenReady().then(async () => {
       const off = inFrame ? await js(`(() => { const b = document.querySelector('dialog[data-testid="wm-artifact-page"] iframe').getBoundingClientRect(); return { x: b.left, y: b.top }; })()`) : { x: 0, y: 0 };
       return { x: Math.round(off.x + r.x), y: Math.round(off.y + r.y) };
     };
+    // Input goes through the browser's own input pipeline (DevTools `Input.dispatchMouseEvent`: routed to the frame under the pointer like a real mouse; `webContents.sendInputEvent` is not routed into
+    // a cross-process frame). The page's events are trusted (isTrusted) and the window sees `input-event` and `update-target-url` as it does for a person.
+    if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
+    const mouse = (type, x, y) => wc.debugger.sendCommand("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
     const realClick = async (selector, inFrame = true) => {
       const { x, y } = await centreOf(selector, inFrame);
-      wc.sendInputEvent({ type: "mouseMove", x, y });
-      await sleep(200);
-      wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
+      await mouse("mouseMoved", x, y);
+      await sleep(250);
+      await mouse("mousePressed", x, y);
       await sleep(50);
-      wc.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
+      await mouse("mouseReleased", x, y);
       await sleep(500);
     };
     // what a hostile page does: it says "open this" with no one having clicked (run in the frame WITH a user gesture, so the window's transient activation is on: the gate must not care)
     const forge = async (url) => { await frameOf().executeJavaScript(`parent.postMessage({ open: ${JSON.stringify(url)} }, "*")`, true); await sleep(500); };
-    const toastText = () => js("document.body.innerText");
     const frameUrlBefore = frameOf().url;
 
     await forge("https://evil.example/forged");
-    check(`${scheme}: a page that says "open this" with no click on a link opens nothing, even with the window's activation on, and the person is told`, systemOpened.length === 0 && /without a click on it/.test(await toastText()), JSON.stringify(systemOpened));
+    check(`${scheme}: a page that says "open this" with no click on a link opens nothing, even with the window's activation on (the request reached the main process and was refused)`, systemOpened.length === 0 && asked.length === 1 && asked[0].opened === false, JSON.stringify({ systemOpened, asked }));
+
+    // a script clicks the link (a.click(): isTrusted false) and the box's link script faithfully posts the open: no trusted click, no open
+    await frameOf().executeJavaScript(`document.getElementById("ext").click()`, true);
+    await sleep(500);
+    check(`${scheme}: a script's own a.click() on a link (untrusted) opens nothing`, systemOpened.length === 0 && asked.length === 2 && asked[1].opened === false && frameOf().url === frameUrlBefore, JSON.stringify({ systemOpened, asked }));
 
     await realClick("#ext");
     check(`${scheme}: a real click on a link reaches the system browser, once, and the frame did not navigate`, systemOpened.length === 1 && systemOpened[0] === "https://example.com/setup" && frameOf().url === frameUrlBefore, `${JSON.stringify(systemOpened)} frame ${frameOf().url === frameUrlBefore ? "unchanged" : frameOf().url}`);
@@ -201,8 +212,8 @@ app.whenReady().then(async () => {
     // Enter on a focused link: the keyboard path (information first: reports whether this Electron lets it through)
     await frameOf().executeJavaScript(`document.getElementById('ext').focus()`, true);
     await sleep(300);
-    wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
-    wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
+    await wc.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r" });
+    await wc.debugger.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
     await sleep(600);
     process.stdout.write(`[wm-pages-electron] ${scheme}: Enter on a focused link: system browser got ${JSON.stringify(systemOpened.slice(1))}\n`);
     check(`${scheme}: Enter on a focused link opens it`, systemOpened.length === 2 && systemOpened[1] === "https://example.com/setup", JSON.stringify(systemOpened));

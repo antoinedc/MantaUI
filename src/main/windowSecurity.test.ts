@@ -6,7 +6,7 @@ import {
   shouldAllowFrameNavigation,
   installFrameNavigationGuard,
   createLinkGate,
-  installLinkGate,
+  isTrustedPageFrame,
   openPageLinkChecked,
   type FrameInfo,
   type FrameTrust,
@@ -212,7 +212,7 @@ describe("installFrameNavigationGuard", () => {
   });
 });
 
-// A page can post any message whenever it likes; what the main process can trust is what the browser itself saw: a real mouse release or Enter, and the link under the pointer at that moment.
+// A page can post any message whenever it likes; what the main process can trust is a report from outside the page's realm: the preload's isolated world saw an `isTrusted` click on a link.
 describe("createLinkGate", () => {
   const LINK = "https://example.com/setup";
   const rig = () => {
@@ -223,99 +223,100 @@ describe("createLinkGate", () => {
 
   it("opens the link that was clicked, once", () => {
     const { gate } = rig();
-    gate.noteHover(LINK);
-    gate.noteClick();
+    gate.noteLinkClick(LINK);
     expect(gate.authorize(LINK)).toBe(true);
     expect(gate.authorize(LINK), "one click, one open").toBe(false);
   });
 
-  it("opens nothing for a page that was not clicked: no click, no link under the pointer", () => {
+  it("opens nothing for a page that was not clicked: no click report at all, whatever the page says", () => {
     const { gate } = rig();
     expect(gate.authorize(LINK)).toBe(false);
-    gate.noteHover(LINK);
-    expect(gate.authorize(LINK), "a hover is not a click").toBe(false);
+    expect(gate.authorize("https://evil.example/")).toBe(false);
   });
 
-  it("a click elsewhere in the app can't authorize an open: on a button or nothing (no link under the pointer), or on another link", () => {
+  it("a click on another link, or on something that is not a link (no report), can't authorize this one or any other address", () => {
     const { gate } = rig();
-    gate.noteHover("");
-    gate.noteClick();
+    gate.noteLinkClick("https://other.example/chat-link");
     expect(gate.authorize(LINK)).toBe(false);
-    gate.noteHover("https://other.example/chat-link");
-    gate.noteClick();
-    expect(gate.authorize(LINK), "the click was on another link").toBe(false);
-    expect(gate.authorize("https://evil.example/"), "and the page can't pick any other address").toBe(false);
-  });
-
-  it("moving the pointer onto a link AFTER an unrelated click does not give that click a link", () => {
-    const { gate } = rig();
-    gate.noteClick();
-    gate.noteHover(LINK);
-    expect(gate.authorize(LINK)).toBe(false);
+    expect(gate.authorize("https://evil.example/")).toBe(false);
+    expect(gate.authorize("https://other.example/chat-link"), "(the one that was clicked is still its own)").toBe(true);
   });
 
   it("a timer that fires after the click is too late; one inside the window is the click's own", () => {
     const early = rig();
-    early.gate.noteHover(LINK);
-    early.gate.noteClick();
+    early.gate.noteLinkClick(LINK);
     early.tick(1499);
     expect(early.gate.authorize(LINK)).toBe(true);
     const late = rig();
-    late.gate.noteHover(LINK);
-    late.gate.noteClick();
+    late.gate.noteLinkClick(LINK);
     late.tick(1501);
     expect(late.gate.authorize(LINK)).toBe(false);
   });
 
-  it("compares addresses as addresses (normalised), not as text; an unparseable one never matches", () => {
+  it("two quick clicks on two links are two opens, in either order; a second click on the same link is a second open", () => {
     const { gate } = rig();
-    gate.noteHover("https://EXAMPLE.com:443/setup");
-    gate.noteClick();
+    gate.noteLinkClick(LINK);
+    gate.noteLinkClick("https://example.com/other");
+    expect(gate.authorize("https://example.com/other")).toBe(true);
+    expect(gate.authorize(LINK)).toBe(true);
+    gate.noteLinkClick(LINK);
+    gate.noteLinkClick(LINK);
+    expect(gate.authorize(LINK)).toBe(true);
+    expect(gate.authorize(LINK)).toBe(true);
+    expect(gate.authorize(LINK)).toBe(false);
+  });
+
+  it("compares addresses as addresses (normalised), not as text; an unparseable one never matches and is never recorded", () => {
+    const { gate } = rig();
+    gate.noteLinkClick("https://EXAMPLE.com:443/setup");
     expect(gate.authorize("https://example.com/setup")).toBe(true);
-    gate.noteHover("not a url");
-    gate.noteClick();
+    gate.noteLinkClick("not a url");
     expect(gate.authorize("not a url")).toBe(false);
   });
 });
 
-describe("installLinkGate and openPageLinkChecked", () => {
-  const LINK = "https://example.com/setup";
-  const wire = () => {
-    const handlers: Record<string, (e: unknown, a: never) => void> = {};
-    const source = { on: (event: string, l: (e: unknown, a: never) => void) => void (handlers[event] = l) } as unknown as Parameters<typeof installLinkGate>[0];
-    const gate = installLinkGate(source, createLinkGate());
-    return { gate, hover: (u: string) => handlers["update-target-url"]({}, u as never), input: (type: string) => handlers["input-event"]({}, { type } as never), key: (type: string, key: string) => handlers["before-input-event"]({}, { type, key } as never) };
-  };
+describe("isTrustedPageFrame", () => {
+  it("only a page or widget frame of the box, directly under the app's own page, may report a click", () => {
+    const page = { url: PAGE, parent: { url: `${APP}?demo`, parent: null } };
+    expect(isTrustedPageFrame(page, TRUST)).toBe(true);
+    expect(isTrustedPageFrame({ ...page, url: `${BOX}/widgets/${ID}` }, TRUST)).toBe(true);
+    expect(isTrustedPageFrame({ ...page, url: "https://evil.example/artifact-pages/" + ID }, TRUST), "another origin").toBe(false);
+    expect(isTrustedPageFrame({ ...page, url: `${BOX}/rpc/x` }, TRUST), "the box's other routes").toBe(false);
+    expect(isTrustedPageFrame({ ...page, parent: { url: PAGE, parent: { url: APP, parent: null } } }, TRUST), "nested").toBe(false);
+    expect(isTrustedPageFrame({ ...page, parent: { url: "https://evil.example/", parent: null } }, TRUST), "another top page").toBe(false);
+    expect(isTrustedPageFrame({ ...page, parent: null }, TRUST), "the main frame itself").toBe(false);
+    expect(isTrustedPageFrame(page, { ...TRUST, boxOrigin: null })).toBe(false);
+    expect(isTrustedPageFrame(null, TRUST)).toBe(false);
+  });
+});
 
-  it("a real mouse release over a link, or Enter on a focused link, authorizes that link; a press, a move or another key does not", async () => {
-    const w = wire();
+describe("openPageLinkChecked", () => {
+  const LINK = "https://example.com/setup";
+
+  it("opens a link a trusted click was reported on, once, through the system browser", async () => {
+    const gate = createLinkGate();
     const open = vi.fn(async (_h: string) => {});
-    w.hover(LINK);
-    w.input("mouseDown"); w.input("mouseMove"); w.key("keyDown", "a"); w.key("keyUp", "Enter");
-    expect(await openPageLinkChecked(w.gate, LINK, open)).toEqual({ opened: false });
-    w.input("mouseUp");
-    expect(await openPageLinkChecked(w.gate, LINK, open)).toEqual({ opened: true });
+    expect(await openPageLinkChecked(gate, LINK, open)).toEqual({ opened: false });
+    gate.noteLinkClick(LINK);
+    expect(await openPageLinkChecked(gate, LINK, open)).toEqual({ opened: true });
     expect(open).toHaveBeenCalledExactlyOnceWith(LINK);
-    w.key("keyDown", "Enter");
-    expect(await openPageLinkChecked(w.gate, LINK, open)).toEqual({ opened: true });
+    expect(await openPageLinkChecked(gate, LINK, open)).toEqual({ opened: false });
   });
 
   it("opens only http(s): a mailto, a file or a script is refused even with a click on it, and nothing but a string is looked at", async () => {
-    const w = wire();
+    const gate = createLinkGate();
     const open = vi.fn(async (_h: string) => {});
     for (const bad of ["mailto:a@b.co", "file:///etc/passwd", "javascript:alert(1)", 5, null, { href: LINK }]) {
-      w.hover(typeof bad === "string" ? bad : "");
-      w.input("mouseUp");
-      expect(await openPageLinkChecked(w.gate, bad, open), String(bad)).toEqual({ opened: false });
+      if (typeof bad === "string") gate.noteLinkClick(bad);
+      expect(await openPageLinkChecked(gate, bad, open), String(bad)).toEqual({ opened: false });
     }
     expect(open).not.toHaveBeenCalled();
   });
 
   it("a failure of the OS open rejects (the caller says so), after the click is spent", async () => {
-    const w = wire();
-    w.hover(LINK);
-    w.input("mouseUp");
-    await expect(openPageLinkChecked(w.gate, LINK, async () => { throw new Error("no browser"); })).rejects.toThrow("no browser");
-    expect(await openPageLinkChecked(w.gate, LINK, async () => {})).toEqual({ opened: false });
+    const gate = createLinkGate();
+    gate.noteLinkClick(LINK);
+    await expect(openPageLinkChecked(gate, LINK, async () => { throw new Error("no browser"); })).rejects.toThrow("no browser");
+    expect(await openPageLinkChecked(gate, LINK, async () => {})).toEqual({ opened: false });
   });
 });
