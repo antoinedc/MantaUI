@@ -139,8 +139,10 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
             </button>
           </nav>,
         )}
-        <div className="wm-rr-col">
-          <ReadState loading={error == null} error={error} subject="this run’s report" onRetry={() => void load()} />
+        <div className="wm-scroll">
+          <div className="wm-rr-col">
+            <ReadState loading={error == null} error={error} subject="this run’s report" onRetry={() => void load()} />
+          </div>
         </div>
       </div>
     );
@@ -371,30 +373,32 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
           </div>
         </>,
       )}
-      <div className="wm-rr-head">
-        <div>
-          <div className="wm-rr-name">{routine.name}</div>
-          <div className="wm-rr-sub">
-            {inChat ? "Runs inside a chat" : cadenceWords(routine.cron)} · {projectLabel(routine)} · {tellsYou(routine.notify)}
+      <div className="wm-scroll">
+        <div className="wm-rr-head">
+          <div>
+            <div className="wm-rr-name">{routine.name}</div>
+            <div className="wm-rr-sub">
+              {inChat ? "Runs inside a chat" : cadenceWords(routine.cron)} · {projectLabel(routine)} · {tellsYou(routine.notify)}
+            </div>
+          </div>
+          <div className="wm-btns wm-rr-btns">
+            <ScheduleControls routine={routine} reload={load} onChanged={onChanged} onOpenSettings={onOpenSettings} />
           </div>
         </div>
-        <div className="wm-btns wm-rr-btns">
-          <ScheduleControls routine={routine} reload={load} onChanged={onChanged} onOpenSettings={onOpenSettings} />
+        <div className="wm-rr-col">
+          <article className="wm-card wm-rr-card" aria-labelledby="wm-rtitle" data-testid="wm-report" data-state={state}>
+            <div className="wm-rhd">
+              <StatusLogo state={logoOf(kind)} />
+              <span className="wm-rwhen">
+                Run #{run.seq} · {runWhen(run, now)}
+              </span>
+              <Pill tone={PILL_TONE[kind]} label={runLabel(run)} />
+            </div>
+            {reportBody(state)}
+          </article>
         </div>
+        {run.report && <RoutineComposerDock run={run} routine={routine} onSent={() => void load().then(() => alive.current && changed.current())} />}
       </div>
-      <div className="wm-rr-col">
-        <article className="wm-card wm-rr-card" aria-labelledby="wm-rtitle" data-testid="wm-report" data-state={state}>
-          <div className="wm-rhd">
-            <StatusLogo state={logoOf(kind)} />
-            <span className="wm-rwhen">
-              Run #{run.seq} · {runWhen(run, now)}
-            </span>
-            <Pill tone={PILL_TONE[kind]} label={runLabel(run)} />
-          </div>
-          {reportBody(state)}
-        </article>
-      </div>
-      {run.report && <RoutineComposerDock run={run} routine={routine} onSent={() => void load().then(() => alive.current && changed.current())} />}
     </div>
   );
 }

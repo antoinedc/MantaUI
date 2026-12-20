@@ -137,7 +137,9 @@ export function AgentProfile({
           <b aria-current="page">{name}</b>
         </nav>
       </div>
-      <div className="wm-page">{body}</div>
+      <div className="wm-scroll">
+        <div className="wm-page">{body}</div>
+      </div>
     </div>
   );
 
