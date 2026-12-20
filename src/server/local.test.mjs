@@ -591,9 +591,8 @@ test("gitRemoveWorktree: a dirty worktree is still refused as { removed:false, r
   assert.deepEqual(await gitRemoveWorktree({ path: "/wt", force: false }, { git }), { removed: false, reason: "dirty" });
 });
 
-test("worktree add / list / remove work against a real repository through gitRun (dirty refusal included)", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "manta-wt-"));
-  try {
+/** A real git repository at <dir>/repo on branch main with one commit (a.txt). */
+async function initRepoWithOneCommit(dir) {
     const repo = join(dir, "repo");
     await mkdir(repo);
     const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe" });
@@ -601,6 +600,13 @@ test("worktree add / list / remove work against a real repository through gitRun
     await writeFile(join(repo, "a.txt"), "a");
     sh("add", ".");
     sh("commit", "-m", "init");
+    return repo;
+}
+
+test("worktree add / list / remove work against a real repository through gitRun (dirty refusal included)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "manta-wt-"));
+  try {
+    const repo = await initRepoWithOneCommit(dir);
     const { path, branch } = await gitAddWorktree({ cwd: repo, name: "task" });
     assert.equal(branch, "task");
     assert.ok((await gitListWorktrees(repo)).some((w) => w.path === path));
@@ -616,13 +622,7 @@ test("worktree add / list / remove work against a real repository through gitRun
 test("worktree add under MANTA_WORKTREE_ROOT creates the missing root, lists it, and removes it again against a real repository", async () => {
   const dir = await mkdtemp(join(tmpdir(), "manta-wt-root-"));
   try {
-    const repo = join(dir, "repo");
-    await mkdir(repo);
-    const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe" });
-    sh("init", "-b", "main");
-    await writeFile(join(repo, "a.txt"), "a");
-    sh("add", ".");
-    sh("commit", "-m", "init");
+    const repo = await initRepoWithOneCommit(dir);
     const root = join(dir, "data", "worktrees"); // does not exist yet
     const { path, branch } = await gitAddWorktree({ cwd: repo, name: "task" }, { env: { MANTA_WORKTREE_ROOT: root } });
     assert.equal(path, join(root, "repo-task"));
