@@ -31,6 +31,7 @@ test("bootstrap: the same seed gives the same interval; an empty arm or an all-z
   const a = [3, 1, 4, 1, 5, 9, 2, 6];
   const b = [2, 7, 1, 8, 2, 8, 1, 8];
   assert.deepEqual(bootstrapRelativeDiff(a, b, { seed: 7 }), bootstrapRelativeDiff(a, b, { seed: 7 }));
+  assert.deepEqual(bootstrapRelativeDiff(a, b), bootstrapRelativeDiff(a, b), "with no seed given too: a report can be re-run and compared");
   assert.equal(bootstrapRelativeDiff([], b), null);
   assert.equal(bootstrapRelativeDiff(a, [0, 0]), null);
 });
