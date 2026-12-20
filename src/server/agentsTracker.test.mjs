@@ -556,19 +556,21 @@ test("the chat windows' pass with the one-read dep: 300 windows make no opencode
 });
 
 test("the chat windows' pass when the database read rejects: one warning per pass, then the per-window path as before (four at a time), with the same answers", async () => {
-  let world = null, live = 0, peak = 0, reads = 0;
+  let world = null;
   const warns = [];
+  const s = { reads: 0, live: 0, peak: 0 };
+  const lookUp = (sid) => (world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" });
   const oc = { readSession: async (sid) => {
-    reads += 1; live += 1; peak = Math.max(peak, live);
+    s.reads += 1; s.live += 1; s.peak = Math.max(s.peak, s.live);
     await new Promise((r) => setTimeout(r, 1));
-    live -= 1;
-    return world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" };
+    s.live -= 1;
+    return lookUp(sid);
   } };
   const readSessionRecords = async () => { throw Object.assign(new Error("no readable opencode.db"), { code: "no_db" }); };
   const got = await run(async (f) => { world = f.world; return chatWindowsScenario(f); }, { oc, extra: { readSessionRecords, log: { warn: (m) => warns.push(m) } } });
   assert.deepEqual(got, SCENARIO_ANSWERS);
-  assert.ok(reads >= 300, `each window was read through opencode (saw ${reads})`);
-  assert.ok(peak <= 4, `at most 4 reads in flight (saw ${peak})`);
+  assert.ok(s.reads >= 300, `each window was read through opencode (saw ${s.reads})`);
+  assert.ok(s.peak <= 4, `at most 4 reads in flight (saw ${s.peak})`);
   assert.equal(warns.filter((m) => m.includes("couldn't read the chat windows from opencode's database")).length, 2, "one warning per pass (the scenario makes two passes: its two fresh calls; the sidebar's call reuses the last)");
   assert.equal(warns[0], "[agents] couldn't read the chat windows from opencode's database (no_db): reading each session");
 });
