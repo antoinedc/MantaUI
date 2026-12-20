@@ -2398,6 +2398,7 @@ const knowledgeEngine = createKnowledgeEngine({
   }),
   getRepoAccess: knowledgeForge.getRepoAccess,
   hasForgeLogin: knowledgeForge.hasForgeLogin,
+  skipRepoGc: backoffWhileOcQueued("knowledge-repo-gc"),
   bandOf: createKnowledgeBandOf(describeModel),
   getPrices: backgroundPrices.get,
   fireNotify: (args) => push.fireNotify(args),
