@@ -5,18 +5,15 @@
 // losses break (system boundary or whole prefix), job-start reuse, OpenAI uncached input per model, job results and
 // tool outputs with their carry cost (written once, then read by every later request until a compaction), and the cache losses
 // counted per FIRST DIFFERING SECTION of the request (7., from the plugin's fingerprint log, default ~/.manta/request-fingerprints.jsonl).
-// Prices: Anthropic list prices per MTok [input, cache read, 5-minute write, output], checked 2026-12-10 against the
-// store's own per-request cost (least squares, exact). A 1-hour write is 2x input (1.6x the 5-minute write).
+// Prices and the carry function: carryCore.mjs.
 import { readFileSync } from "node:fs";
+import { PRICES, makeCarry } from "./carryCore.mjs";
 import { renderShellCapArms, splitByShellCapArm } from "./shellCapArms.mjs";
 import { attribute, causeOf, defaultFingerprintPaths, loadFingerprints, sectionOf, withEarlier } from "./fingerprint-join.mjs";
 
 const d = JSON.parse(readFileSync(process.argv[2] || "scan.json", "utf8"));
 const DAYS = (d.now - d.start) / 86400e3;
-const P = {
-  "claude-opus-5-5": [4, 0.2, 5, 20], "claude-opus-4-8": [5, 0.5, 6.25, 25], "claude-sonnet-5-5": [2, 0.1, 2.5, 10],
-  "claude-fable-5-2": [8, 0.2, 10, 40], "claude-haiku-5-5": [0.5, 0.05, 0.625, 2.5],
-};
+const P = PRICES;
 const TTL5 = 5 * 60e3, TTL60 = 60 * 60e3;
 const meta = (sid) => { try { return JSON.parse(d.sess[sid]?.meta || "{}"); } catch { return {}; } };
 function kindOf(sid) {
@@ -101,14 +98,7 @@ const om = {}; for (const r of reqs) if (r.prov === "openai") (om[r.model] ??= [
 for (const [m, a] of Object.entries(om)) console.log(`   ${m.padEnd(16)} ${String(a.length).padStart(6)} req  uncached p50 ${q(a.map((r) => r.in), 0.5)}  total uncached ${M(a.reduce((s, r) => s + r.in, 0))}  cached ${M(a.reduce((s, r) => s + r.rd, 0))}`);
 
 // 6. carry cost of injected content
-const byS = {}; for (const r of anth) (byS[r.s] ??= []).push(r);
-const compBy = {}; for (const c of d.comp) (compBy[c.s] ??= []).push(c.seq);
-function carry(s, seq, chars) {
-  const cut = Math.min(...(compBy[s] || []).filter((x) => x > seq), Infinity); const tok = chars / 4;
-  let usd = 0, firstHit = true;
-  for (const r of byS[s] || []) { if (r.seq <= seq || r.seq >= cut) continue; const p = P[r.model]; usd += tok * (firstHit ? p[2] : p[1]) / 1e6; firstHit = false; }
-  return usd;
-}
+const carry = makeCarry(anth, d.comp);
 const agg = {}; const add = (k, chars, usd) => { agg[k] ??= { n: 0, tok: 0, usd: 0 }; agg[k].n++; agg[k].tok += chars / 4; agg[k].usd += usd; };
 for (const x of d.synth) add(`job result (${x.src || "other"}) -> ${kindOf(x.s)}`, x.len, carry(x.s, x.seq, x.len));
 for (const t of d.tools) add(`tool ${t.name}`, t.out, carry(t.s, t.seq, t.out));
