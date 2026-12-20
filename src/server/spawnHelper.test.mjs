@@ -573,23 +573,25 @@ test("the server freezing for 3 s right after a call does not condemn a healthy 
   assert.equal(got.status.state, "ready");
 });
 
-// B2 owner review round 2, F2
-test("a child that takes longer than the kill grace to die is waited for, as a direct one is: the call ends with its real exit, after its cleanup", async (t) => {
-  const { cp, h } = await withHelper(t, { killGraceMs: 400 });
-  const dir = mkdtempSync(join(tmpdir(), "spawn-helper-lock-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const script = `touch ${dir}/lock; trap 'sleep 1.5; rm -f ${dir}/lock; exit 1' TERM; sleep 30 & wait`;
-  const outcome = (execFile) =>
-    new Promise((res) => {
-      const t0 = Date.now();
-      execFile("bash", ["-c", script], { timeout: 300 }, (e) => res({ code: e?.code, signal: e?.signal, killed: e?.killed, lockLeft: existsSync(`${dir}/lock`), waited: Date.now() - t0 > 1500 }));
-    });
-  const direct = await outcome(real.execFile);
-  const proxied = await outcome(cp.execFile);
-  assert.deepEqual(direct, { code: 1, signal: null, killed: true, lockLeft: false, waited: true });
-  assert.deepEqual(proxied, direct);
+// B2 owner review round 3, R3-1: a timeout ends the call as it does when the command is direct, even when a child of the command keeps
+// the output pipe open (ssh under a hung git ls-remote)
+test("a timed-out command that left a child running ends the call within the kill grace, not when the child ends", async (t) => {
+  const { cp, h } = await withHelper(t);
+  const t0 = Date.now();
+  const r = await new Promise((res) => cp.execFile("bash", ["-c", "sleep 20 & wait"], { timeout: 500 }, (e) => res({ signal: e?.signal, killed: e?.killed, ms: Date.now() - t0 })));
+  assert.deepEqual([r.signal, r.killed], ["SIGTERM", true]);
+  assert.ok(r.ms < 3000, `the call ended after ${r.ms} ms`);
   assert.equal(h.status().proxied, 1);
-  assert.equal(h.status().restarts, 0);
+  assert.equal(h.status().restarts, 0, "the helper is healthy: nothing was declared down");
+});
+
+// B2 owner review round 2, F2, settled at: a command slower than the grace to die is reported ended at the grace (round-2 behaviour)
+test("a command that takes longer than the kill grace to die ends the call at the grace, with the kill signal", async (t) => {
+  const { cp } = await withHelper(t, { killGraceMs: 400 });
+  const t0 = Date.now();
+  const r = await new Promise((res) => cp.execFile("bash", ["-c", "trap 'sleep 3; exit 1' TERM; sleep 30 & wait"], { timeout: 300 }, (e) => res({ signal: e?.signal, killed: e?.killed, ms: Date.now() - t0 })));
+  assert.deepEqual([r.signal, r.killed], ["SIGTERM", true]);
+  assert.ok(r.ms >= 600 && r.ms < 2500, `ended after ${r.ms} ms: at timeout + grace, not at the end of the 3 s cleanup`);
 });
 
 // B2 owner review, finding 4: a reader that stops reading holds the command back, as a pipe does, instead of filling both processes

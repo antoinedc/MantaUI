@@ -27,10 +27,11 @@
 // that signal) and restarts the helper with a growing delay while calls go direct.
 //
 // A HELPER THAT HANGS instead of dying is noticed: no confirmation of a start within `startDeadlineMs` (2 s) declares it down (it is
-// SIGKILLed and restarted), and a kill (a `timeout`, `maxBuffer`) the helper does not acknowledge within `killGraceMs` (2 s) ends the
-// call on the server side, with that signal. Both clocks start when the request is WRITTEN to the helper, not when the call is made: a
-// freeze of this process in between must not condemn a healthy helper. An acknowledged kill waits for the real exit, as a direct call
-// does, however long the child takes to die.
+// SIGKILLed and restarted), and a kill (a `timeout`, `maxBuffer`) not followed by the exit within `killGraceMs` (2 s) ends the call
+// on the server side, with that signal. That bounds the call as a direct one is bounded (a direct timeout ends when the command exits,
+// whatever a child of it still holds open); a command slower than that to die is reported ended while it still cleans up. Both clocks
+// start when the request is WRITTEN to the helper, not when the call is made: a freeze of this process in between must not condemn a
+// healthy helper.
 //
 // A CONNECTION THAT IS REFUSED delivered nothing, so that call is started directly, from inside the look-alike child. Only a request
 // that may have reached the helper and then lost it fails, with an 'error' event with code ESPAWNHELPER (a second start could run a
@@ -85,7 +86,6 @@ const T = {
   ERR: 0x52, // R  helper → client: stderr bytes
   EXIT: 0x58, // X  helper → client: JSON {code, signal}, after the child's streams closed
   FAIL: 0x46, // F  helper → client: JSON error fields
-  ACK: 0x41, // A  helper → client: a kill request was received (the exit follows when the child ends, however long that takes)
 };
 const MAX_FRAME = 256 * 1024 * 1024;
 const NONE = Buffer.alloc(0);
@@ -190,7 +190,6 @@ function runHelper(socketPath, ceilingMs, killDelayMs) {
         if (type === T.STDIN) entry.child.stdin?.write(payload);
         else if (type === T.STDIN_END) entry.child.stdin?.end();
         else if (type === T.KILL) {
-          writeFrame(sock, T.ACK);
           try {
             entry.child.kill(JSON.parse(payload.toString()).signal);
           } catch {
@@ -324,7 +323,6 @@ class ProxyChild extends EventEmitter {
     this._pre = [];
     this._direct = null; // the real child, when the connection was refused and this call started directly
     this._killSignal = null;
-    this._killAcked = false;
     this._unrefd = false;
     this.helper = null; // set by the installer: which helper this call went to
     this.stdin = plan.stdio[0]
@@ -379,7 +377,7 @@ class ProxyChild extends EventEmitter {
   }
 
   _armKillGrace() {
-    // the helper acknowledges a kill at once; an unanswered one means it is frozen, and a timeout or a kill must still end the call
+    // the exit must follow; if it does not, a timeout or a kill must still end the call
     this._graceTimer = this._clock(() => this._killNotAnswered(), this._hooks.killGraceMs);
   }
 
@@ -406,9 +404,6 @@ class ProxyChild extends EventEmitter {
       this.pid = JSON.parse(payload.toString()).pid;
       this._spawned = true;
       this.emit("spawn");
-    } else if (type === T.ACK) {
-      this._killAcked = true;
-      clearTimeout(this._graceTimer);
     } else if (type === T.FAIL) {
       clearTimeout(this._startTimer);
       const f = JSON.parse(payload.toString());
@@ -515,7 +510,7 @@ class ProxyChild extends EventEmitter {
   }
 
   _killNotAnswered() {
-    if (this._done || this._direct || this._killAcked) return;
+    if (this._done || this._direct) return;
     if (this._spawned && this.pid) {
       try {
         process.kill(this._plan.detached ? -this.pid : this.pid, this._killSignal); // what the helper was asked to do, done from here
