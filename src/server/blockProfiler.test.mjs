@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -123,4 +123,30 @@ test("capture() with the profiler switched off rejects with the reason instead o
   const mod = await import(MODULE);
   const stop = mod.startBlockProfiler({ env: { MANTA_BLOCK_PROFILER: "off" } });
   await assert.rejects(() => stop.capture({ seconds: 1, intervalUs: 1000 }), /off \(MANTA_BLOCK_PROFILER=off\)/);
+});
+
+test("capture() after the worker has crashed fails at once with the worker-stopped error instead of hanging", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "blockprofiler-dead-"));
+  const crash = join(dir, "crash.worker.mjs");
+  await writeFile(crash, `throw new Error("boom");\n`);
+  const mod = await import(MODULE);
+  const stop = mod.startBlockProfiler({ dir: join(dir, "profiles"), warn: () => {}, workerUrl: pathToFileURL(crash) });
+  await new Promise((r) => setTimeout(r, 1000)); // the worker has thrown and exited
+  const t0 = Date.now();
+  await assert.rejects(() => stop.capture({ seconds: 1, intervalUs: 1000 }), /the CPU profiler worker stopped/);
+  assert.ok(Date.now() - t0 < 1000, `rejected after ${Date.now() - t0} ms`);
+  stop();
+});
+
+test("capture() whose answer never comes fails at its length plus the margin instead of hanging", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "blockprofiler-mute-"));
+  const mute = join(dir, "mute.worker.mjs");
+  await writeFile(mute, `setInterval(() => {}, 1000);\n`);
+  const mod = await import(MODULE);
+  const stop = mod.startBlockProfiler({ dir: join(dir, "profiles"), warn: () => {}, workerUrl: pathToFileURL(mute), captureMarginMs: 200 });
+  const t0 = Date.now();
+  await assert.rejects(() => stop.capture({ seconds: 1, intervalUs: 1000 }), /did not answer within 1s \+ 0\.2s/);
+  const took = Date.now() - t0;
+  assert.ok(took >= 1100 && took < 3000, `rejected after ${took} ms`);
+  stop();
 });

@@ -16,13 +16,15 @@
 //
 // ON DEMAND. `startBlockProfiler(...).capture({seconds, intervalUs})` asks the worker (the owner of the one inspector session) for a profile
 // of the next `seconds`, whatever the main thread is doing: it resolves `{file, bytes, line}`, or `{busy: true, current}` while a freeze
-// or another capture is being profiled, and rejects when the worker cannot take it.
+// or another capture is being profiled, and rejects when the worker cannot take it, has stopped, or has not answered
+// within the capture's length + 60 s.
 
 import { Worker } from "node:worker_threads";
 import { START_AFTER_MS } from "./blockWatchdog.mjs";
 import { DEFAULT_LIMITS, resolveProfileDir } from "./cpuProfile.mjs";
 
 export const BLOCK_THRESHOLD_MS = 2000;
+export const CAPTURE_MARGIN_MS = 60_000; // a capture's deadline is its length plus this: a lost answer can never hang the request
 const WORKER_URL = new URL("./blockWatchdog.worker.mjs", import.meta.url);
 
 /**
@@ -42,13 +44,16 @@ export function startBlockProfiler({
   samplingIntervalUs = 2000,
   limits = {},
   workerUrl = WORKER_URL,
+  captureMarginMs = CAPTURE_MARGIN_MS,
 } = {}) {
   const unavailable = (why) => Object.assign(() => {}, { capture: () => Promise.reject(new Error(`the CPU profiler is ${why}`)) });
   if (String(env?.MANTA_BLOCK_PROFILER ?? "").toLowerCase() === "off") return unavailable("off (MANTA_BLOCK_PROFILER=off)");
   let worker;
   let timer;
+  let workerGone = false;
   const captures = new Map();
   let nextCaptureId = 1;
+  const WORKER_STOPPED = "the CPU profiler worker stopped";
   const rejectCaptures = (why) => {
     for (const c of captures.values()) c.reject(new Error(why));
     captures.clear();
@@ -59,7 +64,7 @@ export function startBlockProfiler({
     Atomics.store(beat, 0, process.hrtime.bigint());
     worker = new Worker(workerUrl, {
       workerData: { beat: sab, dir, thresholdMs, startAfterMs, pollMs, maxWindowMs, samplingIntervalUs, limits: { ...DEFAULT_LIMITS, ...limits } },
-      resourceLimits: { maxOldGenerationSizeMb: 512 }, // a capture of 300 s at 250 µs is ~1.2M samples: the profile is parsed in this thread; the limit is a cap, not a reservation
+      resourceLimits: { maxOldGenerationSizeMb: 512 }, // the profile is parsed in this thread. Measured: a 300 s capture at 250 µs is ~0.87M samples and an 8–9 MB file, which fit in 128 MB; 512 leaves ~10× headroom for a bigger prod code base. It is a cap, not a reservation
       execArgv: [], // the watchdog needs none of the main thread's flags (an inherited one the worker does not accept would stop it at start)
     });
     worker.unref();
@@ -77,10 +82,14 @@ export function startBlockProfiler({
       }
     });
     worker.on("error", (e) => {
+      workerGone = true;
       clearInterval(timer);
       warn(`[cpu-profile] watchdog stopped: ${e?.message ?? e}`);
     });
-    worker.on("exit", () => rejectCaptures("the CPU profiler worker stopped"));
+    worker.on("exit", () => {
+      workerGone = true;
+      rejectCaptures(WORKER_STOPPED);
+    });
     timer = setInterval(() => Atomics.store(beat, 0, process.hrtime.bigint()), heartbeatMs);
     timer.unref();
   } catch (e) {
@@ -95,8 +104,18 @@ export function startBlockProfiler({
   };
   const capture = ({ seconds, intervalUs }) =>
     new Promise((resolve, reject) => {
+      if (workerGone) return reject(new Error(WORKER_STOPPED));
       const id = nextCaptureId++;
-      captures.set(id, { resolve, reject });
+      const deadline = setTimeout(() => {
+        captures.delete(id);
+        reject(new Error(`the CPU profiler did not answer within ${seconds}s + ${captureMarginMs / 1000}s`));
+      }, seconds * 1000 + captureMarginMs);
+      deadline.unref();
+      const settle = (fn) => (v) => {
+        clearTimeout(deadline);
+        fn(v);
+      };
+      captures.set(id, { resolve: settle(resolve), reject: settle(reject) });
       worker.postMessage({ type: "capture", id, seconds, intervalUs });
     });
   return Object.assign(stop, { capture });
