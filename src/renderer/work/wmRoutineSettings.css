@@ -1,0 +1,116 @@
+/* A routine's settings page (work modes; mockup `docs/superpowers/specs/work-modes/routines/settings.html`). Only `wm-` classes of work/RoutineSettingsPage.tsx and work/ConfirmDialog.tsx, so nothing here matches anywhere else.
+   The page, card, switch, button, crumb and top-bar recipes are those of wmShell.css, wmTeam.css, wmSchedules.css and wmRoutineReport.css; this file adds the form. Tokens as in wmProject.css. */
+
+.wm-screen[data-screen="wm-routine-settings"] { display: flex; flex-direction: column; }
+.wm-rs > .wm-top { flex: none; }
+.wm-fpage { box-sizing: border-box; flex: 1 0 auto; width: 100%; max-width: 760px; margin: 0 auto; padding: 30px 32px 40px; }
+.wm-fhead { margin-bottom: 26px; }
+.wm-fhead h1 { margin: 0; font: 620 24px/1.2 var(--font-sans); letter-spacing: -0.018em; }
+.wm-fhead h1:focus { outline: none; }
+.wm-fhead .wm-lede { margin-top: 6px; font-size: 14px; }
+.wm-rs .wm-sec { margin: 0 0 30px; }
+.wm-rs .wm-sec-del { margin-top: 44px; }
+
+/* a field: a row of a card (the hairlines between rows are the rows' own top borders) */
+.wm-fld { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 16px 18px; border: 0; border-top: 1px solid var(--border-subtle); }
+.wm-card > .wm-fld:first-child, .wm-card > .wm-srowf:first-child { border-top: 0; }
+.wm-fld > .wm-lab, .wm-fld > legend, .wm-lrow > .wm-lab { display: flex; align-items: center; gap: 2px; padding: 0; font: 550 13.5px/1.4 var(--font-sans); color: var(--tx1); }
+.wm-fld > legend { float: left; width: 100%; margin-bottom: 6px; }
+.wm-fld > legend + * { clear: both; }
+.wm-lrow { display: flex; gap: 8px; align-items: center; }
+.wm-count { margin-left: auto; font-size: 12px; color: var(--tx3); }
+.wm-help { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--tx3); }
+.wm-help b { color: var(--tx2); font-weight: 550; }
+.wm-help code, .wm-ferr code { font: 12.5px var(--font-mono); }
+.wm-ferr { margin: 0; color: var(--danger); font-size: 12.5px; }
+
+.wm-ta {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 7lh;
+  max-height: 26lh;
+  padding: 10px 12px;
+  border: 1px solid var(--line2);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--tx1);
+  font: 14px/1.55 var(--font-sans);
+  resize: vertical;
+  field-sizing: content; /* grows with what is typed between the two limits above (Chromium 123+; elsewhere it is the plain box) */
+}
+.wm-ta.wm-mono { min-height: 9lh; font: 12.5px/1.6 var(--font-mono); }
+.wm-ta:focus-visible, .wm-inp:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
+.wm-ta[aria-invalid="true"], .wm-inp[aria-invalid="true"] { border-color: var(--danger); }
+.wm-ta:disabled, .wm-inp:disabled { opacity: 0.7; }
+.wm-inp { box-sizing: border-box; min-height: 34px; padding: 5px 10px; border: 1px solid var(--line2); border-radius: 8px; background: var(--card); color: var(--tx1); font: inherit; }
+.wm-inp-wide { width: min(320px, 100%); }
+.wm-inp-dom { width: 70px; }
+.wm-inp-cron { width: 220px; font-family: var(--font-mono); }
+
+/* the radios of a group: bordered cards in two columns; the checked one is the accent's */
+.wm-rs-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.wm-rs-opt { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 1px 9px; align-items: start; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--card); cursor: pointer; }
+.wm-rs-opt:hover { border-color: var(--line2); }
+.wm-rs-opt:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent-bg) 55%, var(--card)); }
+.wm-rs-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wm-rs-opt:has(input:disabled) { cursor: default; opacity: 0.7; }
+.wm-rs-opt input { margin: 3px 0 0; width: 15px; height: 15px; accent-color: var(--accent); }
+.wm-rs-opt b { font-weight: 550; font-size: 13.5px; }
+.wm-rs-opt small { grid-column: 2; color: var(--tx3); font-size: 12.5px; line-height: 1.4; }
+
+/* the repeat: a segmented control of radios (the inputs are visually hidden, never display: none) */
+.wm-vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.wm-segr { display: inline-flex; flex-wrap: wrap; gap: 2px; width: fit-content; padding: 2px; border-radius: 9px; background: var(--sunk); }
+.wm-segr label { position: relative; min-height: 24px; padding: 5px 12px; border-radius: 7px; color: var(--tx2); font-size: 13px; cursor: pointer; }
+.wm-segr label:has(input:checked) { background: var(--card); color: var(--tx1); font-weight: 550; box-shadow: 0 1px 2px rgb(16 40 80 / 0.12); }
+.wm-segr label:has(input:focus-visible) { outline: 2px solid var(--accent); }
+.wm-segr label:has(input:disabled) { cursor: default; opacity: 0.7; }
+.wm-subf { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 4px; color: var(--tx2); font-size: 13px; }
+.wm-subf label { display: flex; align-items: center; gap: 8px; }
+.wm-subf .wm-cronl { flex-direction: column; align-items: flex-start; gap: 4px; }
+
+/* a row with a control at its right (Status, Delete) */
+.wm-srowf { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; border-top: 1px solid var(--border-subtle); }
+.wm-srowf .wm-t1 { font-weight: 550; font-size: 13.5px; }
+.wm-srowf small { display: block; color: var(--tx3); font-size: 12.5px; }
+.wm-rs .wm-sec > .wm-help { margin-top: 6px; }
+.wm-btn.wm-btn-del { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--line2)); }
+.wm-btn.wm-btn-del:hover { background: var(--danger-bg); }
+.wm-btn.wm-btn-danger-p { border-color: var(--danger); background: var(--danger); color: var(--on-accent); }
+.wm-model-btn { justify-content: space-between; width: min(320px, 100%); }
+.wm-model-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* a line above the form: it runs inside a chat, one of the team's, a run is going; or the box didn't answer */
+.wm-notice { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 22px; padding: 10px 12px; border-radius: 10px; background: var(--sunk); color: var(--tx2); font-size: 13px; }
+.wm-notice .wm-logo { margin-top: 3px; }
+.wm-notice b { color: var(--tx1); font-weight: 550; }
+.wm-notice .wm-btn { margin-left: 8px; }
+.wm-notice.wm-notice-bad { background: var(--danger-bg); color: var(--danger); }
+.wm-notice.wm-notice-bad b { color: inherit; }
+.wm-skel { display: grid; gap: 12px; }
+.wm-skel i { display: block; border-radius: 10px; background: var(--sunk); }
+
+/* the Save changes bar: sticky at the bottom of the page, there only while something is unsaved */
+.wm-savebar { position: sticky; bottom: 0; z-index: 4; padding: 12px 0 18px; background: linear-gradient(transparent, var(--canvas) 30%); }
+.wm-savebar-in { box-sizing: border-box; max-width: 760px; margin: 0 auto; padding: 0 32px; }
+.wm-savebar-box { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border: 1px solid var(--line2); border-radius: 12px; background: var(--card); box-shadow: 0 10px 30px -14px rgb(16 60 140 / 0.3); font-size: 13px; }
+.wm-savemsg { flex: 1; min-width: 0; color: var(--tx2); }
+.wm-savemsg.wm-bad { color: var(--danger); }
+
+/* the two questions: a native modal dialog */
+dialog.wm-confirm { box-sizing: border-box; width: min(440px, 92vw); padding: 22px 22px 18px; border: 1px solid var(--border-subtle); border-radius: 14px; background: var(--card); color: var(--tx1); box-shadow: 0 24px 60px -20px rgb(16 40 80 / 0.45); overscroll-behavior: contain; }
+dialog.wm-confirm::backdrop { background: rgb(13 20 35 / 0.32); overflow: hidden; overscroll-behavior: contain; }
+dialog.wm-confirm h1 { margin: 0 0 8px; font: 620 18px/1.3 var(--font-sans); }
+dialog.wm-confirm p { margin: 0 0 10px; font-size: 13.5px; color: var(--tx2); }
+dialog.wm-confirm p.wm-help { font-size: 12.5px; color: var(--tx3); }
+.wm-confirm-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+@media (max-width: 760px) {
+  .wm-rs-opts { grid-template-columns: 1fr; }
+  .wm-fpage { padding: 22px 16px 30px; }
+  .wm-savebar-in { padding: 0 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wm-rs * { transition: none; }
+}

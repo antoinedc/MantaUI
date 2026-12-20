@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RoutineRun } from "../../shared/routines";
 import { SCHEDULES_NOW as NOW, routine, run, schedulesFixture } from "./schedulesFixtures";
 import {
-  cadenceWords, changePrompt, dayLabel, effectiveFilter, filterRows, groupByProject, lastRunKind, logoOf, nextRunRow, outcomePhrase, projectChips, runRows, scheduleRow, scheduleRows, tellsYou,
+  cadenceWords, dayLabel, effectiveFilter, filterRows, groupByProject, lastRunKind, logoOf, nextRunRow, outcomePhrase, projectChips, runRows, scheduleRow, scheduleRows, tellsYou,
 } from "./schedulesView";
 
 const T = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
@@ -150,9 +150,6 @@ describe("the runs of one schedule", () => {
 });
 
 describe("words", () => {
-  it("Change it… types the mockup's sentence with the name in curly quotes", () => {
-    expect(changePrompt("Weekly check")).toBe("Change the schedule “Weekly check” to ");
-  });
   it("what each notify setting tells you", () => {
     expect(tellsYou("findings")).toBe("tells you only when something changed");
     expect(tellsYou("failures")).toBe("tells you only when a run fails");

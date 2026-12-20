@@ -48,6 +48,16 @@ describe("runLine", () => {
   it("a run still in line has no start", () => {
     expect(runLine(run({ status: "queued", startedAt: null, endedAt: null }), now)).toEqual(["Scheduled run", "waiting in line"]);
   });
+  it("names the model that ran it, after the tokens and before when you were told: the model text helper's words, never 'Auto'", () => {
+    const r = run({ startedAt: T(18, 9, 2), endedAt: T(18, 9, 2) + 13 * 60_000 + 41_000, tokens: 6_700_000, notifiedAt: T(18, 9, 16) });
+    expect(runLine(r, now, "Sonnet 5.5 (auto)")).toEqual(["Scheduled run", "started 9:02", "13m 41s", "6.7M tokens", "Sonnet 5.5 (auto)", "Notified you at 9:16"]);
+    expect(runLine(r, now, null)).toEqual(runLine(r, now));
+  });
+  it("a run that is going, or waiting for you, names its model too; one still in line has none yet", () => {
+    expect(runLine(run({ status: "running", trigger: "manual", startedAt: T(18, 10, 9), endedAt: null, tokens: null }), now, "Opus 5")).toEqual(["Manual run", "started 10:09", "running for 4m 00s", "Opus 5"]);
+    expect(runLine(run({ status: "needs_input", startedAt: T(17, 9, 2), endedAt: null, tokens: null }), now, "Opus 5")).toEqual(["Scheduled run", "started 9:02", "Opus 5"]);
+    expect(runLine(run({ status: "queued", startedAt: null, endedAt: null }), now, "Opus 5")).toEqual(["Scheduled run", "waiting in line"]);
+  });
 });
 
 describe("runWhen", () => {

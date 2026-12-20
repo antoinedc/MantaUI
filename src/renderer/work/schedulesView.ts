@@ -271,5 +271,4 @@ export function nextRunRow(routine: Routine, now: number, locale?: string): { wh
   return { when: `${dayLabel(routine.nextRunAt, now, "long", locale)} at ${clockHM(routine.nextRunAt)}` };
 }
 
-export const changePrompt = (name: string): string => `Change the schedule “${name}” to `;
 export const NEW_SCHEDULE_PROMPT = "Every Monday at 9, ";

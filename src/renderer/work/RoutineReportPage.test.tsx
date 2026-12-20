@@ -13,9 +13,10 @@ import { useStore } from "../store";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { domOf } from "./conversationTestSupport";
 
-const mocks = vi.hoisted(() => ({ answer: vi.fn<(action: unknown) => Promise<void>>(), typeIn: vi.fn<(lead: string, text: string) => Promise<void>>() }));
+const mocks = vi.hoisted(() => ({ answer: vi.fn<(action: unknown) => Promise<void>>(), models: { current: [] as Array<{ providerID: string; id: string; name: string }> } }));
 vi.mock("./openNeed", async (importOriginal) => ({ ...(await importOriginal<typeof import("./openNeed")>()), openNeedAction: mocks.answer }));
-vi.mock("./updateAgent", async (importOriginal) => ({ ...(await importOriginal<typeof import("./updateAgent")>()), openMantaWith: mocks.typeIn }));
+// the model catalogue is a module-level cache, so the first test to render decides it: a test that names models sets what it answers
+vi.mock("../modelCatalog", () => ({ useModelCatalog: () => ({ models: mocks.models.current, defaultModel: null }) }));
 
 import { RoutineReportPage } from "./RoutineReportPage";
 import { PULSE_BODY, PULSE_LONG_EXTRA, pulseRoutine, pulseRuns } from "./routineReportFixtures";
@@ -31,7 +32,7 @@ beforeEach(() => {
   mocks.answer.mockReset().mockResolvedValue(undefined);
   resetStore();
   resetPackageAgentsForTest();
-  mocks.typeIn.mockReset().mockResolvedValue(undefined);
+  mocks.models.current = [];
   useStore.setState({ appToasts: [] });
 });
 afterEach(() => {
@@ -59,6 +60,7 @@ async function open(runId = "pulse53", o: Opts = {}) {
   const onOpenSchedules = vi.fn();
   const onBackTo = vi.fn();
   const onChanged = vi.fn();
+  const onOpenSettings = vi.fn();
   const onShowWhere = vi.fn(() => Promise.resolve());
   const runs = RUNS();
   const at = runs.findIndex((r) => r.id === runId);
@@ -74,11 +76,11 @@ async function open(runId = "pulse53", o: Opts = {}) {
     { absent: o.absent ?? [] },
   );
   h = mount(
-    <RoutineReportPage runId={runId} backLabel="Home" onBackTo={onBackTo} onOpenSchedules={onOpenSchedules} onOpenSchedule={onOpenSchedule} onOpenRun={onOpenRun} onOpenSession={onOpenSession} onShowWhere={onShowWhere} onChanged={onChanged} />,
+    <RoutineReportPage runId={runId} backLabel="Home" onBackTo={onBackTo} onOpenSchedules={onOpenSchedules} onOpenSchedule={onOpenSchedule} onOpenSettings={onOpenSettings} onOpenRun={onOpenRun} onOpenSession={onOpenSession} onShowWhere={onShowWhere} onChanged={onChanged} />,
   );
   await h.flush();
   await h.flush();
-  return { api, run, routine, onOpenRun, onOpenSession, onOpenSchedule, onOpenSchedules, onBackTo, onChanged, onShowWhere };
+  return { api, run, routine, onOpenRun, onOpenSession, onOpenSchedule, onOpenSchedules, onOpenSettings, onBackTo, onChanged, onShowWhere };
 }
 
 describe("the report (run #53, findings)", () => {
@@ -94,6 +96,18 @@ describe("the report (run #53, findings)", () => {
   it("the run line: trigger, start, duration, tokens, and when you were told", async () => {
     await open();
     expect(q(".wm-rmeta")!.textContent).toBe("Scheduled run · started 9:02 · 13m 41s · 6.7M tokens · Notified you at 9:16");
+  });
+
+  it("names the model that ran it in the run line: the catalogue's name, '(auto)' when Auto chose it, nothing when the box doesn't know it", async () => {
+    mocks.models.current = [{ providerID: "anthropic", id: "sonnet-5-5", name: "Sonnet 5.5" }];
+    await open("pulse53", { run: { model: "anthropic/sonnet-5-5", modelAuto: true } });
+    expect(q(".wm-rmeta")!.textContent).toBe("Scheduled run · started 9:02 · 13m 41s · 6.7M tokens · Sonnet 5.5 (auto) · Notified you at 9:16");
+    h!.unmount();
+    await open("pulse53", { run: { model: "anthropic/sonnet-5-5", modelAuto: false } });
+    expect(q(".wm-rmeta")!.textContent).toContain("6.7M tokens · Sonnet 5.5 · Notified");
+    h!.unmount();
+    await open("pulse53");
+    expect(q(".wm-rmeta")!.textContent).not.toMatch(/Sonnet|Auto/i);
   });
 
   it("filed quietly when nobody was told", async () => {
@@ -281,7 +295,7 @@ describe("the top bar", () => {
     pinDemoClock(SCHEDULES_NOW);
     const run = byId("pulse53");
     installMockApi({ agentsList: () => Promise.resolve([LEAD]), routinesRunGet: () => Promise.resolve({ run, routine: pulseRoutine(), prevRunId: null, nextRunId: null }) });
-    h = mount(<RoutineReportPage runId="pulse53" onBackTo={() => {}} onOpenSchedules={() => {}} onOpenSchedule={() => {}} onOpenRun={() => {}} onOpenSession={() => {}} onChanged={() => {}} />);
+    h = mount(<RoutineReportPage runId="pulse53" onBackTo={() => {}} onOpenSchedules={() => {}} onOpenSchedule={() => {}} onOpenSettings={() => {}} onOpenRun={() => {}} onOpenSession={() => {}} onChanged={() => {}} />);
     await h.flush();
     await h.flush();
     expect(q(".wm-back")).toBeNull();
@@ -324,7 +338,7 @@ describe("the schedule's own controls, as on its page", () => {
     expect(m.api.calls.routinesRunNow).toEqual([["rondapuls"]]);
     expect(q('.wm-rr-btns [role="status"]')!.textContent).toBe("Queued: runs now");
     await press(button(/^Change it…/)!);
-    expect(mocks.typeIn).toHaveBeenCalledWith("manta", "Change the schedule “Daily ronda pulse” to ");
+    expect(m.onOpenSettings).toHaveBeenCalledTimes(1); // the routine's settings page, not Manta's conversation
   });
 
   it("the switch asks the box to pause it, and the page shows the box's answer", async () => {
@@ -360,7 +374,7 @@ describe("marked read when opened", () => {
     const get = vi.fn(() => Promise.resolve({ run, routine: pulseRoutine(), prevRunId: null, nextRunId: null }));
     let hint: () => void = () => {};
     installMockApi({ agentsList: () => Promise.resolve([LEAD]), routinesRunGet: get, onRoutinesUpdated: (cb: () => void) => ((hint = cb), () => {}) });
-    h = mount(<RoutineReportPage runId="pulse53" onBackTo={() => {}} onOpenSchedules={() => {}} onOpenSchedule={() => {}} onOpenRun={() => {}} onOpenSession={() => {}} onChanged={() => {}} />);
+    h = mount(<RoutineReportPage runId="pulse53" onBackTo={() => {}} onOpenSchedules={() => {}} onOpenSchedule={() => {}} onOpenSettings={() => {}} onOpenRun={() => {}} onOpenSession={() => {}} onChanged={() => {}} />);
     await act(async () => void (await vi.advanceTimersByTimeAsync(15 * 60_000)));
     expect(get).toHaveBeenCalledTimes(1);
     act(() => hint());

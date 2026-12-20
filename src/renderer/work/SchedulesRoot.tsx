@@ -4,6 +4,7 @@
 import type { RoutinesSummary } from "../../shared/routines";
 import type { WmView } from "../shell/wmView";
 import { RoutineReportPage } from "./RoutineReportPage";
+import { RoutineSettingsPage } from "./RoutineSettingsPage";
 import { SchedulePage } from "./SchedulePage";
 import { SchedulesPage } from "./SchedulesPage";
 
@@ -23,6 +24,24 @@ export function SchedulesRoot({ view, setView, summary, error, reload, onShowWhe
   if (view.page === "schedule") {
     // the way back (where the person came from) travels with the page: moving between the schedule and its runs keeps it
     const at = (run?: string): ScheduleView => ({ page: "schedule", id: view.id, ...(run ? { run } : {}), ...(view.back ? { back: view.back } : {}) });
+    // Change it…: the settings page of this routine, remembering the report it was opened from (its "← Report" goes back there)
+    const settings = (): ScheduleView => ({ ...at(view.run), settings: true });
+    if (view.settings) {
+      return (
+        <RoutineSettingsPage
+          key={view.id}
+          routineId={view.id}
+          backLabel={view.run ? "Report" : "Schedule"}
+          onBack={() => setView(at(view.run))}
+          onOpenSchedules={() => setView({ page: "schedules" })}
+          onOpenSchedule={() => setView(at())}
+          onDeleted={() => setView({ page: "schedules" })}
+          onChanged={() => void reload()}
+          onOpenMenu={onOpenMenu}
+          menuOpen={menuOpen}
+        />
+      );
+    }
     if (view.run) {
       return (
         <RoutineReportPage
@@ -32,6 +51,7 @@ export function SchedulesRoot({ view, setView, summary, error, reload, onShowWhe
           onBackTo={() => view.back && setView(view.back.view)}
           onOpenSchedules={() => setView({ page: "schedules" })}
           onOpenSchedule={() => setView(at())}
+          onOpenSettings={() => setView(settings())}
           onOpenRun={(run) => setView(at(run))}
           onOpenSession={(t) => setView({ page: "project", slug: t.slug, tab: "sessions", session: { kind: "agent", key: t.key, run: { sessionId: t.sessionId, title: t.title, back: { label: t.title, view } } } })}
           onShowWhere={onShowWhere}
@@ -41,7 +61,7 @@ export function SchedulesRoot({ view, setView, summary, error, reload, onShowWhe
         />
       );
     }
-    return <SchedulePage key={view.id} routineId={view.id} onBack={() => setView({ page: "schedules" })} onOpenRun={(run) => setView(at(run))} onChanged={() => void reload()} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
+    return <SchedulePage key={view.id} routineId={view.id} onBack={() => setView({ page: "schedules" })} onOpenRun={(run) => setView(at(run))} onOpenSettings={() => setView(settings())} onChanged={() => void reload()} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
   }
   return <SchedulesPage summary={summary} error={error} reload={reload} onOpen={(id) => setView({ page: "schedule", id })} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
 }

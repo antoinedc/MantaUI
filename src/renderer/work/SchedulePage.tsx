@@ -1,8 +1,8 @@
-// One schedule's page (UI build plan row 21; round 9 §2, mockup `#schedule`): its name, a line saying when it runs, for which project and what it tells you; the Active switch, **Change it…** (Manta's
-// conversation with "Change the schedule “…” to " typed, nothing sent) and **Run now**; the runs newest first, each with its outcome and what it found; and a reminder of what a run can produce.
+// One schedule's page (UI build plan row 21; round 9 §2, mockup `#schedule`): its name, a line saying when it runs, for which project and what it tells you; the Active switch, **Change it…** (the routine's
+// settings page) and **Run now**; the runs newest first, each with its outcome and what it found; and a reminder of what a run can produce.
 //
 // The read is `routines:get`, asked again on the box's `routines.updated` hint (no polling). A schedule that runs inside a chat has no switch of its own and no Run now (its page shows its frozen history).
-// The three controls are `ScheduleControls` (shared with the run's report page). A run row opens that run's report: the same page with the run selected (`RoutineReportPage`).
+// The three controls are `ScheduleControls` (shared with the run's report page; Change it… opens the routine's settings page). A run row opens that run's report: the same page with the run selected (`RoutineReportPage`).
 
 import { useCallback, useEffect, useState } from "react";
 import type { RoutineDetail } from "../../shared/routines";
@@ -22,9 +22,11 @@ const CAN_PRODUCE: ReadonlyArray<[string, string]> = [
   ["A failure", "Red on its row and the sidebar count, a ping if nothing picks it up within 10 minutes."],
 ];
 
-export function SchedulePage({ routineId, onBack, onOpenRun, onChanged, onOpenMenu, menuOpen = false }: {
+export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onChanged, onOpenMenu, menuOpen = false }: {
   routineId: string;
   onBack: () => void;
+  /** Change it…: this schedule's settings page. */
+  onOpenSettings: () => void;
   /** A run row: open that run's report. */
   onOpenRun: (runId: string) => void;
   /** Something the list and the sidebar's count should pick up. */
@@ -94,7 +96,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onChanged, onOpenMe
           {inChat ? "Runs inside a chat" : cadenceWords(routine.cron)} · {projectLabel(routine)} · {tellsYou(routine.notify)}
         </p>
         <div className="wm-btns wm-sched-btns">
-          <ScheduleControls routine={routine} reload={load} onChanged={onChanged} />
+          <ScheduleControls routine={routine} reload={load} onChanged={onChanged} onOpenSettings={onOpenSettings} />
         </div>
 
         <section className="wm-sec" aria-labelledby="wm-sched-runs-h">
