@@ -327,6 +327,34 @@ export interface InstallOptions {
   onSessionCreated?(data: any): void;
 }
 
+const STOPPED = Symbol("stopped");
+const STREAMS_KEY = Symbol.for("manta.event-streams");
+
+/**
+ * Each location boot subscribes to the plugin event stream and reads it forever; OpenCode gives a plugin no dispose hook, so a location it
+ * evicted can leave its reader (and the context, hooks and caches the reader's closures hold) running beside the next boot of the same folder.
+ * This registry is process-wide (on `globalThis`, so every fresh copy of this module sees it) and holds ONE weak entry per folder: a new setup
+ * for a folder stops the previous reader of that folder. Nothing here keeps a reader alive, and dead entries are dropped at each boot.
+ */
+export function takeOverEventStream(directory: string | undefined): { stopped: boolean; stopping: Promise<typeof STOPPED> } {
+  let stop!: () => void;
+  const consumer = {
+    stopped: false,
+    stopping: new Promise<typeof STOPPED>((resolve) => (stop = () => resolve(STOPPED))),
+    stop() {
+      consumer.stopped = true;
+      stop();
+    },
+  };
+  if (directory === undefined) return consumer; // a location-less context: nothing to take over from
+  const g = globalThis as any;
+  const readers: Map<string, WeakRef<{ stop(): void }>> = (g[STREAMS_KEY] ??= new Map());
+  for (const [dir, ref] of readers) if (!ref.deref()) readers.delete(dir);
+  readers.get(directory)?.deref()?.stop();
+  readers.set(directory, new WeakRef(consumer));
+  return consumer;
+}
+
 /** Wire the briefing into a plugin context: the two hooks + the session event stream. */
 export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps> = {}, options: InstallOptions = {}) {
   const learned = new Map<string, string>();
@@ -357,12 +385,18 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
   // The prefetch is an optimisation: without the stream the hook still fetches within its wait.
   const subscribe = ctx?.event?.subscribe;
   if (typeof subscribe === "function") {
+    const mine = ctx?.location?.directory;
+    const consumer = takeOverEventStream(typeof mine === "string" && mine !== "" ? mine : undefined);
     void (async () => {
+      let iterator: any;
       try {
         const stream = await subscribe.call(ctx.event);
         briefing.setEventsLive(true);
-        const mine = ctx?.location?.directory;
-        for await (const ev of stream) {
+        iterator = (stream[Symbol.asyncIterator] ?? stream[Symbol.iterator]).call(stream);
+        while (!consumer.stopped) {
+          const next = await Promise.race([iterator.next(), consumer.stopping]);
+          if (next === STOPPED || next.done) break;
+          const ev = next.value;
           try {
             options.onEvent?.(ev);
           } catch {
@@ -389,8 +423,15 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
       } catch {
         /* stream unavailable — fail open */
       }
-      // The stream ended or never came up: `session.compacted` can no longer be relied on.
+      // The stream ended, was replaced by a newer setup of this folder, or never came up: `session.compacted` can no longer be relied on.
       briefing.setEventsLive(false);
+      if (consumer.stopped) {
+        try {
+          await iterator?.return?.(); // the abandoned subscription is released, not left running beside its replacement
+        } catch (e) {
+          console.log(`[manta] event_stream_close_error ${JSON.stringify({ msg: String((e as any)?.message ?? e) })}`);
+        }
+      }
     })();
   }
   return briefing;
