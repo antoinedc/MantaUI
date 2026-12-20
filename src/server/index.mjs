@@ -4863,9 +4863,9 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Routines (AI tools: docs/opencode-plugins-v2/manta/tools/routines.ts) ----------
-  // POST   /api/routines/report   body {sessionID, outcome, title, summary, body?, memory?} → {ok}
-  // POST   /api/routines          body RoutineInput + {sessionID, directory?}      → {routine}
-  // GET    /api/routines          → {routines:[{id,name,cron,enabled,nextRunAt,lastRun}]}
+  // POST   /api/routines/report   body {sessionID, outcome, title, summary, body?, memory?, items?, escalate?} → {ok}
+  // POST   /api/routines          body RoutineInput (kind: "digest"|"watch") + {sessionID, directory?} → {routine}
+  // GET    /api/routines          → {routines:[{id,name,cron,enabled,kind,nextRunAt,lastRun}]}
   // PATCH  /api/routines/:id      body partial RoutineInput                       → {routine}
   // DELETE /api/routines/:id      → {deleted}
   // POST   /api/routines/:id/run  → {run, alreadyQueued}

@@ -4,6 +4,10 @@
 export type RoutineIcon = "calendar-clock" | "chart" | "bug" | "alert" | "package" | "book" | "tag" | "shield";
 export type RoutineAccess = "read" | "edit";
 export type RoutineNotify = "findings" | "always" | "failures" | "never";
+/** What a routine is for: a recurring report the user reads, or a check that informs a later decision (its runs reach Ready only on a threshold or a conclusion). */
+export type RoutineKind = "digest" | "watch";
+/** Why a watch run reaches the user: a limit it watches was crossed, or the watch reached its result. */
+export type RunEscalation = "threshold" | "conclusion";
 export type RoutineDestination =
   | { type: "new-session" }
   | { type: "session"; sessionID: string; followupId: string; enabledBeforeMove: boolean }; // moved into a chat (§8.2)
@@ -20,6 +24,8 @@ export interface Routine {
   model: { providerID: string; modelID: string; variant?: string } | null; // null = opencode default
   notify: RoutineNotify; // default "findings"
   rollUp: boolean; // default true: while the last report is unread, a run receives it and its report replaces it
+  /** The server always sends it; optional here so existing fixtures stay valid. "digest" (default, and what every older routine reads as) or "watch". The team's own refresh / check-up routines keep their own marker here. */
+  kind?: RoutineKind | "agent-refresh" | "fleet-checkup";
   enabled: boolean;
   destination: RoutineDestination; // default {type:"new-session"}
   catchUpHours: number; // default 6, 0..24
@@ -42,6 +48,8 @@ export interface RoutineReport {
   body: string; // markdown, ≤ 8000 chars, may be ""
   /** The separate problems the run found (routines as jobs of the project chat, §6.4); the box sets each status by what the chat was already told. */
   items?: ReportItem[];
+  /** A watch run's way to reach the user (see RoutineKind); absent on every other report. */
+  escalate?: RunEscalation;
 }
 
 export type ReportItemStatus = "new" | "still-open" | "resolved";
@@ -178,6 +186,7 @@ export interface RoutineInput {
   model?: Routine["model"];
   notify?: RoutineNotify;
   rollUp?: boolean; // default true
+  kind?: RoutineKind; // default "digest"; update: omitted = unchanged
   catchUpHours?: number;
   memory?: string;
   createdFrom?: { sessionID: string } | null;
