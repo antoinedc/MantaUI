@@ -1109,9 +1109,9 @@ export async function setInboxDelivery(sessionId, inboxId, delivery, { signal } 
 }
 
 /** The set of sessions with a turn in flight: GET /api/session/active → `{[sessionId]: {type:"running"}}`. */
-async function readActive() {
+async function readActive({ timeoutMs = 8000 } = {}) {
   const data = await ocCall("session/active", (c, o) => c.session.active(o), {
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(timeoutMs),
     onHttpError: (f) => {
       throw plainError("session/active", f);
     },
@@ -1119,9 +1119,10 @@ async function readActive() {
   return data && typeof data === "object" && !Array.isArray(data) ? data : {};
 }
 
-/** Ids of every session with a turn in flight right now (GET /api/session/active). Throws on failure. */
-export async function listActiveSessionIds() {
-  return Object.keys(await readActive());
+/** Ids of every session with a turn in flight right now (GET /api/session/active). Throws on failure.
+ *  `timeoutMs`: how long the read may take, queue wait included (default 8 s; a backstop sweep that has nobody waiting on it may allow more). */
+export async function listActiveSessionIds({ timeoutMs } = {}) {
+  return Object.keys(await readActive({ timeoutMs }));
 }
 
 /**
