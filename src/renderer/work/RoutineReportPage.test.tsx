@@ -379,6 +379,24 @@ describe("See transcript", () => {
     expect(m.onOpenSession.mock.calls[0][0]).toEqual({ slug: "ronda", key: "job_pulse53", sessionId: "ses_pulse53", title: "Daily ronda pulse · Run #53" });
   });
 
+  it("uses the project id the box recorded on the run, and doesn't look the name up", async () => {
+    const m = await open("pulse53", { run: { projectSlug: "ronda-2" }, api: { workHome: () => Promise.reject(new Error("must not be asked")) } });
+    await press(button("See transcript")!);
+    expect(m.onOpenSession.mock.calls[0][0]).toMatchObject({ slug: "ronda-2", key: "job_pulse53" });
+    expect(toasts()).toEqual([]);
+  });
+
+  it("with no project id (a run an older box started), the project called by its name is looked up", async () => {
+    const m = await open("pulse53", { run: { projectSlug: null } });
+    await press(button("See transcript")!);
+    expect(m.onOpenSession.mock.calls[0][0]).toMatchObject({ slug: "ronda" });
+  });
+
+  it("a run with a project id has its transcript even where the routine and run name no project", async () => {
+    await open("pulse53", { routine: { projectName: null }, run: { projectName: null, projectSlug: "ronda" } });
+    expect(button("See transcript")).toBeTruthy();
+  });
+
   it("is the same button in a failed run's card as in the top bar", async () => {
     const m = await open("pulse49");
     await press(button("See transcript", q(".wm-rr-col")!)!);

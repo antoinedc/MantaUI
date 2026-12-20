@@ -308,6 +308,13 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     }
     return { ok: true, row: wireAll([handle.get(STATEMENTS.byId, id)])[0] };
   }
+  /** Set seen the artifact recorded under this source key (once; none, or one already seen, changes nothing). Answers whether it was found. */
+  function seenBySourceKey(sourceKey) {
+    const row = handle.get(STATEMENTS.bySourceKey, sourceKey);
+    if (!row) return false;
+    if (row.seen_at == null) seen(row.id);
+    return true;
+  }
   function dismiss(id) {
     const before = found(id);
     const changes = handle.run(STATEMENTS.markDismissed, now(), id).changes;
@@ -376,7 +383,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, all, get, ofItem, isReady, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, all, get, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

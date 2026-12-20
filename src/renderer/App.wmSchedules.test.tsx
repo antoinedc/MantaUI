@@ -125,6 +125,19 @@ describe("App — Schedules (P8)", () => {
     expect(q('[data-screen="wm-routine-report"]')).toBeNull();
   });
 
+  it("Read on a report while you are on the schedule's own page comes back to that page, named by the schedule", async () => {
+    await mountApp();
+    await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "rondapuls" } })));
+    await h!.flush();
+    await act(async () => void openRoutineReport({ routineId: "rondapuls", runId: "pulse53" }));
+    await h!.flush();
+    await h!.flush();
+    expect(q(".wm-back")!.textContent).toBe("Daily Ronda pulse");
+    await press(q(".wm-back")!);
+    expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
+    expect(q('[data-screen="wm-routine-report"]')).toBeNull();
+  });
+
   it("a run row on the schedule's page opens its report, and the schedule's crumb comes back to the page", async () => {
     await mountApp();
     await act(async () => void window.dispatchEvent(new CustomEvent("manta-open-routine", { detail: { id: "rondapuls" } })));

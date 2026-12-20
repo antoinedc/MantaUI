@@ -390,3 +390,17 @@ test("a routine report row carries the run and routine it came from; any other r
     assert.equal("runId" in rows.get(bare.id), false, "an older routine row with no run in its record has none");
   } finally { fx.close(); }
 });
+
+test("seenBySourceKey sets the artifact recorded under that key seen, once; a key with none changes nothing", () => {
+  const told = [];
+  const fx = openFixture({ onSeen: (e) => told.push(e.id) });
+  try {
+    const made = fx.book.record(input({ sourceKey: "routine-run:r1:1", forUser: true })).row;
+    assert.equal(fx.book.seenBySourceKey("routine-run:r1:2"), false);
+    assert.equal(fx.book.ready({ project: "envie" }).counts.total, 1);
+    assert.equal(fx.book.seenBySourceKey("routine-run:r1:1"), true);
+    assert.equal(fx.book.ready({ project: "envie" }).counts.total, 0);
+    assert.equal(fx.book.seenBySourceKey("routine-run:r1:1"), true);
+    assert.deepEqual(told, [made.id], "the producer is told once");
+  } finally { fx.close(); }
+});

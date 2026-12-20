@@ -28,7 +28,7 @@ import { Pill } from "./StatusPill";
 import { StatusLogo } from "./StatusLogo";
 import { openNeedAction } from "./openNeed";
 import { ITEM_WORD, itemCounts, memoryLine, noReportLine, replacesRefs, reportState, runLine, runWhen, sortedItems, type ReportState } from "./routineReportView";
-import { projectSlugOf } from "./routineProject";
+import { hasProject, projectSlugOf } from "./routineProject";
 import { cadenceWords, lastRunKind, logoOf, runLabel, tellsYou } from "./schedulesView";
 import type { PillTone } from "./projectView";
 
@@ -146,15 +146,14 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
   const kind = lastRunKind(run);
   const now = nowMs();
   const inChat = routine.destination.type === "session";
-  const projectName = run.projectName ?? routine.projectName;
-  const canSeeSession = run.sessionID != null && projectName != null && state !== "waiting" && typeof window.api.agentsTasks === "function" && typeof window.api.agentsOpenProjectChat === "function";
+  const canSeeSession = run.sessionID != null && hasProject(run, routine) && state !== "waiting" && typeof window.api.agentsTasks === "function" && typeof window.api.agentsOpenProjectChat === "function";
   const canAnswer = run.jobId != null && typeof window.api.delegateOpenSession === "function";
   // the one button for a run's session: its words say what you will do there
   const transcript: { label: string; primary: boolean; go: () => Promise<void> } | null =
     state === "needs" ? (canAnswer ? { label: "Answer", primary: true, go: () => answer(run) } : null) : canSeeSession ? { label: state === "running" ? "Watch transcript" : "See transcript", primary: false, go: () => seeTranscript(run, routine) } : null;
 
   async function seeTranscript(r: RoutineRun, rt: Routine): Promise<void> {
-    const slug = await projectSlugOf(r.projectName ?? rt.projectName);
+    const slug = await projectSlugOf(r, rt);
     onOpenSession({ slug, key: r.jobId ?? r.id, sessionId: r.sessionID as string, title: `${rt.name} · Run #${r.seq}` }, r, rt);
   }
   // the question is answered where the task's own session is (the Needs-you row of a task does the same), not in a read-only view
@@ -182,7 +181,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
   const sent = sentLine(run);
   const openSentChat = async () => {
     if (!sent?.target || !onShowWhere) return;
-    const slug = await projectSlugOf(projectName);
+    const slug = await projectSlugOf(run, routine);
     await onShowWhere(slug, sent.target);
   };
   const memory = memoryLine(run);

@@ -897,6 +897,11 @@ const routinesEngine = createRoutinesEngine({
     if (!routineReportSink) throw new Error("the artifact record isn't ready yet");
     return routineReportSink(a);
   },
+  // a run that was read has its report in Ready set seen (the engine logs a failure; the read has succeeded)
+  onRunsRead: (runs) => {
+    if (!routineReadSink) throw new Error("the artifact record isn't ready yet");
+    return routineReadSink(runs);
+  },
   failurePickedUp: (run) => {
     if (!routineFailuresSink) throw new Error("the work store isn't ready yet");
     return routineFailuresSink.pickedUpReason(run.jobId);
@@ -3427,6 +3432,7 @@ startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifac
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
 pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
 routineReportSink = (a) => artifactWork.routineReports.deliver(a);
+routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),

@@ -454,8 +454,8 @@ function Shell() {
   // A project's page (P2): Overview is a pane like Home; Conversation and File explorer are today's chat panel and Explorer, under the project's own top bar.
   const wmProject = useWmProject({ wmView, setWmView, activeChatSessionId });
   useEffect(() => {
-    currentBackRef.current = () => pageBack(wmView, wmProject.name);
-  }, [wmView, wmProject.name]);
+    currentBackRef.current = () => pageBack(wmView, wmProject.name, wmView?.page === "schedule" ? routinesSummary?.routines.find((r) => r.id === wmView.id)?.name : undefined);
+  }, [wmView, wmProject.name, routinesSummary]);
   const wmProjectOverview = wmProject.view?.tab === "overview";
   const wmProjectArtifacts = wmProject.view?.tab === "artifacts";
   // Sessions (P5): the tab and an agent's view are pages of the new shell; a terminal opened from it is today's terminal window, so it is not an aside

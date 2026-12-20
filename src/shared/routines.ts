@@ -112,6 +112,8 @@ export interface RoutineRun {
   jobId?: string | null;
   /** "job": the run is a background task of the project chat (its session is the task's). Absent: a headless run. */
   via?: "job" | null;
+  /** The slug of the project the run started in (a run as a job of its chat; absent on a headless run and on a run an older box started). */
+  projectSlug?: string | null;
   /** What the run put in a chat: its findings card and/or the person's composer sends. */
   sent?: SentEntry[];
   /** A findings run whose problems were all already sent: how many are still open (nothing went to the chat). */

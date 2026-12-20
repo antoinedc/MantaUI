@@ -21,6 +21,6 @@ export function pageBack(view: WmView, projectName: string): PageBack | undefine
     case "schedules":
       return { label: "Schedules", view };
     case "schedule":
-      return view.back;
+      return view.run ? view.back : { label: scheduleName || "Schedule", view };
   }
 }

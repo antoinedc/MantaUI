@@ -112,8 +112,8 @@ const isLive = (run) => run?.status === "running" || run?.status === "needs_inpu
 // prompt it was sent, persisted BEFORE the session exists so a crash-resend repeats the original, not a rebuild.
 // `chat` / `delivery` (routine runs as background jobs): the project chat picked when the run started, and what the box decided about the run's
 // findings card (what was new, what was already open). Clients read the outcome through `sent` and `alreadyOpen`.
-// `projectSlug` (S2): the project the run started in (a run as a job of its chat). `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
-const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "projectSlug", "endedBlocked"];
+// `projectSlug` (S2): the project the run started in (a run as a job of its chat); it is on the wire (the report page opens the run's session in that project). `artifactRev` / `artifactRetry` (work modes S2): the report revision handed to the project's artifact book (or found to have nowhere to go), and the one an attempt failed on (the sweep asks again).
+const RUN_SERVER_ONLY = ["abortReason", "erroredWith", "erroredAt", "queuedBehind", "submittedAt", "phaseSince", "unreadPrompt", "terminalNotified", "agentKey", "openingText", "chat", "delivery", "artifactRev", "artifactRetry", "endedBlocked"];
 // `openItems`: the findings a run already sent to the project chat and that are still open (§6.4 of the routines-as-jobs spec).
 const ROUTINE_SERVER_ONLY = ["disabledBy", "openItems"];
 
@@ -951,6 +951,9 @@ export function createRoutinesEngine(deps) {
     // (its item was closed, has a newer run, is held, has a launch waiting), else null; it may throw (the run then counts as not picked up, and the log says why).
     deliverReport = null,
     failurePickedUp = null,
+    // `onRunsRead([{ id, rev }])`: runs that were just marked read (opened, or marked), `rev` the newest report revision handed to the project's artifact book (0: none). The report
+    // artifacts of those runs are set seen, so Ready and the run's unread mark agree (work/routineReports.mjs `seeReportsOfRuns`). It never holds the read: a failure is logged.
+    onRunsRead = null,
     itemsOfRun = null, // (runId) → [{ number, project, title }]: the work-tracker items this run filed (its report links them); a failure is logged and the report is filed without
     schedule = { listJobs: async () => [], createJob: async () => ({ ok: false, error: "follow-ups are unavailable" }), deleteJob: async () => ({ ok: true, deleted: false }) },
     log = (...a) => console.warn(...a),
@@ -1224,13 +1227,26 @@ export function createRoutinesEngine(deps) {
     return { run, routine };
   }
 
+  /** Tell the artifact book that these runs were just read (see `onRunsRead`). Never throws: the read itself has succeeded. */
+  async function reportsRead(runs) {
+    if (!onRunsRead || runs.length === 0) return;
+    try {
+      await onRunsRead(runs);
+    } catch (e) {
+      log("[routines] couldn't mark the report of a run seen after the run was read:", e?.message ?? e);
+    }
+  }
+  const justRead = (run) => ({ id: run.id, rev: run.artifactRev ?? 0 });
+
   async function runGet(runId) {
     const projs = await projects();
+    const read = [];
     return txn(async (store, touch) => {
       const { run, routine } = findRun(store, runId);
-      // Opening a finished run reads it (spec §6.4).
+      // Opening a finished run reads it (spec §6.4), and its report in Ready with it.
       if (isTerminal(run) && run.readAt === null) {
         run.readAt = now();
+        read.push(justRead(run));
         touch({ routineId: routine.id, runId });
       }
       const siblings = store.runs.filter((r) => r.routineId === routine.id).sort((a, b) => a.seq - b.seq);
@@ -1242,6 +1258,7 @@ export function createRoutinesEngine(deps) {
         nextRunId: at >= 0 && at < siblings.length - 1 ? siblings[at + 1].id : null,
       };
     }).then(async (out) => {
+      await reportsRead(read);
       // a run whose task still waits for a slot has no session to show yet; one that wrote in a chat re-reads what came of it
       if (out.run.via === "job" && isLive(out.run)) {
         let job = null;
@@ -1681,7 +1698,8 @@ export function createRoutinesEngine(deps) {
   }
 
   async function markRead(arg) {
-    return txn(async (store, touch) => {
+    const read = [];
+    const out = await txn(async (store, touch) => {
       const t = now();
       const want = arg === "all" ? null : new Set(Array.isArray(arg) ? arg : []);
       let updated = 0;
@@ -1690,10 +1708,13 @@ export function createRoutinesEngine(deps) {
         if (want && !want.has(run.id)) continue;
         run.readAt = t;
         updated++;
+        read.push(justRead(run));
         touch({ routineId: run.routineId, runId: run.id });
       }
       return { updated };
     });
+    await reportsRead(read);
+    return out;
   }
 
   async function memorySet(id, text) {

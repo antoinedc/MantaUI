@@ -21,9 +21,18 @@ describe("pageBack", () => {
     expect(pageBack(null, "")).toEqual({ label: "Conversation", view: null });
   });
 
-  it("a schedule's page, or another run's report, leads back to wherever IT came from, so back never lands on a page the person has just left", () => {
+  it("another run's report leads back to wherever IT came from, so back never lands on the page the person has just left", () => {
     const back = { label: "Home", view: { page: "home" } as WmView };
     expect(pageBack({ page: "schedule", id: "r", run: "x", back }, "")).toBe(back);
-    expect(pageBack({ page: "schedule", id: "r" }, "")).toBeUndefined();
+    expect(pageBack({ page: "schedule", id: "r", run: "x" }, "")).toBeUndefined();
+  });
+
+  it("a schedule's own page (no run selected) is a page to come back to: its own link, named by the schedule", () => {
+    const view: WmView = { page: "schedule", id: "rondapuls" };
+    expect(pageBack(view, "", "Daily ronda pulse")).toEqual({ label: "Daily ronda pulse", view });
+    expect(pageBack(view, "")?.label).toBe("Schedule"); // (the name isn't known yet)
+    // arrived at with a way back of its own, it is still the page the person is on
+    const withBack: WmView = { page: "schedule", id: "rondapuls", back: { label: "Home", view: { page: "home" } } };
+    expect(pageBack(withBack, "", "Daily ronda pulse")).toEqual({ label: "Daily ronda pulse", view: withBack });
   });
 });
