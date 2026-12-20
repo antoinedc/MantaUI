@@ -7,7 +7,8 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { mount, type Harness } from "../testHarness";
-import { resetExpandedSheets, Sheet } from "./Sheet";
+import { resetExpandedPanels } from "./expandPanel";
+import { Sheet } from "./Sheet";
 
 beforeAll(() => {
   const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
@@ -28,7 +29,7 @@ describe("Sheet", () => {
     h = null;
     vi.useRealTimers();
     vi.restoreAllMocks();
-    resetExpandedSheets();
+    resetExpandedPanels();
     document.querySelector("main")?.remove();
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
   });

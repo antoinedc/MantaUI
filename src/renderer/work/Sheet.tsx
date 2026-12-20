@@ -7,8 +7,8 @@
 //
 // `onClose` is called when the PERSON closes it (Esc, outside, ×). Closing it by setting `open` to false calls nothing.
 
-import { Maximize2, Minimize2 } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { ExpandButton, useExpandedKind, useMainBox } from "./expandPanel";
 
 const EXIT_MS = 300;
 
@@ -98,32 +98,6 @@ export function useModalDialog(open: boolean, onClose: () => void, children: Rea
   return { ref, content: open || mounted ? (open ? children : kept.current) : null };
 }
 
-// Expanded: the panel takes the whole main area (the transcript, the pages) instead of its side column. Remembered for the session per kind of panel (`testId`: the task panel, the job panel,
-// the Read panel …), so a panel the person likes wide opens wide the next time; nothing is stored beyond the session.
-const expandedKinds = new Map<string, boolean>();
-export const resetExpandedSheets = (): void => expandedKinds.clear();
-
-/**
- * The width that puts the panel's left edge on the main section's: from `<main>`'s left edge (so not over the sidebar, which is not the main area) to the window's right edge. Re-measured when the
- * window is resized (the narrow layout moves the sidebar behind a button: main is then the whole window).
- */
-function useMainAreaWidth(ref: RefObject<HTMLDialogElement>, on: boolean): void {
-  useLayoutEffect(() => {
-    const dlg = ref.current;
-    if (!dlg || !on) return;
-    const fit = () => {
-      const left = document.querySelector("main")?.getBoundingClientRect().left ?? 0;
-      dlg.style.width = `${Math.max(0, window.innerWidth - left)}px`;
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => {
-      window.removeEventListener("resize", fit);
-      dlg.style.width = "";
-    };
-  }, [ref, on]);
-}
-
 export function Sheet({ open, onClose, title, header, subtitle, children, testId }: {
   open: boolean;
   onClose: () => void;
@@ -138,21 +112,15 @@ export function Sheet({ open, onClose, title, header, subtitle, children, testId
   const headingRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const { ref, content } = useModalDialog(open, onClose, children, () => headingRef.current?.focus());
-  const kind = testId ?? "sheet";
-  const [expanded, setExpandedNow] = useState(() => expandedKinds.get(kind) ?? false);
-  const setExpanded = (on: boolean) => {
-    expandedKinds.set(kind, on);
-    setExpandedNow(on);
-  };
-  useMainAreaWidth(ref, expanded);
+  // Expanded: the panel takes the whole main area (`expandPanel.tsx`), remembered for the session per kind of panel (`testId`: the task panel, the job panel, the Read panel …).
+  const [expanded, setExpanded] = useExpandedKind(testId ?? "sheet");
+  const box = useMainBox(expanded, open);
 
   return (
-    <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} data-expanded={expanded ? "" : undefined} className="wm-sheet" {...({ closedby: "any" } as object)}>
+    <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} data-expanded={expanded ? "" : undefined} style={box ? { width: box.width } : undefined} className="wm-sheet" {...({ closedby: "any" } as object)}>
       <div className="wm-sheet-head">
         <div className="wm-sheet-tools">
-          <button type="button" className="wm-sheet-expand" aria-label={expanded ? "Collapse" : "Expand"} title={expanded ? "Collapse" : "Expand"} onClick={() => setExpanded(!expanded)}>
-            {expanded ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
-          </button>
+          <ExpandButton expanded={expanded} onToggle={() => setExpanded(!expanded)} />
           <button type="button" className="wm-sheet-x" aria-label="Close" onClick={() => ref.current?.close()}>
             ×
           </button>
