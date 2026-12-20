@@ -15,16 +15,19 @@ export type RunDetail = {
   notes: string[];
   /** A start failure's reason. */
   error: string | null;
+  /** The model the run ran on ("provider/model"), and whether Auto chose it: the task panel names this run's model, not the task's newest run's. */
+  model: string | null;
+  auto: boolean;
 };
 
 export const hasRunResult = (r: Pick<RunDetail, "report" | "notes" | "error">): boolean => !!r.report || r.notes.length > 0 || !!r.error;
 
-/** The "Result" block of a panel; nothing when the run has no report, no notes and no failure. */
-export function RunResult({ run }: { run: Pick<RunDetail, "report" | "notes" | "error"> }) {
+/** The run's block of a panel (its heading is the panel's to say: the task panel already has a "Result" fact of its own); nothing when the run has no report, no notes and no failure. */
+export function RunResult({ run, heading }: { run: Pick<RunDetail, "report" | "notes" | "error">; heading: string }) {
   if (!hasRunResult(run)) return null;
   return (
     <div className="wm-sb wm-run-result" data-testid="wm-run-result">
-      <h2>Result</h2>
+      <h2>{heading}</h2>
       {run.report && <div data-testid="background-result-text">{renderMarkdown(run.report)}</div>}
       {run.notes.map((n) => (
         <p key={n} className="wm-run-note">

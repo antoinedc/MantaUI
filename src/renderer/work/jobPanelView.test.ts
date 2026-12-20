@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { DelegateJob } from "../../shared/types";
 import type { JobPanelRef } from "./jobPanelStore";
-import { jobFacts, jobPill, jobSteps, jobSubtitle, liveState } from "./jobPanelView";
+import { jobCanOpen, jobFacts, jobPill, jobSteps, jobSubtitle, liveState } from "./jobPanelView";
 import { catalogueOf } from "./projectView";
 
 const T0 = new Date(2026, 11, 18, 9, 41).getTime();
@@ -11,7 +11,7 @@ const CATALOGUE = catalogueOf([{ providerID: "anthropic", id: "claude-sonnet-5-5
 const SONNET = "anthropic/claude-sonnet-5-5";
 
 const job = (over: Record<string, unknown> = {}): DelegateJob => ({ id: "j1", status: "running", origin: "delegate", modelUsed: SONNET, model: null, startedAt: T0, finishedAt: null, createdAt: T0, activity: null, ...over }) as unknown as DelegateJob;
-const ref = (over: Partial<JobPanelRef> = {}): JobPanelRef => ({ title: "Fix the table", state: { phase: "running" }, at: T0, model: SONNET, run: { jobId: "j1", canOpen: true, agentName: "Dev", report: null, notes: [], error: null }, ...over });
+const ref = (over: Partial<JobPanelRef> = {}): JobPanelRef => ({ title: "Fix the table", state: { phase: "running" }, at: T0, model: SONNET, run: { jobId: "j1", canOpen: true, agentName: "Dev", report: null, notes: [], error: null, model: SONNET, auto: false }, ...over });
 
 describe("the pill", () => {
   it("is the chip's own state words, capitalised, in the task panel's tones", () => {
@@ -28,6 +28,15 @@ describe("the pill", () => {
     expect(liveState({ phase: "starting" }, job())).toEqual({ phase: "running", questions: undefined });
     expect(liveState({ phase: "ended", state: "failed" }, job({ status: "done" }))).toEqual({ phase: "ended", state: "failed" });
     expect(liveState({ phase: "running" }, undefined)).toEqual({ phase: "running" });
+  });
+});
+
+describe("Open session", () => {
+  it("is judged on the state as it is now: not while starting or when it never started, open once the job runs, ended or uncertain", () => {
+    expect(jobCanOpen(liveState({ phase: "starting" }, job({ status: "queued" })))).toBe(false);
+    expect(jobCanOpen(liveState({ phase: "starting" }, job({ status: "running" })))).toBe(true);
+    expect(jobCanOpen({ phase: "not-started" })).toBe(false);
+    for (const phase of ["running", "paused", "settling", "uncertain", "ended"] as const) expect(jobCanOpen({ phase }), phase).toBe(true);
   });
 });
 

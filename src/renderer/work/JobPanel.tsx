@@ -12,7 +12,7 @@ import { Sheet } from "./Sheet";
 import { Pill } from "./StatusPill";
 import { RunResult } from "./runDetail";
 import { closeJobPanel, useJobPanelRef } from "./jobPanelStore";
-import { jobFacts, jobPill, jobSteps, jobSubtitle, liveState } from "./jobPanelView";
+import { jobCanOpen, jobFacts, jobPill, jobSteps, jobSubtitle, liveState } from "./jobPanelView";
 import { catalogueOf } from "./projectView";
 import { useOpenSession } from "./openSession";
 
@@ -23,10 +23,11 @@ export function JobPanel() {
   const skew = useStore((s) => (job ? s.jobSkew[job.id] : undefined));
   const { models } = useModelCatalog();
   const catalogue = useMemo(() => catalogueOf(models), [models]);
-  const { open, busy, error } = useOpenSession(ref?.run.canOpen ? jobId : null);
-
   const now = nowMs();
   const state = ref ? liveState(ref.state, job) : null;
+  // on the live job, not the chip's snapshot: a run that has started since shows the button
+  const canOpen = jobId != null && state != null && jobCanOpen(state);
+  const { open, busy, error } = useOpenSession(canOpen ? jobId : null);
   const pill = ref && state ? jobPill(state) : null;
   const facts = ref ? jobFacts(ref, job, now, skew, catalogue) : [];
   const steps = jobSteps(job);
@@ -62,8 +63,8 @@ export function JobPanel() {
               <PanelRows rows={steps.rows} />
             </div>
           )}
-          <RunResult run={result} />
-          {ref.run.canOpen && jobId && (
+          <RunResult run={result} heading="Result" />
+          {canOpen && (
             <div className="wm-sb">
               <div className="wm-acts">
                 <OpenSessionButton agent={ref.run.agentName} live={state?.phase === "running"} disabled={busy} busy={busy} onClick={() => void session()} />

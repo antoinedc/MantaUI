@@ -1,6 +1,6 @@
 // "Open session" for a task's job, and how many open questions each task has: what the task status lines (and the chat that hosts them) share.
 
-import { createContext, useCallback, useState } from "react";
+import { createContext, useCallback, useEffect, useState } from "react";
 import { backgroundApi, openJobSession } from "../backgroundRun";
 import { useStore } from "../store";
 
@@ -8,6 +8,11 @@ import { useStore } from "../store";
 export function useOpenSession(jobId: string | null | undefined) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // another job (the panel that holds this hook stays mounted): nothing of the last one's outcome stays
+  useEffect(() => {
+    setBusy(false);
+    setError(null);
+  }, [jobId]);
   const open = useCallback(async () => {
     if (!jobId || busy) return;
     setBusy(true);

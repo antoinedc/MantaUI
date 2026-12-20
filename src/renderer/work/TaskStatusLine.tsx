@@ -22,6 +22,7 @@ import {
 import { StatusLogo } from "./StatusLogo";
 import { TaskProjectContext } from "./chatRefs";
 import { openJobPanel } from "./jobPanelStore";
+import { jobAuto } from "./jobPanelView";
 import type { RunDetail } from "./runDetail";
 import { openWorkItem } from "./taskPanelStore";
 import { agentSlug, type TaskQuery } from "./taskIndex";
@@ -42,6 +43,8 @@ type LineModel = {
   agentName: string | null;
   /** "provider/model" as recorded. */
   model: string | null;
+  /** Auto chose that model. */
+  auto: boolean;
   jobId: string | null;
   query: Pick<TaskQuery, "kind">;
   /** What the panel says under the facts: the failure's reason, the report, the autonomy lines. */
@@ -71,7 +74,8 @@ function TaskLine({ m }: { m: LineModel }) {
   const words = lineWords(m.state);
   const model = m.model ?? facts?.model ?? null;
   const agentName = m.agentName ?? facts?.agentName ?? m.agent;
-  const run: RunDetail = { jobId: m.jobId, canOpen: m.canOpen, agentName, report: m.report ?? null, notes: m.notes ?? [], error: m.error ?? null };
+  // the run's own model (not the task's newest run's): only what this chip carries
+  const run: RunDetail = { jobId: m.jobId, canOpen: m.canOpen, agentName, report: m.report ?? null, notes: m.notes ?? [], error: m.error ?? null, model: m.model, auto: m.model != null && m.auto };
   // the task's own panel when the box says which task this run is; else the job's
   const open = () => (facts ? openWorkItem({ item: facts.itemId, number: facts.number, title: facts.title, project: project ?? undefined, run }) : openJobPanel({ title: m.title, state: m.state, at: m.at, model, run }));
   return <Pill tone={words.tone} sentence={lineSentence(m.title, words)} at={m.at} onOpen={open} />;
@@ -97,6 +101,7 @@ const RunLine = memo(function RunLine({ card }: { card: BackgroundCard }) {
         agent: agentSlug(job?.agent),
         agentName,
         model: job?.modelUsed ?? job?.model ?? null,
+        auto: jobAuto(job),
         jobId: card.jobId,
         query: { kind: "start" },
         canOpen: card.kind !== "starting" && card.kind !== "failed",
@@ -138,6 +143,7 @@ export const ResultStatusLine = memo(function ResultStatusLine({ part, at }: { p
           agent: agentSlug(part.agent),
           agentName,
           model: part.model ?? job?.modelUsed ?? job?.model ?? null,
+          auto: jobAuto(job),
           jobId,
           query: { kind: "end" },
           canOpen: jobId != null,

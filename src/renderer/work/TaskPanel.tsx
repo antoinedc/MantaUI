@@ -19,7 +19,7 @@ import { Pill } from "./StatusPill";
 import { OpenSessionButton, PanelRows } from "./PanelParts";
 import { RunResult } from "./runDetail";
 import { catalogueOf } from "./projectView";
-import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading } from "./taskPanelView";
+import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading, withRunModel } from "./taskPanelView";
 import { closeWorkItem, useWorkItemRef } from "./taskPanelStore";
 import { useWorkRead } from "./useWorkRead";
 
@@ -81,17 +81,17 @@ export function WorkTaskPanel({ onShowWhere }: {
       {read.error != null ? (
         <>
           <ReadState loading={false} error={read.error} subject="this task’s history" onRetry={() => void read.reload()} />
-          {focus && <RunResult run={focus} />}
+          {focus && <RunResult run={focus} heading="This run" />}
         </>
       ) : data == null ? (
         <>
           <ReadState loading={read.loading} error={null} subject="this task’s history" onRetry={() => void read.reload()} />
-          {focus && <RunResult run={focus} />}
+          {focus && <RunResult run={focus} heading="This run" />}
         </>
       ) : (
         <>
           <dl className="wm-kv">
-            {factsOf(data, now, catalogue).map((f) => (
+            {withRunModel(factsOf(data, now, catalogue), focus, catalogue).map((f) => (
               <div key={f.label} className="wm-kv-row">
                 <dt>{f.label}</dt>
                 <dd>
@@ -103,14 +103,14 @@ export function WorkTaskPanel({ onShowWhere }: {
               </div>
             ))}
           </dl>
-          {focus && <RunResult run={focus} />}
+          {focus && <RunResult run={focus} heading="This run" />}
           <div className="wm-sb">
             <h2>History</h2>
             <PanelRows rows={historyViews(data, now, catalogue)} />
             {(run || from) && (
               <div className="wm-acts">
                 {run && (
-                  <OpenSessionButton agent={focus?.agentName ?? agent?.name} live={data.header.pill === "running"} disabled={busyId != null} busy={busyId === run.jobId} onClick={() => void session()} />
+                  <OpenSessionButton agent={focus?.agentName ?? agent?.name} live={(focus ? data.runs.find((r) => r.jobId === focus.jobId)?.live : undefined) ?? data.header.pill === "running"} disabled={busyId != null} busy={busyId === run.jobId} onClick={() => void session()} />
                 )}
                 {from && (
                   <button type="button" className="wm-btn" disabled={where.busy} aria-busy={where.busy || undefined} onClick={() => void showWhere()}>

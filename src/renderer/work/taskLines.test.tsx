@@ -27,7 +27,7 @@ import { itemData } from "./projectFixtures";
 import { useStore } from "../store";
 
 const T0 = 1_800_000_000_000;
-const MODELS = [{ id: "claude-sonnet-5-5", providerID: "anthropic", name: "Sonnet 5.5" }];
+const MODELS = [{ id: "claude-sonnet-5-5", providerID: "anthropic", name: "Sonnet 5.5" }, { id: "claude-opus-5-5", providerID: "anthropic", name: "Opus 5.5" }];
 const AGENTS = [{ slug: "dev", name: "Dev", description: "Writes code", isolation: "worktree", model: null, color: null, builtIn: true, role: "worker", useWhen: null, notFor: null, notice: null }];
 
 const job = (over: Record<string, unknown> = {}): DelegateJob =>
@@ -186,6 +186,18 @@ describe("status lines replace the run cards ", () => {
     expect(mock.api.calls.delegateOpenSession).toEqual([[{ jobId: "1a2b3c4d" }]]);
   });
 
+  it("the task's panel names THIS run's model and whether this run is live, not the task's newest run's", async () => {
+    await installWork({ ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    // the task's live run is on Sonnet (`work:item`'s now); the chip's own run, an older one that is no longer live, ran on Opus
+    mountWith({ job: job({ modelUsed: "anthropic/claude-opus-5-5", model: "anthropic/claude-opus-5-5", requestedModel: "anthropic/claude-opus-5-5" }) });
+    await settle();
+    press(q(".wm-st"));
+    await settle();
+    expect(facts(taskPanel())).toContain("ModelOpus 5.5");
+    expect(taskPanel().querySelector(".wm-acts button small")!.textContent).toBe("The transcript of the run that did it, read-only.");
+  });
+
   it("a run that has no session to open yet (starting) gives the task's panel no Open session, though the task has other runs with one", async () => {
     await installWork(feedApi());
     await openAsProject("envie");
@@ -286,6 +298,40 @@ describe("status lines replace the run cards ", () => {
     expect(jobPanel().hasAttribute("open")).toBe(true);
   });
 
+  it("an Open session error of one job is not shown under another job's button when the panel (still mounted) opens for it", async () => {
+    await installWork(noTask({ delegateOpenSession: () => Promise.resolve({ ok: false, error: "The window is gone" }) }));
+    await openAsProject("envie");
+    mountWith({ cards: [card({ key: "a", jobId: "1a2b3c4d" }), card({ key: "b", jobId: "2b3c4d5e", name: "second-job" })] });
+    await settle();
+    press(qa(".wm-st")[0]);
+    await settle();
+    press(jobPanel().querySelector<HTMLElement>(".wm-acts button")!);
+    await h!.flush();
+    expect(jobPanel().querySelector('[role="alert"]')!.textContent).toBe("The window is gone");
+    act(() => jobPanel().close());
+    await settle();
+    press(qa(".wm-st")[1]);
+    await settle();
+    expect(jobPanel().querySelector("h1")!.textContent).toBe("second-job");
+    expect(jobPanel().querySelector(".wm-acts button")).not.toBeNull();
+    expect(jobPanel().querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("a job that goes from starting to running while the panel is open gets its Open session button then", async () => {
+    await installWork(noTask());
+    await openAsProject("envie");
+    mountWith({ cards: [card({ kind: "starting" })], job: job({ status: "queued", launchState: "starting" }) });
+    await settle();
+    press(q(".wm-st"));
+    await settle();
+    expect(jobPanel().querySelector(".wm-pill")!.textContent).toBe("Starting");
+    expect(jobPanel().querySelector(".wm-acts")).toBeNull();
+    act(() => useStore.setState({ jobs: { ses_c1: job({ status: "running" }) } }));
+    await settle();
+    expect(jobPanel().querySelector(".wm-pill")!.textContent).toBe("Running");
+    expect(jobPanel().querySelector(".wm-acts button")!.firstChild!.textContent).toBe("Open Dev’s session");
+  });
+
   it("says the state in words and by logo: starting, paused, failed to start; a start failure's reason is the panel's Result, and there is no Open session for it", async () => {
     await installWork(feedApi());
     await openAsProject("envie");
@@ -338,6 +384,18 @@ describe("a finished task is a status line ", () => {
     expect(p.querySelector('[data-testid="background-result-text"]')!.textContent).toContain("The table now keeps its header row.");
     expect([...p.querySelectorAll(".wm-run-note")].map((n) => n.textContent)).toEqual(["Told you: ran npm test", "Blocked: fly deploy (needs your go-ahead)"]);
     expect(p.querySelector(".wm-acts button")!.firstChild!.textContent).toBe("Open Dev’s session");
+  });
+
+  it("a finished task has one 'Result': the task's own fact; this run's block says 'This run'", async () => {
+    await installWork({ ...feedApi({ workItem: () => Promise.resolve({ ...TASK, header: { pill: "done" }, now: null, result: { status: "done", at: T0, text: "Shipped" } }) }), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    mountWith({ cards: [], messages: convo([result()]), job: job({ status: "done" }) });
+    await settle();
+    press(q(".wm-st"));
+    await settle();
+    const labels = [...taskPanel().querySelectorAll("dt, h2")].map((e) => e.textContent);
+    expect(labels.filter((l) => l === "Result")).toHaveLength(1);
+    expect(labels).toContain("This run");
   });
 
   it("the same report is in the task's panel when the box says which task it is", async () => {
