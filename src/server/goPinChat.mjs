@@ -49,8 +49,10 @@ export function createConversationAsker({ ask, limitOfModel, pickedModelOf, agen
       else if (await ownsSession(record.conversation)) out = { asked: false, why: "a task's own session" };
       else {
         const ctx = await contextOf(record.conversation);
-        // no pick of its own: an agent's own conversation runs on the agent's model setting, which is a hand-picked model too (FR-001)
-        const onAgentsModel = picked === null && ctx.kind === "agent-chat" && !!ctx.agentSlug && (await agentModelOf(ctx.agentSlug)) === model;
+        // no pick of its own: an agent's own conversation, or a conversation in the lead's home, runs on that agent's model setting, which is a
+        // hand-picked model too (FR-001)
+        const settingSlug = ctx.kind === "agent-chat" ? ctx.agentSlug : ctx.kind === "chat" ? ctx.leadSlug : null;
+        const onAgentsModel = picked === null && !!settingSlug && (await agentModelOf(settingSlug)) === model;
         if (picked === null && !onAgentsModel) out = { asked: false, why: "the model wasn't picked by hand" };
         else if (ctx.kind === "subagent") out = { asked: false, why: "a subagent's session" };
         else {

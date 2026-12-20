@@ -46,6 +46,7 @@ export function createChatQuestionCapture({ questions, readSession, homeOwnerOf,
       parentSessionID: top,
       title: session?.title ?? "",
       ...(agentChat ? { agentSlug: agentChat.slug } : {}),
+      ...(owner?.lead ? { leadSlug: owner.slug } : {}), // the lead's own home: still a plain chat (no agentSlug), but its model setting is readable (goPinChat.mjs)
       agentName: agentChat?.name ?? "Manta",
       project,
       ...(directParent ? { subagent: { title: session?.title ?? "", parentSessionID: directParent } } : {}),
