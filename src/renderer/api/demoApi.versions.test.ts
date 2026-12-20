@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isCompatible } from "../../shared/compatibility.mjs";
 import { chooseUpdateSkewVariant } from "../chatUtils";
+import { compareVersions } from "../../shared/versionCompare.mjs";
 
 async function versions(state: string) {
   vi.resetModules();
@@ -13,6 +14,12 @@ async function versions(state: string) {
   const client = (await demoApi.getClientVersion!()) as { version: string };
   const server = (await demoApi.getServerVersion!()) as { version: string; minClient: string };
   return { client: client.version, server: server.version, minClient: server.minClient };
+}
+
+async function updateApi(state: string) {
+  vi.resetModules();
+  window.history.pushState({}, "", `/?demo&desktop&state=${state}`);
+  return (await import("./demoApi.js")).demoApi;
 }
 
 afterEach(() => window.history.pushState({}, "", "/"));
@@ -40,5 +47,17 @@ describe("demo versions: the update-row states raise no wire-contract bar", () =
   it("the incompatible state still is (a box on another major)", async () => {
     const v = await versions("incompatible");
     expect(isCompatible({ desktopVersion: v.client, boxVersion: v.server })).toBe("incompatible");
+  });
+
+  it("update-available: the box says a release is out as the window opens (the row's trigger), newer than the box", async () => {
+    const api = await updateApi("update-available");
+    const got = await new Promise<{ version: string }>((ok) => api.onServerUpdateAvailable!(ok));
+    const v = await versions("update-available");
+    expect(compareVersions(got.version, v.server)).toBeGreaterThan(0);
+    expect(await api.serverUpdateCheck!()).toMatchObject({ available: true, version: got.version });
+  });
+
+  it("the other states answer no update check (the Proxy's null: couldn't check)", async () => {
+    expect(await (await updateApi("full")).serverUpdateCheck!()).toBeNull();
   });
 });

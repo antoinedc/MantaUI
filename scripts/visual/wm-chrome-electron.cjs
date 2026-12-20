@@ -106,6 +106,19 @@ async function open(scheme, state, { width = 1120, height = 700, hash = "" } = {
 }
 
 const ink = (scheme) => (scheme === "dark" ? [231, 236, 243] : [20, 27, 38]);
+/** The mask makes Chromium draw text in greyscale where the unmasked page has subpixel (LCD) fringes (the mockup names this cost). Compared as luminance, averaged over 5 px across, the two agree. */
+const lumaDiff = (a, b) => {
+  const g = (s, x, y) => { const p = s.at(x, y); return (p[0] + p[1] + p[2]) / 3; };
+  let sum = 0, max = 0;
+  for (let y = 0; y < a.h; y++) for (let x = 2; x < a.w - 2; x++) {
+    let da = 0, db = 0;
+    for (let k = -2; k <= 2; k++) { da += g(a, x + k, y); db += g(b, x + k, y); }
+    const d = Math.abs(da - db) / 5;
+    sum += d;
+    if (d > max) max = d;
+  }
+  return { mean: sum / (a.h * (a.w - 4)), max };
+};
 const maxDiff = (a, b) => {
   let m = 0;
   for (let i = 0; i < 3; i++) m = Math.max(m, Math.abs(a[i] - b[i]));
@@ -181,11 +194,9 @@ async function pageFade(ctx, scheme, name, page, tag) {
   await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.maskImage = "none"; document.querySelector(${JSON.stringify(p.scroll)}).style.webkitMaskImage = "none"`);
   await sleep(150);
   const plain = await ctx.shot(below);
-  let gap = 0, sum = 0, over12 = 0;
-  for (let y = 0; y < masked.h; y++) for (let x = 0; x < masked.w; x++) { const d = maxDiff(masked.at(x, y), plain.at(x, y)); gap = Math.max(gap, d); sum += d; if (d > 12) over12++; }
-  const mean = sum / (masked.w * masked.h);
-  if (mean > 1.5) { fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-masked.png`), masked.png()); fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-plain.png`), plain.png()); }
-  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (same pixels as with no mask)`, mean <= 1.5, `mean pixel difference ${mean.toFixed(2)}, largest ${gap}, ${over12} of ${masked.w * masked.h} px over 12`);
+  const gap = lumaDiff(masked, plain);
+  if (gap.max > 12) { fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-masked.png`), masked.png()); fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-plain.png`), plain.png()); }
+  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (same luminance as with no mask)`, gap.max <= 12, `largest 5 px luminance difference ${gap.max.toFixed(1)}, mean ${gap.mean.toFixed(2)}`);
   // and inside the band it is partly there (the dissolve is a fade, not a cut)
   const band = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 20, width: Math.floor(bar.width) - 14, height: 30 };
   const plainBand = await ctx.shot(band);
@@ -328,7 +339,7 @@ async function sidebarScrollbar(scheme) {
   const plainRows = await ctx.shot(rows);
   let d = 0;
   for (let y = 0; y < fadedRows.h; y++) for (let x = 0; x < fadedRows.w; x++) d = Math.max(d, maxDiff(fadedRows.at(x, y), plainRows.at(x, y)));
-  check(`${scheme} sidebar: a row inside the bottom fade of a list that has more is faded (pixels differ from the unmasked list)`, target === true && d > 8, `largest pixel difference: ${d}`);
+  check(`${scheme} sidebar: a row inside the bottom fade of a list that has more is faded (pixels differ from the unmasked list)`, target === true && d > 8, `row found: ${target}; largest pixel difference: ${d}`);
   ctx.win.destroy();
 }
 

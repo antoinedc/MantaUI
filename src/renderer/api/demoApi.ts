@@ -686,6 +686,11 @@ const onAutoUpdateError = (cb: (info: { message: string; raw: string }) => void)
 // "couldn't check", which is no update).
 const serverUpdateCheck = (): Promise<ServerUpdateCheck> => Promise.resolve({ available: true, version: "1.0.1", ok: true });
 const serverUpdateApply = (): Promise<{ ok: boolean }> => Promise.resolve({ ok: true });
+// The box's own poller tells the window about the release (the demo has no connection state that triggers the on-connect check): one event, as the window opens.
+const onServerUpdateAvailable = (cb: (info: { version: string; notesUrl?: string | null }) => void): (() => void) => {
+  const t = setTimeout(() => cb({ version: "1.0.1" }), 0);
+  return () => clearTimeout(t);
+};
 
 // Subscription provider auth (BET-308 / BET-309). Demo returns the three
 // disconnected rows so the connect-card UI still renders the registry
@@ -757,7 +762,7 @@ export const explicitMethods = {
   getServerVersion,
   apiVersion: getServerVersion,
   onAutoUpdateError,
-  ...(DEMO_STATE === "update-available" ? { serverUpdateCheck, serverUpdateApply } : {}),
+  ...(DEMO_STATE === "update-available" ? { serverUpdateCheck, serverUpdateApply, onServerUpdateAvailable } : {}),
   opencodeProviderAuth,
   claudeLoginCancel,
   routinesSummary: routinesStore.summary,
