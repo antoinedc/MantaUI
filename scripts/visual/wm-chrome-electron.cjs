@@ -127,9 +127,8 @@ async function waitFor(ctx, cond, what, ms = 10000) {
   }
 }
 async function openProject(ctx) {
-  await openHome(ctx);
-  await waitFor(ctx, `document.querySelector('[data-testid="wm-project-card"]')`, "Home's project cards");
-  await ctx.click('[data-testid="wm-project-card"]');
+  // the rail's row (a Home card can sit below the fold, where a synthetic click would miss it)
+  await ctx.clickText("nav.wm-side button", "^Envie");
   await waitFor(ctx, `document.querySelector('[data-testid="wm-project-bar"]') && document.querySelector('[data-screen="wm-project"] .wm-page h1')`, "the project page");
   await sleep(700);
 }
