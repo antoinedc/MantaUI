@@ -542,6 +542,45 @@ test("gitAddWorktree: a git that runs out of time rejects with a message naming 
   await assert.rejects(gitAddWorktree({ cwd: "/repos/big", name: "job-2" }, { git }), /git worktree timed out after 120s/);
 });
 
+test("gitAddWorktree: with MANTA_WORKTREE_ROOT set the worktree is created under that root, not beside the repo", async () => {
+  const { git, calls } = fakeGit({ addNeedsMs: 0 });
+  const out = await gitAddWorktree({ cwd: "/repos/big", name: "job-3" }, { git, env: { MANTA_WORKTREE_ROOT: "/mnt/data/worktrees/" } });
+  assert.deepEqual(out, { path: "/mnt/data/worktrees/big-job-3", branch: "job-3" });
+  const add = calls.find((c) => c.args.includes("add"));
+  assert.deepEqual(add.args, ["-C", "/repos/big", "worktree", "add", "-b", "job-3", "/mnt/data/worktrees/big-job-3"]);
+});
+
+test("gitAddWorktree: with MANTA_WORKTREE_ROOT set a job's worktree is created under the root AND locked in the same add", async () => {
+  const { git, calls } = fakeGit({ addNeedsMs: 0 });
+  const out = await gitAddWorktree(
+    { cwd: "/repos/big", name: "job-6", lockReason: "manta job job_6 running" },
+    { git, env: { MANTA_WORKTREE_ROOT: "/mnt/data/worktrees" } },
+  );
+  assert.deepEqual(out, { path: "/mnt/data/worktrees/big-job-6", branch: "job-6" });
+  const add = calls.find((c) => c.args.includes("add"));
+  assert.deepEqual(add.args, [
+    "-C", "/repos/big", "worktree", "add", "--lock", "--reason", "manta job job_6 running",
+    "-b", "job-6", "/mnt/data/worktrees/big-job-6",
+  ]);
+});
+
+test("gitAddWorktree: without MANTA_WORKTREE_ROOT (or with a blank one) the worktree stays beside the repo", async () => {
+  for (const env of [{}, { MANTA_WORKTREE_ROOT: "  " }]) {
+    const { git } = fakeGit({ addNeedsMs: 0 });
+    const out = await gitAddWorktree({ cwd: "/repos/big", name: "job-4" }, { git, env });
+    assert.equal(out.path, "/repos/big-job-4");
+  }
+});
+
+test("gitAddWorktree: a relative MANTA_WORKTREE_ROOT is refused before git is asked to add anything", async () => {
+  const { git, calls } = fakeGit({ addNeedsMs: 0 });
+  await assert.rejects(
+    gitAddWorktree({ cwd: "/repos/big", name: "job-5" }, { git, env: { MANTA_WORKTREE_ROOT: "worktrees" } }),
+    /MANTA_WORKTREE_ROOT must be an absolute path/,
+  );
+  assert.equal(calls.some((c) => c.args.includes("add")), false);
+});
+
 test("gitRemoveWorktree: a dirty worktree is still refused as { removed:false, reason:'dirty' } with the message gitRun gives", async () => {
   const git = async (args) => {
     if (args.includes("remove")) {
@@ -568,6 +607,29 @@ test("worktree add / list / remove work against a real repository through gitRun
     await writeFile(join(path, "dirty.txt"), "x");
     assert.deepEqual(await gitRemoveWorktree({ path, force: false }), { removed: false, reason: "dirty" });
     assert.deepEqual(await gitRemoveWorktree({ path, force: true }), { removed: true });
+    assert.equal(existsSync(path), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("worktree add under MANTA_WORKTREE_ROOT creates the missing root, lists it, and removes it again against a real repository", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "manta-wt-root-"));
+  try {
+    const repo = join(dir, "repo");
+    await mkdir(repo);
+    const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe" });
+    sh("init", "-b", "main");
+    await writeFile(join(repo, "a.txt"), "a");
+    sh("add", ".");
+    sh("commit", "-m", "init");
+    const root = join(dir, "data", "worktrees"); // does not exist yet
+    const { path, branch } = await gitAddWorktree({ cwd: repo, name: "task" }, { env: { MANTA_WORKTREE_ROOT: root } });
+    assert.equal(path, join(root, "repo-task"));
+    assert.equal(branch, "task");
+    assert.ok(existsSync(join(path, "a.txt")));
+    assert.ok((await gitListWorktrees(repo)).some((w) => w.path === path));
+    assert.deepEqual(await gitRemoveWorktree({ path, force: false }), { removed: true });
     assert.equal(existsSync(path), false);
   } finally {
     await rm(dir, { recursive: true, force: true });

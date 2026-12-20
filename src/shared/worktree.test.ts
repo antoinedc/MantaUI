@@ -83,6 +83,35 @@ describe("deriveWorktree", () => {
   });
 });
 
+describe("deriveWorktree with a worktree root", () => {
+  const REPO = "/home/me/projects/myapp";
+  const ROOT = "/mnt/data/worktrees";
+
+  it("places the worktree under the root instead of beside the repo", () => {
+    const r = deriveWorktree({
+      repoRoot: REPO,
+      name: "Feature A",
+      root: ROOT,
+      dirExists: () => false,
+      branchExists: () => false,
+    });
+    expect(r).toEqual({ path: `${ROOT}/myapp-feature-a`, branch: "feature-a" });
+  });
+
+  it("checks collisions in the root, not beside the repo", () => {
+    const taken = new Set([`${ROOT}/myapp-feature-a`]);
+    const r = deriveWorktree({
+      repoRoot: REPO,
+      name: "feature-a",
+      root: ROOT,
+      // A directory beside the repo is irrelevant once the root is set.
+      dirExists: (p) => taken.has(p) || p === "/home/me/projects/myapp-feature-a-2",
+      branchExists: () => false,
+    });
+    expect(r).toEqual({ path: `${ROOT}/myapp-feature-a-2`, branch: "feature-a-2" });
+  });
+});
+
 describe("isWorktreeDirtyError", () => {
   it("matches git's real dirty-worktree stderr", () => {
     const stderr =
