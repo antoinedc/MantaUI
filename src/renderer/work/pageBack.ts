@@ -3,10 +3,10 @@
 import type { PageBack, WmView } from "../shell/wmView";
 
 /**
- * The link back to `view`, named by what it is. A conversation is the view `null` (the window that was in front). A schedule's own page and a report page lead back to wherever THEY came from
- * (a report opened from another report goes back past it), and to the Schedules list when they came from nowhere in particular. `projectName` is the name of the project whose page `view` is.
+ * The link back to `view`, named by what it is. A conversation is the view `null` (the window that was in front). A schedule's own page (no run selected) is a page to come back to like any other:
+ * `scheduleName` names it. A report page leads back to wherever IT came from (a report opened from another report goes back past it). `projectName` is the name of the project whose page `view` is.
  */
-export function pageBack(view: WmView, projectName: string): PageBack | undefined {
+export function pageBack(view: WmView, projectName: string, scheduleName?: string): PageBack | undefined {
   if (view == null) return { label: "Conversation", view: null };
   switch (view.page) {
     case "home":
