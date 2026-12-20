@@ -181,6 +181,13 @@ test("index.mjs: deletions are noted and the pruner runs on a poller with openco
   assert.match(src, /label: "internal-sessions-prune"/);
 });
 
+test("index.mjs: the pruner reads 50 ids every 5 minutes (an id is only dropped after two answers 6 h apart, so more reads buy nothing)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("./index.mjs", import.meta.url), "utf-8");
+  assert.match(src, /pruneInternalSessions\(\{[^}]*batch: 50 \}\)/);
+  assert.match(src, /intervalMs: 5 \* 60_000, label: "internal-sessions-prune"/);
+});
+
 test("a backlog-sized pass (8,000 ids, 8,000 bookkeeping entries) does no repeated linear searches", async () => {
   const mem = memoryStore();
   const c = clock();

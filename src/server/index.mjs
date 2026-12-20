@@ -1231,6 +1231,8 @@ const seatRetryWatch = createSeatRetryWatch({
   // The sweep asks opencode itself which sessions are asleep in a retry. Only
   // directories holding a session that has a seat matter (a box can know ~100).
   listDirectories: () => oc.knownSessionDirectories((sid) => !!seatAssigner.sessionAssignment(sid)),
+  // A deleted worktree is never asked about (its status read only fails); any other stat error leaves the question to opencode.
+  directoryExists: (dir) => stat(dir).then(() => true, (e) => e?.code !== "ENOENT"),
   listStatuses: (dir) => oc.listSessionStatuses(dir),
   sessionDirectory: (sid) => oc.cachedSessionDirectory(sid),
   onLimitSignal: seatLimitSignal,
@@ -1245,7 +1247,7 @@ const seatRetryWatch = createSeatRetryWatch({
 });
 // A retry event fires once per attempt (hours apart for a plan limit) and is
 // lost across a restart, and nothing else moves a sleeping conversation — so the
-// watch also polls opencode. One run shortly after startup, then every minute;
+// watch also polls opencode. One run shortly after startup, then every minute (15 directories a time, in rotation);
 // `sweep()` carries its own in-flight guard and never rejects.
 setTimeout(() => void seatRetryWatch.sweep(), 10_000).unref();
 // eslint-disable-next-line no-unused-vars
@@ -2732,12 +2734,13 @@ const stopTuner = startPoller(async () => {
 // eslint-disable-next-line no-unused-vars
 void stopTuner;
 
-// The internal-session provenance list is bounded: 100 ids per 30 s are checked against opencode, and an id is dropped only
-// once its session is confirmed gone twice, hours apart (internalSessions.mjs). `readSession` answers found / missing / unknown.
+// The internal-session provenance list is bounded: 50 ids per 5 min are checked against opencode (each id about every 40 min), and an id is
+// dropped only once its session is confirmed gone twice, at least 6 h apart (internalSessions.mjs), so more reads than that buy nothing.
+// `readSession` answers found / missing / unknown.
 // eslint-disable-next-line no-unused-vars
 const stopInternalSessionPruner = startPoller(
-  () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 100 }),
-  { intervalMs: 30_000, label: "internal-sessions-prune", immediate: false, skip: backoffWhileOcQueued("internal-sessions-prune") },
+  () => pruneInternalSessions({ exists: async (sid) => (await oc.readSession(sid)).state, batch: 50 }),
+  { intervalMs: 5 * 60_000, label: "internal-sessions-prune", immediate: false, skip: backoffWhileOcQueued("internal-sessions-prune") },
 );
 void stopInternalSessionPruner;
 

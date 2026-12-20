@@ -138,26 +138,46 @@ test("with no room to write, the profiler still samples and the summary line is 
   assert.match(h.lines()[0], /top self time: readWholeStore server\/store\.mjs:10 100%; file=not written \(no room: free 3072MB at \/profiles, needs 5120MB\)$/);
 });
 
-test("inside the cooldown the profiler is not even started, and nothing is logged", async () => {
+test("inside the cooldown the profiler is not even started, but the freeze is logged with its length and why", async () => {
   const h = harness({ verdict: { ok: false, reason: "cooldown", detail: "x" } });
   h.beatAt(0);
   await h.stuckUntil(1600);
   await h.resumeAt(4000);
   assert.equal(h.starts(), 0);
-  assert.deepEqual(h.lines(), []);
+  assert.deepEqual(h.lines(), ["[cpu-profile] main thread frozen 4.0s (not profiled: cooldown)"]);
 });
 
-test("past the daily cap the profiler is not started, and the refusal is logged ONCE (it used to be silent: no profile, no line saying why)", async () => {
+test("past the daily cap the profiler is not started; the refusal is said ONCE, and every freeze is logged with its length (it used to be silent)", async () => {
   const h = harness({ verdict: { ok: false, reason: "daily-cap", detail: "12 profiles in the last 24h" } });
   h.beatAt(0);
   await h.stuckUntil(1600);
   await h.resumeAt(4000);
   assert.equal(h.starts(), 0);
-  assert.equal(h.lines().length, 1);
+  assert.equal(h.lines().length, 2);
   assert.match(h.lines()[0], /^\[cpu-profile\] a freeze was not profiled: the daily cap is reached \(12 profiles in the last 24h\)/);
-  h.beatAt(301_000); // a second refused freeze, past the 5-minute gap: said once already
+  assert.equal(h.lines()[1], "[cpu-profile] main thread frozen 4.0s (not profiled: daily cap)");
+  h.beatAt(301_000); // a second refused freeze, past the 5-minute gap: the cap is said once already, the freeze is not
   await h.stuckUntil(302_800);
   await h.resumeAt(305_000);
   assert.equal(h.starts(), 0);
-  assert.equal(h.lines().length, 1);
+  assert.deepEqual(h.lines().slice(2), ["[cpu-profile] main thread frozen 4.0s (not profiled: daily cap)"]);
+});
+
+test("a freeze under the threshold that was not profiled leaves no line; at most one such line is logged a minute; one inside the start gap keeps the refusal's reason", async () => {
+  const h = harness({ verdict: { ok: false, reason: "cooldown", detail: "x" } });
+  h.beatAt(0);
+  await h.stuckUntil(1600);
+  await h.resumeAt(1900); // 1.9 s: under the 2 s threshold
+  assert.deepEqual(h.lines(), []);
+  h.beatAt(10_000); // inside the 5-minute start gap of the first one
+  await h.stuckUntil(11_600);
+  await h.resumeAt(16_000); // 6 s
+  h.beatAt(30_000); // 20 s after the line: inside the minute
+  await h.stuckUntil(31_600);
+  await h.resumeAt(36_000);
+  assert.deepEqual(h.lines(), ["[cpu-profile] main thread frozen 6.0s (not profiled: cooldown)"]);
+  h.beatAt(90_000); // a minute after the line
+  await h.stuckUntil(91_600);
+  await h.resumeAt(96_000);
+  assert.deepEqual(h.lines(), Array(2).fill("[cpu-profile] main thread frozen 6.0s (not profiled: cooldown)"));
 });

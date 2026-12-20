@@ -642,7 +642,7 @@ export function createTrackerEngine({
   let disposed = false;
   let kickPending = false;
   const windowFor = (i) => (i.state_category === "active" ? ACTIVE_MS : UNSORTED_MS);
-  const lastChased = (itemId) => get("SELECT MAX(at) AS at FROM item_event WHERE item_id=? AND kind='chased'", itemId)?.at ?? null;
+  const lastChased = (itemId) => get("SELECT MAX(at) AS at FROM item_event INDEXED BY item_event_item_kind WHERE item_id=? AND kind='chased'", itemId)?.at ?? null;
   /** When an expired item is next due for a chase pass: its deadline, then one allowed time after each earlier pass. */
   function chaseAt(i) {
     const last = lastChased(i.id);
