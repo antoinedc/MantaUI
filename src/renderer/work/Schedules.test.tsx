@@ -144,14 +144,15 @@ describe("a schedule's page", () => {
     const detail: RoutineDetail = { routine: r, memory: "", runs: [], hasMore: false, stats: { runCount: 0, firstRunAt: null, avgTokens: null }, ...over.detail };
     const onChanged = vi.fn();
     const onBack = vi.fn();
+    const onOpenRun = vi.fn();
     const { api, bus } = installMockApi(
       { agentsList: () => Promise.resolve([lead]), routinesGet: over.get ?? (() => Promise.resolve(detail)), routinesUpdate: over.update ?? (() => Promise.resolve(r)), routinesRunNow: over.runNow ?? (() => Promise.resolve({ run: run(), alreadyQueued: false })) },
       { absent: over.absent },
     );
-    h = mount(<SchedulePage routineId="rtn00001" onBack={onBack} onChanged={onChanged} />);
+    h = mount(<SchedulePage routineId="rtn00001" onBack={onBack} onOpenRun={onOpenRun} onChanged={onChanged} />);
     await h.flush();
     await h.flush();
-    return { api, bus, onChanged, onBack, detail };
+    return { api, bus, onChanged, onBack, onOpenRun, detail };
   };
   const sw = () => q('input[role="switch"]') as HTMLInputElement | null;
 
@@ -181,6 +182,15 @@ describe("a schedule's page", () => {
     expect(q('[data-testid="wm-schedule-next"]')!.textContent).toMatch(/^Fri,? 25 Dec at 10:00 · next run$|^Fri,? Dec 25 at 10:00 · next run$/);
     // the next run comes after the runs
     expect(q('[data-testid="wm-schedule-runs"]')!.lastElementChild).toBe(q('[data-testid="wm-schedule-next"]'));
+  });
+
+  it("each run is a button that opens its report; the next run is not (nothing has happened yet)", async () => {
+    const { onOpenRun } = await open({ detail: { runs: [run({ id: "a", report: { outcome: "findings", title: "t", summary: "Two merges looked wrong.", body: "" } }), run({ id: "b", status: "failed", error: "boom" })] } });
+    const rows = qa('[data-testid="wm-schedule-run"]');
+    expect(rows.every((r) => r.tagName === "BUTTON")).toBe(true);
+    await press(rows[1]);
+    expect(onOpenRun).toHaveBeenLastCalledWith("b");
+    expect(q('[data-testid="wm-schedule-next"]')!.tagName).not.toBe("BUTTON");
   });
 
   it("a failed run is told in red, with the box's reason; the reminder of what a run can produce is there", async () => {
@@ -292,7 +302,7 @@ describe("a schedule's page", () => {
       const get = vi.fn(() => Promise.resolve({ routine: routine(), memory: "", runs: [], hasMore: false, stats: { runCount: 0, firstRunAt: null, avgTokens: null } }));
       let hint: () => void = () => {};
       installMockApi({ agentsList: () => Promise.resolve([lead]), routinesGet: get, onRoutinesUpdated: (cb: () => void) => ((hint = cb), () => {}) });
-      h = mount(<SchedulePage routineId="rtn00001" onBack={() => {}} onChanged={() => {}} />);
+      h = mount(<SchedulePage routineId="rtn00001" onBack={() => {}} onOpenRun={() => {}} onChanged={() => {}} />);
       await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
       expect(get).toHaveBeenCalledTimes(1);
       await act(async () => void (await vi.advanceTimersByTimeAsync(10 * 60_000)));

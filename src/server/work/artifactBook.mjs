@@ -122,6 +122,11 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     // where it was made: the run that made it and the session that run (or Manta itself) was in. A conversation matches its own artifacts on these (UI build plan §1.1 S4).
     if (r.job_id) row.jobId = r.job_id;
     if (r.session_id) row.sessionId = r.session_id;
+    // a routine's report names its run and routine, so Read opens that run's page (the Schedules page with the run selected)
+    if (r.source === "routine" && typeof payload.runId === "string" && payload.runId) {
+      row.runId = payload.runId;
+      if (typeof payload.routineId === "string" && payload.routineId) row.routineId = payload.routineId;
+    }
     if (r.preview) row.preview = r.preview;
     if (r.kind === "link" && typeof payload.url === "string") row.url = payload.url;
     if (r.size != null) row.size = r.size;

@@ -78,7 +78,7 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
     try {
       const done = await go();
       if (done && "read" in done) openArtifactRead({ title: done.read.title, subtitle: artifactSub(row, model, nowMs()), body: done.read.body });
-      else if (done) setNote(done.note);
+      else if (done && "note" in done) setNote(done.note);
       onActed(row);
     } catch (e) {
       setError(errText(e));

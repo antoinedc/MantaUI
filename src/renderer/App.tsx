@@ -63,8 +63,10 @@ import { WmRail, type RailPage } from "./shell/WmSidebar";
 import { TeamRoot } from "./work/TeamRoot";
 import { SchedulesRoot } from "./work/SchedulesRoot"; // P8
 import { scheduleIdOfRun } from "./work/openSchedule"; // P8
+import { pageBack } from "./work/pageBack";
+import { setRoutineReportOpener } from "./work/routineReportStore";
 import { WmDrawer, WmNarrowBar, useNarrow } from "./shell/WmNarrow";
-import type { WmView } from "./shell/wmView";
+import type { PageBack, WmView } from "./shell/wmView";
 import { keepWmView, useWmProject } from "./shell/useWmProject";
 import { Overview } from "./work/Overview";
 import { ArtifactPanels } from "./work/ArtifactPanels";
@@ -349,16 +351,29 @@ function Shell() {
   );
   // One summary subscription for the rail's failed count and the Schedules pages (it also polls every 60 s).
   const { summary: routinesSummary, error: routinesError, reload: reloadRoutines } = useRoutinesSummary(60_000, apiGeneration);
-  // A run named from outside (a notification, a chat card): the Schedules page of the schedule it belongs to.
+  // A run named from outside (a notification, a chat card): its report page, the Schedules page of its schedule with the run selected. The back link goes to the page the person was on.
+  const currentBackRef = useRef<() => PageBack | undefined>(() => undefined);
   const openRoutineRunRef = useRef<(runId: string) => void>(() => {});
   useEffect(() => {
     openRoutineRunRef.current = (runId) => {
       scheduleIdOfRun(runId).then(
-        (id) => openWmPage({ page: "schedule", id }),
+        (id) => {
+          const back = currentBackRef.current();
+          openWmPage({ page: "schedule", id, run: runId, ...(back ? { back } : {}) });
+        },
         (e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t open the run: ${e instanceof Error ? e.message : String(e)}` }),
       );
     };
   }, [openWmPage]);
+  // Read on a routine's report (Ready, the Artifacts tab, its notification) opens the same page, from wherever the person is
+  useEffect(
+    () =>
+      setRoutineReportOpener(({ routineId, runId }) => {
+        const back = currentBackRef.current();
+        openWmPage({ page: "schedule", id: routineId, run: runId, ...(back ? { back } : {}) });
+      }),
+    [openWmPage],
+  );
   // ⌘F conversation search palette (SearchPalette). Only reachable in chat
   // mode with an active session (see the keydown handler).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -438,11 +453,16 @@ function Shell() {
 
   // A project's page (P2): Overview is a pane like Home; Conversation and File explorer are today's chat panel and Explorer, under the project's own top bar.
   const wmProject = useWmProject({ wmView, setWmView, activeChatSessionId });
+  useEffect(() => {
+    currentBackRef.current = () => pageBack(wmView, wmProject.name);
+  }, [wmView, wmProject.name]);
   const wmProjectOverview = wmProject.view?.tab === "overview";
   const wmProjectArtifacts = wmProject.view?.tab === "artifacts";
   // Sessions (P5): the tab and an agent's view are pages of the new shell; a terminal opened from it is today's terminal window, so it is not an aside
   const wmSession = wmProject.view?.tab === "sessions" ? (wmProject.view.session ?? null) : null;
   const wmProjectSessions = wmProject.view?.tab === "sessions" && wmSession?.kind !== "terminal";
+  // a run's session opened from its report page: the page it came from is where back goes
+  const wmRunSession = wmSession?.kind === "agent" ? wmSession.run : undefined;
   const paneAside = wmHome || wmTeamView != null || wmArtifactsPage || wmSchedulesView != null || wmProjectOverview || wmProjectArtifacts || wmProjectSessions;
   // WM-P9 (notifications and toasts): the three pings as toasts, and the project on screen for the presence beacon (work/useWmPings.ts). A link from a ping first closes the page over its target.
   const wmLeavePages = () => { setSettingsOpen(false); useStore.setState({ activeDraftId: null }); };
@@ -2475,6 +2495,7 @@ function Shell() {
                     name={wmProject.name}
                     sessionKey={wmSession.key}
                     tasks={fleetTasks}
+                    fromRun={wmRunSession ? { sessionId: wmRunSession.sessionId, title: wmRunSession.title, backLabel: wmRunSession.back.label, onBack: () => setWmView(wmRunSession.back.view) } : undefined}
                     onBack={wmProject.sessions.back}
                     onOpenTerminal={wmProject.sessions.openTerminal}
                     onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
@@ -2489,7 +2510,7 @@ function Shell() {
               {/* The new shell's Team list and agent pages (P7): the same slot. */}
               {/* The new shell's Schedules list and a schedule's page (P8): the same slot. */}
               <PanelShell key="wm-schedules" active={wmSchedulesView != null}>
-                {wmSchedulesView && <SchedulesRoot view={wmSchedulesView} setView={setWmView} summary={routinesSummary} error={routinesError} reload={reloadRoutines} onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
+                {wmSchedulesView && <SchedulesRoot view={wmSchedulesView} setView={setWmView} summary={routinesSummary} error={routinesError} reload={reloadRoutines} onShowWhere={wmProject.showWhere} onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
               </PanelShell>
               <PanelShell key="wm-team" active={wmTeamView != null}>
                 {wmTeamView && <TeamRoot view={wmTeamView} setView={setWmView} needs={needs} tasks={fleetTasks} onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
