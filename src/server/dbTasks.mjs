@@ -228,34 +228,64 @@ const SESSION_RECORD_COLUMNS = ["parent_id", "directory", "agent", "metadata", "
  * @returns {Record<string, { id: string, parentID?: string, directory?: string, agent?: string, metadata?: object, time: { created?: number, updated?: number } }>}
  */
 function sessionsById(db, { ids = [] } = {}) {
-  const have = new Set(db.prepare("PRAGMA table_info(session_v2)").all().map((c) => c.name));
-  const cols = SESSION_RECORD_COLUMNS.filter((c) => have.has(c));
+  const cols = sessionRecordColumns(db, false);
   const unique = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === "string" && x))];
   const out = {};
   for (let i = 0; i < unique.length; i += SESSION_RECORD_CHUNK) {
     const chunk = unique.slice(i, i + SESSION_RECORD_CHUNK);
     const rows = db.prepare(`SELECT id${cols.map((c) => `, ${c}`).join("")} FROM session_v2 WHERE id IN (${chunk.map(() => "?").join(",")})`).all(...chunk);
-    for (const r of rows) {
-      const rec = { id: String(r.id) };
-      if (typeof r.parent_id === "string" && r.parent_id) rec.parentID = r.parent_id;
-      if (typeof r.directory === "string") rec.directory = r.directory;
-      if (typeof r.agent === "string") rec.agent = r.agent;
-      if (typeof r.metadata === "string" && r.metadata) {
-        try {
-          const md = JSON.parse(r.metadata);
-          if (md && typeof md === "object" && !Array.isArray(md)) rec.metadata = md;
-        } catch {
-          /* unreadable metadata: left out, as a marker nobody can read marks nothing */
-        }
-      }
-      const time = {};
-      if (typeof r.time_created === "number") time.created = r.time_created;
-      if (typeof r.time_updated === "number") time.updated = r.time_updated;
-      rec.time = time;
-      out[rec.id] = rec;
-    }
+    for (const r of rows) out[String(r.id)] = sessionRecord(r);
   }
   return out;
+}
+
+/** The record columns this store has (`title` too when `withTitle`): a column the schema lacks leaves that field out, never a throw. */
+function sessionRecordColumns(db, withTitle) {
+  const have = new Set(db.prepare("PRAGMA table_info(session_v2)").all().map((c) => c.name));
+  return (withTitle ? [...SESSION_RECORD_COLUMNS, "title"] : SESSION_RECORD_COLUMNS).filter((c) => have.has(c));
+}
+
+/** One `session_v2` row as the record `oc.readSession` gives (see `sessionsById`); `title` only when the row was read with it (as `sessionFromV2` gives it: a string, "" when unset). */
+function sessionRecord(r) {
+  const rec = { id: String(r.id) };
+  if (typeof r.parent_id === "string" && r.parent_id) rec.parentID = r.parent_id;
+  if (typeof r.directory === "string") rec.directory = r.directory;
+  if (typeof r.agent === "string") rec.agent = r.agent;
+  if ("title" in r) rec.title = typeof r.title === "string" ? r.title : "";
+  if (typeof r.metadata === "string" && r.metadata) {
+    try {
+      const md = JSON.parse(r.metadata);
+      if (md && typeof md === "object" && !Array.isArray(md)) rec.metadata = md;
+    } catch {
+      /* unreadable metadata: left out, as a marker nobody can read marks nothing */
+    }
+  }
+  const time = {};
+  if (typeof r.time_created === "number") time.created = r.time_created;
+  if (typeof r.time_updated === "number") time.updated = r.time_updated;
+  rec.time = time;
+  return rec;
+}
+
+/**
+ * The sessions that run in any of these folders, in the record shape of `sessionsById` plus `title` — for the agents' conversation lists, which ask opencode
+ * once per agent home otherwise (each ask boots that folder's location). `topLevelOnly` leaves out child sessions (`parent_id IS NULL`). One query per 400 folders; `session_v2` has
+ * no index on `directory`, so this is one pass over the table (~25 ms for 24,000 sessions). Newest update first. No message is read.
+ * @param {{ dirs?: string[], topLevelOnly?: boolean }} [args]
+ * @returns {{ sessions: Array<{ id: string, parentID?: string, directory?: string, agent?: string, title: string, metadata?: object, time: { created?: number, updated?: number } }> }}
+ */
+function sessionsInDirectories(db, { dirs = [], topLevelOnly = false } = {}) {
+  const cols = sessionRecordColumns(db, true);
+  const unique = [...new Set((Array.isArray(dirs) ? dirs : []).filter((x) => typeof x === "string" && x))];
+  const sessions = [];
+  for (let i = 0; i < unique.length; i += SESSION_RECORD_CHUNK) {
+    const chunk = unique.slice(i, i + SESSION_RECORD_CHUNK);
+    const rows = db
+      .prepare(`SELECT id${cols.map((c) => `, ${c}`).join("")} FROM session_v2 WHERE directory IN (${chunk.map(() => "?").join(",")})${topLevelOnly ? " AND parent_id IS NULL" : ""}`)
+      .all(...chunk);
+    for (const r of rows) sessions.push(sessionRecord(r));
+  }
+  return { sessions: sessions.sort((a, b) => (b.time.updated ?? 0) - (a.time.updated ?? 0)) };
 }
 
 /**
@@ -408,4 +438,4 @@ function topicHistory(db, args) {
   }
 }
 
-export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, topicSessionFacts, topicUnitMessages, topicHistory };
+export const TASKS = { sessionsInRange, windowedRows, endpointStats, sessionSearch, ledgerScan, ledgerLatestFor, sessionEmptiness, sessionsById, sessionsInDirectories, topicSessionFacts, topicUnitMessages, topicHistory };
