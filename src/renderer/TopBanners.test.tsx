@@ -40,6 +40,14 @@ const INSET = "pr-[calc(var(--sp-3)+var(--titlebar-inset-right))]";
 // traffic-light clearance (`--banner-inset-x`), never the pane header below it.
 const BANNER_PAD = "max(var(--sp-3), var(--banner-inset-x, 0px))";
 
+/** A top-of-window bar drags the window and its buttons stay clickable (no symmetric px-3: that is what put the buttons under the caption controls). */
+function expectDragRow(el: HTMLElement) {
+  expect(el.className).not.toContain("px-3");
+  expect(el.className).toContain("titlebar-drag");
+  for (const b of el.querySelectorAll("button")) expect(b.className).toContain("titlebar-no-drag");
+  expect(el.querySelectorAll("button").length).toBeGreaterThan(0);
+}
+
 describe("top-of-window bars clear the Windows caption buttons", () => {
   let h: Harness | null = null;
   afterEach(() => {
@@ -59,12 +67,7 @@ describe("top-of-window bars clear the Windows caption buttons", () => {
     const el = h.container.firstElementChild as HTMLElement;
     // The caption-button strip (right) and the traffic-light clearance (left) are the row's own CSS now: wmChrome.test.ts pins the declarations.
     expect(el.className).toContain("wm-ubar");
-    // A symmetric px-3 is what put the buttons under the caption controls.
-    expect(el.className).not.toContain("px-3");
-    // As the window's top edge it drags the window; its buttons stay clickable.
-    expect(el.className).toContain("titlebar-drag");
-    for (const b of el.querySelectorAll("button")) expect(b.className).toContain("titlebar-no-drag");
-    expect(el.querySelectorAll("button").length).toBeGreaterThan(0);
+    expectDragRow(el);
   });
 
   it("ReconnectingBanner does the same — its 'Retry now' button was covered too", () => {
@@ -78,10 +81,7 @@ describe("top-of-window bars clear the Windows caption buttons", () => {
     expect(el).not.toBeNull();
     expect(el.className).toContain(INSET);
     expect(el.style.paddingLeft).toBe(BANNER_PAD);
-    expect(el.className).not.toContain("px-3");
-    expect(el.className).toContain("titlebar-drag");
-    for (const b of el.querySelectorAll("button")) expect(b.className).toContain("titlebar-no-drag");
-    expect(el.querySelectorAll("button").length).toBeGreaterThan(0);
+    expectDragRow(el);
   });
 
   it("SessionHeader reserves the caption strip too (it top-mosts when a chat pane hides the titlebar)", () => {
