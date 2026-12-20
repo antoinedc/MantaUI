@@ -251,6 +251,28 @@ test("restart adoption reads matching job, child and exact prompt; a missing sto
   assert.equal(launches, 1);
 });
 
+test("an unconfirmed launch whose job record the box released as never started is settled once, with no re-reading of its session", async (t) => {
+  const w = await world(t); w.classify();
+  const result = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch: async () => { currentRequestLaunch().beginLaunch(); throw new Error("lost send acknowledgement"); } });
+  const op = w.store.resolvePending(result.operationId);
+  assert.equal(op.status, "unknown");
+  let childReads = 0, promptReads = 0;
+  // The box's sweep released the launch (record kept: failed, launchState never_started) but the request's operation was left "unknown".
+  const released = { id: op.jobId, status: "failed", launchState: "never_started", endReason: "never-started", childSessionID: op.childSessionId, requestTracking: { operationId: op.operationId }, launch: { messageId: op.launchMessageId } };
+  const reopened = createRequestDelivery({ store: w.store, path: join(w.root, "state.sqlite"),
+    readJobs: async () => [released],
+    readChild: async () => { childReads++; return { state: "missing" }; },
+    readPrompt: async () => { promptReads++; return { state: "missing" }; },
+  });
+  t.after(() => reopened.close());
+  await reopened.reconcile();
+  assert.equal(w.store.resolvePending(op.operationId).status, "never_started");
+  const readsAfterFirst = childReads + promptReads;
+  await reopened.reconcile(); await reopened.reconcile();
+  assert.equal(childReads + promptReads, readsAfterFirst, "later passes don't read the never-created session again");
+  assert.equal(w.store.resolvePending(op.operationId).status, "never_started");
+});
+
 function reopenDelivery(t, root) {
   const path = join(root, "state.sqlite");
   const reopened = createRequestStore({ path, now: () => 10 });

@@ -640,6 +640,13 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
           if (["pending_binding", "prepared"].includes(op.status)) { if (launch[rec.tool]) await launchRecord(rec, launch[rec.tool]); continue; }
           if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt || !readChild) continue;
           const jobs = await readJobs(); // strict: a failed read cannot establish absence
+          // The box released this launch itself (its sweep found the session never created or the opening prompt never admitted: the
+          // record stays, failed, `launchState: "never_started"`) but the request's operation was left unconfirmed. The record says it
+          // never started, so settle it now; reading the session and its opening message again can only repeat the same answer.
+          if (rec.family === "dispatch" && jobs.some((j) => j.id === op.jobId && j.requestTracking?.operationId === op.operationId && j.status === "failed" && j.launchState === "never_started")) {
+            abandonReservation(op.operationId, "The launch was released as never started; nothing was started");
+            continue;
+          }
           const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
           const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
           // No record of the job at all and a definite 404 for its session: the launch was undone (an older build left such an operation
