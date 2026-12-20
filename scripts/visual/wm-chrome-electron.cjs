@@ -85,6 +85,9 @@ async function open(scheme, state, { width = 1120, height = 700, hash = "" } = {
     },
     rect: (sel) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom }; })()`),
     async click(sel) {
+      // a target below the fold would be missed by a pointer at its centre: scroll it into view first
+      await js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return; const r = e.getBoundingClientRect(); if (r.top < 0 || r.bottom > innerHeight) e.scrollIntoView({ block: "center" }); })()`);
+      await sleep(150);
       const r = await ctx.rect(sel);
       if (!r) throw new Error(`no ${sel}`);
       const x = Math.round(r.x + r.width / 2);
@@ -439,6 +442,7 @@ async function pageProbe(ctx, scheme, name, spec) {
   const sc = await ctx.js(`(() => { const e = document.querySelector('[data-chrome-scroller="1"]'); if (!e) return null; const r = e.getBoundingClientRect(); return { cls: e.className.toString().slice(0, 60), tag: e.tagName, sh: e.scrollHeight, ch: e.clientHeight, top: r.top, bottom: r.bottom, wm: e.classList.contains("wm-scroll") }; })()`);
   const bar = await ctx.rect(spec.bar);
   check(`${tag}: the page has a top bar`, bar != null, spec.bar);
+  if (bar == null) return;
   if (sc == null) {
     // nothing scrolls in the demo: the page must at least not have a second, hidden scroller
     const doc = await ctx.js(`document.scrollingElement.scrollHeight <= document.scrollingElement.clientHeight + 1`);
@@ -479,38 +483,35 @@ async function pageProbe(ctx, scheme, name, spec) {
   } else {
     check(`${tag}: the page scrolls only ${max} px in the demo (too little to scroll under the bar)`, true, "");
   }
-  if (max >= 120) {
-    // focus: a control that is above the viewport at the end of the page is reached with Shift+Tab / Tab and lands below the fade, not under it
+  if (max >= 20) {
+    // focus: a control whose top edge is in the fade (24 px below the bar's bottom, partly faded) is moved by Tab to 64 px below it, the scroller's scroll-padding, instead of staying under the fade
     const pick = await ctx.js(`(() => {
       const s = document.querySelector('[data-chrome-scroller="1"]'); s.scrollTop = 0;
-      const all = [...document.querySelectorAll(${JSON.stringify(TABBABLE)})].filter((e) => e.offsetParent !== null || e.getClientRects().length);
-      const inside = all.filter((e) => s.contains(e));
-      const sr = s.getBoundingClientRect(), maxTop = (s.scrollHeight - s.clientHeight);
-      // a control whose place is above the viewport once the page is scrolled to its end, and whose own box is not a scroller
-      const t = inside.find((e) => { const r = e.getBoundingClientRect(); return r.top - sr.top + 0 < maxTop - 80 && r.top >= sr.top && r.height > 0; });
+      const all = [...document.querySelectorAll(${JSON.stringify(TABBABLE)})].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
+      const sr = s.getBoundingClientRect(), maxTop = s.scrollHeight - s.clientHeight;
+      const t = all.filter((e) => s.contains(e)).find((e) => { const r = e.getBoundingClientRect(), abs = r.top - sr.top; return abs >= 40 && abs - 24 <= maxTop && r.height > 8 && r.width > 8; });
       if (!t) return null;
-      const i = all.indexOf(t);
-      const prev = i > 0 ? all[i - 1] : null;
       t.setAttribute("data-chrome-focus-target", "1");
-      return { label: (t.getAttribute("aria-label") || t.textContent || t.tagName).trim().slice(0, 40), prev: !!prev, y: t.getBoundingClientRect().top - sr.top };
+      return { label: (t.getAttribute("aria-label") || t.textContent || t.tagName).trim().slice(0, 40), abs: t.getBoundingClientRect().top - sr.top };
     })()`);
     if (!pick) {
-      check(`${tag}: a control to tab to (none above the end of the page in the demo)`, true, "n/a");
+      check(`${tag}: a control to tab to (none in the page's first screens in the demo)`, true, "n/a");
     } else {
-      // park focus on the control just before it without scrolling, scroll the page to its end, then press Tab: the browser's own keyboard scroll-into-view
+      // the page is scrolled so the control's top is 24 px below the scroller's; focus is parked on the control before it without scrolling; then a real Tab
       await ctx.js(`(() => {
         const s = document.querySelector('[data-chrome-scroller="1"]');
-        const all = [...document.querySelectorAll(${JSON.stringify(TABBABLE)})].filter((e) => e.offsetParent !== null || e.getClientRects().length);
+        const all = [...document.querySelectorAll(${JSON.stringify(TABBABLE)})].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
         const t = document.querySelector('[data-chrome-focus-target="1"]'), i = all.indexOf(t);
+        s.scrollTop = Math.max(0, t.getBoundingClientRect().top - s.getBoundingClientRect().top - 24);
         if (i > 0) all[i - 1].focus({ preventScroll: true }); else document.body.focus();
-        s.scrollTop = s.scrollHeight;
       })()`);
       await sleep(250);
+      const before = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'); return t.getBoundingClientRect().top - s.getBoundingClientRect().top; })()`);
       ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Tab" });
       ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
-      await sleep(400);
-      const got = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'), sr = s.getBoundingClientRect(), r = t.getBoundingClientRect(); return { focused: document.activeElement === t, top: r.top - sr.top, bottom: sr.bottom - r.bottom, scrolled: s.scrollTop, max: s.scrollHeight - s.clientHeight }; })()`);
-      check(`${tag}: Tab to "${pick.label}" (above the viewport at the end of the page) scrolls it into view below the fade`, got.focused && got.top >= 63 && got.bottom >= -1, JSON.stringify(got));
+      await sleep(500);
+      const got = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'), sr = s.getBoundingClientRect(), r = t.getBoundingClientRect(); return { focused: document.activeElement === t, top: Math.round(r.top - sr.top), bottom: Math.round(sr.bottom - r.bottom) }; })()`);
+      check(`${tag}: Tab to "${pick.label}" (it was ${Math.round(before)} px below the bar, in the fade) scrolls it into view below the fade`, got.focused && got.top >= 63 && got.bottom >= -1, JSON.stringify(got));
       await ctx.js(`document.querySelector('[data-chrome-focus-target="1"]')?.removeAttribute("data-chrome-focus-target")`);
     }
   }
@@ -544,11 +545,11 @@ async function otherPages(scheme) {
   await pageProbe(ctx, scheme, "Conversation", { bar: PROJECT_BAR, composer: "textarea" });
   await projectTab(ctx, "File explorer");
   await pageProbe(ctx, scheme, "File explorer", { bar: PROJECT_BAR });
-  // an expanded panel: a long Read panel on Home, expanded
-  await openHome(ctx);
+  // an expanded panel: a long Read panel of a report on Envie's Artifacts tab, expanded
+  await projectTab(ctx, "Artifacts");
   await ctx.js(`(() => { const md = Array.from({ length: 60 }, (_, i) => "Paragraph " + (i + 1) + ": the reader keeps one connection per host, so a stalled body on one profile also delays the next read of the same host.").join("\\n\\n"); const get = window.api.artifactsGet.bind(window.api); window.api.artifactsGet = async (a) => { const r = await get(a); return { ...r, body: md }; }; })()`);
-  await ctx.js(`(() => { const b = [...document.querySelectorAll('[data-screen="wm-home"] [data-testid="wm-artifact"] .wm-abtn')].find((e) => /^Read/.test((e.textContent || "").trim())); if (b) b.click(); })()`);
-  const read = await ctx.js(`new Promise((ok) => { const end = Date.now() + 4000; const t = setInterval(() => { if (document.querySelector("dialog.wm-sheet[open] .wm-sheet-body")) { clearInterval(t); ok(true); } else if (Date.now() > end) { clearInterval(t); ok(false); } }, 50); })`);
+  await ctx.js(`(() => { const row = [...document.querySelectorAll('[data-testid="wm-artifact"]')].find((e) => /Reader timeouts: round 2 findings/.test(e.textContent || "")); row.querySelector(".wm-abtn:not(.wm-adis)").click(); })()`);
+  const read = await ctx.js(`new Promise((ok) => { const end = Date.now() + 5000; const t = setInterval(() => { if (document.querySelector("dialog.wm-sheet[open] .wm-sheet-body")?.textContent?.includes("Paragraph 60")) { clearInterval(t); ok(true); } else if (Date.now() > end) { clearInterval(t); ok(false); } }, 50); })`);
   if (read) {
     await ctx.js(`document.querySelector("dialog.wm-sheet[open] .wm-sheet-expand").click()`);
     await sleep(500);
@@ -556,7 +557,7 @@ async function otherPages(scheme) {
     const one = await ctx.js(`(() => { const d = document.querySelector("dialog.wm-sheet[open]"); const sc = [...d.querySelectorAll("*")].filter((e) => /(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1 && e.clientHeight > 150).map((e) => e.tagName + "." + e.className.toString().slice(0, 30)); return { inner: sc, self: d.scrollHeight > d.clientHeight + 1, doc: document.scrollingElement.scrollHeight > document.scrollingElement.clientHeight + 1 }; })()`);
     check(`${scheme} expanded panel: one scrollbar (the panel; nothing inside it, nor the document, also scrolls)`, one.self && one.inner.length === 0 && !one.doc, JSON.stringify(one));
     // nothing of the page behind its top: the panel is opaque over the page's bar (its own surface)
-    const bar = await ctx.rect(SCREEN_BAR("wm-home"));
+    const bar = await ctx.rect(PROJECT_BAR);
     const d = await ctx.rect("dialog.wm-sheet[open]");
     await ctx.js(`document.querySelector("dialog.wm-sheet[open]").scrollTop = 400`);
     await sleep(250);
@@ -569,7 +570,7 @@ async function otherPages(scheme) {
     check(`${scheme} expanded panel: Tab keeps focus inside the panel and in view`, f.inside && f.top >= -1 && f.bottom >= -1, JSON.stringify(f));
     await ctx.save(`chrome-page-expanded-panel-${scheme}`);
   } else {
-    check(`${scheme} expanded panel: a Read panel opened`, false, "no Read button on Home or no panel");
+    check(`${scheme} expanded panel: a Read panel opened`, false, "no Read button on the Artifacts tab, or no panel");
   }
   ctx.win.destroy();
 
