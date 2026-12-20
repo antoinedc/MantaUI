@@ -170,20 +170,29 @@ Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-
   (2 ms sampling) and stops it when the stamp moves. A freeze of 2 s or more is logged as ONE `[cpu-profile] main thread frozen 5.2s …; top self time: fn file:line 41% | … ; file=<path>` line
   (top 10 by self time) and written as `cpu-<UTC>-<ms>ms.cpuprofile` (Chrome DevTools → Performance → Load profile). A freeze under 2 s, or a profile that is mostly idle (the machine
   slept), is discarded. Healthy process: one shared-memory read per 200 ms, no profiler, no disk.
-- **What starting the profiler costs, and why it is rationed.** Starting it is main-thread work: **about 0.5 s at a 470 MB heap** (Profiler.start ack 488–565 ms, Node 22, Freestyle; it grows
-  with the heap and code size). It runs inside a freeze that is already over 1.5 s, so it is at most one start per **5 minutes**, counted for every start, kept or thrown away. The cost is
-  measured (ack time minus V8's `profile.startTime`, i.e. the main thread's own time, not the wait for the interrupt) and **taken out of the freeze length** the line and the 2 s threshold use;
-  the line says `(starting the profiler cost 490ms, not counted)`. Inside a native-heavy freeze (JSON.parse, sync sqlite) V8 can also take up to ~0.9 s to serve the first command, so the
-  profile starts late into such a freeze. One limit of the data: a hot function V8 has already optimised and inlined is attributed to its caller.
-- **Where it writes, and the bounds** (`cpuProfile.mjs` `DEFAULT_LIMITS`): `MANTA_PROFILE_DIR`; else `cpu-profiles` inside `trialDir` of `~/.manta/config.json` (the existing big-disk
+- **No budget (owner decision 2026-12-20: "if we need a profile and if we need some tracing, we should be able to do it").** There is no cooldown, no start gap, no daily cap and no count
+  limit: every freeze of 2 s or more is profiled, however often. The price is paid and watched, not rationed: starting the profiler is main-thread work, **1.1–2.4 s on the prod box** (26 profiles
+  measured; about 0.5 s at a 470 MB heap in a test VM; it grows with the heap and code size), and it runs inside a freeze that is already over 1.5 s. The cost is measured (ack time minus V8's
+  `profile.startTime`, i.e. the main thread's own time, not the wait for the interrupt) and **taken out of the freeze length** the line and the 2 s threshold use; the line says `(starting the profiler
+  cost 490ms, not counted)`. When those costs add up to **more than 5% of an hour** (rolling hour), ONE `[cpu-profile] starting the profiler cost the main thread …s in the last hour` warning
+  line is logged per hour; nothing is ever refused for it. One episode at a time (a freeze is one episode). Inside a native-heavy freeze (JSON.parse, sync sqlite) V8 can also take up to ~0.9 s to
+  serve the first command, so the profile starts late into such a freeze (it samples only the tail). One limit of the data: a hot function V8 has already optimised and inlined is attributed to its caller.
+- **Where it writes, and the bounds — the disk's only** (`cpuProfile.mjs` `DEFAULT_LIMITS`): `MANTA_PROFILE_DIR`; else `cpu-profiles` inside `trialDir` of `~/.manta/config.json` (the existing big-disk
   setting, a folder for agent-trial copies; the prod box has it on the data volume); else `~/.manta/cpu-profiles`, which on the prod box is the 95%-full root disk. To pin it, set
   `Environment=MANTA_PROFILE_DIR=/mnt/HC_Volume_105783934/manta-cpu-profiles` in a service drop-in. **With under 5 GiB free there (or a directory that cannot be used) only the file is skipped**:
-  the profiler still samples and the `[cpu-profile]` line is logged, ending `file=not written (no room: free …)`. At most one kept profile per 30 min (a logged one counts) and 12 per 24 h
-  (counted from the files, so a restart loop cannot reset it; when the cap refuses a freeze ONE `[cpu-profile] a freeze was not profiled: the daily cap is reached` line says so); each file at most 8 MiB (over it: not written, the line still is); newest 12 kept. Typical file ≈ 0.5–2 MB; worst case 96 MB.
+  the profiler still samples and the `[cpu-profile]` line is logged, ending `file=not written (no room: free …)`. Each file at most 64 MiB (over it: not written, the line still is); after every write
+  the oldest files are deleted until the directory's profiles total at most **512 MiB** (the file just written always stays; the count no longer matters). Typical file ≈ 12–56 KB at 2 ms sampling.
   Directory 0700, files 0600. A profile holds function names, script paths and timings, no memory contents.
+- **On-demand capture** (`cpuProfileRoute.mjs`; box-token auth like every `/api` route; no UI, no opencode tool): `curl -sX POST -H "Authorization: Bearer $(jq -r .box_token ~/.manta/auth.json)"
+  -d '{"seconds":60}' http://127.0.0.1:8787/api/diagnostics/cpu-profile` waits `seconds` (1–300) and answers `{file, bytes, line}` (`intervalUs` 250–10000, default 1000: the 250–1000 µs captures are the
+  "short trace" of who ran, when and for how long). The watchdog worker owns the only inspector session, so the capture is taken there: it answers **409 `busy`** (with what is running) while a freeze
+  is being profiled or another capture is running, and a freeze that begins during a capture is NOT profiled twice, it is noted in the capture's line (`; 1 freeze during the capture (3.2s)`). The
+  capture's line is also in the journal. Starting and stopping the profiler cost the main thread time as above (the stop serialises the profile on the main thread; a 300 s capture at 250 µs is large,
+  and over 64 MiB it is not written, the line says so). `GET /api/diagnostics/cpu-profiles` → `{dir, files: [{name, size, mtime}]}`, newest first. Errors are 4xx/500 with the reason in `error`
+  (class 2). Run long captures from `127.0.0.1` on the box or over the tailnet: Cloudflare cuts a proxied request at about 125 s (unverified, one source), and a 524 does not mean the capture failed, it may still finish, so check `GET …/cpu-profiles` for the file. If the profiler's worker has stopped, a capture fails at once with 500 "the CPU profiler worker stopped"; every capture also has a deadline of its length + 60 s. `trace_events` is not used: it writes into the process's working directory (the root disk) and needs a start-up flag.
 - `MANTA_BLOCK_PROFILER=off` in the service environment starts neither the worker nor the heartbeat (an operator switch; there is no UI control).
 - Tests: `latencyStats.test.mjs`, `rpc.latency.test.mjs`, `startPoller.test.mjs`, `cpuProfile.test.mjs`, `blockWatchdog.test.mjs` (the decisions under a fake clock: start after 1.5 s,
-  5-minute gap, freeze length without the start cost, no room), `blockProfiler.test.mjs` (a real child freezes its own thread; the profile must name the function that did it),
+  three freezes in 30 s all profiled, freeze length without the start cost, no room, the 5% warning, capture / busy / freeze inside a capture), `cpuProfileRoute.test.mjs`, `blockProfiler.test.mjs` (a real child freezes its own thread; the profile must name the function that did it),
   `observability.wiring.test.mjs`.
 
 ### Verifying a deploy actually landed

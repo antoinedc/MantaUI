@@ -8,6 +8,7 @@
 // `onClose` is called when the PERSON closes it (Esc, outside, ×). Closing it by setting `open` to false calls nothing.
 
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { ExpandButton, useExpandedKind, useMainBox } from "./expandPanel";
 
 const EXIT_MS = 300;
 
@@ -111,13 +112,19 @@ export function Sheet({ open, onClose, title, header, subtitle, children, testId
   const headingRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const { ref, content } = useModalDialog(open, onClose, children, () => headingRef.current?.focus());
+  // Expanded: the panel takes the whole main area (`expandPanel.tsx`), remembered for the session per kind of panel (`testId`: the task panel, the job panel, the Read panel …).
+  const [expanded, setExpanded] = useExpandedKind(testId ?? "sheet");
+  const box = useMainBox(expanded, open);
 
   return (
-    <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} className="wm-sheet" {...({ closedby: "any" } as object)}>
+    <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} data-expanded={expanded ? "" : undefined} style={box ? { width: box.width } : undefined} className="wm-sheet" {...({ closedby: "any" } as object)}>
       <div className="wm-sheet-head">
-        <button type="button" className="wm-sheet-x" aria-label="Close" onClick={() => ref.current?.close()}>
-          ×
-        </button>
+        <div className="wm-sheet-tools">
+          <ExpandButton expanded={expanded} onToggle={() => setExpanded(!expanded)} />
+          <button type="button" className="wm-sheet-x" aria-label="Close" onClick={() => ref.current?.close()}>
+            ×
+          </button>
+        </div>
         {header}
         <h1 id={titleId} ref={headingRef} tabIndex={-1} className="wm-sheet-title">
           {title}

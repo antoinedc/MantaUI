@@ -55,6 +55,7 @@ import { Segmented } from "./Segmented";
 import { authHeaders, clientToken, serverBase } from "./api/httpApi";
 import { getMantaPreload } from "./preloadAccess";
 import { UpdateBoxNote } from "./components/UpdateBoxNote";
+import { ExpandButton, useExpandedKind, useMainBox } from "./work/expandPanel";
 
 // Resolve an artifact's bytes to a Blob. An artifact's `href` is not always a
 // box filesystem path: a self-contained image part carries a `data:` URI (its
@@ -629,6 +630,10 @@ export function ArtifactsPanel({
   const [width, setWidth] = useState(loadWidth);
   const widthRef = useRef(width);
   widthRef.current = width;
+  // Expanded: the panel takes the whole main area, the chat beside it giving way (`work/expandPanel.tsx`, the same button and rule as the side panels); remembered for the session. Only while it is open.
+  const [expanded, setExpanded] = useExpandedKind("artifacts-panel");
+  const box = useMainBox(open && expanded);
+  const shownWidth = box ? box.width : width;
 
   const [tab, setTab] = useState<TabKey>("link");
   // BET-792: Review is a mode, not a kind — a two-segment switch above the
@@ -856,7 +861,7 @@ export function ArtifactsPanel({
         // chat). `initial={false}` so it renders at its resting width on first
         // mount rather than sliding in on app boot.
         initial={false}
-        animate={{ width: open ? width : 0 }}
+        animate={{ width: open ? shownWidth : 0 }}
         transition={{ type: "tween", duration: MOTION_BASE, ease: MOTION_EASE }}
         aria-label="Artifacts"
       >
@@ -866,10 +871,11 @@ export function ArtifactsPanel({
             focusable children aren't reachable. */}
         <div
           className="flex flex-col h-full"
-          style={{ width, visibility: open ? "visible" : "hidden" }}
+          style={{ width: shownWidth, visibility: open ? "visible" : "hidden" }}
         >
         {/* 4px resize handle on the left edge, pointer events only. Clamp to
             280-520; persist on pointer-up, not on every move. */}
+        {!box && (
         <div
           className="absolute left-0 top-0 bottom-0 w-1 cursor-col-resize touch-none"
           onPointerDown={(e) => {
@@ -890,6 +896,7 @@ export function ArtifactsPanel({
             draggingRef.current = null;
           }}
         />
+        )}
 
         {/* Header: title + actions, then the tab bar. Compact and borderless to
             match the design's `.phead`/`.ptop` rhythm (sp-3 top, sp-3 gap to
@@ -897,7 +904,7 @@ export function ArtifactsPanel({
             the window's right edge while open, so its title row (not the session
             header beside it) reserves the OS caption buttons' strip — 0 off
             Windows. */}
-        <div className="shrink-0 px-3 pt-3">
+        <div className="shrink-0 px-3 pt-3" style={box ? { paddingLeft: "max(0.75rem, var(--pane-inset-x, 0px))" } : undefined}>
           <div className="mb-3 flex items-center justify-between pr-[var(--titlebar-inset-right)]">
             <span className="min-w-0 truncate text-label font-semibold text-text">
               Artifacts
@@ -909,6 +916,7 @@ export function ArtifactsPanel({
                 title={searchOpen ? "Hide search" : "Search"}
                 onClick={() => setSearchOpen((v) => !v)}
               />
+              <ExpandButton expanded={expanded} onToggle={() => setExpanded(!expanded)} />
             </div>
           </div>
 
