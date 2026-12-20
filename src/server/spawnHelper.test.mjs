@@ -543,6 +543,55 @@ test("unref(): a script whose only live child is unref'd exits on its own, the c
   await until(() => !alive(helper), "the helper to exit after its last child", 6000);
 });
 
+// B2 owner review round 2, F1: the server's OWN freeze, in the tick of a call, is not the helper hanging
+test("the server freezing for 3 s right after a call does not condemn a healthy helper: the call succeeds, no restart, a command already running exits normally", async (t) => {
+  const baseDir = mkdtempSync(join(tmpdir(), "spawn-helper-test-"));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const script = harness(`
+    const busy = (ms) => { const end = Date.now() + ms; while (Date.now() < end); };
+    const running = cp.spawn("sleep", ["4"], { stdio: ["ignore", "pipe", "pipe"] });
+    const ran = new Promise((res) => running.on("close", (code, signal) => res({ code, signal })));
+    await until(() => running.pid);
+    // 1. a start requested, then the server is busy for 3 s before it can send it
+    const echoed = new Promise((res) => cp.execFile("echo", ["ok"], (e, so) => res(e ? "err " + e.code : so.trim())));
+    busy(3000);
+    const first = await echoed;
+    // 2. a timeout that fires in the same stall: the kill must be sent, and answered, before anything is called late
+    const timed = new Promise((res) => cp.execFile("sleep", ["30"], { timeout: 100 }, (e) => res({ signal: e?.signal, killed: e?.killed })));
+    busy(3000);
+    const second = await timed;
+    console.log(JSON.stringify({ first, second, ran: await ran, status: h.status() }));
+    h.stop();
+    process.exit(0);
+  `);
+  const r = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", script], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, timeout: 60000 });
+  const got = JSON.parse(r.stdout.trim().split("\n").pop());
+  assert.equal(got.first, "ok");
+  assert.deepEqual(got.second, { signal: "SIGTERM", killed: true });
+  assert.deepEqual(got.ran, { code: 0, signal: null }, "the command that was running through the helper was not cut");
+  assert.equal(got.status.restarts, 0, "the helper was never declared down");
+  assert.equal(got.status.state, "ready");
+});
+
+// B2 owner review round 2, F2
+test("a child that takes longer than the kill grace to die is waited for, as a direct one is: the call ends with its real exit, after its cleanup", async (t) => {
+  const { cp, h } = await withHelper(t, { killGraceMs: 400 });
+  const dir = mkdtempSync(join(tmpdir(), "spawn-helper-lock-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = `touch ${dir}/lock; trap 'sleep 1.5; rm -f ${dir}/lock; exit 1' TERM; sleep 30 & wait`;
+  const outcome = (execFile) =>
+    new Promise((res) => {
+      const t0 = Date.now();
+      execFile("bash", ["-c", script], { timeout: 300 }, (e) => res({ code: e?.code, signal: e?.signal, killed: e?.killed, lockLeft: existsSync(`${dir}/lock`), waited: Date.now() - t0 > 1500 }));
+    });
+  const direct = await outcome(real.execFile);
+  const proxied = await outcome(cp.execFile);
+  assert.deepEqual(direct, { code: 1, signal: null, killed: true, lockLeft: false, waited: true });
+  assert.deepEqual(proxied, direct);
+  assert.equal(h.status().proxied, 1);
+  assert.equal(h.status().restarts, 0);
+});
+
 // B2 owner review, finding 4: a reader that stops reading holds the command back, as a pipe does, instead of filling both processes
 test("a paused reader holds a 120 MB output back: neither the server nor the helper grows by 20 MiB, and every byte arrives once it reads", async (t) => {
   const baseDir = mkdtempSync(join(tmpdir(), "spawn-helper-test-"));
