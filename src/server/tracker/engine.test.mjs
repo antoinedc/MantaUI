@@ -52,6 +52,7 @@ function world(t, extra = {}) {
       ask: async (prompt, opts) => { if (opts?.kind === "settle") { w.settleAsks.push(prompt); return w.settleResult(prompt); } w.asks.push(prompt); w.askOpts.push(opts); return w.askResult(prompt); },
       setTimer: (fn, ms) => { w.timers.push(ms); return { unref() {} }; }, clearTimer: () => {},
       log: { warn: (m) => w.warnings.push(m) },
+      projectChoices: async () => [{ slug: P, name: "Proj" }], // the box lists the world's own project (a placement or a move names projects it knows)
       ...extra, ...overrides,
     });
     return { store, engine };
@@ -340,6 +341,50 @@ test("a move is refused for a caller that may not, into the same project, into a
   await rejects(w.engine.set(lead, { item: id, project: P2 }), "INVALID", /already has an open item like this one \(#1\)/);
   await w.engine.set(you, { item: twin.item.id, state: "done" });
   assert.equal((await w.engine.set(lead, { item: id, project: P2 })).item.number, 2, "with the twin closed it goes, after the twin's number");
+});
+
+test("an item number is never given twice: when the item with the highest number moves out, the next one filed in its old project gets a new number", async (t) => {
+  const w = world(t, twoProjects);
+  await idOf(w, "One");
+  const second = await idOf(w, "Two");
+  await w.engine.set(you, { item: second, project: P2 }); // #2 leaves P
+  assert.equal((await w.engine.file(you, { title: "Three", why: "w" })).item.number, 3, "not #2 again");
+  // moved back, it takes the next number too (never the one it held, never the one another item has)
+  assert.equal((await w.engine.set(you, { item: second, project: P })).item.number, 4);
+});
+
+test("a mistyped project id from the user's own chat makes no project: filing, moving and placing are refused with nothing stored; the box's own filing isn't checked", async (t) => {
+  const w = world(t, twoProjects);
+  const typo = /No project with the id "proj-3" on this box/;
+  await rejects(w.engine.file(you, { title: "Typo", why: "w", project: "proj-3" }), "INVALID", typo);
+  const id = await idOf(w);
+  await rejects(w.engine.set(you, { item: id, project: "proj-3" }), "INVALID", typo);
+  const loose = (await w.engine.file({ ...filer("a"), project: null }, { title: "Loose end", why: "no project known" })).item.id;
+  await rejects(w.engine.set({ ...you, project: null }, { item: loose, project: "proj-3" }), "INVALID", typo);
+  assert.deepEqual([sql(w, "SELECT COUNT(*) AS n FROM item WHERE project_slug='proj-3'").n, sql(w, "SELECT COUNT(*) AS n FROM label WHERE project_slug='proj-3'").n, w.engine.item(loose).project], [0, 0, null]);
+  // a project the box does list is fine for all three
+  assert.equal((await w.engine.file(you, { title: "Fine", why: "w", project: P2 })).item.project, P2);
+  assert.equal((await w.engine.set({ ...you, project: null }, { item: loose, project: P2 })).item.project, P2);
+  // the box's own calls name projects it has: not asked about the list
+  assert.equal((await w.engine.file({ kind: "system", project: P }, { title: "By the box", why: "w", project: "proj-9" })).item.project, "proj-9");
+});
+
+test("nothing is sorted, chased or launched for a project taken off the list; its items stay, and the work resumes when the project is listed again", async (t) => {
+  let removedNow = [];
+  const w = world(t, { removedProjects: async () => removedNow });
+  const id = await idOf(w);
+  await w.engine.set(you, { item: id, priority: "normal" });
+  await w.engine.label(you, { item: id, add: ["L1"], note: "go" });
+  removedNow = [P];
+  w.now += ACTIVE_MS + SORT_DEBOUNCE_MS + 1; // long enough for the sorter and the chaser to have wanted it
+  await idOf(w, "Another"); // due for the sorter
+  w.now += SORT_DEBOUNCE_MS + 1;
+  await w.engine.tick();
+  assert.deepEqual([w.launches.length, w.asks.length], [0, 0], "no task launched, no sorter or chaser call");
+  assert.equal(w.engine.item(id).state, "open", "the item is as it was");
+  removedNow = []; // listed again
+  await w.engine.tick();
+  assert.equal(w.launches.length, 1, "launched now");
 });
 
 test("a session can't close or clear an item it didn't file: another agent's item, a different agent, a routine run, an unplaced item", async (t) => {

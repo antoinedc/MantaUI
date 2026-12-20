@@ -2971,6 +2971,8 @@ const agentsEngine = createAgentsEngine({
       if (!r) throw new Error("the project registry isn't open yet");
       return r.remove(slug);
     },
+    // the removed projects' ids: the tracker stops sorting and launching for them (a registry that isn't open has removed none)
+    removedSlugs: async () => (await knowledgeEngine.registry?.removedSlugs?.()) ?? [],
   },
   taskQuestions,
   onReviewed: (jobIds) => withQuestionContext((c) => c.settleReviews(jobIds)), // the user marked finished tasks Done: their decisions are answered (work modes W5b)
@@ -3340,6 +3342,7 @@ const trackerEngine = createTrackerEngine({
   postToManta: trackerHost.postToManta, // a label only Manta handles, when the user's settings let it act: asked in the project's own chat
   folderOf: trackerHost.folderOf, // an inline answer to a step only Manta handles needs a folder to post in
   projectChoices: trackerHost.projectChoices, // the projects a "which project?" question offers
+  removedProjects: trackerHost.removedProjects, // projects taken off the list: nothing is sorted, chased or launched for them
   // a handler isn't finished while its session works; one that ends idle without naming what comes next is asked once; the hold carries its last message
   sessionWorking: trackerHost.sessionWorking,
   nudge: trackerHost.nudge,

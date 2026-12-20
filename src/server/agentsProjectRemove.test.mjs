@@ -55,7 +55,7 @@ async function fixture() {
     syncState: { refreshNow: async () => {} },
   });
   await engine.init();
-  return { base, engine, world, registry, saves, handbook, recipes, boxHome, a: a.slug, b: b.slug, box: box.slug, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, engine, world, registry, saves, saved: () => JSON.parse(JSON.stringify(doc)), handbook, recipes, boxHome, a: a.slug, b: b.slug, box: box.slug, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 
 let seq = 0;
@@ -82,6 +82,30 @@ test("the lead removes a project from the list: the folder stays, nothing else i
     // it is gone: a second removal says there is no such project
     const again = await f.engine.projectRemove(call(f, f.a));
     assert.deepEqual([again.ok, again.error], [false, "No project with that id; call agent_projects and use an id from its list"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a removed project stays removed through the reads that run by themselves (Fleet with a finished task in its folder, the project list's own refresh); a conversation the user opens in its folder lists it again", async () => {
+  const f = await fixture();
+  try {
+    const at = Date.now();
+    f.world.records.push({ id: "done1", rootJobId: "done1", name: "fix the table", agent: "agent-dev", agentName: "Dev", specialist: true, parentSessionID: CHAT_SES, parentDirectory: f.handbook, status: "done", isolation: "worktree", createdAt: at - 3600_000, finishedAt: at - 1800_000, result: "Done.", error: null, attempt: 1 });
+    assert.equal((await f.engine.projectRemove(call(f, f.a))).ok, true);
+    // the remove itself asks Fleet to refresh, and the page reads the task's folder: neither lists the project again
+    const fleet = await f.engine.fleetTasks();
+    assert.deepEqual(await slugs(f), [f.b, f.box].sort(), "still gone after a Fleet read");
+    assert.equal(fleet.projects.some((p) => p.slug === f.a), false, "the page doesn't show it");
+    assert.equal(await f.registry.identify(f.handbook), null, "a background lookup of the folder says: no project");
+    assert.equal(await f.registry.lookup(f.handbook), null);
+    // the removal outlives a restart: a registry loaded from the saved document still has it gone
+    const again = createProjectRegistry({ resolver: createIdentityResolver({ git: execGitRunner(), cacheMs: 0, home: f.boxHome }), load: async () => f.saved(), save: async () => {} });
+    assert.equal(await again.identify(f.handbook), null);
+    // the user opens a conversation in that folder: it is listed again, under the same id
+    assert.equal((await f.registry.identify(f.handbook, { userOpened: true })).slug, f.a);
+    assert.deepEqual(await slugs(f), [f.a, f.b, f.box].sort());
+    assert.equal((await f.registry.identify(f.handbook)).slug, f.a, "and background reads see it again");
   } finally {
     await f.cleanup();
   }

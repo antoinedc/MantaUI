@@ -256,7 +256,7 @@ export const tools: ToolDef[] = [
       "This counts as \"delete data\" under the user's autonomy settings: follow the user's setting for it (ask first, tell afterwards or never), as for any other delete. " +
       "It never deletes the project's folder or its git repository, and the project's tracker items stay stored: move them to another project first with tracker_set if the user wants them there. " +
       "It is refused while a task is running, queued or paused in that project, and for Manta's own folders (the Box project). " +
-      "A project is listed again by itself if a conversation is opened in its folder later.",
+      "Nothing the box does by itself lists it again, and the tracker stops sorting and launching for it; a conversation the user opens in its folder later does.",
     input: input({ project: str("The project's id (not its name), e.g. an id from agent_projects or from a tracker item.") }),
     async execute(args, context) {
       let res: any;

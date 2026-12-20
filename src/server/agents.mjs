@@ -6005,6 +6005,8 @@ export function createAgentsEngine({
       return [];
     }
   }
+  /** The ids of the projects taken off the list. A registry that can't say throws: the tracker keeps what it last knew and logs it. */
+  const trackerRemovedProjects = async () => (typeof registry?.removedSlugs === "function" ? await registry.removedSlugs() : []);
   const projectNames = async () => new Map((await registryProjects()).map((p) => [p.slug, p.name]));
 
   // ---- seats ----
@@ -9741,7 +9743,7 @@ export function createAgentsEngine({
   async function trackerModelOf(slug) {
     return (await find(slug))?.meta?.model ?? null;
   }
-  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
+  const trackerHost = { modelOf: trackerModelOf, notesFor: trackerNotesFor, caller: trackerCaller, hasSeat: trackerHasSeat, capabilities: trackerCapabilities, instructionsFor: trackerInstructions, folderOf: trackerFolder, projectChoices: registryProjects, removedProjects: trackerRemovedProjects, mantaDecision: trackerMantaDecision, autonomyPolicy: trackerAutonomyPolicy, landed: trackerLanded, seedSeats: trackerSeedSeats, postToManta: trackerPostToManta, launch: trackerLaunch, sessionWorking: trackerSessionWorking, nudge: trackerNudge, nudgeState: trackerNudgeState, lastReport: trackerLastReport };
 
   return {
     init,

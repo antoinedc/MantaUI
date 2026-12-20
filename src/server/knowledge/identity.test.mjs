@@ -333,7 +333,11 @@ test("registry.remove: takes one project out of the list and saves; the folder i
   assert.equal(await reg.get(a.slug), null);
   assert.equal(saved.at(-1), `Remove project ${a.slug}`);
   assert.equal(await reg.lookup(one), null, "the folder no longer answers with the project");
-  assert.equal((await reg.identify(one)).slug, a.slug, "opening the folder again lists the same project");
+  assert.deepEqual(await reg.removedSlugs(), [a.slug]);
+  assert.equal(await reg.identify(one), null, "a background read of the folder doesn't list it again");
+  assert.deepEqual((await reg.list()).map((p) => p.slug), [b.slug]);
+  assert.equal((await reg.identify(one, { userOpened: true })).slug, a.slug, "a conversation the user opens in the folder lists the same project");
+  assert.deepEqual(await reg.removedSlugs(), []);
   // a save that fails puts the project back and says so
   let failing = false;
   const flaky = createProjectRegistry({ resolver: resolver(), load: async () => emptyRegistry(), save: async () => { if (failing) throw new Error("disk full"); } });
@@ -341,6 +345,7 @@ test("registry.remove: takes one project out of the list and saves; the folder i
   failing = true;
   await assert.rejects(flaky.remove(c.slug), /disk full/);
   assert.equal((await flaky.get(c.slug))?.slug, c.slug);
+  assert.deepEqual(await flaky.removedSlugs(), [], "and it isn't listed as removed");
 });
 
 test("N7: a plain resolve (and a repeat identify of a known project) never runs rev-list; registration does, once", async () => {
