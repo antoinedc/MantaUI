@@ -1,0 +1,222 @@
+# Box ops script changes for item #78 (scripts live in ~/.local/bin, not in git; .bak-78 copies sit beside them)
+--- manta-disk-retention.sh (before)
++++ manta-disk-retention.sh (after)
+@@ -41,7 +41,10 @@
+ 
+ KEEP_FILE="$DEV_CACHE/.retention-keep"
+ SALVAGE_DIR="$DEV_CACHE/worktree-salvage"
+-OPENCODE_TMP="$DEV_CACHE/opencode-tmp"
++# OPENCODE_TMP and RETENTION_ONLY=opencode-tmp are for the guard (#78): it sweeps a REAL /tmp/opencode on root with this same step, and
++# nothing else (no worktrees, scratch or salvage), using its own RETENTION_STATE_DIR.
++OPENCODE_TMP=${OPENCODE_TMP:-$DEV_CACHE/opencode-tmp}
++ONLY_OPENCODE_TMP=0; [ "${RETENTION_ONLY:-}" = "opencode-tmp" ] && ONLY_OPENCODE_TMP=1
+ REPORT="$STATE_DIR/last-run.tsv"
+ rc=0
+ # Dry-run unless RETENTION_DRY_RUN=0 is set or the marker file $STATE_DIR/LIVE exists (one switch for
+@@ -254,7 +257,7 @@
+   fi
+ }
+ 
+-if load_jobs; then
++if [ "$ONLY_OPENCODE_TMP" = 0 ] && load_jobs; then
+   declare -A PRUNE_REPOS=()
+   while IFS=$'\t' read -r repo wt branch flags; do
+     [ -n "$wt" ] || continue
+@@ -397,9 +400,9 @@
+   done
+ }
+ 
+-sweep_scratch
++[ "$ONLY_OPENCODE_TMP" = 1 ] || sweep_scratch
+ sweep_opencode_tmp
+-sweep_salvage
++[ "$ONLY_OPENCODE_TMP" = 1 ] || sweep_salvage
+ 
+ verb="removed"; is_dry && verb="would remove"
+ # Publish the decision list only if every line of it was written; never claim a list that is not there.
+--- manta-disk-guard.sh (before)
++++ manta-disk-guard.sh (after)
+@@ -1,10 +1,14 @@
+ #!/bin/bash
+ # Volume + root disk guard (every 20 min, manta-disk-guard.timer). Installed as ~/.local/bin/manta-disk-guard.sh.
+-# Item #43: when free space drops it now ESCALATES THE RETENTION SWEEP (tighter ages, stopping at the first
++# Item #43: when free space drops it ESCALATES THE RETENTION SWEEP (tighter ages, stopping at the first
+ # step that frees enough) instead of wiping the warm node_modules store. It never touches nm-store: the
+ # in-use-aware eviction in manta-disk-cleanup.sh (step 4b) is the only thing that removes store entries.
+-# Only if the sweep cannot free enough does it fall back to the regrowable npm/pnpm/tmp caches and the
+-# root-disk prunes; if still low it logs one ALERT (with the top consumers) per 6 hours.
++# Item #78: the two filesystems are judged and reclaimed SEPARATELY. The volume has its own list (regrowable
++# npm/pnpm caches, docker builder cache); root has its own (a real /tmp/opencode, old /tmp entries, regrowable
++# ~/.cache dirs) - what grows on root used to have no reclaimer at all. Each run also checks that /tmp/opencode
++# is still the link to the volume (it never moves live scratch itself, nor does the manta server: a deleted link is restored by the server, a real folder is re-linked by hand),
++# and when a filesystem is STILL low it tells the user (manta /api/notify, at most every 6 h) and writes the
++# same text to $STATE_DIR/last-alert.txt (the journal is vacuumed, so it is not the only record).
+ VOL=${VOL:-/mnt/HC_Volume_105783934}
+ ROOT_FS=${ROOT_FS:-/}
+ DEV_CACHE=${DEV_CACHE:-$VOL/dev-cache}
+@@ -14,7 +18,15 @@
+ STATE_DIR=${GUARD_STATE_DIR:-$HOME/.local/state/manta-disk-guard}
+ RET_STATE_DIR=${RETENTION_STATE_DIR:-$HOME/.local/state/manta-disk-retention}
+ MIN_FREE_GB=${MIN_FREE_GB:-6}
++EMERGENCY_FREE_GB=${EMERGENCY_FREE_GB:-1}
+ ALERT_EVERY_MIN=${ALERT_EVERY_MIN:-360}
++SCRATCH_LINK=${SCRATCH_LINK:-$TMP_ROOT/opencode}
++SCRATCH_TARGET=${SCRATCH_TARGET:-$DEV_CACHE/opencode-tmp}
++SCRATCH_RECORD=${SCRATCH_RECORD:-$HOME/.manta/scratch-link.json}
++MANTA_SERVER_URL=${MANTA_SERVER_URL:-http://127.0.0.1:8787}
++AUTH_FILE=${AUTH_FILE:-$HOME/.manta/auth.json}
++CACHE_HOME=${CACHE_HOME:-$HOME/.cache}
++NPM_HOME=${NPM_HOME:-$HOME/.npm}
+ # Same switch as the sweep: dry-run unless RETENTION_DRY_RUN=0 or the LIVE marker file exists.
+ if [ -z "${RETENTION_DRY_RUN:-}" ]; then
+   if [ -f "$RET_STATE_DIR/LIVE" ]; then RETENTION_DRY_RUN=0; else RETENTION_DRY_RUN=1; fi
+@@ -25,43 +37,126 @@
+ vol_low()  { [ "$(free_gb "$VOL")" -lt "$MIN_FREE_GB" ]; }
+ root_low() { [ "$(free_gb "$ROOT_FS")" -lt "$MIN_FREE_GB" ]; }
+ low() { vol_low || root_low; }
++dry() { [ "$RETENTION_DRY_RUN" != "0" ]; }
++# the real folder /tmp/opencode on root (not the link to the volume)
++root_scratch_is_real_dir() { [ -d "$SCRATCH_LINK" ] && [ ! -L "$SCRATCH_LINK" ]; }
++
++# Invariant (every run, low or not): /tmp/opencode is a link to the volume's opencode-tmp. A real folder is logged, not moved:
++# live jobs write there. The manta server puts a DELETED link back at boot and every 10 min, from the one-line record
++# below, which this guard keeps (the volume folder is what only this script knows).
++INVARIANT_MSG=""
++if [ -d "$SCRATCH_TARGET" ] && [ ! -f "$SCRATCH_RECORD" ] && [ -d "$(dirname "$SCRATCH_RECORD")" ]; then
++  printf '{\n  "target": "%s"\n}\n' "$SCRATCH_TARGET" > "$SCRATCH_RECORD.tmp-guard" && mv -f "$SCRATCH_RECORD.tmp-guard" "$SCRATCH_RECORD" \
++    && log "recorded $SCRATCH_TARGET as the volume folder for $SCRATCH_LINK in $SCRATCH_RECORD" \
++    || { rm -f "$SCRATCH_RECORD.tmp-guard"; log "WARNING: could not write $SCRATCH_RECORD (the server cannot re-link $SCRATCH_LINK without it)"; }
++fi
++if [ "$(readlink -f "$SCRATCH_LINK" 2>/dev/null)" != "$(readlink -f "$SCRATCH_TARGET" 2>/dev/null)" ] || [ ! -L "$SCRATCH_LINK" ]; then
++  if root_scratch_is_real_dir; then
++    INVARIANT_MSG="INVARIANT: $SCRATCH_LINK is a real dir on root ($(du -xsm "$SCRATCH_LINK" 2>/dev/null | cut -f1) MB), not a link to $SCRATCH_TARGET"
++  else
++    INVARIANT_MSG="INVARIANT: $SCRATCH_LINK is not a link to $SCRATCH_TARGET"
++  fi
++  log "$INVARIANT_MSG"
++fi
+ 
+ low || { df -BG --output=avail "$VOL" "$ROOT_FS" | tail -2; exit 0; }
+-log "low space (volume $(free_gb "$VOL")G, root $(free_gb "$ROOT_FS")G free) - escalating retention sweep"
++log "low space (volume $(free_gb "$VOL")G, root $(free_gb "$ROOT_FS")G free) - reclaiming"
+ 
+-# steps: "<scratch days> <worktree days>"; opencode-tmp stays at 3 days
+-for step in "14 3" "7 1" "3 1"; do
+-  set -- $step
+-  log "retention sweep: scratch>${1}d worktrees>${2}d (dry-run=$RETENTION_DRY_RUN)"
+-  RETENTION_FORCE=1 RETENTION_DRY_RUN="$RETENTION_DRY_RUN" SCRATCH_MIN_AGE_DAYS=$1 WORKTREE_MIN_AGE_DAYS=$2 \
+-    OPENCODE_TMP_MIN_AGE_DAYS=3 "$RETENTION_SCRIPT" \
+-    || log "retention sweep reported errors (see its output above)"
+-  low || { log "enough space after sweep step scratch>${1}d worktrees>${2}d"; break; }
+-  # a dry-run frees nothing, so further steps would only repeat the list
+-  [ "$RETENTION_DRY_RUN" != "0" ] && break
+-done
++# --- root: what only grows on root. Cheap, targeted; stops at the first step that gets root above the floor.
++# Emergency (< $EMERGENCY_FREE_GB G free): the 1-day steps straight away.
++if root_low; then
++  root_ages="3 1"
++  [ "$(free_gb "$ROOT_FS")" -lt "$EMERGENCY_FREE_GB" ] && { root_ages="1"; log "root under the emergency floor (${EMERGENCY_FREE_GB}G): 1-day steps only"; }
++  if root_scratch_is_real_dir; then
++    for d in $root_ages; do
++      log "root: real $SCRATCH_LINK, entries with nothing newer than ${d}d (dry-run=$RETENTION_DRY_RUN)"
++      RETENTION_FORCE=1 RETENTION_ONLY=opencode-tmp RETENTION_DRY_RUN="$RETENTION_DRY_RUN" OPENCODE_TMP="$SCRATCH_LINK" \
++        OPENCODE_TMP_MIN_AGE_DAYS=$d RETENTION_STATE_DIR="$RET_STATE_DIR-root" "$RETENTION_SCRIPT" \
++        || log "root scratch sweep reported errors (see its output above)"
++      root_low || break
++    done
++  fi
++  if root_low; then
++    for d in $root_ages; do
++      # top-level /tmp entries not touched for d days (the nightly trim's rule, sockets/private dirs spared; never /tmp/opencode itself)
++      log "root: $TMP_ROOT entries older than ${d}d (dry-run=$RETENTION_DRY_RUN)"
++      if dry; then
++        find "$TMP_ROOT" -maxdepth 1 \( -type d -o -type f \) -mtime +"$d" ! -path "$TMP_ROOT" ! -name opencode ! -name "tmux-*" \
++          ! -name "systemd-private-*" ! -name ".X11-unix" ! -name "apt-dpkg-*" -print | sed 's/^/  would remove /'
++      else
++        find "$TMP_ROOT" -maxdepth 1 \( -type d -o -type f \) -mtime +"$d" ! -path "$TMP_ROOT" ! -name opencode ! -name "tmux-*" \
++          ! -name "systemd-private-*" ! -name ".X11-unix" ! -name "apt-dpkg-*" -exec rm -rf {} + 2>/dev/null
++      fi
++      root_low || break
++    done
++  fi
++  if root_low; then
++    log "root: clearing regrowable caches (npx, pip, playwright browsers when unused)"
++    for c in "$NPM_HOME/_npx" "$CACHE_HOME/pip"; do
++      [ -d "$c" ] || continue
++      if dry; then log "  would remove $c ($(du -xsm "$c" 2>/dev/null | cut -f1) MB)"; else rm -rf -- "$c"; fi
++    done
++    if [ -d "$CACHE_HOME/ms-playwright" ] && ! pgrep -f "$CACHE_HOME/ms-playwright" >/dev/null 2>&1; then
++      if dry; then log "  would remove $CACHE_HOME/ms-playwright ($(du -xsm "$CACHE_HOME/ms-playwright" 2>/dev/null | cut -f1) MB)"; else rm -rf -- "$CACHE_HOME/ms-playwright"; fi
++    fi
++  fi
++fi
+ 
++# steps: "<scratch days> <worktree days>"; opencode-tmp stays at 3 days
+ if low; then
+-  if vol_low; then
+-    log "volume still low - clearing regrowable npm/pnpm/tmp caches (nm-store is never touched)"
++  steps=("14 3" "7 1" "3 1")
++  # volume under the emergency floor: the tightest sweep straight away
++  [ "$(free_gb "$VOL")" -lt "$EMERGENCY_FREE_GB" ] && steps=("3 1")
++  for step in "${steps[@]}"; do
++    set -- $step
++    log "retention sweep: scratch>${1}d worktrees>${2}d (dry-run=$RETENTION_DRY_RUN)"
++    RETENTION_FORCE=1 RETENTION_DRY_RUN="$RETENTION_DRY_RUN" SCRATCH_MIN_AGE_DAYS=$1 WORKTREE_MIN_AGE_DAYS=$2 \
++      OPENCODE_TMP_MIN_AGE_DAYS=3 "$RETENTION_SCRIPT" \
++      || log "retention sweep reported errors (see its output above)"
++    low || { log "enough space after sweep step scratch>${1}d worktrees>${2}d"; break; }
++    # a dry-run frees nothing, so further steps would only repeat the list
++    [ "$RETENTION_DRY_RUN" != "0" ] && break
++  done
++fi
++
++# --- volume: regrowable caches (nm-store is never touched). docker lives on the volume, so its builder cache is here.
++if vol_low; then
++  log "volume still low - clearing regrowable npm/pnpm/docker-builder caches (nm-store is never touched)"
++  if dry; then
++    log "  would remove $DEV_CACHE/npm/* $DEV_CACHE/pnpm/* and run docker builder prune (dry-run)"
++  else
+     rm -rf "$DEV_CACHE/npm/"* "$DEV_CACHE/pnpm/"* 2>/dev/null
+     rm -rf "$TMP_ROOT/npm-cache/"* "$TMP_ROOT/pw-browsers" 2>/dev/null
+-  fi
+-  if root_low; then
+-    log "root still low - pruning"
+-    journalctl --vacuum-size=100M >/dev/null 2>&1
+     docker builder prune -af >/dev/null 2>&1
+-    apt-get clean 2>/dev/null
+-    find /var/crash -name "*.crash" -delete 2>/dev/null
+   fi
+ fi
+ 
++# --- the user is told, once per ALERT_EVERY_MIN, about each filesystem that is STILL low.
++top_consumers() {  # $1 = root|volume: biggest entries ON THAT filesystem (du -x never crosses onto the other one)
++  if [ "$1" = volume ]; then
++    du -xsm "$DEV_CACHE"/* 2>/dev/null
++  else
++    du -xsm "$HOME"/* "$HOME"/.[!.]* "$TMP_ROOT"/* /usr /var 2>/dev/null
++  fi | sort -rn | head -5 | awk '{printf "%s MB %s; ", $1, $2}'
++}
++notify() {  # $1 title, $2 message. The token is read by $(...) into curl's stdin config; it is never printed or put in argv.
++  local body code
++  body=$(python3 -c 'import json,sys; print(json.dumps({"title": sys.argv[1], "message": sys.argv[2], "urgent": True}))' "$1" "$2") || return 1
++  code=$(printf 'header = "Authorization: Bearer %s"\n' "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("box_token",""))' "$AUTH_FILE" 2>/dev/null)" \
++    | curl -sS -m 15 -o /dev/null -w '%{http_code}' -K - -H 'content-type: application/json' --data-binary "$body" "$MANTA_SERVER_URL/api/notify" 2>&1)
++  [ "$code" = "200" ] || { log "ALERT not delivered: POST $MANTA_SERVER_URL/api/notify answered '$code' (will retry next run)"; return 1; }
++}
+ if low; then
+   mkdir -p "$STATE_DIR"
++  log "ALERT: disk still low after cleaning (root $(free_gb "$ROOT_FS")G, volume $(free_gb "$VOL")G free)"
+   if [ ! -f "$STATE_DIR/last-alert" ] || [ -z "$(find "$STATE_DIR/last-alert" -mmin -"$ALERT_EVERY_MIN" 2>/dev/null)" ]; then
+-    touch "$STATE_DIR/last-alert"
+-    log "ALERT: disk still low after the retention sweep (volume $(free_gb "$VOL")G, root $(free_gb "$ROOT_FS")G free). Top consumers (MB):"
+-    du -xsm "$DEV_CACHE"/* "$PROJECTS_DIR"/* 2>/dev/null | sort -rn | head -10 | sed 's/^/  /'
++    msg="Disk low on the box after cleaning: root $(free_gb "$ROOT_FS")G free, volume $(free_gb "$VOL")G free (floor ${MIN_FREE_GB}G)."
++    root_low && msg="$msg Root's biggest: $(top_consumers root)"
++    vol_low && msg="$msg Volume's biggest: $(top_consumers volume)"
++    [ -n "$INVARIANT_MSG" ] && msg="$msg $INVARIANT_MSG."
++    log "ALERT detail: $msg"
++    printf '%s\n%s\n' "$(date -Is)" "$msg" > "$STATE_DIR/last-alert.txt" 2>/dev/null || log "could not write $STATE_DIR/last-alert.txt (disk full?)"
++    notify "Box disk is low" "$msg" && touch "$STATE_DIR/last-alert"
+   fi
+ fi
+ df -BG --output=avail "$VOL" "$ROOT_FS" | tail -2

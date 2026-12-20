@@ -43,7 +43,8 @@ import {
   validateRepoTable,
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
-import { readJsonSync, writeJsonAtomic, settleJsonWrites } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesUnder } from "./jsonStore.mjs";
+import { startScratchLinkKeeper } from "./scratchLink.mjs";
 import * as tmux from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
 import * as oc from "./opencode.mjs";
@@ -917,6 +918,14 @@ const routinesEngine = createRoutinesEngine({
 compactRoutinesStore(routinesEngine).catch((e) => console.warn("[routines] boot compaction failed:", e?.message ?? e));
 // eslint-disable-next-line no-unused-vars
 const { stop: stopRoutinesPoller } = startRoutinesPoller(routinesEngine);
+
+// Item #78: a save that failed on a full disk used to leave its temp file behind, and a box filled its root disk with them. Every store's
+// leftovers (older than ten minutes, so never one being written) are swept once per start; a failed save now removes its own.
+removeStaleTempFilesUnder(statePath())
+  .then((n) => n > 0 && console.log(`[boot] removed ${n} leftover temp file(s) of failed saves from ${statePath()}`))
+  .catch((e) => console.warn("[boot] sweep of leftover temp files failed:", e?.message ?? e));
+// Item #78: puts the /tmp/opencode link to the data volume back when it is deleted (never moves a real folder: live jobs write there).
+startScratchLinkKeeper();
 
 // Deferred mobile-push deliveries (BET-1044): every 30s, resolve notifications
 // parked by the router (deferMobile) against the live desktop state and deliver

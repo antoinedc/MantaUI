@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, stat, readdir, rm, writeFile, mkdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFiles, removeStaleTempFilesUnder, createDiskFullReporter, createStoreBackup } from "./jsonStore.mjs";
 
 async function tmpDir() {
   const dir = await mkdtemp(join(tmpdir(), "manta-jsonstore-test-"));
@@ -108,6 +108,83 @@ test("removeStaleTempFiles removes this store's old temp files only: not a fresh
   assert.deepEqual((await readdir(dir)).sort(), ["other.json.tmp-1-100-a", "store.json", "store.json.bak", "store.json.tmp-1-102-c"]);
   assert.equal(await removeStaleTempFiles(path), 0, "nothing left to remove");
   assert.equal(await removeStaleTempFiles(join(dir, "nowhere", "x.json")), 0, "no such folder: nothing was ever written");
+  await rm(dir, { recursive: true, force: true });
+});
+
+// ---- a failed write leaves no temp file (item #78: 978 zero-byte leftovers filled the root disk) ----
+
+const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+
+test("writeJsonAtomic removes its temp file when the write fails after the file was created, and rethrows", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  const io = {
+    writeFile: async (file) => {
+      await writeFile(file, ""); // the open() succeeded and made a zero-byte file; the data then did not fit
+      throw enospc();
+    },
+  };
+  await assert.rejects(writeJsonAtomic(path, "{}", { io }), { code: "ENOSPC" });
+  assert.deepEqual(await readdir(dir), [], "no store, no temp file");
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("writeJsonAtomic removes its temp file when the rename fails, and leaves the old store as it was", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  await mkdir(path); // a rename of a file onto a directory fails for real
+  await assert.rejects(writeJsonAtomic(path, "{}"));
+  assert.deepEqual(await readdir(dir), ["store.json"], "only the directory that was in the way");
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("writeJsonAtomic reports a full disk through the injected reporter, with the store's path, and still rethrows", async () => {
+  const dir = await tmpDir();
+  const path = join(dir, "store.json");
+  const seen = [];
+  const io = { writeFile: async () => { throw enospc(); }, onDiskFull: async (p) => seen.push(p) };
+  await assert.rejects(writeJsonAtomic(path, "{}", { io }), { code: "ENOSPC" });
+  assert.deepEqual(seen, [path]);
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("the disk-full reporter logs one line per store per hour, with the free space", async () => {
+  let t = 1_000_000;
+  const lines = [];
+  const report = createDiskFullReporter({ now: () => t, log: (m) => lines.push(m), freeBytes: async () => 5 * 1024 * 1024 });
+  await report("/x/devices.json");
+  await report("/x/devices.json");
+  await report("/x/topology.json");
+  t += 59 * 60_000;
+  await report("/x/devices.json");
+  assert.equal(lines.length, 2, "devices.json once, topology.json once");
+  assert.equal(lines[0], "[jsonStore] devices.json not saved: disk full (5 MB free in /x)");
+  t += 2 * 60_000;
+  await report("/x/devices.json");
+  assert.equal(lines.length, 3, "an hour later it is reported again");
+});
+
+test("removeStaleTempFilesUnder sweeps the leftovers of every store in a state dir, two folders down too, and leaves fresh ones and other files", async () => {
+  const dir = await tmpDir();
+  await mkdir(join(dir, "routines", "abc"), { recursive: true });
+  const mk = async (rel, ageMs, body = "") => {
+    const f = join(dir, rel);
+    await writeFile(f, body);
+    const t = new Date(Date.now() - ageMs);
+    await utimes(f, t, t);
+  };
+  await mk("devices.json", 3600_000, "{}");
+  await mk("devices.json.tmp-12-1797532764987-4u3", 3600_000);
+  await mk("seat-assignments.json.tmp-12-1797532764987-4u4", 3600_000);
+  await mk("delegate-jobs.json.live.tmp-12-1797532781355-4ud", 3600_000, "partial");
+  await mk("routines/abc/memory.md.tmp-12-1797532764987-4u5", 3600_000);
+  await mk("topology.json.tmp-backup-12-1797532764987", 3600_000);
+  await mk("devices.json.tmp-12-1797532764987-4u6", 60_000); // a write in flight
+  await mk("notes.tmp-draft.txt", 3600_000); // not ours
+  assert.equal(await removeStaleTempFilesUnder(dir), 5);
+  assert.deepEqual((await readdir(dir)).sort(), ["devices.json", "devices.json.tmp-12-1797532764987-4u6", "notes.tmp-draft.txt", "routines"]);
+  assert.deepEqual(await readdir(join(dir, "routines", "abc")), []);
+  assert.equal(await removeStaleTempFilesUnder(join(dir, "nowhere")), 0, "no such folder: nothing to sweep");
   await rm(dir, { recursive: true, force: true });
 });
 

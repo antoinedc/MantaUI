@@ -203,3 +203,11 @@ node /tmp/opencode/asc.mjs   # (on the box) — ASC build state for iOS (VALID =
 For byte-parity, `sha256sum` the live file vs the repo copy (the web workflow
 already does this and fails red on drift).
 
+
+### Root disk: failed saves and /tmp/opencode (item #78, 2026-12-17)
+
+Two things filled a box's small root disk with nothing reclaiming them; both now heal themselves at the server's start, so an upgraded box needs no manual step.
+
+- **A failed save leaves no temp file.** `writeJsonAtomic` (`src/server/jsonStore.mjs`) removes its `<name>.tmp-<pid>-<ms>-<n>` file when the write or rename fails, and logs ONE `[jsonStore] <store> not saved: disk full (...)` line per store per hour on ENOSPC. At boot `removeStaleTempFilesUnder(statePath())` (index.mjs) deletes every store's leftovers older than ten minutes (the state dir and two folders down): a new store needs nothing, as long as it writes through `writeJsonAtomic` into the state dir.
+- **A deleted /tmp/opencode link is put back.** `src/server/scratchLink.mjs` runs at boot and every ten minutes: when the link is gone it is re-created (so opencode never makes a real folder on root again); a link to a missing volume folder, or a box with no record, is left alone and the volume folder is never created. It NEVER moves, copies or deletes anything: a real `/tmp/opencode` folder is only reported in the server log (once) and re-linked by hand, once, while no job runs (live jobs write there; an automatic move strands files, measured in review r1). The volume folder is remembered in `~/.manta/scratch-link.json` (learned from a working link; the box's disk guard, `~/.local/bin/manta-disk-guard.sh`, writes it too).
+- The box's disk guard (not in this repo) judges root and the volume separately, reclaims root's own list, and pushes a notification (`/api/notify`, at most every 6 h) when a filesystem stays under its floor.
