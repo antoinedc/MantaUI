@@ -840,6 +840,7 @@ const { stop: stopSchedulePoller } = startSchedulePoller(
 
 // set once the artifact record and the request store exist (work modes S2): a routine run's report as an artifact, and whether a failed run was picked up
 let routineReportSink = null;
+let routineReadSink = null;
 let routineFailuresSink = null;
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
