@@ -54,7 +54,8 @@ describe("an agent session view", () => {
     vi.useRealTimers();
   });
 
-  const open = async (tasks: AgentsRead<FleetTasks> = readOf(fleet([runTask()])), overrides: Record<string, unknown> = {}, absent: string[] = [], key = "job_210") => {
+  type FromRun = { sessionId: string; title: string; backLabel: string; onBack: () => void };
+  const open = async (tasks: AgentsRead<FleetTasks> = readOf(fleet([runTask()])), overrides: Record<string, unknown> = {}, absent: string[] = [], key = "job_210", fromRun?: FromRun) => {
     ({ api } = installMockApi(
       {
         opencodeMessages: () => Promise.resolve(TRANSCRIPT()),
@@ -76,7 +77,7 @@ describe("an agent session view", () => {
     });
     h = mount(
       <>
-        <AgentSessionView slug="envie" name="Envie" sessionKey={key} tasks={tasks} onBack={onBack} onOpenTerminal={onOpenTerminal} />
+        <AgentSessionView slug="envie" name="Envie" sessionKey={key} tasks={tasks} fromRun={fromRun} onBack={onBack} onOpenTerminal={onOpenTerminal} />
         <WorkTaskPanel onShowWhere={vi.fn() as never} />
       </>,
     );
@@ -368,6 +369,41 @@ describe("an agent session view", () => {
       await open(readOf(fleet([runTask({ sessionId: null })])));
       expect(q('[role="status"]')!.textContent).toBe("This session has no transcript to read.");
       expect(api.calls.opencodeMessages ?? []).toHaveLength(0);
+    });
+  });
+  describe("opened from a routine run's report page", () => {
+    const fromRun = (): FromRun => ({ sessionId: "ses_pulse49", title: "Daily ronda pulse · Run #49", backLabel: "Daily ronda pulse · Run #49", onBack: vi.fn() });
+
+    it("a run the box's list no longer has (it lists today's only) is still read: its own session's brief and steps, and what to call it", async () => {
+      const run = fromRun();
+      await open(readOf(fleet([])), {}, [], "job_pulse49", run);
+      expect(api.calls.opencodeMessages).toEqual([["ses_pulse49", { view: true }]]);
+      expect(q('[role="status"]')).toBeNull(); // not "isn't in the box's list any more"
+      expect(q(".wm-bub")!.textContent).toContain("Send the weekly duplicate-merge numbers to PostHog as two events.");
+      expect(qa(".wm-step-list .wm-step").length).toBeGreaterThan(0);
+      expect(q(".wm-sesshead")).toBeNull(); // no row: nothing is said of how it went that the box didn't say
+      expect(bar().querySelector('[aria-current="page"]')!.textContent).toBe("Daily ronda pulse · Run #49");
+      expect(barButtons()).not.toContain("Stop"); // Stop, Resume and Task #n need the row
+      expect(barButtons().some((b) => b!.startsWith("Task #"))).toBe(false);
+    });
+
+    it("the first part of the trail is where it came from, and it goes back there, not to the Sessions tab", async () => {
+      const run = fromRun();
+      await open(readOf(fleet([])), {}, [], "job_pulse49", run);
+      expect(barButton("Daily ronda pulse · Run #49")).toBeTruthy();
+      expect(bar().textContent).not.toContain("Envie · Sessions");
+      await press(barButton("Daily ronda pulse · Run #49"));
+      expect(run.onBack).toHaveBeenCalledTimes(1);
+      expect(onBack).not.toHaveBeenCalled();
+    });
+
+    it("a run that does have a row (it ran today) has the row's header and bar as always, and its transcript", async () => {
+      const run = fromRun();
+      await open(readOf(fleet([runTask()])), {}, [], "job_210", run);
+      expect(api.calls.opencodeMessages).toEqual([["ses_210", { view: true }]]);
+      expect(q(".wm-sesshead")!.textContent).toMatch(/^Running · dev with/);
+      expect(barButton("Task #210")).toBeTruthy();
+      expect(barButton("Stop")).toBeTruthy();
     });
   });
 });

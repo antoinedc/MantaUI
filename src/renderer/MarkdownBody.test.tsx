@@ -11,7 +11,7 @@
 
 import { describe, it, expect, afterEach } from "vitest";
 import { mount, type Harness } from "./testHarness";
-import { MarkdownBody } from "./MarkdownBody";
+import { MarkdownBody, MarkdownTablesFocusable } from "./MarkdownBody";
 
 describe("MarkdownBody tables", () => {
   let h: Harness | null = null;
@@ -46,5 +46,27 @@ describe("MarkdownBody tables", () => {
       <MarkdownBody text={["| Lane |  |", "|---|---|", "| Queue | BET-700 |"].join("\n")} />,
     );
     expect(h.container.querySelector("thead")).not.toBeNull();
+  });
+  describe("the sideways scroller of a wide table", () => {
+    const table = ["| Lane | Work |", "|---|---|", "| Queue | BET-700 |"].join("\n");
+
+    it("is reachable by keyboard where a page is READ (a named, focusable region), and the chat's tables stay as they were", () => {
+      h = mount(<MarkdownBody text={table} />);
+      const chat = h.container.querySelector("table")!.parentElement!;
+      expect(chat.className).toContain("overflow-x-auto");
+      expect(chat.hasAttribute("tabindex")).toBe(false);
+      expect(chat.hasAttribute("role")).toBe(false);
+      h.unmount();
+      h = mount(
+        <MarkdownTablesFocusable.Provider value={true}>
+          <MarkdownBody text={table} />
+        </MarkdownTablesFocusable.Provider>,
+      );
+      const read = h.container.querySelector("table")!.parentElement!;
+      expect(read.className).toContain("overflow-x-auto");
+      expect(read.getAttribute("tabindex")).toBe("0");
+      expect(read.getAttribute("role")).toBe("region");
+      expect(read.getAttribute("aria-label")).toBe("Table");
+    });
   });
 });

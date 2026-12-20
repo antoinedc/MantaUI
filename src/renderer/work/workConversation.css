@@ -229,10 +229,10 @@
   color: var(--tx1);
 }
 
-/* ---- status lines: one pill per task Manta started (mockup `.st.exp` and `.stbody`) ------------------------------------------------------------------------- */
+/* ---- status lines: one pill per task Manta started, pressed to open its side panel (mockup `.st`) ------------------------------------------------------------------------- */
 .wm-stlines {
   display: grid;
-  gap: 2px;
+  gap: var(--sp-px);
 }
 .wm-stline {
   display: grid;
@@ -244,7 +244,7 @@
   gap: 10px;
   width: fit-content;
   max-width: 100%;
-  margin: 14px auto;
+  margin: var(--sp-2) auto;
   padding: 7px 14px 7px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: 99px;
@@ -271,48 +271,6 @@
   flex: none;
   font-size: 12px;
   color: var(--tx3);
-}
-.wm-st-chev {
-  flex: none;
-  color: var(--tx3);
-}
-.wm-st[aria-expanded="true"] .wm-st-chev {
-  rotate: 90deg;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .wm-st-chev {
-    transition: rotate 0.2s;
-  }
-}
-.wm-st-body {
-  box-sizing: border-box;
-  width: min(100%, 560px);
-  margin: -6px auto 14px;
-  padding: 10px 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--card);
-  font-size: 13px;
-  color: var(--tx2);
-  overflow-wrap: anywhere;
-}
-.wm-st-body p {
-  margin: 0;
-}
-.wm-st-body p + p {
-  margin-top: 6px;
-}
-.wm-st-who {
-  color: var(--tx1);
-}
-.wm-st-note {
-  color: var(--tx3);
-}
-.wm-st-err {
-  color: var(--danger);
-}
-.wm-st-open {
-  margin-top: 2px;
 }
 
 /* ---- the compact artifact card under the reply that delivers it (mockup `.achat`) ------------------------------------------------------------------------- */

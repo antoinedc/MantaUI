@@ -122,6 +122,11 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     // where it was made: the run that made it and the session that run (or Manta itself) was in. A conversation matches its own artifacts on these (UI build plan §1.1 S4).
     if (r.job_id) row.jobId = r.job_id;
     if (r.session_id) row.sessionId = r.session_id;
+    // a routine's report names its run and routine, so Read opens that run's page (the Schedules page with the run selected)
+    if (r.source === "routine" && typeof payload.runId === "string" && payload.runId) {
+      row.runId = payload.runId;
+      if (typeof payload.routineId === "string" && payload.routineId) row.routineId = payload.routineId;
+    }
     if (r.preview) row.preview = r.preview;
     if (r.kind === "link" && typeof payload.url === "string") row.url = payload.url;
     if (r.size != null) row.size = r.size;
@@ -303,6 +308,13 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     }
     return { ok: true, row: wireAll([handle.get(STATEMENTS.byId, id)])[0] };
   }
+  /** Set seen the artifact recorded under this source key (once; none, or one already seen, changes nothing). Answers whether it was found. */
+  function seenBySourceKey(sourceKey) {
+    const row = handle.get(STATEMENTS.bySourceKey, sourceKey);
+    if (!row) return false;
+    if (row.seen_at == null) seen(row.id);
+    return true;
+  }
   function dismiss(id) {
     const before = found(id);
     const changes = handle.run(STATEMENTS.markDismissed, now(), id).changes;
@@ -371,7 +383,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, all, get, ofItem, isReady, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, all, get, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

@@ -8,7 +8,7 @@
  * driven to the same state, at 1300 × 900. Composites go to .visual-out/wm-chat-<id>-<scheme>.compare.png (app | mockup), the raw halves beside them.
  *
  *   chat, chat-open   the conversation as Envie's project page opens it (so `#n` links, status lines and the artifact card are live), the "N steps" line closed and opened (`#chat`, option A)
- *   chat-tasks        the first status line expanded: the task's number, agent and model (`.st.exp`, `.stbody`)
+ *   (a status line no longer expands: it opens a side panel, captured by `npm run visual:wm-job-chip`)
  *   chat-hl           "Show where it started": the task panel's button pressed, the message ringed (`.me.hl`)
  *   composer-*        the composer region in the states the demo can reach: idle and a / command (`#composer`)
  *
@@ -17,7 +17,7 @@
  * Also records, per scheme, the geometry the checks in the PR description quote.
  */
 
-import { MOCKUP_R9, appUrl, main, mockupScheme, reporter, shootPage, withBrowser, writePair } from "./wmPairs.mjs";
+import { MOCKUP_R9, appUrl, main, openProjectChat, mockupScheme, reporter, shootPage, withBrowser, writePair } from "./wmPairs.mjs";
 
 const MOCKUP = MOCKUP_R9;
 const VIEWPORT = { width: 1300, height: 900 };
@@ -25,16 +25,8 @@ const { log } = reporter("wm-chat");
 
 const chatUrl = (base) => appUrl(base, "&state=work-chat");
 
-/** What the project's page does when its Conversation tab is chosen, so the conversation knows its project: the rail's Envie, then the tab. */
-const openChat = async (page) => {
-  await page.waitForSelector('[data-testid="wm-rail-project"][data-slug="envie"]', { state: "visible", timeout: 30_000 });
-  await page.locator('[data-testid="wm-rail-project"][data-slug="envie"]').click();
-  await page.waitForSelector('[data-screen="wm-project"]', { state: "visible" });
-  await page.locator('[data-testid="wm-project-bar"] nav button', { hasText: "Conversation" }).click();
-  await page.waitForSelector('[data-testid="wm-steps"]', { state: "visible", timeout: 30_000 });
-  await page.waitForSelector(".wm-st", { state: "visible", timeout: 30_000 }); // the tasks' pills (the job store has been read)
-  await page.mouse.move(0, 0);
-};
+/** What the project's page does when its Conversation tab is chosen, so the conversation knows its project: the rail's Envie, then the tab; the tasks' pills show once the job store has been read. */
+const openChat = (page) => openProjectChat(page, "envie", ['[data-testid="wm-steps"]', ".wm-st"]);
 const APP_CHAT = { union: ['[data-testid="wm-project-bar"]', ".manta-chat-panel"] };
 const TALL = { width: 1300, height: 1500 };
 const READY = '[data-testid="wm-rail-project"]';
@@ -57,12 +49,6 @@ const SPECS = [
     viewport: TALL,
     app: { ready: READY, actions: async (p) => { await openChat(p); await p.locator('[data-testid="wm-steps"] button').first().click(); }, region: APP_CHAT },
     mock: { hash: "#chat", ready: "main#chat:not([hidden]) .steps", region: "main#chat", actions: async (p) => p.locator('main#chat .steps[data-r="1"]').click() },
-  },
-  {
-    id: "chat-tasks",
-    viewport: TALL,
-    app: { ready: READY, actions: async (p) => { await openChat(p); await p.locator(".wm-st").first().click(); await p.waitForSelector(".wm-st-body", { state: "visible" }); }, region: APP_CHAT },
-    mock: { hash: "#chat", ready: "main#chat:not([hidden]) .st", region: "main#chat", actions: async (p) => p.locator('main#chat .st.exp[data-st="2"]').click() },
   },
   {
     id: "chat-hl",

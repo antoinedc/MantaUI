@@ -171,6 +171,21 @@ function MdAnchor({ href, children }: { node?: unknown } & React.AnchorHTMLAttri
   );
 }
 
+/**
+ * Where a table is wider than its column it scrolls sideways; a page that is READ (a routine's report) makes that scroller reachable by keyboard too: focusable, named, a region (guide
+ * `responsive-table`; Chromium before 130, which the desktop's Electron is, doesn't focus a scroller by itself). Chat keeps its tables as they were.
+ */
+export const MarkdownTablesFocusable = createContext(false);
+
+function MdTable({ children }: { node?: unknown; children?: React.ReactNode }) {
+  const focusable = useContext(MarkdownTablesFocusable);
+  return (
+    <div className="overflow-x-auto max-w-full" style={{ marginTop: "14px", marginBottom: "14px" }} {...(focusable ? { tabIndex: 0, role: "region", "aria-label": "Table" } : {})}>
+      <table className="text-prose border-collapse">{children}</table>
+    </div>
+  );
+}
+
 const IMG_CLASS = "max-w-full rounded-xs";
 const IMG_STYLE = { border: "1px solid var(--border-subtle)" };
 
@@ -309,11 +324,7 @@ const MD_COMPONENTS: MarkdownComponents = {
   // butted straight against the paragraph before and after it reads as cramped,
   // and the container gap alone can't open it up without moving every other
   // block too.
-  table: ({ children }) => (
-    <div className="overflow-x-auto max-w-full" style={{ marginTop: "14px", marginBottom: "14px" }}>
-      <table className="text-prose border-collapse">{children}</table>
-    </div>
-  ),
+  table: MdTable,
   // A GFM table is REQUIRED to have a header row — the `|---|---|` delimiter
   // line is what makes the block a table at all — so the common "just give me a
   // grid of labelled rows" markdown (`|  |  |` on the first line) does not

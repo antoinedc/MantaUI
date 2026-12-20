@@ -4,7 +4,7 @@
 // off, today's cards are untouched. Through a real <Transcript>. Words expected come from the mockup (r9 `.st`: "<state> …", agent · model) and the existing cards' own state words.
 // Also: the steps list names the agent and the model of a task it started (part 1's review note).
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import type { DelegateJob, OpencodeMessage } from "../../shared/types";
 import type { ActivityRow, NowRow } from "../../shared/workTypes";
@@ -19,9 +19,15 @@ import { T as FIXTURE_T, asst, text, tool, user } from "./stepsFixtures";
 import { domOf, installWork, openAsProject, projectApi, resetTranscriptMotion, transcriptProps as bareProps } from "./conversationTestSupport";
 import { resetTaskRefsForTest } from "./chatRefs";
 import { closeWorkItem, useWorkItemRef } from "./taskPanelStore";
+import { closeJobPanel } from "./jobPanelStore";
+import { JobPanel } from "./JobPanel";
+import { WorkTaskPanel } from "./TaskPanel";
+import { installDialogShim } from "./dialogShim";
+import { itemData } from "./projectFixtures";
+import { useStore } from "../store";
 
 const T0 = 1_800_000_000_000;
-const MODELS = [{ id: "claude-sonnet-5-5", providerID: "anthropic", name: "Sonnet 5.5" }];
+const MODELS = [{ id: "claude-sonnet-5-5", providerID: "anthropic", name: "Sonnet 5.5" }, { id: "claude-opus-5-5", providerID: "anthropic", name: "Opus 5.5" }];
 const AGENTS = [{ slug: "dev", name: "Dev", description: "Writes code", isolation: "worktree", model: null, color: null, builtIn: true, role: "worker", useWhen: null, notFor: null, notice: null }];
 
 const job = (over: Record<string, unknown> = {}): DelegateJob =>
@@ -61,11 +67,22 @@ const card = (over: Record<string, unknown> = {}): BackgroundCard => ({ kind: "r
 const FEED_ROW: ActivityRow = { at: T0 + 8_000, kind: "run-started", itemId: "itm_53", number: 53, title: "Fix the table", agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5" };
 const NOW_ROW: NowRow = { itemId: "itm_53", number: 53, title: "Fix the table", runs: 1, agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5", startedAt: T0, line: null, step: null, jobId: "1a2b3c4d", sessionId: "ses_c1" };
 
+/** The task the run belongs to, as `work:item` says it: another run is the live one; the chip's own run (`1a2b3c4d`) is an older one. */
+const TASK = itemData({
+  item: { id: "itm_53", number: 53, title: "Fix the table", state: "active", priority: "normal" },
+  runs: [
+    { jobId: "job_live", sessionId: "ses_live", status: "running", live: true },
+    { jobId: "1a2b3c4d", sessionId: "ses_c1", status: "done", live: false },
+  ],
+});
+
 const feedApi = (over: Record<string, unknown> = {}) => ({
   ...projectApi("envie"),
   agentsList: () => Promise.resolve(AGENTS),
   workActivity: () => Promise.resolve({ rows: [FEED_ROW], nextCursor: null }),
   workProject: () => Promise.resolve({ project: "envie", version: 1, now: [NOW_ROW], next: [], earlier: null }),
+  workItem: () => Promise.resolve(TASK),
+  delegateOpenSession: () => Promise.resolve({ ok: true, tmuxSession: "envie", windowIndex: 4 }),
   ...over,
 });
 
@@ -75,6 +92,7 @@ function Watch() {
   shown = useWorkItemRef();
   return null;
 }
+beforeAll(installDialogShim);
 beforeEach(() => {
   resetStore({ appToasts: [] });
   resetGroupExpansion();
@@ -82,6 +100,7 @@ beforeEach(() => {
   resetTaskRefsForTest();
   resetPackageAgentsForTest();
   closeWorkItem();
+  closeJobPanel();
   shown = null;
 });
 afterEach(() => {
@@ -109,13 +128,32 @@ function mountWith(over: { cards?: BackgroundCard[]; messages?: OpencodeMessage[
     <>
       <Watch />
       <Transcript {...props} />
+      <WorkTaskPanel onShowWhere={(() => Promise.resolve()) as never} />
+      <JobPanel />
     </>,
   );
 }
 const useStoreProjects = () => [{ tmuxSession: "envie", defaultCwd: "~", windows: [{ index: 0, name: "Manta", opencodeSessionId: "s1" }], attached: false }];
 
+/** Press the n-th chip and let the panel it opens read. */
+const pressChip = async (n = 0) => {
+  press(qa(".wm-st")[n]);
+  await settle();
+};
+/** Press the panel's first action button (Open session) and let it answer. */
+const pressOpenSession = async (panel: HTMLElement) => {
+  press(panel.querySelector<HTMLElement>(".wm-acts button")!);
+  await h!.flush();
+};
+const taskPanel = () => q('dialog[data-testid="wm-task-panel"]') as HTMLDialogElement;
+const jobPanel = () => q('dialog[data-testid="wm-job-panel"]') as HTMLDialogElement;
+const facts = (d: HTMLElement) => [...d.querySelectorAll(".wm-kv-row")].map((r) => r.textContent);
+/** The box has no task for the run: the lists (`work:project`, `work:activity`) say nothing of it. */
+const noTask = (over: Record<string, unknown> = {}) =>
+  feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }), ...over });
+
 describe("status lines replace the run cards ", () => {
-  it("draws a pill for a running task, in place of the run card; it expands on its own and says who ran it on what", async () => {
+  it("draws a pill for a running task, in place of the run card; pressing it opens a panel, nothing expands inline", async () => {
     await installWork({ ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith();
@@ -123,39 +161,170 @@ describe("status lines replace the run cards ", () => {
     expect(qa('[data-testid="background-card"], [data-testid="chat-task-card"]')).toHaveLength(0);
     const pill = q(".wm-st")!;
     expect(pill.textContent).toContain("Fix the table · running");
-    expect(pill.getAttribute("aria-expanded")).toBe("false");
-    expect(q(".wm-st-body")).toBeNull();
+    expect(pill.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(pill.hasAttribute("aria-expanded")).toBe(false);
+    expect(q(".wm-st-chev")).toBeNull();
 
     press(pill);
-    expect(pill.getAttribute("aria-expanded")).toBe("true");
-    expect(q(".wm-st-who")!.textContent).toContain("#53");
-    expect(q(".wm-st-who")!.textContent).toContain("Dev · Sonnet 5.5 · Fix the table");
-    press(pill);
-    expect(pill.getAttribute("aria-expanded")).toBe("false");
+    await settle();
+    expect(q(".wm-st-body")).toBeNull();
+    expect(taskPanel().hasAttribute("open")).toBe(true);
+    expect(jobPanel().hasAttribute("open")).toBe(false);
   });
 
-  it("opens the task panel on the task: its number is a button (P2's openWorkItem), known from the project's live runs", async () => {
+  it("the task's panel is opened on the task and focused on this run: its heading, its model by the catalogue's name, and the run in the shown ref", async () => {
     await installWork(feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }) })); // the live run alone says which task it is
     await openAsProject("envie");
     mountWith();
     await settle();
-    press(q(".wm-st"));
-    press(q(".wm-st-who button.wm-ref"));
-    expect(shown).toMatchObject({ item: "itm_53", number: 53, project: "envie" });
+    await pressChip();
+    expect(shown).toMatchObject({ item: "itm_53", number: 53, project: "envie", run: { jobId: "1a2b3c4d", canOpen: true, agentName: "Dev" } });
+    expect(taskPanel().querySelector("h1")!.textContent).toBe("#53 Fix the table");
+    expect(facts(taskPanel())).toContain("WhoDev");
   });
 
-  it("draws no number (and no button to nowhere) when the box's lists don't say which task it is", async () => {
-    await installWork(feedApi({ workActivity: () => Promise.resolve({ rows: [], nextCursor: null }), workProject: () => Promise.resolve({ project: "envie", version: 1, now: [], next: [], earlier: null }) }));
+  it("Open session in the task's panel opens THIS run's session, not the task's live run", async () => {
+    const mock = await installWork(feedApi());
     await openAsProject("envie");
     mountWith();
     await settle();
-    press(q(".wm-st"));
-    expect(q(".wm-st-who")!.textContent).not.toMatch(/#\d/);
-    expect(q(".wm-st-who button")).toBeNull();
-    expect(q(".wm-st-who")!.textContent).toContain("Dev"); // the job store still says who
+    await pressChip();
+    await pressOpenSession(taskPanel());
+    expect(mock.api.calls.delegateOpenSession).toEqual([[{ jobId: "1a2b3c4d" }]]);
   });
 
-  it("says the state in words and by logo: starting, paused, waiting on a question, failed to start, with the error in the body", async () => {
+  it("the task's panel names THIS run's model and whether this run is live, not the task's newest run's", async () => {
+    await installWork({ ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    // the task's live run is on Sonnet (`work:item`'s now); the chip's own run, an older one that is no longer live, ran on Opus
+    mountWith({ job: job({ modelUsed: "anthropic/claude-opus-5-5", model: "anthropic/claude-opus-5-5", requestedModel: "anthropic/claude-opus-5-5" }) });
+    await settle();
+    await pressChip();
+    expect(facts(taskPanel())).toContain("ModelOpus 5.5");
+    expect(taskPanel().querySelector(".wm-acts button small")!.textContent).toBe("The transcript of the run that did it, read-only.");
+  });
+
+  it("a run that has no session to open yet (starting) gives the task's panel no Open session, though the task has other runs with one", async () => {
+    await installWork(feedApi());
+    await openAsProject("envie");
+    mountWith({ cards: [card({ kind: "starting" })] });
+    await settle();
+    await pressChip();
+    expect(taskPanel().hasAttribute("open")).toBe(true);
+    expect([...taskPanel().querySelectorAll(".wm-acts button")].map((b) => b.firstChild!.textContent)).toEqual(["Show where it started"]);
+  });
+
+  it("a run the box lists under no task opens the job's panel: its title, state, agent, the model with '(auto)' when Auto chose it, how long, and Open session", async () => {
+    const mock = await installWork({ ...noTask(), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    mountWith();
+    await settle();
+    await pressChip();
+    expect(taskPanel().hasAttribute("open")).toBe(false);
+    const p = jobPanel();
+    expect(p.hasAttribute("open")).toBe(true);
+    expect(p.querySelector("h1")!.textContent).toBe("Fix the table");
+    expect(p.querySelector(".wm-pill")!.textContent).toBe("Running");
+    expect(facts(p)).toEqual(["WhoDev", "ModelSonnet 5.5 (auto)", expect.stringMatching(/^Running for/)]);
+    press(p.querySelector<HTMLElement>(".wm-acts button")!);
+    await h!.flush();
+    expect(mock.api.calls.delegateOpenSession).toEqual([[{ jobId: "1a2b3c4d" }]]);
+    expect(p.querySelector(".wm-acts button")!.firstChild!.textContent).toBe("Open Dev’s session");
+  });
+
+  it("the model the launch named is its catalogue name, with no '(auto)'; a run that has no model known says no model (never 'Auto')", async () => {
+    await installWork({ ...noTask(), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    mountWith({ job: job({ model: "anthropic/claude-sonnet-5-5", requestedModel: "anthropic/claude-sonnet-5-5" }) });
+    await settle();
+    await pressChip();
+    expect(facts(jobPanel())).toContain("ModelSonnet 5.5");
+    act(() => jobPanel().close());
+    h!.unmount();
+    mountWith({ job: job({ modelUsed: null }), cards: [card()] });
+    await settle();
+    await pressChip();
+    expect(facts(jobPanel()).some((f) => f!.startsWith("Model"))).toBe(false);
+  });
+
+  it("a running job's own steps are listed in the panel, with how far it is", async () => {
+    await installWork(noTask());
+    await openAsProject("envie");
+    const view = { rev: { epoch: 1, n: 1 }, asOf: T0, state: "working", headline: "Editing the table", headlineSource: "model", steps: { done: 1, total: 3, current: "Write the test", source: "checklist", planRevision: 1, grewAt: null, items: [{ text: "Read the code", status: "done" }, { text: "Write the test", status: "current" }, { text: "Fix it", status: "pending" }] }, bar: null, live: null, startedAt: T0, endedAt: null, lastProgressAt: null, ceilingAt: null, milestones: [], files: null, usage: null, model: null };
+    mountWith({ job: job({ view } as never) });
+    await settle();
+    await pressChip();
+    expect(jobPanel().querySelector(".wm-sb h2")!.textContent).toBe("Steps · 1 of 3");
+    expect([...jobPanel().querySelectorAll(".wm-sb .wm-t")].map((e) => e.textContent)).toEqual(["Read the code", "Write the test", "Fix it"]);
+    expect([...jobPanel().querySelectorAll(".wm-sb .wm-logo")].map((e) => e.getAttribute("data-state"))).toEqual(["ok", "run", "queued"]);
+    expect(facts(jobPanel())[0]).toBe("NowEditing the table");
+  });
+
+  it("a session that can't be opened is said in the job's panel, which stays open", async () => {
+    await installWork(noTask({ delegateOpenSession: () => Promise.resolve({ ok: false, error: "The window is gone" }) }));
+    await openAsProject("envie");
+    mountWith();
+    await settle();
+    await pressChip();
+    await pressOpenSession(jobPanel());
+    expect(jobPanel().querySelector('[role="alert"]')!.textContent).toBe("The window is gone");
+    expect(jobPanel().hasAttribute("open")).toBe(true);
+  });
+
+  it("Open session selects the job's window and the job's panel closes; Esc closes it too", async () => {
+    const activateWindow = () => {
+      useStore.setState((st) => ({ navSeq: st.navSeq + 1 }));
+      return Promise.resolve();
+    };
+    await installWork(noTask());
+    await openAsProject("envie");
+    mountWith();
+    useStore.setState({ activateWindow: activateWindow as never });
+    await settle();
+    await pressChip();
+    await pressOpenSession(jobPanel());
+    expect(jobPanel().hasAttribute("open")).toBe(false);
+    await pressChip();
+    expect(jobPanel().hasAttribute("open")).toBe(true);
+    act(() => jobPanel().close()); // what Esc and a click outside do to a native modal: a `close` event
+    await settle();
+    expect(jobPanel().hasAttribute("open")).toBe(false);
+    press(q(".wm-st")); // and it opens again from the same chip
+    await settle();
+    expect(jobPanel().hasAttribute("open")).toBe(true);
+  });
+
+  it("an Open session error of one job is not shown under another job's button when the panel (still mounted) opens for it", async () => {
+    await installWork(noTask({ delegateOpenSession: () => Promise.resolve({ ok: false, error: "The window is gone" }) }));
+    await openAsProject("envie");
+    mountWith({ cards: [card({ key: "a", jobId: "1a2b3c4d" }), card({ key: "b", jobId: "2b3c4d5e", name: "second-job" })] });
+    await settle();
+    await pressChip(0);
+    await pressOpenSession(jobPanel());
+    expect(jobPanel().querySelector('[role="alert"]')!.textContent).toBe("The window is gone");
+    act(() => jobPanel().close());
+    await settle();
+    await pressChip(1);
+    expect(jobPanel().querySelector("h1")!.textContent).toBe("second-job");
+    expect(jobPanel().querySelector(".wm-acts button")).not.toBeNull();
+    expect(jobPanel().querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("a job that goes from starting to running while the panel is open gets its Open session button then", async () => {
+    await installWork(noTask());
+    await openAsProject("envie");
+    mountWith({ cards: [card({ kind: "starting" })], job: job({ status: "queued", launchState: "starting" }) });
+    await settle();
+    await pressChip();
+    expect(jobPanel().querySelector(".wm-pill")!.textContent).toBe("Starting");
+    expect(jobPanel().querySelector(".wm-acts")).toBeNull();
+    act(() => useStore.setState({ jobs: { ses_c1: job({ status: "running" }) } }));
+    await settle();
+    expect(jobPanel().querySelector(".wm-pill")!.textContent).toBe("Running");
+    expect(jobPanel().querySelector(".wm-acts button")!.firstChild!.textContent).toBe("Open Dev’s session");
+  });
+
+  it("says the state in words and by logo: starting, paused, failed to start; a start failure's reason is the panel's Result, and there is no Open session for it", async () => {
     await installWork(feedApi());
     await openAsProject("envie");
     mountWith({ cards: [card({ kind: "starting", key: "s" }), card({ key: "p", paused: true }), { kind: "failed", key: "f", jobId: "f", name: "x", createdAt: T0, error: "No slot free" } as BackgroundCard] });
@@ -164,9 +333,11 @@ describe("status lines replace the run cards ", () => {
     expect(lines).toEqual(["Fix the table · starting", "Fix the table · paused", "x · failed to start"]);
     expect(qa(".wm-st [role=img]").map((e) => e.getAttribute("aria-label"))).toEqual(["Running", "Idle", "Failed"]);
     press(qa(".wm-st")[2]);
-    expect(q('[data-testid="background-failure"]')!.textContent).toBe("No slot free");
+    await settle();
+    expect(jobPanel().querySelector(".wm-pill")!.textContent).toBe("Failed to start");
+    expect(jobPanel().querySelector('[data-testid="background-failure"]')!.textContent).toBe("No slot free");
+    expect(jobPanel().querySelector(".wm-acts")).toBeNull();
   });
-
 });
 
 describe("a finished task is a status line ", () => {
@@ -190,17 +361,41 @@ describe("a finished task is a status line ", () => {
       ],
     }) as unknown as OpencodeMessage;
 
-  it("replaces the finished card: 'done', who and what, the report and the autonomy lines in its body; Open session as before", async () => {
+  it("replaces the finished card: 'done'; the report and the autonomy lines are in the panel's Result, whole", async () => {
+    await installWork({ ...noTask(), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    mountWith({ cards: [], messages: convo([result({ toldActions: [{ summary: "ran npm test" }], blockedActions: [{ summary: "fly deploy", level: "ask" }] })]), job: job({ status: "done", finishedAt: T0 + 60_000 }) });
+    await settle();
+    expect(q('[data-testid="background-result-card"], [data-testid="chat-task-card"]')).toBeNull();
+    expect(q(".wm-st-text")!.textContent).toBe("Fix the table · done");
+    await pressChip();
+    const p = jobPanel();
+    expect(p.querySelector(".wm-pill")!.textContent).toBe("Done");
+    expect(facts(p)).toEqual(["WhoDev", "ModelSonnet 5.5 (auto)", "Ran for1 min"]);
+    expect(p.querySelector('[data-testid="background-result-text"]')!.textContent).toContain("The table now keeps its header row.");
+    expect([...p.querySelectorAll(".wm-run-note")].map((n) => n.textContent)).toEqual(["Told you: ran npm test", "Blocked: fly deploy (needs your go-ahead)"]);
+    expect(p.querySelector(".wm-acts button")!.firstChild!.textContent).toBe("Open Dev’s session");
+  });
+
+  it("a finished task has one 'Result': the task's own fact; this run's block says 'This run'", async () => {
+    await installWork({ ...feedApi({ workItem: () => Promise.resolve({ ...TASK, header: { pill: "done" }, now: null, result: { status: "done", at: T0, text: "Shipped" } }) }), opencodeModels: () => Promise.resolve(MODELS) });
+    await openAsProject("envie");
+    mountWith({ cards: [], messages: convo([result()]), job: job({ status: "done" }) });
+    await settle();
+    await pressChip();
+    const labels = [...taskPanel().querySelectorAll("dt, h2")].map((e) => e.textContent);
+    expect(labels.filter((l) => l === "Result")).toHaveLength(1);
+    expect(labels).toContain("This run");
+  });
+
+  it("the same report is in the task's panel when the box says which task it is", async () => {
     await installWork({ ...feedApi(), opencodeModels: () => Promise.resolve(MODELS) });
     await openAsProject("envie");
     mountWith({ cards: [], messages: convo([result()]), job: job({ status: "done" }) });
     await settle();
-    expect(q('[data-testid="background-result-card"], [data-testid="chat-task-card"]')).toBeNull();
-    expect(q(".wm-st-text")!.textContent).toBe("Fix the table · done");
-    press(q(".wm-st"));
-    expect(q(".wm-st-who")!.textContent).toContain("Dev · Sonnet 5.5");
-    expect(q('[data-testid="background-result-text"]')!.textContent).toContain("The table now keeps its header row.");
-    expect(q(".wm-st-body")!.textContent).toContain("Open session");
+    await pressChip();
+    expect(taskPanel().querySelector('[data-testid="background-result-text"]')!.textContent).toContain("The table now keeps its header row.");
+    expect(jobPanel().hasAttribute("open")).toBe(false);
   });
 
   it("a task that needs a decision says so, and a failed one says failed", async () => {
@@ -216,6 +411,16 @@ describe("a finished task is a status line ", () => {
     expect(q(".wm-st-text")!.textContent).toBe("Fix the table · failed");
   });
 
+  it("a job that ended after its chip was drawn as running shows as ended in the panel, with the job's own reason", async () => {
+    await installWork(noTask());
+    await openAsProject("envie");
+    mountWith({ job: job({ status: "failed", error: "Timed out", finishedAt: T0 + 120_000 }) });
+    await settle();
+    expect(q(".wm-st-text")!.textContent).toBe("Fix the table · running");
+    await pressChip();
+    expect(jobPanel().querySelector(".wm-pill")!.textContent).toBe("Failed");
+    expect(jobPanel().querySelector('[data-testid="background-failure"]')!.textContent).toBe("Timed out");
+  });
 });
 
 describe("the steps list names the agent and the model of a task it started (part 1 review note)", () => {

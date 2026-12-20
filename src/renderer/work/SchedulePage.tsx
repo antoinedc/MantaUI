@@ -2,20 +2,18 @@
 // conversation with "Change the schedule “…” to " typed, nothing sent) and **Run now**; the runs newest first, each with its outcome and what it found; and a reminder of what a run can produce.
 //
 // The read is `routines:get`, asked again on the box's `routines.updated` hint (no polling). A schedule that runs inside a chat has no switch of its own and no Run now (its page shows its frozen history).
-// Every press says what came of it: the switch shows the box's answer, Run now says "Queued" or "Already waiting in line", a failure is a toast with the reason.
+// The three controls are `ScheduleControls` (shared with the run's report page). A run row opens that run's report: the same page with the run selected (`RoutineReportPage`).
 
 import { useCallback, useEffect, useState } from "react";
 import type { RoutineDetail } from "../../shared/routines";
 import { nowMs } from "../clock";
 import { projectLabel } from "../routinesView";
-import { errMessage, runAction, useAlive, useRoutinesRefetch } from "../routinesData";
-import { openFailure } from "../shell/openProject";
+import { errMessage, useAlive, useRoutinesRefetch } from "../routinesData";
 import { WmNavButton } from "../shell/WmNarrow";
-import { useStore } from "../store";
 import { ReadState } from "./ReadState";
+import { ScheduleControls } from "./ScheduleControls";
 import { StatusLogo } from "./StatusLogo";
-import { cadenceWords, changePrompt, nextRunRow, runRows, tellsYou } from "./schedulesView";
-import { openMantaWith, useLeadSlug } from "./updateAgent";
+import { cadenceWords, nextRunRow, runRows, tellsYou } from "./schedulesView";
 
 const CAN_PRODUCE: ReadonlyArray<[string, string]> = [
   ["A report", "Becomes a Report artifact of its project: shows in Ready for you and Artifacts, one ping."],
@@ -24,22 +22,19 @@ const CAN_PRODUCE: ReadonlyArray<[string, string]> = [
   ["A failure", "Red on its row and the sidebar count, a ping if nothing picks it up within 10 minutes."],
 ];
 
-export function SchedulePage({ routineId, onBack, onChanged, onOpenMenu, menuOpen = false }: {
+export function SchedulePage({ routineId, onBack, onOpenRun, onChanged, onOpenMenu, menuOpen = false }: {
   routineId: string;
   onBack: () => void;
+  /** A run row: open that run's report. */
+  onOpenRun: (runId: string) => void;
   /** Something the list and the sidebar's count should pick up. */
   onChanged: () => void;
   onOpenMenu?: () => void;
   menuOpen?: boolean;
 }) {
   const alive = useAlive();
-  const leadSlug = useLeadSlug();
-  const pushAppToast = useStore((s) => s.pushAppToast);
   const [detail, setDetail] = useState<RoutineDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"active" | "run" | "change" | null>(null);
-  const [runNote, setRunNote] = useState<string | null>(null);
-  const canOpenManta = typeof window.api.agentsOpenChat === "function";
 
   const load = useCallback(async () => {
     try {
@@ -90,37 +85,6 @@ export function SchedulePage({ routineId, onBack, onChanged, onOpenMenu, menuOpe
   const now = nowMs();
   const next = nextRunRow(routine, now);
 
-  const setActive = async (enabled: boolean) => {
-    setBusy("active");
-    const r = await runAction(`${enabled ? "switch on" : "switch off"} ${routine.name}`, () => window.api.routinesUpdate(routine.id, { enabled }));
-    if (alive.current) setBusy(null);
-    if (r) {
-      onChanged();
-      await load();
-    }
-  };
-  const runNow = async () => {
-    setBusy("run");
-    setRunNote(null);
-    const r = await runAction("start the run", () => window.api.routinesRunNow(routine.id));
-    if (!alive.current) return;
-    setBusy(null);
-    if (!r) return;
-    setRunNote(r.alreadyQueued ? "Already waiting in line" : "Queued: runs now");
-    onChanged();
-    await load();
-  };
-  const change = async () => {
-    setBusy("change");
-    try {
-      await openMantaWith(leadSlug, changePrompt(routine.name));
-    } catch (e) {
-      pushAppToast({ tone: "error", message: openFailure("Manta", e) });
-    } finally {
-      if (alive.current) setBusy(null);
-    }
-  };
-
   return (
     <div className="wm-screen wm-schedule" data-screen="wm-schedule">
       {top(routine.name)}
@@ -130,32 +94,14 @@ export function SchedulePage({ routineId, onBack, onChanged, onOpenMenu, menuOpe
           {inChat ? "Runs inside a chat" : cadenceWords(routine.cron)} · {projectLabel(routine)} · {tellsYou(routine.notify)}
         </p>
         <div className="wm-btns wm-sched-btns">
-          {!inChat && (
-            <label className="wm-switch">
-              <input type="checkbox" role="switch" checked={routine.enabled} disabled={busy === "active"} onChange={(e) => void setActive(e.target.checked)} />
-              Active
-            </label>
-          )}
-          {canOpenManta && (
-            <button type="button" className="wm-btn" disabled={busy === "change"} onClick={() => void change()}>
-              Change it…
-            </button>
-          )}
-          {!inChat && (
-            <button type="button" className="wm-btn wm-btn-ghost" disabled={busy === "run"} onClick={() => void runNow()}>
-              Run now
-            </button>
-          )}
-          <span className="wm-small wm-muted" role="status">
-            {runNote}
-          </span>
+          <ScheduleControls routine={routine} reload={load} onChanged={onChanged} />
         </div>
 
         <section className="wm-sec" aria-labelledby="wm-sched-runs-h">
           <h2 id="wm-sched-runs-h">Runs</h2>
           <div className="wm-card" data-testid="wm-schedule-runs">
             {runRows(runs, now).map((r) => (
-              <div key={r.id} className="wm-srow" data-testid="wm-schedule-run" data-kind={r.kind}>
+              <button key={r.id} type="button" className="wm-run-row" data-testid="wm-schedule-run" data-kind={r.kind} onClick={() => onOpenRun(r.id)}>
                 <div>
                   <StatusLogo state={r.logo} still />
                   <span className="wm-run-when">
@@ -164,7 +110,7 @@ export function SchedulePage({ routineId, onBack, onChanged, onOpenMenu, menuOpe
                   </span>
                   {r.detail && <small>{r.detail}</small>}
                 </div>
-              </div>
+              </button>
             ))}
             {runs.length === 0 && (
               <div className="wm-srow">

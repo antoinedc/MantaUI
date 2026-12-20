@@ -4,8 +4,10 @@
 import type { ReactNode } from "react";
 import { WmNavButton } from "../shell/WmNarrow";
 
-export function SessionBar({ project, title, subtitle, onBack, onOpenMenu, menuOpen = false, children }: {
+export function SessionBar({ project, crumb, title, subtitle, onBack, onOpenMenu, menuOpen = false, children }: {
   project: string;
+  /** What the first part says where the session was reached from somewhere else (a routine run's report page): its words replace "<project> · Sessions". */
+  crumb?: string;
   title: ReactNode;
   /** After the title, muted ("· ~/projects/envie"). */
   subtitle?: ReactNode;
@@ -22,7 +24,7 @@ export function SessionBar({ project, title, subtitle, onBack, onOpenMenu, menuO
         <ol>
           <li>
             <button type="button" className="wm-crumb-btn" onClick={onBack}>
-              {project} · Sessions
+              {crumb ?? `${project} · Sessions`}
             </button>
           </li>
           <li>

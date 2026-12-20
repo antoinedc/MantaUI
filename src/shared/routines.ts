@@ -108,8 +108,12 @@ export interface RoutineRun {
   folds: RunRef[]; // runs this run's report replaced
   foldedInto: RunRef | null; // set on a replaced run: the run that replaced it
   reportRev: number; // bumped every time a report is stored on this run
+  /** The background task the run is (`via: "job"`): the id of its row in the Sessions list. */
+  jobId?: string | null;
   /** "job": the run is a background task of the project chat (its session is the task's). Absent: a headless run. */
   via?: "job" | null;
+  /** The slug of the project the run started in (a run as a job of its chat; absent on a headless run and on a run an older box started). */
+  projectSlug?: string | null;
   /** What the run put in a chat: its findings card and/or the person's composer sends. */
   sent?: SentEntry[];
   /** A findings run whose problems were all already sent: how many are still open (nothing went to the chat). */

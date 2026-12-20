@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, existsSync, writeFileSync, rmSync, readdirSync
 import { join } from "node:path";
 import { openFixture, input } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
-import { artifactVerdict, bodyOf, createRoutineReports, isAlreadyOpen, readRunOnSeen } from "./routineReports.mjs";
+import { artifactVerdict, bodyOf, createRoutineReports, isAlreadyOpen, readRunOnSeen, seeReportsOfRuns } from "./routineReports.mjs";
 
 const T0 = 1_800_000_000_000;
 
@@ -224,4 +224,25 @@ test("watch: escalated runs of one routine are still ONE Ready item (the newest)
     assert.deepEqual(r.fx.book.ready({ project: "envie" }).rows.map((x) => x.title), ["Conclusion"]);
     assert.equal(r.fx.book.readyCounts().total, 1);
   } finally { r.close(); }
+});
+
+test("a run that was read has its report in Ready set seen: each revision's artifact, once, and a run with none changes nothing", async () => {
+  const told = [];
+  const r = rig({ onSeen: (e) => told.push(e.payload.runId) });
+  try {
+    const first = await r.reports.deliver({ run: r.run(), routine: r.routine, project: "envie" });
+    assert.equal(r.fx.book.ready({ project: "envie" }).counts.total, 1);
+    r.reports.seeReports([{ id: "run00000001", rev: 1 }, { id: "run00000099", rev: 0 }, { id: "run00000098", rev: 2 }]);
+    assert.equal(r.fx.book.ready({ project: "envie" }).counts.total, 0, "no longer Ready");
+    assert.equal(typeof (await r.fx.book.get({ id: first.id })).row.seenAt, "number");
+    // asking again tells the producer nothing more (the artifact changed once)
+    r.reports.seeReports([{ id: "run00000001", rev: 1 }]);
+    assert.deepEqual(told, ["run00000001"]);
+  } finally { r.close(); }
+});
+
+test("seeReportsOfRuns asks the book for the source key of every revision up to the newest handed over", () => {
+  const keys = [];
+  seeReportsOfRuns({ seenBySourceKey: (k) => keys.push(k) }, [{ id: "r1", rev: 3 }, { id: "r2", rev: 0 }]);
+  assert.deepEqual(keys, ["routine-run:r1:1", "routine-run:r1:2", "routine-run:r1:3"]);
 });
