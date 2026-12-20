@@ -234,6 +234,15 @@ test("the active list is a COMPLETE set: hydration replaces, it does not merge",
   assert.deepEqual([...h.st._state.running], ["a"]);
 });
 
+test("runningSessionIds is what the stream and the connect read say is running, without asking opencode", async () => {
+  const h = harness({ windowed: ["p"], active: ["a"] });
+  await h.st.hydrate();
+  h.st.observe(stream("running", "b", { running: true, since: 1 }));
+  assert.deepEqual(h.st.runningSessionIds().sort(), ["a", "b"]);
+  h.st.observe(stream("running", "a", { running: false }));
+  assert.deepEqual(h.st.runningSessionIds(), ["b"]);
+});
+
 test("snapshot replay is a full replacement of every windowed session; the map channel matches it", () => {
   const h = harness({ windowed: ["p", "c"] });
   h.st.observe(stream("running", "p", { running: true, since: 9 }));
