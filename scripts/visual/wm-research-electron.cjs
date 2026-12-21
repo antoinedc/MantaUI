@@ -52,27 +52,28 @@ app.whenReady().then(async () => {
     await shot("row");
     await js(`[...document.querySelectorAll('${row} .wm-abtn')].find((b) => /Read/.test(b.textContent)).click()`);
     const dlg = `dialog[data-testid="wm-artifact-read"]`;
-    await until(`!!document.querySelector('${dlg}[open] .wm-rl')`, "Read opens with the research block");
+    await until(`!!document.querySelector('${dlg}[open] .wm-rlib')`, "Read opens with the research block");
     await sleep(500);
     await js(`document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
     const facts = await js(`(() => {
       const d = document.querySelector('${dlg}');
       const body = d.querySelector('.wm-rd');
-      const rl = d.querySelector('.wm-rl');
+      const rl = d.querySelector('.wm-rlib');
       const sb = d.querySelector('.wm-sheet-body');
       return {
         table: !!body.querySelector('table'), th: body.querySelectorAll('th').length,
         strong: body.querySelector('strong')?.textContent,
         scriptEls: body.querySelectorAll('script, img').length, rawText: body.textContent.includes('<script>alert(1)</script>'),
         findings: rl.querySelectorAll('[data-testid="research-finding"]').length, quotes: rl.querySelectorAll('blockquote').length, links: [...rl.querySelectorAll('a')].map((a) => a.getAttribute('href')),
-        entry: rl.querySelector('.wm-rl-meta')?.textContent, topic: rl.querySelector('.wm-rl-topic')?.textContent, open: !!rl.querySelector('.wm-rl-open'),
-        pre: getComputedStyle(sb).whiteSpace, overflowX: sb.scrollWidth > sb.clientWidth + 1, bodyFont: getComputedStyle(body).fontSize,
+        entry: rl.querySelector('.wm-rlib-meta')?.textContent, topic: rl.querySelector('.wm-rlib-topic')?.textContent, open: !!rl.querySelector('.wm-rlib-open'),
+        pre: getComputedStyle(sb).whiteSpace, pseudo: getComputedStyle(rl, '::before').content, h2Align: getComputedStyle(rl.querySelector('h2')).textAlign, overflowX: sb.scrollWidth > sb.clientWidth + 1, bodyFont: getComputedStyle(body).fontSize,
       };
     })()`);
     check(`${scheme}: the markdown is rendered (a table with 3 headings, bold text), not shown as pre-wrapped source`, facts.table && facts.th === 3 && facts.strong === "iframe sandboxed with scripts only" && facts.pre === "normal", JSON.stringify({ table: facts.table, th: facts.th, strong: facts.strong, pre: facts.pre }));
     check(`${scheme}: raw HTML in the report stays text (no <script> or <img> element, the tag is visible)`, facts.scriptEls === 0 && facts.rawText);
     check(`${scheme}: the library block has 4 findings, 4 quotes, 3 links, the topic and "Fresh6 sources · 2 days old · checked by @tech-lead"`, facts.findings === 4 && facts.quotes === 4 && facts.links.length === 3 && facts.topic === "Rendering generated HTML safely in Electron" && facts.entry === "Fresh6 sources · 2 days old · checked by @tech-lead" && facts.open, JSON.stringify(facts));
     check(`${scheme}: nothing scrolls sideways`, !facts.overflowX);
+    check(`${scheme}: the block's class meets no other rule (no ::before rule, headings left-aligned)`, facts.pseudo === "none" && /^(start|left)$/.test(facts.h2Align), `${facts.pseudo} ${facts.h2Align}`);
     await shot("read-side");
     await js(`document.querySelector('${dlg} .wm-sheet-expand').click()`);
     await sleep(500);

@@ -114,24 +114,24 @@ describe("research artifacts", () => {
     const block = read().querySelector('[data-testid="research-block"]')!;
     const findings = [...block.querySelectorAll('[data-testid="research-finding"]')];
     expect(findings).toHaveLength(2);
-    expect(findings[0].querySelector(".wm-rl-claim")!.textContent).toBe("Claude runs each artifact in a sandboxed iframe.");
+    expect(findings[0].querySelector(".wm-rlib-claim")!.textContent).toBe("Claude runs each artifact in a sandboxed iframe.");
     expect(findings[0].querySelector("blockquote")!.textContent).toBe("“We use iFrame sandboxes with full-site process isolation”");
     const link = findings[0].querySelector<HTMLAnchorElement>("a")!;
     expect(link.getAttribute("href")).toBe("https://newsletter.pragmaticengineer.com/p/how-anthropic-built-artifacts");
     expect(link.textContent).toBe("newsletter.pragmaticengineer.com");
-    expect(findings[0].querySelector(".wm-rl-src")!.textContent).toMatch(/^The Pragmatic Engineer · Aug 2024 · newsletter/);
+    expect(findings[0].querySelector(".wm-rlib-src")!.textContent).toMatch(/^The Pragmatic Engineer · Aug 2024 · newsletter/);
     expect(findings[1].querySelector("blockquote")).toBeNull();
     expect(findings[1].querySelector("a")).toBeNull();
     const entry = block.querySelector('[data-testid="research-entry"]')!;
-    expect(entry.querySelector(".wm-rl-topic")!.textContent).toBe("Rendering generated HTML safely");
-    expect(entry.querySelector(".wm-rl-meta")!.textContent).toBe("Fresh6 sources · 2 days old · checked by @tech-lead");
+    expect(entry.querySelector(".wm-rlib-topic")!.textContent).toBe("Rendering generated HTML safely");
+    expect(entry.querySelector(".wm-rlib-meta")!.textContent).toBe("Fresh6 sources · 2 days old · checked by @tech-lead");
     expect(block.textContent).toContain("1 finding rests on a private source and isn’t listed.");
   });
 
   it("a stale and thin entry says so; a report with no research gets no block", async () => {
     await mountRow(REPORT, { research: { ...ENTRY, status: "stale", thin: true, sourceCount: 2, ageDays: 45 } });
     await press(readBtn());
-    expect(read().querySelector(".wm-rl-meta")!.textContent).toBe("StaleThin: 2 sources2 sources · 45 days old · checked by @tech-lead");
+    expect(read().querySelector(".wm-rlib-meta")!.textContent).toBe("StaleThin: 2 sources2 sources · 45 days old · checked by @tech-lead");
     h!.unmount();
     closeArtifactRead();
     await mountRow(PLAIN);

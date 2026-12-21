@@ -10,12 +10,12 @@ import { Pill } from "./StatusPill";
 export function ResearchLibraryBlock({ research, onOpenEntry }: { research: ArtifactResearch; onOpenEntry: (agent: string) => void }) {
   if (research.state !== "ok") {
     return (
-      <section className="wm-rl" data-testid="research-block" aria-label="Research library">
+      <section className="wm-rlib" data-testid="research-block" aria-label="Research library">
         <h2>Research library</h2>
         {research.state === "missing" ? (
-          <p className="wm-rl-note">“{research.topic}” is no longer in the research library.</p>
+          <p className="wm-rlib-note">“{research.topic}” is no longer in the research library.</p>
         ) : (
-          <p className="wm-rl-note wm-err" role="alert">
+          <p className="wm-rlib-note wm-err" role="alert">
             Couldn’t read the research library, so the entry for “{research.topic}” can’t be shown here.
           </p>
         )}
@@ -24,23 +24,23 @@ export function ResearchLibraryBlock({ research, onOpenEntry }: { research: Arti
   }
   const agent = research.checkedBy;
   return (
-    <section className="wm-rl" data-testid="research-block" aria-label="Research library">
+    <section className="wm-rlib" data-testid="research-block" aria-label="Research library">
       {(research.findings.length > 0 || research.privateFindings > 0) && (
         <>
           <h2>
-            Findings <span className="wm-rl-n">· {research.findings.length}</span>
+            Findings <span className="wm-rlib-n">· {research.findings.length}</span>
           </h2>
-          <ul className="wm-rl-list">
+          <ul className="wm-rlib-list">
             {research.findings.map((f, i) => (
-              <li key={i} className="wm-rl-f" data-testid="research-finding">
-                <p className="wm-rl-claim">{f.claim}</p>
+              <li key={i} className="wm-rlib-f" data-testid="research-finding">
+                <p className="wm-rlib-claim">{f.claim}</p>
                 {f.quote && <blockquote>“{f.quote}”</blockquote>}
-                <p className="wm-rl-src">
+                <p className="wm-rlib-src">
                   {findingSource(f)}
                   {f.url && (
                     <>
                       {" · "}
-                      <ExternalLink href={f.url} className="wm-rl-link">
+                      <ExternalLink href={f.url} className="wm-rlib-link">
                         {siteOf(f.url) || f.url}
                       </ExternalLink>
                     </>
@@ -50,25 +50,25 @@ export function ResearchLibraryBlock({ research, onOpenEntry }: { research: Arti
             ))}
           </ul>
           {research.privateFindings > 0 && (
-            <p className="wm-rl-note">{research.privateFindings === 1 ? "1 finding rests on a private source and isn’t listed." : `${research.privateFindings} findings rest on private sources and aren’t listed.`}</p>
+            <p className="wm-rlib-note">{research.privateFindings === 1 ? "1 finding rests on a private source and isn’t listed." : `${research.privateFindings} findings rest on private sources and aren’t listed.`}</p>
           )}
         </>
       )}
       <h2>Research library</h2>
-      <div className="wm-rl-card" data-testid="research-entry">
-        <span className="wm-rl-ico" aria-hidden="true">
+      <div className="wm-rlib-card" data-testid="research-entry">
+        <span className="wm-rlib-ico" aria-hidden="true">
           <BookOpen size={16} />
         </span>
-        <div className="wm-rl-body">
-          <div className="wm-rl-topic">{research.topic}</div>
-          <div className="wm-rl-meta">
+        <div className="wm-rlib-body">
+          <div className="wm-rlib-topic">{research.topic}</div>
+          <div className="wm-rlib-meta">
             <Pill tone={research.status === "stale" ? "wait" : "ok"} label={research.status === "stale" ? "Stale" : "Fresh"} />
             {research.thin && <Pill tone="wait" label={`Thin: ${research.sourceCount === 1 ? "1 source" : `${research.sourceCount} sources`}`} />}
             <span>{entryMeta(research)}</span>
           </div>
         </div>
         {agent && (
-          <button type="button" className="wm-btn wm-rl-open" onClick={() => onOpenEntry(agent)}>
+          <button type="button" className="wm-btn wm-rlib-open" onClick={() => onOpenEntry(agent)}>
             Open entry
           </button>
         )}
