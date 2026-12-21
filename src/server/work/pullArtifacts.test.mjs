@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openFixture } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
-import { createPullArtifacts, openPullFinder, leftCommits, CATCH_UP_MAX_BRANCHES, CATCH_UP_WINDOW_MS, REASK_MS } from "./pullArtifacts.mjs";
+import { createPullArtifacts, openPullFinder, pullFinder, leftCommits, CATCH_UP_MAX_BRANCHES, CATCH_UP_WINDOW_MS, REASK_MS, SETTLE_MAX } from "./pullArtifacts.mjs";
 import { ForgeRateLimitedError } from "../forge/index.mjs";
 import { createForgePulls } from "../topics/forgePulls.mjs";
 
@@ -22,17 +22,28 @@ function rig({ endedRuns = [], prs = {} } = {}) {
     const pr = state.prs[branch];
     return { ok: true, repo: "github.com/acme/app", pr: pr ?? null };
   };
-  const pulls = createPullArtifacts({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), findOpenPull, endedRuns: async () => state.runs, now: () => state.now, warn: () => {} });
+  // the forge question about one PR in any state (the closed-PR sweep): `state.prs` answers it too, found by number; `state.askedPull` keeps what was asked
+  state.askedPull = [];
+  const findPull = async ({ directory, branch, number }) => {
+    state.askedPull.push({ directory, branch, number });
+    if (state.rateLimited) return { rateLimited: true };
+    if (state.boom.has(branch)) throw new Error(`forge failed for ${branch}`);
+    const pr = state.prs[branch];
+    return { ok: true, repo: "github.com/acme/app", pr: pr && pr.number === number ? pr : null };
+  };
+  const warned = [];
+  const pulls = createPullArtifacts({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), findOpenPull, findPull, endedRuns: async () => state.runs, now: () => state.now, warn: (...a) => warned.push(a) });
   const item = fx.addItem({ project: "envie" });
   let n = 0;
-  /** A run that ended `agoMs` ago leaving a commit on `branch` (a linked item, so its project is known) */
+  /** A run that ended `agoMs` ago leaving a commit on `branch` (a linked item, so its project is known); its run-table row says where it ran */
   const run = (branch, { agoMs = HOUR, link = true, over = {} } = {}) => {
     const id = `job_${++n}`;
     if (link) fx.linkJob(item, id);
+    if (branch) fx.handle.run("INSERT INTO item_run(job_id,item_id,project_slug,kind,how,title,status,branch,directory,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)", id, item, "envie", "task", "filed", "t", "done", branch, "/repo", 1);
     return { id, jobId: id, childSessionID: `ses_${id}`, sessionId: `ses_${id}`, branch, endHead: "b".repeat(40), baseSha: "a".repeat(40), parentDirectory: "/repo", directory: "/repo", finishedAt: T0 - agoMs, ...over };
   };
   const pr = (number, over = {}) => ({ number, title: `PR ${number}`, url: `https://github.com/acme/app/pull/${number}`, state: "open", ...over });
-  return { fx, state, pulls, item, run, pr, rows: () => fx.book.all({ includeOlder: true }).rows, close: () => fx.close() };
+  return { fx, state, pulls, item, run, pr, warned, rows: () => fx.book.all({ includeOlder: true }).rows, close: () => fx.close() };
 }
 
 test("A2.8 a run that ended with commits and an open PR on its branch creates one link artifact, bound to the run's item and project", async () => {
@@ -200,7 +211,123 @@ test("a forge rate limit ends the pass at once and the branch is asked again nex
   } finally { r.close(); }
 });
 
+// ---- a PR that is merged or closed leaves Ready (item #206) -------------------------------------------------------------------------------------
+/** A Ready PR artifact for `branch` (the item serves a request, so it is for the person), recorded while the PR was open. */
+async function readyPr(r, branch, number, { agoMs = HOUR } = {}) {
+  if (!r.fx.handle.get("SELECT 1 AS x FROM item_link WHERE item_id=? AND kind='request'", r.item)) r.fx.linkRequest(r.item, "req_1");
+  r.state.prs[branch] = r.pr(number);
+  const out = await r.pulls.onRunEnded(r.run(branch, { agoMs }));
+  assert.equal(out.status, "recorded");
+  return out.id;
+}
+const isReady = (r, id) => r.fx.book.isReady(id);
+
+test("#206 a Ready PR artifact whose PR was merged leaves Ready: it is marked seen, nothing else changes", async () => {
+  const r = rig();
+  try {
+    const id = await readyPr(r, "job/m", 2045);
+    assert.equal(isReady(r, id), true);
+    r.state.prs["job/m"] = r.pr(2045, { state: "merged" });
+    const out = await r.pulls.settleClosed();
+    assert.deepEqual([out.asked, out.settled, out.failed], [1, 1, 0]);
+    assert.equal(isReady(r, id), false);
+    const row = r.rows().find((x) => x.id === id);
+    assert.ok(row.seenAt > 0, "marked seen (the existing way a row leaves Ready), not dismissed or deleted");
+    assert.equal(row.dismissedAt, undefined);
+    assert.deepEqual(r.fx.book.ready().rows, []);
+    // the forge was asked about this PR by number on its run's branch and folder
+    assert.deepEqual(r.state.askedPull, [{ directory: "/repo", branch: "job/m", number: 2045 }]);
+  } finally { r.close(); }
+});
+
+test("#206 a PR closed without merging leaves Ready too; one still open or a draft stays", async () => {
+  const r = rig();
+  try {
+    const closed = await readyPr(r, "job/c", 1), open = await readyPr(r, "job/o", 2), draft = await readyPr(r, "job/d", 3);
+    r.state.prs["job/c"] = r.pr(1, { state: "closed" });
+    r.state.prs["job/d"] = r.pr(3, { state: "draft" });
+    const out = await r.pulls.settleClosed();
+    assert.deepEqual([out.asked, out.settled], [3, 1]);
+    assert.deepEqual([isReady(r, closed), isReady(r, open), isReady(r, draft)], [false, true, true]);
+  } finally { r.close(); }
+});
+
+test("#206 a PR the forge can't find on the branch, a run with no run-table row, and a PR with another number all stay Ready", async () => {
+  const r = rig();
+  try {
+    const gone = await readyPr(r, "job/g", 5);
+    delete r.state.prs["job/g"]; // the forge no longer lists it
+    const noRun = await readyPr(r, "job/n", 6);
+    r.fx.handle.run("DELETE FROM item_run WHERE branch='job/n'");
+    const other = await readyPr(r, "job/x", 7);
+    r.state.prs["job/x"] = r.pr(99, { state: "merged" }); // a different PR on the same branch
+    const out = await r.pulls.settleClosed();
+    assert.deepEqual([out.asked, out.settled, out.skipped], [2, 0, 1], "the one with no run record is not asked about (nowhere to ask)");
+    assert.deepEqual([isReady(r, gone), isReady(r, noRun), isReady(r, other)], [true, true, true]);
+  } finally { r.close(); }
+});
+
+test("#206 a rate limit ends the sweep and nothing is settled; one failing PR is warned and the others still go", async () => {
+  const r = rig();
+  try {
+    const a = await readyPr(r, "a", 1), b = await readyPr(r, "b", 2), c = await readyPr(r, "c", 3);
+    for (const [br, n] of [["a", 1], ["b", 2], ["c", 3]]) r.state.prs[br] = r.pr(n, { state: "merged" });
+    r.state.rateLimited = true;
+    let out = await r.pulls.settleClosed();
+    assert.deepEqual([out.rateLimited, out.asked, out.settled], [true, 1, 0]);
+    assert.deepEqual([isReady(r, a), isReady(r, b), isReady(r, c)], [true, true, true]);
+    r.state.rateLimited = false;
+    r.state.boom.add("a");
+    out = await r.pulls.settleClosed();
+    assert.deepEqual([out.failed, out.settled], [1, 2]);
+    assert.deepEqual([isReady(r, a), isReady(r, b), isReady(r, c)], [true, false, false]);
+    assert.match(String(r.warned.at(-1)), /couldn't check/);
+  } finally { r.close(); }
+});
+
+test("#206 a sweep asks about at most SETTLE_MAX PRs, the one checked longest ago first, so open PRs can't starve the rest", async () => {
+  const r = rig();
+  try {
+    const ids = [];
+    for (let i = 0; i < SETTLE_MAX + 5; i++) ids.push(await readyPr(r, `job/p${i}`, 100 + i, { agoMs: HOUR }));
+    r.state.askedPull.length = 0;
+    let out = await r.pulls.settleClosed();
+    assert.equal(out.asked, SETTLE_MAX);
+    const first = new Set(r.state.askedPull.map((a) => a.number));
+    // all are still open, so all stay Ready: the second pass asks the 5 not asked yet before any asked one again
+    r.state.askedPull.length = 0;
+    out = await r.pulls.settleClosed();
+    assert.equal(out.asked, SETTLE_MAX);
+    const second = r.state.askedPull.map((a) => a.number);
+    assert.equal(second.slice(0, 5).every((n) => !first.has(n)), true, "the five never asked go first");
+  } finally { r.close(); }
+});
+
+test("#206 an artifact of another source, or one already seen, is not asked about", async () => {
+  const r = rig();
+  try {
+    const seenId = await readyPr(r, "job/s", 1);
+    r.fx.book.seen(seenId);
+    r.fx.book.record({ sourceKey: "file:x", versionKey: "file:x", project: "envie", kind: "file", source: "send_file", title: "f", payload: { path: "/x" }, forUser: true });
+    const out = await r.pulls.settleClosed();
+    assert.deepEqual([out.asked, r.state.askedPull.length], [0, 0]);
+  } finally { r.close(); }
+});
+
 // ---- the forge question ------------------------------------------------------------------------------------------------------------------------
+test("the PR-state finder is the shared forgePulls asked for every state, fresh, and picks the PR by its number", async () => {
+  const calls = [];
+  const adapter = { listPullRequests: async (repo, filter) => { calls.push([repo, filter]); return { data: [{ headRef: "job/x", number: 4, title: "A", url: "u4", state: "open" }, { headRef: "job/x", number: 5, title: "T", url: "u5", state: "merged" }] }; } };
+  const find = pullFinder(createForgePulls({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ repo: { owner: "acme", repo: "app" }, repoKey: "github.com/acme/app", adapter }) }));
+  assert.deepEqual(await find({ directory: "/repo", branch: "job/x", number: 5 }), { ok: true, repo: "github.com/acme/app", pr: { number: 5, title: "T", url: "u5", state: "merged" } });
+  assert.deepEqual(calls, [[{ owner: "acme", repo: "app" }, { state: "all", head: "job/x", fresh: true }]]);
+  assert.equal((await find({ directory: "/repo", branch: "job/x", number: 6 })).pr, null);
+  const noRemote = pullFinder(createForgePulls({ remoteOf: async () => null, resolveRepoTarget: async () => ({}) }));
+  assert.deepEqual(await noRemote({ directory: "/r", branch: "b", number: 1 }), { ok: false, reason: "no_remote" });
+  const limited = pullFinder(createForgePulls({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ repo: {}, repoKey: "k", adapter: { listPullRequests: async () => { throw new ForgeRateLimitedError("u"); } } }) }));
+  assert.deepEqual(await limited({ directory: "/r", branch: "b", number: 1 }), { rateLimited: true });
+});
+
 test("the open-PR finder is the shared forgePulls asked for open PRs, fresh: it answers with the repository key and maps the cases", async () => {
   const calls = [];
   const adapter = { listPullRequests: async (repo, filter) => { calls.push([repo, filter]); return { data: [{ headRef: "other", number: 1 }, { headRef: "job/x", number: 5, title: "T", url: "https://u/5", state: "draft" }] }; } };
@@ -235,4 +362,6 @@ test("the box's wiring: index.mjs hands the forge question and the run source to
   assert.match(src, /afterJobEnded: async \(job\) => \{[\s\S]*?if \(pullArtifactsSink\) void pullArtifactsSink\(job\)[\s\S]*?\n  \},/);
   assert.match(src, /pullArtifactsSink = \(job\) => artifactWork\.pulls\.onRunEnded\(job\);/);
   assert.match(src, /startPoller\(\(\) => artifactWork\.pulls\.catchUp\(\), \{ intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts"/);
+  assert.match(src, /findPull: pullFinder\(createForgePulls\(/, "#206: the any-state forge question is handed over");
+  assert.match(src, /startPoller\(\(\) => artifactWork\.pulls\.settleClosed\(\), \{ intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts-settle"/, "#206: a merged or closed PR leaves Ready within 10 minutes");
 });

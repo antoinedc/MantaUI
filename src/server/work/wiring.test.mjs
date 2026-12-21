@@ -86,8 +86,9 @@ test("W6 the composition carries the deliver writer always, and the PR artifacts
   try {
     assert.equal(typeof workFor(fx).work.deliver, "function");
     assert.equal(workFor(fx).work.pulls, null);
-    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [] }).work;
+    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), findPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [] }).work;
     assert.equal(typeof full.pulls.onRunEnded, "function");
     assert.equal(typeof full.pulls.catchUp, "function");
+    assert.equal(typeof full.pulls.settleClosed, "function");
   } finally { fx.close(); }
 });

@@ -47,6 +47,10 @@ Spec `docs/superpowers/specs/2026-12-18-work-modes-backend.md`. This folder hold
 - A task's or chat's question is first due 10 minutes after it is asked (`QUESTION_DELAY_MS`, measured: median time to an answer ~10 min, 13 of 21–44 a day settled by Manta), so one answered sooner costs no call. A job that ends or a question stored while the box is starting, before the request store exists, is kept in order (`earlyContext` in `index.mjs`) and applied the moment it does.
 - Not raised: a question the user gets back through "undo" (it has no row; its card shows the agent's own words), and a form nobody captured.
 
+## PR artifacts leave Ready when the PR is merged or closed (#206)
+
+- `pullArtifacts.mjs` `settleClosed()` (polled every 10 minutes beside `catchUp`): each Ready `pull-request` artifact is asked about by its PR number, on its run's branch and folder (`runLookup.branchOf`, the run table), in any state and fresh (`pullFinder`). Merged or closed → `book.seen` (the row leaves Ready; nothing is deleted or dismissed). At most `SETTLE_MAX` (20) per pass, the one checked longest ago first; a rate limit ends the pass; a forge failure is warned and the row stays. A row whose run has no run-table row, or whose PR the forge doesn't list, stays Ready.
+
 ## Routine runs (S2)
 
 - `routineReports.mjs` — a routine run's filed `findings` report as a `report` artifact of its project (`createRoutineReports.deliver`). ONE Ready item per routine (version key `routine:<id>`: the newest report supersedes the older ones; history stays on the Schedules page); idempotent on `routine-run:<run>:<report revision>`. `artifactVerdict` is the one rule for what becomes one; `isAlreadyOpen` is the "Already sent · still open" test the run's line uses too. `routineFailures.mjs` — `failedUnpickedOf` (the Schedules count of failed runs of active routines nobody has picked up, per routine and in all) and `createRoutineFailures.pickedUpReason` (what the request store says). The engine (`routines.mjs`) calls both; see `docs/repo-notes/tool-routines.md`.
