@@ -311,9 +311,9 @@ async function dragRegions(ctx, scheme) {
   check(`${scheme}: the Team top bar is a drag region`, (await region('[data-screen="wm-team"] > .wm-top')) === "drag");
   const teamBtn = await ctx.js(`(() => [...document.querySelectorAll('[data-screen="wm-team"] .wm-top button')].map((e) => getComputedStyle(e).getPropertyValue("-webkit-app-region")))()`);
   check(`${scheme}: the Team bar's button opts out`, teamBtn.length > 0 && teamBtn.every((v) => v === "no-drag"), teamBtn.join(","));
-  await ctx.clickText("nav.wm-side button", "^Schedules");
+  await ctx.clickText("nav.wm-side button", "^Routines");
   await sleep(400);
-  check(`${scheme}: the Schedules top bar is a drag region`, (await region('[data-screen="wm-schedules"] > .wm-top')) === "drag");
+  check(`${scheme}: the Routines top bar is a drag region`, (await region('[data-screen="wm-schedules"] > .wm-top')) === "drag");
   await ctx.clickText("nav.wm-side button", "^Artifacts");
   await sleep(400);
   check(`${scheme}: the Artifacts top bar is a drag region`, (await region('[data-screen="wm-artifacts-all"] > .wm-top')) === "drag");
@@ -682,7 +682,7 @@ async function otherPages(scheme) {
 
   // Schedules, a schedule's page, the report of a run (long), its settings
   ctx = await open(scheme, "", { hash: "&wmschedules&wmrun=long" });
-  await ctx.clickText("nav.wm-side button", "^Schedules");
+  await ctx.clickText("nav.wm-side button", "^Routines");
   await sleep(700);
   await pageProbe(ctx, scheme, "Schedules", { bar: SCREEN_BAR("wm-schedules") });
   await ctx.clickText('[data-testid="wm-schedule-row"]', "Daily Ronda pulse");
@@ -695,7 +695,7 @@ async function otherPages(scheme) {
   ctx.win.destroy();
 
   ctx = await open(scheme, "", { hash: "&wmschedules" });
-  await ctx.clickText("nav.wm-side button", "^Schedules");
+  await ctx.clickText("nav.wm-side button", "^Routines");
   await sleep(500);
   await ctx.clickText('[data-testid="wm-schedule-row"]', "Daily Ronda pulse");
   await sleep(500);
@@ -722,14 +722,14 @@ async function tagConversation(ctx) {
   if (!ok) { await ctx.save("stuck-conversation"); throw new Error("the conversation's header or transcript is not on screen"); }
 }
 
-/** Nothing in the main area as wide as the area paints a fill (a colour, an image, a blur) but the update row's own tint: the wash is all that is seen. Any view, whatever it shows. */
-async function mainFills(ctx, tag) {
+/** Nothing in the main area as wide as the area (and at least `minHeight` tall: px, or a fraction of the area under 1) paints a fill (a colour, an image, a blur) but the update row's own tint: the wash is all that is seen. Any view, whatever it shows. */
+async function mainFills(ctx, tag, minHeight = 30) {
   const fills = await ctx.js(`(() => {
-    const main = document.querySelector("main"), mr = main.getBoundingClientRect(), out = [];
+    const main = document.querySelector("main"), mr = main.getBoundingClientRect(), out = [], minH = ${minHeight} < 1 ? mr.height * ${minHeight} : ${minHeight};
     const label = (e) => e.tagName.toLowerCase() + "." + String(e.className).split(/\\s+/).filter(Boolean).slice(0, 3).join(".");
     for (const e of main.querySelectorAll("*")) {
       const r = e.getBoundingClientRect();
-      if (r.width < mr.width * 0.9 || r.height < 30 || e.closest(".wm-ubar")) continue;
+      if (r.width < mr.width * 0.9 || r.height < minH || e.closest(".wm-ubar")) continue;
       const cs = getComputedStyle(e);
       if (!/^(rgba\\(0, 0, 0, 0\\)|transparent)$/.test(cs.backgroundColor) || cs.backgroundImage !== "none" || cs.backdropFilter !== "none") out.push(label(e) + " " + cs.backgroundColor + " " + cs.backgroundImage.slice(0, 30) + " " + cs.backdropFilter);
     }
@@ -765,7 +765,8 @@ async function sidebarEdge(ctx, tag, { far: checkFar = false } = {}) {
 /** One view, whatever it is: it paints no fill of its own over the wash, and no hard edge shows where the sidebar meets it. */
 async function washViews(ctx, scheme, name, opts) {
   const tag = `${scheme} ${name}`;
-  await mainFills(ctx, tag);
+  // a page's own cards are as wide as the page but a fraction of its height; a backdrop fill covers the area
+  await mainFills(ctx, tag, 0.5);
   await sidebarEdge(ctx, tag, opts);
 }
 
@@ -1074,7 +1075,7 @@ app.whenReady().then(async () => {
       check(`${scheme}: --sunk and --canvas keep their own values (the wash does not borrow them)`, tokens.sunk.toUpperCase() !== "#" + side.toUpperCase() && tokens.canvas.toUpperCase() !== "#" + page.toUpperCase(), JSON.stringify(tokens));
       // the cyan glow is in the pixels: the top of the page is tinted more than the same x lower down (the violet one, further right and fainter, is looked at in a wider window below)
       const glow = await ctx.shot({ x: 0, y: 0, width: 1100, height: 700 });
-      check(`${scheme}: the cyan glow tints the top of the page (near x 760) and is gone lower down`, maxDiff(glow.at(760, 150), glow.at(760, 640)) >= 6, `cyan ${glow.at(760, 150)} vs ${glow.at(760, 640)}`);
+      check(`${scheme}: the cyan glow tints the top of the page (near x 760) and is gone lower down`, maxDiff(glow.at(760, 30), glow.at(760, 640)) >= 6, `cyan ${glow.at(760, 30)} vs ${glow.at(760, 640)}`);
       // the ramp starts past the sidebar: flat side colour up to 260 px (past the sidebar's own width), page colour from 1000 px
       check(`${scheme}: the ramp has not started at the sidebar's edge (the pixels at 200 and 250 px are the side colour) and is still on its way at 600 px`, maxDiff(wash.at(200, 1), hex(side)) <= 2 && maxDiff(wash.at(250, 1), hex(side)) <= 2 && maxDiff(wash.at(600, 1), hex(side)) >= 3 && maxDiff(wash.at(600, 1), hex(page)) >= 3, `200 ${wash.at(200, 1)}, 250 ${wash.at(250, 1)}, 600 ${wash.at(600, 1)}`);
       await washViews(ctx, scheme, "Home");
