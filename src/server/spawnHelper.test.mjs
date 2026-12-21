@@ -300,7 +300,8 @@ test("helper crash mid-run: what it had started gets SIGTERM (exit signal SIGTER
   await o.done;
   assert.equal(o.signal, "SIGTERM");
   await until(() => !alive(pid), "the orphaned child to be gone");
-  assert.match(logs.join("\n"), /\[spawn-helper\] exited .*started directly/);
+  // the call's connection can close before the server has seen the helper process exit: wait for that exit to be noticed
+  await until(() => /\[spawn-helper\] exited .*started directly/.test(logs.join("\n")), "the helper's exit to be logged");
   assert.equal(h.status().state, "down");
   const during = observe(cp.spawn("echo", ["during"]));
   await during.done;
