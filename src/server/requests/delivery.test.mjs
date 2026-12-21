@@ -981,3 +981,67 @@ test("while an operation is still waiting to bind to a request, no request count
   await w.delivery.maintain();
   assert.equal(w.delivery.journal.get("snapshot", "old-job").pruned, undefined);
 });
+
+// ---- "Run again" on a failed task a conversation handed over: the same hand-off again, started for the person ----
+
+/** A tracked hand-off (named a model and a project) that ran (its job receipt is written, as `jobPrepared` does) and then failed. */
+async function failedHandoff(t) {
+  const w = await world(t); w.classify();
+  const seen = [];
+  const launch = async (input) => { seen.push({ input, ticket: currentRequestLaunch() ?? null, untracked: currentUntrackedLaunch() ?? null }); currentRequestLaunch()?.beginLaunch(); return { ok: true, jobId: "job_again", agentName: "Dev" }; };
+  const body = call(w, { ...w.args, model: "openai/gpt-6-sol", project: "other-0123456789" }, "original-call");
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  const jobId = w.store.resolvePending(first.operationId).jobId;
+  w.delivery.journal.put("job", jobId, { jobId, tracking: { operationId: first.operationId } });
+  w.store.transitionOperation(first.operationId, "terminal");
+  seen.length = 0;
+  return { w, first, jobId, launch, seen, body };
+}
+
+test("Run again starts the stored hand-off again, as a new tracked run on the same request: the original brief, agent and project, on the task named, with a call id of its own", async (t) => {
+  const { w, first, jobId, launch, seen, body } = await failedHandoff(t);
+  assert.equal(w.delivery.canRedispatch(jobId), true);
+  const again = await w.delivery.redispatch({ jobId, item: "#7", launch });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(again.status, "started");
+  assert.notEqual(again.operationId, first.operationId, "a new operation, as any hand-off makes");
+  assert.deepEqual(again.request, first.request, "on the request the first run belongs to");
+  assert.equal(seen.length, 1);
+  const { input, ticket } = seen[0];
+  assert.deepEqual([input.brief, input.agent, input.title, input.project, input.model, input.sessionID], ["Implement both directions", "dev", "Sort table", "other-0123456789", "openai/gpt-6-sol", "lead"]);
+  assert.equal(input.item, "#7");
+  assert.equal(input.continueJob, undefined, "a fresh run, not a round of the old one");
+  assert.deepEqual([input.inputEvidenceIds, input.resumeOperationId, input.topic, input.base], [undefined, undefined, undefined, undefined]);
+  assert.notEqual(input.callID, body.callID);
+  assert.notEqual(input.messageID, body.messageID);
+  assert.equal(ticket.tool, "agent_handoff", "launched through the tracked path: the operation's reservation is armed");
+  assert.deepEqual(ticket.verified, w.delivery.journal.get("dispatch", JSON.stringify([body.sessionID, body.messageID, body.callID])).verified, "under the original call's own proof");
+  assert.equal(w.store.readList({ sessionId: "lead" }).requests[0].attempts.count, 2);
+});
+
+test("Run again is refused, and nothing is launched, when the run's brief is not kept: no job receipt, or a fix round of an earlier task", async (t) => {
+  const { w, jobId, launch, seen } = await failedHandoff(t);
+  await assert.rejects(w.delivery.redispatch({ jobId: "job_unknown", item: "#7", launch }), { code: "not_found" });
+  assert.equal(w.delivery.canRedispatch("job_unknown"), false);
+  // a fix round continues its task's branch: its words alone are not the task
+  const fixArgs = { ...w.args, continueJob: "job_old" };
+  const round = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, fixArgs, "fix"), launch });
+  assert.equal(round.ok, true, JSON.stringify(round));
+  const roundJob = w.store.resolvePending(round.operationId).jobId;
+  w.delivery.journal.put("job", roundJob, { jobId: roundJob, tracking: { operationId: round.operationId } });
+  assert.equal(w.delivery.canRedispatch(roundJob), false);
+  await assert.rejects(w.delivery.redispatch({ jobId: roundJob, item: "#7", launch }), { code: "not_found" });
+  assert.equal(w.delivery.canRedispatch(jobId), true, "the plain hand-off still can");
+  assert.equal(seen.length, 1, "only the fix round's own launch ran: Run again launched nothing");
+});
+
+test("Run again still starts the work, untracked, when tracking was turned off since: the original call's proof stands in for the live call it no longer has", async (t) => {
+  const { w, jobId, launch, seen } = await failedHandoff(t);
+  w.store.enroll({ sessionId: "lead", projectSlug: "pilot-1234567890", enabled: false });
+  const again = await w.delivery.redispatch({ jobId, item: "#7", launch });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].untracked?.resumed?.tool, "agent_handoff", "the launch path is handed a proof for exactly this input");
+  assert.equal(seen[0].untracked.resumed.input.callID, seen[0].input.callID);
+  assert.equal(seen[0].untracked.resumed.verified.callerAgent, "build");
+});

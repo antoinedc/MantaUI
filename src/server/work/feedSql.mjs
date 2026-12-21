@@ -67,6 +67,8 @@ export const SQL = Object.freeze({
   // the actions of a failed run (Run again, Drop): offered only while the failure STANDS (the status rule's own predicate, `failureRule.mjs`), by the run's primary key; Run again only when the run was launched by the
   // tracker (its launch row is the run's `job_id`, ended, and its step is still open: the same test the tracker's `rerun` makes)
   failureStanding: `SELECT 1 AS x FROM item_run r WHERE r.job_id=? AND r.item_id IS NOT NULL AND ${STANDING_FAILURE}`,
+  // a run the tracker launched has a launch row whose job is the run's; a task a conversation handed over has none
+  failureLaunchRow: "SELECT 1 AS x FROM dispatch WHERE job_id=?",
   failureRerunnable: "SELECT 1 AS x FROM dispatch d WHERE d.job_id=? AND d.state='ended' AND d.handler<>'manta' AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)",
 
   // the task panel

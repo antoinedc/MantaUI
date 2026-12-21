@@ -48,6 +48,11 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
   }
   return {
     get(kind, id) { const row = open().prepare("SELECT data FROM request_delivery WHERE kind=? AND id=?").get(kind, id); return row ? JSON.parse(row.data) : null; },
+    /** The dispatch record an operation was reserved for (the operation's producer key is the record's key): two primary-key reads, no scan. */
+    dispatchOfOperation(operationId) {
+      const o = open().prepare("SELECT producer_key FROM operation WHERE id=?").get(operationId);
+      return o ? this.get("dispatch", o.producer_key) : null;
+    },
     operationHash(id) { return open().prepare("SELECT input_hash FROM operation WHERE id=?").get(id)?.input_hash ?? null; },
     hasUnknownLaunch(request, revision) { return !!open().prepare("SELECT 1 FROM operation WHERE request_id=? AND request_revision=? AND status='unknown' LIMIT 1").get(request.requestId, revision); },
     put(kind, id, data) {
@@ -305,9 +310,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const reply = await launchRecord(rec, launch, fallback);
     return reworded && reply && typeof reply === "object" ? { ...reply, resume: { usedOriginalInput: true } } : reply;
   }
-  async function dispatch({ tool, input, launch }) {
+  // `proof`: the verified-call facts of a launch the BOX makes for the person (`redispatch`), which has no running tool call to read: the original call's own proof. Never from a client.
+  async function dispatch({ tool, input, launch, proof = null }) {
     const key = keyOf(input), hash = digest({ tool, input }), call = { tool, input, launch, key, hash };
-    const fallback = (reason) => launchUntracked(call, reason);
+    const fallback = (reason) => launchUntracked(call, reason, proof ? { tool, input, verified: proof } : null);
     let prior, priorUntracked, ctx;
     try {
       prior = journal.get("dispatch", key);
@@ -326,8 +332,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     // Absent and switched off are different facts; both leave the launch untracked, neither refuses it.
     if (!ctx || !ctx.enabled) return asked ? fallback(ctx ? "tracking is off for this conversation" : "this conversation isn't tracked") : launch(input);
     if (ctx.attempt) return fallback("the caller is itself a tracked task");
-    let verified;
-    try { verified = await verifyRequestCall(listMessages, tool, input); } catch (e) { return fallback(`the calling tool couldn't be verified (${e?.message ?? "error"})`); }
+    let verified = proof;
+    if (!verified) try { verified = await verifyRequestCall(listMessages, tool, input); } catch (e) { return fallback(`the calling tool couldn't be verified (${e?.message ?? "error"})`); }
     let rec;
     try {
       let hint = { source: input.source, requestId: input.requestId };
@@ -360,6 +366,31 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       return fallback(`tracking failed (${e?.message ?? "error"})`);
     }
     return launchRecord(rec, launch, fallback);
+  }
+  // ---- starting a failed handed-off task again, for the person (`work:run-again`)
+  // The launch a failed run came from, as its conversation made it: the `agent_handoff` call's stored input (the brief as the lead wrote it) and the proof of that call. Found from the run's `job` receipt
+  // by primary keys alone. null when none is kept: the task was launched untracked (no receipt), or by another tool.
+  const RERUN_FIELDS = ["sessionID", "agent", "title", "brief", "model", "project", "base", "source", "requestId"];
+  function storedLaunchOf(jobId) {
+    const operationId = journal.get("job", jobId)?.tracking?.operationId;
+    const rec = operationId ? journal.dispatchOfOperation(operationId) : null;
+    if (!rec || rec.tool !== "agent_handoff" || !rec.verified || typeof rec.input?.brief !== "string" || typeof rec.input?.sessionID !== "string") return null;
+    // a fix round (`continueJob`) continues its task's branch: starting its words alone on a fresh branch would not be the task
+    if (rec.input.continueJob) return null;
+    return rec;
+  }
+  /** Can the box start this failed run's task again from the brief it was handed? */
+  function canRedispatch(jobId) { return storedLaunchOf(jobId) !== null; }
+  /**
+   * The same hand-off again as a NEW run: the stored brief to the same agent, project and request, naming `item`, on a fresh branch, through the ordinary tracked launch (a new operation on the request, a new job).
+   * The call has no running tool to verify, so it runs under the original call's own proof, with a call id of its own. Returns what the launch returns (`{ ok, jobId, … }` or a refusal sentence).
+   */
+  async function redispatch({ jobId, item, launch }) {
+    const rec = storedLaunchOf(jobId);
+    if (!rec) refuse("not_found", "The brief that task started from isn't kept, so the box can't start it again from here. Ask Manta in the project's conversation to run it again", 404);
+    const accepted = rec.acceptedInput ?? rec.input;
+    const input = { ...Object.fromEntries(RERUN_FIELDS.filter((k) => accepted[k] !== undefined).map((k) => [k, accepted[k]])), messageID: `msg_${randomUUID()}`, callID: `call_${randomUUID()}`, ...(item ? { item } : {}) };
+    return dispatch({ tool: "agent_handoff", input, launch, proof: rec.verified });
   }
   function record(t, sourceKey, kind, summary, payload, at) {
     return store.recordEvidence({ ...t, sourceKey, kind, summary, payload, observedAt: at });
@@ -600,7 +631,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return maintaining;
   }
   const api = {
-    dispatch, journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, cancelQueued,
+    dispatch, redispatch, canRedispatch, journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, cancelQueued,
     setOnChanged(callback) { onChanged = callback; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);

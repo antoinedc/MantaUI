@@ -16,7 +16,7 @@ import { latency, startGaugeSampler, startLatencyReporter, trackHttpLatency } fr
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { readFile, stat, mkdir, rm } from "node:fs/promises";
-import { createWriteStream, readFileSync, realpathSync, statSync } from "node:fs";
+import { createWriteStream, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
 import { homedir, hostname } from "node:os";
@@ -133,6 +133,7 @@ import { createContextWork } from "./work/contextWiring.mjs";
 import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
 import { registerContextReaders } from "./work/contextGatherers.mjs";
 import { createBoxWorkFeed } from "./work/feedWiring.mjs";
+import { createHandedActions } from "./work/handedActions.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
@@ -3524,7 +3525,17 @@ startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "c
 // the project feed (work modes W4): Earlier / Now / Next, the activity page and the task panel, read from the request store's indexes; the activity line,
 // the routines' next runs and the agents' configured models come from memory (cached a minute), never from the job store or routines.json per request
 try { const settled = backfillEventProjects(requestsEngine.store.trackerHandle()); if (settled) console.log(`[work] gave ${settled} recent item events their project`); } catch (e) { console.warn("[work] couldn't settle the recent item events' projects; the feed may miss some until the next boot:", e?.message ?? e); }
+// what can be done about a failed task a conversation handed over (no tracker launch row): resume its job, or start its hand-off again (work modes; the feed offers, `work:resume` / `work:run-again` act)
+const handedActions = createHandedActions({
+  jobOf: async (jobId) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === jobId) ?? null,
+  sessionState: async (sessionId) => (await oc.readSession(sessionId))?.state ?? "unknown",
+  pathExists: (path) => existsSync(path),
+  continueJob: (id, input) => delegateEngine.continueJob(id, input),
+  canRedispatch: (jobId) => requestDeliveryRegistration.canRedispatch(jobId),
+  redispatch: (a) => requestDeliveryRegistration.redispatch(a),
+});
 const workFeed = createBoxWorkFeed({
+  handed: handedActions,
   store: requestsEngine.store,
   versions: workVersions,
   statusReads: workStatusReads,
@@ -3557,7 +3568,7 @@ rpcHandlers = buildHandlers({
   projectOfSession: (sid) => artifactWork.projectOfSession(sid),
   contextText: contextWork.text,
   workFeed,
-  workActions: { engine: trackerEngine, handle: requestsEngine.store.trackerHandle() },
+  workActions: { engine: trackerEngine, handle: requestsEngine.store.trackerHandle(), handed: handedActions },
   workStatus,
   readNeedsYou: () => needsYouMemo.get(),
   agentReads,

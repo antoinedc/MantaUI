@@ -1,7 +1,9 @@
-// What the person can do about a failed task, drawn next to its one-line reason (Earlier and Show-all rows, the task panel): Run again, Reconnect (a lost login only) and Drop. The box says which of
-// them apply (`actions`: only for a failure that still stands, `run-again` only where it can start the task again); Reconnect is a client link, offered for exactly the logins `isLostLogin` names.
+// What the person can do about a failed task, drawn next to its one-line reason (Earlier and Show-all rows, the task panel): Resume, Run again, Reconnect (a lost login only) and Drop. The box says
+// which of them apply (`actions`: only for a failure that still stands, `resume` only for a task a conversation handed over whose job can be picked up, `run-again` only where it can start the task
+// again); Reconnect is a client link, offered for exactly the logins `isLostLogin` names.
 //
-//   Run again   `work:run-again`: the box queues the task's run again; the failure clears once the new run exists (the hint refreshes the screen, which then draws no actions)
+//   Resume      `work:resume`: the same job picks up where it stopped (its session, worktree and branch, progress kept), told it was interrupted; first of the buttons when offered
+//   Run again   `work:run-again`: the box queues the task's run again (or starts a handed-over task's hand-off again, as a new run); the failure clears once the new run exists (the hint refreshes the screen, which then draws no actions)
 //   Reconnect   opens Settings → Accounts at the provider's own login (nothing else to do on the box); from the task panel it closes the panel first (a modal dialog would sit over Settings)
 //   Drop        asks first (a native modal `<dialog>`, Cancel focused), then `work:drop`: the box closes the task as dropped with the note "Dropped after a failed run"
 //
@@ -33,7 +35,7 @@ export function FailureActions({ project, item, number, title, actions, endReaso
   /** Called before Settings opens (the task panel closes itself: a modal dialog would be over it). */
   beforeReconnect?: () => void;
 }) {
-  const [busy, setBusy] = useState<"run" | "drop" | null>(null);
+  const [busy, setBusy] = useState<"resume" | "run" | "drop" | null>(null);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -50,6 +52,21 @@ export function FailureActions({ project, item, number, title, actions, endReaso
       toast(`${name} is queued to run again.`);
     } catch (e) {
       setError(errText(e, "Couldn’t run it again."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const resume = async () => {
+    if (busy) return;
+    setBusy("resume");
+    setError(null);
+    try {
+      const out = await window.api.workResume({ item, ...(project ? { project } : {}) });
+      setDone(true);
+      toast(out.queued ? `${name} is queued to pick up where it left off.` : `${name} is picking up where it left off.`);
+    } catch (e) {
+      setError(errText(e, "Couldn’t resume it."));
     } finally {
       setBusy(null);
     }
@@ -75,13 +92,19 @@ export function FailureActions({ project, item, number, title, actions, endReaso
   };
 
   const lost = isLostLogin(endReason);
+  const canResume = actions.includes("resume");
   const canRun = actions.includes("run-again");
   const canDrop = actions.includes("drop");
-  if (!canRun && !canDrop) return null;
+  if (!canResume && !canRun && !canDrop) return null;
   const off = busy != null || done;
   return (
     <div className="wm-fail" data-testid="wm-failure-actions">
       <div className="wm-fail-btns">
+        {canResume && (
+          <button type="button" className="wm-btn" disabled={off} aria-busy={busy === "resume" || undefined} onClick={() => void resume()}>
+            Resume
+          </button>
+        )}
         {lost && (
           <button type="button" className="wm-btn" onClick={reconnect}>
             Reconnect

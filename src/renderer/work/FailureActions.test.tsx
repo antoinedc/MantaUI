@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// What the person can do about a failed task (Run again, Reconnect, Drop): which buttons the box's `actions` and the reason give, what each press calls, that Drop asks first in a native modal
+// What the person can do about a failed task (Resume, Run again, Reconnect, Drop): which buttons the box's `actions` and the reason give, what each press calls, that Drop asks first in a native modal
 // <dialog> with Cancel focused, and that every outcome is said (a refusal is the box's sentence under the buttons, a success a toast). jsdom has no showModal: `installDialogShim`.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ beforeAll(installDialogShim);
 describe("FailureActions", () => {
   let h: Harness | null = null;
   const workRunAgain = vi.fn();
+  const workResume = vi.fn();
   const workDrop = vi.fn();
   let settingsAsked: Array<{ section?: string; provider?: string }> = [];
   const onSettings = (e: Event) => settingsAsked.push((e as CustomEvent).detail);
@@ -23,6 +24,7 @@ describe("FailureActions", () => {
     resetStore();
     useStore.setState({ appToasts: [] });
     workRunAgain.mockReset().mockResolvedValue({ ok: true });
+    workResume.mockReset().mockResolvedValue({ ok: true });
     workDrop.mockReset().mockResolvedValue({ ok: true });
     settingsAsked = [];
     window.addEventListener("manta-open-settings", onSettings);
@@ -34,7 +36,7 @@ describe("FailureActions", () => {
   });
 
   const open = async (props: Partial<Parameters<typeof FailureActions>[0]> = {}) => {
-    installMockApi({ workRunAgain, workDrop });
+    installMockApi({ workRunAgain, workResume, workDrop });
     h = mount(<FailureActions project="envie" item="itm_214" number={214} title="Export the numbers" actions={["run-again", "drop"]} endReason="time-limit" model="anthropic/claude-sonnet-5-5" {...props} />);
     await h.flush();
   };
@@ -47,6 +49,46 @@ describe("FailureActions", () => {
   it("a time-limit failure the box can run again offers Run again and Drop, and no Reconnect", async () => {
     await open();
     expect(buttons()).toEqual(["Run again", "Drop"]);
+  });
+
+  it("a handed-over task the box can resume offers Resume first, then Run again and Drop; a lost login puts Reconnect after Resume", async () => {
+    await open({ actions: ["resume", "run-again", "drop"] });
+    expect(buttons()).toEqual(["Resume", "Run again", "Drop"]);
+    h!.unmount();
+    h = null;
+    await open({ actions: ["resume", "run-again", "drop"], endReason: "OAuth access token has been revoked." });
+    expect(buttons()).toEqual(["Resume", "Reconnect", "Run again", "Drop"]);
+  });
+
+  it("without `resume` in the box's actions there is no Resume button (a task that can't be picked up)", async () => {
+    await open({ actions: ["run-again", "drop"] });
+    expect(buttons()).not.toContain("Resume");
+  });
+
+  it("Resume asks the box to pick the task's job up, with its id and project, and says it did; it is not pressed twice", async () => {
+    await open({ actions: ["resume", "run-again", "drop"] });
+    await press(button("Resume"));
+    expect(workResume).toHaveBeenCalledWith({ item: "itm_214", project: "envie" });
+    expect(workRunAgain).not.toHaveBeenCalled();
+    expect(toasts()).toEqual(["#214 is picking up where it left off."]);
+    expect(button("Resume").disabled).toBe(true);
+    expect(button("Run again").disabled, "the other actions wait for the screen to catch up too").toBe(true);
+  });
+
+  it("a Resume that waits for a free slot says it is queued", async () => {
+    workResume.mockResolvedValue({ ok: true, queued: true });
+    await open({ actions: ["resume", "drop"] });
+    await press(button("Resume"));
+    expect(toasts()).toEqual(["#214 is queued to pick up where it left off."]);
+  });
+
+  it("a refused Resume is the box's own sentence under the buttons, and nothing says it started", async () => {
+    workResume.mockRejectedValue(new Error("A run of #214 is already queued or running"));
+    await open({ actions: ["resume", "run-again", "drop"] });
+    await press(button("Resume"));
+    expect(h!.container.querySelector("[role=alert]")?.textContent).toBe("A run of #214 is already queued or running");
+    expect(toasts()).toEqual([]);
+    expect(button("Resume").disabled).toBe(false);
   });
 
   it("a failure the box can't start again offers Drop alone; nothing at all when the box offers nothing", async () => {

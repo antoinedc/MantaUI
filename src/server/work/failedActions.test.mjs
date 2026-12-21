@@ -1,4 +1,4 @@
-// What the person can do about a failed task (`work:run-again`, `work:drop`) against a real request store, the tracker engine and the run binder: the failure clears by the status rule, a
+// What the person can do about a failed task (`work:run-again`, `work:drop`, and for a handed-over task `work:resume`) against a real request store, the tracker engine and the run binder: the failure clears by the status rule, a
 // refusal is a sentence, and the feed offers the actions only while the failure stands. A tracker task is one the dispatcher launched (its launch row is the failed run's job); a task a
 // conversation handed over has no launch row.
 import { test } from "node:test";
@@ -8,6 +8,7 @@ import { createWorkFeed } from "./feed.mjs";
 import { createStatusBlock } from "./feedWiring.mjs";
 import { buildFailedActionHandlers, DROP_NOTE } from "./failedActions.mjs";
 import { WorkError } from "./statusRpc.mjs";
+import { createHandedActions, resumePrompt } from "./handedActions.mjs";
 
 const CUT_OFF = "the run was cut off — opencode stopped before it finished";
 
@@ -233,4 +234,214 @@ test("the feed's actions and the status count are one rule: a failure older than
   assert.equal(await w.failedOpen(), 0);
   const row = (await w.feed.activity({ project: P, limit: 100 })).rows.find((r) => r.jobId === f.job.id);
   assert.equal(row.actions, undefined);
+});
+
+// ---- a task a conversation handed over: Resume and Run again (`handedActions.mjs`) -----------------------------------------------------------------------------------------------------------
+// The hand-off engine is a fake over a map of job records: what is tested here is what the box offers, refuses and asks of it. The real `continueJob` is exercised in
+// `delegateResumeFailed.test.mjs`, the real `redispatch` in `requests/delivery.test.mjs`.
+function handedWorld(t) {
+  const w = world(t);
+  const box = { records: new Map(), sessions: new Map(), folders: new Set(), briefs: new Set(), resumed: [], redispatched: [], refuse: null };
+  w.box = box;
+  w.handed = createHandedActions({
+    jobOf: async (id) => box.records.get(id) ?? null,
+    sessionState: async (sid) => box.sessions.get(sid) ?? "found",
+    pathExists: (p) => box.folders.has(p),
+    canRedispatch: (id) => box.briefs.has(id),
+    // the engine's own continuation: a new round of the SAME job (same session, branch and worktree) that the run binder takes to the item of the run it continues
+    continueJob: async (id, input) => {
+      box.resumed.push([id, input]);
+      if (box.refuse) return box.refuse;
+      const old = box.records.get(id);
+      await w.bind(w.job({ continues: id, childSessionID: old.childSessionID, branch: old.branch, worktree: old.worktree, title: old.title, status: "running" }));
+      return { ok: true };
+    },
+    // a new run of the stored hand-off, on the item it names
+    redispatch: async ({ jobId, item }) => {
+      box.redispatched.push({ jobId, item });
+      if (box.refuse) return box.refuse;
+      await w.bind(w.job({ title: "Fix the table again", status: "running" }), { named: { item: w.sql("SELECT id FROM item WHERE number=? AND project_slug=?", Number(item.slice(1)), P).id } });
+      return { ok: true };
+    },
+  }, { warn: () => {} });
+  w.handlers = buildFailedActionHandlers({ engine: w.engine, handle: w.h, handed: w.handed, now: () => w.now }, { warn: () => {} });
+  w.feed = createWorkFeed({ handle: w.h, versionOf: (p) => w.versions.of(p), now: () => w.now, statusBlock: createStatusBlock(w.reads), handed: w.handed });
+  /** A failed run of a handed-over task: its job record is kept with a session and a working folder; `brief` says the hand-off's brief is kept. */
+  w.handedFailure = async ({ endReason = CUT_OFF, brief = true, record = {}, ...over } = {}) => {
+    const job = await w.ended("failed", { endReason, worktree: "/wt/fix", branch: "fix-the-table", ...over });
+    box.records.set(job.id, { ...job, status: "failed", error: endReason, launchState: "running", ...record });
+    box.folders.add("/wt/fix");
+    if (brief) box.briefs.add(job.id);
+    const item = w.item(w.sql("SELECT item_id FROM item_run WHERE job_id=?", job.id).item_id);
+    return { job, item };
+  };
+  w.actionsOfPanel = async (item) => (await w.feed.item({ item })).failure?.actions;
+  return w;
+}
+
+test("Resume continues the same job and its failure clears: a new round, told it was interrupted, in the same session, branch and worktree", async (t) => {
+  const w = handedWorld(t);
+  const f = await w.handedFailure();
+  assert.equal(await w.status(), "failed");
+  assert.deepEqual(await w.actionsOfPanel(f.item.id), ["resume", "run-again", "drop"], "Resume comes first");
+  assert.deepEqual(await w.handlers["work:resume"]({ item: f.item.id, project: P }), { ok: true });
+  assert.equal(w.box.resumed.length, 1);
+  const [id, input] = w.box.resumed[0];
+  assert.equal(id, f.job.id, "the failed job's own record is continued");
+  assert.equal(input.sessionID, f.job.parentSessionID, "as its own chat's round: what a follow-up does");
+  assert.equal(input.prompt, resumePrompt(w.box.records.get(f.job.id)));
+  assert.match(input.prompt, /interrupted/);
+  assert.match(input.prompt, /pick up where you left off/i);
+  assert.equal(w.box.redispatched.length, 0, "nothing was started from scratch");
+  const next = w.rows().at(-1);
+  assert.deepEqual([next.continues, next.item_id, next.session_id], [f.job.id, f.item.id, f.job.childSessionID], "the new run is the failed one's next round, on the same item and session");
+  w.versions.bump(P);
+  assert.equal(await w.failedOpen(), 0);
+  assert.notEqual(await w.status(), "failed");
+  w.now += 2 * 60_000;
+  assert.equal(await w.actionsOfPanel(f.item.id), undefined, "a run exists: no actions");
+});
+
+test("Resume is not offered, and is refused with a sentence, when the job's session or working folder is gone, the run never started, or its record is gone", async (t) => {
+  const w = handedWorld(t);
+  const cases = [
+    ["its session is gone", { sessionGone: true }, /session is gone/],
+    ["its working folder is gone", { folderGone: true }, /working folder is gone/],
+    ["the run never started", { record: { launchState: "never_started" }, endReason: "never-started" }, /never started/],
+    ["its record is gone", { noRecord: true }, /record is no longer kept/],
+  ];
+  for (const [name, { sessionGone, folderGone, noRecord, ...over }, sentence] of cases) {
+    const f = await w.handedFailure({ ...over, title: `Task for ${name}` });
+    if (sessionGone) w.box.sessions.set(f.job.childSessionID, "missing");
+    if (folderGone) w.box.folders.delete("/wt/fix");
+    if (noRecord) w.box.records.delete(f.job.id);
+    w.versions.bump(P);
+    assert.deepEqual(await w.actionsOfPanel(f.item.id), ["run-again", "drop"], `${name}: Run again and Drop only`);
+    const e = await refusal(w.handlers["work:resume"]({ item: f.item.id }));
+    assert.deepEqual([e.rpcStatus, /so it can't be picked up|never started/.test(e.message)], [409, true], name);
+    assert.match(e.message, sentence, name);
+    w.box.folders.add("/wt/fix");
+    // (Drop clears each, so the next case stands alone)
+    await w.handlers["work:drop"]({ item: f.item.id });
+  }
+  assert.equal(w.box.resumed.length, 0, "no round was started for any of them");
+});
+
+test("Run again on a handed-over task starts its hand-off again for the same task, and its failure clears; the tracker's own Run again is not used", async (t) => {
+  const w = handedWorld(t);
+  const f = await w.handedFailure();
+  const rerun = w.engine.rerun; let engineCalled = 0;
+  w.engine.rerun = (...a) => { engineCalled += 1; return rerun(...a); };
+  assert.deepEqual(await w.handlers["work:run-again"]({ item: String(f.item.number), project: P }), { ok: true });
+  assert.deepEqual(w.box.redispatched, [{ jobId: f.job.id, item: `#${f.item.number}` }], "the failed run's hand-off, for its own task");
+  assert.equal(engineCalled, 0);
+  assert.equal(w.box.resumed.length, 0);
+  w.versions.bump(P);
+  assert.equal(await w.failedOpen(), 0);
+  assert.equal(w.rows().at(-1).item_id, f.item.id, "the new run is on the same task");
+});
+
+test("Run again on a handed-over task whose brief is not kept falls back to the tracker's refusal, and offers only Drop and Resume", async (t) => {
+  const w = handedWorld(t);
+  const f = await w.handedFailure({ brief: false });
+  assert.deepEqual(await w.actionsOfPanel(f.item.id), ["resume", "drop"]);
+  assert.match((await refusal(w.handlers["work:run-again"]({ item: f.item.id }))).message, /wasn't started by the tracker/);
+  assert.equal(w.box.redispatched.length, 0);
+});
+
+test("Resume and Run again are refused with the box's sentence while a run of the task is queued or running; nothing is started", async (t) => {
+  const w = handedWorld(t);
+  const f = await w.handedFailure();
+  const live = w.job({ title: "Another", status: "running" });
+  await w.bind(live, { named: { item: f.item.id } });
+  for (const channel of ["work:resume", "work:run-again"]) {
+    const e = await refusal(w.handlers[channel]({ item: f.item.id }));
+    assert.deepEqual([e.rpcStatus, e.message], [409, `A run of #${f.item.number} is already queued or running`], channel);
+  }
+  assert.deepEqual([w.box.resumed.length, w.box.redispatched.length], [0, 0]);
+  // a queued run counts as well
+  w.binder.runEnded({ ...live, status: "done", finishedAt: w.now });
+  const queued = w.job({ title: "Queued", status: "queued" });
+  await w.bind(queued, { named: { item: f.item.id } });
+  assert.equal((await refusal(w.handlers["work:resume"]({ item: f.item.id }))).rpcStatus, 409);
+});
+
+test("a task of another project is refused for Resume and Run again, by id and by number; nothing is started", async (t) => {
+  const w = handedWorld(t);
+  const f = await w.handedFailure();
+  for (const [channel, ref] of [["work:resume", f.item.id], ["work:resume", String(f.item.number)], ["work:run-again", f.item.id], ["work:run-again", String(f.item.number)]]) {
+    const e = await refusal(w.handlers[channel]({ item: ref, project: Q }));
+    assert.deepEqual([e.rpcStatus, e.message], [404, "Task not found"], `${channel} ${ref}`);
+  }
+  assert.deepEqual([w.box.resumed.length, w.box.redispatched.length], [0, 0]);
+  assert.equal(await w.failedOpen(), 1);
+});
+
+test("the failure is checked again before the launch: an item that changed meanwhile, a closed or held task, a failure older than a day or a task the tracker launched are refused", async (t) => {
+  const w = handedWorld(t);
+  const f = await w.handedFailure();
+  // a question lands on the item after the box decided and before it launches (the hand-off code asks `before` right before it launches)
+  const slow = createHandedActions({
+    jobOf: async (id) => w.box.records.get(id), sessionState: async () => "found", pathExists: () => true, canRedispatch: () => true,
+    continueJob: async () => assert.fail("must not launch"),
+    redispatch: async () => assert.fail("must not launch"),
+  }, { warn: () => {} });
+  const sneaky = { ...slow,
+    resume: async (id, o) => { w.h.run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at,project_slug) VALUES (?,?,?,NULL,?,?,?)", f.item.id, "commented", JSON.stringify({ kind: "you", id: "user" }), JSON.stringify({ note: "x" }), w.now, P); return slow.resume(id, o); },
+    rerun: async (a) => { w.h.run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at,project_slug) VALUES (?,?,?,NULL,?,?,?)", f.item.id, "commented", JSON.stringify({ kind: "you", id: "user" }), JSON.stringify({ note: "x" }), w.now, P); return slow.rerun(a); } };
+  const handlers = buildFailedActionHandlers({ engine: w.engine, handle: w.h, handed: sneaky, now: () => w.now }, { warn: () => {} });
+  for (const channel of ["work:resume", "work:run-again"]) {
+    const e = await refusal(handlers[channel]({ item: f.item.id }));
+    assert.deepEqual([e.rpcStatus, /changed while/.test(e.message)], [409, true], channel);
+  }
+  w.h.run("UPDATE item SET held=? WHERE id=?", JSON.stringify({ reason: "x", text: "t", since: w.now }), f.item.id);
+  assert.match((await refusal(w.handlers["work:resume"]({ item: f.item.id }))).message, /waiting for your answer first/);
+  w.h.run("UPDATE item SET held=NULL, state_category='done' WHERE id=?", f.item.id);
+  assert.match((await refusal(w.handlers["work:run-again"]({ item: f.item.id }))).message, /is closed, so it can't run again/);
+  const old = await w.handedFailure({ agoMs: 25 * 3_600_000, title: "Old" });
+  assert.match((await refusal(w.handlers["work:resume"]({ item: old.item.id }))).message, /more than a day old/);
+  const tracked = await w.trackerFailure();
+  const e = await refusal(w.handlers["work:resume"]({ item: tracked.item.id }));
+  assert.match(e.message, /wasn't handed over by a conversation/);
+  assert.deepEqual([w.box.resumed.length, w.box.redispatched.length], [0, 0]);
+});
+
+test("a refusal of the hand-off engine reaches the person as a sentence, and the box being full is said as queued", async (t) => {
+  const w = handedWorld(t);
+  const f = await w.handedFailure();
+  w.box.refuse = { ok: false, status: 409, error: "that job's session is busy" };
+  const e = await refusal(w.handlers["work:resume"]({ item: f.item.id }));
+  assert.deepEqual([e.rpcStatus, e.message], [409, "Couldn't resume it: that job's session is busy"]);
+  const g = await refusal(w.handlers["work:run-again"]({ item: f.item.id }));
+  assert.match(g.message, /^Couldn't run it again: /);
+  assert.equal(await w.failedOpen(), 1, "nothing changed");
+  w.box.refuse = null;
+  const handlers = buildFailedActionHandlers({ engine: w.engine, handle: w.h, now: () => w.now, handed: { ...w.handed, resume: async () => ({ queued: true }) } }, { warn: () => {} });
+  assert.deepEqual(await handlers["work:resume"]({ item: f.item.id }), { ok: true, queued: true });
+  const unwired = buildFailedActionHandlers({ engine: w.engine, handle: w.h, now: () => w.now }, { warn: () => {} });
+  assert.equal((await refusal(unwired["work:resume"]({ item: f.item.id }))).rpcStatus, 503);
+});
+
+test("a task the tracker launched keeps today's actions: Run again and Drop, never Resume, whatever the hand-off engine knows", async (t) => {
+  const w = handedWorld(t);
+  const tracked = await w.trackerFailure();
+  w.box.records.set(tracked.job.id, { ...tracked.job, status: "failed", origin: "delegate", completionOwner: "manta", childSessionID: "ses_x" });
+  w.box.briefs.add(tracked.job.id);
+  w.versions.bump(P);
+  assert.deepEqual(await w.actionsOfPanel(tracked.item.id), ["run-again", "drop"]);
+  assert.deepEqual(await w.handlers["work:run-again"]({ item: tracked.item.id }), { ok: true });
+  assert.equal(w.sql("SELECT state FROM dispatch WHERE id=?", tracked.dispatch.id).state, "waiting", "the tracker's own retry ran");
+  assert.equal(w.box.redispatched.length, 0);
+});
+
+test("the feed offers Resume only where the run's record, session and folder are there; a read that fails offers less, never more", async (t) => {
+  const w = handedWorld(t);
+  const f = await w.handedFailure();
+  const rowActions = async () => (await w.feed.activity({ project: P, limit: 100 })).rows.find((r) => r.jobId === f.job.id).actions;
+  assert.deepEqual(await rowActions(), ["resume", "run-again", "drop"]);
+  const failing = createHandedActions({ jobOf: async () => { throw new Error("store unreadable"); }, sessionState: async () => "found", pathExists: () => true, canRedispatch: () => true, continueJob: async () => ({ ok: true }), redispatch: async () => ({ ok: true }) }, { warn: () => {} });
+  const feed = createWorkFeed({ handle: w.h, versionOf: (p) => w.versions.of(p), now: () => w.now, statusBlock: createStatusBlock(w.reads), handed: failing });
+  assert.deepEqual((await feed.activity({ project: P, limit: 100 })).rows.find((r) => r.jobId === f.job.id).actions, ["run-again", "drop"]);
+  const unknown = createHandedActions({ jobOf: async (id) => w.box.records.get(id), sessionState: async () => "unknown", pathExists: () => true, canRedispatch: () => false, continueJob: async () => ({ ok: true }), redispatch: async () => ({ ok: true }) }, { warn: () => {} });
+  assert.deepEqual(await unknown.offered(f.job.id), { resume: false, rerun: false }, "a session that can't be read is not offered");
 });

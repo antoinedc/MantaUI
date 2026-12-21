@@ -88,9 +88,10 @@ function cached(read, { now, ttl = CACHE_MS }) {
  * @param {() => Promise<Array<{project: string, id: string, name: string, nextAt: number|null}>>} [deps.scheduled]  every project's routines with their next run
  * @param {() => Promise<Record<string, string|null>>} [deps.agentModels]  agent slug → its configured `provider/model`
  * @param {(q: {project: string, from: number, until: number}) => Array<{id: string, at: number, title: string, status?: string}>} [deps.capabilityJobs]
+ * @param {{ offered: (jobId: string) => Promise<{ resume: boolean, rerun: boolean }> }|null} [deps.handed]  what can be done about a failed run no tracker launched (a task a conversation handed over); null: Drop only
  */
 export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked = () => null, statusBlock = null, liveLine = () => null, scheduled = async () => [],
-  agentModels = async () => ({}), capabilityJobs = null, now = Date.now }) {
+  agentModels = async () => ({}), capabilityJobs = null, handed = null, now = Date.now }) {
   const memo = createMemo({ versionOf, now });
   const scheduledList = cached(() => scheduled(), { now });
   const modelsBySlug = cached(() => agentModels(), { now });
@@ -206,10 +207,16 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
   }
 
   // ---- the actions of a failure that stands ----------------------------------------------------------------------------------------------------------
-  /** `["run-again", "drop"]` (or `["drop"]` when the box can't start it again), for a failed run whose failure still stands; null for any other run. */
-  function actionsOf(jobId, t) {
+  /**
+   * What the person can do about a failed run whose failure still stands; null for any other run. A task the tracker launched: `run-again` where it can launch it again, else `drop`.
+   * A task a conversation handed over (no launch row): `resume` where its session and working folder are still there, `run-again` where the brief it started from is kept, and `drop`.
+   */
+  async function actionsOf(jobId, t) {
     if (!jobId || !handle.get(SQL.failureStanding, jobId, t - FAILED_WINDOW_MS)) return null;
-    return handle.get(SQL.failureRerunnable, jobId) ? ["run-again", "drop"] : ["drop"];
+    if (handle.get(SQL.failureRerunnable, jobId)) return ["run-again", "drop"];
+    if (!handed || handle.get(SQL.failureLaunchRow, jobId)) return ["drop"];
+    const offer = await handed.offered(jobId);
+    return [...(offer.resume ? ["resume"] : []), ...(offer.rerun ? ["run-again"] : []), "drop"];
   }
 
   // ---- work:project -------------------------------------------------------------------------------------------------------------------------------------
@@ -269,7 +276,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
   /** Newest first: by time, then source rank, then key (the order the cursor names). */
   const newest = (a, b) => b.at - a.at || b.rank - a.rank || compareKeys(a.numeric, b.key, a.key);
 
-  function buildActivity({ slug, limit, cursor, from, until }) {
+  async function buildActivity({ slug, limit, cursor, from, until }) {
     if (from > until) return { rows: [], nextCursor: null };
     const candidates = [];
     for (const s of SOURCES) {
@@ -287,8 +294,8 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     const page = candidates.slice(0, limit);
     const last = page.at(-1);
     const t = now();
-    const withActions = (r) => { const actions = r.kind === "run-ended" && r.status === "failed" ? actionsOf(r.jobId, t) : null; return actions ? { ...r, actions } : r; };
-    return { rows: page.map((c) => withActions(c.row ?? { at: c.at, ...rowOf[c.source](c.raw) })), nextCursor: candidates.length > limit && last ? `${last.at}:${last.tag}${last.key}` : null };
+    const withActions = async (r) => { const actions = r.kind === "run-ended" && r.status === "failed" ? await actionsOf(r.jobId, t) : null; return actions ? { ...r, actions } : r; };
+    return { rows: await Promise.all(page.map((c) => withActions(c.row ?? { at: c.at, ...rowOf[c.source](c.raw) }))), nextCursor: candidates.length > limit && last ? `${last.at}:${last.tag}${last.key}` : null };
   }
   async function activity(input) {
     const f = parseActivity(input && typeof input === "object" ? input : {}, now());
@@ -320,7 +327,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     return typeof messageId === "string" ? { requestId: q.id, sessionId: q.session, messageId } : null;
   }
 
-  function buildItem(row) {
+  async function buildItem(row) {
     const runs = handle.all(SQL.itemRuns, row.id, ITEM_RUNS_MAX);
     const held = row.held ? parse(row.held) : null;
     const waiting = handle.all(SQL.itemWaiting, row.id).some((d) => WAIT_KIND[d.wait_kind]);
@@ -361,7 +368,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     }
     // the newest run failed and its failure still stands: what the panel offers (the reason is raw, the client words it)
     const newest = runs[0];
-    const failure = newest?.status === "failed" ? actionsOf(newest.job_id, now()) : null;
+    const failure = newest?.status === "failed" ? await actionsOf(newest.job_id, now()) : null;
     return compact({
       item: compact({ id: row.id, number: row.number, title: row.title, state: row.state_category, priority: row.priority, held: held ? compact({ reason: held.reason, text: held.text ? oneLine(held.text, 300) : null, since: held.since }) : null }),
       header: compact({ pill, startedFrom: startedFromOf(row.id) }),

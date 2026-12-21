@@ -523,6 +523,26 @@ describe("Overview", () => {
       expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["#214 is queued to run again."]);
     });
 
+    it("a handed-over task's failed row offers Resume first; pressing it calls the box with the task and says it did", async () => {
+      const workResume = vi.fn(() => Promise.resolve({ ok: true }));
+      await open({ workResume, workActivity: () => Promise.resolve({ rows: [failed({ text: "the run was cut off — opencode stopped before it finished", actions: ["resume", "run-again", "drop"] })], nextCursor: null }) });
+      await showAll();
+      const row = rows("earlier")[0];
+      expect(row.querySelector(".wm-s")!.textContent).toBe("Cut off by a restart");
+      expect(buttonsOf(row)).toEqual(["Resume", "Run again", "Drop"]);
+      await press([...row.querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].find((b) => b.textContent === "Resume")!);
+      expect(workResume).toHaveBeenCalledWith({ item: "itm_214", project: "envie" });
+      expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["#214 is picking up where it left off."]);
+    });
+
+    it("the task panel offers Resume first for a handed-over task whose job can be picked up", async () => {
+      const failure: WorkItem["failure"] = { actions: ["resume", "run-again", "drop"], endReason: "the run was cut off — opencode stopped before it finished", at: ago(30) };
+      await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure })) });
+      await press(rows("now")[0].querySelector("button")!);
+      await h!.flush();
+      expect(buttonsOf(panel())).toEqual(["Resume", "Run again", "Drop"]);
+    });
+
     it("the task panel says why and offers the same actions; a task with no standing failure has none", async () => {
       const failure: WorkItem["failure"] = { actions: ["run-again", "drop"], endReason: "time-limit", durationMs: 4 * 3_600_000, at: ago(30) };
       await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure })) });

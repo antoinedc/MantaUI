@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/visual/wm-failed.mjs — what the person can do about a failed task, light and dark, on the demo box's Envie page with two failed tasks that still stand
+ * scripts/visual/wm-failed.mjs — what the person can do about a failed task, light and dark, on the demo box's Envie page with three failed tasks that still stand
  * (`?demo&desktop&wmfailed`; `api/demoWork.ts`): the failed rows of Earlier with their reason and Run again / Reconnect / Drop, the task panel of a time-limit failure
  * and of a lost login, and Drop's confirmation. It asserts what only a browser can say: the buttons sit under the reason and do not overlap it, nothing overflows sideways, the
  * confirmation is a modal <dialog> with Cancel focused, Esc closes it without dropping, and confirming Drop clears the failure from the page.
@@ -45,6 +45,7 @@ const SPECS = [
   { id: "rows", actions: openEnvie, region: '[data-testid="wm-activity"]' },
   { id: "panel-time-limit", actions: (p) => openPanel(p, 214), region: "dialog[data-testid='wm-task-panel']" },
   { id: "panel-lost-login", actions: (p) => openPanel(p, 215), region: "dialog[data-testid='wm-task-panel']" },
+  { id: "panel-handed", actions: (p) => openPanel(p, 216), region: "dialog[data-testid='wm-task-panel']" },
   { id: "confirm", actions: openConfirm, region: "dialog.wm-confirm[open]" },
 ];
 
@@ -77,6 +78,17 @@ main("wm-failed", async () => {
       check(`${scheme}: a time-limit row says how long it ran`, time === "Ran out of time after 4 h", time);
       check(`${scheme}: a time-limit row has no Reconnect`, (await page.locator(`${ROW(214)} .wm-fail-btns button`).allTextContents()).join(",") === "Run again,Drop");
 
+      // a handed-over task a restart cut off: Resume comes first, on the row and in the panel
+      const handed = await page.locator(`${ROW(216)} .wm-fail-btns button`).allTextContents();
+      check(`${scheme}: a handed-over task's row offers Resume first`, handed.join(",") === "Resume,Run again,Drop", handed.join(","));
+      check(`${scheme}: its reason is plain words`, (await page.locator(`${ROW(216)} .wm-s`).textContent()) === "Cut off by a restart");
+      const handedGeo = await page.evaluate((n) => {
+        const row = [...document.querySelectorAll('[data-testid="wm-activity-row"][data-phase="earlier"]')].find((r) => r.querySelector(".wm-id")?.textContent === `#${n}`);
+        const btns = [...row.querySelectorAll(".wm-fail-btns button")].map((b) => b.getBoundingClientRect());
+        return { sideBySide: btns.every((b, i) => i === 0 || b.left >= btns[i - 1].right), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+      }, 216);
+      check(`${scheme}: Resume, Run again and Drop sit side by side without overflow`, handedGeo.sideBySide && handedGeo.overflow <= 0, JSON.stringify(handedGeo));
+
       // Drop asks first: a modal dialog, Cancel focused; Esc closes it and drops nothing
       await page.locator(`${ROW(214)} .wm-fail-btns button`, { hasText: "Drop" }).click();
       await page.waitForSelector("dialog.wm-confirm[open]", { state: "visible" });
@@ -96,6 +108,11 @@ main("wm-failed", async () => {
       await page.locator("dialog.wm-confirm[open] button", { hasText: "Drop task" }).click();
       await page.waitForSelector(`${ROW(214)} .wm-fail`, { state: "detached", timeout: 5000 }).catch(() => {}); // the check below says what it found
       check(`${scheme}: after Drop the failed row has no actions`, (await page.locator(`${ROW(214)} .wm-fail`).count()) === 0);
+
+      // Resume works without asking, says so, and the failure leaves the page
+      await page.locator(`${ROW(216)} .wm-fail-btns button`, { hasText: "Resume" }).click();
+      await page.waitForSelector(`${ROW(216)} .wm-fail`, { state: "detached", timeout: 5000 }).catch(() => {});
+      check(`${scheme}: after Resume the handed-over task's row has no actions`, (await page.locator(`${ROW(216)} .wm-fail`).count()) === 0);
       await ctx.close();
     }
   });
