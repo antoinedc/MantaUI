@@ -21,6 +21,14 @@ const quiet = () => {
 
 const shared = (value, over = {}) => ({ id: "s1", key: "GITHUB_TOKEN", value, scope: "shared", sessionID: null, project: null, ...over });
 
+// The next start after a failed move: it completes and deletes the shared entry.
+async function assertRetryMoves(path) {
+  const removed = [];
+  const retry = await moveSharedSignIn({ path, loadSecrets: () => [shared("gho_old")], removeSecret: async (id) => (removed.push(id), { ok: true }), log: quiet() });
+  assert.deepEqual(retry, { status: "moved" });
+  assert.deepEqual(removed, ["s1"]);
+}
+
 test("a saved sign-in reads back, in an owner-only file; none yet reads null", async () => {
   const s = await scratch();
   try {
@@ -126,10 +134,7 @@ test("US-4: a failed write keeps the shared entry, warns once naming the step (n
     assert.match(log.lines[0][1], /writing the sign-in to Manta's own store/);
     assert.ok(!log.lines[0][1].includes("gho_old"));
     // the next start, with a writable store, completes
-    const removed = [];
-    const retry = await moveSharedSignIn({ path: s.path, loadSecrets: () => [shared("gho_old")], removeSecret: async (id) => (removed.push(id), { ok: true }), log: quiet() });
-    assert.deepEqual(retry, { status: "moved" });
-    assert.deepEqual(removed, ["s1"]);
+    await assertRetryMoves(s.path);
   } finally {
     await s.cleanup();
   }
@@ -143,10 +148,7 @@ test("US-4: a failed delete keeps the sign-in stored, leaves the move undone, an
     assert.deepEqual(r, { status: "failed", step: "deleting the shared GITHUB_TOKEN" });
     assert.equal(await readGithubSignIn({ path: s.path }), "gho_old", "the store holds it before the shared entry goes");
     assert.equal(await sharedMoveDone({ path: s.path }), false);
-    const removed = [];
-    const retry = await moveSharedSignIn({ path: s.path, loadSecrets: () => [shared("gho_old")], removeSecret: async (id) => (removed.push(id), { ok: true }), log: quiet() });
-    assert.deepEqual(retry, { status: "moved" });
-    assert.deepEqual(removed, ["s1"]);
+    await assertRetryMoves(s.path);
     assert.equal(await sharedMoveDone({ path: s.path }), true);
   } finally {
     await s.cleanup();
