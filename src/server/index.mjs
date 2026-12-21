@@ -39,7 +39,7 @@ import { createConstraintStore, createConstraintExtractor } from "./optimizer/co
 import { createTuner, TUNE_IDLE_SWEEP_MS, GUARD_CACHE_HIT_DROP_PTS, GUARD_SUSTAIN_MS } from "./optimizer/tuner.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { parseTailnetHosts } from "./tailnet.mjs";
-import { getDb } from "./opencodeDb.mjs";
+import { getDb, lookupSessionDirectory } from "./opencodeDb.mjs";
 import {
   resolvePolicy,
   validateRepoTable,
@@ -311,6 +311,7 @@ import { scanSymlinks as scanTrialSymlinks } from "./knowledge/trial.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { createTaskQuestions } from "./taskQuestions.mjs";
 import { createResearchEngine } from "./research.mjs";
+import { createFolderOf } from "./research/sessionFolder.mjs";
 import { createResearchSources } from "./researchSources.mjs";
 import { createResearchLibrary, loadShippedResearch } from "./researchLibrary.mjs";
 import { effectivePolicy, isInsideMantaFolders } from "./autonomy.mjs";
@@ -2846,14 +2847,14 @@ const researchEngine = createResearchEngine({
   sourceList: () => researchSources.rows(),
   // Settings → Test on the web row: OpenCode's own web-search route (never the tool, which the plugin guards)
   webSearch: (req) => oc.webSearch(req),
-  // the folder of a task or chat, for the outside-query check (an unreadable session fails the check closed)
-  folderOf: async (sessionID) => {
-    if (typeof sessionID !== "string" || !sessionID) return null;
-    const rs = await oc.readSession(sessionID);
-    if (rs?.state === "missing") return null;
-    if (rs?.state !== "found") throw new Error("session unreadable");
-    return typeof rs.session?.directory === "string" ? rs.session.directory : null;
-  },
+  // the folder of a task or chat, for the outside-query check: cache → opencode's own DB → HTTP only as the fallback
+  // (src/server/research/sessionFolder.mjs), so it never waits on opencode's request queue; an unreadable session fails the check closed
+  folderOf: createFolderOf({
+    cached: (id) => oc.cachedSessionDirectory(id),
+    remember: (id, dir) => oc.rememberSessionDirectory(id, dir),
+    fromDb: (id) => lookupSessionDirectory(id),
+    readSession: (id) => oc.readSession(id),
+  }),
 });
 const researchLibrary = createResearchLibrary({
   seed: loadShippedResearch(),
