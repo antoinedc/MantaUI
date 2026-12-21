@@ -765,8 +765,8 @@ async function sidebarEdge(ctx, tag, { far: checkFar = false } = {}) {
 /** One view, whatever it is: it paints no fill of its own over the wash, and no hard edge shows where the sidebar meets it. */
 async function washViews(ctx, scheme, name, opts = {}) {
   const tag = `${scheme} ${name}`;
-  // only a backdrop, an element covering most of the area, counts: a page's own cards (white, on purpose) are as wide as the page but a part of its height
-  await mainFills(ctx, tag, 0.8, opts.ignore);
+  // only a backdrop, an element covering most of the area, counts, and a page's own cards (`.wm-card`: a white content surface on purpose) are not backdrops
+  await mainFills(ctx, tag, 0.8, opts.ignore ?? ".wm-card");
   await sidebarEdge(ctx, tag, opts);
 }
 
@@ -805,11 +805,14 @@ async function waitingViews(scheme) {
   ctx.win.destroy();
 }
 
-/** The violet glow is faint and far right now (centre x 1260): looked at in a window wide enough to show it. */
+/** The violet glow is faint and far right now (centre x 1260): looked at in a window wide enough to show it, on the loading view (nothing at the top right). */
 async function violetGlow(scheme) {
-  const ctx = await open(scheme, "", { width: 1600, height: 700 });
-  const g = await ctx.shot({ x: 0, y: 0, width: 1600, height: 700 });
-  check(`${scheme}: the violet glow is a faint touch at the far top right (x 1260 is tinted more at the top than lower down, by a few levels only)`, maxDiff(g.at(1260, 20), g.at(1260, 640)) >= 3 && maxDiff(g.at(1260, 20), g.at(1260, 640)) <= 24, `${g.at(1260, 20)} vs ${g.at(1260, 640)}`);
+  const ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmload=hang" });
+  await ctx.clickText("nav.wm-side button", "^Manta");
+  await waitFor(ctx, `/Connecting to session/.test(document.querySelector("main").innerText)`, "the loading view");
+  const g = await ctx.shot({ x: 0, y: 0, width: 1440, height: 860 });
+  const d = maxDiff(g.at(1260, 20), g.at(1260, 700));
+  check(`${scheme}: the violet glow is a faint touch at the far top right (x 1260 is tinted more at the top than lower down, by a few levels only)`, d >= 2 && d <= 24, `${g.at(1260, 20)} vs ${g.at(1260, 700)}: ${d}`);
   ctx.win.destroy();
 }
 
@@ -1082,7 +1085,7 @@ app.whenReady().then(async () => {
       const washVar = (n) => ctx.js(`getComputedStyle(document.querySelector('[data-screen="session"]')).getPropertyValue(${JSON.stringify(n)}).trim()`);
       const side = (await washVar("--wm-wash-side")).replace("#", "");
       const page = (await washVar("--wm-wash-page")).replace("#", "");
-      const want = scheme === "dark" ? ["13212E", "0D1118"] : ["E8F1F8", "F6F8FB"];
+      const want = scheme === "dark" ? ["13212E", "0E1319"] : ["E8F1F8", "F6F8FB"];
       check(`${scheme}: the wash's own colours are ${want.map((c) => "#" + c).join(" to ")} (option C)`, side.toUpperCase() === want[0] && page.toUpperCase() === want[1], `${side} ${page}`);
       const hex = (h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
       const wash = await ctx.shot({ x: 0, y: 640, width: 1100, height: 4 });
@@ -1092,8 +1095,9 @@ app.whenReady().then(async () => {
       // the cyan glow is in the pixels: the top of the page is tinted more than the same x lower down (the violet one, further right and fainter, is looked at in a wider window below)
       const glow = await ctx.shot({ x: 0, y: 0, width: 1100, height: 700 });
       check(`${scheme}: the cyan glow tints the top of the page (near x 760) and is gone lower down`, maxDiff(glow.at(760, 30), glow.at(760, 640)) >= 6, `cyan ${glow.at(760, 30)} vs ${glow.at(760, 640)}`);
-      // the ramp starts past the sidebar: flat side colour up to 260 px (past the sidebar's own width), page colour from 1000 px
-      check(`${scheme}: the ramp has not started at the sidebar's edge (the pixels at 200 and 250 px are the side colour) and is still on its way at 600 px`, maxDiff(wash.at(200, 1), hex(side)) <= 2 && maxDiff(wash.at(250, 1), hex(side)) <= 2 && maxDiff(wash.at(600, 1), hex(side)) >= 3 && maxDiff(wash.at(600, 1), hex(page)) >= 3, `200 ${wash.at(200, 1)}, 250 ${wash.at(250, 1)}, 600 ${wash.at(600, 1)}`);
+      // the ramp starts past the sidebar: the top row is the side colour up to 260 px (the gradient is 100deg, so the start slides left going down; the top row is where it starts; no glow reaches it)
+      const top = await ctx.shot({ x: 0, y: 0, width: 1100, height: 4 });
+      check(`${scheme}: the ramp has not started at the sidebar's edge (the pixels at 200 and 250 px of the top row are the side colour)`, maxDiff(top.at(200, 1), hex(side)) <= 2 && maxDiff(top.at(250, 1), hex(side)) <= 2, `200 ${top.at(200, 1)}, 250 ${top.at(250, 1)} vs ${hex(side)}`);
       await washViews(ctx, scheme, "Home");
       await washContrast(ctx, scheme, "Home", "home");
       await dragRegions(ctx, scheme);

@@ -412,7 +412,7 @@ export function ExplorerPanel({
         <button
           type="button"
           onClick={() => restoreExplorer(sessionId)}
-          className="manta-explorer-rail flex w-11 shrink-0 flex-col items-center gap-3 border-r border-border bg-bg hover:bg-fill-hover"
+          className="manta-explorer-rail flex w-11 shrink-0 flex-col items-center gap-3 border-r border-border hover:bg-fill-hover"
           // The rail is the window's top-left in Expanded mode, narrower than the
           // macOS traffic lights: its content starts below them while the sidebar
           // is hidden and no banner owns that corner (`--pane-inset-top`, else 0).

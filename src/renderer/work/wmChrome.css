@@ -27,7 +27,7 @@
   background-repeat: no-repeat;
   background-attachment: fixed;
 }
-:root[data-theme="dark"] .wm-window { --wm-wash-side: #13212E; --wm-wash-page: #0D1118; --wm-glow: 24%; --wm-glow-2: 8%; }
+:root[data-theme="dark"] .wm-window { --wm-wash-side: #13212E; --wm-wash-page: #0E1319; --wm-glow: 24%; --wm-glow-2: 8%; }
 :root [data-testid="sidebar"] { background: none; border-width: 0; }
 /* the conversation is a page too: its own fill would hide the wash */
 :root .manta-chat-panel { background: none; }

@@ -79,13 +79,13 @@ describe("B's colours: one wash, and nothing else paints", () => {
     expect(read("App.tsx")).toMatch(/className="wm-draft-layer absolute inset-0 z-30"/);
   });
 
-  it("the wash has its own colours: #E8F1F8 to #F6F8FB (cool grey) in light, #13212E to #0D1118 in dark; --sunk and --canvas are not what it paints with", () => {
+  it("the wash has its own colours: #E8F1F8 to #F6F8FB (cool grey) in light, #13212E to #0E1319 in dark; --sunk and --canvas are not what it paints with", () => {
     const light = must(chromeRules, ":root .wm-window");
     expect(decl(light, "--wm-wash-side")).toBe("#E8F1F8");
     expect(decl(light, "--wm-wash-page")).toBe("#F6F8FB");
     const dark = must(chromeRules, ':root[data-theme="dark"] .wm-window');
     expect(decl(dark, "--wm-wash-side")).toBe("#13212E");
-    expect(decl(dark, "--wm-wash-page")).toBe("#0D1118");
+    expect(decl(dark, "--wm-wash-page")).toBe("#0E1319");
     expect(light.body).not.toMatch(/background[^;]*var\(--(sunk|canvas)\)/);
   });
 
@@ -253,8 +253,11 @@ describe("the conversation: the lead's chat, an agent's and a project's", () => 
     expect(src.slice(prev, src.indexOf("\n", src.indexOf('<div className="h-full w-full', prev)))).not.toMatch(/\bbg-/);
   });
 
-  it("the Explorer paints no fill when it is the project's File explorer page (it covered the wash with a flat panel colour); beside the conversation it keeps its own surface", () => {
-    expect(css("explorer/ExplorerPanel.tsx")).toMatch(/className=\{`manta-explorer flex h-full min-w-0\$\{inBar \? "" : " bg-bg-elev"\}`\}/);
+  it("the Explorer paints no fill when it is the project's File explorer page (it covered the wash with a flat panel colour, and its \"Transcript\" rail a flat strip at the sidebar's edge); beside the conversation it keeps its own surface", () => {
+    const src = css("explorer/ExplorerPanel.tsx");
+    expect(src).toMatch(/className=\{`manta-explorer flex h-full min-w-0\$\{inBar \? "" : " bg-bg-elev"\}`\}/);
+    const rail = src.slice(src.indexOf('className="manta-explorer-rail'), src.indexOf("aria-label=\"Back to transcript\""));
+    expect(rail).not.toMatch(/\bbg-bg\b/);
   });
 
   it("its header paints nothing: no fill, no blur and no hairline (the top bars of every page are bare)", () => {
