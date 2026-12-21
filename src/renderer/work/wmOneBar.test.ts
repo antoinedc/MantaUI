@@ -73,6 +73,9 @@ describe("the one bar: what shrinks, in what order, and what never wraps", () =>
     expect(number.body).toContain("clip-path: inset(50%)"); // visually hidden, still in the accessibility tree
     expect(number.body).not.toMatch(/display:\s*none/);
     expect(decl(crumbs, "display")).toBe("none");
+    // and at that width the room is made for the tabs: tighter tab padding, a shorter meter bar
+    expect(all.some((r) => r.selector === ".wm-top-project .manta-ctx-bar" && r.query === crumbs.query && decl(r, "width") === "2.5rem")).toBe(true);
+    expect(all.some((r) => r.selector === ".wm-top-project .wm-seg button" && r.query === crumbs.query && decl(r, "padding") === "4px 6px")).toBe(true);
   });
 
   it("3. the tabs and the controls never wrap: the bar and the controls are one line, the tabs scroll sideways before they would wrap", () => {

@@ -8,10 +8,10 @@
 
 /* ---- ONE bar on the Conversation and File explorer tabs (work/wmBarSlots.tsx) ---------------------------------------------------------------------------- */
 /* The left of the bar takes what the tabs and the controls leave: "Projects / Envie / <title>" and the branch chip. Nothing wraps: the title is cut with an ellipsis first (it is the one thing in the bar that
-   shrinks a lot), then, under 1080 px of bar, the meter gives up its number (it stays in the meter's tooltip and for a screen reader), then under 900 px "Projects /" goes and the tabs close up; the tabs scroll
-   sideways before the lead shrinks below 10rem; the branch chip's name is cut too, after the title, so the chip is never pushed out of sight. The slots are `display: contents`: what a header draws into them is a flex item of the bar itself, in the bar's own order. */
+   shrinks a lot), then, under 1080 px of bar, the meter gives up its number (it stays in the meter's tooltip and for a screen reader), then under 900 px "Projects /" goes, the tabs close up and the meter's bar is shorter; the tabs scroll
+   sideways before the lead shrinks below 9rem; the branch chip's name is cut too, after the title, so the chip is never pushed out of sight. The slots are `display: contents`: what a header draws into them is a flex item of the bar itself, in the bar's own order. */
 .wm-bar-slot { display: contents; }
-.wm-top-lead { flex: 1 1 0; min-width: 10rem; display: flex; align-items: center; gap: 10px; padding-block: 4px; overflow: hidden; }
+.wm-top-lead { flex: 1 1 0; min-width: 9rem; display: flex; align-items: center; gap: 10px; padding-block: 4px; overflow: hidden; }
 .wm-top-lead > *, .wm-bar-slot > * { flex: none; }
 .wm-top-lead > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wm-top-lead .wm-bar-title { flex: 0 1000 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx2); }
@@ -27,7 +27,9 @@
 }
 @container wm-bar (max-width: 900px) {
   .wm-top-project .wm-crumb { display: none; }
-  .wm-top-project .wm-seg button { padding: 4px 8px; }
+  .wm-top-project .wm-seg button { padding: 4px 6px; }
+  /* the meter is a shorter bar (its number is already gone): the tabs and the title keep the room */
+  .wm-top-project .manta-ctx-bar { width: 2.5rem; }
 }
 .wm-seg {
   display: inline-flex;

@@ -845,7 +845,7 @@ function ContextPill({
               <SegmentedBar
                 segments={segments}
                 segColor={segColor}
-                className="w-16 h-2 rounded-full"
+                className="manta-ctx-bar w-16 h-2 rounded-full"
               />
               <span
                 className="manta-ctx-pct tabular-nums font-mono font-semibold"
