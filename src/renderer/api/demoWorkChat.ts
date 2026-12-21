@@ -83,9 +83,9 @@ function inlineSnippets(): OpencodeMessage[] {
       reply(
         "wc_a5",
         [
-          call("wc_a5", DEMO_INLINE_IDS.vh, "Viewport-tall body", 520, 240, at(10, 5)),
-          call("wc_a5", DEMO_INLINE_IDS.vhChild, "Viewport-tall box", 520, 240, at(10, 5) + 1000),
-          call("wc_a5", DEMO_INLINE_IDS.churn, "Never stops changing", 520, 240, at(10, 5) + 2000),
+          call("wc_a5", DEMO_INLINE_IDS.vh, "Viewport-tall body", 520, 120, at(10, 5)),
+          call("wc_a5", DEMO_INLINE_IDS.vhChild, "Viewport-tall box", 520, 120, at(10, 5) + 1000),
+          call("wc_a5", DEMO_INLINE_IDS.churn, "Never stops changing", 520, 120, at(10, 5) + 2000),
         ],
         at(10, 5),
       ),
