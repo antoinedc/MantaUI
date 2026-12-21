@@ -437,14 +437,18 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       // Its launch was never bound (the tracked preparation stopped before a session existed): no start, no checkout and no work to
       // record, and nothing here may hold back its result. What the request holds for it is settled as never started.
       warn(`[requests] ${job.id} ended with no recorded launch; nothing to record`);
-      try { abandonReservation(job.requestTracking.operationId, "The task's launch was never completed; nothing was started"); }
-      catch (e) { warn(`[requests] couldn't settle the unstarted launch of ${job.id}:`, e?.code ?? e?.message); }
+      try {
+        // A kept record of a launch the box released names an operation a retry has since given to a newer job: it settles nothing.
+        if (store.resolvePending(job.requestTracking.operationId).jobId === job.id) abandonReservation(job.requestTracking.operationId, "The task's launch was never completed; nothing was started");
+      } catch (e) { warn(`[requests] couldn't settle the unstarted launch of ${job.id}:`, e?.code ?? e?.message); }
       return;
     }
     if (prepared.childSessionId !== job.childSessionID || prepared.tracking.attemptId !== job.requestTracking.attemptId) refuse("NOT_BOUND", "The terminal job has no verified request launch", 403);
     if (journal.get("terminal", job.id)?.complete) return;
     // A launch the box released as never started has no work to record (its operation says so): nothing may advance it to a started end.
-    if (store.resolvePending(job.requestTracking.operationId).status === "never_started") { journal.put("terminal", job.id, { at: now(), complete: true, neverStarted: true }); return; }
+    // (or one a retry has since given to a newer job: this record is the kept leftover of the released launch)
+    const owner = store.resolvePending(job.requestTracking.operationId);
+    if (owner.status === "never_started" || owner.jobId !== job.id) { journal.put("terminal", job.id, { at: now(), complete: true, neverStarted: true }); return; }
     const at = journal.get("terminal", job.id)?.at ?? now();
     journal.put("terminal", job.id, { at, complete: false });
     const t = job.requestTracking;
@@ -640,6 +644,13 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
           if (["pending_binding", "prepared"].includes(op.status)) { if (launch[rec.tool]) await launchRecord(rec, launch[rec.tool]); continue; }
           if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt || !readChild) continue;
           const jobs = await readJobs(); // strict: a failed read cannot establish absence
+          // The box released this launch itself (its sweep found the session never created or the opening prompt never admitted: the
+          // record stays, failed, `launchState: "never_started"`) but the request's operation was left unconfirmed. The record says it
+          // never started, so settle it now; reading the session and its opening message again can only repeat the same answer.
+          if (rec.family === "dispatch" && jobs.some((j) => j.id === op.jobId && j.requestTracking?.operationId === op.operationId && j.status === "failed" && j.launchState === "never_started")) {
+            abandonReservation(op.operationId, "The launch was released as never started; nothing was started");
+            continue;
+          }
           const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
           const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
           // No record of the job at all and a definite 404 for its session: the launch was undone (an older build left such an operation

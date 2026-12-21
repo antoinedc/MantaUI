@@ -189,6 +189,45 @@ test("an opening prompt refused (400) whose undo could not delete the child is N
 
 // Reconciling an operation an earlier build left unknown settles it as never started: the stored reply says so as well, so the
 // same call replays "never started" and a retry by operation id may run it, once.
+// The box releases an unconfirmed launch (the record stays: failed, never_started, pointing at its kept session/worktree) and tells the lead to
+// retry it by its operation id. That retry must start the work; the kept record must not answer it "couldn't confirm" for ever.
+test("a retry by operation id of a launch the box released as never started starts the work, once, under fresh ids", async (t) => {
+  const w = await world(t);
+  w.hooks.sendChildPrompt = async () => { throw new Error("socket hang up"); };
+  const first = await w.dispatch("call-1", w.startJob());
+  assert.equal(first.code, "START_UNKNOWN", JSON.stringify(first));
+  const [kept] = w.jobs();
+  const keptOp = w.operations()[0];
+  // what the box's sweep does: the record stays (failed, never_started) and the request's operation is given back
+  await w.deps.save([{ ...kept, status: "failed", launchState: "never_started", endReason: "never-started", finishedAt: Date.now(), completionDelivery: "not-needed", cleanedUp: false, cleanupReason: "kept" }]);
+  w.delivery.abandonReservation(first.operationId, "The task's opening prompt never reached it; nothing was started. Retry it by its operation id");
+  assert.deepEqual(w.operations().map((o) => o.status), ["never_started"]);
+  w.hooks.sendChildPrompt = async (input) => { w.messages.set(input.sessionId, []); };
+  const retried = await w.dispatch("call-2", w.startJob(), { resumeOperationId: first.operationId });
+  assert.equal(retried.status, "started", JSON.stringify(retried));
+  assert.equal(retried.operationId, first.operationId, "the same operation");
+  assert.deepEqual(w.operations().map((o) => o.status), ["started"]);
+  const running = w.jobs().filter((j) => j.status === "running");
+  assert.equal(running.length, 1, "exactly one task runs");
+  assert.notEqual(running[0].id, kept.id, "under a fresh job id: the kept record keeps pointing at what it made");
+  assert.notEqual(running[0].childSessionID, kept.childSessionID, "and a fresh session");
+  assert.equal(running[0].requestTracking.operationId, first.operationId);
+  assert.equal(w.jobs().find((j) => j.id === kept.id).launchState, "never_started", "the kept record is untouched");
+  assert.equal(w.operations()[0].jobId, running[0].id);
+  assert.notEqual(w.operations()[0].jobId, keptOp.jobId);
+  // and the launch's own operation is not asked to be retried again
+  assert.deepEqual(w.delivery.settledNeverStarted("lead", 0), []);
+  // a second retry replays the started operation
+  const again = await w.dispatch("call-3", w.startJob(), { resumeOperationId: first.operationId });
+  assert.equal(again.operationId, first.operationId);
+  assert.equal(w.jobs().filter((j) => j.status === "running").length, 1);
+  // the kept record ending (a user deleting it) and a reconcile pass leave the started operation alone
+  await w.delivery.afterJobEnded(w.jobs().find((j) => j.id === kept.id));
+  await w.delivery.reconcile({ launch: {} });
+  assert.deepEqual(w.operations().map((o) => o.status), ["started"]);
+  assert.deepEqual(w.delivery.settledNeverStarted("lead", 0), []);
+});
+
 test("an operation settled as never started by reconcile replays that, and a retry by operation id starts it exactly once", async (t) => {
   const w = await world(t);
   const gone = async () => { currentRequestLaunch().beginLaunch(); return { ok: false, error: "refused after the reservation" }; };

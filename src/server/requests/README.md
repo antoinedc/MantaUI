@@ -86,8 +86,9 @@ An identical replay returns the first result.
 `resumeOperationId` retries an operation of the same conversation and runs its
 **stored** input (a reworded brief or title is ignored; a different agent, project,
 model or tool is refused). A launch that provably never started (refused before the
-launch boundary, e.g. a full box) is reopened under the same operation by one
-compare-and-swap and runs again, tracked, or untracked if tracking is off or can't
+launch boundary, e.g. a full box) is reopened under the same operation and attempt (with a fresh job, session and
+message id: a launch the box released keeps its record, session and worktree under
+the old ones) by one compare-and-swap and runs again, tracked, or untracked if tracking is off or can't
 carry it; anything started or unconfirmed is never relaunched. Spec:
 `docs/superpowers/specs/2026-12-05-dispatch-retries.md`.
 
