@@ -69,6 +69,11 @@ export const SQL = Object.freeze({
   failureStanding: `SELECT 1 AS x FROM item_run r WHERE r.job_id=? AND r.item_id IS NOT NULL AND ${STANDING_FAILURE}`,
   // a run the tracker launched has a launch row whose job is the run's; a task a conversation handed over has none
   failureLaunchRow: "SELECT 1 AS x FROM dispatch WHERE job_id=?",
+  // a task moved to another project since the run: its runs keep the project they ran in, the item has the new one
+  failureMoved: "SELECT 1 AS x FROM item_run r JOIN item i ON i.id=r.item_id WHERE r.job_id=? AND r.project_slug<>i.project_slug",
+  // the standing failures no tracker launched and no move took elsewhere, newest first: what the box judges for Resume in the background (`handedActions.mjs`); `?` = the failure window's start
+  handedCandidates: `SELECT r.job_id AS job_id, r.project_slug AS project FROM item_run r INDEXED BY item_run_ended_at WHERE ${STANDING_FAILURE}
+    AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.job_id=r.job_id) AND EXISTS (SELECT 1 FROM item i WHERE i.id=r.item_id AND i.project_slug=r.project_slug) ORDER BY r.ended_at DESC LIMIT 50`,
   failureRerunnable: "SELECT 1 AS x FROM dispatch d WHERE d.job_id=? AND d.state='ended' AND d.handler<>'manta' AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)",
 
   // the task panel

@@ -113,6 +113,48 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
         d.exec("COMMIT"); return rec;
       } catch (e) { d.exec("ROLLBACK"); throw e; }
     },
+    /**
+     * Request tracking for another ROUND of a finished tracked job: the same session and worktree, a new job. The session's current attempt is over, so it gives the session up (its `session_id`
+     * becomes a retired name, the one place that is unique) and a NEW operation and attempt, on the same request, take it over, `started` (the round is about to run). The new job's receipt is
+     * written by `jobPrepared` as for any launch. Returns the round's tracking, or null when the session's attempt isn't this task's, or tracking is off: the round then runs untracked.
+     * One transaction; `releaseRound` undoes it if the round never started.
+     */
+    reserveRound(old, round) {
+      const d = open(), t = old.requestTracking;
+      d.exec("BEGIN IMMEDIATE");
+      try {
+        const a = d.prepare("SELECT * FROM attempt WHERE session_id=?").get(old.childSessionID);
+        const prev = a && d.prepare("SELECT * FROM operation WHERE id=?").get(a.operation_id);
+        const r = a && d.prepare("SELECT r.revision,e.enabled FROM request r JOIN enrollment e ON e.id=r.enrollment_id WHERE r.id=?").get(a.request_id);
+        if (!prev || !r?.enabled || a.request_id !== t?.request?.requestId) { d.exec("ROLLBACK"); return null; }
+        const id = (prefix) => `${prefix}_${randomUUID()}`;
+        const operationId = id("op"), attemptId = id("att");
+        d.prepare("UPDATE attempt SET session_id=? WHERE id=?").run(`${a.session_id}~ended:${a.id}`, a.id);
+        d.prepare("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,request_revision,source_span,intent,agent,status,attempt_id,child_session_id,job_id,launch_message_id,result_message_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          .run(operationId, canonical(["job-round", round.jobId, operationId]), prev.input_hash, prev.enrollment_id, prev.request_id, r.revision, prev.source_span, prev.intent, prev.agent, "started", attemptId, old.childSessionID, round.jobId, round.launchMessageId, round.resultMessageId ?? prev.result_message_id);
+        d.prepare("INSERT INTO attempt (id,operation_id,request_id,request_revision,session_id,agent,inputs,status,started_at) VALUES (?,?,?,?,?,?,?,?,?)").run(attemptId, operationId, a.request_id, r.revision, old.childSessionID, a.agent, "[]", "started", Date.now());
+        d.prepare("INSERT INTO request_delivery VALUES ('round',?,?)").run(operationId, JSON.stringify({ operationId, previousAttemptId: a.id, previousSession: a.session_id, retiredSession: `${a.session_id}~ended:${a.id}` }));
+        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
+        d.exec("COMMIT");
+        return { requestTracking: { ...t, requestRevision: r.revision, operationId, attemptId, inputEvidenceIds: [] }, inputHash: prev.input_hash };
+      } catch (e) { d.exec("ROLLBACK"); throw e; }
+    },
+    /** A round whose launch never got as far as sending: its operation and attempt are removed and the session's previous attempt has it back. Idempotent. */
+    releaseRound(operationId) {
+      const d = open(), row = d.prepare("SELECT data FROM request_delivery WHERE kind='round' AND id=?").get(operationId);
+      if (!row) return false;
+      const x = JSON.parse(row.data);
+      d.exec("BEGIN IMMEDIATE");
+      try {
+        d.prepare("DELETE FROM attempt WHERE operation_id=?").run(operationId);
+        d.prepare("DELETE FROM operation WHERE id=?").run(operationId);
+        d.prepare("UPDATE attempt SET session_id=? WHERE id=? AND session_id=?").run(x.previousSession, x.previousAttemptId, x.retiredSession);
+        d.prepare("DELETE FROM request_delivery WHERE kind='round' AND id=?").run(operationId);
+        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
+        d.exec("COMMIT");
+        return true;
+      } catch (e) { d.exec("ROLLBACK"); throw e; }
+    },
     close() { db?.close(); db = undefined; },
   };
 }
@@ -631,7 +673,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return maintaining;
   }
   const api = {
-    dispatch, redispatch, canRedispatch, journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, cancelQueued,
+    dispatch, redispatch, canRedispatch, reserveRound: (old, round) => { const r = journal.reserveRound(old, round); if (r) onChanged(r.requestTracking.request); return r; }, releaseRound: (operationId) => journal.releaseRound(operationId), journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, cancelQueued,
     setOnChanged(callback) { onChanged = callback; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);

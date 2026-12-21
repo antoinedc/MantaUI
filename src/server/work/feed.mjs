@@ -214,7 +214,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
   async function actionsOf(jobId, t) {
     if (!jobId || !handle.get(SQL.failureStanding, jobId, t - FAILED_WINDOW_MS)) return null;
     if (handle.get(SQL.failureRerunnable, jobId)) return ["run-again", "drop"];
-    if (!handed || handle.get(SQL.failureLaunchRow, jobId)) return ["drop"];
+    if (!handed || handle.get(SQL.failureLaunchRow, jobId) || handle.get(SQL.failureMoved, jobId)) return ["drop"]; // (a task moved to another project was run as another project's: nothing is started again for it from here)
     const offer = await handed.offered(jobId);
     return [...(offer.resume ? ["resume"] : []), ...(offer.rerun ? ["run-again"] : []), "drop"];
   }

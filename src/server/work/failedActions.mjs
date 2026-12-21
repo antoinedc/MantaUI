@@ -29,10 +29,11 @@ function failureState(d, row) {
   if (row.state_category === "done" || row.state_category === "dropped") return { problem: "closed" };
   if (row.held) return { problem: "held" };
   if (d.handle.get("SELECT 1 AS x FROM item_run WHERE item_id=? AND status IN ('queued','running')", row.id) || d.handle.get("SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('waiting','claimed','launched')", row.id)) return { problem: "active" };
-  const last = d.handle.get("SELECT job_id, status FROM item_run WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", row.id);
+  const last = d.handle.get("SELECT job_id, status, project_slug FROM item_run WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", row.id);
   if (last?.status !== "failed") return { problem: "not-failed" };
   if (!d.handle.get(`SELECT 1 AS x FROM item_run r WHERE r.job_id=? AND ${STANDING_FAILURE}`, last.job_id, (d.now ?? Date.now)() - FAILED_WINDOW_MS)) return { problem: "stale" };
-  return { jobId: last.job_id };
+  // a task moved to another project keeps its old runs, which ran as the old project's: the job's record, its folder and the stored hand-off all belong there
+  return { jobId: last.job_id, moved: last.project_slug !== row.project_slug };
 }
 
 /** Why a task is not droppable from a failed row, as a sentence for the person; null when its failure still stands. */
@@ -52,6 +53,7 @@ function whyNotDroppable(d, row) {
 function whyNotRunnable(problem, row, verb) {
   const n = `#${row.number}`;
   switch (problem) {
+    case "moved": return `${n} was moved to another project since that run, so it can't be ${verb === "resume" ? "resumed" : "run again"} from here`;
     case "closed": return `${n} is closed, so it can't ${verb}`;
     case "held": return `${n} is waiting for your answer first`;
     case "active": return `A run of ${n} is already queued or running`;
@@ -70,11 +72,12 @@ const seqOf = (d, row) => Number(d.handle.get("SELECT COALESCE(MAX(seq),0) AS s 
  */
 async function handedAction(d, row, verb, launch) {
   const seq = seqOf(d, row);
+  const problemOf = (s) => s.problem ?? (s.moved ? "moved" : null);
   const state = failureState(d, row);
-  if (state.problem) throw new WorkError("conflict", whyNotRunnable(state.problem, row, verb), 409);
+  if (problemOf(state)) throw new WorkError("conflict", whyNotRunnable(problemOf(state), row, verb), 409);
   const before = () => {
     const now = failureState(d, row);
-    if (now.problem || seqOf(d, row) !== seq) throw new WorkError("conflict", now.problem ? whyNotRunnable(now.problem, row, verb) : `#${row.number} changed while this was being checked. Look at it again`, 409);
+    if (problemOf(now) || seqOf(d, row) !== seq) throw new WorkError("conflict", problemOf(now) ? whyNotRunnable(problemOf(now), row, verb) : `#${row.number} changed while this was being checked. Look at it again`, 409);
   };
   const out = await launch(state.jobId, before);
   return { ok: true, ...(out?.queued ? { queued: true } : {}) };
@@ -108,7 +111,7 @@ export function buildFailedActionHandlers(deps, { warn = console.warn } = {}) {
       const row = resolve(d, { item, project });
       const last = d.handed ? d.handle.get("SELECT job_id FROM item_run WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", row.id) : null;
       if (last && !d.handle.get("SELECT 1 AS x FROM dispatch WHERE job_id=?", last.job_id) && d.handed.canRerun(last.job_id)) {
-        return handedAction(d, row, "run again", (jobId, before) => d.handed.rerun({ jobId, item: `#${row.number}`, before }));
+        return handedAction(d, row, "run again", (jobId, before) => d.handed.rerun({ jobId, item: row.id, before }));
       }
       return d.engine.rerun(caller(row.project_slug), { item: row.id, project: row.project_slug });
     }),

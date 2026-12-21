@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { createRequestStore } from "./store.mjs";
 import { createRequestDelivery, currentRequestLaunch, currentUntrackedLaunch } from "./delivery.mjs";
 import { git } from "./snapshots.mjs";
+import { continueJob } from "../delegate.mjs";
+import { failedTask, roundWorld } from "../fixtures/delegateRoundWorld.mjs";
 import { writeFile, readFile, symlink, stat } from "node:fs/promises";
 
 async function world(t, extra = {}) {
@@ -1066,4 +1068,70 @@ test("Run again starts from the task's own words, not from the evidence the firs
   const again = await w.delivery.redispatch({ jobId, item: "#7", launch });
   assert.equal(again.ok, true, JSON.stringify(again));
   assert.equal(seen[0].inputEvidenceIds, undefined);
+});
+
+// ---- Resume: another round of a tracked failed task is tracked on an attempt of its own ----
+
+/** A tracked job that ran in a real worktree and failed (its end recorded), and the delegate world holding its record: the round is then continued by the real `continueJob`. */
+async function failedTrackedTask(t, { requestDelivery } = {}) {
+  const w = await world(t); w.classify();
+  const dir = await repo(w, "project");
+  const wt = join(w.root, "wt");
+  await git(dir, ["worktree", "add", "-q", "-b", "job/fix", wt]);
+  const { job } = await trackedJob(w, wt, "resume-original");
+  const failed = failedTask({ id: job.id, childSessionID: job.childSessionID, worktree: wt, executionDirectory: wt, branch: "job/fix", parentDirectory: dir, requestTracking: job.requestTracking, launch: job.launch });
+  await w.delivery.afterJobEnded(failed);
+  const rw = roundWorld({}, { jobs: [failed], folders: [wt], sessionDirectory: wt, extra: { requestDelivery: requestDelivery ?? w.delivery } });
+  const resume = () => continueJob(failed.id, { prompt: "Pick up where you left off", sessionID: failed.parentSessionID, requestedBy: "manta" }, rw.deps);
+  const attemptOf = (id) => w.store.trackerHandle().get("SELECT * FROM attempt WHERE id=?", id);
+  return { w, wt, failed, rw, resume, attemptOf, roundOf: () => rw.jobs.find((j) => j.continues === failed.id) };
+}
+
+test("a round of a tracked failed task is tracked on its own attempt of the same request: same session and worktree, a job receipt, and what it commits is captured when it ends", async (t) => {
+  const { w, wt, failed, resume, attemptOf, roundOf } = await failedTrackedTask(t);
+  assert.equal(w.store.resolvePending(failed.requestTracking.operationId).status, "terminal", "the failed run's own operation is over");
+  const res = await resume();
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const round = roundOf();
+  assert.equal(round.childSessionID, failed.childSessionID, "the same session");
+  assert.deepEqual([round.requestTracking.request, round.requestTracking.requestRevision], [failed.requestTracking.request, failed.requestTracking.requestRevision], "on the same request");
+  assert.notEqual(round.requestTracking.operationId, failed.requestTracking.operationId, "a new operation");
+  assert.notEqual(round.requestTracking.attemptId, failed.requestTracking.attemptId, "a new attempt");
+  assert.deepEqual(round.requestTracking.inputEvidenceIds, []);
+  const op = w.store.resolvePending(round.requestTracking.operationId);
+  assert.deepEqual([op.status, op.jobId, op.childSessionId], ["started", round.id, failed.childSessionID]);
+  assert.equal(attemptOf(round.requestTracking.attemptId).session_id, failed.childSessionID, "the new attempt holds the session, so its reports scope to it");
+  assert.match(attemptOf(failed.requestTracking.attemptId).session_id, /~ended:/, "the failed run's attempt gave it up (a session has one attempt)");
+  const receipt = w.delivery.journal.get("job", round.id);
+  assert.deepEqual([receipt.childSessionId, receipt.tracking.attemptId, receipt.directory], [failed.childSessionID, round.requestTracking.attemptId, wt], "a job receipt: where the round started from");
+  assert.equal(round.requestCheckout, undefined, "the checkout the earlier run was pinned to is not this round's start");
+  // the round commits and ends: what it committed is recorded, and the operation is over
+  await commit(wt, "round.txt", "after the resume\n");
+  await w.delivery.afterJobEnded({ ...round, status: "done" });
+  assert.deepEqual(w.delivery.journal.get("terminal", round.id).complete, true);
+  assert.equal(w.store.resolvePending(round.requestTracking.operationId).status, "terminal");
+  assert.equal(kindsOf(w).filter((k) => k === "code-version").length, 1, "the round's commit is a code version of the request");
+  assert.equal(kindsOf(w).filter((k) => k === "work-ended").length, 2, "and each run has its own end");
+});
+
+test("a round that never starts gives the session's attempt back; one that can't be recorded on its request runs untracked; an untracked task or tracking turned off stays untracked", async (t) => {
+  // recording the round fails: untracked, the earlier attempt has the session again, no leftover operation
+  const failing = await failedTrackedTask(t, { requestDelivery: null });
+  const original = failing.failed.requestTracking;
+  const broken = { ...failing.w.delivery, jobPrepared: async () => { throw new Error("recording refused"); } };
+  failing.rw.deps.requestDelivery = broken;
+  const res = await failing.resume();
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(failing.roundOf().requestTracking, undefined, "the round runs untracked");
+  assert.equal(failing.attemptOf(original.attemptId).session_id, failing.failed.childSessionID, "the earlier attempt has the session back");
+  assert.equal(failing.w.store.trackerHandle().get("SELECT COUNT(*) AS n FROM operation WHERE job_id=?", failing.roundOf().id).n, 0, "no operation was left for the round");
+  // tracking turned off after the first run: nothing to attach to
+  const off = await failedTrackedTask(t);
+  off.w.store.enroll({ sessionId: "lead", projectSlug: "pilot-1234567890", enabled: false });
+  assert.equal((await off.resume()).ok, true);
+  assert.equal(off.roundOf().requestTracking, undefined);
+  // a task that was never tracked
+  const plain = roundWorld({}, { extra: { requestDelivery: off.w.delivery } });
+  assert.equal((await continueJob("fail0001", { prompt: "go on", sessionID: plain.jobs[0].parentSessionID, requestedBy: "manta" }, plain.deps)).ok, true);
+  assert.equal(plain.jobs.find((j) => j.continues === "fail0001").requestTracking, undefined);
 });

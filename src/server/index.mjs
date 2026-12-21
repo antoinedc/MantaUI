@@ -133,7 +133,7 @@ import { createContextWork } from "./work/contextWiring.mjs";
 import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
 import { registerContextReaders } from "./work/contextGatherers.mjs";
 import { createBoxWorkFeed } from "./work/feedWiring.mjs";
-import { createHandedActions } from "./work/handedActions.mjs";
+import { createBoxHandedActions } from "./work/handedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
@@ -3526,14 +3526,18 @@ startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "c
 // the routines' next runs and the agents' configured models come from memory (cached a minute), never from the job store or routines.json per request
 try { const settled = backfillEventProjects(requestsEngine.store.trackerHandle()); if (settled) console.log(`[work] gave ${settled} recent item events their project`); } catch (e) { console.warn("[work] couldn't settle the recent item events' projects; the feed may miss some until the next boot:", e?.message ?? e); }
 // what can be done about a failed task a conversation handed over (no tracker launch row): resume its job, or start its hand-off again (work modes; the feed offers, `work:resume` / `work:run-again` act)
-const handedActions = createHandedActions({
-  jobOf: async (jobId) => ((await delegateEngine.loadRecordsStrict()) ?? []).find((j) => j.id === jobId) ?? null,
-  sessionState: async (sessionId) => (await oc.readSession(sessionId))?.state ?? "unknown",
+const handedActions = createBoxHandedActions({
+  handle: requestsEngine.store.trackerHandle(),
+  delegate: delegateEngine,
+  readSession: (sessionId) => oc.readSession(sessionId),
   pathExists: (path) => existsSync(path),
-  continueJob: (id, input) => delegateEngine.continueJob(id, input),
-  canRedispatch: (jobId) => requestDeliveryRegistration.canRedispatch(jobId),
-  redispatch: (a) => requestDeliveryRegistration.redispatch(a),
+  samePath: (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return a === b; } },
+  branchOf: (directory) => currentBranch(directory),
+  delivery: requestDeliveryRegistration,
+  touch: (projects) => workVersions.touch(projects),
 });
+// the verdicts Resume is offered on are made here, off every screen read (the feed never reads the job store, opencode or the disk: spec work-modes-backend A9.3)
+startPoller(() => handedActions.refresh(), { intervalMs: 30_000, label: "handed-actions" });
 const workFeed = createBoxWorkFeed({
   handed: handedActions,
   store: requestsEngine.store,

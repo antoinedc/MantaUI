@@ -9,6 +9,7 @@ import { feedFixture, T, MIN, HOUR, DAY, P } from "./feedFixture.mjs";
 import { input } from "./artifactFixture.mjs";
 import { WorkError, ACTIVITY_WINDOW_MS } from "./feed.mjs";
 import { createBoxWorkFeed } from "./feedWiring.mjs";
+import { createBoxHandedActions } from "./handedWiring.mjs";
 import { createWorkVersions } from "./versions.mjs";
 
 const you = { kind: "you", id: "user" };
@@ -631,5 +632,43 @@ test("A9.3 with the job store, the routines store and the opencode database made
     w.close();
     for (const p of trip) rmSync(p, { recursive: true, force: true });
     if (xdg === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = xdg;
+  }
+});
+
+test("A9.3 the production wiring of Resume's verdicts: a screen read touches neither the job store, the opencode session reader, the disk nor git; the box's poller does, and a reader that throws offers less", async () => {
+  const w = feedFixture();
+  try {
+    const it = w.item({ number: 1, title: "One", state: "active" });
+    w.run({ job: "jf", item: it.id, status: "failed", startedAt: T - HOUR, endedAt: T - 5 * MIN, endReason: "the run was cut off — opencode stopped before it finished" });
+    const record = { id: "jf", origin: "delegate", completionOwner: "manta", status: "failed", launchState: "running", childSessionID: "ses_jf", worktree: "/wt/x", branch: "fix-x", parentSessionID: "ses_chat" };
+    const calls = { jobs: 0, session: 0, disk: 0, git: 0 };
+    const changed = [];
+    const versions = createWorkVersions({ publish: () => {} });
+    let broken = false;
+    const handed = createBoxHandedActions({
+      handle: w.fx.handle, now: () => T, warn: () => {},
+      delegate: { loadRecordsStrict: async () => { calls.jobs++; if (broken) throw new Error("job store unreadable"); return [record]; }, continueJob: async () => ({ ok: true }) },
+      readSession: async () => { calls.session++; return { state: "found", session: { directory: "/wt/x" } }; },
+      pathExists: () => { calls.disk++; return true; }, samePath: (a, b) => a === b, branchOf: async () => { calls.git++; return "fix-x"; },
+      delivery: { canRedispatch: () => true, redispatch: async () => ({ ok: true }) },
+      touch: (projects) => { changed.push(projects); versions.touch(projects); },
+    });
+    const feed = createBoxWorkFeed({ store: w.fx.store, versions, artifacts: w.fx.book, liveLine: () => null, scheduledWork: async () => ({ routines: [] }), projectOfDirectory: async () => null, listAgents: async () => [], handed, now: () => T });
+    const actions = async () => [(await feed.activity({ project: P })).rows.find((r) => r.jobId === "jf").actions, (await feed.item({ item: it.id })).failure.actions];
+    await feed.project({ project: P });
+    assert.deepEqual(await actions(), [["run-again", "drop"], ["run-again", "drop"]], "not judged yet: no Resume, and no reader was asked");
+    assert.deepEqual(calls, { jobs: 0, session: 0, disk: 0, git: 0 });
+    await handed.refresh();
+    assert.deepEqual(calls, { jobs: 1, session: 1, disk: 1, git: 1 }, "the poller reads, once per failed run");
+    assert.deepEqual(changed, [[P]], "and the project's feed is told");
+    assert.deepEqual(await actions(), [["resume", "run-again", "drop"], ["resume", "run-again", "drop"]]);
+    assert.deepEqual(calls, { jobs: 1, session: 1, disk: 1, git: 1 }, "the screen reads are served from the verdict");
+    // a store that can't be read: the next judging says no, tells the project, and nothing throws
+    broken = true;
+    await handed.refresh();
+    assert.deepEqual(changed.at(-1), [P]);
+    assert.deepEqual(await actions(), [["run-again", "drop"], ["run-again", "drop"]]);
+  } finally {
+    w.close();
   }
 });

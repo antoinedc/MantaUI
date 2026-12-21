@@ -9,6 +9,7 @@ import { createStatusBlock } from "./feedWiring.mjs";
 import { buildFailedActionHandlers, DROP_NOTE } from "./failedActions.mjs";
 import { WorkError } from "./statusRpc.mjs";
 import { createHandedActions, resumePrompt } from "./handedActions.mjs";
+import { createBoxHandedActions } from "./handedWiring.mjs";
 
 const CUT_OFF = "the run was cut off — opencode stopped before it finished";
 
@@ -241,29 +242,38 @@ test("the feed's actions and the status count are one rule: a failure older than
 // `delegateResumeFailed.test.mjs`, the real `redispatch` in `requests/delivery.test.mjs`.
 function handedWorld(t) {
   const w = world(t);
-  const box = { records: new Map(), sessions: new Map(), folders: new Set(), briefs: new Set(), resumed: [], redispatched: [], refuse: null };
+  const box = { records: new Map(), sessions: new Map(), dirs: new Map(), branches: new Map(), folders: new Set(), briefs: new Set(), resumed: [], redispatched: [], refuse: null, reads: 0, changed: [] };
   w.box = box;
-  w.handed = createHandedActions({
-    jobOf: async (id) => box.records.get(id) ?? null,
-    sessionState: async (sid) => box.sessions.get(sid) ?? "found",
+  // the box's own wiring (`handedWiring.mjs`) over fakes: the job store, the session reader, the disk, git and the hand-off engine
+  w.handed = createBoxHandedActions({
+    handle: w.h, now: () => w.now, warn: () => {},
+    delegate: {
+      loadRecordsStrict: async () => (box.reads++, [...box.records.values()]),
+      // the engine's own continuation: a new round of the SAME job (same session, branch and worktree) that the run binder takes to the item of the run it continues
+      continueJob: async (id, input) => {
+        box.resumed.push([id, input]);
+        if (box.refuse) return box.refuse;
+        const old = box.records.get(id);
+        await w.bind(w.job({ continues: id, childSessionID: old.childSessionID, branch: old.branch, worktree: old.worktree, title: old.title, status: "running" }));
+        return { ok: true };
+      },
+    },
+    readSession: async (sid) => ({ state: box.sessions.get(sid) ?? "found", session: { directory: box.dirs.get(sid) ?? "/wt/fix" } }),
     pathExists: (p) => box.folders.has(p),
-    canRedispatch: (id) => box.briefs.has(id),
-    // the engine's own continuation: a new round of the SAME job (same session, branch and worktree) that the run binder takes to the item of the run it continues
-    continueJob: async (id, input) => {
-      box.resumed.push([id, input]);
-      if (box.refuse) return box.refuse;
-      const old = box.records.get(id);
-      await w.bind(w.job({ continues: id, childSessionID: old.childSessionID, branch: old.branch, worktree: old.worktree, title: old.title, status: "running" }));
-      return { ok: true };
+    samePath: (a, b) => a === b,
+    branchOf: async (dir) => (box.branches.has(dir) ? box.branches.get(dir) : "fix-the-table"),
+    delivery: {
+      canRedispatch: (id) => box.briefs.has(id),
+      // a new run of the stored hand-off, on the item it names (by its id)
+      redispatch: async ({ jobId, item }) => {
+        box.redispatched.push({ jobId, item });
+        if (box.refuse) return box.refuse;
+        await w.bind(w.job({ title: "Fix the table again", status: "running" }), { named: { item } });
+        return { ok: true };
+      },
     },
-    // a new run of the stored hand-off, on the item it names
-    redispatch: async ({ jobId, item }) => {
-      box.redispatched.push({ jobId, item });
-      if (box.refuse) return box.refuse;
-      await w.bind(w.job({ title: "Fix the table again", status: "running" }), { named: { item: w.sql("SELECT id FROM item WHERE number=? AND project_slug=?", Number(item.slice(1)), P).id } });
-      return { ok: true };
-    },
-  }, { warn: () => {} });
+    touch: (projects) => { box.changed.push(projects); for (const p of projects) w.versions.bump(p); },
+  });
   w.handlers = buildFailedActionHandlers({ engine: w.engine, handle: w.h, handed: w.handed, now: () => w.now }, { warn: () => {} });
   w.feed = createWorkFeed({ handle: w.h, versionOf: (p) => w.versions.of(p), now: () => w.now, statusBlock: createStatusBlock(w.reads), handed: w.handed });
   /** A failed run of a handed-over task: its job record is kept with a session and a working folder; `brief` says the hand-off's brief is kept. */
@@ -273,6 +283,7 @@ function handedWorld(t) {
     box.folders.add("/wt/fix");
     if (brief) box.briefs.add(job.id);
     const item = w.item(w.sql("SELECT item_id FROM item_run WHERE job_id=?", job.id).item_id);
+    await w.handed.refresh(); // (the box's poller: the verdicts Resume is offered on)
     return { job, item };
   };
   w.actionsOfPanel = async (item) => (await w.feed.item({ item })).failure?.actions;
@@ -315,7 +326,7 @@ test("Resume is not offered, and is refused with a sentence, when the job's sess
     if (sessionGone) w.box.sessions.set(f.job.childSessionID, "missing");
     if (folderGone) w.box.folders.delete("/wt/fix");
     if (noRecord) w.box.records.delete(f.job.id);
-    w.versions.bump(P);
+    await w.handed.refresh();
     assert.deepEqual(await w.actionsOfPanel(f.item.id), ["run-again", "drop"], `${name}: Run again and Drop only`);
     const e = await refusal(w.handlers["work:resume"]({ item: f.item.id }));
     assert.deepEqual([e.rpcStatus, /so it can't be picked up|never started/.test(e.message)], [409, true], name);
@@ -333,7 +344,7 @@ test("Run again on a handed-over task starts its hand-off again for the same tas
   const rerun = w.engine.rerun; let engineCalled = 0;
   w.engine.rerun = (...a) => { engineCalled += 1; return rerun(...a); };
   assert.deepEqual(await w.handlers["work:run-again"]({ item: String(f.item.number), project: P }), { ok: true });
-  assert.deepEqual(w.box.redispatched, [{ jobId: f.job.id, item: `#${f.item.number}` }], "the failed run's hand-off, for its own task");
+  assert.deepEqual(w.box.redispatched, [{ jobId: f.job.id, item: f.item.id }], "the failed run's hand-off, for its own task, named by its id");
   assert.equal(engineCalled, 0);
   assert.equal(w.box.resumed.length, 0);
   w.versions.bump(P);
@@ -382,7 +393,7 @@ test("the failure is checked again before the launch: an item that changed meanw
   const f = await w.handedFailure();
   // a question lands on the item after the box decided and before it launches (the hand-off code asks `before` right before it launches)
   const slow = createHandedActions({
-    jobOf: async (id) => w.box.records.get(id), sessionState: async () => "found", pathExists: () => true, canRedispatch: () => true,
+    jobOf: async (id) => w.box.records.get(id), readSession: async () => ({ state: "found", directory: "/wt/fix" }), pathExists: () => true, samePath: (a, b) => a === b, branchOf: async () => "fix-the-table", canRedispatch: () => true,
     continueJob: async () => assert.fail("must not launch"),
     redispatch: async () => assert.fail("must not launch"),
   }, { warn: () => {} });
@@ -434,14 +445,78 @@ test("a task the tracker launched keeps today's actions: Run again and Drop, nev
   assert.equal(w.box.redispatched.length, 0);
 });
 
-test("the feed offers Resume only where the run's record, session and folder are there; a read that fails offers less, never more", async (t) => {
+test("the feed draws Resume from verdicts made apart from it: a run not judged yet offers none, the box's poller judges, and a read that fails offers less, never more", async (t) => {
   const w = handedWorld(t);
   const f = await w.handedFailure();
-  const rowActions = async () => (await w.feed.activity({ project: P, limit: 100 })).rows.find((r) => r.jobId === f.job.id).actions;
+  const rowActions = async (feed = w.feed) => (await feed.activity({ project: P, limit: 100 })).rows.find((r) => r.jobId === f.job.id).actions;
   assert.deepEqual(await rowActions(), ["resume", "run-again", "drop"]);
-  const failing = createHandedActions({ jobOf: async () => { throw new Error("store unreadable"); }, sessionState: async () => "found", pathExists: () => true, canRedispatch: () => true, continueJob: async () => ({ ok: true }), redispatch: async () => ({ ok: true }) }, { warn: () => {} });
+  assert.deepEqual(w.box.changed, [[P]], "the project's feed was told its Resume appeared");
+  // a failing store: no throw, no Resume, the other actions stay
+  const failing = createHandedActions({ jobOf: async () => { throw new Error("store unreadable"); }, readSession: async () => ({ state: "found" }), pathExists: () => true, samePath: () => true, branchOf: async () => null,
+    canRedispatch: () => true, continueJob: async () => ({ ok: true }), redispatch: async () => ({ ok: true }), candidates: () => [{ jobId: f.job.id, project: P }] }, { warn: () => {} });
+  await failing.refresh();
   const feed = createWorkFeed({ handle: w.h, versionOf: (p) => w.versions.of(p), now: () => w.now, statusBlock: createStatusBlock(w.reads), handed: failing });
-  assert.deepEqual((await feed.activity({ project: P, limit: 100 })).rows.find((r) => r.jobId === f.job.id).actions, ["run-again", "drop"]);
-  const unknown = createHandedActions({ jobOf: async (id) => w.box.records.get(id), sessionState: async () => "unknown", pathExists: () => true, canRedispatch: () => false, continueJob: async () => ({ ok: true }), redispatch: async () => ({ ok: true }) }, { warn: () => {} });
+  assert.deepEqual(await rowActions(feed), ["run-again", "drop"]);
+  const unknown = createHandedActions({ jobOf: async (id) => w.box.records.get(id), readSession: async () => ({ state: "unknown" }), pathExists: () => true, samePath: () => true, branchOf: async () => null,
+    canRedispatch: () => false, continueJob: async () => ({ ok: true }), redispatch: async () => ({ ok: true }), candidates: () => [{ jobId: f.job.id, project: P }] }, { warn: () => {} });
+  await unknown.refresh();
   assert.deepEqual(await unknown.offered(f.job.id), { resume: false, rerun: false }, "a session that can't be read is not offered");
+  // the screen read itself reads nothing: it was served from the verdicts above
+  const reads = w.box.reads;
+  w.versions.bump(P);
+  await w.feed.activity({ project: P, limit: 100 }); await w.feed.item({ item: f.item.id });
+  assert.equal(w.box.reads, reads, "no job-store read on the feed path");
+});
+
+test("Resume is not offered, and is refused, when the session works in another folder than the job's worktree or the worktree is on another branch; a dirty worktree on the right branch is still resumed and is left as it is", async (t) => {
+  const w = handedWorld(t);
+  const moved = await w.handedFailure({ title: "Session moved" });
+  w.box.dirs.set(moved.job.childSessionID, "/somewhere/else");
+  const switched = await w.handedFailure({ title: "Branch switched", worktree: "/wt/other", branch: "fix-other" });
+  w.box.folders.add("/wt/other");
+  w.box.dirs.set(switched.job.childSessionID, "/wt/other");
+  w.box.branches.set("/wt/other", "main");
+  const dirty = await w.handedFailure({ title: "Dirty but right", worktree: "/wt/dirty", branch: "fix-dirty" });
+  w.box.folders.add("/wt/dirty");
+  w.box.dirs.set(dirty.job.childSessionID, "/wt/dirty");
+  w.box.branches.set("/wt/dirty", "fix-dirty"); // (uncommitted work is not a reason: the engine never touches the folder, git status is not asked)
+  await w.handed.refresh();
+  assert.deepEqual(await w.actionsOfPanel(moved.item.id), ["run-again", "drop"]);
+  assert.deepEqual(await w.actionsOfPanel(switched.item.id), ["run-again", "drop"]);
+  assert.deepEqual(await w.actionsOfPanel(dirty.item.id), ["resume", "run-again", "drop"]);
+  assert.match((await refusal(w.handlers["work:resume"]({ item: moved.item.id }))).message, /session now works in another folder/);
+  assert.match((await refusal(w.handlers["work:resume"]({ item: switched.item.id }))).message, /on the branch main, not the task's fix-other/);
+  assert.equal(w.box.resumed.length, 0, "nothing was continued in the wrong folder");
+  assert.deepEqual(await w.handlers["work:resume"]({ item: dirty.item.id }), { ok: true });
+  assert.equal(w.box.resumed[0][0], dirty.job.id);
+  // a detached worktree has no branch: refused as well
+  const detached = await w.handedFailure({ title: "Detached", worktree: "/wt/det", branch: "fix-det" });
+  w.box.folders.add("/wt/det"); w.box.dirs.set(detached.job.childSessionID, "/wt/det"); w.box.branches.set("/wt/det", null);
+  assert.match((await refusal(w.handlers["work:resume"]({ item: detached.item.id }))).message, /on no branch, not the task's fix-det/);
+});
+
+test("a task moved to another project is not resumed or run again as the old project's: the numbers of the two projects overlap, and nothing runs for the item that now has the old number", async (t) => {
+  const w = handedWorld(t);
+  w.choices.push({ slug: Q, name: "Proj two" });
+  const f = await w.handedFailure(); // #1 of P, its run failed
+  assert.equal(f.item.number, 1);
+  // the person moves it to Q (a real tracker move): Q already has two tasks, so it becomes Q's #3 ...
+  await w.file("Q one", Q); await w.file("Q two", Q);
+  await w.engine.set(you(P), { item: f.item.id, project: Q });
+  const moved = w.item(f.item.id);
+  assert.deepEqual([moved.project_slug, moved.number], [Q, 3]);
+  // ... and P, whose #1 left, files two more: its unrelated #3 now has the number the moved task had in Q
+  await w.file("P two", P); const unrelated = await w.file("P three", P);
+  assert.equal(unrelated.number, 3);
+  w.versions.bump(P); w.versions.bump(Q);
+  assert.equal((await w.feed.item({ item: f.item.id })).failure?.actions.includes("resume"), false, "the panel offers no Resume for it");
+  assert.deepEqual((await w.feed.item({ item: f.item.id })).failure?.actions, ["drop"], "nor Run again: only Drop");
+  for (const [channel, ref, project] of [["work:resume", f.item.id, Q], ["work:run-again", f.item.id, Q], ["work:resume", "3", Q], ["work:run-again", "3", Q]]) {
+    const e = await refusal(w.handlers[channel]({ item: ref, project }));
+    assert.deepEqual([e.rpcStatus, /was moved to another project/.test(e.message)], [409, true], `${channel} ${ref}`);
+  }
+  assert.deepEqual([w.box.resumed.length, w.box.redispatched.length], [0, 0], "the old project's job was not continued and its hand-off was not started again");
+  assert.equal(w.sql("SELECT COUNT(*) AS n FROM item_run WHERE item_id=?", unrelated.id).n, 0, "the other project's #3 got no run");
+  // and Drop still clears it
+  assert.deepEqual(await w.handlers["work:drop"]({ item: f.item.id, project: Q }), { ok: true });
 });
