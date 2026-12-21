@@ -984,6 +984,9 @@ export function createRoutinesEngine(deps) {
     // `onRunsRead([{ id, rev }])`: runs that were just marked read (opened, or marked), `rev` the newest report revision handed to the project's artifact book (0: none). The report
     // artifacts of those runs are set seen, so Ready and the run's unread mark agree (work/routineReports.mjs `seeReportsOfRuns`). It never holds the read: a failure is logged.
     onRunsRead = null,
+    // HTML artifacts step 2: `pagesOfRun({ project, sessionId, jobId, from, to })` → the page artifacts the run delivered while it ran (work/artifactBook.mjs `pagesOfRun`), which the report page draws in its card.
+    // `routines:run-get` carries them as `pages` (and `pagesError` when they couldn't be read: the report itself is complete without them); null: none.
+    pagesOfRun = null,
     itemsOfRun = null, // (runId) → [{ number, project, title }]: the work-tracker items this run filed (its report links them); a failure is logged and the report is filed without
     schedule = { listJobs: async () => [], createJob: async () => ({ ok: false, error: "follow-ups are unavailable" }), deleteJob: async () => ({ ok: true, deleted: false }) },
     log = (...a) => console.warn(...a),
@@ -1291,6 +1294,21 @@ export function createRoutinesEngine(deps) {
   }
   const justRead = (run) => ({ id: run.id, rev: run.artifactRev ?? 0 });
 
+  /** The pages a run delivered (additive to the answer): `{ pages }`, or `{ pages: [], pagesError }` when they couldn't be read (the report is complete without them). */
+  async function pagesOfRunWire(run) {
+    if (!pagesOfRun) return { pages: [] };
+    const project = typeof run.projectSlug === "string" ? run.projectSlug : null;
+    const from = run.startedAt ?? run.queuedAt;
+    if (!project || !Number.isFinite(from)) return { pages: [] };
+    try {
+      const pages = await pagesOfRun({ project, sessionId: run.sessionID ?? null, jobId: run.jobId ?? null, from, to: (run.endedAt ?? now()) + REPORT_GRACE_MS });
+      return { pages };
+    } catch (e) {
+      log("[routines] couldn't read the pages a run delivered:", e?.message ?? e);
+      return { pages: [], pagesError: "The run's pages couldn't be read." };
+    }
+  }
+
   async function runGet(runId) {
     const names = await projectNamesOf((await readStore()).routines);
     const read = [];
@@ -1328,7 +1346,7 @@ export function createRoutinesEngine(deps) {
         const fresh = (await readStore()).runs.find((r) => r.id === out.run.id);
         if (fresh) out.run = { ...runWire(fresh), ...(out.run.waitingForSlot ? { waitingForSlot: true } : {}) };
       }
-      return out;
+      return { ...out, ...(await pagesOfRunWire(out.run)) };
     });
   }
 
@@ -1461,6 +1479,11 @@ export function createRoutinesEngine(deps) {
     const out = new Set(index.keys());
     for (const run of (await readStore()).runs) if (run.sessionID) out.add(run.sessionID);
     return [...out];
+  }
+
+  /** Is this session a routine run's own? (A page it delivers is part of the run's report, not a second Ready item: work/deliver.mjs.) */
+  async function isRunSession(sessionID) {
+    return typeof sessionID === "string" && sessionID !== "" && (await readStore()).runs.some((r) => r.sessionID === sessionID);
   }
 
   /** The name of each routine asked for, by id; an id no routine has is left out. Read-only (the shared parse); throws when the store can't be read. */
@@ -3089,6 +3112,7 @@ export function createRoutinesEngine(deps) {
     liveRunStarts,
     runFacts,
     runSessionIds,
+    isRunSession,
     routineNames,
     create,
     routinesWithoutProjectFolder,

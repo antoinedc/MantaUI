@@ -515,3 +515,36 @@ test("version 201 is v201, not v200: a page with more versions than the list cap
     assert.equal(book.rowOf(oldest.page.latestId).jobId, "job_201");
   } finally { fx.close(); }
 });
+
+// ---- HTML artifacts step 2: the pages a routine run delivered ------------------------------------------------------------------------------------------------
+test("pagesOfRun: the run's own pages, by its session or job, inside its time window and project; oldest first; the newest of a title; an older run's replaced page stays", () => {
+  const c = clock(); const fx = openFixture({ now: c.now });
+  try {
+    const page = (over) => fx.book.record(input({ kind: "page", source: "deliver", forUser: false, ...over, payload: { pageId: over.pageId ?? "a".repeat(64) } }));
+    const before = page({ sourceKey: "p:before", versionKey: "deliver:envie:page:funnel", title: "Funnel", sessionId: "ses_run", createdAt: T0 - 5000, pageId: "1".repeat(64) });
+    const first = page({ sourceKey: "p:1", versionKey: "deliver:envie:page:funnel", title: "Funnel", sessionId: "ses_run", createdAt: T0 + 1000, pageId: "2".repeat(64) });
+    const again = page({ sourceKey: "p:2", versionKey: "deliver:envie:page:funnel", title: "Funnel", sessionId: "ses_run", createdAt: T0 + 2000, pageId: "3".repeat(64) });
+    const other = page({ sourceKey: "p:3", versionKey: "deliver:envie:page:sources", title: "Sources", jobId: "job_run", createdAt: T0 + 1500, pageId: "4".repeat(64) });
+    page({ sourceKey: "p:4", versionKey: "deliver:envie:page:elsewhere", title: "Someone else's", sessionId: "ses_other", createdAt: T0 + 1200 });
+    page({ sourceKey: "p:5", versionKey: "deliver:envie:page:late", title: "After the run", sessionId: "ses_run", createdAt: T0 + 90_000 });
+    page({ sourceKey: "p:6", versionKey: "deliver:leasebot:page:x", title: "Other project", project: "leasebot", sessionId: "ses_run", createdAt: T0 + 1300 });
+    fx.book.record(input({ sourceKey: "r:1", versionKey: "deliver:envie:report:x", title: "A report, not a page", kind: "report", source: "deliver", sessionId: "ses_run", createdAt: T0 + 1400, payload: { bodyFile: "x.md" } }));
+    const pageUrl = (id) => `https://box.test/artifact-pages/${id}`;
+    const book = createArtifactBook({ handle: fx.handle, now: c.now, warn: () => {}, pageUrl });
+    const got = book.pagesOfRun({ project: "envie", sessionId: "ses_run", jobId: "job_run", from: T0, to: T0 + 60_000 });
+    assert.deepEqual(got.map((p) => [p.title, p.createdAt, p.url]), [["Funnel", T0 + 2000, pageUrl("3".repeat(64))], ["Sources", T0 + 1500, pageUrl("4".repeat(64))]].sort((a, b) => a[1] - b[1]));
+    assert.equal(got[0].id, other.row.id);
+    assert.equal(got[1].id, again.row.id);
+    // a later run's page of the same title replaces these as the latest; this run still shows its own numbers
+    page({ sourceKey: "p:7", versionKey: "deliver:envie:page:funnel", title: "Funnel", sessionId: "ses_next", createdAt: T0 + 7 * DAY });
+    assert.equal(fx.book.rowOf(again.row.id).ready, false);
+    assert.deepEqual(book.pagesOfRun({ project: "envie", sessionId: "ses_run", jobId: null, from: T0, to: T0 + 60_000 }).map((p) => p.title), ["Funnel"]);
+    // nothing to match on, or a malformed ask: nothing
+    assert.deepEqual(book.pagesOfRun({ project: "envie", sessionId: null, jobId: null, from: T0, to: T0 + 60_000 }), []);
+    assert.deepEqual(book.pagesOfRun({ project: "../x", sessionId: "ses_run", from: T0, to: T0 + 1 }), []);
+    assert.deepEqual(book.pagesOfRun({ project: "envie", sessionId: "ses_run", from: NaN, to: T0 }), []);
+    assert.ok(before.created && first.created);
+    // at most `limit` pages
+    assert.equal(book.pagesOfRun({ project: "envie", sessionId: "ses_run", jobId: "job_run", from: T0, to: T0 + 60_000, limit: 1 }).length, 1);
+  } finally { fx.close(); }
+});
