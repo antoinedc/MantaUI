@@ -578,6 +578,13 @@ describe("pinned feedback in the page panel", () => {
       expect(sec(/Earlier notes/).textContent).toContain("Too generic.");
     });
 
+    it("every row names its number for a screen reader (\"Note 3\", \"Spot 4\"), not a bare digit, and its marker's number is not read twice", async () => {
+      await afterV4();
+      expect(byText(notesList(), /Waiting for your note · steps/)!.textContent).toMatch(/^Spot 4\. Waiting for your note/);
+      expect(byText(notesList(), /Draft on v3\./)!.textContent).toMatch(/^Note 3\. Free pin/);
+      expect(notesList().querySelector(".wm-pn-n [aria-hidden='true']")).not.toBeNull();
+    });
+
     it("a note that a newer version answers is RESOLVED: a green check on its spot (told to the frame) and under Earlier notes, which can be hidden", async () => {
       await afterV4();
       expect(lastPins().marks.find((m) => m.key === "note:1")).toMatchObject({ state: "resolved", fresh: false, label: "Note 1, resolved" });

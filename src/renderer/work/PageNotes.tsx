@@ -10,7 +10,7 @@ import { MicButton, RecordingRow } from "../ComposerParts";
 import { useLiteVoice } from "../hooks/useLiteVoice";
 import type { PageFrameHandle } from "./PageFrame";
 import type { NoteVoice, PageNote } from "./pageNotesStore";
-import { noteState, shortPath, type Groups, type Spot } from "./pageNotesView";
+import { noteState, type Groups, type Spot } from "./pageNotesView";
 import type { Edit } from "./usePagePins";
 
 export const hasPopover = (): boolean => typeof HTMLElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "popover");
@@ -29,11 +29,14 @@ const NOTE_W = 300;
 /** "Marked spot · headline" or "Free pin · near “Skip for now”". */
 export const spotTitle = (anchor: { id?: string; text: string }): string => (anchor.id !== undefined ? `Marked spot · ${anchor.id}` : anchor.text ? `Free pin · near “${anchor.text.length > 36 ? `${anchor.text.slice(0, 36)}…` : anchor.text}”` : "Free pin");
 
-/** The number on a marker, in its state's colour: hollow for a spot that waits, a check once resolved. */
+/** The number on a marker, in its state's colour: hollow for a spot that waits, a check once resolved. A screen reader hears "Note 3" or "Spot 2", not a bare digit. */
 function Badge({ n, tone }: { n: number; tone: "ask" | "draft" | "sent" | "resolved" | "unplaced" }) {
   return (
-    <span className="wm-pn-n" data-tone={tone} aria-hidden="true">
-      {tone === "resolved" ? <Check size={12} strokeWidth={3} /> : n}
+    <span className="wm-pn-n" data-tone={tone}>
+      <span className="sr-only">
+        {tone === "ask" ? "Spot" : "Note"} {n}.{" "}
+      </span>
+      <span aria-hidden="true">{tone === "resolved" ? <Check size={12} strokeWidth={3} /> : n}</span>
     </span>
   );
 }
@@ -296,7 +299,7 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
         <>
           {edit.note?.text.trim() && <p className="wm-pnote-words">{edit.note.text.trim()}</p>}
           <VoiceChip voices={voices} />
-          <p className="wm-pnote-meta">Sent on v{edit.note?.sent?.version}. {edit.anchor.path ? shortPath(edit.anchor.path, 2) : ""}</p>
+          <p className="wm-pnote-meta">Sent on v{edit.note?.sent?.version}.</p>
         </>
       ) : (
         <>
