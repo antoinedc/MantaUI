@@ -480,7 +480,7 @@ async function sidebarScrollbar(scheme) {
   const target = await ctx.js(`(() => {
     const s = document.querySelector(${JSON.stringify(sel)}), sb = s.getBoundingClientRect();
     const row = [...s.querySelectorAll("button")].find((b) => { const r = b.getBoundingClientRect(); return r.top + r.height / 2 > sb.bottom - 14; });
-    if (!row) return { missing: true, ids: [...document.querySelectorAll("[data-message-id]")].map((e) => e.getAttribute("data-message-id")).slice(0, 6), scrollTop: document.querySelector("[data-chrome-scroll]").scrollTop, palette: !!document.querySelector(".manta-palette-overlay") };
+    if (!row) return null;
     const r = row.getBoundingClientRect();
     s.scrollTop += r.top + r.height / 2 - (sb.bottom - 14);
     return true;
@@ -1454,7 +1454,7 @@ async function jumpBehindComposer(scheme) {
   const g = await ctx.js(`(() => {
     const row = document.querySelector('[data-message-id="wg_u3"]');
     const bar = document.querySelector('[data-testid="wm-project-bar"]').getBoundingClientRect(), dock = document.querySelector(".wm-chat-dock").getBoundingClientRect();
-    if (!row) return null;
+    if (!row) return { missing: true, ids: [...document.querySelectorAll("[data-message-id]")].map((e) => e.getAttribute("data-message-id")).slice(0, 6), scrollTop: document.querySelector("[data-chrome-scroll]").scrollTop, palette: !!document.querySelector(".manta-palette-overlay") };
     const r = row.getBoundingClientRect();
     return { top: r.top, bottom: r.bottom, barBottom: bar.bottom, dockTop: dock.top, centreError: (r.top + r.bottom) / 2 - (bar.bottom + dock.top) / 2 };
   })()`);
