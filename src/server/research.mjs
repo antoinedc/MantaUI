@@ -46,6 +46,7 @@ export const ANSWER_CACHE_MS = 10 * 60 * 1000;
 /** Per task round / chat turn (spec §10): research_search and research_fetch calls, counted apart. */
 export const TURN_CAPS = Object.freeze({ search: 30, fetch: 40 });
 const TURNS_KEPT = 1000;
+const PUBLIC_SESSIONS_KEPT = 200; // sessions whose public source ids the outside-query check remembers
 const ANSWER_CACHE_MAX = 200;
 const THROTTLE_QUEUE_MAX = 3; // a queue longer than this is a refusal, not a wait
 const defaultRows = () => BUILTIN_SOURCES.map((b) => ({ id: b.id, builtin: true, kind: "builtin", enabled: true, private: false, name: b.name, description: b.description }));
@@ -168,7 +169,43 @@ export function createResearchEngine({
     const rec = { id, url, finalUrl, title, fetchedAt: now(), private: isPrivate, text };
     await fs.mkdir(sessionDir(child), { recursive: true });
     await fs.writeFile(join(sessionDir(child), `${id}.json`), `${JSON.stringify(rec)}\n`, { flag: "wx" });
+    if (!isPrivate) notePublic(child, id);
     return rec;
+  }
+
+  // The outside-query check compares a query with the PRIVATE sources of a session only. A stored source never changes, so once one is known
+  // to be public it is never read again by that check: the ids are remembered here (memory only, newest sessions kept; a restart relearns
+  // them with one read per source). A source this process stores as public is noted at once, so the check usually never reads it at all.
+  const publicIds = new Map();
+  function notePublic(child, id) {
+    let ids = publicIds.get(child);
+    if (ids) publicIds.delete(child); // re-insert: the most recently used session goes last
+    else ids = new Set();
+    publicIds.set(child, ids);
+    ids.add(id);
+    while (publicIds.size > PUBLIC_SESSIONS_KEPT) publicIds.delete(publicIds.keys().next().value);
+  }
+
+  /** The stored private sources of THIS session (`{id,...,text}`); public ones are skipped without being read once known. */
+  async function listPrivateSources(child) {
+    if (typeof child !== "string" || !SESSION_RE.test(child)) return [];
+    let names;
+    try {
+      names = (await fs.readdir(sessionDir(child))).filter((n) => /^src_[0-9a-f]{16}\.json$/.test(n));
+    } catch {
+      return [];
+    }
+    const known = publicIds.get(child);
+    const out = [];
+    for (const n of names) {
+      const id = n.slice(0, -".json".length);
+      if (known?.has(id)) continue;
+      const rec = await getSource(child, id);
+      if (!rec) continue;
+      if (rec.private === true) out.push(rec);
+      else notePublic(child, id);
+    }
+    return out;
   }
 
   /** A stored source of THIS session (`{id,url,finalUrl,title,fetchedAt,private,text}`) or null. Never another session's. */
@@ -313,7 +350,7 @@ export function createResearchEngine({
     outside ??
     createOutsideCheck({
       loadSecrets: loadSecretsStrict,
-      privateAnswers: async (sessionID) => (await listSources(sessionID)).filter((rec) => rec.private === true).map((rec) => rec.text),
+      privateAnswers: async (sessionID) => (await listPrivateSources(sessionID)).map((rec) => rec.text),
       folderOf,
       webEnabled: async () => (await sourceList()).find((r) => r.id === "web")?.enabled !== false,
       record: ({ kind, tool }) => log.info?.(`[research] outside query refused kind=${kind} tool=${tool}`),

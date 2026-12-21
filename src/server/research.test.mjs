@@ -1281,6 +1281,42 @@ test("AC-2.8: the check also sees the task's folder and 6+ words copied from a p
   }
 });
 
+test("#216: the verbatim test reads only private sources — a public source is never re-read on later checks, whether this process stored it or an earlier one did", async () => {
+  const { default: fsp } = await import("node:fs/promises");
+  const reads = [];
+  const countingFs = { ...fsp, readFile: async (p, ...rest) => (reads.push(String(p)), fsp.readFile(p, ...rest)) };
+  const f = await fixture({
+    extras: [{ id: "bookface", name: "BF", description: "d", command: ["yc", "{query}"], private: true }],
+    exec: async () => ({ stdout: "Halvorsen Freight signed a forty million dollar deal for the Kestrel queue rewrite" }),
+    routes: { "*": reply(200, { "content-type": "text/plain" }, "a public page") },
+    engineExtra: { fs: countingFs },
+  });
+  const longQuery = "signed a forty million dollar deal for the Kestrel";
+  const srcReads = () => reads.filter((p) => /src_[0-9a-f]{16}\.json$/.test(p));
+  try {
+    await withProgram(f, "yc");
+    for (const n of [1, 2, 3]) assert.equal((await f.engine.fetch(call({ url: `https://example.com/page${n}` }))).ok, true);
+    assert.equal((await f.engine.search(call({ source: "bookface", query: "what did we sign" }))).ok, true);
+    const storedIds = (await readdir(join(f.root, "ses_child"))).filter((n) => n.startsWith("src_"));
+    assert.equal(storedIds.length, 4);
+    reads.length = 0;
+    const refused = await f.engine.outsideCheck({ sessionID: "ses_child", tool: "websearch", input: { query: longQuery } });
+    assert.deepEqual(refused, { ok: false, error: OUTSIDE }, "the private answer is still compared against");
+    assert.equal(srcReads().length, 1, `only the private source is read, got ${srcReads().join(", ")}`);
+
+    // a later process (a restart): it reads each public source once to learn it is public, then never again
+    const g = createResearchEngine({ bind: async (b) => ({ childSessionID: b.sessionID, architect: true }), root: f.root, fs: countingFs, hop: async () => reply(200, {}, ""), loadSecretsStrict: async () => [], log: { warn: () => {} } });
+    reads.length = 0;
+    assert.deepEqual(await g.outsideCheck({ sessionID: "ses_child", tool: "websearch", input: { query: longQuery } }), { ok: false, error: OUTSIDE });
+    assert.equal(srcReads().length, 4, "first check after a restart classifies every stored source");
+    reads.length = 0;
+    assert.deepEqual(await g.outsideCheck({ sessionID: "ses_child", tool: "websearch", input: { query: longQuery } }), { ok: false, error: OUTSIDE });
+    assert.equal(srcReads().length, 1, "then only the private source");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("AC-2.9b: when the check can't be made the call is refused and nothing is sent", async () => {
   const f = await fixture({ secrets: "throw", routes: { "*": json({ hits: [] }) } });
   try {
