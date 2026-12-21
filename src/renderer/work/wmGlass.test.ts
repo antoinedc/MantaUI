@@ -135,6 +135,11 @@ describe("the content scrolls under the bars", () => {
     expect(decl(rule(":root .manta-transcript"), "scroll-padding-block")).toBe("calc(var(--wm-h) + 24px) calc(var(--wm-dock-h, 0px) + 24px)");
   });
 
+  it("under a project's bar, the conversation's top is only padding and takes no press (it would lie over the bar's controls: later in the DOM, the same z-index)", () => {
+    expect(decl(rule(":root [data-under-bar] .wm-chat-top"), "pointer-events")).toBe("none");
+    expect(decl(rule(":root [data-under-bar] .wm-chat-top > *"), "pointer-events")).toBe("auto");
+  });
+
   it("the transcript's first and last message are clear of the bar and the composer at the ends: the header and footer carry their heights as padding", () => {
     const t = read("Transcript.tsx");
     expect(t).toContain('paddingTop: "calc(var(--wm-h, 0px) + var(--sp-6))"');

@@ -53,6 +53,9 @@
 :root .wm-chat-body { position: absolute; inset: 0; }
 /* (under a project's bar the header draws nothing here, but the one-line offer to connect GitHub and a routine's run bar still sit under that bar: --wm-under keeps them below it) */
 :root .wm-chat-top { position: relative; z-index: 5; flex: none; margin-right: var(--wm-sbw); padding-top: var(--wm-under, 0px); }
+/* ...and that padding is not a surface: the project's bar (z-index 5, earlier in the DOM) is under it otherwise, and takes no press. Only what sits in it takes one. */
+:root [data-under-bar] .wm-chat-top { pointer-events: none; }
+:root [data-under-bar] .wm-chat-top > * { pointer-events: auto; }
 :root .wm-chat-dock { position: relative; z-index: 5; flex: none; margin-top: auto; margin-right: var(--wm-sbw); }
 :root .manta-transcript {
   scroll-padding-block: calc(var(--wm-h) + 24px) calc(var(--wm-dock-h, 0px) + 24px);
