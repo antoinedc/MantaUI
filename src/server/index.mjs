@@ -374,6 +374,8 @@ import { registerWithGateway, publicBaseUrl, loadAuthFile, DEFAULT_AUTH_PATH } f
 import { readServerVersion, opencodeInfo, writeVersionResponse } from "./version.mjs";
 import { handleAuthRevoke } from "./authRevokeRoute.mjs";
 import { createUpgradeV2, createDefaultDeps as createUpgradeDeps, createUpgradeRoutes } from "./upgradeV2.mjs";
+import { createHistoryShrink } from "./historyShrink.mjs";
+import { createHistoryShrinkIo } from "./historyShrinkIo.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(__dirname, "..", "..");
@@ -6428,6 +6430,34 @@ const handleRequest = async (req, res) => {
 // MODE (see the gate right after the auth gate in handleRequest). Pausing background work = stopping
 // the three pollers that start turns / jobs on their own; resuming re-creates them.
 const upgradePausable = { schedule: stopSchedulePoller, routines: stopRoutinesPoller, sweeper: stopDelegateSweeper, activity: stopDelegateActivityPoller, reconciler: () => stopDelegateReconciler?.(), handoff: pauseHandoffMaintenance };
+// Pause / resume of the pollers that start work on their own: the upgrade stops them for its whole run, the history-file rebuild (below)
+// for the minutes opencode is down.
+const backgroundWork = {
+  pauseBackground: async () => {
+    for (const k of Object.keys(upgradePausable)) {
+      try { upgradePausable[k]?.(); } catch { /* already stopped */ }
+      upgradePausable[k] = null;
+    }
+  },
+  resumeBackground: async () => {
+    if (upgradePausable.schedule) return; // never ran a pause, or already resumed
+    upgradePausable.schedule = startSchedulePoller(
+      {
+        sendPrompt: (args) => promptDelivery.deliver(args),
+        fireNotify: (args) => push.fireNotify(args),
+        publish: (evt) => bus.publish(evt),
+      },
+      { intervalMs: 30000 },
+    ).stop;
+    upgradePausable.routines = startRoutinesPoller(routinesEngine).stop;
+    upgradePausable.sweeper = delegateEngine.startSweeper().stop;
+    upgradePausable.activity = delegateEngine.startActivityPoller().stop;
+    stopDelegateReconciler = delegateEngine.startActiveSessionReconciler().stop;
+    upgradePausable.reconciler = () => stopDelegateReconciler?.();
+    resumeHandoffMaintenance();
+    upgradePausable.handoff = pauseHandoffMaintenance;
+  },
+};
 const upgradeV2 = createUpgradeV2(
   createUpgradeDeps({
     mantaHome: PROJECT_ROOT,
@@ -6435,38 +6465,36 @@ const upgradeV2 = createUpgradeV2(
     resolveVerifyModel: () => resolveModelForClass("upgrade-verify", { configGet: () => local.configGet() }),
     publish: (evt) => bus.publish(evt),
     notify: (args) => push.fireNotify(args),
-    services: {
-      pauseBackground: async () => {
-        for (const k of Object.keys(upgradePausable)) {
-          try { upgradePausable[k]?.(); } catch { /* already stopped */ }
-          upgradePausable[k] = null;
-        }
-      },
-      resumeBackground: async () => {
-        if (upgradePausable.schedule) return; // never ran a pause, or already resumed
-        upgradePausable.schedule = startSchedulePoller(
-          {
-            sendPrompt: (args) => promptDelivery.deliver(args),
-            fireNotify: (args) => push.fireNotify(args),
-            publish: (evt) => bus.publish(evt),
-          },
-          { intervalMs: 30000 },
-        ).stop;
-        upgradePausable.routines = startRoutinesPoller(routinesEngine).stop;
-        upgradePausable.sweeper = delegateEngine.startSweeper().stop;
-        upgradePausable.activity = delegateEngine.startActivityPoller().stop;
-        stopDelegateReconciler = delegateEngine.startActiveSessionReconciler().stop;
-        upgradePausable.reconciler = () => stopDelegateReconciler?.();
-        resumeHandoffMaintenance();
-        upgradePausable.handoff = pauseHandoffMaintenance;
-      },
-    },
+    services: backgroundWork,
   }),
 );
 const upgradeRoutes = createUpgradeRoutes(upgradeV2);
 // Resume an interrupted upgrade, or start one when this release finds a V1 history DB to migrate.
 // Never blocks startup and never throws into it.
 upgradeV2.boot().catch((e) => console.warn("[upgrade] boot hook failed:", e?.message ?? e));
+
+// One-time rebuild of the conversation history file once enough of it is free space (src/server/historyShrink.mjs; spec
+// docs/superpowers/specs/2026-12-21-history-file-one-time-shrink.md). At night, with nothing running. A restart mid-rebuild is finished or
+// undone by boot() before the nightly check starts. No setting, no route: clients only see the fixed sentence while opencode is down.
+const historyShrink = createHistoryShrink({
+  ...createHistoryShrinkIo({}),
+  background: backgroundWork,
+  // why work is running right now, or null: a turn (a pending question holds its turn), a task or a prompt waiting for a busy conversation
+  busy: async () => {
+    if (upgradeV2.isUpgradeMode()) return "an upgrade is running";
+    const turns = (await oc.listActiveSessionIds()).length;
+    if (turns > 0) return `${turns} turn${turns === 1 ? "" : "s"} running`;
+    const tasks = liveJobIds(await delegateEngine.loadRecordsStrict()).size;
+    if (tasks > 0) return `${tasks} background task${tasks === 1 ? "" : "s"} running or queued`;
+    const queued = promptDelivery.queuedCount();
+    if (queued > 0) return `${queued} prompt${queued === 1 ? "" : "s"} waiting`;
+    return null;
+  },
+});
+historyShrink
+  .boot()
+  .then(() => startPoller(() => historyShrink.check(), { intervalMs: 10 * 60_000, label: "history-shrink", immediate: false }))
+  .catch((e) => console.warn("[history-shrink] start failed:", e?.message ?? e));
 
 // The stop is graceful (drain.mjs): the listeners below are registered with the drain, and every request goes through its wrapper.
 httpDrain = createDrain({ wsClients: () => wss.clients });
