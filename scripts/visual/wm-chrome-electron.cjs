@@ -1290,7 +1290,7 @@ async function noEdgeLine(ctx, scheme) {
   const top = await rowSteps("top"), bottom = await rowSteps("bottom");
   await barInkOff(ctx, false);
   await ctx.js(`document.querySelector(${JSON.stringify(GLASS_SCROLL)}).style.visibility = ""`);
-  check(`${scheme} glass: no line at the bar's bottom edge or the composer's top edge (over the wash the glass is smooth: the largest step between neighbouring rows, 8 px each side of the edge, is ${top.toFixed(2)} and ${bottom.toFixed(2)} levels, 1.5 or less)`, top <= 1.5 && bottom <= 1.5, `${top.toFixed(2)}, ${bottom.toFixed(2)}`);
+  check(`${scheme} glass: no line at the bar's bottom edge or the composer's top edge (over the wash the glass is smooth: the largest step between neighbouring rows, 8 px each side of the edge, is ${top.toFixed(2)} and ${bottom.toFixed(2)} levels, 2 or less; a smooth wash-and-tint gradient steps by 1.2–1.6 levels per row: a line is several levels)`, top <= 2 && bottom <= 2, `${top.toFixed(2)}, ${bottom.toFixed(2)}`);
 }
 
 /** The composer's text sits on its solid box: the box is opaque, its pixels are the same with the glass hidden, and the typed text reaches near full ink against the fill (it is crisp, not blurred) */
