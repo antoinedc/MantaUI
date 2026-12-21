@@ -58,7 +58,7 @@ neither can itself go quiet:
 |---|---|---|
 | `scripts/multica-unblock.mjs` (in `multica-close-on-merge.yml`) | hourly + after every merge | a `blocked` issue whose named blockers are all `done` → `todo` |
 | `scripts/multica-unstick.mjs` (`multica-unstick.yml`) | every 15 min (throttled — see below), plus on every PR opened / marked ready | an agent-assigned `todo`/`in_progress`/`in_review` issue with nothing in flight and a terminal (or missing) run → re-dispatched to whoever owes the next move |
-| `scripts/agent-branch-pr.mjs` (`agent-branch-pr.yml`) | on every push to `agent/**` or `multica/**` | a pushed agent branch with no pull request → one is opened for it |
+| `scripts/agent-branch-pr.mjs` (`agent-branch-pr.yml`) | after every push to `agent/**` or `multica/**` (via `agent-branch-pr-signal.yml` → `workflow_run`) | a pushed agent branch with no pull request → one is opened for it |
 
 The two are complementary and never act on the same issue: unblock owns
 `blocked` and changes STATUS (plus the one assignment `next_owner` declares —
@@ -134,6 +134,21 @@ there, leaving a green PR stuck as a draft). Two constraints on it:
   forward; for an older branch use
   `gh workflow run agent-branch-pr.yml -f branch=<branch>`, which runs `main`'s
   copy. Applies to any branch-triggered workflow added here.
+- **The token never meets branch code (item #120).** The same fact means a
+  push-triggered job runs whatever the pusher wrote, so the push only fires
+  `agent-branch-pr-signal.yml` (no secret, no checkout, no permissions) and
+  `agent-branch-pr.yml` runs from its completion (`workflow_run`, always loaded
+  from the default branch) and checks out the default branch explicitly. The
+  branch name reaches the shell only through `env`. Do not move the token or the
+  script back under `on: push`; `scripts/agent-branch-pr-workflow.test.mjs`
+  fails if you do.
+- **The token lives in an Environment limited to `main` (item #129).** A repo
+  secret is readable by any workflow file pushed to any branch (including a
+  pre-#120 copy of this workflow), so the job names `environment: bundle-push`.
+  The code half is done; the repository half is the OWNER's and is listed, in
+  order, in the header of `agent-branch-pr.yml` (restrict the Environment to
+  `main`, add the secret to it, then delete the repo-level secret). Until the
+  repo-level secret is deleted the exposure is NOT closed.
 
 **The 15-minute schedule is fiction — assume hours.** GitHub throttles cron
 hard: ticks 58-202 minutes apart on 2026-08-01, and a 66-minute gap on
