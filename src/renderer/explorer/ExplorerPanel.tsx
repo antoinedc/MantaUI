@@ -6,9 +6,13 @@
 //     the other visited chats keep their transcript Panel only.
 //   - ExplorerPanel: top bar, tree toggle / handle, quick open, history, the
 //     Expanded rail; the tree and the viewer are the other tracks' components.
+//     On a project's File explorer tab the top bar is the project's own (the
+//     window's ONE bar, work/wmBarSlots.tsx): the folder's name and the four
+//     buttons are drawn into it and the panel has none of its own.
 // State lives in explorerStore.ts; this file is chrome + keyboard wiring.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Group, Panel, Separator, useGroupRef, usePanelRef } from "react-resizable-panels";
 import { Folder, ListTree, Maximize2, Minimize2, Search, X } from "lucide-react";
 import { IconButton } from "../IconButton";
@@ -21,6 +25,7 @@ import { ExplorerViewer } from "./ExplorerViewer";
 import { ExplorerTree } from "./ExplorerTree";
 import { ExplorerQuickOpen } from "./ExplorerQuickOpen";
 import { useFileGeneration } from "./fileChanges";
+import { useWmBarHost, useWmBarSlots } from "../work/wmBarSlots";
 import type { ExplorerOwner, OpenFileRequest } from "./types";
 import {
   EXPLORER_DEFAULT_RATIO,
@@ -347,6 +352,9 @@ export function ExplorerPanel({
   const onOpen = useCallback((req: OpenFileRequest) => openFile(req), []);
 
   const rootName = basename(root);
+  // On a project's File explorer tab the project's bar is this panel's top bar (nothing is drawn here until its slots are mounted).
+  const inBar = useWmBarHost()?.tab === "files";
+  const barSlots = useWmBarSlots("files");
   const narrow = st.narrow;
   const expandLabel = expanded ? (narrow ? "Back to transcript" : "Restore split") : "Expand";
   const expandTitle = expanded
@@ -354,6 +362,43 @@ export function ExplorerPanel({
       ? "Back to transcript (Esc)"
       : "Restore split (Esc)"
     : `Expand (${KEYS.expand})`;
+
+  // The tree toggle and the three buttons at the right of the top bar: the same buttons in the panel's own bar and in the project's.
+  const treeToggle = (
+    <IconButton
+      icon={<ListTree className={st.layout.treeOpen ? "text-[var(--accent-tx)]" : undefined} />}
+      label={st.layout.treeOpen ? "Hide file tree" : "Show file tree"}
+      title={
+        treeDisabled
+          ? TREE_TOO_NARROW_REASON
+          : `${st.layout.treeOpen ? "Hide file tree" : "Show file tree"} (${KEYS.tree})`
+      }
+      disabled={treeDisabled}
+      onClick={() => setTreeOpen(sessionId, !st.layout.treeOpen)}
+    />
+  );
+  const actions = (
+    <>
+      <IconButton
+        icon={<Search />}
+        label="Quick open"
+        title={`Quick open (${KEYS.quick})`}
+        onClick={() => setQuickOpen(true)}
+      />
+      <IconButton
+        icon={expanded ? <Minimize2 /> : <Maximize2 />}
+        label={expandLabel}
+        title={expandTitle}
+        onClick={() => toggleExpanded(sessionId)}
+      />
+      <IconButton
+        icon={<X />}
+        label="Close file explorer"
+        title={`Close (${KEYS.toggle})`}
+        onClick={() => setRightPanel(sessionId, "none")}
+      />
+    </>
+  );
 
   return (
     <section
@@ -379,50 +424,46 @@ export function ExplorerPanel({
         </button>
       )}
       <div ref={colRef} className="flex min-w-0 flex-1 flex-col">
-        <div
-          className="manta-explorer-top titlebar-drag flex h-11 shrink-0 items-center gap-1 border-b border-border px-2"
-          style={expanded ? { paddingLeft: "max(var(--sp-2), calc(var(--pane-inset-x, 0px) - 44px))" } : undefined}
-        >
-          {expanded && <SidebarRevealButton />}
-          <span className="titlebar-no-drag inline-flex">
-            <IconButton
-              icon={<ListTree className={st.layout.treeOpen ? "text-[var(--accent-tx)]" : undefined} />}
-              label={st.layout.treeOpen ? "Hide file tree" : "Show file tree"}
-              title={
-                treeDisabled
-                  ? TREE_TOO_NARROW_REASON
-                  : `${st.layout.treeOpen ? "Hide file tree" : "Show file tree"} (${KEYS.tree})`
-              }
-              disabled={treeDisabled}
-              onClick={() => setTreeOpen(sessionId, !st.layout.treeOpen)}
-            />
-          </span>
-          <span className="flex min-w-0 flex-1 items-center gap-2 text-label font-semibold text-text" title={root}>
-            <Folder size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
-            <span className="truncate">{rootName}</span>
-          </span>
-          <span className="titlebar-no-drag flex items-center gap-1">
-            <IconButton
-              icon={<Search />}
-              label="Quick open"
-              title={`Quick open (${KEYS.quick})`}
-              onClick={() => setQuickOpen(true)}
-            />
-            <IconButton
-              icon={expanded ? <Minimize2 /> : <Maximize2 />}
-              label={expandLabel}
-              title={expandTitle}
-              onClick={() => toggleExpanded(sessionId)}
-            />
-            <IconButton
-              icon={<X />}
-              label="Close file explorer"
-              title={`Close (${KEYS.toggle})`}
-              onClick={() => setRightPanel(sessionId, "none")}
-            />
-          </span>
-          <div className="titlebar-inset-right" />
-        </div>
+        {inBar ? (
+          barSlots && (
+            <>
+              {createPortal(
+                <>
+                  <span className="wm-bar-sep" aria-hidden="true">
+                    /
+                  </span>
+                  <span className="wm-bar-title" title={root}>
+                    <Folder size={14} aria-hidden="true" className="wm-bar-ico" />
+                    {rootName}
+                  </span>
+                </>,
+                barSlots.lead,
+              )}
+              {createPortal(
+                // the bar reaches the window's right edge here: the caption buttons' strip (Windows) is kept clear
+                <div className="wm-bar-controls" style={{ marginRight: "var(--titlebar-inset-right, 0px)" }}>
+                  {treeToggle}
+                  {actions}
+                </div>,
+                barSlots.controls,
+              )}
+            </>
+          )
+        ) : (
+          <div
+            className="manta-explorer-top titlebar-drag flex h-11 shrink-0 items-center gap-1 border-b border-border px-2"
+            style={expanded ? { paddingLeft: "max(var(--sp-2), calc(var(--pane-inset-x, 0px) - 44px))" } : undefined}
+          >
+            {expanded && <SidebarRevealButton />}
+            <span className="titlebar-no-drag inline-flex">{treeToggle}</span>
+            <span className="flex min-w-0 flex-1 items-center gap-2 text-label font-semibold text-text" title={root}>
+              <Folder size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
+              <span className="truncate">{rootName}</span>
+            </span>
+            <span className="titlebar-no-drag flex items-center gap-1">{actions}</span>
+            <div className="titlebar-inset-right" />
+          </div>
+        )}
         <div className="flex min-h-0 flex-1">
           {treeVisible && (
             <>
