@@ -129,7 +129,7 @@ app.whenReady().then(async () => {
     const inFrameCentre = async (id, sel) => {
       const f = frameFor(id);
       const r = await f.executeJavaScript(`(() => { const b = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
-      const off = await js(`(() => { const fr = [...document.querySelectorAll("iframe")].find((i) => i.src.includes(${JSON.stringify(id)})); fr.scrollIntoView({ block: "center" }); const b = fr.getBoundingClientRect(); return { x: b.left, y: b.top }; })()`);
+      const off = await js(`(() => { const fr = [...document.querySelectorAll("iframe")].find((i) => i.src.includes(${JSON.stringify(id)})); fr.scrollIntoView({ block: "start" }); let p = fr.parentElement; while (p && p.scrollHeight <= p.clientHeight + 1) p = p.parentElement; if (p) p.scrollTop -= 260; const b = fr.getBoundingClientRect(); return { x: b.left, y: b.top }; })()`);
       return { x: Math.round(off.x + r.x), y: Math.round(off.y + r.y) };
     };
     const forge = async (id, url) => frameFor(id).executeJavaScript(`parent.postMessage({ open: ${JSON.stringify(url)} }, "*")`, true).then(() => sleep(500));
@@ -155,7 +155,7 @@ app.whenReady().then(async () => {
     await until(`!!document.querySelector('[data-testid="wm-rail-project"][data-slug="envie"]')`, "the rail's Envie");
     info(`${scheme}: Chromium ${await js("navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]")}`);
     await js(`document.querySelector('[data-testid="wm-rail-project"][data-slug="envie"]').click()`);
-    await until(`!!document.querySelector('[data-screen="wm-project"]')`, "the project page");
+    await until(`!!document.querySelector('[data-testid="wm-project-bar"]')`, "the project page");
     await js(`[...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((b) => /Conversation/.test(b.textContent)).click()`);
     await until(`document.querySelectorAll('section.wm-inl').length === 2`, "both snippets are in the transcript (found in the transcript by the box's own view)");
     await until(`document.querySelectorAll('section.wm-inl[data-state="ready"]').length === 2`, "both frames reported a height", 15000);
