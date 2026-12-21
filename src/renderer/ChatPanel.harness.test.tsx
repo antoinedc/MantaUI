@@ -703,11 +703,12 @@ describe("ChatPanel turn footer after a live turn", () => {
 
   // The box's REAL end-of-turn order: `running:false` first, then `turnComplete{running:false}` (a failed turn adds a
   // `sessionError` before both). One turn end is ONE full refetch — the debounce cannot merge two calls 400 ms apart.
+  const endFrames = (bus: MockEventBus) => {
+    act(() => bus.emitStream({ sub: "running", sessionId: "ses_test", payload: { running: false } }));
+    act(() => bus.emitStream({ sub: "turnComplete", sessionId: "ses_test", payload: { complete: true, running: false } }));
+  };
   it("the box's real pair (running:false, then turnComplete) refetches EXACTLY once", async () => {
-    const calls = await runTurn((bus) => {
-      act(() => bus.emitStream({ sub: "running", sessionId: "ses_test", payload: { running: false } }));
-      act(() => bus.emitStream({ sub: "turnComplete", sessionId: "ses_test", payload: { complete: true, running: false } }));
-    });
+    const calls = await runTurn((bus) => endFrames(bus));
     expect(calls.length).toBe(2); // the mount fetch + ONE refetch
     expect(calls[1][1]).toMatchObject({ view: true });
     expect(h!.text()).toMatch(FOOTER_5S);
@@ -716,8 +717,7 @@ describe("ChatPanel turn footer after a live turn", () => {
   it("a failed turn's real order (sessionError, running:false, turnComplete) refetches EXACTLY once", async () => {
     const calls = await runTurn((bus) => {
       act(() => bus.emitStream({ sub: "sessionError", sessionId: "ses_test", payload: { message: "boom", name: "UnknownError" } }));
-      act(() => bus.emitStream({ sub: "running", sessionId: "ses_test", payload: { running: false } }));
-      act(() => bus.emitStream({ sub: "turnComplete", sessionId: "ses_test", payload: { complete: true, running: false } }));
+      endFrames(bus);
     });
     expect(calls.length).toBe(2);
   });
