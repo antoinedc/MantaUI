@@ -16,9 +16,9 @@
 
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MOCKUP_R9, OUT_DIR, main, reporter, shootPage, withBrowser, appUrl, APP_READY, checksPage } from "./wmPairs.mjs";
+import { MOCKUP_R9, OUT_DIR, main, openRoutinesList, resultReporter, shootPage, withBrowser, appUrl, APP_READY, checksPage } from "./wmPairs.mjs";
 
-const report = reporter("wm-routines");
+const report = resultReporter("wm-routines");
 const { log, check } = report;
 const WIDE = { width: 1300, height: 1000 };
 const DEMO = "&wmschedules";
@@ -26,7 +26,7 @@ const SCREEN = '[data-screen="wm-schedules"]';
 
 const openRoutines = async (page) => {
   await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible", timeout: 30_000 });
-  await page.locator("nav.wm-side button", { hasText: /^Routines/ }).click();
+  await openRoutinesList(page);
   await page.waitForSelector(`${SCREEN} [data-testid="wm-schedule-row"]`, { state: "visible" });
   await page.mouse.move(0, 0);
 };
@@ -75,5 +75,5 @@ main("wm-routines", async () => {
       await browserChecks(browser, baseURL, scheme);
     }
   });
-  if (report.failures.length) throw new Error(`${report.failures.length} browser check(s) failed: ${report.failures.join("; ")}`);
+  report.finish();
 });

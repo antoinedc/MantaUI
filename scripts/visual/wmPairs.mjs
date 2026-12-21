@@ -160,6 +160,17 @@ export async function runSpecPairs({ prefix, mockup, specs, report, browserCheck
   if (report.failures.length) throw new Error(`${report.failures.length} browser check(s) failed: ${report.failures.join("; ")}`);
 }
 
+/** The sidebar's Routines row, pressed (behind the ≡ drawer at 390 px): the Routines list is open. */
+export async function openRoutinesList(page) {
+  const menu = page.locator('.wm-top [aria-label="Menu"]');
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.locator("dialog.wm-drawer[open] nav.wm-side button", { hasText: /^Routines/ }).click();
+  } else {
+    await page.locator("nav.wm-side button", { hasText: /^Routines/ }).click();
+  }
+}
+
 /** The entry point of a script: a failure is printed and exits 1. */
 export function main(prefix, fn) {
   fn().catch((e) => {

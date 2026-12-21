@@ -23,7 +23,7 @@
 
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { MOCKUP_R9, NARROW, OUT_DIR, main, reporter, shootPage, withBrowser, appUrl, APP_READY, checksPage } from "./wmPairs.mjs";
+import { MOCKUP_R9, NARROW, OUT_DIR, main, reporter, shootPage, withBrowser, appUrl, APP_READY, checksPage, openRoutinesList } from "./wmPairs.mjs";
 
 const report = reporter("wm-routine-report");
 const { log, check } = report;
@@ -34,13 +34,7 @@ const SCREEN = '[data-screen="wm-routine-report"]';
 /** Routines → Daily ronda pulse → the n-th run row (0 = the newest). */
 const openRun = (n) => async (page) => {
   await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible", timeout: 30_000 });
-  const menu = page.locator('.wm-top [aria-label="Menu"]');
-  if (await menu.isVisible()) {
-    await menu.click();
-    await page.locator("dialog.wm-drawer[open] nav.wm-side button", { hasText: /^Routines/ }).click();
-  } else {
-    await page.locator("nav.wm-side button", { hasText: /^Routines/ }).click();
-  }
+  await openRoutinesList(page);
   await page.locator('[data-testid="wm-schedule-row"]', { hasText: "Daily Ronda pulse" }).click();
   await page.locator('[data-testid="wm-schedule-run"]').nth(n).click();
   await page.waitForSelector(`${SCREEN} h1`, { state: "visible" });
