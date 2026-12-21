@@ -1430,6 +1430,7 @@ export const httpApi: Api = {
   workActivity: (input) => rpc("work:activity", input),
   workItem: (input) => rpc("work:item", input),
   workRunAgain: (input) => rpc("work:run-again", input),
+  workResume: (input) => rpc("work:resume", input),
   workDrop: (input) => rpc("work:drop", input),
   workLooked: (input) => rpc("work:looked", input),
   needsContext: (input) => rpc("needs:context", input),

@@ -111,8 +111,12 @@ export type ActivityRow = {
   actions?: FailureAction[];
 };
 
-/** What can be done about a failed task. (Reconnect, for a lost login, is a link to Settings the client decides from the reason; the box has nothing to do for it.) */
-export type FailureAction = "run-again" | "drop";
+/**
+ * What can be done about a failed task. `resume`: a task a conversation handed over picks its failed job up where it stopped (same session, worktree and branch), offered first and only while the
+ * job's session and working folder still exist and the run had started. `run-again`: a tracker task's run queued again, or a handed-over task's hand-off started again as a new run.
+ * (Reconnect, for a lost login, is a link to Settings the client decides from the reason; the box has nothing to do for it.)
+ */
+export type FailureAction = "resume" | "run-again" | "drop";
 
 /** `work:activity` input: a keyset page of the merged feed, a window of at most 7 days. */
 export type WorkActivityInput = { project: string; after?: number; before?: number; cursor?: string | null; limit?: number };

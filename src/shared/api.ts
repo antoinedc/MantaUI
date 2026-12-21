@@ -1611,8 +1611,13 @@ export interface Api {
   workActivity(input: WorkActivityInput): Promise<WorkActivity>;
   /** The task panel: `item` is an id, or a number (`#n` or n) with `project`. */
   workItem(input: { item: string | number; project?: string }): Promise<WorkItem>;
-  /** A failed task's "Run again": the box queues its run again (the failure clears once the new run exists). A refusal is a thrown sentence (a run is already queued or running, the task is closed, …). */
-  workRunAgain(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
+  /**
+   * A failed task's "Run again": the box queues its run again, or for a task a conversation handed over starts its hand-off again as a new run (the failure clears once the new run exists). `queued`: the box is
+   * full and the run waits for a slot. A refusal is a thrown sentence (a run is already queued or running, the task is closed, …).
+   */
+  workRunAgain(input: { item: string | number; project?: string }): Promise<{ ok: true; queued?: boolean }>;
+  /** A failed handed-over task's "Resume": the same job, session and branch pick up where they stopped, told they were interrupted (the failure clears once the new round exists). `queued` as for `workRunAgain`. A refusal is a thrown sentence. */
+  workResume(input: { item: string | number; project?: string }): Promise<{ ok: true; queued?: boolean }>;
   /** A failed task's "Drop": the box closes it as dropped ("Dropped after a failed run"). A refusal is a thrown sentence. */
   workDrop(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
   /** Write: the project's Overview has been on screen. Monotonic on the box. */

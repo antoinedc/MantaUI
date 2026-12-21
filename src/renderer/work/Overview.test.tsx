@@ -499,6 +499,11 @@ describe("Overview", () => {
       await press(qa("button").find((b) => /^Show all/.test(b.textContent ?? ""))!);
       await h!.flush();
     };
+    const openPanelWith = async (failure: WorkItem["failure"]) => {
+      await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure })) });
+      await press(rows("now")[0].querySelector("button")!);
+      await h!.flush();
+    };
     const buttonsOf = (row: HTMLElement) => [...row.querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].map((b) => b.textContent);
 
     it("a failed row whose failure stands shows its reason and the actions the box offers; one that doesn't stand, or any other row, shows none", async () => {
@@ -523,11 +528,25 @@ describe("Overview", () => {
       expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["#214 is queued to run again."]);
     });
 
+    it("a handed-over task's failed row offers Resume first; pressing it calls the box with the task and says it did", async () => {
+      const workResume = vi.fn(() => Promise.resolve({ ok: true }));
+      useStore.setState({ appToasts: [] });
+      await open({ workResume, workActivity: () => Promise.resolve({ rows: [failed({ text: "the run was cut off — opencode stopped before it finished", actions: ["resume", "run-again", "drop"] })], nextCursor: null }) });
+      await showAll();
+      const row = rows("earlier")[0];
+      expect([row.querySelector(".wm-s")!.textContent, buttonsOf(row)]).toEqual(["Cut off by a restart", ["Resume", "Run again", "Drop"]]);
+      await press([...row.querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")][0]);
+      expect(workResume).toHaveBeenCalledWith({ item: "itm_214", project: "envie" });
+      expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["#214 is picking up where it left off."]);
+    });
+
+    it("the task panel offers Resume first for a handed-over task whose job can be picked up", async () => {
+      await openPanelWith({ actions: ["resume", "run-again", "drop"], endReason: "the run was cut off — opencode stopped before it finished", at: ago(30) });
+      expect(buttonsOf(panel())).toEqual(["Resume", "Run again", "Drop"]);
+    });
+
     it("the task panel says why and offers the same actions; a task with no standing failure has none", async () => {
-      const failure: WorkItem["failure"] = { actions: ["run-again", "drop"], endReason: "time-limit", durationMs: 4 * 3_600_000, at: ago(30) };
-      await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure })) });
-      await press(rows("now")[0].querySelector("button")!);
-      await h!.flush();
+      await openPanelWith({ actions: ["run-again", "drop"], endReason: "time-limit", durationMs: 4 * 3_600_000, at: ago(30) });
       expect(panel().querySelector("[data-testid=wm-panel-failure] .wm-panel-fail-line")!.textContent).toBe("Ran out of time after 4 h");
       expect(buttonsOf(panel())).toEqual(["Run again", "Drop"]);
       act(() => panel().close());

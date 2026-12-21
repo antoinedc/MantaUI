@@ -5557,6 +5557,13 @@ async function restoreWorktree(job, deps) {
 // session's resource lock.
 async function rollbackContinuation(job, deps, { createdWindow = null, worktreeRestored = false } = {}) {
   const { load = loadJobs, save = saveJobs, publish } = deps;
+  if (job.requestTracking?.operationId) {
+    try {
+      deps.requestDelivery?.releaseRound?.(job.requestTracking.operationId); // the round never ran: the session's earlier attempt has it back
+    } catch (e) {
+      console.warn(`[delegate] couldn't release the request tracking of the undone round ${job.id}:`, e?.message ?? e);
+    }
+  }
   if (createdWindow) {
     await closeJobWindowLocked(
       { id: job.id, tmuxSession: createdWindow.tmuxSession, windowIndex: createdWindow.windowIndex, childSessionID: job.childSessionID },
@@ -5700,6 +5707,21 @@ function queuedRoundRefusal(jobs, stub) {
   return { ok: true, job: old };
 }
 
+/**
+ * Request tracking for a round of a finished task that was tracked: `{ requestTracking, inputHash }` of a NEW operation and attempt on the same request (the same session and worktree, a new job), or
+ * nothing when the task wasn't tracked or tracking can't carry this round (off, another request owns the session): the round then runs untracked. A failure here is logged, never refuses the round.
+ */
+function roundTrackingOf(old, round, deps) {
+  if (!old.requestTracking || !deps.requestDelivery?.reserveRound) return {};
+  try {
+    const reserved = deps.requestDelivery.reserveRound(old, { jobId: round.id, launchMessageId: round.launch?.messageId });
+    return reserved ? { requestTracking: reserved.requestTracking, inputHash: reserved.inputHash } : {};
+  } catch (e) {
+    console.warn(`[delegate] couldn't give the round of ${old.id} its own request tracking; it runs untracked:`, e?.message ?? e);
+    return {};
+  }
+}
+
 async function continueJobRecord(id, input, deps, { stub = null } = {}) {
   const { load: baseLoad = loadJobs, save = saveJobs, publish, now = () => Date.now() } = deps;
   const admit = typeof input?.admit === "function" ? input.admit : null;
@@ -5788,7 +5810,9 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, ...inherited } = old;
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w,
+        // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
+        requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
       const roundModel = namedModel ?? toDeliverModel(old.launch?.model) ?? parseModelString(old.requestedModel ?? old.model);
@@ -5846,9 +5870,23 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
       // (the queue starting a waiting round: it becomes the running record it was built as)
       const { queued: _queue, queuedAt: _at, waitReason: _wr, waitDetail: _wd, ...waitingRound } = stub ? jobs.find((j) => j.id === stub.id) : {};
       const started = stub ? { ...waitingRound, status: "running", createdAt: t, startedAt: t, launchState: "creating", submittedAt: null } : job;
+      // a tracked task's round is tracked too: a new attempt on the same request takes over the session, and its end records what the round committed
+      Object.assign(started, roundTrackingOf(old, started, deps));
       inLaunch.add(started.id); // from the moment it exists: a sweep must never read it as cut off
       try {
-        await save(stub ? jobs.map((j) => (j.id === stub.id ? started : j)) : [...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: job.id } : j)), job]);
+        try {
+          await save(stub ? jobs.map((j) => (j.id === stub.id ? started : j)) : [...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: job.id } : j)), job]);
+        } catch (e) {
+          // the round has no record: the request's attempt it reserved must not outlive it (the session's earlier attempt has the session and its binding back)
+          if (started.requestTracking?.operationId) {
+            try {
+              deps.requestDelivery?.releaseRound?.(started.requestTracking.operationId);
+            } catch (releaseError) {
+              console.warn(`[delegate] couldn't release the request tracking of the round ${started.id} whose record wasn't saved:`, releaseError?.message ?? releaseError);
+            }
+          }
+          throw e;
+        }
         deps.liveness?.rootChanged(started);
       } catch (e) {
         inLaunch.delete(started.id);
@@ -5888,6 +5926,17 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
         return { ok: false, status: 500, error: `couldn't send to the job: ${String(e?.message ?? e)}` };
       }
       if (placed.created) undo.createdWindow = { tmuxSession: placed.tmuxSession, windowIndex: placed.windowIndex };
+      // 2b. a tracked round: its job receipt (where it starts from), so its end can record what it committed
+      if (job.requestTracking) {
+        try {
+          await deps.requestDelivery.jobPrepared(job);
+        } catch (e) {
+          // tracking never stands in the way of the work: the round runs untracked, its request tracking given back
+          console.warn(`[delegate] the round ${job.id} couldn't be recorded on its request; it runs untracked:`, e?.message ?? e);
+          deps.requestDelivery.releaseRound?.(job.requestTracking.operationId);
+          await patchJob(job.id, { requestTracking: undefined, inputHash: undefined }, deps);
+        }
+      }
       // 3. claim, then send (the one place a definite refusal is told to the caller)
       const claimed = await patchJob(
         job.id,
