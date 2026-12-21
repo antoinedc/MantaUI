@@ -41,7 +41,9 @@ Completion notification is not tracking's: the model notifies through Manta's no
 
 Schema 3 migration (`schema3.mjs`, automatic on first open, one transaction, idempotent): a one-time safety copy
 `state.sqlite.pre-v3-<date>` is made first (a consistent `VACUUM INTO`; it needs the store's size + 64 MiB free). If it can't be made nothing is
-rewritten and tracking reports `tracking_unavailable` (Fleet: "Couldn't load requests. Try again"; chat is unaffected). The copy (and the later
+rewritten and tracking reports `tracking_unavailable` (Fleet: "Couldn't load requests. Try again"; chat is unaffected). A step that fails
+rolls back and is tried again on the next open: that try reuses the existing copy of the same step (same tag, any day) when it holds the store's
+current schema and `meta.revision`, so a migration that keeps failing never adds a second full copy (and needs no free space for one). The copy (and the later
 `pre-v<N>` ones) is deleted by `../migrationCopyGc.mjs` once the date in its name is over 60 days old (at start, then daily; logged, no setting). Then: `revision` →
 `code-version`; `review` → `report` (its verdict word is only the label, the resolved findings become `refersTo`); `finding` → `report`
 labelled "finding"; `terminal` → `work-ended`; the "no code version" milestone → `ended-uncommitted`; build / deployment / check-plan /

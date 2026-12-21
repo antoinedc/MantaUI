@@ -2,21 +2,49 @@
 // Everything the earlier schemas stored stays readable: reviews and findings become reports (their verdict word is only a label
 // now), the fixture's build / deployment / check records become read-only `legacy` items, and the derived delivery phases go.
 import { basename, dirname, join } from "node:path";
-import { existsSync, renameSync, statSync, statfsSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, renameSync, statSync, statfsSync, unlinkSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { RequestError } from "./errors.mjs";
 
 const parse = (value) => JSON.parse(value);
 const HEADROOM_BYTES = 64 * 1024 * 1024;
 const swap = (key, from, to) => (key.startsWith(from) ? to + key.slice(from.length) : key);
 
+/** What identifies the state a store (or a copy of it) was in: its schema and the revision the store counts every change with. */
+function stateOf(db) {
+  return `${db.prepare("PRAGMA user_version").get().user_version}/${db.prepare("SELECT revision FROM meta WHERE id=1").get()?.revision}`;
+}
+
 /**
- * The one-time copy made BEFORE the first rewrite of a store older than schema 3: `<name>.pre-v3-<YYYY-MM-DD>` beside it (a later
- * start never overwrites one). A consistent snapshot of the live database, not a file copy, so it holds under WAL. It throws
+ * A finished copy of this store, in this state, that an earlier attempt at the same step already made (`<name>.<tag>-<date>[-n]`, any
+ * day). A step that fails rolls back and is tried again on the next open; without this each try would add another full copy. A copy
+ * that can't be opened or holds another state (the store changed since) is not the one to reuse, so a fresh copy is made instead.
+ */
+function existingCopy(d, path, tag) {
+  const own = new RegExp(`^${basename(path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.${tag}-\\d{4}-\\d{2}-\\d{2}(-\\d+)?$`);
+  const want = stateOf(d);
+  for (const name of readdirSync(dirname(path)).filter((n) => own.test(n)).sort().reverse()) {
+    const file = join(dirname(path), name);
+    let copy;
+    try {
+      copy = new DatabaseSync(file, { readOnly: true });
+      if (stateOf(copy) === want) return file;
+    } catch { /* not a readable copy of this store: it is passed over and a new one is made if none matches */ } finally { copy?.close(); }
+  }
+  return null;
+}
+
+/**
+ * The one-time copy made BEFORE the first rewrite of a store older than the step: `<name>.<tag>-<YYYY-MM-DD>` beside it (a later
+ * start never overwrites one). A consistent snapshot of the live database, not a file copy, so it holds under WAL. When an earlier
+ * try of the same step already made a copy of the store as it is now, that copy is returned and no new one is made. It throws
  * when it can't be made (no room, write failure) and the caller then leaves the store exactly as it was.
  */
 export function copyStoreBeforeV3(d, path, { now = Date.now, tag = "pre-v3", freeBytes = (dir) => { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } } = {}) {
   const fail = (why) => new RequestError("tracking_unavailable", `Request tracking couldn't make a safety copy of its store, so it was left unchanged (${why})`, 503);
   const dir = dirname(path), day = new Date(now()).toISOString().slice(0, 10);
+  const reuse = existingCopy(d, path, tag);
+  if (reuse) return reuse;
   let size;
   try { size = statSync(path).size; } catch (e) { throw fail(e?.message ?? e); }
   const free = freeBytes(dir);
