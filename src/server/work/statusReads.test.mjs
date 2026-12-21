@@ -2,8 +2,10 @@
 // runs go in through the run binder and the tracker engine, the way the box makes them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { P, Q, statusWorld, T0 } from "./statusWorld.mjs";
+import { P, Q, statusWorld, T0, you } from "./statusWorld.mjs";
 import { HOUR_MS, MAX_AGE_MS } from "./statusReads.mjs";
+import { createWorkFeed } from "./feed.mjs";
+import { createStatusBlock } from "./feedWiring.mjs";
 
 const rule = async (w, project = P) => (await w.reads.statusOf(project)).rule;
 const matched = (rows) => rows.filter((r) => r.matched).map((r) => r.state);
@@ -55,6 +57,85 @@ test("A4.1 a failed run is picked up by a newer run on the same item, a hold on 
   c.versions.bump(P);
   assert.equal((await c.home()).facts.failedOpen, 0);
   assert.notEqual(await c.status(), "failed");
+});
+
+// ---- a failure counts only while it is still current (a run cut off by a restart is failed until its restart exists) ----------------------------------------
+const CUT_OFF = "the run was cut off — opencode stopped before it finished";
+/** A run on the same item as `failed`: the box's restart of it (`over.status`: queued by default), created after the failure ended. */
+async function restart(w, failed, over = {}) {
+  const itemId = w.sql("SELECT item_id FROM item_run WHERE job_id=?", failed.id).item_id;
+  const next = w.job({ title: "Restart", status: "queued", ...over });
+  await w.bind(next, { named: { item: itemId } });
+  w.versions.bump(P);
+  return next;
+}
+const failedOpen = async (w) => (await w.home()).facts.failedOpen;
+
+test("a run cut off with no restart is failed", async (t) => {
+  const w = statusWorld(t);
+  await w.ended("failed", { agoMs: 5 * 60_000, endReason: CUT_OFF });
+  assert.equal(await w.status(), "failed");
+  assert.equal(await failedOpen(w), 1);
+});
+
+test("a cut-off run whose restart is queued, running or waiting to launch is no longer failed", async (t) => {
+  const q = statusWorld(t);
+  const cut = await q.ended("failed", { agoMs: 5 * 60_000, endReason: CUT_OFF });
+  assert.equal(await failedOpen(q), 1, "before the restart exists");
+  await restart(q, cut);
+  assert.equal(await failedOpen(q), 0, "queued");
+  assert.notEqual(await q.status(), "failed");
+  const r = statusWorld(t);
+  const cutR = await r.ended("failed", { agoMs: 5 * 60_000, endReason: CUT_OFF });
+  await restart(r, cutR, { status: "running" });
+  assert.equal(await failedOpen(r), 0, "running");
+  assert.equal(await r.status(), "on-track");
+  const x = statusWorld(t);
+  const cutX = await x.ended("failed", { agoMs: 5 * 60_000, endReason: CUT_OFF });
+  const itemId = x.sql("SELECT item_id FROM item_run WHERE job_id=?", cutX.id).item_id;
+  await x.engine.label(you(P), { item: itemId, add: ["L3"], note: "n" });
+  x.versions.bump(P);
+  assert.equal(await failedOpen(x), 0, "a row of the item waiting to launch");
+});
+
+test("a restart that itself fails is a failure again, once", async (t) => {
+  const w = statusWorld(t);
+  const cut = await w.ended("failed", { agoMs: 10 * 60_000, endReason: CUT_OFF });
+  const again = await restart(w, cut, { status: "running" });
+  assert.equal(await failedOpen(w), 0);
+  w.now += 60_000;
+  w.binder.runEnded({ ...again, status: "failed", finishedAt: w.now, endReason: "time-limit" });
+  w.versions.bump(P);
+  assert.equal(await w.status(), "failed");
+  assert.equal(await failedOpen(w), 1, "the item has one failure standing, not two");
+});
+
+test("a failure that a later run finished well is not failed", async (t) => {
+  const w = statusWorld(t);
+  const failed = await w.ended("failed", { agoMs: 10 * 60_000, endReason: "time-limit" });
+  const retry = await restart(w, failed, { status: "running" });
+  w.now += 60_000;
+  w.binder.runEnded({ ...retry, status: "done", finishedAt: w.now });
+  w.versions.bump(P);
+  assert.equal(await failedOpen(w), 0);
+  assert.equal(await w.status(), "quiet");
+});
+
+test("the project's status and failed count are the same in work:counts, work:home, the rule table and work:project, whatever the failure's state", async (t) => {
+  const w = statusWorld(t);
+  const feed = createWorkFeed({ handle: w.store.trackerHandle(), versionOf: (project) => w.versions.of(project), now: () => w.now, statusBlock: createStatusBlock(w.reads) });
+  const read = async () => {
+    const [counts, home, rule, project] = [await w.reads.counts(), await w.home(), await w.reads.statusOf(P), await feed.project({ project: P })];
+    assert.deepEqual([counts.projects[P].status, home.status, rule.state, project.status.state], Array(4).fill(counts.projects[P].status));
+    assert.equal(project.facts.failedOpen, home.facts.failedOpen);
+    assert.equal(rule.rule.find((r) => r.state === "failed").counts.failed, home.facts.failedOpen);
+    return { status: counts.projects[P].status, failed: home.facts.failedOpen };
+  };
+  assert.deepEqual(await read(), { status: "quiet", failed: 0 });
+  const cut = await w.ended("failed", { agoMs: 5 * 60_000, endReason: CUT_OFF });
+  assert.deepEqual(await read(), { status: "failed", failed: 1 });
+  await restart(w, cut);
+  assert.deepEqual(await read(), { status: "blocked", failed: 0 });
 });
 
 test("A4.1 a queued run with nothing running is blocked", async (t) => {

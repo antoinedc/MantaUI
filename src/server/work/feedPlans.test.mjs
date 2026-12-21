@@ -22,8 +22,8 @@ test("A9.1 the feed statements start from the indexes the design names", () => w
   assert.equal(all().openItems, undefined, "no read of a project's open items is left: Next never lists them");
   // the feed's event kinds: a range of (project, kind, at) of the project's own events, never another project's and never the busy kinds
   for (const name of ["shippedCount", "shippedNames", "decisionsCount", "decisionsNames"]) assert.match(plan(name), /SEARCH e USING (COVERING )?INDEX item_event_feed \(project_slug=\? AND kind=\? AND at>\? AND at<\?\)/, name);
-  for (const name of ["checksCount", "checksNames", "failedCount", "failedNames", "failedThenPassedCount"]) assert.match(plan(name), /item_run_ended \(project_slug=\? AND ended_at>\? AND ended_at<\?\)/, name);
-  assert.match(plan("failedThenPassedCount"), /SEARCH n (EXISTS )?USING (COVERING )?INDEX item_run_item \(item_id=\? AND created_at>\?\)/);
+  for (const name of ["checksCount", "checksNames", "failedCount", "failedNames", "failedThenPassedCount", "failedRetriedCount"]) assert.match(plan(name), /item_run_ended \(project_slug=\? AND ended_at>\? AND ended_at<\?\)/, name);
+  for (const name of ["failedThenPassedCount", "failedRetriedCount"]) assert.match(plan(name), /SEARCH n (EXISTS )?USING (COVERING )?INDEX item_run_item \(item_id=\? AND created_at>\?\)/, name);
   assert.match(plan("itemRuns"), /item_run_item \(item_id=\?\)/);
   assert.match(plan("itemEvents"), /item_event_item \(item_id=\?\)/);
   assert.match(plan("itemByNumber"), /item_project \(project_slug=\?\)/);

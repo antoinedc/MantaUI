@@ -1,7 +1,7 @@
 // The project page as words and rows (UI build plan rows 4–5, P2; round 6 §1–§2, round 9 §4, mockup `#project`). Pure: no DOM, no reads. The sentence and the Earlier lines are
 // `src/shared/workWords.mjs`'s (the iOS app ports it); this file decides which rows the Activity draws and how each reads.
 
-import { defaultClockFormat, defaultTimeFormat, earlierLines, modelLabel, slotsText, statusSentence } from "../../shared/workWords.mjs";
+import { defaultClockFormat, defaultTimeFormat, earlierLines, failureReason, modelLabel, slotsText, statusSentence } from "../../shared/workWords.mjs";
 import type { NeedsYou } from "../../shared/types";
 import type { ActivityRow, NextRow, NowRow, StatusBlock, WorkProject, WorkStatusState } from "../../shared/workTypes";
 import type { LogoState } from "./StatusLogo";
@@ -184,7 +184,8 @@ export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<strin
     case "run-ended": {
       const end = RUN_END[r.status ?? "done"];
       logo = end.logo;
-      sub = r.text ?? end.sub;
+      // a failed run says why in one plain sentence (the box's `text` is its raw end reason); the agent's own line when the reason isn't one the words know
+      sub = r.status === "failed" ? failureReason(r.text, { durationMs: r.durationMs ?? null }) ?? end.sub : r.text ?? end.sub;
       break;
     }
     case "run-started":

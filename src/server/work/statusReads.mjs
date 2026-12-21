@@ -23,8 +23,9 @@ export const SQL = Object.freeze({
   live: `SELECT r.project_slug AS project_slug, r.status AS status, COUNT(*) AS n FROM item_run r WHERE r.status IN ('queued','running')
     AND NOT (r.status='queued' AND r.item_id IS NOT NULL AND EXISTS (SELECT 1 FROM item_run x INDEXED BY item_run_live WHERE x.project_slug=r.project_slug AND x.status IN ('queued','running') AND x.status='running' AND x.item_id=r.item_id))
     GROUP BY r.project_slug, r.status`,
-  // failed in the last 24 h and nothing picked it up: no newer run on the item, no hold on it, no row of it waiting or claimed; a run of an item that is
-  // closed (done or dropped) is not a failure anyone has to look at
+  // failed in the last 24 h and nothing picked it up: no newer run on the item (of any status: queued, running, done, a failure of its own that then counts by itself), no hold on it,
+  // no row of it waiting or claimed; a run of an item that is closed (done or dropped) is not a failure anyone has to look at. A run cut off by a restart is a failure like any
+  // other until its restart exists (`feedSql` `failedRetriedCount` is the same probe for Earlier's counts: keep the two in step)
   failed: `SELECT r.project_slug AS project_slug, r.ended_at AS ended_at FROM item_run r INDEXED BY item_run_strip
     WHERE r.status='failed' AND r.ended_at IS NOT NULL AND r.ended_at>=?
       AND (r.item_id IS NULL OR EXISTS (SELECT 1 FROM item c WHERE c.id=r.item_id AND c.state_category IN ('open','active')))

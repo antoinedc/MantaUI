@@ -65,7 +65,8 @@ export type NextRow = {
   count?: number;
 };
 
-export type EarlierCounts = { shipped: number; checks: number; decisions: number; failed: number; failedThenPassed: number };
+/** `failedRetried`: failures a later run of the same task has started again (going, queued or waiting) with nothing passed yet. Absent on an older box. */
+export type EarlierCounts = { shipped: number; checks: number; decisions: number; failed: number; failedThenPassed: number; failedRetried?: number };
 
 /** `work:project` — the whole Overview body in one call. */
 export type WorkProject = {
@@ -102,8 +103,10 @@ export type ActivityRow = {
   requestId?: string;
   /** The run the row is about (`run-started`, `run-ended`): a conversation matches its tasks on it. Absent on an older box. */
   jobId?: string;
-  /** ≤ 140 characters: a report line, an answer label, the request title. */
+  /** ≤ 140 characters: a report line, an answer label, the request title. For a failed `run-ended`, the run's raw end reason (`workWords.failureReason` words it). */
   text?: string;
+  /** A failed `run-ended`: how long the run went, ms (the time-limit reason says it). Absent on an older box. */
+  durationMs?: number;
 };
 
 /** `work:activity` input: a keyset page of the merged feed, a window of at most 7 days. */
@@ -232,6 +235,8 @@ export type ItemHistoryRow = {
   auto?: boolean;
   text?: string;
   status?: "done" | "failed" | "stopped";
+  /** A failed `run-ended`: how long the run went, ms. Absent on an older box. */
+  durationMs?: number;
 };
 
 /** `work:item` — the task side panel. */
@@ -239,7 +244,8 @@ export type WorkItem = {
   item: { id: string; number: number; title: string; state: string; priority: string; held?: { reason: string; text?: string | null; since?: number } | null };
   header: { pill: ItemPill; startedFrom?: { requestId: string; sessionId: string; messageId: string } | null };
   now?: NowRow | null;
-  result?: { status: "done" | "failed" | "stopped"; at: number; text?: string | null } | null;
+  /** `endReason` / `durationMs`: a failure with no report of its own (its `text` is the same words, raw); `workWords.failureReason` words them. Absent on an older box. */
+  result?: { status: "done" | "failed" | "stopped"; at: number; text?: string | null; endReason?: string; durationMs?: number } | null;
   history: ItemHistoryRow[];
   artifacts: ArtifactRow[];
   runs: Array<{ jobId: string; sessionId: string | null; status: string; live: boolean }>;

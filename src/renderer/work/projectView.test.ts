@@ -83,6 +83,16 @@ describe("rows", () => {
     expect(waitTitle({ kind: "wait", title: "", waitKind: "slots", count: 1 })).toBe("1 task waiting for a free slot (the box is busy)");
   });
 
+  it("a failed run's earlier row says why in plain words, the agent's own line when the reason is not one the words know, and the state's word with no reason", () => {
+    const failed = (over: object) => earlierRowView(activity({ kind: "run-ended", status: "failed", ...over }), NOW, MODELS);
+    expect(failed({ text: "the run was cut off — opencode stopped before it finished" })).toMatchObject({ logo: "bad", sub: "Cut off by a restart" });
+    expect(failed({ text: "time-limit", durationMs: 4 * 3_600_000 }).sub).toBe("Ran out of time after 4 h");
+    expect(failed({ text: "never-started" }).sub).toBe("Couldn’t start");
+    expect(failed({ text: "The Mac was offline" }).sub).toBe("The Mac was offline");
+    expect(failed({ text: undefined }).sub).toBe("Didn’t finish");
+    expect(earlierRowView(activity({ kind: "run-ended", status: "done", text: "cut off" }), NOW, MODELS).sub, "only a failure is reworded").toBe("cut off");
+  });
+
   it("an earlier row says what happened, with the right logo", () => {
     expect(earlierRowView(activity(), NOW, MODELS)).toMatchObject({ logo: "ok", sub: "Shipped", number: 82, item: "itm_82", who: "Dev · Sonnet 5.5" });
     expect(earlierRowView(activity({ kind: "run-ended", status: "failed", text: "The Mac was offline" }), NOW, MODELS)).toMatchObject({ logo: "bad", sub: "The Mac was offline" });
