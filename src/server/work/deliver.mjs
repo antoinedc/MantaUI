@@ -17,6 +17,7 @@ import { RequestError } from "../requests/errors.mjs";
 import { mimeForName } from "../media.mjs";
 import { PAGE_MAX_BYTES, feedbackSpots, genPageId } from "./pageStore.mjs";
 import { ConfinedFileError, readConfinedFile } from "./confinedFile.mjs";
+import { researchLinkOf } from "./researchLink.mjs";
 
 export const DELIVER_KINDS = Object.freeze(["text", "report", "link", "file", "page"]);
 export const TITLE_MAX = 120;
@@ -101,10 +102,11 @@ async function fileInside(folder, path) {
  *   writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>,
  *   writePage: (pageId: string, html: Buffer) => Promise<void>, removePage: (pageId: string) => Promise<void>,
  *   readSource?: typeof readConfinedFile (a page's file, confined to the folder; a test swaps the path while it runs), now?: () => number,
- *   isRoutineRun?: (sessionID: string) => Promise<boolean> (a page delivered by a routine run's own session is part of that run's report: not a second Ready item) }} deps
+ *   isRoutineRun?: (sessionID: string) => Promise<boolean> (a page delivered by a routine run's own session is part of that run's report: not a second Ready item),
+ *   researchOf?: (a: { sessionID: string }) => Promise<{ id: string, topic: string, project?: string|null, sourceCount: number }|null> (the research-library entry the producing TASK saved, if any: a report or page is marked as its research, work/researchLink.mjs) }} deps
  * @returns {(body: object) => Promise<{ status: number, body: object }>}
  */
-export function createDeliver({ book, recorder, listMessages, sessionFolder, pushFile, writeBody, removeBody, writePage, removePage, readSource = readConfinedFile, isRoutineRun = async () => false, now = Date.now }) {
+export function createDeliver({ book, recorder, listMessages, sessionFolder, pushFile, writeBody, removeBody, writePage, removePage, readSource = readConfinedFile, isRoutineRun = async () => false, researchOf = async () => null, now = Date.now }) {
   async function verify(ids, args) {
     try {
       await verifyRequestCall((sid, opts) => listMessages(sid, opts).then(withoutPathAlias), "deliver", { ...ids, ...args });
@@ -148,6 +150,15 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
     return html;
   }
 
+  /**
+   * The library entry the producing task saved, as the link a report or page records; null when it saved none. The link only marks the row, so a library that can't be read
+   * does not stop the delivery: it is logged and the report goes out without the marker.
+   */
+  async function researchLinkFor(sessionID) {
+    try { return researchLinkOf(await researchOf({ sessionID })); }
+    catch (e) { console.warn("[deliver] couldn't tell which research library entry this task saved, so the delivery carries no research link:", e?.message ?? e); return null; }
+  }
+
   async function deliver(request) {
     try {
       const { sessionID, messageID, callID, ...args } = request && typeof request === "object" ? request : {};
@@ -159,12 +170,14 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
 
       const id = `art_${randomUUID()}`;
       let payload, size = null, preview = null, expiresAt = null, wroteBody = false, pageId = null;
+      // a research result: a report or a page from a task that saved a library entry is linked to it (a text to paste is not one)
+      const research = spec.kind === "report" || spec.kind === "page" ? await researchLinkFor(sessionID) : null;
       // a page a routine run delivers is drawn in that run's report (the run's own page); the routine's ONE Ready item stays its report, so the page is not "for you" as well
       const forUser = who.forUser && !(spec.kind === "page" && await isRoutineRun(sessionID));
       if (spec.kind === "text" || spec.kind === "report") {
         size = Buffer.byteLength(spec.body, "utf8");
         preview = spec.body.replace(/\s+/g, " ").trim().slice(0, PREVIEW_CHARS);
-        payload = { bodyFile: `${id}.md`, chars: spec.body.length };
+        payload = { bodyFile: `${id}.md`, chars: spec.body.length, ...(spec.kind === "report" && research ? { research } : {}) };
         await writeBody(id, spec.body);
         wroteBody = true;
       } else if (spec.kind === "link") {
@@ -175,7 +188,7 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
         pageId = genPageId();
         await writePage(pageId, html);
         size = html.length;
-        payload = { pageId, size, feedback: feedbackSpots(html) };
+        payload = { pageId, size, feedback: feedbackSpots(html), ...(research ? { research } : {}) };
       } else {
         const source = await fileInside(await folderOf(sessionID), spec.path);
         // what was checked is what is copied (the resolved path), shown under the name the model gave

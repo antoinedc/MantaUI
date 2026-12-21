@@ -45,7 +45,7 @@ import {
   validateRepoTable,
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
-import { readJsonSync, writeJsonAtomic, settleJsonWrites } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesIn } from "./jsonStore.mjs";
 import * as tmux from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
 import * as oc from "./opencode.mjs";
@@ -202,7 +202,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
+import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -374,6 +374,8 @@ import { registerWithGateway, publicBaseUrl, loadAuthFile, DEFAULT_AUTH_PATH } f
 import { readServerVersion, opencodeInfo, writeVersionResponse } from "./version.mjs";
 import { handleAuthRevoke } from "./authRevokeRoute.mjs";
 import { createUpgradeV2, createDefaultDeps as createUpgradeDeps, createUpgradeRoutes } from "./upgradeV2.mjs";
+import { createHistoryShrink } from "./historyShrink.mjs";
+import { createHistoryShrinkIo } from "./historyShrinkIo.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(__dirname, "..", "..");
@@ -830,6 +832,13 @@ await boxTimeZone.start();
 // that copy has finished is the retired feature's data deleted.
 await migrateLegacyInternalSessions();
 await removeLegacyCtoData();
+
+// Temp files of an interrupted atomic store write (a crash, or a full disk before writeJsonAtomic cleaned up after itself) are never
+// reused; remove the ones left in the state folder, any store's, once per boot. A file under 10 minutes old is kept (a write in flight).
+{
+  const leftovers = await removeStaleTempFilesIn(statePath());
+  if (leftovers > 0) console.log(`[state] removed ${leftovers} leftover temp file(s) of interrupted store writes`);
+}
 
 // Scheduled-prompt engine: durable jobs in ~/.manta/schedule.json, fired
 // by re-submitting the stored prompt into its opencode session — the
@@ -3445,6 +3454,13 @@ const artifactWork = createArtifactWork({
   onArtifactSeen: readRunOnSeen((ids) => routinesEngine.markRead(ids)),
   // a page a routine run delivers is part of that run's report: it is not a second Ready item (work/deliver.mjs)
   isRoutineRun: (sessionID) => routinesEngine.isRunSession(sessionID),
+  // a report or page from a task that saved a research-library entry is marked as research and shows the entry in its panel (HTML artifacts step 3, work/researchLink.mjs)
+  researchOf: async ({ sessionID }) => {
+    const job = newestDelegateRecordFor((await delegateEngine.loadRecordsStrict()) ?? [], sessionID);
+    return job ? researchLibrary.latestSaved(delegateRootJobOf(job)) : null;
+  },
+  researchEntry: (a) => researchLibrary.byId(a),
+  researchUsers: (a) => agentsEngine.entryUsers(a),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
   // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
   onArtifactRecorded: (recorded) => {
@@ -6448,6 +6464,34 @@ const handleRequest = async (req, res) => {
 // MODE (see the gate right after the auth gate in handleRequest). Pausing background work = stopping
 // the three pollers that start turns / jobs on their own; resuming re-creates them.
 const upgradePausable = { schedule: stopSchedulePoller, routines: stopRoutinesPoller, sweeper: stopDelegateSweeper, activity: stopDelegateActivityPoller, reconciler: () => stopDelegateReconciler?.(), handoff: pauseHandoffMaintenance };
+// Pause / resume of the pollers that start work on their own: the upgrade stops them for its whole run, the history-file rebuild (below)
+// for the minutes opencode is down.
+const backgroundWork = {
+  pauseBackground: async () => {
+    for (const k of Object.keys(upgradePausable)) {
+      try { upgradePausable[k]?.(); } catch { /* already stopped */ }
+      upgradePausable[k] = null;
+    }
+  },
+  resumeBackground: async () => {
+    if (upgradePausable.schedule) return; // never ran a pause, or already resumed
+    upgradePausable.schedule = startSchedulePoller(
+      {
+        sendPrompt: (args) => promptDelivery.deliver(args),
+        fireNotify: (args) => push.fireNotify(args),
+        publish: (evt) => bus.publish(evt),
+      },
+      { intervalMs: 30000 },
+    ).stop;
+    upgradePausable.routines = startRoutinesPoller(routinesEngine).stop;
+    upgradePausable.sweeper = delegateEngine.startSweeper().stop;
+    upgradePausable.activity = delegateEngine.startActivityPoller().stop;
+    stopDelegateReconciler = delegateEngine.startActiveSessionReconciler().stop;
+    upgradePausable.reconciler = () => stopDelegateReconciler?.();
+    resumeHandoffMaintenance();
+    upgradePausable.handoff = pauseHandoffMaintenance;
+  },
+};
 const upgradeV2 = createUpgradeV2(
   createUpgradeDeps({
     mantaHome: PROJECT_ROOT,
@@ -6455,38 +6499,36 @@ const upgradeV2 = createUpgradeV2(
     resolveVerifyModel: () => resolveModelForClass("upgrade-verify", { configGet: () => local.configGet() }),
     publish: (evt) => bus.publish(evt),
     notify: (args) => push.fireNotify(args),
-    services: {
-      pauseBackground: async () => {
-        for (const k of Object.keys(upgradePausable)) {
-          try { upgradePausable[k]?.(); } catch { /* already stopped */ }
-          upgradePausable[k] = null;
-        }
-      },
-      resumeBackground: async () => {
-        if (upgradePausable.schedule) return; // never ran a pause, or already resumed
-        upgradePausable.schedule = startSchedulePoller(
-          {
-            sendPrompt: (args) => promptDelivery.deliver(args),
-            fireNotify: (args) => push.fireNotify(args),
-            publish: (evt) => bus.publish(evt),
-          },
-          { intervalMs: 30000 },
-        ).stop;
-        upgradePausable.routines = startRoutinesPoller(routinesEngine).stop;
-        upgradePausable.sweeper = delegateEngine.startSweeper().stop;
-        upgradePausable.activity = delegateEngine.startActivityPoller().stop;
-        stopDelegateReconciler = delegateEngine.startActiveSessionReconciler().stop;
-        upgradePausable.reconciler = () => stopDelegateReconciler?.();
-        resumeHandoffMaintenance();
-        upgradePausable.handoff = pauseHandoffMaintenance;
-      },
-    },
+    services: backgroundWork,
   }),
 );
 const upgradeRoutes = createUpgradeRoutes(upgradeV2);
 // Resume an interrupted upgrade, or start one when this release finds a V1 history DB to migrate.
 // Never blocks startup and never throws into it.
 upgradeV2.boot().catch((e) => console.warn("[upgrade] boot hook failed:", e?.message ?? e));
+
+// One-time rebuild of the conversation history file once enough of it is free space (src/server/historyShrink.mjs; spec
+// docs/superpowers/specs/2026-12-21-history-file-one-time-shrink.md). At night, with nothing running. A restart mid-rebuild is finished or
+// undone by boot() before the nightly check starts. No setting, no route: clients only see the fixed sentence while opencode is down.
+const historyShrink = createHistoryShrink({
+  ...createHistoryShrinkIo({}),
+  background: backgroundWork,
+  // why work is running right now, or null: a turn (a pending question holds its turn), a task or a prompt waiting for a busy conversation
+  busy: async () => {
+    if (upgradeV2.isUpgradeMode()) return "an upgrade is running";
+    const turns = (await oc.listActiveSessionIds()).length;
+    if (turns > 0) return `${turns} turn${turns === 1 ? "" : "s"} running`;
+    const tasks = liveJobIds(await delegateEngine.loadRecordsStrict()).size;
+    if (tasks > 0) return `${tasks} background task${tasks === 1 ? "" : "s"} running or queued`;
+    const queued = promptDelivery.queuedCount();
+    if (queued > 0) return `${queued} prompt${queued === 1 ? "" : "s"} waiting`;
+    return null;
+  },
+});
+historyShrink
+  .boot()
+  .then(() => startPoller(() => historyShrink.check(), { intervalMs: 10 * 60_000, label: "history-shrink", immediate: false }))
+  .catch((e) => console.warn("[history-shrink] start failed:", e?.message ?? e));
 
 // The stop is graceful (drain.mjs): the listeners below are registered with the drain, and every request goes through its wrapper.
 httpDrain = createDrain({ wsClients: () => wss.clients });

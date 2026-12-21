@@ -139,6 +139,8 @@ export type ArtifactRow = {
   routineId?: string;
   /** A routine's report: the routine's name as the box has it now (the row leads with it). Absent when the box doesn't know the routine, and on a box that predates it. */
   routineName?: string;
+  /** A research report (or page): its task saved an entry in the research library. `sourceCount` is the entry's count when the report was delivered ("Research · 6 sources"). Absent on every other row, and on a box that predates it. */
+  research?: { sourceCount: number };
   kind: ArtifactKind;
   source: string;
   title: string;
@@ -206,6 +208,31 @@ export type ArtifactPage = {
   feedback: Array<{ id: string; ask?: string }>;
 };
 
+/**
+ * The "Research library" block of a research report: the entry its task saved, as the library has it NOW. `ok`: the entry (`status` fresh / stale by its shelf life, `thin` when it rests on too few independent
+ * sources; `findings` are the public ones with the quote the box checked against the fetched page and an http(s) link; `privateFindings` counts the ones that rest on a private source, never listed;
+ * `checkedBy` is the agent that saved it). `missing`: the library no longer has that exact entry (an entry saved again under the same topic is another entry).  `unavailable`: the library couldn't be read.
+ */
+export type ArtifactResearch =
+  | {
+      state: "ok";
+      id: string;
+      topic: string;
+      scope: "global" | "project";
+      status: "fresh" | "stale";
+      thin: boolean;
+      ageDays: number;
+      checkedAt: string;
+      checkedBy: string | null;
+      sourceCount: number;
+      findings: Array<{ claim: string; quote: string | null; url: string | null; date: string; publisher?: string }>;
+      privateFindings: number;
+      /** The agents (by name, sorted) whose applied changes rest on this exact entry, other than `checkedBy`, the one that saved it. `usedByError`: the box couldn't read who uses it. Absent on a box that predates it. */
+      usedBy?: string[];
+      usedByError?: boolean;
+    }
+  | { state: "missing" | "unavailable"; topic: string };
+
 /** `file`: a file artifact (only on a `file` row). `path` is the box path the download route serves (`/api/download?path=`), from the box's own record; null when the record has none. */
 export type ArtifactGet = {
   row: ArtifactRow;
@@ -214,6 +241,8 @@ export type ArtifactGet = {
   availability: ArtifactAvailability;
   file?: { sessionId: string | null; name: string | null; mime: string | null; path: string | null };
   page?: ArtifactPage;
+  /** A report or page from a task that saved a research-library entry (the Read panel's block). Absent otherwise, and on a box that predates it. */
+  research?: ArtifactResearch;
 };
 
 /** `artifacts:share-page`: a public copy of the page version, on the hosted pages, with the time it stops working. */

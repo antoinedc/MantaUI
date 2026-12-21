@@ -56,6 +56,8 @@ export async function _shutdownOffload() {
   queue.splice(0).forEach((j) => j.reject(new DbOffloadError("closed", "offload shut down")));
   await Promise.all(all.map((s) => s.worker.terminate().catch(() => {})));
 }
+/** The same, for the history-file rebuild: a worker's own handle must not outlive the file it opened (historyShrink.mjs). */
+export const closeDbWorkers = _shutdownOffload;
 
 function spawn() {
   const worker = workerFactory();

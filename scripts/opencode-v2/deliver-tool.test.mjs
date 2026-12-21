@@ -38,6 +38,17 @@ describe("the deliver tool", () => {
     assert.match(deliver.description, /no CDN, no web fonts, no fetch/);
   });
 
+  test("its description says a research write-up is a report (or a page for a table or chart), never a loose .md file; to save the library entry first so the box links it; and that kind 'file' stays for real files", () => {
+    assert.match(deliver.description, /A research write-up \(what you found, with its sources\) is a 'report', or a 'page' when a table or chart says it better: never a loose \.md file in the worktree/);
+    assert.match(deliver.description, /call research_library_save first.*the box links the report to it/);
+    assert.match(deliver.description, /kind 'file' stays for real files/);
+  });
+
+  test("research_library_save's description says to deliver the write-up as a report, after saving", async () => {
+    const save = allTools.find((t) => t.name === "research_library_save");
+    assert.match(save.description, /deliver the write-up with `deliver` as a report \(or a page when a table or chart says it better\), never as a loose \.md file/);
+  });
+
   test("serve_page's description says it is only for when the person asks for a public link, and that mockups, charts and write-ups go through deliver", () => {
     const servePage = allTools.find((t) => t.name === "serve_page");
     assert.match(servePage.description, /ONLY for when the person asks for a public link/);

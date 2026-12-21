@@ -8,6 +8,7 @@
 // the box to say which message it was; "Open #n" needs the task.
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MarkdownBody, MarkdownImagesAsLinks, MarkdownTablesFocusable } from "../MarkdownBody";
 import type { ArtifactRow } from "../../shared/workTypes";
 import { errText } from "../agents/agentsView";
 import { nowMs } from "../clock";
@@ -16,6 +17,7 @@ import { closeArtifactContext, closeArtifactRead, useArtifactContextRow, useArti
 import { contextView } from "./artifactContextView";
 import { KIND_LABEL, artifactSub, availabilityNote, sizeText } from "./readyView";
 import { ReadState } from "./ReadState";
+import { ResearchLibraryBlock } from "./ResearchLibraryBlock";
 import { Sheet } from "./Sheet";
 import { Pill } from "./StatusPill";
 import { openWorkItem } from "./taskPanelStore";
@@ -150,7 +152,16 @@ function ReadPanel() {
   if (reading) last.current = reading;
   return (
     <Sheet open={reading != null} onClose={closeArtifactRead} title={last.current.title} subtitle={last.current.subtitle || undefined} testId="wm-artifact-read">
-      <div className="wm-sheet-body">{last.current.body}</div>
+      <div className="wm-sheet-body wm-sheet-md">
+        <div className="wm-rd">
+          <MarkdownTablesFocusable.Provider value={true}>
+            <MarkdownImagesAsLinks.Provider value={true}>
+              <MarkdownBody text={last.current.body} />
+            </MarkdownImagesAsLinks.Provider>
+          </MarkdownTablesFocusable.Provider>
+        </div>
+        {last.current.research && <ResearchLibraryBlock research={last.current.research} />}
+      </div>
     </Sheet>
   );
 }

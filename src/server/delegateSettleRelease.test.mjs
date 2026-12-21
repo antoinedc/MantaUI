@@ -14,6 +14,8 @@ import { createJobLiveness } from "./jobLiveness.mjs";
 import * as oc from "./opencode.mjs";
 import { _setOcTransport, _pooledOcRequest } from "./opencode.mjs";
 import http from "node:http";
+import fsp from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
@@ -264,20 +266,34 @@ test("the settle poller releases an idle job while another job's read keeps timi
   const w = world(2, { store: s, deps: { storePath: s.path, readLimitMs: 20, backupStore: { ensure: async () => ({ ok: true }) } } });
   await saveJobs(w.jobs, s.path);
   w.hang.add(childOf(1));
+  // The store file shows a job done a moment BEFORE the writer carries on and records how it was settled: the rename finishes on another
+  // thread and this poller can read the new file first (it did, on a loaded machine). Hold that moment open, so the test cannot pass
+  // by luck of the order: it must wait for the settle record as well as for the file.
+  const realRename = fsp.rename;
+  fsp.rename = async (from, to) => {
+    await realRename(from, to);
+    if (String(to) === s.path) await new Promise((r) => setTimeout(r, 100));
+  };
+  syncBuiltinESMExports();
   const sweeper = startSweeper(w.deps, { intervalMs: 600_000, settleIntervalMs: 30 });
   try {
     const end = Date.now() + 3000;
     let byId = {};
+    let segment;
     while (Date.now() < end) {
       byId = Object.fromEntries((await loadJobs(s.path)).map((j) => [j.id, j.status]));
-      if (byId.job2 === "done") break;
+      segment = w.segments.find((x) => x.jobId === "job2");
+      if (byId.job2 === "done" && segment) break;
       await new Promise((r) => setTimeout(r, 10));
     }
     assert.equal(byId.job2, "done");
     assert.equal(byId.job1, "running");
-    assert.equal(w.segments.find((x) => x.jobId === "job2")?.settledBy, "sweep");
+    assert.equal(segment?.settledBy, "sweep");
   } finally {
     sweeper.stop();
+    await new Promise((r) => setTimeout(r, 150)); // a write still held open above finishes before the real rename is put back
+    fsp.rename = realRename;
+    syncBuiltinESMExports();
     await s.done();
   }
 });

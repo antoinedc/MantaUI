@@ -134,6 +134,10 @@ function hasV2Schema(handle) {
 // any failure — with the CAUSE recorded for getDbOpenFailure().
 export async function getDb() {
   _openFailure = null;
+  if (suspended) {
+    _openFailure = { reason: "source_unavailable", detail: "the history file is being compacted" };
+    return null;
+  }
   const path = resolveDbPath();
   if (dbHandle && dbHandle.isOpen !== false) {
     if (path === dbHandlePath) return dbHandle;
@@ -194,6 +198,26 @@ export async function getDb() {
     dbHandle = null;
     return null;
   }
+}
+
+// MAINTENANCE (historyShrink.mjs): while the history file is rebuilt and swapped, no Manta reader may hold it — an open handle would stay on
+// the OLD file (stale history, and its space never freed) and a connection left open stops opencode's last close from removing the WAL. While
+// suspended, getDb() hands out nothing (every reader already degrades on null), and the shared handle is closed.
+let suspended = false;
+export function suspendDb() {
+  suspended = true;
+  if (dbHandle) {
+    try {
+      dbHandle.close();
+    } catch {
+      /* already closed */
+    }
+  }
+  dbHandle = null;
+  dbHandlePath = null;
+}
+export function resumeDb() {
+  suspended = false;
 }
 
 // The path the live shared handle is open against (null when none). Worker

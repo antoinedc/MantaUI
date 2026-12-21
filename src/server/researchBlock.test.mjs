@@ -32,7 +32,7 @@ test("AC-2.7: every source is labelled private or outside; web is listed as `web
   assert.match(line("docs"), /outside/);
   for (const b of BUILTIN_SOURCES) assert.match(line(b.id), /outside/, b.id);
   assert.match(line("web"), /^- web \(use websearch\)/);
-  assert.match(line("reddit"), /third party/i, "Reddit and X go through Exa");
+  assert.match(line("reddit"), /third party/i, "Reddit and X go through Brave Search");
   assert.match(line("x"), /third party/i);
 });
 

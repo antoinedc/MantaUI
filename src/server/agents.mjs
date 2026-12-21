@@ -8047,6 +8047,21 @@ export function createAgentsEngine({
     });
   }
 
+  /**
+   * The agents that use ONE research-library entry, by name, sorted: those (still on the box) whose applied changes rest on exactly that entry id, other than `exceptSlug` (the agent that saved it).
+   * The id only, never the topic: an entry saved again is a different entry, and its users are the ones whose changes rest on it. A report's "Research library" block shows this next to who saved it.
+   */
+  async function entryUsers({ id, exceptSlug = null }) {
+    if (typeof id !== "string" || !id) return [];
+    // a strict read: an unreadable or malformed history THROWS, so the block says it couldn't tell, never "nobody uses it"
+    const resting = (await readChanges({ strict: true })).filter((r) => r.state === "applied" && r.slug && r.slug !== exceptSlug && basisItems(r).some((b) => b.id === id));
+    if (resting.length === 0) return [];
+    const names = new Map((await scan()).entries.map((e) => [e.slug, e.info.name || e.slug]));
+    const users = new Set();
+    for (const r of resting) if (names.has(r.slug)) users.add(names.get(r.slug));
+    return [...users].sort((a, b) => a.localeCompare(b));
+  }
+
   // ---- skills on the box and in an agent's folder (Architect v2 §4) ----
 
   const SKILL_ROWS_MAX = 300;
@@ -9960,6 +9975,7 @@ export function createAgentsEngine({
     trialTranscript,
     changeFile,
     taskResearch,
+    entryUsers,
     refreshSet,
     refresh,
     factSheet,

@@ -1,12 +1,13 @@
-// x — X posts found through Exa's free hosted search scoped with `site:` (see research/reach.mjs), then enriched through the X post reader
-// (research/fxtwitter.mjs): likes, reposts, replies, quotes, views and the post's date, `engagementAsOf: "live"`. Free routes only; there is no
-// paid X API path. Exa's X coverage is thin (it often can't apply `site:`, said as `partial`), so the answer says what is missing.
+// x — X posts found through Brave Search scoped with `site:` (see research/reach.mjs; needs the box's BRAVE_SEARCH_API_KEY, else `not-configured`), then
+// enriched through the X post reader (research/fxtwitter.mjs): likes, reposts, replies, quotes, views and the post's date, `engagementAsOf: "live"`.
+// No paid X API is used or read. Brave's X coverage is thin (it can fail to apply `site:`, said as `partial`), so the answer says what is missing.
 //
 // At most LOOKUPS_MAX posts are looked up per search, PARALLEL at a time; a failed lookup keeps the result without numbers and makes the answer
-// `partial` with the reason. A window (`days`) is applied AFTER the lookups, on the post's own full timestamp (Exa dates few X results; a date
-// with no time of day counts from the start of that day): a post with no date can't be placed in the window and is left out, said in the note.
-// A window that leaves nothing of the posts the search returned is said to be a bounded sample, never an exhaustive empty window.
-import { exaSearch } from "../reach.mjs";
+// `partial` with the reason. A window (`days`) goes to Brave as a date range AND is applied again AFTER the lookups, on the post's own full timestamp
+// (the post reader's date is the precise one; a date with no time of day counts from the start of that day): a post with no date can't be placed in the
+// window and is left out, said in the note. A window that leaves nothing of the posts the search returned is said to be a bounded sample, never an
+// exhaustive empty window.
+import { braveSearch } from "../reach.mjs";
 import { fxLookup, statusParts } from "../fxtwitter.mjs";
 import { APPLIED, windowStart } from "./util.mjs";
 
@@ -24,9 +25,9 @@ export function createX(kit) {
   return {
     id: "x",
     async search(query, { days } = {}) {
-      const found = await exaSearch(kit.hop, query, "x", { deadlineAt: kit.deadline(), now: kit.now });
+      const found = await braveSearch(kit, query, "x", { days });
       const notes = found.note ? [found.note] : [];
-      let results = found.results.map(({ author, text, ...result }) => result);
+      let results = found.results.map(({ text, ...result }) => result);
 
       const targets = results.map((result) => ({ result, parts: statusParts(result.url) })).filter((t) => t.parts);
       const lookups = targets.slice(0, LOOKUPS_MAX);
