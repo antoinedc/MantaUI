@@ -22,6 +22,7 @@ import { TaskRefs } from "./TaskRefs";
 import { needsOfProject, statusSentence } from "./projectView";
 import type { OtherNeed } from "./needsCards";
 import { useWorkRead } from "./useWorkRead";
+import { WmScroll } from "./WmGlass";
 
 /** How long the page is on screen before the project counts as looked at. */
 export const LOOKED_AFTER_MS = 2000;
@@ -62,7 +63,7 @@ export function Overview({ slug, name, needs, onOpenNeed }: {
 
   return (
     <div className="wm-screen" data-screen="wm-project">
-      <div className="wm-scroll">
+      <WmScroll>
         <div className="wm-page">
           <div className="wm-titlerow">
             <h1>{name}</h1>
@@ -86,7 +87,7 @@ export function Overview({ slug, name, needs, onOpenNeed }: {
           )}
         </div>
         {(data != null || project.error != null || project.unsupported) && canTell() && <InstructBox slug={slug} name={name} />}
-      </div>
+      </WmScroll>
     </div>
   );
 }

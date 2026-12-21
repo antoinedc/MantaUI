@@ -17,6 +17,7 @@ import { dayCards, isFiltered, kindChips, loadArtifacts, projectChips, toggled, 
 import { FilterRow } from "./FilterRow";
 import { ReadState } from "./ReadState";
 import { useWorkRead } from "./useWorkRead";
+import { WmScroll } from "./WmGlass";
 
 export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
   /** A project's own tab; left out for the global screen. */
@@ -127,7 +128,7 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
           <b>Artifacts</b>
         </div>
       )}
-      <div className="wm-scroll">
+      <WmScroll>
         <div className="wm-page">
           <h1>Artifacts</h1>
           {project && <p className="wm-lede">Everything the agents made for you in {project.name}: links, text to paste, files and reports. Each one links back to its task and to the message that asked for it.</p>}
@@ -176,7 +177,7 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
             )
           )}
         </div>
-      </div>
+      </WmScroll>
     </div>
   );
 }

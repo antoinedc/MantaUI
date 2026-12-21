@@ -19,6 +19,7 @@ import { Sheet } from "./Sheet";
 import { StatusLogo } from "./StatusLogo";
 import { NEW_AGENT_PROMPT, proposalRows, teamRows, updatePrompt } from "./teamRows";
 import { openMantaWith, useLeadSlug } from "./updateAgent";
+import { WmScroll } from "./WmGlass";
 
 export function TeamPage({ needs, tasks, onOpenAgent, onOpenMenu, menuOpen = false }: {
   needs: AgentsRead<NeedsYou>;
@@ -70,7 +71,7 @@ export function TeamPage({ needs, tasks, onOpenAgent, onOpenMenu, menuOpen = fal
           </div>
         )}
       </div>
-      <div className="wm-scroll">
+      <WmScroll>
         <div className="wm-page">
           <h1>Team</h1>
           {proposals.length > 0 && (
@@ -153,7 +154,7 @@ export function TeamPage({ needs, tasks, onOpenAgent, onOpenMenu, menuOpen = fal
             </div>
           </section>
         </div>
-      </div>
+      </WmScroll>
       <Sheet open={reviewing != null} onClose={() => setReviewing(null)} title={reviewing ? proposalTitle(reviewing) : ""} testId="wm-team-review">
         <div className="wm-sheet-body">
           {reviewing && (

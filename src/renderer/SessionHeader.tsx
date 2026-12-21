@@ -502,7 +502,7 @@ export function SessionHeader({
   // cut. Opts out of the header's drag region so the controls stay clickable.
   const controlsGroup = (
     <div
-      className={inBar ? "wm-bar-controls" : "ml-auto flex items-center gap-2"}
+      className={inBar ? "wm-bar-controls" : "wm-bar-controls-own ml-auto flex items-center gap-2"}
       // in the project's bar the caption buttons' strip (Windows) is kept clear
       style={{ WebkitAppRegion: "no-drag", ...(inBar ? { marginRight: "var(--titlebar-inset-right, 0px)" } : {}) } as CSSProperties}
     >

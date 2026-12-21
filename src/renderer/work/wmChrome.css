@@ -83,28 +83,13 @@
    with native clicks by scripts/visual/wm-chrome-overlays-electron.cjs. */
 :root :is(dialog, [popover], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [aria-modal="true"], .manta-artifact-preview, .manta-palette-overlay) { -webkit-app-region: no-drag; }
 
-/* The scroller is the page below the bar, not a layer behind it, so nothing can sit under the bar. What is left to do is the dissolve: the first 8 px past the bar are fully transparent (alpha 0, not a
-   dimmed colour: a filled blue button vanishes as completely as grey text, and the wash shows through), then it fades back in on an eased curve over the next 56 px (116 px from the bar's top edge).
-   The band only exists once the page has scrolled: --wm-tf is 0 at the top of a page (every stop sits on the scroller's edge, so nothing is under it) and grows 0 → 56 px over the first 56 px of scroll.
-   The mask leaves the page's own scrollbar (10 px; 12 px here) out of it. */
-@property --wm-tf { syntax: "<length>"; inherits: false; initial-value: 0px; }
-@keyframes wm-top-fade { to { --wm-tf: 56px; } }
-:root :is(.wm-scroll, .manta-transcript) {
-  --wm-m: linear-gradient(transparent calc(var(--wm-tf) * .1429), rgb(0 0 0 / .12) calc(var(--wm-tf) * .4286), rgb(0 0 0 / .5) calc(var(--wm-tf) * .7857), #000 calc(var(--wm-tf) * 1.1429));
-  /* a focused control is scrolled into view below the fade, not into it (WCAG 2.4.11) */
-  scroll-padding-block-start: 64px;
-  mask: linear-gradient(#000, #000) right / 12px 100% no-repeat, var(--wm-m) left / calc(100% - 12px) 100% no-repeat;
-  animation: wm-top-fade linear both;
-  animation-timeline: scroll(self block);
-  animation-range: 0 56px;
-}
+/* The page scrolls UNDER the bar: the scroller is the whole box and its content starts below the bar (wmGlass.css), where design D's mask used to dissolve it. A mask on the scroller is gone: a
+   `backdrop-filter` layer beside a masked scroller blurs nothing, and the glass is what softens the content under the bar now. */
 :root .wm-scroll {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
 }
-/* A conversation's transcript (Transcript.tsx's Virtuoso scroller) is a page's scroller too: it starts at the bottom edge of the conversation's header (`.manta-session-header`, in flow above it) and
-   dissolves under it the same way. It scrolls on its own (Virtuoso sets the overflow), so it takes only the mask and the scroll padding above. */
 /* the pages whose content is a column of its own (a session's conversation, a routine's report and its settings) */
 :root .wm-screen:is([data-screen="wm-agent-session"], [data-screen="wm-routine-report"], [data-screen="wm-routine-settings"]) > .wm-scroll { display: flex; flex-direction: column; }
 

@@ -2363,7 +2363,8 @@ function Shell() {
             menuOpen={wmDrawerOpen}
           />
         )}
-        <div className="flex-1 relative">
+        {/* Under a project's bar that lies over the page (every tab but File explorer: wmGlass.css), the panels start at the bar's top edge and leave its height (--wm-under) to their own content. */}
+        <div className="flex-1 relative" data-under-bar={wmProject.view && wmSession == null && wmProject.view.tab !== "files" ? "" : undefined}>
           {projects.length === 0 && !loaded ? (
             // Config hasn't arrived yet. `loaded` is false on the FIRST paint
             // (it flips in applyConfig, after main.tsx's async configGet), so

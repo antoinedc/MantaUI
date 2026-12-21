@@ -1,0 +1,151 @@
+/* The glass top bar and composer of the work-modes shell. Approved mockup B2 ("Liquid Glass, revised"): docs/superpowers/specs/work-modes/chrome/glass-bars.html version 2 on branch wm-chrome-blend. Its table
+   "B → B2: the layer stops" and its notes are the spec; every number below is its own.
+   Tests: wmGlass.test.ts (the declarations), WmGlass.test.tsx (the markup) and scripts/visual/wm-chrome-electron.cjs (the pixels, in the Electron the desktop ships: Chromium 126).
+   Guides: teaser (a stack of 4–6 overlay layers with growing `backdrop-filter: blur()` and overlapping `mask-image` bands; "A `backdrop-filter` inside a masked element does not blur that element's text"),
+   shrinking-header-on-scroll (the scroll-driven animation: `animation-timeline` after the shorthand, feature-detected with `animation-range`) (modern-web-guidance). */
+
+/* ---- one box per page and per conversation ---------------------------------------------------------------------------------------------------------------- */
+/* The box holds the bar, the scroller and the glass. The scroller fills it and its content scrolls UNDER the bar (and, in a conversation, under the composer): its first --wm-h px are padding, so at the
+   top of a page nothing is under the bar. --wm-h is how much the top takes: the page's own bar (--wm-top-h: 52 px, measured, because the bar wraps at narrow widths) or, under a project's bar that lies over
+   the whole panel, --wm-under (App sets it on the panel area). --wm-dock-h is the composer's, measured: it grows with its text. */
+:root .wm-window {
+  --wm-bar: 52px;
+  /* the page's own scrollbar (index.css: 10 px) stays clear of the bars and the glass */
+  --wm-sbw: 12px;
+  --wm-glass-tint: 0.38;
+}
+:root[data-theme="dark"] .wm-window { --wm-glass-tint: 0.42; }
+:root [data-under-bar] { --wm-under: var(--wm-bar); }
+:root :is(.wm-screen, .manta-chat-panel) {
+  --wm-h: max(var(--wm-under, 0px), var(--wm-top-h, 0px));
+  /* the glass is beside the scroller, not inside it: the scroller's own timeline is named and lifted to the box that holds both */
+  timeline-scope: --wm-st;
+}
+:root .wm-screen:has(> .wm-top) { --wm-top-h: var(--wm-bar); }
+
+/* a page: the bar lies over the first --wm-h px of its scroller (the scroller is pulled up under it by the bar's negative margin) */
+:root .wm-screen > .wm-scroll {
+  padding-top: var(--wm-h);
+  /* a focused control is scrolled into view below the bar, not under it (WCAG 2.4.11) */
+  scroll-padding-block: calc(var(--wm-h) + 24px) 24px;
+  scroll-timeline: --wm-st block;
+}
+:root .wm-screen > .wm-top {
+  position: relative;
+  z-index: 5;
+  margin-bottom: calc(-1 * var(--wm-h));
+  margin-right: var(--wm-sbw);
+  padding-right: calc(32px - var(--wm-sbw));
+}
+/* a project's bar is App's, above the panels: on every tab but File explorer it lies over the panel under it (App's panel area starts at the bar's top edge: --wm-under) */
+:root .wm-top-project[data-overlay] {
+  position: relative;
+  z-index: 5;
+  margin-bottom: calc(-1 * var(--wm-bar));
+  margin-right: var(--wm-sbw);
+  padding-right: calc(32px - var(--wm-sbw));
+}
+@media (max-width: 760px) {
+  :root .wm-screen > .wm-top, :root .wm-top-project[data-overlay] { padding-right: calc(12px - var(--wm-sbw)); }
+}
+
+/* a conversation: the transcript fills the box; the header (and what sits under it) and the composer's dock are in the box's flow, over it */
+:root .wm-chat-body { position: absolute; inset: 0; }
+/* (under a project's bar the header draws nothing here, but the one-line offer to connect GitHub and a routine's run bar still sit under that bar: --wm-under keeps them below it) */
+:root .wm-chat-top { position: relative; z-index: 5; flex: none; margin-right: var(--wm-sbw); padding-top: var(--wm-under, 0px); }
+:root .wm-chat-dock { position: relative; z-index: 5; flex: none; margin-top: auto; margin-right: var(--wm-sbw); }
+:root .manta-transcript {
+  scroll-padding-block: calc(var(--wm-h) + 24px) calc(var(--wm-dock-h, 0px) + 24px);
+  scroll-timeline: --wm-st block;
+}
+/* the jump button and the catch-up pill float above the dock, over the glass, not under it */
+:root .wm-chat-body :is(.manta-jump-latest, .manta-catchup-pill) { bottom: calc(var(--wm-dock-h, 0px) + var(--sp-4)); }
+
+/* the controls after the tabs (the meter, the "…" menu) sit on the tabs' own backing, opaque: their text never sits on what scrolls under the bar (approved with B2) */
+:root :is(.wm-bar-controls, .wm-bar-controls-own) {
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--sunk);
+}
+:root :is(.wm-bar-controls, .wm-bar-controls-own):empty { display: none; }
+
+/* ---- the glass ---------------------------------------------------------------------------------------------------------------------------------------------- */
+/* Seven sibling layers over an edge: six blurs and the tint. The glass is as tall as the bar (or the composer's dock) plus 56 px: the blurs reach that far out. Each layer is masked to a band, in px from the
+   glass's own edge (--wm-e: the bar's height; + is outside the bar), and the bands overlap, so the blur the eye meets is the sum of the layers that cover a point:
+     0.5 px  +28 → +56     1 px  +14 → +40     2 px  +4 → +26     4 px  −4 → +14     8 px  −12 → +4     16 px (+ saturate 1.7)  −20 → −2
+   Outside the bar the blur tops out at about 4 px and rises slowly; full strength is under the bar only. No edge highlight and no line on either bar. */
+:root .wm-glass {
+  --wm-to: to bottom;
+  --wm-e: var(--wm-h);
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: var(--wm-sbw);
+  height: calc(var(--wm-e) + 56px);
+  z-index: 4;
+  pointer-events: none;
+}
+:root .wm-glass[data-edge="bottom"] {
+  --wm-to: to top;
+  --wm-e: var(--wm-dock-h, 0px);
+  top: auto;
+  bottom: 0;
+}
+/* A layer draws nothing until content is under it (below). Its opacity is set on the layer, never on the stack: an ancestor with opacity under 1 is a backdrop root, and the layers inside it would blur
+   nothing. */
+:root .wm-gl { position: absolute; inset: 0; display: block; opacity: 0; }
+:root .wm-gl:nth-child(1) { backdrop-filter: blur(0.5px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 28px), transparent calc(var(--wm-e) + 56px)); }
+:root .wm-gl:nth-child(2) { backdrop-filter: blur(1px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 14px), transparent calc(var(--wm-e) + 40px)); }
+:root .wm-gl:nth-child(3) { backdrop-filter: blur(2px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 4px), transparent calc(var(--wm-e) + 26px)); }
+:root .wm-gl:nth-child(4) { backdrop-filter: blur(4px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 4px), transparent calc(var(--wm-e) + 14px)); }
+:root .wm-gl:nth-child(5) { backdrop-filter: blur(8px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 12px), transparent calc(var(--wm-e) + 4px)); }
+:root .wm-gl:nth-child(6) { backdrop-filter: blur(16px) saturate(1.7); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 20px), transparent calc(var(--wm-e) - 2px)); }
+/* the tint: the window's page colour, 38 % in light and 42 % in dark, over the frost (a blurred dark token is still dark under the bar's text) */
+:root .wm-gl:nth-child(7) {
+  background: color-mix(in srgb, var(--wm-wash-page) calc(var(--wm-glass-tint) * 100%), transparent);
+  mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 4px), transparent calc(var(--wm-e) + 6px));
+}
+
+/* The glass fades in only when content is under it, on the scroller's own scroll, no script, per layer. At the top of a page or conversation nothing is under the bar, so the top glass grows from nothing
+   over the first 40 px of content that passes under it; at the end nothing is under the composer, so the bottom glass is gone over the last 40 px. A scroller that does not scroll has no timeline: the layers stay
+   at their opacity of 0 (no glass). Without scroll-driven animations there is no glass either (progressive enhancement; the animation is decoration, and the layers are never shown unanimated). */
+@keyframes wm-glass-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes wm-glass-out { from { opacity: 1; } to { opacity: 0; } }
+@supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
+  :root .wm-glass[data-edge="top"] > .wm-gl {
+    animation: wm-glass-in linear both;
+    animation-timeline: --wm-st;
+    animation-range: 0 40px;
+  }
+  :root .wm-glass[data-edge="bottom"] > .wm-gl {
+    animation: wm-glass-out linear both;
+    animation-timeline: --wm-st;
+    animation-range: calc(100% - 40px) 100%;
+  }
+}
+
+/* ---- where there is no glass ---------------------------------------------------------------------------------------------------------------------------------- */
+/* Reduced transparency (macOS "Reduce transparency"; Chromium 126 does not ship the query yet): no blur, the tint is the wash's page colour. */
+@media (prefers-reduced-transparency: reduce) {
+  :root .wm-gl { backdrop-filter: none !important; }
+  :root .wm-gl:nth-child(7) { background: var(--wm-wash-page); }
+}
+/* More contrast, and forced colours: a solid bar and a line, no glass (a blurred bar is the thing these people turned off). The composer box keeps its own solid fill either way. */
+@media (prefers-contrast: more) {
+  :root .wm-window { --wm-solid: var(--wm-wash-page); --wm-line: var(--line2); }
+}
+@media (forced-colors: active) {
+  :root .wm-window { --wm-solid: Canvas; --wm-line: CanvasText; }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root .wm-glass { display: none; }
+  :root :is(.wm-screen > .wm-top, .wm-top-project[data-overlay], .wm-chat-top:has(> .manta-session-header)) {
+    background: var(--wm-solid);
+    border-bottom: 1px solid var(--wm-line);
+  }
+  :root .wm-chat-dock {
+    background: var(--wm-solid);
+    border-top: 1px solid var(--wm-line);
+  }
+}

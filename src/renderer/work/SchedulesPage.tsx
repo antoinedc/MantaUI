@@ -15,6 +15,7 @@ import { ReadState } from "./ReadState";
 import { StatusLogo } from "./StatusLogo";
 import { LAST_RUN_CHIPS, NEW_SCHEDULE_PROMPT, effectiveFilter, filterRows, groupByProject, projectChips, scheduleRows, splitUnread, type LastRunFilter, type ScheduleFilter, type ScheduleRow } from "./schedulesView";
 import { openMantaWith, useLeadSlug } from "./updateAgent";
+import { WmScroll } from "./WmGlass";
 
 export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menuOpen = false }: {
   summary: RoutinesSummary | null;
@@ -62,7 +63,7 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
           </div>
         )}
       </div>
-      <div className="wm-scroll">
+      <WmScroll>
         <div className="wm-page">
           <h1>Routines</h1>
           {summary == null ? (
@@ -131,7 +132,7 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
             )
           )}
         </div>
-      </div>
+      </WmScroll>
     </div>
   );
 }
