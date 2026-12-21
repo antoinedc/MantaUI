@@ -241,25 +241,29 @@ describe("ReadySection", () => {
       });
       afterEach(() => off());
 
-      it("Read opens the run's page (its run and routine), marks the row seen with the box, and opens no panel and reads no body", async () => {
-        await open(read([ROUTINE]));
-        await press(primary("art_routine"));
-        await settle();
-        expect(opened).toEqual([{ routineId: "rondapuls", runId: "pulse53" }]);
-        expect(seenCalls()).toEqual([[{ id: "art_routine" }]]);
-        expect(api.calls.artifactsGet ?? []).toHaveLength(0);
-        expect(document.querySelector("dialog[data-testid='wm-artifact-read']")?.hasAttribute("open") ?? false).toBe(false);
-        expect(row("art_routine").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(false);
-      });
+      for (const [name, target] of [["Read", primary], ["the title", (id: string) => row(id).querySelector<HTMLElement>(".wm-atitle")!]] as const) {
+        it(`${name} opens the run's page (its run and routine), marks the row seen with the box, and opens no panel and reads no body`, async () => {
+          await open(read([ROUTINE]));
+          await press(target("art_routine"));
+          await settle();
+          expect(opened).toEqual([{ routineId: "rondapuls", runId: "pulse53" }]);
+          expect(seenCalls()).toEqual([[{ id: "art_routine" }]]);
+          expect(api.calls.artifactsGet ?? []).toHaveLength(0);
+          for (const panel of ["wm-artifact-read", "wm-artifact-context"]) expect(document.querySelector(`dialog[data-testid='${panel}']`)?.hasAttribute("open") ?? false).toBe(false);
+          expect(row("art_routine").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(false);
+        });
+      }
 
-      it("a box that won't mark it seen: the page isn't opened, the reason is shown and the row stays bold", async () => {
-        await open(read([ROUTINE]), { artifactsSeen: () => Promise.reject(new Error("no route to the box")) });
-        await press(primary("art_routine"));
-        await settle();
-        expect(opened).toEqual([]);
-        expect(row("art_routine").querySelector('[role="alert"]')!.textContent).toBe("no route to the box");
-        expect(row("art_routine").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(true);
-      });
+      for (const [name, target] of [["Read", primary], ["the title", (id: string) => row(id).querySelector<HTMLElement>(".wm-atitle")!]] as const) {
+        it(`a box that won't mark it seen: ${name} doesn't open the page, the reason is shown and the row stays bold`, async () => {
+          await open(read([ROUTINE]), { artifactsSeen: () => Promise.reject(new Error("no route to the box")) });
+          await press(target("art_routine"));
+          await settle();
+          expect(opened).toEqual([]);
+          expect(row("art_routine").querySelector('[role="alert"]')!.textContent).toBe("no route to the box");
+          expect(row("art_routine").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(true);
+        });
+      }
 
       it("nothing to open it in: it says so, and marks nothing seen", async () => {
         off();
@@ -280,26 +284,6 @@ describe("ReadySection", () => {
           expect(row("art_routine").querySelector(".wm-asub")!.textContent).toBe("Disk audit: root 95% full, opencode-v2.db +3 GB/week");
           expect(row("art_routine").querySelector(".wm-am")!.textContent).toMatch(/^Dev with .* today at /);
           expect(row("art_routine").querySelector<HTMLElement>(".wm-adis")!.getAttribute("aria-label")).toBe("Dismiss Weekly disk audit: what Manta should garbage-collect");
-        });
-
-        it("pressing the title does what Read does: marks the row seen with the box, opens the run's page, opens no Context and reads no body", async () => {
-          await open(read([NAMED]));
-          await press(lead("art_routine"));
-          await settle();
-          expect(opened).toEqual([{ routineId: "rondapuls", runId: "pulse53" }]);
-          expect(seenCalls()).toEqual([[{ id: "art_routine" }]]);
-          expect(api.calls.artifactsGet ?? []).toHaveLength(0);
-          expect(document.querySelector("dialog[data-testid='wm-artifact-context']")?.hasAttribute("open") ?? false).toBe(false);
-          expect(lead("art_routine").classList.contains("unread")).toBe(false);
-        });
-
-        it("a title press the box won't take says why and leaves the row bold, like Read", async () => {
-          await open(read([NAMED]), { artifactsSeen: () => Promise.reject(new Error("no route to the box")) });
-          await press(lead("art_routine"));
-          await settle();
-          expect(opened).toEqual([]);
-          expect(row("art_routine").querySelector('[role="alert"]')!.textContent).toBe("no route to the box");
-          expect(lead("art_routine").classList.contains("unread")).toBe(true);
         });
 
         it("a row the box gave no routine name leads with the report's title and has no second line", async () => {
