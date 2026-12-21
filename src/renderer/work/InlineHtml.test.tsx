@@ -3,7 +3,7 @@
 // The inline HTML component (HTML artifacts step 2; mockups transcript.html, report-funnel.html): a card with a header (title, meta, ⤢) over the locked frame; auto-height from the frame's own message, capped
 // (about 300 px in a chat, 330 in a report) with Show all / Show less in place; ⤢ opens it over the whole main section; a card that never hears from its frame says it didn't load. The lock itself is PageFrame's.
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
@@ -207,14 +207,13 @@ describe("the over-the-page view (⤢)", () => {
       [, set] = useExpandedKind("wm-inline-view", true);
       return null;
     };
-    h = mount(
-      <>
-        <Probe />
-        <InlineHtmlPanel />
-      </>,
-    );
+    // the session remembered "collapsed" for this kind of panel before the viewer is first drawn
+    h = mount(<Probe />);
     await h.flush();
     act(() => set(false));
+    h.unmount();
+    h = mount(<InlineHtmlPanel />);
+    await h.flush();
     const { openInlineHtml } = await import("./inlineHtmlStore");
     await act(async () => void openInlineHtml({ src: SRC, title: "x" }));
     await h.flush();

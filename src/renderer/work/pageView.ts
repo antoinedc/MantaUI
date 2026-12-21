@@ -26,7 +26,7 @@ export const FRAME_MIN_HEIGHT = 32;
 
 /**
  * The other message a page's frame may send (inline HTML, HTML artifacts step 2): `{ height: <px> }`, the content's height. Exactly that shape: one key, a finite number of at least 0.
- * The number is a claim, never trusted: it is rounded up and held between `FRAME_MIN_HEIGHT` and `FRAME_MAX_HEIGHT`. Anything else is nothing (dropped without a word).
+ * The number is a claim, never trusted: it is taken up to a whole number and held between `FRAME_MIN_HEIGHT` and `FRAME_MAX_HEIGHT`. Anything else is nothing (dropped without a word).
  */
 export function heightFromFrameMessage(data: unknown): number | null {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return null;
