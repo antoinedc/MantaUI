@@ -274,8 +274,8 @@ app.whenReady().then(async () => {
     // ======================================= REPORT =======================================
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmschedules&wminline=${encodeURIComponent(BASE)}` });
     await until(`!!document.querySelector('[data-testid="wm-project-card"]')`, "Home");
-    await until(`[...document.querySelectorAll("nav.wm-side button")].some((b) => /^Schedules/.test(b.textContent))`, "the rail's Schedules");
-    await js(`[...document.querySelectorAll("nav.wm-side button")].find((b) => /^Schedules/.test(b.textContent)).click()`);
+    await until(`[...document.querySelectorAll("nav.wm-side button")].some((b) => /^(Schedules|Routines)/.test(b.textContent))`, "the rail's Schedules");
+    await js(`[...document.querySelectorAll("nav.wm-side button")].find((b) => /^(Schedules|Routines)/.test(b.textContent)).click()`);
     await until(`!!document.querySelector('[data-testid="wm-schedule-row"]')`, "the schedules");
     await js(`[...document.querySelectorAll('[data-testid="wm-schedule-row"]')].find((b) => /Daily Ronda pulse/.test(b.textContent)).click()`);
     await until(`!!document.querySelector('[data-testid="wm-schedule-run"]')`, "the runs");
