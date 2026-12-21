@@ -31,13 +31,20 @@ export function messageIdFor(lineage: string, text: string, mint: () => string):
   return d.sending.id;
 }
 
-/** Sent: the note is gone, unless words were typed while it was going out (those stay). */
+/**
+ * Sent: the note goes, but ONLY if it still is what was sent. Words typed while it was going out, in this composer or in another one of the same page (the version menu draws a new one), stay: a send that
+ * completes late never erases what was written after it started. It is decided here, in the store, never by the composer that sent (which may be gone by then).
+ */
 export function clearIfUnchanged(lineage: string, sentDraft: string): void {
-  if (drafts.get(lineage)?.text === sentDraft) drafts.delete(lineage);
-  else {
-    const d = drafts.get(lineage);
-    if (d) d.sending = null;
-  }
+  const d = drafts.get(lineage);
+  if (!d) return;
+  if (d.text === sentDraft) {
+    drafts.delete(lineage);
+    emit();
+  } else d.sending = null;
 }
 
-export const resetDraftsForTest = (): void => drafts.clear();
+export const resetDraftsForTest = (): void => {
+  drafts.clear();
+  emit();
+};

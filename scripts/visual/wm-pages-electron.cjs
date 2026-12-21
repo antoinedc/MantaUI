@@ -321,17 +321,19 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
     await until(`!!document.querySelector('dialog[data-testid="wm-artifact-page"][open] iframe')`, "the page panel opens (http box)");
     await sleep(1500);
-    const frames = () => wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame);
-    const pageFrame = frames().find((f) => f.url.startsWith(`${PAIRED}/artifact-pages/`));
+    // (a refused frame can be disposed while it is being listed: one whose url can't be read is not loaded)
+    const urlOf = (f) => { try { return f.url; } catch { return null; } };
+    const frames = () => wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame && urlOf(f) !== null).map((f) => Object.assign(f, {}));
+    const pageFrame = frames().find((f) => urlOf(f).startsWith(`${PAIRED}/artifact-pages/`));
     const pageText = pageFrame ? await pageFrame.executeJavaScript("document.body.innerText") : "";
-    check("http box: a page of the paired http origin renders in the app", /Get paid on time, every month \(v3\)/.test(pageText), pageFrame ? pageFrame.url : `no frame; frames ${JSON.stringify(frames().map((f) => f.url))}`);
+    check("http box: a page of the paired http origin renders in the app", /Get paid on time, every month \(v3\)/.test(pageText), pageFrame ? urlOf(pageFrame) : `no frame; frames ${JSON.stringify(frames().map(urlOf))}`);
     fs.writeFileSync(path.join(OUT, "wm-pages-http-box-light.png"), (await wc.capturePage()).toPNG());
     // a widget, framed the way WidgetBody frames it
     const addFrame = (src) => js(`(() => { const f = document.createElement("iframe"); f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("referrerpolicy", "no-referrer"); f.src = ${JSON.stringify(src)}; f.style.cssText = "position:fixed;left:0;bottom:0;width:300px;height:80px;z-index:99999"; document.body.appendChild(f); return true; })()`);
     await addFrame(`${PAIRED}/widgets/${WID}`);
     await sleep(1200);
-    const widgetFrame = frames().find((f) => f.url === `${PAIRED}/widgets/${WID}`);
-    check("http box: a widget of the paired http origin renders", !!widgetFrame && /widget from paired/.test(await widgetFrame.executeJavaScript("document.body.innerText")), widgetFrame ? "" : JSON.stringify(frames().map((f) => f.url)));
+    const widgetFrame = frames().find((f) => urlOf(f) === `${PAIRED}/widgets/${WID}`);
+    check("http box: a widget of the paired http origin renders", !!widgetFrame && /widget from paired/.test(await widgetFrame.executeJavaScript("document.body.innerText")), widgetFrame ? "" : JSON.stringify(frames().map(urlOf)));
     // another http origin (another port: another origin), a page or a widget: no request reaches it and nothing loads
     await addFrame(`${OTHER}/widgets/${WID}`);
     await addFrame(`${OTHER}/artifact-pages/${IDS.v3}`);
@@ -342,7 +344,7 @@ app.whenReady().then(async () => {
     const refused = navs.filter((n) => n.url.startsWith(OTHER) || n.url.includes("?x=1") || n.url.includes("/api/download") || n.url.startsWith("http://example.com/"));
     check("http box: another http origin, a query on a widget address, another route of the box and an outside site are all refused", refused.length >= 5 && refused.every((n) => n.prevented), JSON.stringify(refused));
     check("http box: nothing reached the other http origin", seen.filter((h) => h.tag === "other").length === 0, JSON.stringify(seen.filter((h) => h.tag === "other")));
-    check("http box: none of those frames loaded", frames().filter((f) => f.url.startsWith(OTHER) || f.url.includes("?x=1") || f.url.includes("/api/download") || f.url.startsWith("http://example.com")).length === 0, JSON.stringify(frames().map((f) => f.url)));
+    check("http box: none of those frames loaded", frames().filter((f) => { const u = urlOf(f); return u.startsWith(OTHER) || u.includes("?x=1") || u.includes("/api/download") || u.startsWith("http://example.com"); }).length === 0, JSON.stringify(frames().map(urlOf)));
     win.destroy();
     paired.close();
     other.close();
