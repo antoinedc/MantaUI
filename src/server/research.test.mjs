@@ -2071,13 +2071,15 @@ test("research_fetch of an X post reads it through the post reader (text, quoted
 
 // ---- research upgrade, step 5: Polymarket ----
 
-// the real Gamma answer for `bitcoin price` (2 events, 3 markets each kept), recorded 2026-12-09, and a real CLOB price history of its first market
+// the real Gamma answer for `bitcoin price` (2 events, 3 markets each kept), recorded 2026-12-09, and a price history in the shape of the Data API's
+// `/v2/prices-history` answer (`{ data: [{ timestamp, price, resolution_seconds }], pagination }`, checked live 2026-12-21; the CLOB one answers 410)
 const PM_SEARCH = JSON.parse(readFileSync(new URL("./fixtures/research/polymarket-search-2026-12-09.json", import.meta.url), "utf-8"));
-const PM_HISTORY = { history: [{ t: 1796256038, p: 0.021 }, { t: 1796515228, p: 0.887 }, { t: 1796601631, p: 0.792 }, { t: 1796688017, p: 0.813 }, { t: 1796774426, p: 0.9325 }, { t: 1796817971, p: 0.8745 }] };
+const pmSeries = (points) => ({ data: points.map(([timestamp, price]) => ({ timestamp, price, resolution_seconds: 1800 })), pagination: { limit: 10000, offset: 0, has_more: false, next_cursor: null } });
+const PM_HISTORY = pmSeries([[1796256038, 0.021], [1796515228, 0.887], [1796601631, 0.792], [1796688017, 0.813], [1796774426, 0.9325], [1796817971, 0.8745]]);
 const PM_NOW = 1796818000 * 1000;
 const PM_URL = "https://gamma-api.polymarket.com/public-search?q=bitcoin%20price&limit_per_type=10&events_status=active";
 const pmToken = (market) => JSON.parse(market.clobTokenIds)[0];
-const pmHistoryUrl = (market, interval = "1m", fidelity = 1440) => `https://clob.polymarket.com/prices-history?market=${pmToken(market)}&interval=${interval}&fidelity=${fidelity}`;
+const pmHistoryUrl = (market, interval = "1m") => `https://data-api.polymarket.com/v2/prices-history?token_id=${pmToken(market)}&interval=${interval}`;
 const [pmM1, pmM2, pmM3] = PM_SEARCH.events[0].markets;
 
 test("polymarket: markets with outcome prices (as probabilities), 1-day change, volume, liquidity, end date, and a price-history summary for the top 3; every market is its event's busiest three", async () => {
@@ -2108,8 +2110,8 @@ test("polymarket: markets with outcome prices (as probabilities), 1-day change, 
   }
 });
 
-test("polymarket: days is the history span (a one-day span asks for hourly points and clips the series); the answer says markets are not filtered by it; a history failure keeps the market and is `partial`", async () => {
-  const f = await fixture({ now: () => PM_NOW, routes: { [PM_URL]: jsonReply(PM_SEARCH), [pmHistoryUrl(pmM1, "1d", 60)]: jsonReply(PM_HISTORY), [pmHistoryUrl(pmM2, "1d", 60)]: reply(500, {}, "no"), [pmHistoryUrl(pmM3, "1d", 60)]: jsonReply({ history: [] }) } });
+test("polymarket: days is the history span (a one-day span asks for the `1d` window and clips the series); the answer says markets are not filtered by it; a history failure keeps the market and is `partial`", async () => {
+  const f = await fixture({ now: () => PM_NOW, routes: { [PM_URL]: jsonReply(PM_SEARCH), [pmHistoryUrl(pmM1, "1d")]: jsonReply(PM_HISTORY), [pmHistoryUrl(pmM2, "1d")]: reply(500, {}, "no"), [pmHistoryUrl(pmM3, "1d")]: jsonReply(pmSeries([])) } });
   try {
     const r = await f.engine.search(call({ source: "polymarket", query: "bitcoin price", days: 1 }));
     assert.equal(r.ok, true, r.error);
@@ -2692,8 +2694,8 @@ test("a known gap in an answer that still has usable results is `partial` with t
   } finally {
     await g.cleanup();
   }
-  // Polymarket: `{}` instead of `{ history: [...] }` is a failed lookup; `{ history: [] }` is a valid empty series
-  const h = await fixture({ now: () => PM_NOW, routes: { [PM_URL]: jsonReply(PM_SEARCH), [pmHistoryUrl(pmM1)]: jsonReply({}), [pmHistoryUrl(pmM2)]: jsonReply({ history: [] }), [pmHistoryUrl(pmM3)]: jsonReply({ history: [] }) } });
+  // Polymarket: `{}` instead of `{ data: [...] }` is a failed lookup; `{ data: [] }` is a valid empty series
+  const h = await fixture({ now: () => PM_NOW, routes: { [PM_URL]: jsonReply(PM_SEARCH), [pmHistoryUrl(pmM1)]: jsonReply({}), [pmHistoryUrl(pmM2)]: jsonReply(pmSeries([])), [pmHistoryUrl(pmM3)]: jsonReply(pmSeries([])) } });
   try {
     const r = await h.engine.search(call({ source: "polymarket", query: "bitcoin price" }));
     assert.equal(r.ok, true, r.error);
