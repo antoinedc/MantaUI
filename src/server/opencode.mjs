@@ -33,7 +33,7 @@ import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
-import { endpointAttempts, newAttemptId } from "./endpointAttempts.mjs";
+import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
 import { parseRetryAfterMs } from "./usageAdapters/httpError.mjs";
 import { readCodexExpiry, refreshCodexSeat, shouldRefreshCodexAhead } from "./codexRefresh.mjs";
 import { createLiveCodexRefresher as createLiveCodexRefresherCore } from "./codexLiveRefresh.mjs";
@@ -1874,6 +1874,7 @@ export async function runSynchronousSession({
       httpStatus: extra.httpStatus ?? null, retryable: extra.retryable ?? null,
       finish: extra.finish ?? null,
       ...(probe ? { probe: true } : {}),
+      ...(extra.error ? quotaFieldFromError(extra.error, Date.now()) : {}),
     };
   }
 
@@ -1971,6 +1972,7 @@ export async function runSynchronousSession({
             httpStatus: typeof status === "number" ? status : null,
             retryable: typeof err?.data?.isRetryable === "boolean" ? err.data.isRetryable : null,
             finish: null,
+            error: err,
           });
           stage = "model";
           // W3/D6: the status bucket IS the code — bare "model-error" survives

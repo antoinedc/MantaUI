@@ -418,3 +418,23 @@ test("attemptFromAssistantError: only account-level refusals on assistant rows c
   assert.equal(attemptFromAssistantError({ ...base, providerID: undefined, error: { data: { statusCode: 429 } } }), null);
   assert.equal(attemptFromAssistantError({ ...base, error: { data: { statusCode: 402 } } }).httpStatus, 402);
 });
+
+// #98: a plan's quota refusal says WHEN it comes back; the attempt carries that
+// instant so the health register can hold the whole account until then.
+test("attemptFromAssistantError: a Go weekly refusal carries the instant the plan resets", () => {
+  const message = "OpenCode Go usage limit reached (weekly, resets in 2d). To keep going now, turn on Use balance at https://opencode.ai/console/org_X/go?use_balance=1";
+  const info = {
+    id: "msg_go1", role: "assistant", providerID: "opencode-go", modelID: "kimi-k3.1-pro",
+    error: { name: "ApiError", data: { message, statusCode: 429, isRetryable: true,
+      responseBody: JSON.stringify({ type: "error", error: { type: "GoUsageLimitError", message }, metadata: { limitName: "weekly" } }) } },
+  };
+  const a = attemptFromAssistantError(info, 1_000_000);
+  assert.deepEqual(a.quota, { resetsAt: 1_000_000 + 2 * 24 * 3_600_000, window: "weekly" });
+  assert.equal(a.httpStatus, 429);
+});
+
+test("attemptFromAssistantError: an ordinary 429 carries no quota", () => {
+  const info = { id: "msg_r", role: "assistant", providerID: "openai", modelID: "gpt-6-astra",
+    error: { name: "APIError", data: { message: "The usage limit has been reached", statusCode: 429 } } };
+  assert.equal("quota" in attemptFromAssistantError(info, 1000), false);
+});

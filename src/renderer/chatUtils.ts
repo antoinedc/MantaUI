@@ -17,6 +17,7 @@ import { isBackgroundResultMessage } from "./backgroundRun";
 // testable in isolation (no DOM/network, just the compare).
 import { isClientTooOld } from "../shared/versionCompare.mjs";
 import { formatTokens } from "../shared/formatTokens.mjs";
+import { formatTimerDuration, formatResetDistance } from "../shared/formatDuration.mjs";
 // BET-1139: the deprecated-model predicate lives in the shared node-safe
 // module (the ONE place the literal "deprecated" is compared) and is imported
 // here so renderer consumers call `isDeprecated` rather than re-comparing.
@@ -373,23 +374,12 @@ export function formatDuration(ms: number): string {
   return `${s}s`;
 }
 
-// Canonical compact timer format shared across the app (and mirrored 1:1 by the
-// iOS `SessionTimerFormat.compact`): "2h57m" / "57m" / "2h" / "45s". No spaces,
-// h/m/s abbreviations; seconds shown only under a minute; hours drop the
-// minutes when they're zero. Use THIS for any elapsed/distance timer (reset
-// distances, idle text, running rows) instead of hand-rolling another shape.
-// This is the compact *timer* ladder — see `formatDuration` above for the
-// seconds-precise task/turn form ("1m44s", "2h3m4s"), which is a distinct thing.
-export function formatTimerDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "0s";
-  const totalSec = Math.round(ms / 1000);
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  if (h > 0) return m > 0 ? `${h}h${m}m` : `${h}h`;
-  if (m > 0) return `${m}m`;
-  return `${s}s`;
-}
+// Canonical compact timer format ("2h57m" / "57m" / "2h" / "45s"), shared with
+// the box and mirrored 1:1 by the iOS `SessionTimerFormat.compact`. Use THIS for
+// any elapsed/distance timer (reset distances, idle text, running rows) instead
+// of hand-rolling another shape. See `formatDuration` above for the
+// seconds-precise task/turn form ("1m44s", "2h3m4s"), a distinct thing.
+export { formatTimerDuration };
 
 // Wall-clock time for the subtle per-message timestamp gutter. Renders a
 // 24-hour "HH:MM" from an epoch-ms value. Returns "" for null/undefined or
@@ -2735,18 +2725,9 @@ function isSameLocalDay(a: number, b: number): boolean {
     && x.getDate() === y.getDate();
 }
 
-/** The relative "how far away" distance, floored to at most two units:
- *  "45m" / "2h10m" / "2d4h". Reuses `formatTimerDuration` for the sub-day
- *  ladder so h/m timers read identically everywhere. Pure arithmetic — no
- *  locale involvement. */
-export function formatResetDistance(deltaMs: number): string {
-  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return "now";
-  if (deltaMs < 60_000) return "under a minute";
-  if (deltaMs < 86_400_000) return formatTimerDuration(deltaMs);
-  const d = Math.floor(deltaMs / 86_400_000);
-  const hh = Math.floor((deltaMs % 86_400_000) / 3_600_000);
-  return hh === 0 ? `${d}d` : `${d}d${hh}h`;
-}
+/** The relative "how far away" distance ("45m" / "2h10m" / "2d4h"). The ladder lives in
+ *  src/shared/formatDuration.mjs so the box words the same waits the same way. */
+export { formatResetDistance };
 
 /** The absolute anchor: "09:00" (same local day), "Thu 09:00" (<7 days), or
  *  "Thu, 21 Aug, 09:00" otherwise — locale-dependent via Intl. Returns ""
