@@ -363,8 +363,9 @@ test("canonicalWidgetEntries: a running or failed call, an answer with no widget
   assert.equal(canonicalWidgetEntries([twice]).get("m").length, 1);
 });
 
-test("annotateView puts the snippets on `view.widgets` of the message that made them (additive: every other field is as it was)", () => {
-  const [m] = annotateView([widgetCall("p1", "msg_1")], { running: false });
+test("annotateView puts the snippets on `view.widgets` of the message that made them, beside the fields it always had; a message that made none gets none", () => {
+  const [m, other] = annotateView([widgetCall("p1", "msg_1"), { info: { id: "msg_2", role: "assistant" }, parts: [] }], { running: false });
   assert.equal(m.view.widgets[0].id, WID);
-  assert.deepEqual(Object.keys(m.view), ["widgets"]);
+  assert.ok("runs" in m.view, "its other view fields are still there");
+  assert.equal(other.view?.widgets, undefined);
 });
