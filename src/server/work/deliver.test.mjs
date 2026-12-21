@@ -610,7 +610,8 @@ test("the block is the stored entry's own id and nothing else: an entry saved ag
   const REPLACEMENT = { ...ENTRY, id: "rl_bbbbbbbbbbbb", scope: "project", checkedBy: "dev", findings: [{ index: 0, claim: "Dev's replacement finding", url: "https://dev.example/x", quote: null, date: "2026-12-20", private: false }] };
   const asked = [];
   // a library that has the topic twice, under other ids (a project entry by dev, a global entry by seo), and not the stored one
-  const entryById = async (a) => { asked.push(a); return [REPLACEMENT, { ...ENTRY, id: "rl_cccccccccccc", checkedBy: "seo" }].find((e) => e.id === a.id) ?? null; };
+  // (its read answers an id or, like the library's old topic fallback, a topic: so a caller that fell back to the topic would be handed the replacement)
+  const entryById = async (a) => { asked.push(a); return [REPLACEMENT, { ...ENTRY, id: "rl_cccccccccccc", checkedBy: "seo" }].find((e) => e.id === a.id || e.topic === a.id) ?? null; };
   const r = rig({ over: { researchOf: async () => ({ ...SAVED, project: "envie" }) }, researchEntry: entryById, researchUsers: users() });
   try {
     const out = await r.call({ kind: "report", title: "SEO report", body: "Body text." });
