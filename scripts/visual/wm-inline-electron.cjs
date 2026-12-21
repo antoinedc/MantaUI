@@ -246,6 +246,7 @@ app.whenReady().then(async () => {
     await sleep(6500); // the churning page changes for ~2.5 s after it loads, then stops at 180 px
     const applied = await js("window.__applied");
     const sizesNow = () => js(`[...document.querySelectorAll('section.wm-inl')].map((s) => Math.round(s.querySelector('[data-testid="wm-inline-body"]').getBoundingClientRect().height))`);
+    info(`${scheme}: stress: size history per card ${JSON.stringify(await js("window.__sizes"))}`);
     const s1 = await sizesNow();
     await sleep(1800);
     const s2 = await sizesNow();
