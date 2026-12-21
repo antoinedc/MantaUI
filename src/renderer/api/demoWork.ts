@@ -186,6 +186,8 @@ const EARLIER_UNSORTED: ActivityRow[] = [
   { at: ago(520), kind: "check", title: "Live check L7", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
   { at: ago(660), kind: "run-ended", title: "iOS build didn't run", status: "failed", text: "The Mac was offline; it ran at 09:54 and passed" },
 ];
+const EARLIER_ROWS = EARLIER_UNSORTED.sort((a, b) => b.at - a.at);
+
 const FAILED_SEEDS = [
   { n: 214, title: "Export the duplicate-merge numbers as CSV", reason: "time-limit", durationMs: 4 * HOUR, endedAgo: 95, model: MODEL.sonnet, actions: ["run-again", "drop"] as FailureAction[], gone: false },
   { n: 215, title: "Re-check the opening hours of the new places", reason: "OAuth access token has been revoked.", durationMs: 11 * MIN, endedAgo: 40, model: MODEL.sonnet, actions: ["run-again", "drop"] as FailureAction[], gone: false },
