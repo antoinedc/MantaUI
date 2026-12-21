@@ -639,7 +639,7 @@ test("A9.3 the production wiring of Resume's verdicts: a screen read touches nei
   const w = feedFixture();
   try {
     const it = w.item({ number: 1, title: "One", state: "active" });
-    w.run({ job: "jf", item: it.id, status: "failed", startedAt: T - HOUR, endedAt: T - 5 * MIN, endReason: "the run was cut off — opencode stopped before it finished" });
+    w.run({ job: "jf", item: it.id, status: "failed", createdAt: T - HOUR, startedAt: T - HOUR, endedAt: T - 5 * MIN, endReason: "the run was cut off — opencode stopped before it finished" });
     const record = { id: "jf", origin: "delegate", completionOwner: "manta", status: "failed", launchState: "running", childSessionID: "ses_jf", worktree: "/wt/x", branch: "fix-x", parentSessionID: "ses_chat" };
     const calls = { jobs: 0, session: 0, disk: 0, git: 0 };
     const changed = [];

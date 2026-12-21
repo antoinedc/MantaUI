@@ -133,7 +133,8 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
         d.prepare("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,request_revision,source_span,intent,agent,status,attempt_id,child_session_id,job_id,launch_message_id,result_message_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
           .run(operationId, canonical(["job-round", round.jobId, operationId]), prev.input_hash, prev.enrollment_id, prev.request_id, r.revision, prev.source_span, prev.intent, prev.agent, "started", attemptId, old.childSessionID, round.jobId, round.launchMessageId, round.resultMessageId ?? prev.result_message_id);
         d.prepare("INSERT INTO attempt (id,operation_id,request_id,request_revision,session_id,agent,inputs,status,started_at) VALUES (?,?,?,?,?,?,?,?,?)").run(attemptId, operationId, a.request_id, r.revision, old.childSessionID, a.agent, "[]", "started", Date.now());
-        d.prepare("INSERT INTO request_delivery VALUES ('round',?,?)").run(operationId, JSON.stringify({ operationId, previousAttemptId: a.id, previousSession: a.session_id, retiredSession: `${a.session_id}~ended:${a.id}` }));
+        const binding = d.prepare("SELECT data FROM request_delivery WHERE kind='session-binding' AND id=?").get(old.childSessionID)?.data ?? null; // (`jobPrepared` points it at the round; undone with it)
+        d.prepare("INSERT INTO request_delivery VALUES ('round',?,?)").run(operationId, JSON.stringify({ operationId, jobId: round.jobId, previousAttemptId: a.id, previousSession: a.session_id, retiredSession: `${a.session_id}~ended:${a.id}`, previousBinding: binding }));
         d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
         d.exec("COMMIT");
         return { requestTracking: { ...t, requestRevision: r.revision, operationId, attemptId, inputEvidenceIds: [] }, inputHash: prev.input_hash };
@@ -149,6 +150,8 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
         d.prepare("DELETE FROM attempt WHERE operation_id=?").run(operationId);
         d.prepare("DELETE FROM operation WHERE id=?").run(operationId);
         d.prepare("UPDATE attempt SET session_id=? WHERE id=? AND session_id=?").run(x.previousSession, x.previousAttemptId, x.retiredSession);
+        d.prepare("DELETE FROM request_delivery WHERE kind='job' AND id=?").run(x.jobId); // the round's receipt, if its preparation got that far
+        if (x.previousBinding) d.prepare("INSERT INTO request_delivery VALUES ('session-binding',?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data").run(x.previousSession, x.previousBinding);
         d.prepare("DELETE FROM request_delivery WHERE kind='round' AND id=?").run(operationId);
         d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
         d.exec("COMMIT");
@@ -384,7 +387,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (continues && readJobs) {
         try {
           const old = (await readJobs()).find((j) => j.id === continues && j.parentSessionID === input.sessionID && !["running", "paused"].includes(j.status));
-          const previous = old?.requestTracking && [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId);
+          const previous = old?.requestTracking && (journal.get("round", old.requestTracking.operationId) ?? [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId));
           if (previous) {
             continuationOperationId = old.requestTracking.operationId;
             hint = { source: input.source ?? previous.acceptedInput?.source ?? previous.input?.source, requestId: input.requestId ?? old.requestTracking.request.requestId };
@@ -440,7 +443,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   async function jobPrepared(job) {
     const t = job.requestTracking;
     if (!t) return;
-    const rec = [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === t.operationId);
+    // (a round of a finished task has its own row, written with its reservation: `reserveRound`)
+    const rec = journal.get("round", t.operationId) ?? [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === t.operationId);
     const op = rec && store.resolvePending(t.operationId);
     if (!op || op.childSessionId !== job.childSessionID || op.jobId !== job.id || op.launchMessageId !== job.launch?.messageId) refuse("NOT_BOUND", "The job doesn't match its durable request reservation", 403);
     const before = await startOf(job.executionDirectory);

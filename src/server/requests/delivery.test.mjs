@@ -1135,3 +1135,17 @@ test("a round that never starts gives the session's attempt back; one that can't
   assert.equal((await continueJob("fail0001", { prompt: "go on", sessionID: plain.jobs[0].parentSessionID, requestedBy: "manta" }, plain.deps)).ok, true);
   assert.equal(plain.jobs.find((j) => j.continues === "fail0001").requestTracking, undefined);
 });
+
+test("undoing a round that was already prepared gives everything back: its receipt, the session's binding to the earlier attempt and the attempt's session", async (t) => {
+  const { w, failed, resume, attemptOf, roundOf } = await failedTrackedTask(t);
+  const before = w.delivery.journal.get("session-binding", failed.childSessionID);
+  assert.equal((await resume()).ok, true);
+  const round = roundOf();
+  assert.equal(w.delivery.journal.get("session-binding", failed.childSessionID).attemptId, round.requestTracking.attemptId, "the session is bound to the round's attempt");
+  assert.equal(w.delivery.releaseRound(round.requestTracking.operationId), true);
+  assert.equal(w.delivery.releaseRound(round.requestTracking.operationId), false, "idempotent");
+  assert.equal(w.delivery.journal.get("job", round.id), null);
+  assert.deepEqual(w.delivery.journal.get("session-binding", failed.childSessionID), before);
+  assert.equal(attemptOf(failed.requestTracking.attemptId).session_id, failed.childSessionID);
+  assert.equal(w.store.trackerHandle().get("SELECT COUNT(*) AS n FROM attempt WHERE id=?", round.requestTracking.attemptId).n, 0);
+});
