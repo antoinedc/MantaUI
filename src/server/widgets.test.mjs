@@ -319,7 +319,7 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
   const on = {};
   const winOn = {};
   const frames = [];
-  const env = { content, width, innerHeight: 150, measures: 0 };
+  const env = { content, width, innerHeight: 150, measures: 0, now: 1000 };
   const zero = new Proxy({}, { get: () => "0px" });
   const win = {
     pageYOffset: 0,
@@ -334,8 +334,8 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
   const timers = [];
   const parent = framed ? { postMessage: (m, to) => posted.push([m, to]) } : win;
   const source = HEIGHT_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
-  new Function("window", "document", "parent", "ResizeObserver", "MutationObserver", "requestAnimationFrame", "setTimeout", "getComputedStyle", source)(
-    win, doc, parent, win.ResizeObserver, win.MutationObserver, win.requestAnimationFrame, (f) => timers.push(f), () => zero,
+  new Function("window", "document", "parent", "ResizeObserver", "MutationObserver", "requestAnimationFrame", "setTimeout", "getComputedStyle", "Date", source)(
+    win, doc, parent, win.ResizeObserver, win.MutationObserver, win.requestAnimationFrame, (f) => timers.push(f), () => zero, { now: () => env.now },
   );
   function frame() { const run = frames.splice(0); const late = timers.splice(0); [...run, ...late].forEach((f) => f()); };
   const box = {};
@@ -461,9 +461,9 @@ test("a transition the page starts itself (a change to the document) is still to
   assert.deepEqual(f.posted.at(-1), [{ height: 600 }, "*"]);
 });
 
-// Reviewer repro for #210 (round 1, finding 1): a transition the PAGE starts (a class set) shortly after the app resized the frame is claimed as the frame's,
-// so its growth after the first step and its end are never told and the card stays short of the content (measured in Chrome: chained / staggered reveals stop 49-240 px short).
-test("REVIEW #210: a page's own transition that starts soon after a frame resize is still told to its final height", () => {
+// A transition the PAGE starts (a class set) shortly after the app resized the frame must not be claimed as the frame's: its growth after the first step and its end
+// would never be told and the card would stay short of the content (measured in Chrome: chained / staggered reveals stopped 49-240 px short).
+test("a page's own transition that starts soon after a frame resize is still told to its final height", () => {
   const f = heightFrame({ content: 100 });
   f.env.innerHeight = 100;
   const a = {}, b = {};
@@ -483,6 +483,140 @@ test("REVIEW #210: a page's own transition that starts soon after a frame resize
   f.env.content = 350;
   f.transition("transitionend", b);
   assert.deepEqual(f.posted.at(-1), [{ height: 350 }, "*"], "the card reaches the content's final height");
+});
+
+test("a transition that starts after the frame was resized is the frame's only when nothing in the document changed since the resize (the page's change in between voids the claim)", () => {
+  const f = heightFrame({ content: 100 });
+  f.env.innerHeight = 100;
+  const a = {};
+  f.env.innerHeight = 140;
+  f.frameResized(); // quiet frame resize: a transition starting now would be the frame's
+  f.mutate(); // ...but the page changes (a class set) before the transition starts
+  f.transition("transitionrun", a);
+  f.env.content = 150;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 150 }, "*"]);
+  f.env.content = 220;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 220 }, "*"], "its growth is told step after step");
+  f.env.content = 260;
+  f.transition("transitionend", a);
+  assert.deepEqual(f.posted.at(-1), [{ height: 260 }, "*"], "and so is its end");
+});
+
+test("a frame resize soon after a change to the document claims no transition: the transition that change starts only runs a frame later, after the resize event (staggered reveals)", () => {
+  const f = heightFrame({ content: 100 });
+  const a = {}, b = {};
+  f.mutate();
+  f.transition("transitionrun", a);
+  f.env.content = 150;
+  f.resize();
+  f.env.now += 30;
+  f.mutate(); // the page opens panel b ...
+  f.env.now += 30;
+  f.env.innerHeight = 150; // ... and the app's resize to the height told for a lands first
+  f.frameResized();
+  f.transition("transitionrun", b); // ... then b's transition runs
+  f.env.content = 220;
+  f.resize();
+  f.env.content = 300;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"]);
+  f.transition("transitionend", b);
+  f.transition("transitionend", a);
+});
+
+test("a frame resize that follows a quiet 250 ms in the document claims the transition that starts next, and a change just before it does not", () => {
+  const quiet = heightFrame({ content: 100 });
+  quiet.env.content = 110;
+  quiet.mutate(); // a change that is told (110)
+  quiet.env.now += 300;
+  quiet.env.innerHeight = 140;
+  quiet.frameResized();
+  quiet.transition("transitionrun", {});
+  quiet.env.content = 150;
+  quiet.resize();
+  quiet.env.content = 220;
+  quiet.resize();
+  assert.deepEqual(quiet.posted.at(-1), [{ height: 110 }, "*"], "the frame's own transition is held");
+
+  const busy = heightFrame({ content: 100 });
+  busy.env.content = 110;
+  busy.mutate();
+  busy.env.now += 200;
+  busy.env.innerHeight = 140;
+  busy.frameResized();
+  busy.transition("transitionrun", {});
+  busy.env.content = 150;
+  busy.resize();
+  busy.env.content = 220;
+  busy.resize();
+  assert.deepEqual(busy.posted.at(-1), [{ height: 220 }, "*"], "a change 200 ms before: not the frame's");
+});
+
+test("a transition that starts more than 250 ms after the frame was resized is the page's; one that starts within 250 ms is the frame's", () => {
+  const late = heightFrame({ content: 100 });
+  late.env.innerHeight = 140;
+  late.frameResized();
+  late.env.now += 300;
+  late.transition("transitionrun", {});
+  late.env.content = 150;
+  late.resize();
+  late.env.content = 220;
+  late.resize();
+  assert.deepEqual(late.posted.at(-1), [{ height: 220 }, "*"], "told: nothing ties it to the resize");
+
+  const soon = heightFrame({ content: 100 });
+  soon.env.innerHeight = 140;
+  soon.frameResized();
+  soon.env.now += 200;
+  soon.transition("transitionrun", {});
+  soon.env.content = 150;
+  soon.resize();
+  soon.env.content = 220;
+  soon.resize();
+  assert.deepEqual(soon.posted, [[{ height: 100 }, "*"]], "held: it is the frame's own");
+});
+
+test("a chained reveal (the second panel opens on the first one's transitionend) is told to its final height", () => {
+  const f = heightFrame({ content: 100 });
+  f.env.innerHeight = 100;
+  const a = {}, b = {};
+  f.mutate();
+  f.transition("transitionrun", a);
+  f.env.content = 200;
+  f.resize();
+  f.env.innerHeight = 200; // the app followed
+  f.frameResized();
+  f.env.content = 300;
+  f.transition("transitionend", a);
+  f.mutate(); // the page's handler opens the second panel
+  f.transition("transitionrun", b);
+  f.env.content = 450;
+  f.resize();
+  f.env.content = 600;
+  f.transition("transitionend", b);
+  assert.deepEqual(f.posted.at(-1), [{ height: 600 }, "*"]);
+});
+
+test("a claimed transition whose element is removed from the document stops holding growth", () => {
+  const f = heightFrame({ content: 100 });
+  const gone = { isConnected: true }, next = {};
+  f.env.innerHeight = 140;
+  f.frameResized();
+  f.transition("transitionrun", gone); // the frame's own
+  f.env.content = 110;
+  f.resize();
+  assert.deepEqual(f.posted, [[{ height: 100 }, "*"]], "held while it runs");
+  gone.isConnected = false; // the page removes the element: no transitionend or transitioncancel reaches the document
+  f.env.content = 120;
+  f.mutate();
+  f.transition("transitionrun", next); // a later transition the page starts
+  f.env.content = 200;
+  f.resize();
+  f.env.content = 330;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 330 }, "*"], "the page's later growth is told");
 });
 
 test("the height script sends at most one message per frame, however many changes arrive in it", () => {
