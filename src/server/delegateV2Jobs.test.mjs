@@ -2309,7 +2309,8 @@ test("a file count whose git read never answers ends at its time budget as unkno
   // and the test runner cancels this test ("event loop has already resolved") instead of the sweep carrying on.
   const w = liveWorld();
   const id = await start(w);
-  w.deps.gitRun = () => new Promise(() => {});
+  // (only the file count's diff never answers: the sweep's other git reads, e.g. the worktree-lock listing, have no budget of their own)
+  w.deps.gitRun = (args) => (args.includes("diff") ? new Promise(() => {}) : Promise.resolve({ stdout: "" }));
   w.state.now = T0 + 2 * MIN;
   await sweepDelegateJobs(w.deps);
   assert.equal(w.job(id).jobProgress.files.changed, null, "unknown, never 0 by mistake");
