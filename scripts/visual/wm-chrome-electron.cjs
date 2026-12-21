@@ -480,7 +480,7 @@ async function sidebarScrollbar(scheme) {
   const target = await ctx.js(`(() => {
     const s = document.querySelector(${JSON.stringify(sel)}), sb = s.getBoundingClientRect();
     const row = [...s.querySelectorAll("button")].find((b) => { const r = b.getBoundingClientRect(); return r.top + r.height / 2 > sb.bottom - 14; });
-    if (!row) return null;
+    if (!row) return { missing: true, ids: [...document.querySelectorAll("[data-message-id]")].map((e) => e.getAttribute("data-message-id")).slice(0, 6), scrollTop: document.querySelector("[data-chrome-scroll]").scrollTop, palette: !!document.querySelector(".manta-palette-overlay") };
     const r = row.getBoundingClientRect();
     s.scrollTop += r.top + r.height / 2 - (sb.bottom - 14);
     return true;
@@ -1423,12 +1423,12 @@ async function glassDrag(ctx, scheme) {
 
 /**
  * Jump-to-message must not land behind the composer. The transcript runs under the header and the composer, so Virtuoso's "centre" is the middle of the whole panel; ChatPanel moves it to the middle of what is
- * visible (work/visibleArea.ts). Here, in a 560 px window with a composer taller than half of it, the real ⌘F search (its box's answer stubbed to one hit) jumps to a short message far above: the message must
+ * visible (work/visibleArea.ts). Here, in a 440 px window with a composer taller than half of it, the real ⌘F search (its box's answer stubbed to one hit) jumps to a short message far above: the message must
  * be fully visible, between the bar and the composer, and about centred in that space.
  */
 async function jumpBehindComposer(scheme) {
   const ctx = await openGlassConversation(scheme);
-  ctx.win.setContentSize(1440, 560);
+  ctx.win.setContentSize(1440, 440); // the composer stops growing at 223 px: half of this
   await sleep(900);
   await ctx.js(`(() => { window.api.opencodeSearchMessages = async (args) => ({ supported: true, truncated: false, groups: [{ sessionId: args.primarySessionId, isCurrent: true, workspace: null, name: null, label: "This conversation", hits: [{ sessionId: args.primarySessionId, messageId: "wg_u3", role: "user", pre: "", match: "round 4", post: ": show the reader's retry code, the weekly table and the chart", timeCreated: null }] }] }); })()`);
   // a composer taller than half the viewport
@@ -1458,8 +1458,8 @@ async function jumpBehindComposer(scheme) {
     const r = row.getBoundingClientRect();
     return { top: r.top, bottom: r.bottom, barBottom: bar.bottom, dockTop: dock.top, centreError: (r.top + r.bottom) / 2 - (bar.bottom + dock.top) / 2 };
   })()`);
-  check(`${scheme} jump: the searched message is fully visible, between the bar and the composer, after the jump (top ${g && g.top.toFixed(0)}, bottom ${g && g.bottom.toFixed(0)}; visible area ${g && g.barBottom.toFixed(0)}–${g && g.dockTop.toFixed(0)})`, g != null && g.top >= g.barBottom - 0.5 && g.bottom <= g.dockTop + 0.5, JSON.stringify(g));
-  check(`${scheme} jump: it is about centred in the visible area (within 24 px)`, g != null && Math.abs(g.centreError) <= 24, g ? g.centreError.toFixed(1) : "no row");
+  check(`${scheme} jump: the searched message is fully visible, between the bar and the composer, after the jump (top ${g && g.top != null ? g.top.toFixed(0) : "-"}, bottom ${g && g.bottom != null ? g.bottom.toFixed(0) : "-"}; visible area ${g && g.barBottom != null ? g.barBottom.toFixed(0) : "-"}–${g && g.dockTop != null ? g.dockTop.toFixed(0) : "-"})`, g != null && !g.missing && g.top >= g.barBottom - 0.5 && g.bottom <= g.dockTop + 0.5, JSON.stringify(g));
+  check(`${scheme} jump: it is about centred in the visible area (within 24 px)`, g != null && !g.missing && Math.abs(g.centreError) <= 24, g && !g.missing ? g.centreError.toFixed(1) : "no row");
   await ctx.save(`chrome-glass-jump-${scheme}`);
   ctx.win.destroy();
 }
