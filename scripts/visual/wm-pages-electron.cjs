@@ -323,7 +323,7 @@ app.whenReady().then(async () => {
     await sleep(1500);
     // (a refused frame can be disposed while it is being listed: one whose url can't be read is not loaded)
     const urlOf = (f) => { try { return f.url; } catch { return null; } };
-    const frames = () => wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame && urlOf(f) !== null).map((f) => Object.assign(f, {}));
+    const frames = () => wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame && urlOf(f) !== null);
     const pageFrame = frames().find((f) => urlOf(f).startsWith(`${PAIRED}/artifact-pages/`));
     const pageText = pageFrame ? await pageFrame.executeJavaScript("document.body.innerText") : "";
     check("http box: a page of the paired http origin renders in the app", /Get paid on time, every month \(v3\)/.test(pageText), pageFrame ? urlOf(pageFrame) : `no frame; frames ${JSON.stringify(frames().map(urlOf))}`);

@@ -83,6 +83,14 @@ test("Share publishes the bytes the hardened store read returned, from a private
       const out = await createPageShare({ book: w2.book, store: swap2, baseUrl: () => "https://box.test" })({ id: w2.row.id });
       assert.equal((await readPage(out.url.split("/").pop())).html.toString("utf8"), "<html><body>the page</body></html>");
     } finally { w2.close(); }
+    // the store file swapped for a link to the secret between the availability check and the read: the hardened read refuses it, nothing is published
+    const w4 = world();
+    try {
+      await w4.ready();
+      writeFileSync(join(w4.dir, "secret.html"), "<p>SECRET</p>");
+      const lateSwap = { ...w4.book, get: async (a) => { const got = await w4.book.get(a); rmSync(w4.store.file(w4.pageId)); symlinkSync(join(w4.dir, "secret.html"), w4.store.file(w4.pageId)); return got; } };
+      await assert.rejects(createPageShare({ book: lateSwap, store: w4.store, baseUrl: () => "https://box.test", registerPage: async () => { throw new Error("must not publish"); } })({ id: w4.row.id }), (e) => e.rpcStatus === 404);
+    } finally { w4.close(); }
     // a link planted in the store (before the share) is no page
     const w3 = world();
     try {
