@@ -69,6 +69,7 @@ import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
 import { toDeliverModel } from "./delegate.mjs";
+import { shipPush } from "./shipPush.mjs";
 import { buildRoutingServices } from "./routingServices.mjs";
 import { restartOpencode, runServerSelfUpdate } from "./opencodeAdmin.mjs";
 import { pollClaudeLogin, claudeCliStatus, listRoutableModels } from "./opencode.mjs";
@@ -604,6 +605,8 @@ export function buildHandlers({
   // only). Production index.mjs does not pass it → the default is used,
   // identical to before.
   restartOpencode: restartOpencodeImpl = restartOpencode,
+  // injectable so a test can see what forge:ship hands the forge (its push must be `shipPush`)
+  shipPullRequest: shipPullRequestImpl = shipPullRequest,
   checkServerUpdate = () => Promise.resolve({ available: false }),
   // Box-side CLI update detector (BET-1096). Null when not wired — the
   // `server:update-check` handler then returns the box verdict WITHOUT
@@ -1309,9 +1312,11 @@ export function buildHandlers({
     // distinguished failure kind (sha_mismatch / cannot_merge / permission).
     "forge:ship": async (input) => {
       const cwd = typeof input === "object" && input !== null ? input.cwd : "";
-      const res = await shipPullRequest(
+      // the push runs from a Manta-owned copy, never with the checkout's own network settings (an agent may have written them)
+      const res = await shipPullRequestImpl(
         cwd,
         typeof input === "object" && input !== null ? input : {},
+        { gitPush: shipPush },
       );
       return res;
     },

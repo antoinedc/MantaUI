@@ -4,8 +4,9 @@ import { mkdir, lstat, rm, unlink } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
+import { hardenGitArgs } from "../gitHardening.mjs";
 
-const run = async (args) => (await promisify(execFile)("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
+const run = async (args) => (await promisify(execFile)("git", hardenGitArgs(args), { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
 export const git = (directory, args) => run(["-C", directory, ...args]);
 // The same, against a repository's git directory (its objects and refs), not any one checkout of it.
 const gitIn = (repository, args) => run(["--git-dir", repository, ...args]);

@@ -19,6 +19,7 @@ export const UPLOAD_DIRNAME = ".manta-uploads";
 export const OUTBOX_DIRNAME = ".manta-outbox";
 export const SECRETS_DIRNAME = ".manta-secrets";
 export const VOICE_DIRNAME = ".manta-voice";
+export const AGENT_REPOS_DIRNAME = ".manta-agent-repos";
 
 // ---------------------------------------------------------------------------
 // Where the state directories live — and how to redirect them
@@ -100,6 +101,14 @@ export function secretsRoot() {
 // recording. Voice notes have their own 7-day TTL sweep (voiceNoteTtlHours).
 export function voiceRoot() {
   return join(stateHome(), VOICE_DIRNAME);
+}
+
+// Manta's own bare copies of the projects' repositories (agent publish / fetch, Ship push; #73 FR-015, #112 FR-112-1).
+// Deliberately OUTSIDE `~/.manta/`: agent commands may write the state folder (layer 1) or can't see it at all (layer 2),
+// but the copies must be readable by agents (`git fetch <copy>`) and never writable by them, because Manta runs its
+// credentialed fetch and push inside them. Only Manta's server writes here; both isolation layers grant it read-only.
+export function agentReposRoot() {
+  return join(stateHome(), AGENT_REPOS_DIRNAME);
 }
 
 // Leading `~` → os.homedir(); `~/foo` → `<homedir>/foo`. Other strings pass

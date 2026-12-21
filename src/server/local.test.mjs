@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { HARDENED_GIT_CONFIG } from "./gitHardening.mjs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -290,31 +291,32 @@ function makeSpawn() {
 test("gitPush: setUpstream + branch emits the remote before the branch", async () => {
   const { spawn, calls } = makeSpawn();
   await gitPush({ cwd: "/r", branch: "feat/x", setUpstream: true }, { spawn });
-  assert.deepEqual(calls[0], ["-C", "/r", "push", "-u", "origin", "feat/x"]);
+  assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/r", "push", "-u", "origin", "feat/x"]);
 });
 
 test("gitPush: branch without setUpstream emits remote + branch", async () => {
   const { spawn, calls } = makeSpawn();
   await gitPush({ cwd: "/r", branch: "feat/x" }, { spawn });
-  assert.deepEqual(calls[0], ["-C", "/r", "push", "origin", "feat/x"]);
+  assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/r", "push", "origin", "feat/x"]);
 });
 
 test("gitPush: no branch keeps the bare push with no remote", async () => {
   const { spawn, calls } = makeSpawn();
   await gitPush({ cwd: "/r" }, { spawn });
-  assert.deepEqual(calls[0], ["-C", "/r", "push"]);
+  assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/r", "push"]);
 });
 
 test("gitPush: explicit remote is honored with setUpstream", async () => {
   const { spawn, calls } = makeSpawn();
   await gitPush({ cwd: "/r", branch: "feat/x", remote: "upstream", setUpstream: true }, { spawn });
-  assert.deepEqual(calls[0], ["-C", "/r", "push", "-u", "upstream", "feat/x"]);
+  assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/r", "push", "-u", "upstream", "feat/x"]);
 });
 
 test("gitClone: the token goes to git through its environment config as an HTTP Basic x-access-token header, never on the command line", async () => {
   const { spawn, calls } = makeSpawn();
   await gitClone({ url: "https://github.com/acme/private.git", dest: "/d", token: "tok_123" }, { spawn });
-  assert.deepEqual(calls[0], ["-C", "/", "clone", "--progress", "https://github.com/acme/private.git", "/d"]);
+  // (the box's own hardening `-c` pairs come first; the credential is never on the command line)
+  assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/", "clone", "--progress", "https://github.com/acme/private.git", "/d"]);
   const b64 = Buffer.from("x-access-token:tok_123").toString("base64");
   for (const a of calls[0]) {
     assert.ok(!a.includes("tok_123") && !a.includes(b64), "no part of the credential is in argv");
@@ -344,8 +346,8 @@ test("gitClone: an ambient GIT_CONFIG_COUNT is extended, not clobbered", async (
 test("gitClone: no token emits no credential in argv or env", async () => {
   const { spawn, calls } = makeSpawn();
   await gitClone({ url: "https://github.com/acme/public.git" }, { spawn });
-  assert.ok(!calls[0].includes("-c"), "public clone emits no extraheader");
-  assert.deepEqual(calls[0], ["-C", "/", "clone", "--progress", "https://github.com/acme/public.git"]);
+  assert.ok(!calls[0].some((a) => a.startsWith("http.extraheader")), "public clone emits no extraheader");
+  assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/", "clone", "--progress", "https://github.com/acme/public.git"]);
   assert.ok(!JSON.stringify(calls.opts[0].env ?? {}).includes("extraheader"), "no header in env");
 });
 

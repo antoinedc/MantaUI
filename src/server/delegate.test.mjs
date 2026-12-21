@@ -143,6 +143,9 @@ test("buildJobPrompt includes the git paragraph when a worktree is present", () 
   assert.ok(out.includes("You may open a draft pull"));
   assert.ok(out.includes("never merge"));
   assert.ok(!out.includes("Do not push, do not open a"));
+  // publishing goes through Manta's tools (agent-isolation spec, US-7)
+  assert.ok(out.includes("use the git_publish tool"));
+  assert.ok(out.includes("git_fetch, not git fetch"));
   assert.ok(out.includes("When you are done, end with a short summary"));
 });
 

@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createGitRunner, DEFAULT_GIT_TIMEOUT_MS } from "./gitExec.mjs";
+import { HARDENED_GIT_CONFIG } from "./gitHardening.mjs";
 
 test("the default timeout is far above tmux's 10 s helper", () => {
   assert.ok(DEFAULT_GIT_TIMEOUT_MS >= 60_000);
@@ -15,7 +16,8 @@ test("runs git with the argv as given (no shell) and returns stdout", async () =
   const r = await git(["-C", "/a b; rm -rf /", "status"]);
   assert.equal(r.stdout, "out");
   assert.equal(calls[0].cmd, "git");
-  assert.deepEqual(calls[0].args, ["-C", "/a b; rm -rf /", "status"]);
+  // the caller's argv, untouched and last, behind the hardening settings (hooks and fsmonitor off)
+  assert.deepEqual(calls[0].args, [...HARDENED_GIT_CONFIG, "-C", "/a b; rm -rf /", "status"]);
   assert.equal(calls[0].opts.timeout, DEFAULT_GIT_TIMEOUT_MS);
   assert.ok(!calls[0].opts.shell);
 });

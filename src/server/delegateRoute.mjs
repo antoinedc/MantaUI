@@ -18,7 +18,7 @@ export function matchDelegateJobPath(path) {
 }
 
 /** The refusal (`{ status, body }`) for a call that is not the running `tool` call of its session with this input, or null when it is. */
-async function refuseUnverifiedCall(listMessages, tool, input, { doing, undone }) {
+export async function refuseUnverifiedCall(listMessages, tool, input, { doing, undone }) {
   try {
     await verifyRequestCall(listMessages, tool, input);
     return null;

@@ -5,6 +5,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expandTilde, statePath } from "../shared/paths.mjs";
 import { atomicWrite } from "./storeUtils.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 
 const FS = "\t";
 
@@ -240,6 +241,8 @@ let runImpl = spawnRun;
 const TMUX_READ_ONLY = new Set(["list-sessions", "list-windows", "list-panes", "list-clients", "display-message", "capture-pane", "show-options", "show-window-options", "has-session"]);
 
 export function run(cmd, args) {
+  // git run through this helper (forge, peers, handoff, project reads) is hardened like the box's own git runner
+  if (cmd === "git") return runImpl(cmd, hardenGitArgs(args));
   if (cmd !== "tmux" || TMUX_READ_ONLY.has(args?.[0])) return runImpl(cmd, args);
   // Dropped when the command starts AND when it settles, success or failure: a listing made while it ran can hold the state from before it
   // (and the listing a caller takes right after, `kill-window` then `listProjects()`, must not reuse that one).

@@ -51,6 +51,7 @@ import {
   restoreFromBackup,
 } from "./claudeAuth.mjs";
 import { annotateView, annotateSingle } from "./transcriptView.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 // BET-418 §A removed the BET-380 background-job permission/question routing;
 // delegate.mjs ownership helpers (relatedSessionIds/jobNameForSession) are no
 // longer imported here.
@@ -3096,7 +3097,7 @@ export async function getVcsBranch(directory) {
   return new Promise((resolve) => {
     const proc = cpSpawn(
       "git",
-      ["-C", directory, "branch", "--show-current"],
+      hardenGitArgs(["-C", directory, "branch", "--show-current"]),
       { stdio: ["ignore", "pipe", "pipe"] },
     );
     let stdout = "";
