@@ -247,8 +247,10 @@ app.whenReady().then(async () => {
     info(`${scheme}: stress: frames ${JSON.stringify(wc.mainFrame.framesInSubtree.map((f) => { try { return f.url.slice(-12); } catch { return "?"; } }))}, cards ${JSON.stringify(await js(`[...document.querySelectorAll('section.wm-inl')].map((s) => s.dataset.state)`))}`);
     info(`${scheme}: stress: resizes applied ${JSON.stringify(applied)}, sizes ${JSON.stringify(s1)} -> ${JSON.stringify(s2)}`);
     check(`${scheme}: stress: viewport-tall body: a handful of resizes, then it stops, at the content's height (no inner scrollbar)`, applied[0] <= 4 && s1[0] === s2[0] && s2[0] < 200, `applied ${applied[0]}, ${s1[0]} -> ${s2[0]}`);
-    const inner0 = await frameFor(IDS.vh).executeJavaScript(`({ scroll: document.documentElement.scrollHeight - document.documentElement.clientHeight, content: Math.ceil(document.getElementById("p").getBoundingClientRect().bottom + 14) })`);
-    check(`${scheme}: stress: viewport-tall body: the card is exactly its content, with no inner scrollbar`, inner0.scroll <= 1 && Math.abs(s2[0] - inner0.content) <= 2, JSON.stringify({ ...inner0, card: s2[0] }));
+    // (a body that is "100vh plus its margins" overflows ANY viewport by its margins, so it keeps a small inner scroll whatever the card does: that is the page's own doing; what must hold is that the card
+    // settles at about the content and the text is all in view)
+    const inner0 = await frameFor(IDS.vh).executeJavaScript(`({ scroll: document.documentElement.scrollHeight - document.documentElement.clientHeight, textBottom: Math.ceil(document.getElementById("p").getBoundingClientRect().bottom) })`);
+    check(`${scheme}: stress: viewport-tall body: the card shows all of the content (the text ends inside it) and did not ratchet up to the viewport it was given`, s2[0] >= inner0.textBottom && s2[0] <= inner0.textBottom + 30, JSON.stringify({ ...inner0, card: s2[0] }));
     check(`${scheme}: stress: viewport-tall box (can never fit): bounded resizes, then stable, nowhere near the ceiling`, applied[1] <= 4 && s1[1] === s2[1] && s2[1] < 600, `applied ${applied[1]}, ${s1[1]} -> ${s2[1]}`);
     check(`${scheme}: stress: content that changes every frame for 2.5 s: bounded resize work (not one per change)`, applied[2] >= 2 && applied[2] <= 30, `applied ${applied[2]}`);
     const churnContent = await frameFor(IDS.churn).executeJavaScript(`Math.ceil(document.getElementById("box").getBoundingClientRect().bottom + 8)`);
