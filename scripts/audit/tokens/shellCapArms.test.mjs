@@ -47,6 +47,28 @@ test("a session with an arm but no task key takes its nearest ancestor's task, e
   assert.equal(arms.off.jobs, 2, "two unrelated stamped sessions are two jobs");
 });
 
+test("the report gives a 95% interval for each on-vs-off figure, resampling jobs ($, calls) and tracker items (rounds)", () => {
+  const stamp = (arm, task, item, round) => meta(arm, { shellCapTask: task, shellCapRound: round, shellCapItem: item });
+  const metas = {
+    // on: three jobs of $1 / 1 call each; every job is its own round of its own item (1 round per item)
+    on1: stamp("on", "j1", "i1", "j1"), on2: stamp("on", "j2", "i2", "j2"), on3: stamp("on", "j3", "i3", "j3"),
+    // off: two jobs of $2 / 2 calls; item i4 has two rounds, item i5 has one
+    off1: stamp("off", "j4", "i4", "j4"), off2: stamp("off", "j5", "i4", "j5"), off3: stamp("off", "j6", "i5", "j6"),
+  };
+  const reqs = [
+    { s: "on1", cost: 1 }, { s: "on2", cost: 1 }, { s: "on3", cost: 1 },
+    { s: "off1", cost: 1 }, { s: "off1", cost: 1 }, { s: "off2", cost: 1 }, { s: "off2", cost: 1 }, { s: "off3", cost: 1 }, { s: "off3", cost: 1 },
+  ];
+  const arms = splitByShellCapArm({ reqs, tools: [], metaOf: (sid) => metas[sid], carry: () => 0 });
+  assert.deepEqual(arms.samples.on, { usd: [1, 1, 1], calls: [1, 1, 1], rounds: [1, 1, 1] });
+  assert.deepEqual(arms.samples.off, { usd: [2, 2, 2], calls: [2, 2, 2], rounds: [2, 1] });
+  // $ and calls are constant per job, so their interval has no width: the printed bounds are the point value (-50%).
+  // Rounds: off has two items of 2 and 1 rounds, so a resample's mean is 1, 1.5 or 2 (1 / 1.5 / 2 against on's constant 1):
+  // the ratio is at best 1/2 - 1 = -50% and at worst 1/1 - 1 = 0%, and those are the interval's ends.
+  const text = renderShellCapArms(arms).join("\n");
+  assert.match(text, /95% CI of on vs off[^\n]*\$\/job -50\.0%…-50\.0%, calls\/job -50\.0%…-50\.0%, rounds\/item -50\.0%…\+0\.0%/);
+});
+
 test("rounds per tracker item, per arm: a round is one job record (its resumed sessions and subagents count once); an item is a tracker item", () => {
   const stamp = (arm, item, round) => meta(arm, { shellCapTask: round, shellCapRound: round, shellCapItem: item });
   const metas = {

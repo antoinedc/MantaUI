@@ -1,0 +1,32 @@
+# Output of: node scripts/audit/tokens/shellCapEvents.mjs   (read-only, live store, run 2026-12-20T11:11Z; window start = 2026-12-17 14:35 box time)
+# Interim, not the verdict: the verdict is due 2026-12-24. See 2026-12-20-fix-design-shell-cap-verdict-measurement.md.
+
+Shell results over 20,000 characters (uncut size), per arm. Window 2026-12-17 13:35 to 2026-12-20 11:11 UTC; 1255 trial sessions.
+   on : 467 results; 467 cut by the cap, 0 passed uncut; 62 OpenCode had cut first
+   off: 542 results; 79 OpenCode had cut first
+   saved carry  on: $13.01 from 6430k characters;  off ("would have saved"): $15.58 from 8112k characters
+      2026-12-17 (UTC)  on 106 results, $2.41 saved;  off 180 results, $4.56 would have saved
+      2026-12-18 (UTC)  on 115 results, $2.66 saved;  off 142 results, $2.85 would have saved
+      2026-12-19 (UTC)  on 201 results, $6.45 saved;  off 170 results, $6.04 would have saved
+      2026-12-20 (UTC)  on 45 results, $1.49 saved;  off 50 results, $2.12 would have saved
+   re-run of the same command within 10 shell calls:  on 0/467 = 0.0% (95% CI 0.0%–0.8%);  off 0/542 = 0.0% (95% CI 0.0%–0.7%)
+      on minus off: +0.0 points (95% CI -0.7 … +0.8)
+   later calls naming the note's path (on): 102 calls in 85 of 467 cut results; 1 were a read with no offset or limit
+   failure lines in the cut part (on): 360 results; 41 had more failure lines than the note keeps; in the next 5 calls: 58 read the file, 0 re-ran the command, 19 named a file or failure line the note kept (74 any)
+   sessions to sample by hand (a follow-up first), session / message / read / re-ran / acted / lines not kept:
+      ses_10923435-5c2f-4c12-836b-b1df30e3ab41 seq 239  read - -  0
+      ses_30695e1c-7486-45bd-8f81-4940cb2b9186 seq 86  read - -  13
+      ses_29034aed-ba97-4756-9f8c-1e5c904b33e5 seq 149  - - acted  0
+      ses_6635a504d2e44c7bb20c26d03dce6885 seq 65  read - -  0
+      ses_8fa588af-9c46-468c-9e60-8ac4c7872308 seq 31  read - -  0
+      ses_9839fe84-e5ab-4802-a9fd-a754200a6589 seq 32  read - -  0
+      ses_6c6a65da-f713-4652-997f-08e82b66c849 seq 49  - - acted  0
+      ses_10baac09-e6e8-4d88-96d9-d8220973fdc8 seq 23  - - acted  4
+      ses_59e949b5-3503-4fef-9af5-6d9b83131a6b seq 54  read - -  0
+      ses_3a841c19-4eab-4c51-b227-e429535299aa seq 49  - - acted  0
+
+Whole-job guardrails (per JOB; the intervals are 95% bootstrap intervals of on vs off):
+   on     563 jobs  $1.62/job  33.9 calls/job  1.71 rounds/item (348 rounds, 204 items)  19206 shell results, 61963k chars, carry $108.64
+   off    641 jobs  $1.81/job  32.6 calls/job  1.65 rounds/item (375 rounds, 227 items)  20530 shell results, 75965k chars, carry $138.25
+   on vs off: $/job -10.4%, calls/job 3.9%, rounds/item 3.3% (keep on only if $ is <= -5%, calls rise < 5% and rounds per item do not rise)
+   95% CI of on vs off (bootstrap: jobs resampled for $ and calls, tracker items for rounds): $/job -22.9%…+5.2%, calls/job -5.6%…+14.9%, rounds/item -7.5%…+13.9%
