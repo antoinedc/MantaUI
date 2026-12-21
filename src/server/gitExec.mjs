@@ -10,17 +10,18 @@ export const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const MAX_BUFFER = 32 * 1024 * 1024;
 
 /**
- * `createGitRunner({ execFileImpl?, defaultTimeoutMs? })` → `git(args, { timeoutMs? }) → Promise<{ stdout, stderr }>`.
+ * `createGitRunner({ execFileImpl?, defaultTimeoutMs? })` → `git(args, { timeoutMs?, env? }) → Promise<{ stdout, stderr }>`
+ * (`env`: extra variables for this one call, on top of the server's own environment).
  * A timed-out git is killed (SIGKILL) and rejects with "git <subcommand> timed out after <n>s"; a failing git rejects with
  * "git exited <code>: <stderr>" (the same shape the tmux helper used, so callers that show it keep reading the same).
  */
 export function createGitRunner({ execFileImpl = nodeExecFile, defaultTimeoutMs = DEFAULT_GIT_TIMEOUT_MS } = {}) {
-  return function git(args, { timeoutMs = defaultTimeoutMs } = {}) {
+  return function git(args, { timeoutMs = defaultTimeoutMs, env } = {}) {
     return new Promise((resolve, reject) => {
       execFileImpl(
         "git",
         args,
-        { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER, encoding: "utf8", env: tmuxSpawnEnv() },
+        { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: MAX_BUFFER, encoding: "utf8", env: env ? { ...tmuxSpawnEnv(), ...env } : tmuxSpawnEnv() },
         (err, stdout, stderr) => {
           if (!err) return resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
           if (err.killed || err.signal === "SIGKILL" || err.signal === "SIGTERM") {
