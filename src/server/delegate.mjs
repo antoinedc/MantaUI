@@ -3779,7 +3779,9 @@ const BIND_TIMEOUT_MS = 2_000; // a launch never waits longer than this for its 
 /** `work` (a promise) as it settles, or a rejection after `ms` (the bind goes on in the background and is idempotent, so the sweep finds it done or does it). */
 function withinBindTime(work, ms, id) {
   let timer;
-  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`binding ${id} to an item took more than ${ms} ms`)), ms); timer.unref?.(); });
+  // Not unref'd: this timer is what settles a binder that never answers, and it is cleared as soon as the race settles. Unref'd, a process with nothing else
+  // running (a one-shot, a test) exits mid-await instead of timing out.
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`binding ${id} to an item took more than ${ms} ms`)), ms); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
@@ -7492,8 +7494,8 @@ async function withBudget(fn, ms) {
     return await Promise.race([
       Promise.resolve().then(fn),
       new Promise((resolve) => {
+        // Not unref'd: it is the only thing that settles a read that never answers, and `finally` clears it.
         timer = setTimeout(() => resolve(undefined), ms);
-        timer.unref?.();
       }),
     ]);
   } catch {
