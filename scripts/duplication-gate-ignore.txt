@@ -58,3 +58,7 @@ src/server/capabilities.mjs
 # against the V1 one. The strict gate only sees them when a change touches both.
 docs/opencode-plugins-v2/manta/tools/webhook.ts
 docs/opencode-tools/webhook.ts
+# Pages step 2 (widget_show text): same deliberate V1/V2 mirror as webhook above; the V1 registrar
+# and its V2 plugin twin repeat the widget_show description on purpose (lead-approved, 2026-12-21).
+docs/opencode-plugins-v2/manta/tools/widget.ts
+docs/opencode-tools/widget.ts

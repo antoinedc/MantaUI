@@ -57,6 +57,7 @@ export const STATEMENTS = Object.freeze({
   readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
   projectSlugs: "WITH RECURSIVE p(slug) AS (SELECT MIN(project_slug) FROM artifact UNION ALL SELECT (SELECT MIN(project_slug) FROM artifact WHERE project_slug>p.slug) FROM p WHERE slug IS NOT NULL) SELECT slug FROM p WHERE slug IS NOT NULL",
   chipCounts: "SELECT kind, COUNT(*) AS n FROM artifact INDEXED BY artifact_chips WHERE project_slug=? AND created_at>=? AND superseded_by IS NULL GROUP BY kind",
+  pagesOfRun: "SELECT * FROM artifact INDEXED BY artifact_project WHERE project_slug=? AND created_at>=? AND created_at<=? AND +kind='page' AND (session_id=? OR job_id=?) ORDER BY created_at DESC, id DESC LIMIT ?",
   jobsOfSourceSince: "SELECT job_id FROM artifact WHERE created_at>=? AND source=? AND job_id IS NOT NULL ORDER BY created_at DESC LIMIT ?",
   itemNumbers: "SELECT id, number FROM item WHERE id IN (SELECT value FROM json_each(?))",
   pruneIds: `SELECT id, kind, payload FROM artifact WHERE created_at<? AND NOT (${READY_SQL}) ORDER BY created_at LIMIT ?`,
@@ -416,6 +417,21 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     return ids.length;
   }
 
+  /**
+   * The pages a routine run delivered while it ran (HTML artifacts step 2: the report page draws them in its card): the page artifacts of the run's session or job, in the run's project, made between
+   * `from` and `to`. Oldest first, at most `limit`. A page replaced by a newer one OF THE SAME RUN shows only the newer; one a LATER run replaced stays (an old run keeps its numbers: superseded rows stay
+   * readable). `url` is what the frame loads (null: this box has no address for pages). One indexed range of `artifact_project`, bounded.
+   * @returns {Array<{ id: string, title: string, createdAt: number, url: string|null }>}
+   */
+  function pagesOfRun({ project, sessionId = null, jobId = null, from, to, limit = 6 }) {
+    if (!(typeof project === "string" && SLUG_RE.test(project)) || !(sessionId || jobId) || !Number.isFinite(from) || !Number.isFinite(to)) return [];
+    const rows = handle.all(STATEMENTS.pagesOfRun, project, from, to, sessionId ?? "", jobId ?? "", 50);
+    const newestOfTitle = new Map();
+    for (const r of rows) if (!newestOfTitle.has(r.version_key)) newestOfTitle.set(r.version_key, r); // (newest first: the first of a title is its newest)
+    return [...newestOfTitle.values()].sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1)).slice(0, Math.max(1, limit | 0))
+      .map((r) => { const pageId = parse(r.payload).pageId; return { id: r.id, title: r.title, createdAt: r.created_at, url: typeof pageId === "string" ? pageUrl(pageId) : null }; });
+  }
+
   /** The runs (job ids) that already have an artifact of `source` recorded since `since`: one range of `artifact_time`, at most `limit` rows. */
   function jobsWith(source, since, limit = 500) {
     return new Set(handle.all(STATEMENTS.jobsOfSourceSince, since, source, limit).map((r) => r.job_id));
@@ -426,7 +442,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, pagesOfRun, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

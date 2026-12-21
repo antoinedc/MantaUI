@@ -90,6 +90,15 @@ const ART = (a: Omit<ArtifactSeed, "source">): ArtifactSeed => ({ source: "demo"
  * (scripts/visual/wm-pages-electron.cjs) serves the three documents at those addresses with the real page route. Not asked for: no page, and no other demo state moves.
  */
 export const WM_PAGES = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmpages")) || "";
+/**
+ * `?wminline=<box address>`: inline HTML in the demo (HTML artifacts step 2). Two snippets at the end of the work-chat conversation (a `widget_show` call each, found by the box's own transcript view, framed from
+ * `<address>/widgets/<id>`) and a page on the newest Ronda pulse run (`&wmschedules`), framed from `<address>/artifact-pages/<id>`. The check that drives it (scripts/visual/wm-inline-electron.cjs) serves the
+ * documents at those addresses with the real routes. Not asked for: none of it, and no other demo state moves.
+ */
+export const WM_INLINE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wminline")) || "";
+export const DEMO_INLINE_IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64), grow: "1".repeat(64) } as const;
+/** `&wmstress`: the conversation ends with three snippets that stress the height report (viewport-relative content and content that never stops changing) instead of the two ordinary ones. */
+export const WM_INLINE_STRESS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmstress");
 export const DEMO_PAGE_IDS = { v1: "1".repeat(64), v2: "2".repeat(64), v3: "3".repeat(64) } as const;
 const PAGE_SEEDS: ArtifactSeed[] = WM_PAGES
   ? (["v1", "v2", "v3"] as const).map((v, i) => ART({ id: `art_p${i + 1}`, project: "envie", kind: "page", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", model: MODEL.opus,
