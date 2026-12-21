@@ -8,7 +8,7 @@ import { act } from "react";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
-import { CAP, InlineHtml, SILENT_MS, bodyHeight, type InlineVariant } from "./InlineHtml";
+import { CAP, InlineHtml, bodyHeight, type InlineVariant } from "./InlineHtml";
 import { InlineHtmlPanel } from "./InlineHtmlPanel";
 import { closeInlineHtml, resetInlineHtml, useOpenInline } from "./inlineHtmlStore";
 
@@ -36,7 +36,6 @@ describe("InlineHtml", () => {
   afterEach(() => {
     h?.unmount();
     h = null;
-    vi.useRealTimers();
   });
 
   const card = (over: Partial<Parameters<typeof InlineHtml>[0]> = {}) => (
@@ -143,24 +142,24 @@ describe("InlineHtml", () => {
     act(() => closeInlineHtml());
   });
 
+  const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
+
   it("a frame that loaded and never said a height didn't load: it says so, and what the card sits in is complete without it", async () => {
-    vi.useFakeTimers();
-    await mountCard({ without: "report", variant: "report" });
+    await mountCard({ without: "report", variant: "report", silentMs: 40 });
     await act(async () => void frame().dispatchEvent(new Event("load")));
     expect(document.querySelector('[role="alert"]')).toBeNull();
-    await act(async () => void vi.advanceTimersByTime(SILENT_MS + 10));
+    await wait(80);
     expect(document.querySelector('[role="alert"]')!.textContent).toBe("This didn’t load. The report is complete without it.");
     expect(document.querySelector("iframe")).toBeNull();
-    // and a late word from the page puts it back
   });
 
   it("a frame that does say its height is never called failed", async () => {
-    vi.useFakeTimers();
-    await mountCard();
+    await mountCard({ silentMs: 40 });
     await act(async () => void frame().dispatchEvent(new Event("load")));
     await say({ height: 200 });
-    await act(async () => void vi.advanceTimersByTime(SILENT_MS * 3));
+    await wait(120);
     expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(frame()).not.toBeNull();
   });
 });
 

@@ -31,7 +31,7 @@ export function bodyHeight(content: number, variant: InlineVariant, showAll: boo
   return showAll ? content : Math.min(content, CAP[variant]);
 }
 
-export function InlineHtml({ src, title, meta, variant, start, without }: {
+export function InlineHtml({ src, title, meta, variant, start, without, silentMs = SILENT_MS }: {
   src: string;
   title: string;
   /** A short line next to the title ("numbers as of 09:02"). */
@@ -41,6 +41,8 @@ export function InlineHtml({ src, title, meta, variant, start, without }: {
   start?: EmbedDims;
   /** What is complete without it, for the failure line ("message", "report"). */
   without: string;
+  /** How long a loaded frame may stay silent before the card says it didn't load (a test shortens it). */
+  silentMs?: number;
 }) {
   const [height, setHeight] = useState<number | null>(() => rememberedHeight(src));
   const [showAll, setShowAll] = useState(() => rememberedShowAll(src));
@@ -57,9 +59,9 @@ export function InlineHtml({ src, title, meta, variant, start, without }: {
   // loaded, and still silent a moment later: not a page
   useEffect(() => {
     if (!loaded || height !== null) return;
-    const t = setTimeout(() => setFailed(true), SILENT_MS);
+    const t = setTimeout(() => setFailed(true), silentMs);
     return () => clearTimeout(t);
-  }, [loaded, height]);
+  }, [loaded, height, silentMs]);
 
   const onHeight = (h: number) => {
     rememberHeight(src, h);
