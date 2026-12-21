@@ -230,18 +230,19 @@ describe("ChatPanel — an agent's conversation", () => {
     expect(api.calls.sessionsClose).toBeUndefined();
   });
 
-  it("a continued conversation's confirmation names the conversation and the number of earlier parts (singular and plural)", async () => {
-    await open({ over: { agentsConversations: () => Promise.resolve({ conversations: [CONV(["a", "b"])] }) } });
+  const askDelete = async (earlierIds: string[]) => {
+    await open({ over: { agentsConversations: () => Promise.resolve({ conversations: [CONV(earlierIds)] }) } });
     await h!.flush();
     await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
     await act(async () => byText("Delete session")!.click());
+  };
+
+  it("a continued conversation's confirmation names the conversation and the number of earlier parts (singular and plural)", async () => {
+    await askDelete(["a", "b"]);
     expect(dialogText()).toContain("Delete this conversation and its 2 earlier parts?");
     expect(dialogText()).toContain("“Dev”, its 2 earlier parts and their windows will be deleted on the server. This can't be undone.");
     h!.unmount();
-    await open({ over: { agentsConversations: () => Promise.resolve({ conversations: [CONV(["a"])] }) } });
-    await h!.flush();
-    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
-    await act(async () => byText("Delete session")!.click());
+    await askDelete(["a"]);
     expect(dialogText()).toContain("Delete this conversation and its 1 earlier part?");
   });
 

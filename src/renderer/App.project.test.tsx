@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { installCanvasStub, mount, resetStore, type Harness, type MockApi } from "./testHarness";
+import { pairEnvie } from "./work/appTestSupport";
 import { useStore } from "./store";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { installWork } from "./work/conversationTestSupport";
@@ -33,7 +34,6 @@ vi.mock("./Terminal", () => ({ Terminal: (p: { active: boolean }) => <div data-t
 const { App } = await import("./App");
 const explorerStore = await import("./explorer/explorerStore");
 
-const VALID_BOX = "7f3a9c1e0b8d4a62f1c9e5b7d0a4f8c2";
 const PROJECTS = [
   {
     tmuxSession: "envie",
@@ -77,24 +77,7 @@ describe("a project's page in App", () => {
       ...overrides,
     }, absent));
     resetPackageAgentsForTest();
-    act(() => {
-      useStore.setState({
-        loaded: true,
-        onboardingForced: false,
-        serverUrl: `https://${VALID_BOX}.boxes.mantaui.com`,
-        boxId: VALID_BOX,
-        boxToken: VALID_BOX,
-        projects: PROJECTS as never,
-        activeProjectName: "envie",
-        activeWindowByProject: { envie: 0 },
-        status: {},
-        liveRunning: {},
-        drafts: [],
-        activeDraftId: null,
-        refresh: (() => Promise.resolve()) as never,
-        activateWindow: activate as never,
-      });
-    });
+    act(() => pairEnvie(PROJECTS, activate));
     h = mount(<App />);
     await h.flush();
     await h.flush();
