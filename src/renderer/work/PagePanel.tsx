@@ -30,8 +30,13 @@ import { useWorkRead } from "./useWorkRead";
 function usePopoverUnder<T extends HTMLElement = HTMLDivElement>() {
   const trigger = useRef<HTMLButtonElement>(null);
   const pop = useRef<T>(null);
+  const wired = useRef<{ el: T; place: (e: Event) => void } | null>(null);
+  // Looked at after every render, not once: the Notes list is drawn only when the page has loaded, so its element may arrive after the first render
   useEffect(() => {
     const el = pop.current;
+    if (wired.current?.el === el) return;
+    if (wired.current) wired.current.el.removeEventListener("toggle", wired.current.place);
+    wired.current = null;
     if (!el) return;
     const place = (e: Event) => {
       if ((e as ToggleEvent).newState !== "open" || !trigger.current) return;
@@ -40,8 +45,15 @@ function usePopoverUnder<T extends HTMLElement = HTMLDivElement>() {
       el.style.left = `${Math.max(8, Math.min(Math.round(t.left), window.innerWidth - el.offsetWidth - 8))}px`;
     };
     el.addEventListener("toggle", place);
-    return () => el.removeEventListener("toggle", place);
-  }, []);
+    wired.current = { el, place };
+  });
+  useEffect(
+    () => () => {
+      if (wired.current) wired.current.el.removeEventListener("toggle", wired.current.place);
+      wired.current = null;
+    },
+    [],
+  );
   return { trigger, pop };
 }
 

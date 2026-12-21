@@ -128,6 +128,7 @@ app.whenReady().then(async () => {
     // the app's own answers, wrapped: what is sent and what is uploaded
     await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home");
     await js(`(() => { window.__sent = []; window.__uploads = [];
+      const target = window.api.artifactsFeedbackTarget; window.api.artifactsFeedbackTarget = (a) => target(a.id === "art_p4" ? { id: "art_p3" } : a);
       const send = window.api.artifactsSendFeedback; window.api.artifactsSendFeedback = (a) => { window.__sent.push(a); return send(a); };
       const up = window.api.uploadBuffer; window.api.uploadBuffer = async (a) => { const b = new Uint8Array(a.buffer); window.__uploads.push({ name: a.filename, session: a.projectName, bytes: b.length, magic: [b[0], b[1]] }); return "/home/demo/.manta-uploads/" + a.projectName + "/1/" + a.filename; }; })()`);
     process.stdout.write(`[wm-pins-electron] ${scheme}: Chromium ${await js("navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]")}\n`);
@@ -227,6 +228,8 @@ app.whenReady().then(async () => {
     check(`${scheme}: the Notes button opens the list as a popover: your notes in order, then what the agent asked`, list.open && list.heads[0] === "Your notes" && list.heads[1] === "Asked for feedback" && list.items.slice(0, 3).join("|") === "Welcome is generic. Say we get you paid.|Too wordy for a first screen.|Nice closing line.", JSON.stringify(list));
     const widths = await js(`(() => ({ frame: document.querySelector('${P} iframe').getBoundingClientRect().width, col: document.querySelector('${P} .wm-pagecol').getBoundingClientRect().width }))()`);
     check(`${scheme}: the list takes no width from the page: the frame is as wide as the panel's column`, Math.abs(widths.frame - widths.col) <= 2, JSON.stringify(widths));
+    const under = await js(`(() => { const b = document.querySelector('${P} .wm-pnotes-btn').getBoundingClientRect(); const l = document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect(); return { dx: Math.round(l.left - b.left), dy: Math.round(l.top - b.bottom) }; })()`);
+    check(`${scheme}: the list opens under its button`, Math.abs(under.dx) <= 2 && under.dy >= 0 && under.dy <= 10, JSON.stringify(under));
     await shot("notes-list");
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
@@ -247,7 +250,7 @@ app.whenReady().then(async () => {
     check(`${scheme}: the three screenshots were uploaded as real JPEGs`, uploads.length === 3 && uploads.every((u) => u.session === "page-feedback" && u.magic[0] === 0xff && u.magic[1] === 0xd8 && u.bytes > 500), JSON.stringify(uploads));
     fs.writeFileSync(path.join(OUT, `wm-pins-message-${scheme}.txt`), text);
     await sleep(500);
-    check(`${scheme}: after Send the Notes list opens by itself and says where it went`, (await js(`document.querySelector('${P} dialog.wm-pnotes').matches(':popover-open') && /Sent to @product-designer · task #212 with 3 pinned notes/.test(document.querySelector('${P} dialog.wm-pnotes .wm-pn-sent')?.textContent ?? '')`)) === true);
+    check(`${scheme}: after Send the Notes list opens by itself and says where it went`, (await js(`document.querySelector('${P} dialog.wm-pnotes').matches(':popover-open') && document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect().top > 100 && /Sent to @product-designer · task #212 with 3 pinned notes/.test(document.querySelector('${P} dialog.wm-pnotes .wm-pn-sent')?.textContent ?? '')`)) === true);
     await shot("after-send");
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
@@ -259,7 +262,7 @@ app.whenReady().then(async () => {
       window.api.artifactsSeen({ id: "art_p3" }); })()`);
     await until(`document.querySelectorAll('${P} .wm-pmenu .wm-pmi').length === 4`, "v4 in the version menu", 6000);
     await sleep(600);
-    check(`${scheme}: a new version arriving opens the Notes list by itself`, await js(`document.querySelector('${P} dialog.wm-pnotes').matches(':popover-open')`));
+    check(`${scheme}: a new version arriving opens the Notes list by itself, under its button`, await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); const b = document.querySelector('${P} .wm-pnotes-btn').getBoundingClientRect(); const r = l.getBoundingClientRect(); return l.matches(':popover-open') && Math.abs(r.left - b.left) <= 2 && r.top - b.bottom >= 0 && r.top - b.bottom <= 10; })()`));
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
     await js(`document.querySelectorAll('${P} .wm-pmenu .wm-pmi')[0].click()`);
     await until(`document.querySelector('${P} iframe').src.endsWith('${IDS.v4}')`, "v4 in the frame");

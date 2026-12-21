@@ -177,7 +177,7 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
             </span>
           ) : target ? (
             <span>
-              To {toLine(target, row.projectName)}, as one message{drafts.length > 0 ? ` · ${drafts.length} pinned note${drafts.length === 1 ? "" : "s"} go with it` : ""}
+              To {toLine(target, row.projectName)}, as one message{drafts.length > 0 ? ` · ${drafts.length} pinned note${drafts.length === 1 ? " goes" : "s go"} with it` : ""}
             </span>
           ) : (
             <span className="text-text-faint">Finding who made this page…</span>

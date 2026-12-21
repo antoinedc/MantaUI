@@ -179,6 +179,15 @@ describe("pinned feedback in the page panel", () => {
       expect(dialog().querySelector(".wm-phint")).toBeNull();
     });
 
+    it("the Notes list opens UNDER its button (placed when the browser opens it), also though it is drawn only after the page has loaded", async () => {
+      await mountPanel();
+      await show();
+      vi.spyOn(notesBtn(), "getBoundingClientRect").mockReturnValue({ left: 120, bottom: 160, top: 130, right: 200, width: 80, height: 30, x: 120, y: 130 } as DOMRect);
+      await act(async () => void notesList().dispatchEvent(Object.assign(new Event("toggle"), { newState: "open" })));
+      expect(notesList().style.top).toBe("166px");
+      expect(notesList().style.left).toBe("120px");
+    });
+
     it("draws neither when there is no frame to pin on (the page is gone, or the box has no address)", async () => {
       await mountPanel({ artifactsGet: () => Promise.resolve({ ...got(3), availability: "missing" }) });
       await show();
@@ -393,6 +402,7 @@ describe("pinned feedback in the page panel", () => {
       await commenting();
       await addNote(freePin(), "Only a pin.");
       expect(sendBtn().getAttribute("aria-label")).toBe("Send 1 note");
+      expect(dialog().querySelector(".wm-pto")!.textContent).toBe("To @product-designer · task #212, as one message · 1 pinned note goes with it");
       await press(sendBtn());
       const [[sent]] = api.calls.artifactsSendFeedback as Array<[{ text: string }]>;
       expect(sent.text).toBe('Feedback on the page "Onboarding checklist: mockup" (v3, artifact art_p3). Deliver the next version with the same title.\n\nNotes pinned on the page (1):\n\n4. Free pin\n   Element: <p> html > body:nth-of-type(1) > p:nth-of-type(1) — "Skip for now"\n   Note: Only a pin.');
