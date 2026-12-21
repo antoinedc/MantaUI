@@ -20,8 +20,8 @@ const IDS = { sessionID: "ses_a", messageID: "msg_a", callID: "call_a" };
  * A world: a request store with one enrolled chat (`ses_a` in project "envie"), a transcript holding the running `deliver` call with whatever input
  * the test gives it, a folder for files and a folder for bodies.
  */
-function rig({ project = "envie", turn = { byPerson: false, agent: "manta", model: "anthropic/claude-sonnet-5-5" }, over = {} } = {}) {
-  const fx = openFixture({ now: () => T0 });
+function rig({ project = "envie", turn = { byPerson: false, agent: "manta", model: "anthropic/claude-sonnet-5-5" }, over = {}, researchLookup } = {}) {
+  const fx = openFixture({ now: () => T0, ...(researchLookup ? { researchLookup } : {}) });
   const bodies = join(fx.dir, "bodies"); mkdirSync(bodies);
   const work = join(fx.dir, "work"); mkdirSync(work);
   if (project) fx.enroll({ session: IDS.sessionID, project });
@@ -44,6 +44,7 @@ function rig({ project = "envie", turn = { byPerson: false, agent: "manta", mode
     writePage: (pageId, html) => pageStore.write(pageId, html), removePage: (pageId) => pageStore.remove(pageId),
     ...(over.readSource ? { readSource: over.readSource } : {}),
     ...(over.isRoutineRun ? { isRoutineRun: over.isRoutineRun } : {}),
+    ...(over.researchOf ? { researchOf: over.researchOf } : {}),
     now: () => T0,
   });
   /** the model calls `deliver(args)`: the transcript holds that call (`held`: the ids it really has), and the tool posts the same arguments with the call's ids */
@@ -502,4 +503,104 @@ test("a page delivered by a routine run's own session is not a second Ready item
   try {
     assert.equal(other.r.rows()[0].ready, true, "a page from an ordinary conversation is for the user, as in step 1");
   } finally { other.r.close(); }
+});
+
+// ---- HTML artifacts step 3: a report links to the research-library entry its task saved -------------------------------------------------------------------
+const SAVED = { id: "rl_aaaaaaaaaaaa", topic: "Rendering generated HTML safely", project: null, sourceCount: 6 };
+const ENTRY = {
+  id: SAVED.id, topic: SAVED.topic, scope: "global", status: "fresh", thin: false, ageDays: 2, checkedAt: "2026-12-19", checkedBy: "tech-lead", sourceCount: 6, shelfLifeDays: 30,
+  findings: [
+    { index: 0, claim: "Claude runs each artifact in a sandboxed iframe.", url: "https://newsletter.pragmaticengineer.com/p/how-anthropic-built-artifacts", quote: "We use iFrame sandboxes with full-site process isolation", date: "2024-08-01", private: false, publisher: "The Pragmatic Engineer" },
+    { index: 1, claim: "A private note.", url: null, quote: null, date: "2026-12-19", private: true },
+    { index: 2, claim: "A javascript link must not be a link.", url: "javascript:alert(1)", quote: null, date: "2026-12-19", private: false },
+  ],
+};
+const library = (over = {}) => async ({ project, refs }) => {
+  if (over.throws) throw new Error("the library file is damaged");
+  return refs.map((ref) => ({ ref, entry: over.gone ? null : (ref === ENTRY.id || ref === ENTRY.topic ? ENTRY : null) }));
+};
+
+test("a report from a task that saved a research-library entry links to it: the row says how many sources, and Artifacts finds it under Reports", async () => {
+  const asked = [];
+  const r = rig({ over: { researchOf: async (a) => { asked.push(a.sessionID); return SAVED; } }, researchLookup: library() });
+  try {
+    const out = await r.call({ kind: "report", title: "Rendering generated HTML safely in Electron", body: "# Answer\n\nUse a sandboxed iframe." });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.deepEqual(asked, [IDS.sessionID]);
+    const [row] = r.rows();
+    assert.deepEqual(row.research, { sourceCount: 6 });
+    // findable: Artifacts' Reports chip lists it, with the link, and its count is on the chip
+    const reports = r.fx.book.all({ kinds: ["report"] });
+    assert.deepEqual(reports.rows.map((x) => [x.id, x.research?.sourceCount]), [[out.body.id, 6]]);
+    assert.equal(reports.counts.byKind.report, 1);
+    // the panel's block is the entry as the library has it now
+    const got = await r.fx.book.get({ id: out.body.id });
+    assert.equal(got.research.state, "ok");
+    assert.equal(got.research.topic, "Rendering generated HTML safely");
+    assert.deepEqual([got.research.status, got.research.thin, got.research.ageDays, got.research.sourceCount, got.research.checkedBy], ["fresh", false, 2, 6, "tech-lead"]);
+    assert.deepEqual(got.research.findings.map((f) => [f.claim, f.quote, f.url]), [
+      ["Claude runs each artifact in a sandboxed iframe.", "We use iFrame sandboxes with full-site process isolation", "https://newsletter.pragmaticengineer.com/p/how-anthropic-built-artifacts"],
+      ["A javascript link must not be a link.", null, null],
+    ]);
+    assert.equal(got.research.privateFindings, 1, "a finding that rests on a private source is counted, never listed");
+    assert.ok(!JSON.stringify(got.research).includes("A private note"));
+  } finally { r.close(); }
+});
+
+test("a delivery from a task that saved nothing, a text, and a link carry no research link", async () => {
+  const r = rig({ over: { researchOf: async () => null }, researchLookup: library() });
+  try {
+    const rep = await r.call({ kind: "report", title: "No research", body: "Plain." });
+    assert.equal(r.rows().find((x) => x.id === rep.body.id).research, undefined);
+    assert.equal((await r.fx.book.get({ id: rep.body.id })).research, undefined);
+  } finally { r.close(); }
+  let asked = 0;
+  const t = rig({ over: { researchOf: async () => { asked++; return SAVED; } }, researchLookup: library() });
+  try {
+    const out = await t.call(text());
+    assert.equal(t.rows().find((x) => x.id === out.body.id).research, undefined, "a text to paste is not a research result");
+    assert.equal(asked, 0, "the library isn't even asked for a text");
+  } finally { t.close(); }
+});
+
+test("a page delivered by a task that saved an entry is marked the same way", async () => {
+  const r = rig({ over: { researchOf: async () => SAVED }, researchLookup: library() });
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    const out = await r.call(page());
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.deepEqual(r.rows()[0].research, { sourceCount: 6 });
+    assert.equal((await r.fx.book.get({ id: out.body.id })).research.state, "ok");
+  } finally { r.close(); }
+});
+
+test("when the entry was replaced or deleted the panel says it is no longer in the library; when the library can't be read it says that, and the report still opens", async () => {
+  const gone = rig({ over: { researchOf: async () => SAVED }, researchLookup: library({ gone: true }) });
+  try {
+    const out = await gone.call({ kind: "report", title: "R", body: "Body text." });
+    const got = await gone.fx.book.get({ id: out.body.id });
+    assert.deepEqual(got.research, { state: "missing", topic: SAVED.topic });
+    assert.equal(got.body, "Body text.");
+  } finally { gone.close(); }
+  const broken = rig({ over: { researchOf: async () => SAVED }, researchLookup: library({ throws: true }) });
+  try {
+    const out = await broken.call({ kind: "report", title: "R", body: "Body text." });
+    const got = await broken.fx.book.get({ id: out.body.id });
+    assert.deepEqual(got.research, { state: "unavailable", topic: SAVED.topic });
+    assert.equal(got.availability, "available");
+    assert.equal(got.body, "Body text.");
+  } finally { broken.close(); }
+});
+
+test("when the box can't tell what the task saved the report is still delivered, without the link, and the failure is logged", async () => {
+  const warned = [];
+  const spy = console.warn;
+  console.warn = (...a) => warned.push(a.join(" "));
+  const r = rig({ over: { researchOf: async () => { throw new Error("the library file is damaged"); } }, researchLookup: library() });
+  try {
+    const out = await r.call({ kind: "report", title: "R", body: "Body text." });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(r.rows()[0].research, undefined);
+    assert.ok(warned.some((w) => /research library/i.test(w) && /damaged/.test(w)), warned.join("\n"));
+  } finally { console.warn = spy; r.close(); }
 });

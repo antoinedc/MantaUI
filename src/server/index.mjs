@@ -202,7 +202,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
+import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -3447,6 +3447,12 @@ const artifactWork = createArtifactWork({
   onArtifactSeen: readRunOnSeen((ids) => routinesEngine.markRead(ids)),
   // a page a routine run delivers is part of that run's report: it is not a second Ready item (work/deliver.mjs)
   isRoutineRun: (sessionID) => routinesEngine.isRunSession(sessionID),
+  // a report or page from a task that saved a research-library entry is marked as research and shows the entry in its panel (HTML artifacts step 3, work/researchLink.mjs)
+  researchOf: async ({ sessionID }) => {
+    const job = newestDelegateRecordFor((await delegateEngine.loadRecordsStrict()) ?? [], sessionID);
+    return job ? researchLibrary.latestSaved(delegateRootJobOf(job)) : null;
+  },
+  researchLookup: (a) => researchLibrary.lookup(a),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
   // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
   onArtifactRecorded: (recorded) => {
