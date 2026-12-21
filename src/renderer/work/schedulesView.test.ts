@@ -4,6 +4,7 @@ import { SCHEDULES_NOW as NOW, routine, run, schedulesFixture } from "./schedule
 import {
   cadenceWords, dayLabel, effectiveFilter, filterRows, groupByProject, lastRunKind, logoOf, nextRunRow, outcomePhrase, projectChips, runRows, scheduleRow, scheduleRows, splitUnread, tellsYou,
 } from "./schedulesView";
+import { projectLabel } from "../routinesView";
 
 const T = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
 const report = (outcome: "findings" | "nothing", summary = "", title = "A title") => ({ outcome, title, summary, body: "" }) as const;
@@ -174,5 +175,18 @@ describe("unread first, and the search", () => {
     expect(filterRows(all, { project: null, last: null, query: "leasebot" }).map((r) => r.id)).toEqual(["leasebotq", "leasebotr"]);
     expect(filterRows(all, { project: null, last: null, query: "" })).toHaveLength(13);
     expect(filterRows(all, { project: "Ronda", last: "fail", query: "website" }).map((r) => r.id)).toEqual(["rondaweb3"]);
+  });
+});
+
+describe("a routine's project is the registry's name or 'No project', never its folder's name", () => {
+  const home = routine({ id: "agenthome", projectName: null, directory: "/home/dev/.manta/agents/dev/home" });
+  it("a routine the registry puts in no project is under 'No project', not under its folder's basename ('home')", () => {
+    const row = scheduleRow(home, null, NOW);
+    expect(row.project).toBe("No project");
+    expect(projectLabel(home)).toBe("No project");
+    expect(projectChips(scheduleRows({ ...schedulesFixture().summary, routines: [home], lastRuns: {} }, NOW))).toEqual(["No project"]);
+  });
+  it("a routine in a project keeps the registry's name", () => {
+    expect(projectLabel(routine({ projectName: "Ronda", directory: "/x/y/something-else" }))).toBe("Ronda");
   });
 });

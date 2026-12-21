@@ -173,7 +173,7 @@ export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undef
   return {
     id: routine.id,
     name: routine.name,
-    project: projectLabel(routine) || NO_PROJECT_LABEL,
+    project: projectLabel(routine),
     kind,
     // a paused routine is quiet whatever its last run said: it is not counted in the sidebar either
     logo: paused || inChat ? "idle" : logoOf(kind),
