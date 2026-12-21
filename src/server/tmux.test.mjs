@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HARDENED_GIT_CONFIG } from "./gitHardening.mjs";
 import {
   parseSessions,
   run,
@@ -1268,6 +1269,21 @@ test("stampViewArmed sets @manta-view-armed to 1 on the window", async () => {
     _setRun(null);
   }
   assert.deepEqual(cmds.find((c) => c.args.includes("set-window-option")).args, ["set-window-option", "-t", "proj:5", "@manta-view-armed", "1"]);
+});
+
+test("run('git', …) goes out hardened; tmux and other commands keep their argv", async () => {
+  const cmds = [];
+  _setRun(async (cmd, args) => { cmds.push({ cmd, args }); return { stdout: "", stderr: "" }; });
+  try {
+    await run("git", ["-C", "/r", "diff"]);
+    await run("tmux", ["list-sessions"]);
+    await run("ls", ["-l"]);
+  } finally {
+    _setRun(null);
+  }
+  assert.deepEqual(cmds[0], { cmd: "git", args: [...HARDENED_GIT_CONFIG, "-C", "/r", "diff", "--no-ext-diff", "--no-textconv"] });
+  assert.deepEqual(cmds[1], { cmd: "tmux", args: ["list-sessions"] });
+  assert.deepEqual(cmds[2], { cmd: "ls", args: ["-l"] });
 });
 
 test("a timeout names the command that timed out, not always tmux", async () => {
