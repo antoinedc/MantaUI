@@ -62,12 +62,12 @@ main("wm-failed", async () => {
       const page = await ctx.newPage();
       await page.goto(appUrl(baseURL, EXTRA));
       await openEnvie(page);
-      const geo = await page.evaluate((sel) => {
-        const row = document.querySelector(sel);
+      const geo = await page.evaluate((n) => {
+        const row = [...document.querySelectorAll('[data-testid="wm-activity-row"][data-phase="earlier"]')].find((r) => r.querySelector(".wm-id")?.textContent === `#${n}`);
         const sub = row.querySelector(".wm-s").getBoundingClientRect();
         const btns = [...row.querySelectorAll(".wm-fail-btns button")].map((b) => b.getBoundingClientRect());
         return { reason: row.querySelector(".wm-s").textContent, labels: [...row.querySelectorAll(".wm-fail-btns button")].map((b) => b.textContent), below: btns.every((b) => b.top >= sub.bottom - 1), sideBySide: btns.every((b, i) => i === 0 || b.left >= btns[i - 1].right), overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, minH: Math.min(...btns.map((b) => b.height)) };
-      }, ROW(215));
+      }, 215);
       check(`${scheme}: a lost-login row says why, in plain words`, geo.reason === "Lost its login to the model provider", geo.reason);
       check(`${scheme}: a lost-login row offers Reconnect, Run again, Drop`, geo.labels.join(",") === "Reconnect,Run again,Drop", geo.labels.join(","));
       check(`${scheme}: the actions sit under the reason, side by side`, geo.below && geo.sideBySide);
