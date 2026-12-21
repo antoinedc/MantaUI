@@ -235,6 +235,9 @@ app.whenReady().then(async () => {
     await until(`document.querySelectorAll('section.wm-inl').length === 3`, "the three stress snippets are in the transcript");
     // count what each card's body is resized to, from now on (the frames are only starting to load)
     await js(`(() => { window.__applied = [0, 0, 0]; window.__sizes = [[], [], []]; document.querySelectorAll('section.wm-inl').forEach((s, i) => { const b = s.querySelector('[data-testid="wm-inline-body"]'); new MutationObserver(() => { window.__applied[i] += 1; window.__sizes[i].push(Math.round(b.getBoundingClientRect().height)); }).observe(b, { attributes: true, attributeFilter: ["style"] }); }); })()`);
+    // a frame that is far off screen is not loaded yet (they are lazy): bring the first card into view
+    await js(`document.querySelectorAll('section.wm-inl')[0].scrollIntoView({ block: "center" })`);
+    await until(`document.querySelectorAll('section.wm-inl[data-state="ready"]').length === 3`, "all three stress frames reported a height", 15000);
     await sleep(6500); // the churning page changes for ~2.5 s after it loads, then stops at 180 px
     const applied = await js("window.__applied");
     const sizesNow = () => js(`[...document.querySelectorAll('section.wm-inl')].map((s) => Math.round(s.querySelector('[data-testid="wm-inline-body"]').getBoundingClientRect().height))`);
