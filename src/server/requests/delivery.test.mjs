@@ -1149,3 +1149,14 @@ test("undoing a round that was already prepared gives everything back: its recei
   assert.equal(attemptOf(failed.requestTracking.attemptId).session_id, failed.childSessionID);
   assert.equal(w.store.trackerHandle().get("SELECT COUNT(*) AS n FROM attempt WHERE id=?", round.requestTracking.attemptId).n, 0);
 });
+
+test("a round whose record can't be saved gives its reservation back: no operation left started, the session's attempt and binding as they were", async (t) => {
+  const { w, failed, rw, resume, attemptOf } = await failedTrackedTask(t);
+  const binding = w.delivery.journal.get("session-binding", failed.childSessionID);
+  rw.deps.save = async () => { throw new Error("disk full"); };
+  await assert.rejects(resume(), /disk full/);
+  assert.equal(w.store.trackerHandle().get("SELECT COUNT(*) AS n FROM operation WHERE status='started'").n, 0, "no operation of the round is left started");
+  assert.equal(attemptOf(failed.requestTracking.attemptId).session_id, failed.childSessionID, "the earlier attempt has the session back");
+  assert.deepEqual(w.delivery.journal.get("session-binding", failed.childSessionID), binding, "and its binding");
+  assert.equal(w.delivery.journal.rows("round").length, 0);
+});

@@ -5874,7 +5874,19 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
       Object.assign(started, roundTrackingOf(old, started, deps));
       inLaunch.add(started.id); // from the moment it exists: a sweep must never read it as cut off
       try {
-        await save(stub ? jobs.map((j) => (j.id === stub.id ? started : j)) : [...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: job.id } : j)), job]);
+        try {
+          await save(stub ? jobs.map((j) => (j.id === stub.id ? started : j)) : [...jobs.map((j) => (j.id === old.id ? { ...j, supersededBy: job.id } : j)), job]);
+        } catch (e) {
+          // the round has no record: the request's attempt it reserved must not outlive it (the session's earlier attempt has the session and its binding back)
+          if (started.requestTracking?.operationId) {
+            try {
+              deps.requestDelivery?.releaseRound?.(started.requestTracking.operationId);
+            } catch (releaseError) {
+              console.warn(`[delegate] couldn't release the request tracking of the round ${started.id} whose record wasn't saved:`, releaseError?.message ?? releaseError);
+            }
+          }
+          throw e;
+        }
         deps.liveness?.rootChanged(started);
       } catch (e) {
         inLaunch.delete(started.id);
