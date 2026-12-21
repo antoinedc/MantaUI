@@ -13,11 +13,13 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { formatTokenCount } from "../shared/formatTokens.mjs";
 import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, PanelRight, FolderTree, Loader2, History, ArrowRightLeft, Plus } from "lucide-react";
 import {
@@ -49,6 +51,8 @@ import { useStore, resolveSessionOwner } from "./store";
 import { MOD_KEY } from "./platform";
 import { toggleExplorer, useExplorerExpanded, useExplorerOpen, useShownRightPanel } from "./explorer/explorerStore";
 import { SidebarRevealButton } from "./SidebarToggle";
+import { WmNavButton } from "./shell/WmNarrow";
+import { useWmBarHost, useWmBarSlots, useWmMenuHost } from "./work/wmBarSlots";
 import { MarqueeLabel } from "./MarqueeLabel";
 import { ConfirmModal } from "./ConfirmModal";
 import { previousEntryLabel, type PreviousSessionEntry } from "./handoff";
@@ -257,12 +261,27 @@ export function SessionHeader({
   // panel's header that does (Explorer top bar / Artifacts title row), so this
   // one gives the strip back. A host with no panel toggle never has one; an
   // Explorer with no owning window is not rendered.
+  // Under a project's page this header is not a bar of its own: its title, branch and controls are drawn into the project's one bar (work/wmBarSlots.tsx). While that bar has not mounted its slots, or
+  // while the File explorer tab shows (the Explorer's own pieces are in the bar then), it draws nothing.
+  const barHost = useWmBarHost();
+  const barSlots = useWmBarSlots("conversation");
+  const inBar = barHost != null;
   const rightPanel = useShownRightPanel(sessionId ?? null);
+  // Under the project's one bar the bar spans the whole main area, above the Explorer: only the Artifacts panel (a sibling of <main>, full height) is at the window's right edge. A side Explorer is
+  // under the bar, so it never owns the edge and the bar keeps the caption buttons' strip clear.
   const panelOwnsRightEdge =
-    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || (rightPanel === "explorer" && hasOwnerWindow));
+    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || (!inBar && rightPanel === "explorer" && hasOwnerWindow));
   // The Explorer's Expanded mode folds this header away; its top bar then
   // carries the sidebar restore button instead, so exactly one copy shows.
   const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;
+  // Narrow layout, a chat with no project bar: the ≡ lives in this header, so the shell draws no thin bar of its own above it.
+  const menuHost = useWmMenuHost();
+  const claimMenu = menuHost && !inBar && !explorerExpanded ? menuHost.claim : null;
+  useLayoutEffect(() => {
+    if (!claimMenu) return;
+    claimMenu(true);
+    return () => claimMenu(false);
+  }, [claimMenu]);
   const crumb = agentConversation
     ? breadcrumb?.window && breadcrumb.window !== agentConversation.name
       ? `${agentConversation.name} / ${breadcrumb.window}`
@@ -328,8 +347,10 @@ export function SessionHeader({
   // enforce. A zero/unknown width (jsdom, pre-layout) is treated as "everything
   // fits" to preserve today's wide-width render.
   const [paneWidth, setPaneWidth] = useState<number>(Infinity);
+  // in the project's bar the width that matters is the bar's (the pane the controls share with the tabs), not this header's (there is none)
+  const barEl = barSlots ? barSlots.lead.closest<HTMLElement>(".wm-top") : null;
   useEffect(() => {
-    const el = headerRef.current;
+    const el = barEl ?? headerRef.current;
     if (!el) return;
     const measure = () => {
       const w = el.getBoundingClientRect().width;
@@ -342,7 +363,7 @@ export function SessionHeader({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [barEl]);
 
   const registry: StatusItem[] = [];
   // Checks sits FIRST in construction order so it is the leftmost item of the
@@ -457,41 +478,40 @@ export function SessionHeader({
     hiddenStatusItems ?? [],
   );
 
-  return (
-    <>
-      <div
-        ref={headerRef}
-        className={`manta-session-header flex items-center gap-2 h-11 ${
-          panelOwnsRightEdge ? "pr-3" : "pr-[calc(var(--sp-3)+var(--titlebar-inset-right))]"
-        } border-b border-border shrink-0 min-w-0`}
-        style={{ paddingLeft: "max(var(--sp-3), var(--pane-inset-x, 0px))", WebkitAppRegion: "drag" } as CSSProperties}
-      >
-      {!explorerExpanded && <SidebarRevealButton />}
-      {/* Breadcrumb — workspace / session. This names WHERE YOU ARE, and it is
-            the header's primary job: one window shows many sessions across
-            many workspaces, and the branch alone does not identify one. It is
-            not decoration, and nothing else in the desktop chrome carries it. */}
-      {routineChrome ? (
-        <>
-          {routineChrome.crumb}
-          {routineChrome.tag}
-        </>
-      ) : crumb && (
-        <MarqueeLabel
-          className="text-label text-text-faint shrink-0 max-w-[200px]"
-          title={crumb}
-        >
-          {crumb}
-        </MarqueeLabel>
-      )}
+  // The name of WHERE YOU ARE, in the project's bar: the session's title (the project is already in the breadcrumb before it, and the box's tmux workspace is internal). Cut with an ellipsis, the whole text in the tooltip.
+  const barTitle = breadcrumb?.window || (agentConversation ? agentConversation.name : null);
 
-      {/* Branch chip — session state, at the `sm` tag density so it reads as
-            metadata beside the breadcrumb rather than as a control. When the
-            forge is connected the chip opens the ONE git surface — the branch
-            popover [BET-867] — carrying either the PR (merge surface) or the
-            Create-PR offer gated on branch state (BET-892); a scratch dir
-            with no forge keeps the plain non-interactive Tag (byte-identical
-            to today). */}
+  const crumbPart = routineChrome ? (
+    <>
+      {routineChrome.crumb}
+      {routineChrome.tag}
+    </>
+  ) : inBar ? (
+    barTitle && (
+      <>
+        <span className="wm-bar-sep" aria-hidden="true">
+          /
+        </span>
+        <span className="wm-bar-title" title={barTitle}>
+          {barTitle}
+        </span>
+      </>
+    )
+  ) : (
+    crumb && (
+      <MarqueeLabel className="text-label text-text-faint shrink-0 max-w-[200px]" title={crumb}>
+        {crumb}
+      </MarqueeLabel>
+    )
+  );
+
+  // Branch chip — session state, at the `sm` tag density so it reads as metadata beside the
+  // breadcrumb rather than as a control. When the forge is connected the chip opens the ONE git
+  // surface — the branch popover [BET-867] — carrying either the PR (merge surface) or the
+  // Create-PR offer gated on branch state (BET-892); a scratch dir with no forge keeps the plain
+  // non-interactive Tag (byte-identical to today).
+  const branchPart = (
+    <>
       {branchState !== "none" ? (
         <BranchChip
           branch={branch ?? ""}
@@ -520,9 +540,9 @@ export function SessionHeader({
           icon={<GitBranch size={11} aria-hidden="true" className="shrink-0" />}
           title={`Current branch: ${branch}`}
         >
-            <span className="shrink-0 truncate max-w-[200px]">{branch}</span>
-          </Tag>
-        ) : null}
+          <span className="shrink-0 truncate max-w-[200px]">{branch}</span>
+        </Tag>
+      ) : null}
 
       {/* An older box sends no `view`: the branch stays a plain tag and this
             says why, only when GitHub is connected (nothing else to explain). */}
@@ -531,37 +551,80 @@ export function SessionHeader({
           Update your box to see pull requests and checks here.
         </span>
       )}
+    </>
+  );
 
-      {/* Right group — the registry's visible items + the overflow trigger.
-            Order preserves today's wide-width visual (context, artifacts,
-            menu — acceptance #1); priority drives only the overflow cut.
-            Opts out of the header's drag region so the controls stay
-            clickable. */}
-      <div
-        className="ml-auto flex items-center gap-2"
-        style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
-      >
-        {routineChrome?.lead}
-        {agentConversation && (
-          <>
-            {agentConversation.onNew && (
-              <Button tone="ghost" onClick={agentConversation.onNew} title={`Starts a fresh conversation with ${agentConversation.name}; this one stays listed`}>
-                <Plus size={14} aria-hidden="true" />
-                New conversation
-              </Button>
-            )}
-            <Button tone="ghost" onClick={agentConversation.onOpenProfile} title={`Open ${agentConversation.name}'s profile`}>
-              Profile
+  // Right group — the registry's visible items + the overflow trigger. Order preserves today's
+  // wide-width visual (context, artifacts, menu — acceptance #1); priority drives only the overflow
+  // cut. Opts out of the header's drag region so the controls stay clickable.
+  const controlsGroup = (
+    <div
+      className={inBar ? "wm-bar-controls" : "ml-auto flex items-center gap-2"}
+      // in the project's bar, where no panel owns the window's right edge, the caption buttons' strip (Windows) is kept clear
+      style={{ WebkitAppRegion: "no-drag", ...(inBar && !panelOwnsRightEdge ? { marginRight: "var(--titlebar-inset-right, 0px)" } : {}) } as CSSProperties}
+    >
+      {routineChrome?.lead}
+      {agentConversation && (
+        <>
+          {agentConversation.onNew && (
+            <Button tone="ghost" onClick={agentConversation.onNew} title={`Starts a fresh conversation with ${agentConversation.name}; this one stays listed`}>
+              <Plus size={14} aria-hidden="true" />
+              New conversation
             </Button>
-          </>
-        )}
-        {visible.map((it) => (
-          <Fragment key={it.id}>{it.render()}</Fragment>
-        ))}
+          )}
+          <Button tone="ghost" onClick={agentConversation.onOpenProfile} title={`Open ${agentConversation.name}'s profile`}>
+            Profile
+          </Button>
+        </>
+      )}
+      {visible.map((it) => (
+        <Fragment key={it.id}>{it.render()}</Fragment>
+      ))}
 
-        {overflow.length > 0 && <StatusOverflow items={overflow} />}
-      </div>
-      </div>
+      {overflow.length > 0 && <StatusOverflow items={overflow} />}
+    </div>
+  );
+
+  return (
+    <>
+      {inBar ? (
+        barSlots && (
+          <>
+            {createPortal(
+              <>
+                {crumbPart}
+                <span className="wm-bar-branch">{branchPart}</span>
+              </>,
+              barSlots.lead,
+            )}
+            {createPortal(controlsGroup, barSlots.controls)}
+          </>
+        )
+      ) : (
+        <div
+          ref={headerRef}
+          className={`manta-session-header flex items-center gap-2 h-11 ${
+            panelOwnsRightEdge ? "pr-3" : "pr-[calc(var(--sp-3)+var(--titlebar-inset-right))]"
+          } border-b border-border shrink-0 min-w-0`}
+          style={{ paddingLeft: "max(var(--sp-3), var(--pane-inset-x, 0px))", WebkitAppRegion: "drag" } as CSSProperties}
+        >
+          {!explorerExpanded &&
+            (menuHost ? (
+              <span className="titlebar-no-drag inline-flex shrink-0">
+                <WmNavButton onOpenMenu={menuHost.onOpen} menuOpen={menuHost.open} />
+              </span>
+            ) : (
+              <SidebarRevealButton />
+            ))}
+          {/* Breadcrumb — workspace / session. This names WHERE YOU ARE, and it is
+                the header's primary job: one window shows many sessions across
+                many workspaces, and the branch alone does not identify one. It is
+                not decoration, and nothing else in the desktop chrome carries it. */}
+          {crumbPart}
+          {branchPart}
+          {controlsGroup}
+        </div>
+      )}
 
       {/* BET-789 §4.5 [S10]: the one-line contextual connect offer, under the
             header bar (never a modal / toast / Settings badge). Only in a
@@ -773,7 +836,7 @@ function ContextPill({
         title={
           stale
             ? `Cache cold — ${formatTokenCount(staleCache.staleTokens)} tokens re-billed on your next message. Click for details`
-            : "Context usage — click for details"
+            : `Context usage${hasLimit && pct !== null ? ` ${pct}%` : ""} — click for details`
         }
       >
         <Pill tone={stale ? "warn" : "neutral"}>
@@ -784,10 +847,10 @@ function ContextPill({
               <SegmentedBar
                 segments={segments}
                 segColor={segColor}
-                className="w-16 h-2 rounded-full"
+                className="manta-ctx-bar w-16 h-2 rounded-full"
               />
               <span
-                className="tabular-nums font-mono font-semibold"
+                className="manta-ctx-pct tabular-nums font-mono font-semibold"
                 style={{ color: stale ? cssVar("--warn") : fill }}
               >
                 {pct}%
