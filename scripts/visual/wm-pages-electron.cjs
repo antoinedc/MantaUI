@@ -111,6 +111,8 @@ app.whenReady().then(async () => {
     ipcMain.on("pages:link-clicked", (e, href) => { if (e.sender === wc && typeof href === "string" && isTrustedPageFrame(e.senderFrame, trust())) gate.noteLinkClick(href); });
     ipcMain.removeHandler("pages:open-link");
     ipcMain.handle("pages:open-link", async (e, url) => { const out = e.sender === wc && e.senderFrame === wc.mainFrame ? await openPageLinkChecked(gate, url, (href) => { systemOpened.push(href); return Promise.resolve(); }) : { opened: false }; asked.push({ url, ...out }); return out; });
+    // the real main-process frame guard, plus a recorder of what it was asked and what it did
+    installFrameNavigationGuard(wc, trust);
     const navs = [];
     wc.on("will-frame-navigate", (e) => navs.push({ url: e.url, main: e.isMainFrame, prevented: e.defaultPrevented, frameUrl: e.frame ? e.frame.url : null }));
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmpages=${encodeURIComponent(BASE)}` });
@@ -173,7 +175,8 @@ app.whenReady().then(async () => {
       await sleep(500);
     };
     // what a hostile page does: it says "open this" with no one having clicked (run in the frame WITH a user gesture, so the window's transient activation is on: the gate must not care)
-    const forge = async (url) => { await frameOf().executeJavaScript(`parent.postMessage({ open: ${JSON.stringify(url)} }, "*")`, true); await sleep(500); };
+    const forge = async (url) => {
+      if (!frameOf()) throw new Error(`the page's frame is gone; frames: ${JSON.stringify(wc.mainFrame.framesInSubtree.map((f) => f.url))}; navs: ${JSON.stringify(navs.slice(-4))}`); await frameOf().executeJavaScript(`parent.postMessage({ open: ${JSON.stringify(url)} }, "*")`, true); await sleep(500); };
     const frameUrlBefore = frameOf().url;
 
     await forge("https://evil.example/forged");
