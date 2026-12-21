@@ -261,10 +261,10 @@ describe("states", () => {
     expect(button(/transcript|Answer/)).toBeUndefined();
   });
 
-  it("loading: nothing but the way back to Schedules until the box answers", async () => {
+  it("loading: nothing but the way back to Routines until the box answers", async () => {
     await open("pulse53", { get: () => new Promise(() => {}) });
     expect(q("h1")).toBeNull();
-    expect(button("Schedules", q('[data-testid="wm-report-crumbs"]')!)).toBeTruthy();
+    expect(button("Routines", q('[data-testid="wm-report-crumbs"]')!)).toBeTruthy();
   });
 
   it("couldn't load: the box's reason, Retry asks again, and the way back stays", async () => {
@@ -274,7 +274,7 @@ describe("states", () => {
     await open("pulse53", { get });
     expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load this run’s report.");
     expect(q('[role="alert"]')!.getAttribute("title")).toBe("no such run");
-    expect(button("Schedules", q('[data-testid="wm-report-crumbs"]')!)).toBeTruthy();
+    expect(button("Routines", q('[data-testid="wm-report-crumbs"]')!)).toBeTruthy();
     fail = false;
     await press(button("Retry")!);
     await h!.flush();
@@ -301,9 +301,9 @@ describe("the top bar", () => {
     expect(q(".wm-back")).toBeNull();
   });
 
-  it("the crumbs lead to Schedules and to this schedule's own page (its runs)", async () => {
+  it("the crumbs lead to Routines and to this schedule's own page (its runs)", async () => {
     const m = await open();
-    await press(button("Schedules", q('[data-testid="wm-report-crumbs"]')!)!);
+    await press(button("Routines", q('[data-testid="wm-report-crumbs"]')!)!);
     expect(m.onOpenSchedules).toHaveBeenCalled();
     await press(button("Daily ronda pulse", q('[data-testid="wm-report-crumbs"]')!)!);
     expect(m.onOpenSchedule).toHaveBeenCalledWith("rondapuls");

@@ -72,12 +72,12 @@ describe("App — the window chrome's markup", () => {
     expect(q('[data-screen="session"]')!.classList.contains("wm-window")).toBe(true);
   });
 
-  it("Home, Team, Schedules and the Artifacts screen: top bar, then the scroller", async () => {
+  it("Home, Team, Routines and the Artifacts screen: top bar, then the scroller", async () => {
     await mountApp();
     columnOf("wm-home", { bar: true });
     await press(rail(/^Team/));
     columnOf("wm-team", { bar: true });
-    await press(rail(/^Schedules/));
+    await press(rail(/^Routines/));
     columnOf("wm-schedules", { bar: true });
     await press(rail(/^Artifacts/));
     columnOf("wm-artifacts-all", { bar: true });
