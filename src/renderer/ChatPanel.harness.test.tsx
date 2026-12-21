@@ -394,14 +394,9 @@ describe("ChatPanel session resources", () => {
     expect(api.calls.opencodeClearSession ?? []).toEqual([]);
   });
 
-  // Mobile ⋯ sheet → attach-files bridge (BET-260). The hidden <input
-  // type="file"> inside SessionScreen's ⋯ sheet dispatches
-  // `manta-attach-files` with the user's selected File[]; ChatPanel hands
-  // them to addDroppedFiles, which renders the uploading→ready chip and
-  // ships bytes via uploadBuffer (the byte path on mobile — getPathForFile
-  // returns ""). No new upload code lives in ChatPanel; the two tests below
-  // pin the wiring so the bridge can't silently regress to a no-op.
-  async function dispatchAttachBridge(sessionId: string): Promise<Harness> {
+  // A file dropped on the panel goes through addDroppedFiles, which renders the uploading→ready chip and ships bytes via
+  // uploadBuffer (the byte path: jsdom's getPathForFile returns ""). The staged attachment is the setup of the hide / reshow test below.
+  async function dropFile(): Promise<Harness> {
     ({ api } = installMockApi({
       uploadBuffer: () => Promise.resolve("/remote/img.png"),
     }));
@@ -410,30 +405,23 @@ describe("ChatPanel session resources", () => {
     await h.flush();
 
     const fakeFile = new File(["x"], "img.png", { type: "image/png" });
-    // jsdom's File doesn't implement arrayBuffer() — addDroppedFiles reads
-    // bytes via file.arrayBuffer() on the byte path (getPathForFile → ""),
-    // so polyfill it for the test. Real browsers (incl. mobile webviews)
-    // ship arrayBuffer; this is purely a jsdom gap.
+    // jsdom's File doesn't implement arrayBuffer() — addDroppedFiles reads bytes via file.arrayBuffer() on the byte path,
+    // so polyfill it for the test. Real browsers ship arrayBuffer; this is purely a jsdom gap.
     (fakeFile as File & { arrayBuffer: () => Promise<ArrayBuffer> }).arrayBuffer =
       () => Promise.resolve(new ArrayBuffer(1));
 
     await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent("manta-attach-files", {
-          detail: { sessionId, files: [fakeFile] },
-        }),
-      );
+      const drop = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(drop, "dataTransfer", { value: { types: ["Files"], files: [fakeFile] } });
+      h!.container.querySelector(".manta-chat-panel")!.dispatchEvent(drop);
     });
     await h.flush();
     return h;
   }
 
-  it("uploads attached files when the manta-attach-files bridge fires for this session", async () => {
-    const panel = await dispatchAttachBridge("ses_test");
+  it("uploads a file dropped on the panel", async () => {
+    const panel = await dropFile();
 
-    // The bridge routes through addDroppedFiles → uploadBuffer with the
-    // correct filename and project. Bytes ride the byte path because
-    // jsdom's getPathForFile mock returns "".
     const calls = api.calls.uploadBuffer ?? [];
     expect(calls.length).toBeGreaterThan(0);
     expect(calls[0][0]).toMatchObject({
@@ -445,20 +433,9 @@ describe("ChatPanel session resources", () => {
     expect(chip).toBeTruthy();
   });
 
-  it("ignores a manta-attach-files bridge for another session id", async () => {
-    const panel = await dispatchAttachBridge("ses_OTHER");
-
-    // A bridge for a different session must NOT upload to THIS panel's
-    // session. Without the gate, an accidental global dispatch would
-    // attach a file to the wrong tmux window's session.
-    expect(api.calls.uploadBuffer ?? []).toEqual([]);
-    expect(panel.container.querySelector('[title="/remote/img.png"]')).toBeNull();
-  });
-
   it("keeps staged attachments when the panel is hidden then reshown (isActive toggle must not reset the composer)", async () => {
-    // Reuse the shared attach-bridge harness (it stages an upload and returns
-    // the mounted panel) rather than duplicating the setup here.
-    const panel = await dispatchAttachBridge("ses_test");
+    // Reuse the drop helper (it stages an upload and returns the mounted panel) rather than duplicating the setup here.
+    const panel = await dropFile();
     expect(panel.container.querySelector('[title="/remote/img.png"]')).toBeTruthy();
 
     // App.tsx keeps hidden panels MOUNTED (display:none) and flips isActive.

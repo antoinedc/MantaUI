@@ -180,11 +180,6 @@ export function useExplorerSession(sessionId: string): ExplorerSession {
   return useSyncExternalStore(subscribe, () => loadSession(sessionId));
 }
 
-/** Whether this session's Explorer toggle reads "open" (false for no session). */
-export function useExplorerOpen(sessionId: string | null): boolean {
-  return useSyncExternalStore(subscribe, () => (sessionId ? loadSession(sessionId).layout.open : false));
-}
-
 /**
  * Whether this exact target (file + line range) is what the session's Explorer
  * is showing right now. The snapshot is a boolean, so a transcript full of path

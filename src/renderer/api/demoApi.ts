@@ -570,7 +570,7 @@ const launchersList = (): Promise<AvailableLauncher[]> =>
 // panel's Links tab renders live/soon/expired state pills in the demo capture.
 const servePageList = (): Promise<ServedPageMeta[]> => Promise.resolve(demoState.pages);
 
-// Outbox mailbox listing for the artifacts panel's Files tab — empty in demo
+// Outbox mailbox listing — empty in demo
 // captures (the demo has no ~/.manta-outbox), so the Proxy fallback would also
 // have resolved a no-op; keep it explicit for parity with servePageList.
 const outboxList = (): Promise<OutboxFile[]> => Promise.resolve([]);

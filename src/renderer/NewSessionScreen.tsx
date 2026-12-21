@@ -232,8 +232,7 @@ export function NewSessionScreen({ draftId, onDone }: Props) {
     });
   };
   // Hidden picker backing the attach button (BET-1124). The draft has no
-  // sessionId yet, so it uses its own input rather than the manta-attach-files
-  // bridge (which targets a live session's composer).
+  // sessionId yet, so it uses its own input.
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Drop-to-attach state (BET-1204): a dotted "Drop to attach" overlay shows
   // while files are dragged over the screen. dragDepth unwinds nested-element

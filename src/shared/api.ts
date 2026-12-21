@@ -1036,8 +1036,8 @@ export interface Api {
   // `/api/download?path=<remotePath>` with the box token and writes the bytes
   // to `downloadsDir` (default `~/Downloads`), deduping a name collision.
   // Returns the saved local absolute path on success, "" on failure. On desktop
-  // every download (outbox toast Save, inline-media preview + hover overlay,
-  // artifacts panel) funnels through this; `agentPullFile` delegates to it on
+  // every download (outbox toast Save, inline-media preview + hover overlay)
+  // funnels through this; `agentPullFile` delegates to it on
   // desktop and keeps the browser blob fallback for mobile/web (no preload).
   downloadFileToDownloads(remotePath: string, filename: string): Promise<string>;
 
@@ -1477,15 +1477,13 @@ export interface Api {
 
   // Published serve-page registry (manta-server owned; same box, read-only).
   // Returns the box's published pages (subdomain, public url, expiry, created,
-  // originating session) so the artifacts panel can render them. Pages are
+  // originating session). Pages are
   // published/stopped by the AI's `serve_page`/`stop_page` opencode tools, not
   // through any UI channel.
   servePageList(): Promise<ServedPageMeta[]>;
 
   // Returns the box's outbox (~/.manta-outbox) entries — files the AI dropped
-  // for the user to retrieve — so the artifacts panel's Files tab can show
-  // agent-pushed files alongside user uploads, scoped to `sessionId` (the
-  // workspace). Read-only; entries carry an `expiresAt` TTL and are only
+  // for the user to retrieve, scoped to `sessionId` (the workspace). Read-only; entries carry an `expiresAt` TTL and are only
   // removed by the box's expiry sweep, never by a download.
   outboxList(sessionId?: string): Promise<OutboxFile[]>;
 
