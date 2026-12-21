@@ -140,6 +140,10 @@ describe("the content scrolls under the bars", () => {
     expect(decl(rule(":root [data-under-bar] .wm-chat-top > *"), "pointer-events")).toBe("auto");
   });
 
+  it("a side Explorer beside the conversation starts below the project's bar (it is a panel, not a page that scrolls under it)", () => {
+    expect(read("explorer/ExplorerPanel.tsx")).toContain('style={{ overflow: "hidden", paddingTop: "var(--wm-under, 0px)" }}');
+  });
+
   it("the transcript's first and last message are clear of the bar and the composer at the ends: the header and footer carry their heights as padding", () => {
     const t = read("Transcript.tsx");
     expect(t).toContain('paddingTop: "calc(var(--wm-h, 0px) + var(--sp-6))"');
