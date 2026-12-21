@@ -370,6 +370,15 @@ test("a blocked project says why: a wait of another kind is a wait in the facts,
   assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", scope: "project", count: 1, reason: "because" }], "with the box's own sentence for why");
 });
 
+test("a launch waiting for want of disk space is a wait in the facts, said as the box's own sentence", async (t) => {
+  const w = statusWorld(t);
+  const row = await w.waitingRow();
+  w.waitRow(row.dispatch.id, "disk");
+  w.versions.bump(P);
+  assert.equal(await w.status(), "blocked");
+  assert.deepEqual((await w.home()).facts.waits, [{ kind: "other", scope: "project", count: 1, reason: "because" }]);
+});
+
 test("a failed run on an item that is closed (done or dropped) is not a failure to look at; on an open or active one it is", async (t) => {
   const w = statusWorld(t);
   const a = await w.ended("failed");

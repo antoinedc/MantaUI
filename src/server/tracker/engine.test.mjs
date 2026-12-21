@@ -1025,6 +1025,32 @@ test("a task waiting because every slot is busy, or for another reason, says so"
   assert.match(w.engine.takeNotes(P), /\(the last try failed: no folder for this project\)/);
 });
 
+test("a task refused for want of disk space waits as 'disk': Manta hears at once, not after 2 h; nothing is held; it starts on the first pass after there is room", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Envie item");
+  w.launchResult = () => ({ ok: false, code: "NO_SPACE", error: "worktree creation failed: Not enough disk space to check out envie: needs about 2.4 GB, 0.3 GB free" });
+  await w.engine.label(you, { item: a, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.engine.takeNotes(P); // the set-up read-back
+  const since = w.now;
+  await w.engine.tick(); // a pass over the same instant: no 2 h wait is needed
+  const note = w.engine.takeNotes(P);
+  assert.match(note, /#\d+ "Envie item" can't start: the box's disk is full \(.*Not enough disk space to check out envie/, "said on the first refusal");
+  assert.doesNotMatch(note, /waited/);
+  assert.equal(w.engine.item(a).held, null, "never a hold: the user has nothing to answer");
+  assert.deepEqual(w.engine.fleetView().projects[P].work.oldestWait, { since, kind: "disk" });
+  // said once per 12 h like any wait, however many retries are refused meanwhile
+  w.now += 11 * 60_000;
+  await w.engine.dispatchDue();
+  await w.engine.tick();
+  assert.equal(w.engine.takeNotes(P), null);
+  // space is freed: the next due pass starts it, with no hold and no question in between
+  w.launchResult = () => ({ ok: true });
+  w.now += 11 * 60_000;
+  await w.engine.dispatchDue();
+  assert.equal(w.engine.dispatchRows(a)[0].state, "launched");
+});
+
 // An item whose L2 handler ended without naming next (no follow-up turn wired): held for no-next-label.
 async function heldWithoutNext(t) {
   const w = world(t);
