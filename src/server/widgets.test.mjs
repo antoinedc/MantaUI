@@ -316,6 +316,8 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
   const posted = [];
   const observers = { resize: null, mutation: null };
   const listeners = { end: null };
+  const on = {};
+  const winOn = {};
   const frames = [];
   const env = { content, width, innerHeight: 150, measures: 0 };
   const zero = new Proxy({}, { get: () => "0px" });
@@ -323,12 +325,12 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
     pageYOffset: 0,
     get innerWidth() { return env.width; },
     get innerHeight() { return env.innerHeight; },
-    addEventListener() {},
+    addEventListener(type, f) { winOn[type] = f; },
     ResizeObserver: class { constructor(cb) { observers.resize = cb; } observe() {} },
     MutationObserver: class { constructor(cb) { observers.mutation = cb; } observe() {} },
     requestAnimationFrame: (f) => frames.push(f),
   };
-  const doc = { documentElement: {}, body: { lastElementChild: null }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => { env.measures += 1; return { width: 10, height: env.content, bottom: env.content }; } }), addEventListener(type, f) { if (type === "transitionend") listeners.end = f; } };
+  const doc = { documentElement: {}, body: { lastElementChild: null }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => { env.measures += 1; return { width: 10, height: env.content, bottom: env.content }; } }), addEventListener(type, f) { on[type] = f; if (type === "transitionend") listeners.end = f; } };
   const timers = [];
   const parent = framed ? { postMessage: (m, to) => posted.push([m, to]) } : win;
   const source = HEIGHT_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
@@ -336,7 +338,13 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
     win, doc, parent, win.ResizeObserver, win.MutationObserver, win.requestAnimationFrame, (f) => timers.push(f), () => zero,
   );
   function frame() { const run = frames.splice(0); const late = timers.splice(0); [...run, ...late].forEach((f) => f()); };
-  return { posted, env, frame, fire: () => observers.mutation([]), fireEnd: () => { listeners.end(); frame(); }, mutate: () => { observers.mutation([]); frame(); }, resize: () => { observers.resize([]); frame(); } };
+  const box = {};
+  const transition = (type, target = box, propertyName = "height") => { if (on[type]) on[type]({ target, propertyName }); };
+  return { posted, env, frame, fire: () => observers.mutation([]), fireEnd: () => { transition("transitionend"); frame(); },
+    // the frame itself was resized (the window's own `resize` event, then the observer's tick), and a transition the page's CSS starts / ends / loses
+    frameResized: () => { if (winOn.resize) winOn.resize({}); observers.resize([]); frame(); },
+    transition: (type, target, prop) => { transition(type, target, prop); frame(); },
+    mutate: () => { observers.mutation([]); frame(); }, resize: () => { observers.resize([]); frame(); } };
 }
 
 test("the height script reports the content's height once (rounded up), and again only when it changes", () => {
@@ -398,6 +406,83 @@ test("growth while the frame's height stayed the same (a CSS transition or anima
   f.env.content = 600;
   f.fireEnd();
   assert.deepEqual(f.posted.at(-1), [{ height: 600 }, "*"]);
+});
+
+/** The app's side of the loop against the fake frame: the frame takes the last height told, then the page's CSS reacts (`height: calc(100vh + 16px)` with a height transition: a new transition runs toward the new viewport, in `steps` ticks, then ends). */
+function viewportTallLoop(f, { rise = 16, steps = 4, cycles = 12 } = {}) {
+  const el = {};
+  for (let i = 0; i < cycles; i++) {
+    const told = f.posted.at(-1)[0].height;
+    if (told === f.env.innerHeight) break; // the frame already has it: nothing moves any more
+    f.env.innerHeight = told;
+    f.frameResized();
+    const from = f.env.content, to = told + rise;
+    f.transition("transitionrun", el);
+    for (let s = 1; s <= steps; s++) { f.env.content = from + ((to - from) * s) / steps; f.resize(); }
+    f.env.content = to;
+    f.transition("transitionend", el);
+  }
+}
+
+test("a box sized by the viewport with a CSS height transition (height: calc(100vh + 16px)) does not grow the frame step after step: the transitions the frame's own resize starts are the frame talking", () => {
+  const f = heightFrame({ content: 232 });
+  f.env.innerHeight = 216;
+  assert.deepEqual(f.posted, [[{ height: 232 }, "*"]], "told once at load");
+  viewportTallLoop(f);
+  assert.deepEqual(f.posted, [[{ height: 232 }, "*"]], "no further message: the growth came from the frame's height, not from the page");
+});
+
+test("a transition the page starts itself (a change to the document) is still told, step by step to its final height, while the app resizes the frame in between", () => {
+  const f = heightFrame({ content: 100 });
+  f.env.innerHeight = 100;
+  const el = {};
+  f.mutate(); // the page changed: a class is set, a transition will run
+  f.transition("transitionrun", el);
+  f.env.content = 143;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 143 }, "*"]);
+  f.env.innerHeight = 143; // the app followed
+  f.frameResized();
+  f.env.content = 260;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 260 }, "*"]);
+  // the page reacts to the new frame height with a change of its own (a script sets a class) and a second transition starts: the page's, not the frame's
+  f.env.innerHeight = 260;
+  f.frameResized();
+  f.mutate();
+  const other = {};
+  f.transition("transitionrun", other);
+  f.env.content = 400;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 400 }, "*"]);
+  f.env.content = 600;
+  f.transition("transitionend", el);
+  f.transition("transitionend", other);
+  assert.deepEqual(f.posted.at(-1), [{ height: 600 }, "*"]);
+});
+
+// Reviewer repro for #210 (round 1, finding 1): a transition the PAGE starts (a class set) shortly after the app resized the frame is claimed as the frame's,
+// so its growth after the first step and its end are never told and the card stays short of the content (measured in Chrome: chained / staggered reveals stop 49-240 px short).
+test("REVIEW #210: a page's own transition that starts soon after a frame resize is still told to its final height", () => {
+  const f = heightFrame({ content: 100 });
+  f.env.innerHeight = 100;
+  const a = {}, b = {};
+  f.mutate(); // the page opens panel a
+  f.transition("transitionrun", a);
+  f.env.content = 143;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 143 }, "*"]);
+  f.env.innerHeight = 143; // the app followed
+  f.frameResized();
+  f.mutate(); // the page opens panel b (a staggered reveal, or a second click)
+  f.env.content = 200;
+  f.resize();
+  f.transition("transitionrun", b);
+  f.env.content = 300;
+  f.resize();
+  f.env.content = 350;
+  f.transition("transitionend", b);
+  assert.deepEqual(f.posted.at(-1), [{ height: 350 }, "*"], "the card reaches the content's final height");
 });
 
 test("the height script sends at most one message per frame, however many changes arrive in it", () => {
