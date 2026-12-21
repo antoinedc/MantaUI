@@ -193,13 +193,16 @@ const glassOpacity = (ctx, scrollSel, edge) => ctx.js(`(() => {
   const s = document.querySelector(${JSON.stringify(scrollSel)});
   const box = s && s.closest(".wm-screen, .manta-chat-panel");
   const g = box && box.querySelector(':scope > .wm-glass[data-edge="${edge}"]');
-  return g ? [...g.children].map((e) => Number(getComputedStyle(e).opacity)) : [];
+  return g ? [...g.children].filter((e) => getComputedStyle(e).display !== "none").map((e) => Number(getComputedStyle(e).opacity)) : [];
 })()`);
 /** the glass drawn or not: every layer is hidden, so the same pixels are the page without it */
 const glassOff = (ctx, off) => ctx.js(`(() => { let st = document.getElementById("chrome-glass-off"); if (${off}) { if (!st) { st = document.createElement("style"); st.id = "chrome-glass-off"; st.textContent = ".wm-glass { display: none !important; }"; document.head.append(st); } } else st?.remove(); })()`);
 /** every glass layer kept but drawn at opacity 0: the same layers, none of their effect. A render that differs from this one by nothing has no glass in it (the text is drawn the same way, which it is not against the layers removed). */
 const glassClear = (ctx, on) => ctx.js(`(() => { let st = document.getElementById("chrome-glass-clear"); if (${on}) { if (!st) { st = document.createElement("style"); st.id = "chrome-glass-clear"; st.textContent = ".wm-gl { opacity: 0 !important; animation: none !important; }"; document.head.append(st); } } else st?.remove(); })()`);
-const allIn = (a, lo, hi) => a.length === 7 && a.every((o) => o >= lo && o <= hi);
+/** CHROME_GLASS_LITE=1 runs the glass sections with the lighter fallback (`wm-glass-lite` on the window root): three blurs and the tint are drawn, four layers */
+const GLASS_LITE = !!process.env.CHROME_GLASS_LITE;
+const liteOn = (ctx) => (GLASS_LITE ? ctx.js(`document.querySelector(".wm-window").classList.add("wm-glass-lite")`) : Promise.resolve());
+const allIn = (a, lo, hi) => a.length === (GLASS_LITE ? 4 : 7) && a.every((o) => o >= lo && o <= hi);
 
 /**
  * A page or a conversation under glass: at the top nothing is under the bar, so the glass is not there (every layer at 0, and the bar's pixels equal the same pixels with the glass hidden); a few pixels in it
@@ -1160,6 +1163,8 @@ async function openGlassConversation(scheme, { width = 1440, frameless = true, s
     t.setAttribute("data-chrome-scroll", "1");
     document.querySelector('[data-testid="wm-project-bar"]').setAttribute("data-chrome-bar", "1");
   })()`);
+  await liteOn(ctx);
+  await sleep(200);
   return ctx;
 }
 
@@ -1172,7 +1177,7 @@ async function glassStructure(ctx, scheme) {
       const glass = panel.querySelector(':scope > .wm-glass[data-edge="' + edge + '"]');
       const gs = getComputedStyle(glass), e = glass.getBoundingClientRect().height - 56;
       out[edge] = { n: glass.children.length, e, height: glass.getBoundingClientRect().height, pointer: gs.pointerEvents, bg: gs.backgroundColor, bf: gs.backdropFilter, op: gs.opacity,
-        layers: [...glass.children].map((l) => { const cs = getComputedStyle(l); return { bf: cs.backdropFilter, mask: cs.maskImage, bg: cs.backgroundColor, bs: cs.boxShadow, border: cs.borderTopWidth + " " + cs.borderBottomWidth, before: getComputedStyle(l, "::before").content, after: getComputedStyle(l, "::after").content }; }) };
+        layers: [...glass.children].map((l) => { const cs = getComputedStyle(l); return { disp: cs.display, bf: cs.backdropFilter, mask: cs.maskImage, bg: cs.backgroundColor, bs: cs.boxShadow, border: cs.borderTopWidth + " " + cs.borderBottomWidth, before: getComputedStyle(l, "::before").content, after: getComputedStyle(l, "::after").content }; }) };
     }
     const bar = document.querySelector('[data-testid="wm-project-bar"]'), bs = getComputedStyle(bar), dock = panel.querySelector(".wm-chat-dock"), ds = getComputedStyle(dock);
     out.bar = { shadow: bs.boxShadow, border: bs.borderBottomWidth, height: bar.getBoundingClientRect().height };
@@ -1180,12 +1185,16 @@ async function glassStructure(ctx, scheme) {
     return out;
   })()`);
   const B2 = [["blur(0.5px)", 28, 56], ["blur(1px)", 14, 40], ["blur(2px)", 4, 26], ["blur(4px)", -4, 14], ["blur(8px)", -12, 4], ["blur(16px) saturate(1.7)", -20, -2]];
+  // the lighter fallback draws 1, 4 and 16 px only (null: the layer is not drawn)
+  const LITE = [null, ["blur(1px)", 8, 56], null, ["blur(4px)", -6, 20], null, ["blur(16px) saturate(1.7)", -20, -2]];
   for (const edge of ["top", "bottom"]) {
     const e = g[edge];
     check(`${scheme} glass ${edge}: seven layers, the glass is the ${edge === "top" ? "bar's" : "composer's"} height plus 56 px (${e.height} px for ${e.e} px), it takes no press, and it has no filter, fill or opacity of its own`, e.n === 7 && Math.abs(e.height - (e.e + 56)) <= 0.5 && e.pointer === "none" && e.bf === "none" && parseColor(e.bg)[3] === 0 && e.op === "1", JSON.stringify({ n: e.n, e: e.e, height: e.height }));
     const bad = [];
-    B2.forEach(([blur, solid, gone], i) => {
+    (GLASS_LITE ? LITE : B2).forEach((want, i) => {
       const l = e.layers[i];
+      if (want == null) { if (l.disp !== "none") bad.push(`layer ${i + 1}: drawn (${l.bf}), the lighter fallback does not draw it`); return; }
+      const [blur, solid, gone] = want;
       const nums = [...l.mask.matchAll(/(-?[\d.]+)px/g)].map((m) => parseFloat(m[1])).slice(-2);
       if (l.bf !== blur) bad.push(`layer ${i + 1}: ${l.bf} (want ${blur})`);
       if (nums.length !== 2 || Math.abs(nums[0] - (e.e + solid)) > 0.6 || Math.abs(nums[1] - (e.e + gone)) > 0.6) bad.push(`layer ${i + 1}: band ${nums} (want ${e.e + solid}, ${e.e + gone})`);
@@ -1245,7 +1254,7 @@ async function progressiveBlur(ctx, scheme, edge) {
  * positions that put the code, the table and the chart under the bar, per group. Each must be 4.5:1 or more.
  */
 async function barContrast(ctx, scheme, assert = true) {
-  const groups = [["breadcrumb", ".wm-crumb"], ["project name", ".wm-top-lead > b"], ["title", ".wm-bar-title"], ["tabs", ".wm-seg button"], ["meter", ".manta-ctx-pill"]];
+  const groups = [["breadcrumb (Projects, /)", ".wm-crumb"], ["separator before the title", ".wm-bar-sep"], ["project name", ".wm-top-lead > b"], ["title", ".wm-bar-title"], ["tabs", ".wm-seg button"], ["meter", ".manta-ctx-pill"]];
   const range = await ctx.js(`(() => { const s = document.querySelector(${JSON.stringify(GLASS_SCROLL)}); return s.scrollHeight - s.clientHeight; })()`);
   const worst = Object.fromEntries(groups.map(([n]) => [n, null]));
   for (let i = 0; i < 12; i++) {
@@ -1436,6 +1445,8 @@ async function glassBars(scheme) {
   const lead = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmctx&wmglass" });
   await lead.clickText("nav.wm-side button", "^Manta");
   await tagConversation(lead);
+  await liteOn(lead);
+  await sleep(200);
   const p = await lead.js(`(() => { const t = document.querySelector("[data-chrome-scroll]"), box = t.closest(".manta-chat-panel"), h = document.querySelector("[data-chrome-bar]"); return { scrollerTop: t.getBoundingClientRect().top, boxTop: box.getBoundingClientRect().top, headerTop: h.getBoundingClientRect().top, headerH: h.getBoundingClientRect().height, wmh: box.style.getPropertyValue("--wm-top-h"), header: h.closest(".wm-chat-top") != null }; })()`);
   check(`${scheme} glass, lead's chat: its own header is the conversation's top and the transcript starts at the panel's top edge, under it (${p.wmh} of the bar)`, p.header && Math.abs(p.scrollerTop - p.boxTop) <= 0.5 && Math.abs(p.headerTop - p.boxTop) <= 0.5 && parseFloat(p.wmh) >= 52, JSON.stringify(p));
   await glassFade(lead, scheme, "lead chat", "chat", "glass-lead");

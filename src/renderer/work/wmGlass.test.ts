@@ -170,6 +170,34 @@ describe("the controls after the tabs sit on the tabs' own backing", () => {
   });
 });
 
+describe("the breadcrumb on glass is --tx2, separators included (--tx3 was 3.94:1 over frosted content in light)", () => {
+  it("every crumb and separator of a bar that lies over content takes --tx2; a crumb button is accent on hover; the conversation's own header crumb too", () => {
+    const bars = ":root :is(.wm-screen > .wm-top, .wm-top-project[data-overlay])";
+    expect(decl(rule(`${bars} :is(.wm-crumb, .wm-crumb-btn, .wm-bar-sep, .wm-top-bar)`), "color")).toBe("var(--tx2)");
+    expect(decl(rule(`${bars} :is(button.wm-crumb, .wm-crumb-btn):hover`), "color")).toBe("var(--accent)");
+    expect(decl(rule(":root .wm-screen > .wm-top .wm-trail li + li::before"), "color")).toBe("var(--tx2)");
+    expect(decl(rule(":root .wm-chat-top .wm-bar-crumb"), "color")).toBe("var(--tx2)");
+    expect(read("SessionHeader.tsx")).toContain("wm-bar-crumb");
+  });
+});
+
+describe("the lighter fallback: three blurs, off unless the window root says so", () => {
+  const LITE = ":root .wm-glass-lite";
+  it("hides the 0.5, 2 and 8 px layers and keeps 1 px (+8 → +56), 4 px (−6 → +20) and B2's own 16 px layer with saturate, over the same tint", () => {
+    expect(decl(rule(`${LITE} .wm-gl:is(:nth-child(1), :nth-child(3), :nth-child(5))`), "display")).toBe("none");
+    expect(decl(rule(`${LITE} .wm-gl:nth-child(2)`), "backdrop-filter")).toBe("blur(1px)");
+    expect(decl(rule(`${LITE} .wm-gl:nth-child(2)`), "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(8)}, transparent ${px(56)})`);
+    expect(decl(rule(`${LITE} .wm-gl:nth-child(4)`), "backdrop-filter")).toBe("blur(4px)");
+    expect(decl(rule(`${LITE} .wm-gl:nth-child(4)`), "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(-6)}, transparent ${px(20)})`);
+    // the 16 px layer and the tint are not overridden: they are B2's
+    expect(glassRules.filter((r) => r.selector.startsWith(LITE) && /nth-child\((6|7)\)/.test(r.selector))).toEqual([]);
+  });
+
+  it("is off by default: nothing in the app sets the class, and there is no control for it", () => {
+    for (const f of ["App.tsx", "work/WmGlass.tsx", "ChatPanel.tsx", "main.tsx"]) expect(read(f), f).not.toContain("wm-glass-lite");
+  });
+});
+
 describe("the composer box keeps its solid fill; the bars keep their drag regions", () => {
   it("the box is the card colour and the dock paints nothing of its own (the glass is behind it)", () => {
     expect(decl(must(parse(read("work/workConversation.css")), ".wm-composer-box"), "background")).toBe("var(--card)");

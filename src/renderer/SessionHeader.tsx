@@ -443,7 +443,7 @@ export function SessionHeader({
     )
   ) : (
     crumb && (
-      <MarqueeLabel className="text-label text-text-faint shrink-0 max-w-[200px]" title={crumb}>
+      <MarqueeLabel className="text-label text-text-faint wm-bar-crumb shrink-0 max-w-[200px]" title={crumb}>
         {crumb}
       </MarqueeLabel>
     )
