@@ -35,7 +35,7 @@ const check = (name, ok, detail = "") => {
   process.stdout.write(`[wm-inline-electron] ${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}\n`);
 };
 const info = (m) => process.stdout.write(`[wm-inline-electron] ${m}\n`);
-const IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64) };
+const IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64), grow: "1".repeat(64) };
 
 function bundle(entry, name) {
   const outfile = path.join(os.tmpdir(), `wm-inline-${process.pid}-${name}.cjs`);
@@ -65,6 +65,8 @@ const DOCS = {
   vh: `<!doctype html><html><head><meta charset="utf-8"><style>body { min-height: 100vh; font: 14px system-ui }</style></head><body><p id="p">Hello from a page as tall as its viewport.</p></body></html>`,
   vhChild: `<!doctype html><html><head><meta charset="utf-8"><style>body { margin: 0; padding: 8px; font: 14px system-ui } .w { min-height: 100vh; margin: 8px 0; background: #e8eefc }</style></head><body><div class="w">a box as tall as the viewport</div></body></html>`,
   churn: `<!doctype html><html><head><meta charset="utf-8"><style>body { font: 14px system-ui }</style></head><body><div id="box" style="height:100px;background:#fde"></div><script>let n = 0; const t = setInterval(() => { document.getElementById("box").style.height = (100 + (n++ % 2) * 120) + "px"; if (n > 150) { clearInterval(t); document.getElementById("box").style.height = "180px"; } }, 16);</script></body></html>`,
+  // an element animated by CSS alone (no script touches the DOM) from 100 px to 550 px over 350 ms, a second after load: the real content grows with no mutation
+  grow: `<!doctype html><html><head><meta charset="utf-8"><style>body { margin: 0; font: 14px system-ui } #g { height: 100px; background: #dfe9ff; transition: height 350ms ease; } #g.open { height: 550px }</style></head><body><div id="g">grows</div><script>setTimeout(() => document.getElementById("g").classList.add("open"), 1000)</script></body></html>`,
   funnel: doc("Signup funnel", `<div style="height:60px"><a id="ext" href="https://example.com/funnel">Open the funnel in the browser</a></div>${rows(13)}`),
 };
 
@@ -95,7 +97,7 @@ app.whenReady().then(async () => {
   BASE = `https://127.0.0.1:${server.address().port}`;
   widgetDocs.set(IDS.chart, Buffer.from(DOCS.chart.replaceAll("${BASE}", BASE)));
   widgetDocs.set(IDS.tall, Buffer.from(DOCS.tall.replaceAll("${BASE}", BASE)));
-  for (const k of ["vh", "vhChild", "churn"]) widgetDocs.set(IDS[k], Buffer.from(DOCS[k]));
+  for (const k of ["vh", "vhChild", "churn", "grow"]) widgetDocs.set(IDS[k], Buffer.from(DOCS[k]));
   await store.write(IDS.funnel, DOCS.funnel.replaceAll("${BASE}", BASE));
 
   for (const scheme of ["light", "dark"]) {
@@ -232,11 +234,11 @@ app.whenReady().then(async () => {
     await js(`document.querySelector('[data-testid="wm-rail-project"][data-slug="envie"]').click()`);
     await until(`!!document.querySelector('[data-testid="wm-project-bar"]')`, "the project page (stress)");
     await js(`[...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((b) => /Conversation/.test(b.textContent)).click()`);
-    await until(`document.querySelectorAll('section.wm-inl').length === 3`, "the three stress snippets are in the transcript");
+    await until(`document.querySelectorAll('section.wm-inl').length === 4`, "the four stress snippets are in the transcript");
     // count what each card's body is resized to, from now on (the frames are only starting to load)
-    await js(`(() => { window.__applied = [0, 0, 0]; window.__sizes = [[], [], []]; document.querySelectorAll('section.wm-inl').forEach((s, i) => { const b = s.querySelector('[data-testid="wm-inline-body"]'); new MutationObserver(() => { window.__applied[i] += 1; window.__sizes[i].push(Math.round(b.getBoundingClientRect().height)); }).observe(b, { attributes: true, attributeFilter: ["style"] }); }); })()`);
+    await js(`(() => { window.__applied = [0, 0, 0, 0]; window.__sizes = [[], [], [], []]; document.querySelectorAll('section.wm-inl').forEach((s, i) => { const b = s.querySelector('[data-testid="wm-inline-body"]'); new MutationObserver(() => { window.__applied[i] += 1; window.__sizes[i].push(Math.round(b.getBoundingClientRect().height)); }).observe(b, { attributes: true, attributeFilter: ["style"] }); }); })()`);
     // (the stress snippets start small, so all three frames are on screen and load: an off-screen frame is lazy)
-    await until(`document.querySelectorAll('section.wm-inl[data-state="ready"]').length === 3`, "all three stress frames reported a height", 15000);
+    await until(`document.querySelectorAll('section.wm-inl[data-state="ready"]').length === 4`, "all four stress frames reported a height", 15000);
     await sleep(6500); // the churning page changes for ~2.5 s after it loads, then stops at 180 px
     const applied = await js("window.__applied");
     const sizesNow = () => js(`[...document.querySelectorAll('section.wm-inl')].map((s) => Math.round(s.querySelector('[data-testid="wm-inline-body"]').getBoundingClientRect().height))`);
@@ -254,6 +256,14 @@ app.whenReady().then(async () => {
     check(`${scheme}: stress: content that changes every frame for 2.5 s: bounded resize work (not one per change)`, applied[2] >= 2 && applied[2] <= 30, `applied ${applied[2]}`);
     const churnContent = await frameFor(IDS.churn).executeJavaScript(`Math.ceil(document.getElementById("box").getBoundingClientRect().bottom + 8)`);
     check(`${scheme}: stress: ...and it settles on the final content's height once it stops`, s1[2] === s2[2] && Math.abs(s2[2] - churnContent) <= 2, `card ${s2[2]}, content ${churnContent}`);
+    // a CSS transition (no script, no mutation) from 100 px to 550 px: the card must reach the final height, past the cap, and offer Show all
+    const growCard = await js(`(() => { const s = document.querySelectorAll('section.wm-inl')[3]; return { body: Math.round(s.querySelector('[data-testid="wm-inline-body"]').getBoundingClientRect().height), folded: s.hasAttribute('data-folded'), more: !!s.querySelector('.wm-inl-more button'), title: s.getAttribute('aria-label') }; })()`);
+    const growDoc = await frameFor(IDS.grow).executeJavaScript("Math.ceil(document.documentElement.getBoundingClientRect().height)");
+    check(`${scheme}: stress: a CSS-animated expansion (100 -> 550 px, no script) reaches its final height: the card is capped at 300 and offers Show all`, growDoc >= 540 && growCard.body === 300 && growCard.folded && growCard.more, JSON.stringify({ ...growCard, doc: growDoc }));
+    await pressIn(3, ".wm-inl-more button");
+    await sleep(700);
+    const growAll = await js(`Math.round(document.querySelectorAll('section.wm-inl')[3].querySelector('[data-testid="wm-inline-body"]').getBoundingClientRect().height)`);
+    check(`${scheme}: stress: Show all on it expands to the animated document's full height`, Math.abs(growAll - growDoc) <= 2, `card ${growAll}, document ${growDoc}`);
     await shot("stress");
 
     // ======================================= REPORT =======================================

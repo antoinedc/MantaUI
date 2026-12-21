@@ -90,7 +90,7 @@ export const WM_PAGES = (typeof window !== "undefined" && new URLSearchParams(wi
  * documents at those addresses with the real routes. Not asked for: none of it, and no other demo state moves.
  */
 export const WM_INLINE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wminline")) || "";
-export const DEMO_INLINE_IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64) } as const;
+export const DEMO_INLINE_IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64), grow: "1".repeat(64) } as const;
 /** `&wmstress`: the conversation ends with three snippets that stress the height report (viewport-relative content and content that never stops changing) instead of the two ordinary ones. */
 export const WM_INLINE_STRESS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmstress");
 export const DEMO_PAGE_IDS = { v1: "1".repeat(64), v2: "2".repeat(64), v3: "3".repeat(64) } as const;

@@ -459,3 +459,47 @@ test("a widget whose file is still on disk but is not in the registry is not ser
   assert.equal((await readWidget(w.id, { load: () => [{ id: w.id }], save: async () => {} })).ok, true);
   await cleanup(w.id);
 });
+
+// ---------------------------------------------------------------------------
+// Round 2: a registration is one turn of the registry lock, taken before its first async step
+// ---------------------------------------------------------------------------
+
+test("registering and deleting the SAME conversation at the same time: the widget is not served afterwards and no file is left behind", async () => {
+  const { existsSync } = await import("node:fs");
+  const { widgetsDirFor } = await import("./widgets.mjs").then((m) => ({ widgetsDirFor: (id) => join(homedir(), STATE_DIRNAME, "widgets", id) }));
+  for (const order of ["register-first", "delete-first"]) {
+    const reg = memoryRegistry();
+    // the file write is slow (the real one is a disk write): the delete is asked while it is still going
+    const pending = registerWidget({ html: "<html>x</html>", sessionId: "ses_race" }, { baseUrl: "https://x.test", load: reg.load, save: reg.save });
+    const deleting = order === "register-first" ? (await new Promise((r) => setImmediate(r)), forgetSession("ses_race", reg)) : forgetSession("ses_race", reg);
+    const [made, removed] = await Promise.all([pending, deleting]);
+    assert.equal(made.ok, true);
+    if (order === "register-first") {
+      // the delete was asked after the registration began: it ran after it, and removed it
+      assert.equal(removed, 1, order);
+      assert.equal((await readWidget(made.id, reg)).ok, false, `${order}: not served`);
+      assert.equal(existsSync(widgetsDirFor(made.id)), false, `${order}: no orphan file`);
+      assert.deepEqual(reg.db.list, [], order);
+    } else {
+      // the delete ran first (nothing to remove) and the registration, made after the conversation's deletion was asked, stands
+      assert.equal(removed, 0, order);
+      assert.equal((await readWidget(made.id, reg)).ok, true, order);
+      await cleanup(made.id);
+    }
+  }
+});
+
+test("a registration whose save fails leaves no orphan file", async () => {
+  const { existsSync } = await import("node:fs");
+  let id = null;
+  await assert.rejects(
+    registerWidget({ html: "<html>x</html>", sessionId: "ses_a" }, { baseUrl: "https://x.test", load: () => [], save: async () => { throw new Error("disk full"); }, publish: (p) => { id = p.id; } }),
+    /disk full/,
+  );
+  const dir = join(homedir(), STATE_DIRNAME, "widgets");
+  const { readdirSync } = await import("node:fs");
+  const before = existsSync(dir) ? readdirSync(dir).length : 0;
+  await assert.rejects(registerWidget({ html: "<html>y</html>", sessionId: "ses_a" }, { baseUrl: "https://x.test", load: () => [], save: async () => { throw new Error("disk full"); } }), /disk full/);
+  assert.equal(existsSync(dir) ? readdirSync(dir).length : 0, before, "nothing new on disk");
+  assert.equal(id, null);
+});
