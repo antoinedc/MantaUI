@@ -37,7 +37,7 @@ export function useLiteVoice({ input, setInput, inputRef, submitRef, setError, s
     setVoiceNotes: (update) => {
       if (!onNote) return;
       const added = typeof update === "function" ? update([]) : update;
-      added.forEach(onNote);
+      added.forEach((n) => onNote(n));
     },
     keybinds,
   });
