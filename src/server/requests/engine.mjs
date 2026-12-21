@@ -274,7 +274,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (!enrollment(sessionId)) store.notePendingScope(sessionId, since, messageId);
       const started = track(sessionId, since);
       let timer;
-      const settled = await Promise.race([started, new Promise((resolve) => { timer = setTimeout(resolve, trackWaitMs, undefined); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+      // (the timer is not unref'd: it is what ends the wait when the scope never resolves, and `finally` clears it)
+      const settled = await Promise.race([started, new Promise((resolve) => { timer = setTimeout(resolve, trackWaitMs, undefined); })]).finally(() => clearTimeout(timer));
       if (settled === undefined) {
         started.then((e) => { if (e) schedule(sessionId); }, (error) => fault(sessionId, error));
         return;
