@@ -1,6 +1,6 @@
 // scripts/visual/wm-chrome-electron.cjs — the window chrome (approved mockup D, v4) in the Electron the desktop ships (31, Chromium 126), with real pixels and real input.
 //
-//   xvfb-run -a <electron binary> --no-sandbox scripts/visual/wm-chrome-electron.cjs      (after `npm run build`; on a Freestyle VM, as wm-polish-electron.cjs)
+//   xvfb-run -a -s "-screen 0 1600x1000x24" <electron binary> --no-sandbox scripts/visual/wm-chrome-electron.cjs      (after `npm run build`; on a Freestyle VM, as wm-polish-electron.cjs)
 //   CHROME_OUT=<dir> sets where the screenshots go (default .visual-out/wm-chrome). CHROME_ONLY=conversations runs only the lead's chat and an agent's conversation.
 //
 // What it proves (declarations alone, `src/renderer/work/wmChrome.test.ts`, cannot):
@@ -723,13 +723,13 @@ async function tagConversation(ctx) {
 }
 
 /** Nothing in the main area as wide as the area (and at least `minHeight` tall: px, or a fraction of the area under 1) paints a fill (a colour, an image, a blur) but the update row's own tint: the wash is all that is seen. Any view, whatever it shows. */
-async function mainFills(ctx, tag, minHeight = 30) {
+async function mainFills(ctx, tag, minHeight = 30, ignore = null) {
   const fills = await ctx.js(`(() => {
     const main = document.querySelector("main"), mr = main.getBoundingClientRect(), out = [], minH = ${minHeight} < 1 ? mr.height * ${minHeight} : ${minHeight};
     const label = (e) => e.tagName.toLowerCase() + "." + String(e.className).split(/\\s+/).filter(Boolean).slice(0, 3).join(".");
     for (const e of main.querySelectorAll("*")) {
       const r = e.getBoundingClientRect();
-      if (r.width < mr.width * 0.9 || r.height < minH || e.closest(".wm-ubar")) continue;
+      if (r.width < mr.width * 0.9 || r.height < minH || e.closest(".wm-ubar") || ${JSON.stringify(ignore)} && e.matches(${JSON.stringify(ignore)})) continue;
       const cs = getComputedStyle(e);
       if (!/^(rgba\\(0, 0, 0, 0\\)|transparent)$/.test(cs.backgroundColor) || cs.backgroundImage !== "none" || cs.backdropFilter !== "none") out.push(label(e) + " " + cs.backgroundColor + " " + cs.backgroundImage.slice(0, 30) + " " + cs.backdropFilter);
     }
@@ -763,10 +763,10 @@ async function sidebarEdge(ctx, tag, { far: checkFar = false } = {}) {
 }
 
 /** One view, whatever it is: it paints no fill of its own over the wash, and no hard edge shows where the sidebar meets it. */
-async function washViews(ctx, scheme, name, opts) {
+async function washViews(ctx, scheme, name, opts = {}) {
   const tag = `${scheme} ${name}`;
-  // a page's own cards are as wide as the page but a fraction of its height; a backdrop fill covers the area
-  await mainFills(ctx, tag, 0.5);
+  // only a backdrop, an element covering most of the area, counts: a page's own cards (white, on purpose) are as wide as the page but a part of its height
+  await mainFills(ctx, tag, 0.8, opts.ignore);
   await sidebarEdge(ctx, tag, opts);
 }
 
@@ -799,8 +799,9 @@ async function waitingViews(scheme) {
   await sleep(500);
   await ctx.save(`chrome-draft-${scheme}`);
   const layer = await ctx.js(`(() => { const e = document.querySelector(".wm-draft-layer"), cs = getComputedStyle(e); return { image: cs.backgroundImage.slice(0, 30), attach: cs.backgroundAttachment }; })()`);
-  check(`${scheme} new-session draft: its layer carries the wash (a gradient, fixed to the window), not a flat fill`, /gradient/.test(layer.image) && layer.attach === "fixed", JSON.stringify(layer));
-  await washViews(ctx, scheme, "new-session draft", { far: false });
+  check(`${scheme} new-session draft: its layer carries the wash (a gradient, fixed to the window), not a flat fill`, /gradient/.test(layer.image) && /^fixed(, fixed)*$/.test(layer.attach), JSON.stringify(layer));
+  // the layer paints the wash by design (it covers the panels behind it): what must hold is that no edge shows
+  await washViews(ctx, scheme, "new-session draft", { far: false, ignore: ".wm-draft-layer" });
   ctx.win.destroy();
 }
 

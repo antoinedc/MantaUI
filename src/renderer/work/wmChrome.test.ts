@@ -253,6 +253,10 @@ describe("the conversation: the lead's chat, an agent's and a project's", () => 
     expect(src.slice(prev, src.indexOf("\n", src.indexOf('<div className="h-full w-full', prev)))).not.toMatch(/\bbg-/);
   });
 
+  it("the Explorer paints no fill when it is the project's File explorer page (it covered the wash with a flat panel colour); beside the conversation it keeps its own surface", () => {
+    expect(css("explorer/ExplorerPanel.tsx")).toMatch(/className=\{`manta-explorer flex h-full min-w-0\$\{inBar \? "" : " bg-bg-elev"\}`\}/);
+  });
+
   it("its header paints nothing: no fill, no blur and no hairline (the top bars of every page are bare)", () => {
     expect(paintsOf(".manta-session-header")).toEqual([]);
     expect(css("work/workConversation.css")).not.toMatch(/\.manta-session-header::(after|before)/);

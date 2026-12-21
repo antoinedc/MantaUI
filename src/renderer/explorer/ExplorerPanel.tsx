@@ -404,7 +404,8 @@ export function ExplorerPanel({
   return (
     <section
       ref={sectionRef}
-      className="manta-explorer flex h-full min-w-0 bg-bg-elev"
+      // on the project's File explorer tab the Explorer is the page: it paints nothing, so the window's wash shows (a side panel beside the conversation keeps its own surface)
+      className={`manta-explorer flex h-full min-w-0${inBar ? "" : " bg-bg-elev"}`}
       style={heldWidth != null ? { width: heldWidth } : undefined}
     >
       {expanded && (
