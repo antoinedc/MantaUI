@@ -347,6 +347,16 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
     mutate: () => { observers.mutation([]); frame(); }, resize: () => { observers.resize([]); frame(); } };
 }
 
+/** The app resized the frame to the 240 we said and a viewport-relative box inside grew by its margin, twice (256, then 272); the only wake-up each time is a resize, no mutation. */
+function frameGrowsBoxSizedByViewport(f) {
+  f.env.innerHeight = 240;
+  f.env.content = 256;
+  f.resize();
+  f.env.innerHeight = 256;
+  f.env.content = 272;
+  f.resize();
+}
+
 test("the height script reports the content's height once (rounded up), and again only when it changes", () => {
   const f = heightFrame({ content: 120.4 });
   assert.deepEqual(f.posted, [[{ height: 121 }, "*"]], "told at once");
@@ -367,13 +377,7 @@ test("the height script says nothing when the document is not in a frame", () =>
 test("growth that comes with the frame's own new height and no change to the document (a box sized by the viewport) is not reported, so the frame can't chase its own tail; a real change always is", () => {
   const f = heightFrame({ content: 240 });
   assert.equal(f.posted.length, 1);
-  // the app resized the frame to what we said; a viewport-relative box inside grew by its margin; the only wake-up is a resize
-  f.env.innerHeight = 240;
-  f.env.content = 256;
-  f.resize();
-  f.env.innerHeight = 256;
-  f.env.content = 272;
-  f.resize();
+  frameGrowsBoxSizedByViewport(f);
   assert.equal(f.posted.length, 1, "frame height changed, no mutation, same width: not content");
   // a SECOND look at the same content with the frame's height unchanged since the last look (what the real frame does: one resize, two notifications) is the same frame-made growth, not new
   f.resize();
@@ -399,12 +403,7 @@ test("a change to the document that leaves the height unchanged (a ticking clock
   f.mutate(); // the clock ticks: the document changed, the height did not
   f.mutate();
   assert.equal(f.posted.length, 1);
-  f.env.innerHeight = 240;
-  f.env.content = 256;
-  f.resize();
-  f.env.innerHeight = 256;
-  f.env.content = 272;
-  f.resize();
+  frameGrowsBoxSizedByViewport(f);
   assert.equal(f.posted.length, 1, "no new change to the document: the growth is the frame's own");
   f.mutate(); // a real change after that is told
   assert.deepEqual(f.posted.at(-1), [{ height: 272 }, "*"]);
