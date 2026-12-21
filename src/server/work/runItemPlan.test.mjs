@@ -2,7 +2,7 @@
 // busy table on the main thread stalls every client of an already overloaded server, so the build fails if one appears.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BACKFILL_SQL, SQL } from "./runItem.mjs";
+import { BACKFILL_SQL, REPAIR_SQL, SQL } from "./runItem.mjs";
 import { planOf, planProblems, wholeTableScans } from "./queryPlan.mjs";
 import { createRequestStore } from "../requests/store.mjs";
 import { runWorld } from "./runItemWorld.mjs";
@@ -15,6 +15,12 @@ test("A9.1 no statement of the run binder scans a whole table", (t) => {
   const h = runWorld(t).store.trackerHandle();
   const problems = planProblems(h, { ...SQL, boot_itemEvents: BACKFILL_SQL.itemEvents, boot_jobLinks: BACKFILL_SQL.jobLinks }, { forbid: BUSY, allowScan: LIVE_INDEX });
   assert.deepEqual(problems, []);
+});
+
+test("#149 the one-time repair reads the run table whole, once at boot, and writes row by row through the primary key", (t) => {
+  const h = runWorld(t).store.trackerHandle();
+  for (const name of ["phantoms", "lostGone"]) assert.ok(wholeTableScans(planOf(h, REPAIR_SQL[name])).length >= 1, `${name} is the boot-time whole-table read the load rule allows once`);
+  assert.deepEqual(planProblems(h, { deletePhantom: REPAIR_SQL.deletePhantom, endLost: REPAIR_SQL.endLost }, { forbid: BUSY }), []);
 });
 
 test("A9.1 the statements use the index the spec built for them", (t) => {

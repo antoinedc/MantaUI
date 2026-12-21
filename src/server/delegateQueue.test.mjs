@@ -316,6 +316,16 @@ test("stopping a queued job removes it and posts nothing; a second stop is refus
   assert.equal(w.calls.create.every((c) => c.id !== queued.childSessionID), true);
 });
 
+test("#149 stopping a queued job takes its run row back: it never started, so the sweep must not call it lost", async () => {
+  const w = world({ running: MAX_RUNNING_JOBS });
+  const taken = [];
+  w.deps.unbindRun = (jobId) => taken.push(jobId);
+  const queued = (await startJob(chatInput(), w.deps)).job;
+  assert.deepEqual(taken, []);
+  assert.deepEqual(await stopOwnedJob(queued.id, { sessionID: PARENT }, w.deps), { ok: true, queued: true });
+  assert.deepEqual(taken, [queued.id]);
+});
+
 test("a queued task whose chat is gone is taken away by the sweep, and a delete removes it too; neither posts anything", async () => {
   const w = world({ running: MAX_RUNNING_JOBS });
   const orphan = (await startJob(chatInput(), w.deps)).job;

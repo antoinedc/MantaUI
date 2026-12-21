@@ -2922,6 +2922,7 @@ async function cancelQueuedJob(id, deps) {
     return job;
   });
   if (!removed) return null;
+  unbindRunFor(id, deps);
   if (removed.requestTracking?.operationId && deps.requestDelivery?.cancelQueued) {
     try {
       deps.requestDelivery.cancelQueued(removed.requestTracking.operationId, "The queued task was stopped before it started");
@@ -3853,6 +3854,20 @@ async function bindRunFor(job, deps, ctx = {}) {
   }
 }
 
+/**
+ * A launch the box took back (rolled back as never admitted, or a queued one cancelled) was never a run: its row in the run table goes
+ * (`deps.unbindRun`, src/server/work/runItem.mjs), so a retry under the same id binds afresh and the 60 s sweep never marks it lost. A failure is
+ * warned, never thrown: the rollback goes on, and the sweep then settles the row as it did before.
+ */
+function unbindRunFor(jobId, deps) {
+  if (typeof deps?.unbindRun !== "function") return;
+  try {
+    deps.unbindRun(jobId);
+  } catch (e) {
+    console.warn(`[work] couldn't take the run row of ${jobId} back:`, e?.message ?? e);
+  }
+}
+
 /** The 60 s sweep's part of the run table: rows of finished or lost records are settled, records with no item are bound (`deps.workSweep`). */
 async function sweepRunItems(deps) {
   if (typeof deps.workSweep !== "function") return;
@@ -3908,6 +3923,7 @@ async function removeJobRecord(id, deps = {}) {
     deps.liveness?.drop(id);
     publish?.({ kind: "delegate.updated", payload: { id, status: "deleted" } });
   });
+  unbindRunFor(id, deps);
 }
 
 /**
@@ -5178,7 +5194,10 @@ export async function settleLeftoverReservation(job, deps) {
     await save(jobs.filter((j) => j.id !== job.id));
     return true;
   });
-  if (taken) publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "deleted" } });
+  if (taken) {
+    unbindRunFor(job.id, deps);
+    publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "deleted" } });
+  }
 }
 
 // ---- an unconfirmed launch is settled, never left "unknown" -----------------------------------------------------------------------
@@ -5635,6 +5654,7 @@ async function rollbackContinuation(job, deps, { createdWindow = null, worktreeR
     publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "deleted" } });
     if (job.continues) publish?.({ kind: "delegate.updated", payload: { id: job.continues } });
   });
+  unbindRunFor(job.id, deps);
 }
 
 // The window for a continuation: the one already stamped with the session, else a new one in the

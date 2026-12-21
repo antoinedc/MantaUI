@@ -1567,6 +1567,7 @@ const delegateEngine = createDelegateEngine({
   // were released — it settles a refresh routine's run, and tells the Fleet page something changed.
   // every run of a project has an item (spec 2026-12-18-work-modes-backend §1.3): bound when its record is made, settled when it ends and by the 60 s sweep
   bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
+  unbindRun: (jobId) => runItemSink?.unbindRun(jobId),
   workSweep: (records) => runItemSink?.sweep(records),
   afterJobEnded: async (job) => {
     bus.publish({ kind: "agentFleet", payload: {} });
@@ -3447,8 +3448,10 @@ void (async () => {
   try {
     const out = runItemSink.backfill((await delegateEngine.loadRecordsStrict()) ?? []);
     if (!out.already) console.log(`[work] backfilled ${out.rows} runs`);
+    const fixed = runItemSink.repair();
+    if (!fixed.already) console.log(`[work] run table repaired: ${fixed.phantom} rows of launches that never started removed, ${fixed.ended} lost runs given their real end`);
   } catch (e) {
-    console.warn("[work] the run backfill couldn't run; it will at the next boot:", e?.message ?? e);
+    console.warn("[work] the run backfill or repair couldn't run; it will at the next boot:", e?.message ?? e);
   }
 })();
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });

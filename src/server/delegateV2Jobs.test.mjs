@@ -5693,6 +5693,22 @@ test("run item: a resumed job is bound again under its own id, and a binder that
   assert.equal(w.job(id).status, "running");
 });
 
+test("#149 run item: a launch refused for good takes its run row back (the record is removed); a binder that fails there never holds the rollback", async () => {
+  const w = bindingWorld();
+  const taken = [];
+  w.deps.unbindRun = (jobId) => taken.push(jobId);
+  w.fail.create = httpErr(400, "bad request");
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.ok, false);
+  assert.deepEqual(taken, [w.bound[0].id], "the row of the launch that was rolled back");
+  nothingLeft(w);
+  const broken = bindingWorld();
+  broken.deps.unbindRun = () => { throw new Error("database is locked"); };
+  broken.fail.create = httpErr(400, "bad request");
+  assert.equal((await startJob(input(), broken.deps)).ok, false);
+  nothingLeft(broken);
+});
+
 test("A1.1 run item: with the real binder every launch path makes exactly one row with an item, and the end settles it", async (t) => {
   const rw = runWorld(t);
   rw.folders.set(REPO, P);
