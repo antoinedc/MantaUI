@@ -2127,6 +2127,33 @@ export function createTrackerEngine({
     return "It is no longer open";
   }
 
+  /**
+   * "Run again" on a failed task (the user's own click, `work:run-again`): the launch row of the failed run goes back to waiting under new ids, with a fresh retry count, exactly as an automatic
+   * retry does it, and the dispatcher launches it (so a run exists a moment later and the failure no longer stands: the work feed's rule). Refused, with a sentence for the person, when:
+   * the item is closed or waits for their answer; a run of it is queued or running, or a launch of it waits or is claimed; its newest run didn't fail; or that run was not launched by the tracker
+   * (a task a conversation handed over has no launch row and no brief the box could start again from). `caller` is the user's.
+   */
+  function rerun(caller, input = {}) {
+    const row = find(caller, input.item, { input });
+    // an id names the item whatever project the caller says: a call that names another project than the item's is for no item at all
+    if (input.project != null && row.project_slug !== input.project) fail("NOT_FOUND", `No item ${input.item} in this project`, 404);
+    return transact(() => {
+      const i = itemRow(row.id);
+      if (isClosed(i)) fail("INVALID", `#${i.number} is closed, so it can't run again`);
+      if (i.held) fail("INVALID", `#${i.number} is waiting for your answer first`);
+      if (get("SELECT 1 AS x FROM item_run WHERE item_id=? AND status IN ('queued','running')", i.id) || get("SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('waiting','claimed','launched')", i.id)) {
+        fail("CONFLICT", `A run of #${i.number} is already queued or running`, 409);
+      }
+      const last = get("SELECT job_id, status FROM item_run WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", i.id);
+      if (!last || last.status !== "failed") fail("INVALID", `The last run of #${i.number} didn't fail, so there is nothing to run again`);
+      const d = get("SELECT * FROM dispatch WHERE job_id=? AND state='ended' AND handler<>'manta'", last.job_id);
+      if (!d || !wantedEpisode(d)) fail("INVALID", `#${i.number} wasn't started by the tracker, so the box can't start it again from here. Ask Manta in the project's conversation to run it again`);
+      run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=0, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", now(), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+      event(i.id, "work-retried", actorOf(caller), { label: labelRow(d.label_id).name, round: d.round, retry: 0, by: "you", jobId: last.job_id });
+      return { ok: true };
+    });
+  }
+
   /** Asks Manta again about a round of a label only it handles: the round's launch row goes back to waiting under new ids (one row per round), or one is made when the round never had it. Returns the row's id. */
   function requeueManta(i, lab, round) {
     const d = get("SELECT * FROM dispatch WHERE item_id=? AND label_id=? AND round=?", i.id, lab.id, round);
@@ -2807,7 +2834,7 @@ export function createTrackerEngine({
   };
 
   return {
-    file, read, suggest, comment, label, set, duty, workSeam,
+    file, read, suggest, comment, label, set, duty, rerun, workSeam,
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,

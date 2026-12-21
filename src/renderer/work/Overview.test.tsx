@@ -493,6 +493,91 @@ describe("Overview", () => {
     });
   });
 
+  describe("what the person can do about a failed task", () => {
+    const failed = (over: Partial<ActivityRow> = {}) => activity({ at: ago(30), kind: "run-ended", status: "failed", itemId: "itm_214", number: 214, title: "Export the numbers", text: "time-limit", durationMs: 4 * 3_600_000, ...over });
+    const showAll = async () => {
+      await press(qa("button").find((b) => /^Show all/.test(b.textContent ?? ""))!);
+      await h!.flush();
+    };
+    const buttonsOf = (row: HTMLElement) => [...row.querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].map((b) => b.textContent);
+
+    it("a failed row whose failure stands shows its reason and the actions the box offers; one that doesn't stand, or any other row, shows none", async () => {
+      await open({ workActivity: () => Promise.resolve({ rows: [failed({ actions: ["run-again", "drop"] }), failed({ at: ago(50), itemId: "itm_215", number: 215, title: "Passed since" }), activity({ at: ago(60), actions: ["drop"] })], nextCursor: null }) });
+      await showAll();
+      const [standing, over, shipped] = rows("earlier").reverse();
+      expect(standing.querySelector(".wm-s")!.textContent).toBe("Ran out of time after 4 h");
+      expect(buttonsOf(standing)).toEqual(["Run again", "Drop"]);
+      expect(over.querySelector(".wm-s")!.textContent).toBe("Ran out of time after 4 h");
+      expect(buttonsOf(over)).toEqual([]);
+      expect(buttonsOf(shipped), "actions on a row that is not a failed run are not drawn").toEqual([]);
+    });
+
+    it("Run again on a row calls the box with the task and says it did; the row is not a second button inside the row's own button", async () => {
+      const workRunAgain = vi.fn(() => Promise.resolve({ ok: true }));
+      await open({ workRunAgain, workActivity: () => Promise.resolve({ rows: [failed({ actions: ["run-again", "drop"] })], nextCursor: null }) });
+      await showAll();
+      const row = rows("earlier")[0];
+      expect(row.querySelector("button button")).toBeNull();
+      await press([...row.querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].find((b) => b.textContent === "Run again")!);
+      expect(workRunAgain).toHaveBeenCalledWith({ item: "itm_214", project: "envie" });
+      expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["#214 is queued to run again."]);
+    });
+
+    it("the task panel says why and offers the same actions; a task with no standing failure has none", async () => {
+      const failure: WorkItem["failure"] = { actions: ["run-again", "drop"], endReason: "time-limit", durationMs: 4 * 3_600_000, at: ago(30) };
+      await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure })) });
+      await press(rows("now")[0].querySelector("button")!);
+      await h!.flush();
+      expect(panel().querySelector("[data-testid=wm-panel-failure] .wm-panel-fail-line")!.textContent).toBe("Ran out of time after 4 h");
+      expect(buttonsOf(panel())).toEqual(["Run again", "Drop"]);
+      act(() => panel().close());
+      h!.unmount();
+      await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null })) });
+      await press(rows("now")[0].querySelector("button")!);
+      await h!.flush();
+      expect(panel().querySelector("[data-testid=wm-panel-failure]")).toBeNull();
+    });
+
+    it("Reconnect opens the login of the FAILED run's model, not of the newest agent in the history", async () => {
+      const asked: Array<{ provider?: string }> = [];
+      const onSettings = (e: Event) => asked.push((e as CustomEvent).detail);
+      window.addEventListener("manta-open-settings", onSettings);
+      try {
+        const failure: WorkItem["failure"] = { actions: ["drop"], endReason: "OAuth access token has been revoked.", at: ago(30), model: "openai/gpt-6.2-sol" };
+        // the newest agent entry of the history is an Anthropic reviewer: the failed run (older) ran on OpenAI
+        const history: WorkItem["history"] = [
+          { at: ago(5), kind: "run-ended", status: "done", agent: "reviewer", agentName: "Reviewer", model: "anthropic/claude-opus-5-5", text: "Review" },
+          { at: ago(30), kind: "run-ended", status: "failed", agent: "dev", agentName: "Dev", model: "openai/gpt-6.2-sol", text: "OAuth access token has been revoked." },
+        ];
+        await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure, history })) });
+        await press(rows("now")[0].querySelector("button")!);
+        await h!.flush();
+        await press([...panel().querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].find((b) => b.textContent === "Reconnect")!);
+        expect(asked).toEqual([{ section: "accounts", provider: "codex" }]);
+      } finally {
+        window.removeEventListener("manta-open-settings", onSettings);
+      }
+    });
+
+    it("Reconnect in the task panel closes the panel and opens Settings → Accounts for a lost login", async () => {
+      const asked: unknown[] = [];
+      const onSettings = (e: Event) => asked.push((e as CustomEvent).detail);
+      window.addEventListener("manta-open-settings", onSettings);
+      try {
+        const failure: WorkItem["failure"] = { actions: ["drop"], endReason: "OAuth access token has been revoked.", at: ago(30), model: "anthropic/claude-sonnet-5-5" };
+        await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure, history: [{ at: ago(30), kind: "run-ended", status: "failed", agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5", text: "OAuth access token has been revoked." }] })) });
+        await press(rows("now")[0].querySelector("button")!);
+        await h!.flush();
+        expect(panel().querySelector(".wm-panel-fail-line")!.textContent).toBe("Lost its login to the model provider");
+        await press([...panel().querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].find((b) => b.textContent === "Reconnect")!);
+        expect(panel().hasAttribute("open")).toBe(false);
+        expect(asked).toEqual([{ section: "accounts", provider: "claude" }]);
+      } finally {
+        window.removeEventListener("manta-open-settings", onSettings);
+      }
+    });
+  });
+
   describe("what the page shows", () => {
     it("Needs you is this project's only, with no project name on its cards; Ready is this project's", async () => {
       const needs = needsData({ questions: [question({ project: "envie" }), question({ project: "ronda", id: "sq_2" })] });

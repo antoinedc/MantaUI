@@ -8,6 +8,7 @@
 //  - the busy event kinds (label-added, work-started, …) are never read by a feed query: only shipped, answered, held, created and state-set.
 // Statements that name an index (`INDEXED BY`) do so because without statistics the planner may prefer an index that walks a whole history.
 import { LEAD_HOLD_REASONS } from "../tracker/batch.mjs";
+import { STANDING_FAILURE } from "./failureRule.mjs";
 
 const list = (values) => values.map((v) => `'${v}'`).join(","); // constants of this repo only, never input
 
@@ -29,7 +30,7 @@ export const HISTORY_EVENT_KINDS = Object.freeze(["created", "handler-report", "
 const EV = "item_event e INDEXED BY item_event_feed";
 const EV_FROM = `${EV} JOIN item i ON i.id=e.item_id`;
 const evWhere = (kind, extra) => `e.project_slug=? AND e.kind='${kind}' AND e.at>=? AND e.at<=?${extra ? ` AND ${extra}` : ""}`;
-const RUN_COLS = "r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.auto_routed AS auto_routed, r.title AS run_title, r.status AS status, r.end_reason AS end_reason, i.number AS number, i.title AS item_title";
+const RUN_COLS = "r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.auto_routed AS auto_routed, r.title AS run_title, r.status AS status, r.end_reason AS end_reason, r.started_at AS started_at, i.number AS number, i.title AS item_title";
 
 export const SQL = Object.freeze({
   // Now and Next
@@ -56,6 +57,17 @@ export const SQL = Object.freeze({
   failedNames: `SELECT r.item_id AS item_id, i.number AS number, i.title AS title FROM item_run r INDEXED BY item_run_ended LEFT JOIN item i ON i.id=r.item_id WHERE r.project_slug=? AND r.ended_at>=? AND r.ended_at<=? AND r.status='failed' ORDER BY r.ended_at DESC LIMIT ?`,
   // a failed run counts as "then passed" when a later run of the same item ended done (the status rule's "newer run": created after the failure ended)
   failedThenPassedCount: "SELECT COUNT(*) AS n FROM item_run f INDEXED BY item_run_ended WHERE f.project_slug=? AND f.ended_at>=? AND f.ended_at<=? AND f.status='failed' AND f.item_id IS NOT NULL AND EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=f.item_id AND n.created_at>f.ended_at AND n.status='done')",
+  // a failed run counts as "started again" when a later run of the same item is going or queued, or a row of the item waits to launch, and none ended done (the status
+  // rule's "picked up": the failure no longer stands, but nothing has passed yet). The same two probes as the status rule's `failed` statement (statusReads.mjs).
+  failedRetriedCount: `SELECT COUNT(*) AS n FROM item_run f INDEXED BY item_run_ended WHERE f.project_slug=? AND f.ended_at>=? AND f.ended_at<=? AND f.status='failed' AND f.item_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=f.item_id AND n.created_at>f.ended_at AND n.status='done')
+    AND (EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=f.item_id AND n.created_at>f.ended_at AND n.status IN ('queued','running'))
+      OR EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=f.item_id AND d.state IN ('waiting','claimed')))`,
+
+  // the actions of a failed run (Run again, Drop): offered only while the failure STANDS (the status rule's own predicate, `failureRule.mjs`), by the run's primary key; Run again only when the run was launched by the
+  // tracker (its launch row is the run's `job_id`, ended, and its step is still open: the same test the tracker's `rerun` makes)
+  failureStanding: `SELECT 1 AS x FROM item_run r WHERE r.job_id=? AND r.item_id IS NOT NULL AND ${STANDING_FAILURE}`,
+  failureRerunnable: "SELECT 1 AS x FROM dispatch d WHERE d.job_id=? AND d.state='ended' AND d.handler<>'manta' AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)",
 
   // the task panel
   itemById: "SELECT * FROM item WHERE id=?",
