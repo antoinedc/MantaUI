@@ -1,6 +1,6 @@
 // ArtifactPreview.tsx — the in-app preview overlay (BET-661).
 //
-// ONE surface with a renderer per type, opened by the Artifacts panel's rows.
+// ONE surface with a renderer per type, opened by inline media and by a terminal path click.
 // A centred card over a canvas-tinted backdrop, with a header (filename +
 // type-appropriate actions + close), a scrollable body (the per-type
 // renderer), and a footer of metadata. Arrow keys page through every
@@ -24,7 +24,7 @@
 // reused.
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronLeft, ChevronRight, Download, Loader2, Paperclip, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Loader2, X } from "lucide-react";
 import { clientToken, serverBase, authHeaders } from "./api/httpApi";
 import {
   countPreviewLines,
@@ -131,7 +131,6 @@ export function ArtifactPreview({
   index,
   onClose,
   onDownload,
-  onAttach,
 }: {
   /** The previewable artifacts in the current tab, in panel display order.
    *  Arrow keys page through this exact list. */
@@ -140,10 +139,6 @@ export function ArtifactPreview({
   index: number;
   onClose: () => void;
   onDownload: (artifact: Artifact) => void;
-  // BET-1156: optional. The inline-media preview passes null (it has no
-  // attach affordance — Attach stays only in the Artifacts panel); the panel
-  // passes a real handler so its preview keeps Attach.
-  onAttach: ((artifact: Artifact) => void) | null;
 }) {
   const [idx, setIdx] = useState(() => Math.min(Math.max(index, 0), Math.max(artifacts.length - 1, 0)));
   const artifact = artifacts[idx];
@@ -268,19 +263,11 @@ export function ArtifactPreview({
             : "relative w-full max-w-[560px] max-h-[85vh] flex flex-col bg-bg-elev border border-border rounded-lg shadow-lg overflow-hidden mx-6"
         }
       >
-        {/* Header — filename, then attach / download / close. */}
+        {/* Header — filename, then download / expand / close. */}
         <div className="flex items-center gap-3 px-3 py-[9px] border-b border-border-subtle">
           <span className="flex-1 min-w-0 font-mono text-meta text-text truncate" title={artifact.href}>
             {artifact.label}
           </span>
-          {typeof onAttach === "function" && (
-            <IconButton
-              icon={<Paperclip />}
-              label="Attach"
-              title="Attach"
-              onClick={() => onAttach(artifact)}
-            />
-          )}
           <IconButton
             icon={<Download />}
             label="Download"

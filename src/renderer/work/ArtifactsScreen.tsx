@@ -172,7 +172,6 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
                     {read.refreshError}
                   </p>
                 )}
-                {project && rows.length > 0 && <p className="wm-fnote">Images, plans and links pasted in the conversation stay in the conversation’s Artifacts panel, as today.</p>}
               </>
             )
           )}

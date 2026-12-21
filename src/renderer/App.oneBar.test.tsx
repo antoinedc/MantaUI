@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { installCanvasStub, mount, resetStore, type Harness } from "./testHarness";
+import { pairEnvie } from "./work/appTestSupport";
 import { useStore } from "./store";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { installWork } from "./work/conversationTestSupport";
@@ -45,8 +46,6 @@ vi.mock("./ChatPanel", async () => {
           breadcrumb={{ project: "manta-agents", window: p.winName }}
           mode="chat"
           onModeChange={() => {}}
-          artifactsOpen={false}
-          onToggleArtifacts={() => {}}
         />
         <textarea data-testid={`draft-${p.sessionId}`} defaultValue="" />
       </div>
@@ -54,12 +53,10 @@ vi.mock("./ChatPanel", async () => {
   };
 });
 vi.mock("./Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
-vi.mock("./ArtifactsPanel", () => ({ ArtifactsPanel: () => <aside data-testid="artifacts" /> }));
 
 const { App } = await import("./App");
 const explorerStore = await import("./explorer/explorerStore");
 
-const VALID_BOX = "7f3a9c1e0b8d4a62f1c9e5b7d0a4f8c2";
 const PROJECTS = [
   {
     tmuxSession: "envie",
@@ -112,28 +109,13 @@ describe("one top bar", () => {
       agentsOpenProjectChat: () => Promise.resolve({ tmuxSession: "envie", windowIndex: 0 }),
     });
     resetPackageAgentsForTest();
-    act(() => {
-      useStore.setState({
-        loaded: true,
-        onboardingForced: false,
-        serverUrl: `https://${VALID_BOX}.boxes.mantaui.com`,
-        boxId: VALID_BOX,
-        boxToken: VALID_BOX,
-        projects: PROJECTS as never,
-        activeProjectName: "envie",
-        activeWindowByProject: { envie: 0 },
-        status: {},
-        liveRunning: {},
-        drafts: [],
-        activeDraftId: null,
-        refresh: (() => Promise.resolve()) as never,
-        // as the real action does it: the active window moves and the navigation counter bumps (which closes the project's page unless the window is its own)
-        activateWindow: ((tmuxSession: string, windowIndex: number) => {
-          useStore.setState((st) => ({ activeProjectName: tmuxSession, activeWindowByProject: { ...st.activeWindowByProject, [tmuxSession]: windowIndex }, navSeq: st.navSeq + 1, activeDraftId: null }));
-          return Promise.resolve();
-        }) as never,
-      });
-    });
+    act(() =>
+      // as the real action does it: the active window moves and the navigation counter bumps (which closes the project's page unless the window is its own)
+      pairEnvie(PROJECTS, (tmuxSession: string, windowIndex: number) => {
+        useStore.setState((st) => ({ activeProjectName: tmuxSession, activeWindowByProject: { ...st.activeWindowByProject, [tmuxSession]: windowIndex }, navSeq: st.navSeq + 1, activeDraftId: null }));
+        return Promise.resolve();
+      }),
+    );
     h = mount(<App />);
     await h.flush();
     await h.flush();
@@ -193,14 +175,16 @@ describe("one top bar", () => {
       expect(title.compareDocumentPosition(branch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
-    it("every control of the old header is in the bar, after the tabs: the context meter, the explorer toggle, the side-panel toggle and the … menu", async () => {
+    it("every control of the old header that is left is in the bar, after the tabs: the context meter and the … menu (no explorer toggle, no side-panel toggle)", async () => {
       await mountApp();
       await press(tab("Conversation"));
       await h!.flush();
       const nav = bar().querySelector("nav")!;
       const controls = q('[data-testid="wm-bar-controls"]')!;
       const inside = [...controls.querySelectorAll<HTMLElement>("button")];
-      expect(inside.map((b) => b.className.match(/manta-ctx-pill|manta-explorer-toggle|manta-session-menu-trigger/)?.[0] ?? label(b))).toEqual(["manta-ctx-pill", "manta-explorer-toggle", "Show artifacts", "manta-session-menu-trigger"]);
+      expect(inside.map((b) => b.className.match(/manta-ctx-pill|manta-explorer-toggle|manta-session-menu-trigger/)?.[0] ?? label(b))).toEqual(["manta-ctx-pill", "manta-session-menu-trigger"]);
+      expect(qa("button").map(label)).not.toContain("Show file explorer");
+      expect(qa("button").map(label)).not.toContain("Show artifacts");
       expect(controls.querySelector(".manta-ctx-pill")!.textContent).toContain("10%");
       for (const b of inside) expect(nav.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING, label(b)).toBeTruthy();
       expect(bar().contains(controls)).toBe(true);
@@ -264,7 +248,7 @@ describe("one top bar", () => {
   describe("the Explorer beside the Conversation, and closing the File explorer", () => {
     const controls = () => q('[data-testid="wm-bar-controls"] > .wm-bar-controls')!;
     const caption = () => controls().getAttribute("style") ?? "";
-    const openRight = async (which: "explorer" | "artifacts") => {
+    const openRight = async (which: "explorer") => {
       await act(async () => explorerStore.setRightPanel("ses_envie", which));
       await h!.flush();
     };
@@ -280,14 +264,6 @@ describe("one top bar", () => {
       expect(q(".manta-explorer-top")).not.toBeNull(); // the side Explorer's own toolbar, under the bar
       expect(caption()).toContain("--titlebar-inset-right");
       expect(q(".manta-explorer-top .titlebar-inset-right")).toBeNull(); // not at the window's top edge any more: no second strip
-    });
-
-    it("with the Artifacts panel open (a full-height panel at the window's edge, not under the bar) the bar gives the strip back", async () => {
-      await mountApp();
-      await press(tab("Conversation"));
-      await h!.flush();
-      await openRight("artifacts");
-      expect(caption()).not.toContain("--titlebar-inset-right");
     });
 
     const onFilesTab = async () => {

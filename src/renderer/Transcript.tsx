@@ -764,7 +764,7 @@ function TranscriptBody({
   );
 
   // Hand ChatPanel a way to turn a message id into the row that draws it. The
-  // jump-to-message paths (artifacts panel, ⌘F) address MESSAGES, but Virtuoso's
+  // jump-to-message paths (⌘F) address MESSAGES, but Virtuoso's
   // data is `visibleMessages`, which drops every tool-only message absorbed into
   // a run. Re-pointed on every render so it always closes over the current
   // layout and list; ChatPanel only calls it from event handlers.

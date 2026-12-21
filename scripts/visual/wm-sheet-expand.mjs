@@ -8,7 +8,7 @@
  * .visual-out/wm-sheet-expand-{collapsed,expanded}-{light,dark}.png.
  *
  * Also the artifact preview (`ArtifactPreview`, the overlay a file path opens): the same markdown file, collapsed and expanded, .visual-out/wm-sheet-expand-preview-{collapsed,expanded}-{light,dark}.png,
- * and its geometry, reading column, Esc and focus. (The conversation Artifacts panel needs a live chat session; its width rule is the same hook and is pinned by ArtifactPreview.expand.test.tsx.)
+ * and its geometry, reading column, Esc and focus.
  *
  * Checks, per scheme: expanded, the panel's left edge is the main section's (the sidebar stays uncovered) and its right edge the window's; the text keeps a reading measure (the body is at
  * most 40rem wide, centred); the button toggles and keeps focus; Esc closes it from the expanded state and focus returns to what opened it (the Context panel's title); at 390 px expanded it is the whole window.

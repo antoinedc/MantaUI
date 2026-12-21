@@ -711,7 +711,7 @@ const BASE_SCREENS = [
     final: ".manta-explorer-state",
     region: ".manta-explorer-state",
     actions: async (page) => {
-      await page.getByRole("button", { name: "Show file explorer" }).click();
+      await page.keyboard.press("Control+e"); // the header icon is gone: ⌘E opens the side Explorer
       await page.waitForSelector(".manta-explorer-state", { state: "visible" });
       await page.mouse.move(0, 0);
     },
@@ -757,7 +757,7 @@ const BASE_SCREENS = [
       });
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForSelector('[role="status"]', { state: "visible" });
-      await page.getByRole("button", { name: "Show file explorer" }).click();
+      await page.keyboard.press("Control+e"); // the header icon is gone: ⌘E opens the side Explorer
       await page.waitForSelector(".manta-explorer-top", { state: "visible" });
       await page.mouse.move(0, 0);
     },

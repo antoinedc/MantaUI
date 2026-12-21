@@ -251,7 +251,6 @@ function ReadyMedia({ entry }: { entry: MediaEntry }) {
           index={0}
           onClose={() => setPreviewOpen(false)}
           onDownload={() => handleDownload()}
-          onAttach={null}
         />
       )}
     </>

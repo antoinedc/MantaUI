@@ -1931,13 +1931,11 @@ export const IPC = {
   servePageList: "serve-page:list", // () → ServedPageMeta[]
 
   // Registry of the box's ~/.manta-outbox mailbox (files the AI dropped for
-  // the user to retrieve). Read-only, used by the artifacts panel's Files tab
-  // so agent-pushed files show up alongside user uploads. The source file is
+  // the user to retrieve). Read-only. The source file is
   // removed on download (one-shot mailbox), so an entry can drop out on its
   // own. Mirrors src/shared/types.ts OutboxFile / src/server/outbox.mjs
   // listOutbox rows.
   outboxList: "outbox:list", // () → OutboxFile[]
-  artifactsList: "artifacts:list", // ({sessionId}) → ArtifactsListResult
 
   // ---- background delegation jobs (manta-server owned) ----
   // Background jobs are started by the AI's global `delegate` opencode tool
@@ -2421,8 +2419,7 @@ export type SecretMeta = {
   overrides?: "project" | "shared" | null;
 };
 
-// A published serve-page registry entry — what the artifacts panel sees via
-// the read-only `serve-page:list` RPC channel. `url` is "" when the box has no
+// A published serve-page registry entry — what the read-only `serve-page:list` RPC channel returns. `url` is "" when the box has no
 // addressable base URL (publicBaseUrl() returned falsy); `sessionID` is the
 // opencode session that called `serve_page`. Store: ~/.manta/serve-page.json.
 export type ServedPageMeta = {
@@ -2434,7 +2431,7 @@ export type ServedPageMeta = {
 };
 
 // One entry in ~/.manta-outbox (the mailbox the AI drops files into for the
-// user to retrieve, surfaced by the artifacts panel's Files tab). Mirrors
+// user to retrieve). Mirrors
 // src/server/outbox.mjs `listOutbox` rows. `sessionID` is the workspace the
 // file belongs to (the subdir name = the opencode session that pushed it);
 // `expiresAt` is its TTL (mtime + TTL, default 7 days) — files are NOT deleted
