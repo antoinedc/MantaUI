@@ -93,7 +93,7 @@ main("wm-failed", async () => {
       // confirming Drop clears the failure from the page
       await page.locator(`${ROW(214)} .wm-fail-btns button`, { hasText: "Drop" }).click();
       await page.waitForSelector("dialog.wm-confirm[open]", { state: "visible" });
-      await page.locator("dialog.wm-confirm button", { hasText: "Drop task" }).click();
+      await page.locator("dialog.wm-confirm[open] button", { hasText: "Drop task" }).click();
       await page.waitForFunction((sel) => !document.querySelector(sel)?.querySelector(".wm-fail"), ROW(214), { timeout: 5000 }).catch(() => {});
       check(`${scheme}: after Drop the failed row has no actions`, (await page.locator(`${ROW(214)} .wm-fail`).count()) === 0);
       await ctx.close();
