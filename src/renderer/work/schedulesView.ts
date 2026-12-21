@@ -160,9 +160,11 @@ export type ScheduleRow = {
   outcome: string;
   paused: boolean;
   inChat: boolean;
+  /** When the newest unread run of this routine ended, or null when it has none. */
+  unreadAt: number | null;
 };
 
-export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undefined, now: number, locale?: string): ScheduleRow {
+export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undefined, now: number, locale?: string, unreadAt: number | null = null): ScheduleRow {
   const inChat = routine.destination.type === "session";
   const paused = isPausedRoutine(routine);
   const kind = lastRunKind(lastRun);
@@ -179,11 +181,27 @@ export function scheduleRow(routine: Routine, lastRun: RoutineRun | null | undef
     outcome: outcomePhrase(lastRun, now, locale),
     paused,
     inChat,
+    unreadAt,
   };
 }
 
+/** routineId → when its newest unread run ended: the box's `unreadBy`, else (a box that predates it) the unread runs it lists, newest first. */
+function unreadTimes(summary: RoutinesSummary): Record<string, number> {
+  if (summary.unreadBy) return summary.unreadBy;
+  const out: Record<string, number> = {};
+  for (const run of summary.findings) out[run.routineId] ??= run.endedAt ?? run.queuedAt;
+  return out;
+}
+
 export function scheduleRows(summary: RoutinesSummary, now: number, locale?: string): ScheduleRow[] {
-  return summary.routines.map((r) => scheduleRow(r, summary.lastRuns[r.id], now, locale));
+  const unread = unreadTimes(summary);
+  return summary.routines.map((r) => scheduleRow(r, summary.lastRuns[r.id], now, locale, unread[r.id] ?? null));
+}
+
+/** The routines with an unread run come first, the one with the newest unread run at the top; the rest keep the order they had (the project cards). */
+export function splitUnread(rows: readonly ScheduleRow[]): { unread: ScheduleRow[]; rest: ScheduleRow[] } {
+  const unread = rows.filter((r) => r.unreadAt != null).sort((a, b) => (b.unreadAt ?? 0) - (a.unreadAt ?? 0));
+  return { unread, rest: rows.filter((r) => r.unreadAt == null) };
 }
 
 export type LastRunFilter = "rep" | "fail" | "ok";
@@ -193,7 +211,7 @@ export const LAST_RUN_CHIPS: ReadonlyArray<{ value: LastRunFilter; label: string
   { value: "ok", label: "Nothing to report" },
 ];
 
-export type ScheduleFilter = { project: string | null; last: LastRunFilter | null };
+export type ScheduleFilter = { project: string | null; last: LastRunFilter | null; /** What was typed in the search box: matches a routine's name or its project's. */ query?: string };
 
 /** The projects that have a schedule, alphabetical, "No project" last: the Project row's chips. */
 export function projectChips(rows: readonly ScheduleRow[]): string[] {
@@ -206,7 +224,10 @@ export function effectiveFilter(rows: readonly ScheduleRow[], f: ScheduleFilter)
 }
 
 export function filterRows(rows: readonly ScheduleRow[], f: ScheduleFilter): ScheduleRow[] {
-  return rows.filter((r) => (f.project == null || r.project === f.project) && (f.last == null || r.kind === f.last));
+  const q = (f.query ?? "").trim().toLowerCase();
+  return rows.filter(
+    (r) => (f.project == null || r.project === f.project) && (f.last == null || r.kind === f.last) && (!q || r.name.toLowerCase().includes(q) || r.project.toLowerCase().includes(q)),
+  );
 }
 
 /** One card per project, in the Project row's order. */

@@ -1667,11 +1667,13 @@ test("read state: only done+findings / failed / timed_out are unread; opening a 
   let s = await w.engine.summary();
   assert.equal(s.unread, 1);
   assert.deepEqual(s.findings.map((x) => x.id), [f.id]);
+  assert.deepEqual(s.unreadBy, { [r.id]: w.run(f.id).endedAt }, "the routines with an unread run, and when the newest of them ended");
   const got = await w.engine.runGet(f.id);
   assert.equal(got.run.readAt != null, true, "opening marks it read");
   assert.equal(got.run.memoryAtStart !== undefined, true);
   s = await w.engine.summary();
   assert.equal(s.unread, 0);
+  assert.deepEqual(s.unreadBy, {});
 
   const g = await finishedRun(w, r, { outcome: "findings" });
   const h = await finishedRun(w, r, { outcome: "findings" });

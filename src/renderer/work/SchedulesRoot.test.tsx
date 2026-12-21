@@ -70,7 +70,7 @@ describe("SchedulesRoot", () => {
     expect(setView).toHaveBeenLastCalledWith({ page: "schedule", id: "rondapuls", run: "pulse51", back: BACK });
     await press(button("Daily ronda pulse", h!.container.querySelector('[data-testid="wm-report-crumbs"]')!));
     expect(setView).toHaveBeenLastCalledWith({ page: "schedule", id: "rondapuls", back: BACK });
-    await press(button("Schedules", h!.container.querySelector('[data-testid="wm-report-crumbs"]')!));
+    await press(button("Routines", h!.container.querySelector('[data-testid="wm-report-crumbs"]')!));
     expect(setView).toHaveBeenLastCalledWith({ page: "schedules" });
   });
 
@@ -116,13 +116,13 @@ describe("SchedulesRoot", () => {
       const crumbs = h!.container.querySelector('[data-testid="wm-settings-crumbs"]')!;
       await press(button("Daily ronda pulse", crumbs));
       expect(setView).toHaveBeenLastCalledWith({ page: "schedule", id: "rondapuls", back: BACK });
-      await press(button("Schedules", crumbs));
+      await press(button("Routines", crumbs));
       expect(setView).toHaveBeenLastCalledWith({ page: "schedules" });
     });
 
     it("opened from the schedule's page, the way back is the schedule's page", async () => {
       const { setView } = await open({ page: "schedule", id: "rondapuls", settings: true });
-      expect(h!.container.querySelector(".wm-back")!.textContent).toBe("Schedule");
+      expect(h!.container.querySelector(".wm-back")!.textContent).toBe("Routine");
       await press(h!.container.querySelector<HTMLElement>(".wm-back")!);
       expect(setView).toHaveBeenLastCalledWith({ page: "schedule", id: "rondapuls" });
     });

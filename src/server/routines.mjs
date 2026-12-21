@@ -1225,9 +1225,13 @@ export function createRoutinesEngine(deps) {
       ? store.routines.filter((r) => r.destination?.type === "session" && !jobs.find((j) => j.id === r.destination.followupId && !j.disabled)).map((r) => routineWire(r, projectNameFor(names, r)))
       : [];
     const failed = failedUnpickedOf(store, t, { failurePickedUp, log });
+    const unreadBy = {};
+    for (const run of unread) unreadBy[run.routineId] ??= run.endedAt ?? 0;
     return {
       needsYou: needs.length,
       unread: unread.length,
+      // routineId → when its newest unread run ended (`unread` is newest first): the Routines page lists these routines first, however many unread runs there are (`findings` is cut at 20)
+      unreadBy,
       failedUnpicked: failed.total,
       failedUnpickedBy: failed.by,
       concurrency: slots,

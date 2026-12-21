@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RoutineRun } from "../../shared/routines";
 import { SCHEDULES_NOW as NOW, routine, run, schedulesFixture } from "./schedulesFixtures";
 import {
-  cadenceWords, dayLabel, effectiveFilter, filterRows, groupByProject, lastRunKind, logoOf, nextRunRow, outcomePhrase, projectChips, runRows, scheduleRow, scheduleRows, tellsYou,
+  cadenceWords, dayLabel, effectiveFilter, filterRows, groupByProject, lastRunKind, logoOf, nextRunRow, outcomePhrase, projectChips, runRows, scheduleRow, scheduleRows, splitUnread, tellsYou,
 } from "./schedulesView";
 
 const T = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).getTime();
@@ -153,5 +153,26 @@ describe("words", () => {
   it("what each notify setting tells you", () => {
     expect(tellsYou("findings")).toBe("tells you only when something changed");
     expect(tellsYou("failures")).toBe("tells you only when a run fails");
+  });
+});
+
+describe("unread first, and the search", () => {
+  const rows = () => {
+    const f = schedulesFixture().summary;
+    return scheduleRows({ ...f, unreadBy: { rondapuls: 100, mantadisk: 300, teamcheck: 200 } }, NOW);
+  };
+  it("splitUnread: the routines with an unread run, newest unread run first; the others keep their order", () => {
+    const all = rows();
+    const { unread, rest } = splitUnread(all);
+    expect(unread.map((r) => r.id)).toEqual(["mantadisk", "teamcheck", "rondapuls"]);
+    expect(rest.map((r) => r.id)).toEqual(all.filter((r) => !["mantadisk", "teamcheck", "rondapuls"].includes(r.id)).map((r) => r.id));
+    expect(splitUnread(scheduleRows({ ...schedulesFixture().summary, unreadBy: {} }, NOW)).unread).toEqual([]);
+  });
+  it("filterRows by what was typed: a routine's name or its project, any case, trimmed; with the chips", () => {
+    const all = rows();
+    expect(filterRows(all, { project: null, last: null, query: " DISK " }).map((r) => r.id)).toEqual(["mantadisk"]);
+    expect(filterRows(all, { project: null, last: null, query: "leasebot" }).map((r) => r.id)).toEqual(["leasebotq", "leasebotr"]);
+    expect(filterRows(all, { project: null, last: null, query: "" })).toHaveLength(13);
+    expect(filterRows(all, { project: "Ronda", last: "fail", query: "website" }).map((r) => r.id)).toEqual(["rondaweb3"]);
   });
 });

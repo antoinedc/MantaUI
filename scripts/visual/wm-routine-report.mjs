@@ -31,15 +31,15 @@ const WIDE = { width: 1300, height: 1000 };
 const DEMO = "&wmschedules";
 const SCREEN = '[data-screen="wm-routine-report"]';
 
-/** Schedules → Daily ronda pulse → the n-th run row (0 = the newest). */
+/** Routines → Daily ronda pulse → the n-th run row (0 = the newest). */
 const openRun = (n) => async (page) => {
   await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible", timeout: 30_000 });
   const menu = page.locator('.wm-top [aria-label="Menu"]');
   if (await menu.isVisible()) {
     await menu.click();
-    await page.locator("dialog.wm-drawer[open] nav.wm-side button", { hasText: /^Schedules/ }).click();
+    await page.locator("dialog.wm-drawer[open] nav.wm-side button", { hasText: /^Routines/ }).click();
   } else {
-    await page.locator("nav.wm-side button", { hasText: /^Schedules/ }).click();
+    await page.locator("nav.wm-side button", { hasText: /^Routines/ }).click();
   }
   await page.locator('[data-testid="wm-schedule-row"]', { hasText: "Daily Ronda pulse" }).click();
   await page.locator('[data-testid="wm-schedule-run"]').nth(n).click();
