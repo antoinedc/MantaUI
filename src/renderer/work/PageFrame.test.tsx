@@ -9,7 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { useStore } from "../store";
-import { PageFrame } from "./PageFrame";
+import { createRef } from "react";
+import type { FrameMessage } from "./pagePins";
+import { PageFrame, type PageFrameHandle } from "./PageFrame";
 
 const SRC = `https://box.example/artifact-pages/${"ab".repeat(32)}`;
 
@@ -182,5 +184,97 @@ describe("PageFrame", () => {
     const a = frame();
     h.rerender(<PageFrame src={`${SRC.slice(0, -1)}c`} title="a" />);
     expect(frame()).not.toBe(a);
+  });
+
+  describe("pins (HTML artifacts step 4)", () => {
+    const PIN = { pin: { x: 12, y: 20, rect: { x: 0, y: 0, w: 100, h: 20 }, anchor: { tag: "p", path: "html > p", text: "Hello", quote: { exact: "Hello", prefix: "", suffix: "" }, ox: 0.1, oy: 0.2 } } };
+    const heard: FrameMessage[] = [];
+    const mountPins = async (over: Partial<Parameters<typeof PageFrame>[0]> = {}) => {
+      heard.length = 0;
+      h = mount(<PageFrame src={SRC} title="Onboarding" onPins={(m) => heard.push(m)} {...over} />);
+      await h.flush();
+    };
+
+    it("a pin, a spot and where the marks were placed are handed on, only from THIS frame's own window and only in their fixed shapes", async () => {
+      await mountPins();
+      const other = document.createElement("iframe");
+      document.body.appendChild(other);
+      await post(PIN);
+      await post({ spot: { key: "note:1", x: 3, y: 4 } });
+      await post({ placed: { results: [{ key: "note:1", how: "none" }] } });
+      expect(heard.map((m) => m.kind)).toEqual(["pin", "spot", "placed"]);
+      // another window, the app's own, none, a bad shape, two messages in one
+      await post(PIN, other.contentWindow);
+      await post(PIN, window);
+      await post(PIN, null);
+      await post({ pin: { ...PIN.pin, extra: 1 } });
+      await post({ ...PIN, height: 40 });
+      await post({ spot: { key: "", x: 1, y: 1 } });
+      other.remove();
+      expect(heard).toHaveLength(3);
+    });
+
+    it("a frame that was not given onPins (an inline page, a widget) ignores pin messages altogether", async () => {
+      const openPageLink = desktop();
+      h = mount(<PageFrame src={SRC} title="Funnel" />);
+      await h.flush();
+      await post(PIN);
+      expect(openPageLink).not.toHaveBeenCalled();
+      expect(toasts()).toEqual([]);
+    });
+
+    it("a pin message is not a link and a link message is not a pin: each does its own thing", async () => {
+      const openPageLink = desktop();
+      await mountPins();
+      await post(PIN);
+      expect(openPageLink).not.toHaveBeenCalled();
+      await post({ open: "https://example.com" });
+      expect(openPageLink).toHaveBeenCalledOnce();
+      expect(heard).toHaveLength(1);
+    });
+
+    it("`post` says { mantaPins } to this frame's window only (target '*': a sandboxed frame's origin is opaque and can't be named)", async () => {
+      const ref = createRef<PageFrameHandle>();
+      h = mount(<PageFrame ref={ref} src={SRC} title="Onboarding" />);
+      await h.flush();
+      const spy = vi.spyOn(frame().contentWindow!, "postMessage");
+      const message = { mantaPins: { mode: true, marks: [] } };
+      ref.current!.post(message);
+      expect(spy).toHaveBeenCalledExactlyOnceWith(message, "*");
+    });
+
+    it("says where the frame is on screen, for the popover over a spot", async () => {
+      const ref = createRef<PageFrameHandle>();
+      h = mount(<PageFrame ref={ref} src={SRC} title="Onboarding" />);
+      await h.flush();
+      vi.spyOn(frame(), "getBoundingClientRect").mockReturnValue({ left: 10, top: 20, width: 300, height: 200 } as DOMRect);
+      expect(ref.current!.rect()).toEqual({ left: 10, top: 20, width: 300, height: 200 });
+    });
+
+    it("while Comment mode is on (linksOff) no link request of the page is handed to anyone, with the window's activation on and a main process that would say yes; outside Comment mode it is the trusted-click rule as before", async () => {
+      const openPageLink = desktop();
+      activation(true);
+      h = mount(<PageFrame src={SRC} title="Onboarding" linksOff />);
+      await h.flush();
+      await post({ open: "https://example.com/setup" });
+      await post({ open: "https://example.org/other" });
+      expect(openPageLink).not.toHaveBeenCalled();
+      expect(openExternal).not.toHaveBeenCalled();
+      expect(toasts()).toEqual(["The page asked to open a link while Comment is on, so it was blocked.", "The page asked to open a link while Comment is on, so it was blocked."]);
+      h.rerender(<PageFrame src={SRC} title="Onboarding" linksOff={false} />);
+      await post({ open: "https://example.com/setup" });
+      expect(openPageLink).toHaveBeenCalledExactlyOnceWith("https://example.com/setup");
+      h.rerender(<PageFrame src={SRC} title="Onboarding" linksOff />);
+      await post({ open: "https://example.com/setup" });
+      expect(openPageLink).toHaveBeenCalledOnce();
+    });
+
+    it("the web client too: Comment mode refuses the link even with a live user activation", async () => {
+      activation(true);
+      h = mount(<PageFrame src={SRC} title="Onboarding" linksOff />);
+      await h.flush();
+      await post({ open: "https://example.com/setup" });
+      expect(openExternal).not.toHaveBeenCalled();
+    });
   });
 });

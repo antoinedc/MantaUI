@@ -70,6 +70,9 @@ export function useVoice(params: {
   sessionId: string;
   setPendingVoiceNote: (p: PendingVoiceNote | null) => void;
   setVoiceNotes: React.Dispatch<React.SetStateAction<VoiceNoteRecord[]>>;
+  // The desktop keyboard shortcuts (CmdOrCtrl+Shift+M, Enter, Space, Esc while a take is active) belong to ONE composer at a time. A second recorder on the same screen (the note popover on a page, next to the
+  // page's own composer) turns them off, so the shortcut starts one take, not two. Default on.
+  keybinds?: boolean;
 }): Voice {
   const {
     input,
@@ -82,6 +85,7 @@ export function useVoice(params: {
     sessionId,
     setPendingVoiceNote,
     setVoiceNotes,
+    keybinds = true,
   } = params;
 
   // When the user presses Enter, or ends a push-to-talk hold (the
@@ -333,7 +337,7 @@ export function useVoice(params: {
   // stopPropagation while a take is active so the composer's own handlers do
   // not also fire.
   useEffect(() => {
-    if (!voiceEnabled) return;
+    if (!voiceEnabled || !keybinds) return;
 
     const isShortcut = (e: KeyboardEvent) => {
       if (e.altKey || !e.shiftKey) return false;
@@ -434,7 +438,7 @@ export function useVoice(params: {
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);
     };
-  }, [voiceEnabled, inputRef]);
+  }, [voiceEnabled, keybinds, inputRef]);
 
   return {
     voiceEnabled,

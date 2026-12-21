@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import {
   shouldAllowNavigation,
@@ -8,6 +10,7 @@ import {
   createLinkGate,
   isTrustedPageFrame,
   openPageLinkChecked,
+  createPageCommentModeHandler,
   type FrameInfo,
   type FrameTrust,
 } from "./windowSecurity";
@@ -331,5 +334,70 @@ describe("openPageLinkChecked", () => {
     gate.noteLinkClick(LINK);
     await expect(openPageLinkChecked(gate, LINK, async () => { throw new Error("no browser"); })).rejects.toThrow("no browser");
     expect(await openPageLinkChecked(gate, LINK, async () => {})).toEqual({ opened: false });
+  });
+});
+
+// Comment mode of the page panel (HTML artifacts step 4): the gate refuses every link request while it is on, whatever the page's script says.
+describe("Comment mode in the link gate (setCommentMode, createPageCommentModeHandler)", () => {
+  const URL_A = "https://example.com/setup";
+
+  it("while Comment mode is on no link request is authorized, even one for a link a real click was just reported on", () => {
+    let t = 1000;
+    const gate = createLinkGate({ now: () => t });
+    gate.noteLinkClick(URL_A);
+    gate.setCommentMode(true);
+    expect(gate.authorize(URL_A)).toBe(false);
+    gate.noteLinkClick(URL_A);
+    expect(gate.authorize(URL_A)).toBe(false);
+    t += 10;
+    expect(gate.authorize("https://evil.example/forged")).toBe(false);
+  });
+
+  it("a click made in Comment mode, or before it, can't be used the moment it goes off: outside Comment mode a link needs its own fresh click", () => {
+    const gate = createLinkGate({ now: () => 1000 });
+    gate.noteLinkClick(URL_A);
+    gate.setCommentMode(true);
+    gate.noteLinkClick(URL_A);
+    gate.setCommentMode(false);
+    expect(gate.authorize(URL_A)).toBe(false);
+    gate.noteLinkClick(URL_A);
+    expect(gate.authorize(URL_A)).toBe(true);
+    expect(gate.authorize(URL_A)).toBe(false);
+  });
+
+  it("openPageLinkChecked opens nothing in Comment mode, and opens the clicked link outside it", async () => {
+    const gate = createLinkGate();
+    const open = vi.fn(() => Promise.resolve());
+    gate.setCommentMode(true);
+    gate.noteLinkClick(URL_A);
+    await expect(openPageLinkChecked(gate, URL_A, open)).resolves.toEqual({ opened: false });
+    gate.setCommentMode(false);
+    gate.noteLinkClick(URL_A);
+    await expect(openPageLinkChecked(gate, URL_A, open)).resolves.toEqual({ opened: true });
+    expect(open).toHaveBeenCalledExactlyOnceWith(URL_A);
+  });
+
+  it("the handler takes a boolean from the app's own page only: another window, a sub-frame and a non-boolean are refused and change nothing", async () => {
+    const contents = { mainFrame: {} };
+    const gate = { setCommentMode: vi.fn() };
+    const handle = createPageCommentModeHandler(contents, gate);
+    await expect(handle({ sender: contents, senderFrame: contents.mainFrame }, true)).resolves.toBeUndefined();
+    expect(gate.setCommentMode).toHaveBeenCalledExactlyOnceWith(true);
+    await expect(handle({ sender: {}, senderFrame: contents.mainFrame }, false)).rejects.toThrow(/Refused/);
+    await expect(handle({ sender: contents, senderFrame: {} }, false)).rejects.toThrow(/Refused/);
+    await expect(handle({ sender: contents, senderFrame: null }, false)).rejects.toThrow(/Refused/);
+    for (const bad of ["true", 1, null, undefined, {}]) await expect(handle({ sender: contents, senderFrame: contents.mainFrame }, bad)).rejects.toThrow(/Refused: Comment mode is on or off/);
+    expect(gate.setCommentMode).toHaveBeenCalledOnce();
+  });
+});
+
+// The screenshot of a pinned spot (HTML artifacts step 4) was built as a bridge that captured window pixels for a rectangle the renderer named, and removed in the security review: those pixels can't be proven to come
+// from the trusted page frame (app overlays, zoom rounding), and a page's pin message started a capture with no trusted gesture. Nothing of it may come back without a new design.
+describe("no screenshot bridge", () => {
+  it("the preload, the main process, the IPC names and the renderer's preload type carry no capture of the window for a page", () => {
+    for (const file of ["src/preload/index.ts", "src/main/index.ts", "src/main/windowSecurity.ts", "src/shared/types.ts", "src/renderer/preloadAccess.ts", "src/renderer/work/usePagePins.ts", "src/renderer/work/PageFrame.tsx"]) {
+      const code = readFileSync(resolve(process.cwd(), file), "utf8").replace(/\/\/.*$/gm, "");
+      expect(code, file).not.toMatch(/capturePage|capture-crop|pageCapture|capturePageCrop|data-page-capture/);
+    }
   });
 });

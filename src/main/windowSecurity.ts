@@ -121,8 +121,13 @@ export function installFrameNavigationGuard(contents: FrameNavigationSource, tru
 export type LinkGate = {
   /** A trusted click on a link whose address is `href` was reported by a page frame. */
   noteLinkClick(href: string): void;
-  /** May the page open `url` now? Only a link that was clicked, within the window, once. Consumes the click when it may. */
+  /** May the page open `url` now? Only a link that was clicked, within the window, once. Consumes the click when it may. Never while Comment mode is on. */
   authorize(url: string): boolean;
+  /**
+   * Comment mode of the page panel: while it is on, NO link request is authorized (and no click is remembered, so none can be used the moment it goes off). The page can't ask for this: it comes from the app's own
+   * page (`createPageCommentModeHandler`), and in Comment mode the person is pinning, never following links, whatever the page's own script says.
+   */
+  setCommentMode(on: boolean): void;
 };
 
 const hrefOrNull = (raw: string): string | null => {
@@ -135,6 +140,7 @@ const hrefOrNull = (raw: string): string | null => {
 
 export function createLinkGate({ now = Date.now, windowMs = 1500 }: { now?: () => number; windowMs?: number } = {}): LinkGate {
   let clicks: Array<{ at: number; href: string }> = [];
+  let commenting = false;
   const fresh = () => {
     const t = now();
     clicks = clicks.filter((c) => t - c.at <= windowMs);
@@ -142,11 +148,16 @@ export function createLinkGate({ now = Date.now, windowMs = 1500 }: { now?: () =
   return {
     noteLinkClick: (href) => {
       const h = hrefOrNull(href);
-      if (h === null) return;
+      if (h === null || commenting) return;
       fresh();
       clicks.push({ at: now(), href: h });
     },
+    setCommentMode: (on) => {
+      commenting = on;
+      clicks = [];
+    },
     authorize: (url) => {
+      if (commenting) return false;
       const wanted = hrefOrNull(url);
       fresh();
       const at = wanted === null ? -1 : clicks.findIndex((c) => c.href === wanted);
@@ -179,6 +190,22 @@ export async function openPageLinkChecked(gate: LinkGate, raw: unknown, open: (h
   if (!gate.authorize(raw)) return { opened: false };
   await openExternalChecked(raw, open);
   return { opened: true };
+}
+
+/** The slice of the main window's `WebContents` the Comment-mode handler uses (a test hands a stand-in). */
+export type PageCommentContents = { mainFrame: unknown };
+
+/**
+ * The IPC handler of "Comment mode is on / off" (pinned feedback, HTML artifacts step 4). Only the app's own page may say it (the top frame of the main window; the preload exposes it to no sub-frame, so a page
+ * can't turn links back on). It is a boolean, nothing else.
+ */
+export function createPageCommentModeHandler(contents: PageCommentContents, gate: Pick<LinkGate, "setCommentMode">) {
+  return (e: { sender: unknown; senderFrame: unknown }, on: unknown): Promise<void> => {
+    if (e.sender !== contents || e.senderFrame !== contents.mainFrame) return Promise.reject(new Error("Refused: only the app's own page may turn links off."));
+    if (typeof on !== "boolean") return Promise.reject(new Error("Refused: Comment mode is on or off."));
+    gate.setCommentMode(on);
+    return Promise.resolve();
+  };
 }
 
 // The parsed http/https policy lives in src/shared so the renderer applies the
