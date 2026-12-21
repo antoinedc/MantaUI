@@ -22,7 +22,7 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     Growth over what was last reported, with no change to the document (no mutation, no load, no transition or animation end) and the same width, is reported only when the content grew since the previous
 //     measurement WHILE THE FRAME'S HEIGHT STAYED THE SAME: that is the content's own growth (a CSS transition or animation, an image, a font). Growth that comes with a new frame height, or that was already
 //     seen by the previous measurement (the second look at what the frame's own resize made), is the frame's own height talking and is not reported. A mutation, a load, the end of a transition or animation, or
-//     a change of width (text reflows) always is.
+//     a change of width (text reflows) always is. A change to the document is spent by the first measurement after it, whether or not the height moved (a ticking clock), so it never excuses a later growth.
 //   - A CSS TRANSITION that the frame's own resize starts (`height: calc(100vh + 16px); transition: height .15s`: every new frame height retargets it) grows step by step with the frame's height unchanged, so the
 //     rule above would report every step and the frame would chase it. Cause is told by events: a `transitionrun` within 250 ms of a height-only resize of the frame, when the document had not changed in the 250 ms
 //     before that resize (a transition a page's change starts is only run a frame or two later, and the resize event comes first in that frame) and has not changed since (a change voids the claim at once, so one
@@ -57,9 +57,10 @@ const HEIGHT_SOURCE = `
     settling = false;
     meas = v;
     measH = window.innerHeight;
-    if (v === last) return;
-    if (last >= 0 && !dirty && v > last && window.innerWidth === lastW && (framed || !grew || held)) return;
+    var changed = dirty;
     dirty = false;
+    if (v === last) return;
+    if (last >= 0 && !changed && v > last && window.innerWidth === lastW && (framed || !grew || held)) return;
     last = v;
     lastW = window.innerWidth;
     parent.postMessage({ height: v }, "*");

@@ -393,6 +393,23 @@ test("growth that comes with the frame's own new height and no change to the doc
   assert.deepEqual(f.posted.at(-1), [{ height: 250 }, "*"]);
 });
 
+test("a change to the document that leaves the height unchanged (a ticking clock) is spent: the growth the frame's own resize causes afterwards is still not reported", () => {
+  const f = heightFrame({ content: 240 });
+  assert.equal(f.posted.length, 1);
+  f.mutate(); // the clock ticks: the document changed, the height did not
+  f.mutate();
+  assert.equal(f.posted.length, 1);
+  f.env.innerHeight = 240;
+  f.env.content = 256;
+  f.resize();
+  f.env.innerHeight = 256;
+  f.env.content = 272;
+  f.resize();
+  assert.equal(f.posted.length, 1, "no new change to the document: the growth is the frame's own");
+  f.mutate(); // a real change after that is told
+  assert.deepEqual(f.posted.at(-1), [{ height: 272 }, "*"]);
+});
+
 test("growth while the frame's height stayed the same (a CSS transition or animation: no mutation, only resize ticks) is the content's own and is reported, step by step to its final height", () => {
   const f = heightFrame({ content: 100 });
   assert.deepEqual(f.posted.at(-1), [{ height: 100 }, "*"]);
