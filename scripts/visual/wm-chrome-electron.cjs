@@ -195,6 +195,8 @@ const glassOpacity = (ctx, scrollSel, edge) => ctx.js(`(() => {
 })()`);
 /** the glass drawn or not: every layer is hidden, so the same pixels are the page without it */
 const glassOff = (ctx, off) => ctx.js(`(() => { let st = document.getElementById("chrome-glass-off"); if (${off}) { if (!st) { st = document.createElement("style"); st.id = "chrome-glass-off"; st.textContent = ".wm-glass { display: none !important; }"; document.head.append(st); } } else st?.remove(); })()`);
+/** every glass layer kept but drawn at opacity 0: the same layers, none of their effect. A render that differs from this one by nothing has no glass in it (the text is drawn the same way, which it is not against the layers removed). */
+const glassClear = (ctx, on) => ctx.js(`(() => { let st = document.getElementById("chrome-glass-clear"); if (${on}) { if (!st) { st = document.createElement("style"); st.id = "chrome-glass-clear"; st.textContent = ".wm-gl { opacity: 0 !important; animation: none !important; }"; document.head.append(st); } } else st?.remove(); })()`);
 const allIn = (a, lo, hi) => a.length === 7 && a.every((o) => o >= lo && o <= hi);
 
 /**
@@ -213,13 +215,14 @@ async function glassFade(ctx, scheme, name, page, tag) {
   const sameAsOff = async () => {
     const region = await bandOf();
     const on = await ctx.shot(region);
-    await glassOff(ctx, true);
+    await glassClear(ctx, true);
     await sleep(150);
     const off = await ctx.shot(region);
-    await glassOff(ctx, false);
+    await glassClear(ctx, false);
     await sleep(150);
-    // 8x8 block luminance, as lumaDiff: a layer that is there at opacity 0 may draw the text under it in greyscale rather than with subpixel fringes
-    return lumaDiff(on, off).max;
+    let d = 0;
+    for (let y = 0; y < on.h; y++) for (let x = 0; x < on.w; x++) d = Math.max(d, maxDiff(on.at(x, y), off.at(x, y)));
+    return d;
   };
   const diffAtTop = [];
 
@@ -228,7 +231,7 @@ async function glassFade(ctx, scheme, name, page, tag) {
   await ctx.scrollTo(p.scroll, 0);
   const t0 = await glassOpacity(ctx, p.scroll, "top");
   check(`${scheme} ${name}: at the top there is no glass under the bar (every one of the seven layers is at opacity 0)`, allIn(t0, 0, 0.001), JSON.stringify(t0));
-  check(`${scheme} ${name}: at the top the bar's pixels and the 60 px under it are the page's own (the same as with the glass hidden)`, (diffAtTop[0] = await sameAsOff()) <= 1, `largest 8x8 block luminance difference from the page without the glass: ${(diffAtTop[0] ?? 0).toFixed(2)}`);
+  check(`${scheme} ${name}: at the top the bar's pixels and the 60 px under it are the page's own (the same as with every layer at opacity 0)`, (diffAtTop[0] = await sameAsOff()) <= 1, `largest pixel difference: ${diffAtTop[0]}`);
   if (p.heading) {
     const h = await ctx.rect(p.heading);
     const hs = await ctx.shot({ x: Math.floor(h.x), y: Math.floor(h.y), width: Math.ceil(Math.min(h.width, 220)), height: Math.ceil(h.height) });
@@ -1286,17 +1289,18 @@ async function composerCrisp(ctx, scheme) {
   // the box's inside: its rounded corners and its shadow are outside the fill
   const region = { x: Math.floor(box.x) + 16, y: Math.floor(box.y) + 16, width: Math.ceil(box.width) - 32, height: Math.ceil(box.height) - 32 };
   const on = await ctx.shot(region);
-  await glassOff(ctx, true);
+  await glassClear(ctx, true);
   await sleep(200);
   const off = await ctx.shot(region);
-  await glassOff(ctx, false);
-  const d = lumaDiff(on, off).max;
+  await glassClear(ctx, false);
+  let d = 0;
+  for (let y = 0; y < on.h; y++) for (let x = 0; x < on.w; x++) d = Math.max(d, maxDiff(on.at(x, y), off.at(x, y)));
   const fg = parseColor(fill).slice(0, 3);
   const ta = await ctx.rect(".wm-chat-dock textarea");
   let peak = 0;
   for (let y = Math.max(0, Math.floor(ta.y) - region.y); y < Math.min(on.h, Math.ceil(ta.bottom) - region.y); y++) for (let x = Math.max(0, Math.floor(ta.x) - region.x); x < Math.min(on.w, Math.floor(ta.x) - region.x + 420); x++) peak = Math.max(peak, ratio(fg, on.at(x, y)));
   await ctx.js(`document.getElementById("chrome-no-caret")?.remove()`);
-  check(`${scheme} glass: the composer box keeps its solid fill (alpha 1) and its pixels are the same with the glass hidden (8x8 block luminance)`, parseColor(fill)[3] === 1 && d <= 1, `fill ${fill}, largest block luminance difference ${d.toFixed(2)}`);
+  check(`${scheme} glass: the composer box keeps its solid fill (alpha 1) and its pixels are the same with every glass layer at opacity 0`, parseColor(fill)[3] === 1 && d <= 1, `fill ${fill}, largest pixel difference ${d}`);
   check(`${scheme} glass: the composer's text is crisp on its solid box (its darkest glyph pixels are ${peak.toFixed(1)}:1 against the fill: 7:1 or more, not a blurred smear)`, peak >= 7, peak.toFixed(2));
   await ctx.save(`chrome-glass-composer-${scheme}`);
 }
@@ -1391,7 +1395,7 @@ async function glassDrag(ctx, scheme) {
   await sleep(200);
   xdo("mousedown", "1");
   await sleep(200);
-  for (let i = 1; i <= 8; i++) { xdo("mousemove_relative", "--", "12", "6"); await sleep(60); }
+  for (let i = 1; i <= 8; i++) { xdo("mousemove", String(Math.round(g.x) + 12 * i), String(Math.round(g.top + 3) + 6 * i)); await sleep(60); }
   xdo("mouseup", "1");
   await sleep(500);
   const after = ctx.win.getPosition();
@@ -1425,7 +1429,7 @@ async function glassBars(scheme) {
   const lead = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmctx&wmglass" });
   await lead.clickText("nav.wm-side button", "^Manta");
   await tagConversation(lead);
-  const p = await lead.js(`(() => { const t = document.querySelector("[data-chrome-scroll]"), box = t.closest(".manta-chat-panel"), h = document.querySelector("[data-chrome-bar]"); return { scrollerTop: t.getBoundingClientRect().top, boxTop: box.getBoundingClientRect().top, headerTop: h.getBoundingClientRect().top, headerH: h.getBoundingClientRect().height, wmh: getComputedStyle(box).getPropertyValue("--wm-h"), header: h.closest(".wm-chat-top") != null }; })()`);
+  const p = await lead.js(`(() => { const t = document.querySelector("[data-chrome-scroll]"), box = t.closest(".manta-chat-panel"), h = document.querySelector("[data-chrome-bar]"); return { scrollerTop: t.getBoundingClientRect().top, boxTop: box.getBoundingClientRect().top, headerTop: h.getBoundingClientRect().top, headerH: h.getBoundingClientRect().height, wmh: box.style.getPropertyValue("--wm-top-h"), header: h.closest(".wm-chat-top") != null }; })()`);
   check(`${scheme} glass, lead's chat: its own header is the conversation's top and the transcript starts at the panel's top edge, under it (${p.wmh} of the bar)`, p.header && Math.abs(p.scrollerTop - p.boxTop) <= 0.5 && Math.abs(p.headerTop - p.boxTop) <= 0.5 && parseFloat(p.wmh) >= 52, JSON.stringify(p));
   await glassFade(lead, scheme, "lead chat", "chat", "glass-lead");
   lead.win.destroy();
