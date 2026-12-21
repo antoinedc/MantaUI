@@ -1,0 +1,156 @@
+// @vitest-environment jsdom
+//
+// The frame a page runs in (HTML artifacts step 1, spec §2): its attributes, and the one message it may send. The security rules are pinned here:
+// `sandbox="allow-scripts"` only, a `src` and never a `srcdoc`, no `allow-same-origin`; messages only from this frame's own window, only `{ open: <http(s)> }`, only while the click is fresh.
+
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
+import { useStore } from "../store";
+import { PageFrame } from "./PageFrame";
+
+const SRC = `https://box.example/artifact-pages/${"ab".repeat(32)}`;
+
+describe("PageFrame", () => {
+  let h: Harness | null = null;
+  let openExternal: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    resetStore();
+    useStore.setState({ appToasts: [] });
+    openExternal = vi.fn(() => Promise.resolve());
+    installMockApi({ openExternal });
+  });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    vi.restoreAllMocks();
+    delete (navigator as { userActivation?: unknown }).userActivation;
+    (window as unknown as { __mantaPreload: unknown }).__mantaPreload = null;
+  });
+  /** the desktop: an Electron preload whose `openPageLink` is the main process's gate (it answers `opened`) */
+  const desktop = (answer: () => Promise<{ opened: boolean }> = () => Promise.resolve({ opened: true })) => {
+    const openPageLink = vi.fn(answer);
+    (window as unknown as { __mantaPreload: unknown }).__mantaPreload = { openPageLink };
+    return openPageLink;
+  };
+  const activation = (isActive: boolean) => Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive } });
+  const toasts = () => useStore.getState().appToasts.map((t) => String(t.message));
+
+  const frame = () => document.querySelector<HTMLIFrameElement>("iframe.wm-pframe")!;
+  const mountFrame = async (src = SRC) => {
+    h = mount(<PageFrame src={src} title="Onboarding" />);
+    await h.flush();
+  };
+  /** the message arrives at the window, from `source` */
+  const post = async (data: unknown, source: unknown = frame().contentWindow) => {
+    await act(async () => void window.dispatchEvent(new MessageEvent("message", { data, source: source as MessageEventSource })));
+    await h!.flush();
+  };
+
+  it("is an iframe with a src, sandbox=allow-scripts and nothing else, no referrer, and neither srcdoc nor allow-same-origin", async () => {
+    await mountFrame();
+    expect(frame().getAttribute("src")).toBe(SRC);
+    expect(frame().getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame().getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(frame().hasAttribute("srcdoc")).toBe(false);
+    expect(frame().getAttribute("sandbox")).not.toMatch(/same-origin|popups|top-navigation|forms|modals|downloads/);
+    expect(frame().getAttribute("title")).toBe("Onboarding");
+  });
+
+  it("the source of the frame never says srcdoc or allow-same-origin (a rule of the page frame, pinned in the file itself)", () => {
+    const code = readFileSync(resolve(process.cwd(), "src/renderer/work/PageFrame.tsx"), "utf8").replace(/\/\/.*$/gm, "");
+    expect(code).not.toMatch(/srcDoc|srcdoc/i);
+    expect(code).not.toMatch(/allow-same-origin/);
+    expect(code).toMatch(/sandbox="allow-scripts"/);
+  });
+
+  it("desktop: a link the frame offers is handed to the main process, which decides (the app never opens it itself); an answer of opened says nothing more", async () => {
+    const openPageLink = desktop();
+    await mountFrame();
+    await post({ open: "https://example.com/docs?x=1" });
+    expect(openPageLink).toHaveBeenCalledExactlyOnceWith("https://example.com/docs?x=1");
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("desktop: when the main process saw no click on that link it opens nothing, and the person is told it was blocked", async () => {
+    desktop(() => Promise.resolve({ opened: false }));
+    await mountFrame();
+    await post({ open: "https://evil.example/" });
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(toasts()).toEqual(["The page tried to open a link without a click on it, so it was blocked."]);
+  });
+
+  it("desktop: a failed open is an error toast, never silence", async () => {
+    desktop(() => Promise.reject(new Error("no browser")));
+    await mountFrame();
+    await post({ open: "https://example.com" });
+    expect(toasts()).toEqual(["Couldn’t open the link in your browser."]);
+  });
+
+  it("web (no main process): opens only while the window's transient activation is active; no way to check means no open (fail closed), and it says so", async () => {
+    await mountFrame();
+    // the browser can't say (no userActivation): nothing opens
+    await post({ open: "https://example.com" });
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(toasts()).toEqual(["The page tried to open a link without a click on it, so it was blocked."]);
+    // said no
+    activation(false);
+    await post({ open: "https://example.com" });
+    expect(openExternal).not.toHaveBeenCalled();
+    // said yes
+    activation(true);
+    await post({ open: "https://example.com" });
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith("https://example.com/");
+  });
+
+  it("the app's own activation is never what authorizes the desktop: an active window with a page that was not clicked still opens nothing", async () => {
+    activation(true);
+    const openPageLink = desktop(() => Promise.resolve({ opened: false }));
+    await mountFrame();
+    await post({ open: "https://example.com" });
+    expect(openPageLink).toHaveBeenCalledOnce();
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it("ignores a message from any window that is not this frame's: the app's own, another frame, none", async () => {
+    await mountFrame();
+    const other = document.createElement("iframe");
+    document.body.appendChild(other);
+    const openPageLink = desktop();
+    activation(true);
+    await post({ open: "https://example.com" }, window);
+    await post({ open: "https://example.com" }, other.contentWindow);
+    await post({ open: "https://example.com" }, null);
+    other.remove();
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(openPageLink).not.toHaveBeenCalled();
+  });
+
+  it("ignores a message of the wrong shape or a scheme that is not http(s)", async () => {
+    await mountFrame();
+    const openPageLink = desktop();
+    activation(true);
+    for (const data of [{ open: "javascript:alert(1)" }, { open: "file:///etc/passwd" }, { open: "mailto:a@b.co" }, { open: "https://example.com", more: 1 }, { url: "https://example.com" }, "https://example.com", null, { open: 3 }]) await post(data);
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(openPageLink).not.toHaveBeenCalled();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("stops listening when it goes away, and another address is another frame", async () => {
+    activation(true);
+    await mountFrame();
+    const first = frame();
+    h!.unmount();
+    h = null;
+    await act(async () => void window.dispatchEvent(new MessageEvent("message", { data: { open: "https://example.com" }, source: first.contentWindow as MessageEventSource })));
+    expect(openExternal).not.toHaveBeenCalled();
+    h = mount(<PageFrame src={SRC} title="a" />);
+    await h.flush();
+    const a = frame();
+    h.rerender(<PageFrame src={`${SRC.slice(0, -1)}c`} title="a" />);
+    expect(frame()).not.toBe(a);
+  });
+});

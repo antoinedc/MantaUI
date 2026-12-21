@@ -43,6 +43,11 @@ import {
   shouldAllowNavigation,
   externalUrlOrNull,
   openExternalChecked,
+  installFrameNavigationGuard,
+  isTrustedPageFrame,
+  createLinkGate,
+  openPageLinkChecked,
+  type LinkGate,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
 import { registerInstallerHandlers } from "./installer/handlers.js";
@@ -73,6 +78,16 @@ const CHANNEL_CONFIG = channelConfig(CHANNEL);
 const PAIR_PREFIX = `${CHANNEL_CONFIG.urlScheme}://`;
 
 let mainWindow: BrowserWindow | null = null;
+let pageLinkGate: LinkGate | null = null;
+
+/** The origin of a configured box address, or null (nothing paired, or not an address). */
+function originOf(serverUrl: string | undefined): string | null {
+  try {
+    return serverUrl ? new URL(serverUrl).origin : null;
+  } catch {
+    return null;
+  }
+}
 let config: AppConfig = { projects: [] };
 
 function commit(next: Partial<AppConfig>): AppConfig {
@@ -91,6 +106,8 @@ function createWindow(): void {
     ...titleBarOptions(process.platform),
     webPreferences: {
       preload: join(__dirname, "../preload/index.mjs"),
+      // the preload also runs in sub-frames (pages), in its own isolated world, only to report a person's click on a link (preload/pageLinkReporter.ts); it exposes nothing to them
+      nodeIntegrationInSubFrames: true,
       sandbox: false,
       contextIsolation: true,
       nodeIntegration: false,
@@ -105,6 +122,10 @@ function createWindow(): void {
       event.preventDefault();
     }
   });
+  // HTML artifacts: a page (or widget) runs in a sandboxed sub-frame that may load only its own page; a link or `location=` inside it goes nowhere. See windowSecurity.ts.
+  installFrameNavigationGuard(mainWindow.webContents, () => ({ boxOrigin: originOf(config.serverUrl), appUrl: mainWindow?.webContents.getURL() ?? "" }));
+  // The links a page may open in the system browser are decided here, from the trusted clicks the preload reports out of the page's frame (windowSecurity.ts), never from what the page says.
+  pageLinkGate = createLinkGate();
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     const external = externalUrlOrNull(url);
     if (external) shell.openExternal(external.href);
@@ -377,6 +398,16 @@ function registerHandlers(): void {
   ipcMain.handle(IPC.openExternal, (_e, url: string) =>
     openExternalChecked(url, (href) => shell.openExternal(href)),
   );
+  // A person's click on a link inside a page frame, reported by the preload from the frame's isolated world (not the page's realm): recorded only from a page frame of the box directly under the app's own page.
+  ipcMain.on(IPC.pageLinkClicked, (e, href: unknown) => {
+    if (!pageLinkGate || !mainWindow || e.sender !== mainWindow.webContents || typeof href !== "string") return;
+    if (isTrustedPageFrame(e.senderFrame, { boxOrigin: originOf(config.serverUrl), appUrl: mainWindow.webContents.getURL() })) pageLinkGate.noteLinkClick(href);
+  });
+  // A link a page (in its sandboxed frame) offered: opened only when the gate saw a real click on that link (windowSecurity.ts). Only the app's own page may ask.
+  ipcMain.handle(IPC.pageOpenLink, (e, url: unknown) => {
+    if (!pageLinkGate || !mainWindow || e.sender !== mainWindow.webContents || e.senderFrame !== mainWindow.webContents.mainFrame) return { opened: false };
+    return openPageLinkChecked(pageLinkGate, url, (href) => shell.openExternal(href));
+  });
 
   // BET-1156: the ONE desktop download-to-downloads path. Pulls
   // /api/download?path=<remotePath> with the live box token (read from config

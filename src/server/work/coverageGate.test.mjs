@@ -52,7 +52,7 @@ test("it reports the share of runs with an item, artifact counts by kind, every 
   assert.equal(r.runs.sharePercent, 50);
   assert.equal(r.runs.meetsTarget, false);
   assert.deepEqual(r.runs.byProject[SLUG], { runs: 2, withItem: 1, sharePercent: 50 });
-  assert.deepEqual(r.artifacts.byKind, { text: 0, link: 0, file: 0, report: 0 });
+  assert.deepEqual(r.artifacts.byKind, { text: 0, link: 0, file: 0, report: 0, page: 0 });
   assert.equal(r.projects.length, 1);
   assert.equal(r.projects[0].status, "needs-you", "the question that waits makes it Needs you");
   assert.equal(r.overview.project, SLUG, "Envie is found by its name");

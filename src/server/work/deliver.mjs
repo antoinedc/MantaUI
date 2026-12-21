@@ -15,8 +15,10 @@ import { basename, isAbsolute, relative, resolve } from "node:path";
 import { verifyRequestCall } from "../requests/delivery.mjs";
 import { RequestError } from "../requests/errors.mjs";
 import { mimeForName } from "../media.mjs";
+import { PAGE_MAX_BYTES, feedbackSpots, genPageId } from "./pageStore.mjs";
+import { ConfinedFileError, readConfinedFile } from "./confinedFile.mjs";
 
-export const DELIVER_KINDS = Object.freeze(["text", "report", "link", "file"]);
+export const DELIVER_KINDS = Object.freeze(["text", "report", "link", "file", "page"]);
 export const TITLE_MAX = 120;
 export const TEXT_MAX_BYTES = 64 * 1024;
 export const REPORT_MAX_BYTES = 256 * 1024;
@@ -42,7 +44,7 @@ export function parseDeliverArgs(args) {
   if (typeof title !== "string" || !title.trim()) throw bad("title is required");
   if (title.trim().length > TITLE_MAX) throw bad(`title is at most ${TITLE_MAX} characters`);
   if (forUser !== undefined && typeof forUser !== "boolean") throw bad("for_user must be true or false");
-  const only = { text: ["body"], report: ["body"], link: ["url"], file: ["path"] }[kind];
+  const only = { text: ["body"], report: ["body"], link: ["url"], file: ["path"], page: ["path"] }[kind];
   for (const k of ["body", "url", "path"]) {
     if (args[k] !== undefined && !only.includes(k)) throw bad(`${k} is not used by kind "${kind}" (it takes ${only[0]})`);
   }
@@ -61,7 +63,8 @@ export function parseDeliverArgs(args) {
     if (url.trim().length > URL_MAX) throw bad(`url is at most ${URL_MAX} characters`);
     return { ...spec, url: parsed.href };
   }
-  if (typeof path !== "string" || !path.trim()) throw bad('path is required for kind "file"');
+  if (typeof path !== "string" || !path.trim()) throw bad(`path is required for kind "${kind}"`);
+  if (kind === "page" && !/\.html?$/i.test(path.trim())) throw bad('path must be an .html file for kind "page"');
   return { ...spec, path: path.trim() };
 }
 
@@ -95,10 +98,12 @@ async function fileInside(folder, path) {
 /**
  * @param {{ book: { record: Function }, recorder: { bindProducer: Function }, listMessages: (sessionID: string, o?: object) => Promise<any[]>,
  *   sessionFolder: (sessionID: string) => Promise<string|null>, pushFile: (path: string, sessionID: string, o?: object) => Promise<any>,
- *   writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>, now?: () => number }} deps
+ *   writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>,
+ *   writePage: (pageId: string, html: Buffer) => Promise<void>, removePage: (pageId: string) => Promise<void>,
+ *   readSource?: typeof readConfinedFile (a page's file, confined to the folder; a test swaps the path while it runs), now?: () => number }} deps
  * @returns {(body: object) => Promise<{ status: number, body: object }>}
  */
-export function createDeliver({ book, recorder, listMessages, sessionFolder, pushFile, writeBody, removeBody, now = Date.now }) {
+export function createDeliver({ book, recorder, listMessages, sessionFolder, pushFile, writeBody, removeBody, writePage, removePage, readSource = readConfinedFile, now = Date.now }) {
   async function verify(ids, args) {
     try {
       await verifyRequestCall((sid, opts) => listMessages(sid, opts).then(withoutPathAlias), "deliver", { ...ids, ...args });
@@ -119,6 +124,29 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
     return who;
   }
 
+  async function folderOf(sessionID) {
+    let folder;
+    try { folder = await sessionFolder(sessionID); }
+    catch (e) {
+      console.warn("[deliver] couldn't read the conversation's folder:", e?.message ?? e);
+      throw new DeliverError(503, "Couldn't read this conversation's folder; nothing was delivered. Try again");
+    }
+    if (!folder) throw bad("This conversation has no folder to deliver a file from");
+    return folder;
+  }
+  /** The page file's bytes, read through ONE open handle (confinedFile.mjs): inside the folder, a regular file, at most `PAGE_MAX_BYTES` (enforced while reading), not empty. */
+  async function readPage(folder, path) {
+    let html;
+    try { html = await readSource(folder, path, { maxBytes: PAGE_MAX_BYTES }); }
+    catch (e) {
+      if (!(e instanceof ConfinedFileError)) throw e;
+      if (e.code === "too-large") throw bad(`The page is too large (at most ${PAGE_MAX_BYTES / (1024 * 1024)} MB)`);
+      throw bad(e.message);
+    }
+    if (html.length === 0 || html.toString("utf8").trim() === "") throw bad("The page file is empty");
+    return html;
+  }
+
   async function deliver(request) {
     try {
       const { sessionID, messageID, callID, ...args } = request && typeof request === "object" ? request : {};
@@ -129,7 +157,7 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
       const who = await producer(ids, spec);
 
       const id = `art_${randomUUID()}`;
-      let payload, size = null, preview = null, expiresAt = null, wroteBody = false;
+      let payload, size = null, preview = null, expiresAt = null, wroteBody = false, pageId = null;
       if (spec.kind === "text" || spec.kind === "report") {
         size = Buffer.byteLength(spec.body, "utf8");
         preview = spec.body.replace(/\s+/g, " ").trim().slice(0, PREVIEW_CHARS);
@@ -138,15 +166,15 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
         wroteBody = true;
       } else if (spec.kind === "link") {
         payload = { url: spec.url };
+      } else if (spec.kind === "page") {
+        const html = await readPage(await folderOf(sessionID), spec.path);
+        // the box keeps its own copy (what was checked is what is stored), under an id nobody can guess; the marked feedback spots are read now, once
+        pageId = genPageId();
+        await writePage(pageId, html);
+        size = html.length;
+        payload = { pageId, size, feedback: feedbackSpots(html) };
       } else {
-        let folder;
-        try { folder = await sessionFolder(sessionID); }
-        catch (e) {
-          console.warn("[deliver] couldn't read the conversation's folder:", e?.message ?? e);
-          throw new DeliverError(503, "Couldn't read this conversation's folder; nothing was delivered. Try again");
-        }
-        if (!folder) throw bad("This conversation has no folder to deliver a file from");
-        const source = await fileInside(folder, spec.path);
+        const source = await fileInside(await folderOf(sessionID), spec.path);
         // what was checked is what is copied (the resolved path), shown under the name the model gave
         const pushed = await pushFile(source.real, sessionID, { messageID, callID, announce: false, name: source.name });
         if (!pushed?.ok) throw bad(pushed?.error ?? "The file couldn't be delivered");
@@ -157,20 +185,24 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
         expiresAt = pushed.row.expiresAt ?? null;
       }
 
+      const discard = async () => {
+        if (wroteBody) await removeBody(id).catch((r) => console.warn("[deliver] couldn't remove an unused body:", r?.message ?? r));
+        if (pageId) await removePage(pageId).catch((r) => console.warn("[deliver] couldn't remove an unused page:", r?.message ?? r));
+      };
       let out;
       try {
         out = book.record({
-          id, sourceKey: `deliver:${sessionID}:${messageID}:${callID}`, versionKey: `deliver:${who.scope}:${normaliseTitle(spec.title)}`,
+          id, sourceKey: `deliver:${sessionID}:${messageID}:${callID}`, versionKey: `deliver:${who.scope}:${spec.kind === "page" ? "page:" : ""}${normaliseTitle(spec.title)}`, // (a page's versions are pages: the picker lists them)
           project: who.project, itemId: who.itemId, requestId: who.requestId, jobId: who.jobId, sessionId: sessionID,
           kind: spec.kind, source: "deliver", title: spec.title, preview, payload, size,
           agent: who.agent, agentName: who.agentName, model: who.model, forUser: who.forUser, createdAt: now(), expiresAt,
         });
       } catch (e) {
-        if (wroteBody) await removeBody(id).catch((r) => console.warn("[deliver] couldn't remove an unused body:", r?.message ?? r));
+        await discard();
         throw e;
       }
       // a retried call is answered with the artifact the first one made; the body this retry wrote is not needed
-      if (!out.created && wroteBody) await removeBody(id).catch((r) => console.warn("[deliver] couldn't remove an unused body:", r?.message ?? r));
+      if (!out.created) await discard();
       return { status: 200, body: { ok: true, id: out.row.id, title: out.row.title } };
     } catch (e) {
       if (e instanceof DeliverError) return { status: e.status, body: { error: e.message } };

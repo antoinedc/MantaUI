@@ -122,6 +122,8 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
+import { PAGE_ROUTE_PREFIX, createPageView } from "./work/pageStore.mjs";
+import { createPageShare } from "./work/pageShare.mjs";
 import { createDecisionWatch, createFailureScan, seenStore } from "./work/pingReads.mjs";
 import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
@@ -3421,6 +3423,7 @@ const artifactWork = createArtifactWork({
     return knowledgeEngine.registry.identify(directory);
   },
   publish: BUS_PUBLISH_DEPS.publish,
+  baseUrl: () => publicBaseUrl(), // a page's frame address (work/pageStore.mjs)
   // PR artifacts: the forge question for a run's branch, and where the catch-up pass reads recent runs (the delegate engine's records, a shared snapshot)
   findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
   endedRuns: async (a) => runItemSink.endedRuns(a), // the run table (one indexed read), not the job store
@@ -3460,6 +3463,10 @@ try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPat
 const workStatusReads = createStatusReads({ handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workRealProjects });
 const workStatus = { reads: workStatusReads, handle: requestsEngine.store.trackerHandle(), versions: workVersions, projects: workStatusProjects };
 // the one-time 7-day backfill runs off the request path and asks again each minute until the box knows its public address and every session is placed
+const artifactPageView = createPageView({
+  store: artifactWork.pageStore,
+  isAuthorized: (req) => authEngine.authorize({ method: "GET", path: new URL(req.url, "http://box").pathname, authorization: req.headers["authorization"] }).ok,
+});
 startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
 pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
@@ -3531,6 +3538,7 @@ rpcHandlers = buildHandlers({
   agents: agentsEngine,
   requests: requestsEngine,
   artifactBook: artifactWork.book,
+  pageShare: createPageShare({ book: artifactWork.book, store: artifactWork.pageStore, baseUrl: () => publicBaseUrl(), publish: BUS_PUBLISH_DEPS.publish }),
   projectOfSession: (sid) => artifactWork.projectOfSession(sid),
   contextText: contextWork.text,
   workFeed,
@@ -4695,6 +4703,16 @@ const handleRequest = async (req, res) => {
     }
     res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP));
     res.end(result.html);
+    return;
+  }
+
+  // ---------- Pages delivered to the app (frame requests, or an authenticated client) ----------
+  // GET /artifact-pages/<id>: a page artifact's document, with the widget CSP. Like /widgets/<id> the 256-bit id is the secret (the frame of the app sends no Authorization header, and the box token is never in the
+  // URL), and `Sec-Fetch-Dest` is defence in depth: a request that says it is not for a frame is a 403 unless it carries a valid token; one that says nothing (a browser omits it on a non-trustworthy http origin: a
+  // Tailscale box) is served.
+  // See src/server/work/pageStore.mjs.
+  if (req.method === "GET" && path.startsWith(PAGE_ROUTE_PREFIX)) {
+    await artifactPageView(req, res, path);
     return;
   }
 

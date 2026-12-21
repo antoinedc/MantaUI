@@ -1,12 +1,15 @@
 // W6: the `deliver` tool's box side (spec §2.4, acceptance A2.7), through the real route, the real recorder and the real artifact book on a real request store.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync, readdirSync, readFileSync, symlinkSync, rmSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync, symlinkSync, rmSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openFixture } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
 import { createArtifactRecorder } from "./artifactRecorder.mjs";
 import { createDeliver, parseDeliverArgs, normaliseTitle, TEXT_MAX_BYTES, REPORT_MAX_BYTES } from "./deliver.mjs";
+import { createPageStore, PAGE_MAX_BYTES } from "./pageStore.mjs";
+import { readConfinedFile } from "./confinedFile.mjs";
 import { createArtifactToolRoutes } from "../requests/artifactToolRoutes.mjs";
 import { normalizeToolInput } from "../../shared/opencodeV2.mjs";
 
@@ -29,6 +32,8 @@ function rig({ project = "envie", turn = { byPerson: false, agent: "manta", mode
     turnOf: async () => turn, projectOfSession: async () => { if (state.placeFails) throw new Error("opencode didn't answer"); return state.placed; },
   });
   const bodyFile = (id) => join(bodies, `${id}.md`);
+  const pages = join(fx.dir, "pages"); mkdirSync(pages);
+  const pageStore = createPageStore({ dir: pages });
   const deliver = createDeliver({
     book: over.book ?? fx.book, recorder,
     listMessages: async () => { if (state.unreadable) throw new Error("opencode is down"); return state.messages ?? []; },
@@ -36,11 +41,13 @@ function rig({ project = "envie", turn = { byPerson: false, agent: "manta", mode
     pushFile: async (path, sessionID, opts) => { state.pushed.push({ path, sessionID, opts }); return { ok: true, row: { name: path.split("/").pop(), path: `/outbox/${sessionID}/${path.split("/").pop()}`, size: 5, expiresAt: T0 + 7 * 86400_000 } }; },
     writeBody: async (id, text) => writeFileSync(bodyFile(id), text),
     removeBody: async (id) => rmSync(bodyFile(id), { force: true }),
+    writePage: (pageId, html) => pageStore.write(pageId, html), removePage: (pageId) => pageStore.remove(pageId),
+    ...(over.readSource ? { readSource: over.readSource } : {}),
     now: () => T0,
   });
   /** the model calls `deliver(args)`: the transcript holds that call (`held`: the ids it really has), and the tool posts the same arguments with the call's ids */
   const call = (args, { ids = IDS, transcript = args, held = ids } = {}) => { state.messages = transcriptFor(transcript, held); return deliver({ ...args, ...ids }); };
-  return { fx, state, deliver, call, bodies, work, bodyFiles: () => readdirSync(bodies), rows: () => fx.book.all({ includeOlder: true }).rows, close: () => fx.close() };
+  return { fx, state, deliver, call, bodies, work, pageStore, pageFiles: () => readdirSync(pages), bodyFiles: () => readdirSync(bodies), rows: () => fx.book.all({ includeOlder: true }).rows, close: () => fx.close() };
 }
 const text = (over = {}) => ({ kind: "text", title: "Release notes", body: "Fixed the upload bug.", ...over });
 
@@ -159,7 +166,7 @@ test("A2.7 limits: text up to 64 KB and a report up to 256 KB (bytes, not charac
 
 test("A2.7 kinds and arguments: an unknown kind, a missing body or url or path, a title out of range, an https-less url and a stray argument are each refused with the reason", () => {
   const refused = (args, re) => assert.throws(() => parseDeliverArgs(args), (e) => e.status === 400 && re.test(e.message), JSON.stringify(args).slice(0, 80));
-  refused({ kind: "poem", title: "x", body: "y" }, /kind must be one of text, report, link, file/);
+  refused({ kind: "poem", title: "x", body: "y" }, /kind must be one of text, report, link, file, page/);
   refused({ kind: "text", title: "x" }, /body is required/);
   refused({ kind: "text", title: "x", body: "   " }, /body is required/);
   refused({ kind: "link", title: "x" }, /url is required/);
@@ -318,5 +325,153 @@ test("POST /api/artifacts/deliver answers {ok, id, title}; any other method is 4
     await throwing({ method: "POST", body: {} }, {}, new URL("/api/artifacts/deliver", "https://x.test"));
     assert.deepEqual(sent[4], [500, { error: "disk full" }], "an unexpected failure is the tool's failure (class 2), never a success");
     assert.equal(r.rows().length, 1);
+  } finally { r.close(); }
+});
+
+// ---- kind "page" (HTML artifacts, step 1) ----------------------------------------------------------------------------------------------------------------
+const PAGE_HTML = (extra = "") => `<!doctype html><html><head><title>Onboarding</title></head><body><h1 data-feedback="headline" data-feedback-ask="Does this say what Envie does?">Welcome</h1>${extra}</body></html>`;
+const page = (over = {}) => ({ kind: "page", title: "Onboarding checklist", path: "mock.html", ...over });
+
+test("a page delivery copies the .html file into the box's page store under a 256-bit id, records a `page` artifact (action open, for the user, bound to the producer) and keeps its feedback tags", async () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    const out = await r.call(page());
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const [row] = r.rows();
+    assert.deepEqual([row.kind, row.source, row.project, row.title, row.action, row.ready], ["page", "deliver", "envie", "Onboarding checklist", "open", true]);
+    assert.equal(row.agent, "manta");
+    const stored = JSON.parse(r.fx.handle.get("SELECT payload FROM artifact WHERE id=?", out.body.id).payload);
+    assert.match(stored.pageId, /^[0-9a-f]{64}$/);
+    assert.deepEqual(stored.feedback, [{ id: "headline", ask: "Does this say what Envie does?" }]);
+    assert.equal((await r.pageStore.read(stored.pageId)).toString("utf8"), PAGE_HTML(), "the box keeps its own copy of the file");
+    assert.deepEqual(r.pageFiles(), [`${stored.pageId}.html`]);
+    assert.equal(row.size, PAGE_HTML().length);
+  } finally { r.close(); }
+});
+
+test("delivering the same page title again supersedes the older version, which stays readable (its row and its file)", async () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML("<p>v1</p>"));
+    const first = await r.call(page());
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML("<p>v2</p>"));
+    const second = await r.call(page({ title: "onboarding  CHECKLIST" }), { ids: { ...IDS, callID: "call_2" } });
+    assert.equal(r.fx.book.ready({}).rows.length, 1);
+    assert.equal(r.fx.book.ready({}).rows[0].id, second.body.id);
+    assert.equal(r.pageFiles().length, 2, "both versions' files are kept");
+    const old = await r.fx.book.get({ id: first.body.id });
+    assert.equal(old.row.id, first.body.id);
+  } finally { r.close(); }
+});
+
+test("a page of the same title as a report is a different artifact: they don't supersede each other", async () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    await r.call({ kind: "report", title: "Onboarding checklist", body: "words" });
+    await r.call(page(), { ids: { ...IDS, callID: "call_2" } });
+    assert.equal(r.fx.book.ready({}).rows.length, 2);
+  } finally { r.close(); }
+});
+
+test("a page that is not an .html file, is outside the folder, is missing, empty or over 5 MB is refused and nothing is stored", async () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.work, "notes.txt"), "x");
+    writeFileSync(join(r.work, "empty.html"), "  \n");
+    writeFileSync(join(r.work, "big.html"), Buffer.alloc(PAGE_MAX_BYTES + 1, "a"));
+    const outside = join(r.fx.dir, "secret.html"); writeFileSync(outside, "<p>no</p>");
+    const outcomes = [];
+    let n = 0;
+    for (const path of ["notes.txt", "missing.html", "empty.html", "big.html", outside]) outcomes.push(await r.call(page({ path }), { ids: { ...IDS, callID: `call_${++n}` } }));
+    assert.deepEqual(outcomes.map((o) => o.status), [400, 400, 400, 400, 400]);
+    assert.match(outcomes[0].body.error, /\.html file/);
+    assert.match(outcomes[1].body.error, /No file at/);
+    assert.match(outcomes[2].body.error, /empty/);
+    assert.match(outcomes[3].body.error, /too large \(at most 5 MB\)/);
+    assert.match(outcomes[4].body.error, /inside this conversation's folder/);
+    assert.equal(r.rows().length, 0);
+    assert.deepEqual(r.pageFiles(), []);
+  } finally { r.close(); }
+});
+
+test("a page takes no body or url, and a body-less page needs a path", () => {
+  assert.throws(() => parseDeliverArgs({ kind: "page", title: "x", body: "<p>" }), /body is not used by kind "page" \(it takes path\)/);
+  assert.throws(() => parseDeliverArgs({ kind: "page", title: "x" }), /path is required for kind "page"/);
+  assert.deepEqual(parseDeliverArgs({ kind: "page", title: " x ", path: "a.HTML" }), { kind: "page", title: "x", forUser: true, path: "a.HTML" });
+});
+
+test("when the page row can't be recorded its stored copy is removed, and a retried call keeps one copy", async () => {
+  const bad = rig({ over: { book: { record: () => { throw new Error("database is locked"); } } } });
+  try {
+    writeFileSync(join(bad.work, "mock.html"), PAGE_HTML());
+    await assert.rejects(() => bad.call(page()), /database is locked/);
+    assert.deepEqual(bad.pageFiles(), []);
+  } finally { bad.close(); }
+  const r = rig();
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    await r.call(page());
+    await r.call(page());
+    assert.equal(r.rows().length, 1);
+    assert.equal(r.pageFiles().length, 1, "the copy the retry made is not kept");
+  } finally { r.close(); }
+});
+
+// ---- confinement of the page file (review item 2): one open handle, nothing to swap between the check and the read -----------------------------------------
+const OUTSIDE = mkdtempSync(join(tmpdir(), "deliver-outside-"));
+after(() => rmSync(OUTSIDE, { recursive: true, force: true }));
+const tmpdirOf = () => OUTSIDE;
+const swapFor = (r, name, target) => () => { const p = join(r.work, name); rmSync(p, { force: true }); symlinkSync(target, p); };
+
+test("a page file swapped for a symlink to a secret AFTER it was opened and checked is read from the handle: the secret never reaches the store", async () => {
+  const secret = join(tmpdirOf(), "secret.html");
+  const r = rig({ over: { readSource: (folder, path, o) => readConfinedFile(folder, path, { ...o, hooks: { afterCheck: swapFor(r, "mock.html", secret) } }) } });
+  try {
+    writeFileSync(secret, "<p>SECRET</p>");
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML("<p>mine</p>"));
+    const out = await r.call(page());
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const [{ id }] = r.rows();
+    const stored = JSON.parse(r.fx.handle.get("SELECT payload FROM artifact WHERE id=?", id).payload);
+    const bytes = (await r.pageStore.read(stored.pageId)).toString("utf8");
+    assert.equal(bytes, PAGE_HTML("<p>mine</p>"));
+    assert.ok(!bytes.includes("SECRET"));
+  } finally { r.close(); }
+});
+
+test("a page file swapped for a symlink BEFORE it is opened is refused (no-follow), and the folder swapped for a link out of it after the open is refused by the handle's own place", async () => {
+  const secret = join(tmpdirOf(), "secret2.html");
+  writeFileSync(secret, "<p>SECRET</p>");
+  const before = rig({ over: { readSource: (folder, path, o) => { swapFor(before, "mock.html", secret)(); return readConfinedFile(folder, path, o); } } });
+  try {
+    writeFileSync(join(before.work, "mock.html"), PAGE_HTML());
+    const out = await before.call(page());
+    assert.equal(out.status, 400);
+    assert.match(out.body.error, /is a link, not a file/);
+    assert.equal(before.rows().length, 0); assert.deepEqual(before.pageFiles(), []);
+  } finally { before.close(); }
+  // a file reached through a directory link that leads out of the folder: the handle is outside, whatever the name says
+  const out = rig();
+  try {
+    mkdirSync(join(tmpdirOf(), "elsewhere"), { recursive: true });
+    writeFileSync(join(tmpdirOf(), "elsewhere", "leak.html"), "<p>SECRET</p>");
+    symlinkSync(join(tmpdirOf(), "elsewhere"), join(out.work, "sub"));
+    const res = await out.call(page({ path: "sub/leak.html" }));
+    assert.equal(res.status, 400);
+    assert.match(res.body.error, /inside this conversation's folder/);
+    assert.equal(out.pageFiles().length, 0);
+  } finally { out.close(); }
+});
+
+test("the 5 MB cap is enforced while reading: a file that grows after the size was checked is refused, never stored whole", async () => {
+  const r = rig({ over: { readSource: (folder, path, o) => readConfinedFile(folder, path, { ...o, hooks: { afterCheck: () => writeFileSync(join(r.work, "mock.html"), Buffer.alloc(PAGE_MAX_BYTES + 10, "a")) } }) } });
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    const out = await r.call(page());
+    assert.equal(out.status, 400);
+    assert.match(out.body.error, /too large/);
+    assert.deepEqual(r.pageFiles(), []);
   } finally { r.close(); }
 });

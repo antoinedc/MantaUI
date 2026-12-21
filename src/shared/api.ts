@@ -1,7 +1,7 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
 import type { ArtifactsListResult } from "./artifactsTypes.js";
 import type {
-  WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite,
+  WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite, ArtifactPageShare, ArtifactFeedbackTarget, ArtifactFeedbackSent,
   WorkChangedHint, ArtifactsChangedHint, NeedsContextHint,
 } from "./workTypes.js";
 import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
@@ -1624,6 +1624,12 @@ export interface Api {
   artifactsSeen(input: { id: string }): Promise<ArtifactWrite>;
   /** Write: Dismiss. Idempotent. */
   artifactsDismiss(input: { id: string }): Promise<ArtifactWrite>;
+  /** Write: a page version's public copy (7 days). Each call makes its own link. Capability: a box that has the `page` kind. */
+  artifactsSharePage(input: { id: string }): Promise<ArtifactPageShare>;
+  /** Where a note about this page goes (its task, the project's chat, or a conversation). */
+  artifactsFeedbackTarget(input: { id: string }): Promise<ArtifactFeedbackTarget>;
+  /** Write: the note, to the task that made the page (steered while it runs, a new round once it has finished). `messageId` keeps a retry from making a second message. */
+  artifactsSendFeedback(input: { id: string; text: string; messageId?: string }): Promise<ArtifactFeedbackSent>;
   /** Bus kind `work.changed`: an item, run, mark or status of these projects (none = all) changed. A hint: refetch. */
   onWorkChanged(cb: (p: WorkChangedHint) => void): () => void;
   /** Bus kind `artifacts.changed`: an artifact of this project arrived, was seen or dismissed. A hint: refetch. */

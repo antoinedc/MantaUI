@@ -3,8 +3,8 @@
 
 import type { ArtifactKind, ArtifactRow, ArtifactsAll } from "../../shared/workTypes";
 
-export const KINDS: ReadonlyArray<ArtifactKind> = ["text", "link", "file", "report"];
-export const KIND_CHIP: Record<ArtifactKind, string> = { text: "Text", link: "Links", file: "Files", report: "Reports" };
+export const KINDS: ReadonlyArray<ArtifactKind> = ["text", "link", "file", "report", "page"];
+export const KIND_CHIP: Record<ArtifactKind, string> = { text: "Text", link: "Links", file: "Files", report: "Reports", page: "Pages" };
 
 /** Chips within a group combine as "any of", the two groups as "and". An empty group is "All". */
 export type Filter = { projects: ReadonlyArray<string>; kinds: ReadonlyArray<ArtifactKind> };
@@ -22,9 +22,10 @@ export function queryOf(f: Filter, before: string | null = null): { projects?: s
 export type Chip = { value: string; label: string; count: number; on: boolean };
 const sum = (counts: Record<string, number>): number => Object.values(counts).reduce((n, c) => n + c, 0);
 
-/** The Type row: All, then Text · Links · Files · Reports, each with the box's count (a kind with none counts 0 and stays, so it can be turned off). */
+/** The Type row: All, then Text · Links · Files · Reports · Pages, each with the box's count (a kind with none counts 0 and stays, so it can be turned off). */
 export function kindChips(byKind: Record<string, number>, on: ReadonlyArray<ArtifactKind>): Chip[] {
-  return [{ value: "*", label: "All", count: sum(byKind), on: on.length === 0 }, ...KINDS.map((k) => ({ value: k, label: KIND_CHIP[k], count: byKind[k] ?? 0, on: on.includes(k) }))];
+  // a kind the box doesn't count is a kind it can't filter (Pages, on a box from before pages): no chip for it
+  return [{ value: "*", label: "All", count: sum(byKind), on: on.length === 0 }, ...KINDS.filter((k) => k !== "page" || byKind.page !== undefined || on.includes(k)).map((k) => ({ value: k, label: KIND_CHIP[k], count: byKind[k] ?? 0, on: on.includes(k) }))];
 }
 
 /** The Project row: All, then the projects by name, each with the box's count. A project that is pressed stays even when the box counts none of it. */

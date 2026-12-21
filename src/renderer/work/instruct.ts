@@ -58,7 +58,11 @@ async function conversationModel(sessionId: string): Promise<{ providerID: strin
 
 /** `messageId`: the id this text is sent with; the caller keeps it across a failed attempt, so sending the same text again is the same message. */
 export async function tellProject(slug: string, text: string, messageId: string = mintMessageId()): Promise<void> {
-  const sessionId = await projectConversationSession(slug);
+  return tellSession(await projectConversationSession(slug), text, messageId);
+}
+
+/** The same send into a conversation that is already known (a page made in a chat sends its note back to that chat). */
+export async function tellSession(sessionId: string, text: string, messageId: string = mintMessageId()): Promise<void> {
   const running = useStore.getState().liveRunning[sessionId] === true;
   if (running) {
     await dismissPendingQuestions(sessionId);

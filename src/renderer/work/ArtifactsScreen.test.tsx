@@ -28,7 +28,7 @@ const ROWS: ArtifactRow[] = [
 const tally = (rows: ArtifactRow[], key: (r: ArtifactRow) => string, all: string[]) => Object.fromEntries(all.map((k) => [k, rows.filter((r) => key(r) === k).length]));
 
 /** The box's `artifacts:all`: filters any-of within a group and across groups, counts of each group under the OTHER group's filter, newest first, a keyset cursor. */
-const serve = (rows: ArtifactRow[], pageSize = 50) =>
+const serve = (rows: ArtifactRow[], pageSize = 50, counted: string[] = ["text", "link", "file", "report"]) =>
   vi.fn(async (input?: ArtifactsAllInput): Promise<ArtifactsAll> => {
     const projects = input?.projects?.length ? input.projects : null;
     const kinds = input?.kinds?.length ? input.kinds : null;
@@ -44,7 +44,7 @@ const serve = (rows: ArtifactRow[], pageSize = 50) =>
       nextCursor: after.length > pageSize && last ? `${last.createdAt}:${last.id}` : null,
       counts: {
         byProject: tally(sorted.filter(okK), (r) => r.project, [...new Set(rows.map((r) => r.project))]),
-        byKind: tally(sorted.filter(okP), (r) => r.kind, ["text", "link", "file", "report"]),
+        byKind: tally(sorted.filter(okP), (r) => r.kind, counted),
       },
     };
   });
@@ -404,6 +404,25 @@ describe("the Artifacts screens", () => {
     it("without artifacts:get the title is plain text, not a button to nothing", async () => {
       await open(global(), {}, ["artifactsGet"]);
       expect(qa('[data-testid="wm-artifact"] .wm-atitle').every((t) => t.tagName === "SPAN")).toBe(true);
+    });
+  });
+
+  describe("the Pages filter (HTML artifacts)", () => {
+    const PAGE = art({ id: "e_page", project: "envie", projectName: "Envie", kind: "page", action: "open", title: "Onboarding checklist: mockup", createdAt: at(18, 9, 30), ready: true });
+
+    it("a box that counts pages gets a Pages chip last, with its count; pressing it asks for kind page and shows the page", async () => {
+      await open(tab(), { artifactsAll: serve([...ROWS, PAGE], 50, ["text", "link", "file", "report", "page"]) });
+      expect(chipsOf("Type")).toEqual(["All 4", "Text 1", "Links 1", "Files 1", "Reports 0", "Pages 1"]);
+      await press(chip("Type", "Pages"));
+      expect(lastAsk()).toEqual({ projects: ["envie"], kinds: ["page"] });
+      expect(titles()).toEqual(["Onboarding checklist: mockup"]);
+      expect(chip("Type", "Pages").getAttribute("aria-pressed")).toBe("true");
+      expect(qa('[data-testid="wm-artifact"] .wm-aact button').map((b) => b.textContent)).toContain("Open");
+    });
+
+    it("a box from before pages counts none, so there is no Pages chip to press (it would be refused)", async () => {
+      await open(tab());
+      expect(chipsOf("Type").some((c) => c.startsWith("Pages"))).toBe(false);
     });
   });
 });

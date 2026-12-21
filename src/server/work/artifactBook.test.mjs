@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openFixture, input } from "./artifactFixture.mjs";
-import { KINDS, RETENTION_MS, ArtifactError } from "./artifactBook.mjs";
+import { KINDS, RETENTION_MS, ArtifactError, createArtifactBook } from "./artifactBook.mjs";
 
 const T0 = 1_800_000_000_000;
 const DAY = 24 * 3600 * 1000;
@@ -213,11 +213,11 @@ test("A2.6 filters combine any-of within a group and and-across groups; chip cou
     const both = fx.book.all({ projects: ["envie", "ronda"], kinds: ["file", "link"] });
     assert.deepEqual(titleSet(both), [...Array(3).fill("envie/file"), ...Array(2).fill("envie/link"), ...Array(4).fill("ronda/file")].sort());
     assert.deepEqual(both.counts.byProject, { capo: 6, envie: 5, ronda: 4 }, "per project, for the current kind filter (all projects shown)");
-    assert.deepEqual(both.counts.byKind, { text: 1, link: 2, file: 7, report: 2 }, "per kind, for the current project filter");
+    assert.deepEqual(both.counts.byKind, { text: 1, link: 2, file: 7, report: 2, page: 0 }, "per kind, for the current project filter");
     const kindsOnly = fx.book.all({ kinds: ["report"] });
     assert.deepEqual(titleSet(kindsOnly), ["ronda/report", "ronda/report"]);
     assert.deepEqual(kindsOnly.counts.byProject, { capo: 0, envie: 0, ronda: 2 });
-    assert.deepEqual(kindsOnly.counts.byKind, { text: 1, link: 7, file: 8, report: 2 }, "no project filter: every project counts");
+    assert.deepEqual(kindsOnly.counts.byKind, { text: 1, link: 7, file: 8, report: 2, page: 0 }, "no project filter: every project counts");
     const none = fx.book.all({ projects: ["envie"], kinds: ["report"] });
     assert.deepEqual(none.rows, []);
     assert.equal(fx.book.all({ limit: 100 }).rows.length, 18, "the old row is outside the window");
@@ -340,7 +340,7 @@ test("the row names its item number and the action its kind implies", () => {
   try {
     const itemId = fx.addItem({ number: 42 });
     const rows = KINDS.map((kind) => fx.book.record(input({ kind, itemId })).row);
-    assert.deepEqual(rows.map((r) => r.action), ["copy", "open", "download", "read"]);
+    assert.deepEqual(rows.map((r) => r.action), ["copy", "open", "download", "read", "open"]);
     assert.ok(rows.every((r) => r.number === 42 && r.itemId === itemId));
   } finally { fx.close(); }
 });
@@ -402,5 +402,116 @@ test("seenBySourceKey sets the artifact recorded under that key seen, once; a ke
     assert.equal(fx.book.ready({ project: "envie" }).counts.total, 0);
     assert.equal(fx.book.seenBySourceKey("routine-run:r1:1"), true);
     assert.deepEqual(told, [made.id], "the producer is told once");
+  } finally { fx.close(); }
+});
+
+// ---- pages (HTML artifacts, step 1) --------------------------------------------------------------------------------------------------------------------
+const pagePayload = (n, feedback = []) => ({ pageId: `${n}`.repeat(64), feedback });
+const pageInput = (n, over = {}) => input({ kind: "page", source: "deliver", versionKey: "deliver:envie:page:mock", sourceKey: `deliver:s:m${n}:c${n}`, title: "Mock", payload: pagePayload(n), createdAt: T0 + n * 1000, ...over });
+
+test("a page is a kind of its own: `page` is a Pages chip with its own count, and its action is Open", () => {
+  const fx = openFixture({ now: () => T0 + 10_000 });
+  try {
+    assert.ok(KINDS.includes("page"));
+    const row = fx.book.record(pageInput(1)).row;
+    assert.deepEqual([row.kind, row.action], ["page", "open"]);
+    assert.equal(fx.book.all({ kinds: ["page"] }).rows.length, 1);
+    assert.equal(fx.book.all({}).counts.byKind.page, 1);
+    assert.deepEqual(fx.book.all({ kinds: ["report"] }).rows, []);
+  } finally { fx.close(); }
+});
+
+test("get on a page answers its frame address, its version number, all its versions newest first (the older ones stay readable) and its marked feedback spots; the file's presence says whether it is available", async () => {
+  const fx = openFixture({ now: () => T0 + 10_000 });
+  try {
+    const present = new Set(["1".repeat(64), "2".repeat(64), "3".repeat(64)]);
+    const book = createArtifactBook({ handle: fx.handle, now: () => T0 + 10_000, warn: () => {}, pageUrl: (id) => `https://box.test/artifact-pages/${id}`, hasPage: async (id) => present.has(id) });
+    const v1 = book.record(pageInput(1)).row, v2 = book.record(pageInput(2, { payload: pagePayload(2, [{ id: "headline", ask: "ok?" }]) })).row, v3 = book.record(pageInput(3)).row;
+    assert.deepEqual(book.all({ kinds: ["page"] }).rows.map((r) => r.id), [v3.id], "the list shows the newest version only");
+    const got = await book.get({ id: v2.id });
+    assert.equal(got.availability, "available");
+    assert.equal(got.page.url, `https://box.test/artifact-pages/${"2".repeat(64)}`);
+    assert.equal(got.page.version, 2);
+    assert.equal(got.page.latestId, v3.id);
+    assert.deepEqual(got.page.versions.map((v) => [v.id, v.version]), [[v3.id, 3], [v2.id, 2], [v1.id, 1]]);
+    assert.deepEqual(got.page.feedback, [{ id: "headline", ask: "ok?" }]);
+    assert.equal(got.body, undefined, "no body: a page is shown by its address");
+    assert.ok(!JSON.stringify(got).includes("pageId"), "the id is only inside the address");
+    present.delete("2".repeat(64));
+    assert.equal((await book.get({ id: v2.id })).availability, "missing");
+  } finally { fx.close(); }
+});
+
+/** A fixture and a book over it whose pages have no address (the box has none published) and whose files are all there. */
+const pageBookWithoutAddress = () => {
+  const fx = openFixture({ now: () => T0 + 10_000 });
+  return { fx, book: createArtifactBook({ handle: fx.handle, now: () => T0 + 10_000, warn: () => {}, pageUrl: () => null, hasPage: async () => true }) };
+};
+
+test("a page's lineage is the same for every version of it and different for any other page (the app keeps an unsent note under it)", async () => {
+  const { fx, book } = pageBookWithoutAddress();
+  try {
+    const [a1, a2] = [book.record(pageInput(1)).row, book.record(pageInput(2)).row];
+    const other = book.record(pageInput(3, { versionKey: "deliver:envie:page:other", title: "Other" })).row;
+    const sameTitleElsewhere = book.record(pageInput(4, { versionKey: "deliver:ronda:page:mock" })).row;
+    const lin = async (r) => (await book.get({ id: r.id })).page.lineage;
+    assert.equal(await lin(a1), await lin(a2));
+    assert.match(await lin(a1), /^[0-9a-f]{24}$/);
+    assert.notEqual(await lin(a1), await lin(other));
+    assert.notEqual(await lin(a1), await lin(sameTitleElsewhere), "the same title in another project or task is another page");
+  } finally { fx.close(); }
+});
+
+test("two pages of different titles are two version lines; a page whose box has no address has url null", async () => {
+  const { fx, book } = pageBookWithoutAddress();
+  try {
+    const a = book.record(pageInput(1)).row, b = book.record(pageInput(2, { versionKey: "deliver:envie:page:other", title: "Other" })).row;
+    assert.deepEqual((await book.get({ id: a.id })).page.versions.map((v) => v.id), [a.id]);
+    assert.equal((await book.get({ id: b.id })).page.url, null);
+  } finally { fx.close(); }
+});
+
+test("pageIdOf gives the box the store id of a page, and refuses any other kind", () => {
+  const fx = openFixture();
+  try {
+    const page = fx.book.record(pageInput(1)).row, file = fx.book.record(input()).row;
+    assert.deepEqual(fx.book.pageIdOf(page.id), { pageId: "1".repeat(64), title: "Mock", made: { project: "envie", itemId: null, requestId: null, jobId: null, sessionId: null, agent: null, agentName: null, model: null } });
+    assert.throws(() => fx.book.pageIdOf(file.id), /not a page/);
+    assert.throws(() => fx.book.pageIdOf("art_00000000-0000-0000-0000-000000000000"), (e) => e instanceof ArtifactError && e.rpcStatus === 404);
+    assert.equal(fx.book.rowOf(page.id).kind, "page");
+  } finally { fx.close(); }
+});
+
+test("retention removes a pruned page's stored file with its row", async () => {
+  const c = clock(); const removed = [];
+  const fx = openFixture({ now: c.now });
+  try {
+    const book = createArtifactBook({ handle: fx.handle, now: c.now, warn: () => {}, removePage: (id) => { removed.push(id); } });
+    book.record(pageInput(1, { createdAt: T0 - RETENTION_MS - DAY, forUser: false }));
+    book.record(pageInput(2, { versionKey: "x", createdAt: T0 - DAY }));
+    assert.equal(await book.prune(), 1);
+    assert.deepEqual(removed, ["1".repeat(64)]);
+  } finally { fx.close(); }
+});
+
+test("version 201 is v201, not v200: a page with more versions than the list cap keeps absolute numbers, lists the NEWEST 200 and names the real latest", async () => {
+  const fx = openFixture({ now: () => T0 + 1_000_000 });
+  try {
+    const book = createArtifactBook({ handle: fx.handle, now: () => T0 + 1_000_000, warn: () => {}, pageUrl: (id) => `https://box.test/artifact-pages/${id}`, hasPage: async () => true });
+    const ids = [];
+    for (let n = 1; n <= 201; n++) ids.push(book.record(pageInput(n, { sourceKey: `deliver:s:m${n}:c${n}`, payload: { pageId: n.toString(16).padStart(64, "0"), feedback: [] }, createdAt: T0 + n * 1000, jobId: `job_${n}` })).row.id);
+    const latest = await book.get({ id: ids[200] });
+    assert.equal(latest.page.version, 201);
+    assert.equal(latest.page.latestId, ids[200]);
+    assert.equal(latest.page.versions.length, 200);
+    assert.deepEqual([latest.page.versions[0].version, latest.page.versions[0].id], [201, ids[200]]);
+    assert.deepEqual([latest.page.versions.at(-1).version, latest.page.versions.at(-1).id], [2, ids[1]], "the oldest version is the one that falls off, not the newest");
+    const middle = await book.get({ id: ids[99] });
+    assert.equal(middle.page.version, 100);
+    assert.equal(middle.page.latestId, ids[200], "an old version still names the real latest, whose producer gets the feedback");
+    const oldest = await book.get({ id: ids[0] });
+    assert.equal(oldest.page.version, 1, "a version past the listed window still has its own number");
+    assert.equal(oldest.page.latestId, ids[200]);
+    assert.equal(book.rowOf(oldest.page.latestId).jobId, "job_201");
   } finally { fx.close(); }
 });

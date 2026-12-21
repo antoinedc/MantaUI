@@ -5,11 +5,12 @@ import { formatBytes } from "../../shared/formatBytes.mjs";
 import { saveToDownloads } from "../downloadFeedback";
 import { nowMs } from "../clock";
 import { errText } from "../agents/agentsView";
+import { openArtifactPage } from "./pagePanelStore";
 import { canOpenRoutineReport, openRoutineReport, routineReportOf, type RoutineReportRef } from "./routineReportStore";
 
 /** What the row's primary button says, from the box's `action`. */
 export const ACTION_LABEL: Record<ArtifactRow["action"], string> = { copy: "Copy", open: "Open", download: "Download", read: "Read" };
-export const KIND_LABEL: Record<ArtifactRow["kind"], string> = { text: "Text to paste", link: "Link", file: "File", report: "Report" };
+export const KIND_LABEL: Record<ArtifactRow["kind"], string> = { text: "Text to paste", link: "Link", file: "File", report: "Report", page: "Page" };
 
 const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "numeric" });
@@ -26,7 +27,7 @@ export function artifactSub(row: Pick<ArtifactRow, "agent" | "agentName" | "crea
   return [who && model ? `${who} with ${model}` : who, whenText(row.createdAt, now)].filter(Boolean).join(" ");
 }
 
-const NOUN: Record<ArtifactRow["kind"], string> = { text: "The text", link: "This link", file: "This file", report: "The report" };
+const NOUN: Record<ArtifactRow["kind"], string> = { text: "The text", link: "This link", file: "This file", report: "The report", page: "The page" };
 
 /** A link or a file whose time is up: the sentence that says so, the same one its action would fail with. null for everything else (a text or report has no expiry). */
 export function expiredNote(row: Pick<ArtifactRow, "kind" | "expiresAt">, now: number): string | null {
@@ -63,6 +64,11 @@ export async function perform(row: ArtifactRow): Promise<Performed> {
       return { note: "Copied to the clipboard." };
     }
     case "open": {
+      // a page opens in Manta (the page panel, expanded), never in a browser; the panel itself says when the page can't be shown
+      if (row.kind === "page") {
+        openArtifactPage(row);
+        return { note: "" };
+      }
       if (!row.url) throw new Error("This link has no address.");
       const gone = expiredNote(row, nowMs());
       if (gone) throw new Error(gone);
