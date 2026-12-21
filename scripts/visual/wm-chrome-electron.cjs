@@ -216,15 +216,16 @@ async function glassFade(ctx, scheme, name, page, tag) {
   const bandOf = async () => { const b = await bar(); return { x: Math.floor(b.x), y: Math.floor(b.y), width: Math.floor(b.width) - 14, height: Math.ceil(b.height) + 60 }; };
   const sameAsOff = async () => {
     const region = await bandOf();
+    const diff = (a, b) => { let d = 0; for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) d = Math.max(d, maxDiff(a.at(x, y), b.at(x, y))); return d; };
     const on = await ctx.shot(region);
     await glassClear(ctx, true);
     await sleep(150);
     const off = await ctx.shot(region);
     await glassClear(ctx, false);
     await sleep(150);
-    let d = 0;
-    for (let y = 0; y < on.h; y++) for (let x = 0; x < on.w; x++) d = Math.max(d, maxDiff(on.at(x, y), off.at(x, y)));
-    return d;
+    const on2 = await ctx.shot(region);
+    // the page itself must hold still between the renders (a transcript still settling would differ from itself)
+    return diff(on, on2) > 12 ? 999 : Math.min(diff(on, off), diff(on2, off));
   };
   const diffAtTop = [];
 
@@ -954,13 +955,11 @@ async function nativeClickAt(ctx, x, y) {
 
 /**
  * The empty part of a bar drags the window: a NATIVE press (xdotool; the window is frameless at 0,0) in the top 3 px of the bar, above the tabs, is taken for the window manager and never reaches the page. One
- * probe for the project bar's drag check (`projectBarDrag`) and for the one-bar check, so they cannot drift apart (the drag check used to ask `elementFromPoint` for the bar itself, which the flexing lead covers).
+ * probe for the project bar's drag check (`projectBarDrag`) and for the one-bar check, so they cannot drift apart. Run it LAST in a window: a press taken for a drag leaves the next native click unanswered (on main too: the one-bar check's meter and Explorer clicks, which came after it, failed there) (the drag check used to ask `elementFromPoint` for the bar itself, which the flexing lead covers).
  */
 async function nativeEmptyBarProbe(ctx, tag, barSel) {
   const g = await ctx.js(`(() => { const bar = document.querySelector(${JSON.stringify(barSel)}), b = bar.getBoundingClientRect(), tabs = [...bar.querySelectorAll("nav button")].map((e) => e.getBoundingClientRect()); return { top: b.top, x: tabs.length ? (tabs[0].left + tabs[tabs.length - 1].right) / 2 : (b.left + b.right) / 2 }; })()`);
   const down = await nativeClickAt(ctx, g.x, g.top + 3);
-  // a press the window manager takes for a drag leaves the next native click unanswered (no window manager: the same): one click on the sidebar's empty part lets go of it
-  await nativeClickAt(ctx, 128, 700);
   check(`${tag}: the window still drags from the empty part of the bar (a press in its top 3 px, above the tabs, never reaches the page)`, down.length === 0, JSON.stringify(down));
   return down;
 }
@@ -969,10 +968,10 @@ async function nativeEmptyBarProbe(ctx, tag, barSel) {
 async function projectBarDrag(scheme) {
   const ctx = await open(scheme, "", { width: 1440, height: 860, frameless: true });
   await openProject(ctx);
-  await nativeEmptyBarProbe(ctx, `${scheme} project bar`, PROJECT_BAR);
   const tab = await ctx.js(`(() => { const b = [...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((e) => /Artifacts/.test(e.textContent)).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
   const press = await nativeClickAt(ctx, tab.x, tab.y);
   check(`${scheme} project bar: a native press on a tab reaches the page (a control is no-drag)`, press.length === 1 && /Artifacts/.test(press[0].label), JSON.stringify(press));
+  await nativeEmptyBarProbe(ctx, `${scheme} project bar`, PROJECT_BAR);
   ctx.win.destroy();
 }
 
@@ -1042,8 +1041,7 @@ async function oneBarConversation(scheme, width) {
   const itemClick = await nativeClickAt(ctx, mi.x + mi.width / 2, mi.y + mi.height / 2);
   check(`${tag}: a native click on a menu item reaches it and closes the menu`, itemClick.length === 1 && /Chat/.test(itemClick[0].label) && (await ctx.js(`!document.querySelector('[role="menu"]')`)), JSON.stringify(itemClick));
 
-  // ---- the empty part of the bar drags: a press there never reaches the page; a press on a tab does
-  await nativeEmptyBarProbe(ctx, tag, PROJECT_BAR);
+  // ---- a press on the meter reaches the page (the empty part of the bar, which drags, is probed last: see nativeEmptyBarProbe)
   const ctxPress = await nativeClickAt(ctx, (g.pill.x + g.pill.right) / 2, (g.pill.top + g.pill.bottom) / 2);
   check(`${tag}: a native click on the context meter opens its popover`, ctxPress.length === 1 && (await ctx.js(`!!document.querySelector('.manta-ctx-popover, [aria-label="Context usage"]')`)), JSON.stringify(ctxPress));
   await ctx.js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
@@ -1069,6 +1067,7 @@ async function oneBarConversation(scheme, width) {
   // put the layout back for the checks below: ⌘E closes the Explorer again
   await cmdE();
   await sleep(600);
+  await nativeEmptyBarProbe(ctx, tag, PROJECT_BAR);
 
   // ---- transcript under the bar: it starts at the bar's bottom edge, nothing behind the bar when scrolled, nothing under the fade at the top
   await ctx.js(`(() => { const t = [...document.querySelectorAll(".manta-transcript")].find((e) => e.getBoundingClientRect().height > 0); document.querySelectorAll("[data-chrome-bar], [data-chrome-scroll]").forEach((e) => { e.removeAttribute("data-chrome-bar"); e.removeAttribute("data-chrome-scroll"); }); document.querySelector('[data-testid="wm-project-bar"]').setAttribute("data-chrome-bar", "1"); t.setAttribute("data-chrome-scroll", "1"); })()`);
