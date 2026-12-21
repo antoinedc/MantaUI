@@ -3452,7 +3452,8 @@ const artifactWork = createArtifactWork({
     const job = newestDelegateRecordFor((await delegateEngine.loadRecordsStrict()) ?? [], sessionID);
     return job ? researchLibrary.latestSaved(delegateRootJobOf(job)) : null;
   },
-  researchLookup: (a) => researchLibrary.lookup(a),
+  researchEntry: (a) => researchLibrary.byId(a),
+  researchUsers: (a) => agentsEngine.entryUsers(a),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
   // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
   onArtifactRecorded: (recorded) => {

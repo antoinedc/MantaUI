@@ -37,14 +37,15 @@ const httpUrl = (u) => {
 };
 
 /**
- * The Read panel's block for a stored link: the entry as the library has it now.
- * `lookup({ project, refs })` is the library's own (`[{ ref, entry|null }]`, the entry in its `find` shape). The entry is found by its id, else by its topic.
- * `{ state: "ok", … }`, `{ state: "missing", topic }` (the library no longer has it) or `{ state: "unavailable", topic }` (the library couldn't be read: logged, and said in the panel).
+ * The Read panel's block for a stored link: the entry as the library has it now, found by its id EXACTLY. An entry saved again under the same topic is a new entry with a new id (and may be another task's,
+ * another agent's or another scope's), so a replaced or removed entry is `missing`, never shown as the topic's replacement.
+ * `entryById({ project, id })` is the library's own (the entry in its `find` shape, or null); `usersOf({ id, exceptSlug })` the names of the agents, other than the one that saved it, whose applied changes rest on that exact entry.
+ * `{ state: "ok", …, usedBy }` (`usedByError: true` when who uses it couldn't be read), `{ state: "missing", topic }`, or `{ state: "unavailable", topic }` (the library couldn't be read: logged, and said in the panel).
  */
-export async function researchBlock(link, { lookup, warn = console.warn }) {
+export async function researchBlock(link, { entryById, usersOf, warn = console.warn }) {
   let found;
   try {
-    found = (await lookup({ project: link.project, refs: [link.id, link.topic] })).find((r) => r?.entry)?.entry ?? null;
+    found = await entryById({ project: link.project, id: link.id });
   } catch (e) {
     warn("[artifacts] couldn't read the research library entry of a report:", e?.message ?? e);
     return { state: "unavailable", topic: link.topic };
@@ -52,10 +53,18 @@ export async function researchBlock(link, { lookup, warn = console.warn }) {
   if (!found) return { state: "missing", topic: link.topic };
   const all = Array.isArray(found.findings) ? found.findings : [];
   const open = all.filter((f) => f && f.private !== true);
+  let who = {};
+  try {
+    who = { usedBy: await usersOf({ id: found.id, exceptSlug: found.checkedBy || null }) };
+  } catch (e) {
+    warn("[artifacts] couldn't read which agents use a research library entry:", e?.message ?? e);
+    who = { usedBy: [], usedByError: true };
+  }
   return {
     state: "ok", id: found.id, topic: found.topic, scope: found.scope, status: found.status === "stale" ? "stale" : "fresh", thin: found.thin === true,
     ageDays: found.ageDays, checkedAt: found.checkedAt, checkedBy: found.checkedBy || null, sourceCount: found.sourceCount,
     findings: open.map((f) => ({ claim: f.claim, quote: f.quote ?? null, url: typeof f.url === "string" ? httpUrl(f.url) : null, date: f.date, ...(f.publisher ? { publisher: f.publisher } : {}) })),
     privateFindings: all.length - open.length,
+    ...who,
   };
 }

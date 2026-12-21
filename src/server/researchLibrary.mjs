@@ -534,6 +534,17 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
   }
 
   /**
+   * ONE entry by its id, exactly, as the project can see it (the find wire shape), or null when the library no longer has that entry: an entry saved again
+   * under the same topic is a NEW entry with a new id, so the old id answers null, never the replacement (which may be another task's, another agent's or another scope's).
+   * An unreadable library THROWS (never "missing").
+   */
+  async function byId({ project, id }) {
+    if (typeof id !== "string" || !id) return null;
+    const hit = (await load()).find((e) => e.id === id && visibleTo(e, project));
+    return hit ? wire(hit, now()) : null;
+  }
+
+  /**
    * The profile's library line: how many entries the library holds and how many `agent` (a slug) saved. The library is box-wide, so the
    * total counts every scope. An unreadable library THROWS (never "0 entries").
    */
@@ -542,5 +553,5 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
     return { entries: entries.length, savedByAgent: entries.filter((e) => e?.checkedBy === agent).length };
   }
 
-  return { find, save, lookup, usedBy, latestSaved, sweepUsed, stats, file };
+  return { find, save, lookup, byId, usedBy, latestSaved, sweepUsed, stats, file };
 }

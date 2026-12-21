@@ -1509,6 +1509,31 @@ test("profile research (Research tab): each entry lists its public sources — a
   }
 });
 
+test("entryUsers (a report's Research library block): the agents whose applied changes rest on that exact entry id, apart from the agent that saved it; never by topic, discarded changes or deleted agents", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    for (const [slug, name] of [["scout", "Scout"], ["ops", "Ops"], ["seo", "Seo"]]) {
+      await mkdir(join(f.root, slug));
+      await writeFile(join(f.root, slug, "agent.md"), `---\nname: ${name}\ndescription: d.\nisolation: none\n---\n${name}.\n`);
+    }
+    await f.putChanges([
+      change({ id: "d1", slug: "dev", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }), // the saver's own change
+      change({ id: "s1", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "s2", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - 2 * DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "o1", slug: "ops", agentName: "Ops", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "q1", slug: "seo", agentName: "Seo", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_old", topic: "Pricing pages" }] }), // the same topic, an older entry: not this one
+      change({ id: "x1", slug: "ops", agentName: "Ops", state: "discarded", decidedAt: T0 - DAY, basis: [{ id: "rl_9", topic: "Other" }] }),
+      change({ id: "g1", slug: "gone", agentName: "Gone", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+    ]);
+    assert.deepEqual(await f.engine.entryUsers({ id: "rl_1", exceptSlug: "dev" }), ["Ops", "Scout"], "once each, sorted; not the saver, not another entry of the same topic, not a deleted agent");
+    assert.deepEqual(await f.engine.entryUsers({ id: "rl_9", exceptSlug: null }), [], "a discarded change is not a use");
+    assert.deepEqual(await f.engine.entryUsers({ id: "", exceptSlug: null }), []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("task research: the entries the task found or saved, then its proposals' basis, resolved in the task's project; an unknown task is a sentence", async () => {
   const f = await fixture();
   try {

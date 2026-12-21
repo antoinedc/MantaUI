@@ -1,6 +1,6 @@
 // Shared builders for the agent pages' tests: a change record and the click / button helpers every page test repeats.
 
-import { act, type ComponentProps } from "react";
+import { act } from "react";
 import { expect } from "vitest";
 import type { AgentChange } from "../../shared/types";
 import { afterEach, beforeEach, vi, type Mock } from "vitest";
@@ -74,8 +74,8 @@ export function useHarnessLifecycle(): { // eslint-disable-next-line @typescript
 }
 
 /** The agent page mounted and read (two flushes), and the handles its tests use over the harness `h` (a getter: the test reassigns it). */
-export async function mountProfile(slug: string, onBack: () => void, initialTab?: ComponentProps<typeof AgentProfile>["initialTab"]): Promise<Harness> {
-  const h = mount(<AgentProfile slug={slug} initialTab={initialTab} onBack={onBack} />);
+export async function mountProfile(slug: string, onBack: () => void): Promise<Harness> {
+  const h = mount(<AgentProfile slug={slug} onBack={onBack} />);
   await h.flush();
   await h.flush();
   return h;

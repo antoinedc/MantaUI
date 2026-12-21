@@ -176,6 +176,11 @@ function MdAnchor({ href, children }: { node?: unknown } & React.AnchorHTMLAttri
  * `responsive-table`; Chromium before 130, which the desktop's Electron is, doesn't focus a scroller by itself). Chat keeps its tables as they were.
  */
 export const MarkdownTablesFocusable = createContext(false);
+/**
+ * A report read in the Read panel (an agent's words, not the person's own file): an image in it is never an image element. A remote image is a link showing its alt text (the address when it has none), and a relative,
+ * data: or any other image is its alt text alone: the report's author can neither load a picture from an address nor make the panel fetch one.
+ */
+export const MarkdownImagesAsLinks = createContext(false);
 
 function MdTable({ children }: { node?: unknown; children?: React.ReactNode }) {
   const focusable = useContext(MarkdownTablesFocusable);
@@ -207,7 +212,12 @@ function RelativeImage({ src, alt, resolve }: { src: string; alt: string; resolv
 
 function MdImage({ src, alt }: { node?: unknown } & React.ImgHTMLAttributes<HTMLImageElement>) {
   const file = useContext(MdFileContext);
+  const asLinks = useContext(MarkdownImagesAsLinks);
   const url = typeof src === "string" ? src : undefined;
+  if (asLinks) {
+    if (url && /^https?:/i.test(url)) return <ExternalLink href={url}>{alt || url}</ExternalLink>;
+    return <>{alt || "image"}</>;
+  }
   if (!file) return <img src={url} alt={alt ?? ""} className={IMG_CLASS} style={IMG_STYLE} />;
   // The box's files only: an external image is never loaded (CSP blocks it
   // anyway), it is a link showing its alt text.

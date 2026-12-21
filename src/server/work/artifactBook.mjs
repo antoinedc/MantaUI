@@ -87,12 +87,12 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return {}; } };
  *   bodyPath?: (id: string) => string, removeBody?: (id: string) => Promise<void>|void, setTimer?: typeof setTimeout, warn?: (...a) => void,
  *   pageUrl?: (pageId: string) => string|null, hasPage?: (pageId: string) => Promise<boolean>, removePage?: (pageId: string) => Promise<void>|void }} deps
  *   `pageUrl` / `hasPage` / `removePage` are the page store's (pageStore.mjs): the address the frame loads, whether the file is still there, and its removal with a pruned row.
- *   `researchLookup({ project, refs })` is the research library's own read (`[{ ref, entry|null }]`): a report's "Research library" block in `artifacts:get` is the entry as the library has it now (work/researchLink.mjs).
+ *   `researchEntry({ project, id })` is the research library's exact read of one entry (or null) and `researchUsers({ id, exceptSlug })` the names of the agents that use it: a report's "Research library" block in `artifacts:get` is that entry as the library has it now (work/researchLink.mjs).
  *   `handle` is the request store's `trackerHandle()`: the same connection, so a write here and a link there can share a transaction.
  *   `contextOf(id)` is the context text of an artifact for its panel (`artifacts:get`): the engine's stored block, never a model call.
  */
 export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, onRecorded = () => {}, contextOf = null, onSeen = () => {},
-  pageUrl = () => null, hasPage = async () => false, removePage = null, researchLookup = null }) {
+  pageUrl = () => null, hasPage = async () => false, removePage = null, researchEntry = null, researchUsers = null }) {
   let version = 0;
   const cache = { version: -1, entries: new Map() };
   const memo = (key, fn) => {
@@ -406,7 +406,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     if (r.kind === "file") out.file = { sessionId: r.session_id, name: payload.name ?? null, mime: payload.mime ?? null, path: typeof payload.path === "string" ? payload.path : null };
     if (r.kind === "page") out.page = pageOf(r, payload);
     const research = storedResearch(r.kind, payload);
-    if (research && researchLookup) out.research = await researchBlock(research, { lookup: researchLookup, warn });
+    if (research && researchEntry) out.research = await researchBlock(research, { entryById: researchEntry, usersOf: researchUsers ?? (async () => []), warn });
     return out;
   }
 

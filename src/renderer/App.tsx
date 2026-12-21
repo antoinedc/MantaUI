@@ -1658,10 +1658,9 @@ function Shell() {
   // The agent conversation's "Profile" button: same window-CustomEvent convention; the agent's page replaces the chat pane.
   useEffect(() => {
     const handler = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ slug?: string; tab?: string }>).detail;
-      const slug = detail?.slug;
+      const slug = (ev as CustomEvent<{ slug?: string }>).detail?.slug;
       if (!slug) return;
-      setWmView({ page: "agent", slug, ...(detail?.tab === "research" ? { tab: "research" as const } : {}) });
+      setWmView({ page: "agent", slug });
     };
     window.addEventListener("manta-open-agent-profile", handler);
     return () => window.removeEventListener("manta-open-agent-profile", handler);

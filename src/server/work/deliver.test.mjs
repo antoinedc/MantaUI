@@ -20,8 +20,8 @@ const IDS = { sessionID: "ses_a", messageID: "msg_a", callID: "call_a" };
  * A world: a request store with one enrolled chat (`ses_a` in project "envie"), a transcript holding the running `deliver` call with whatever input
  * the test gives it, a folder for files and a folder for bodies.
  */
-function rig({ project = "envie", turn = { byPerson: false, agent: "manta", model: "anthropic/claude-sonnet-5-5" }, over = {}, researchLookup } = {}) {
-  const fx = openFixture({ now: () => T0, ...(researchLookup ? { researchLookup } : {}) });
+function rig({ project = "envie", turn = { byPerson: false, agent: "manta", model: "anthropic/claude-sonnet-5-5" }, over = {}, researchEntry, researchUsers } = {}) {
+  const fx = openFixture({ now: () => T0, ...(researchEntry ? { researchEntry } : {}), ...(researchUsers ? { researchUsers } : {}) });
   const bodies = join(fx.dir, "bodies"); mkdirSync(bodies);
   const work = join(fx.dir, "work"); mkdirSync(work);
   if (project) fx.enroll({ session: IDS.sessionID, project });
@@ -515,14 +515,16 @@ const ENTRY = {
     { index: 2, claim: "A javascript link must not be a link.", url: "javascript:alert(1)", quote: null, date: "2026-12-19", private: false },
   ],
 };
-const library = (over = {}) => async ({ project, refs }) => {
+/** The library's exact read of one entry (`byId`): only the stored entry's own id answers; `gone` is a library that no longer has it; `throws` an unreadable one. */
+const library = (over = {}) => async ({ id }) => {
   if (over.throws) throw new Error("the library file is damaged");
-  return refs.map((ref) => ({ ref, entry: over.gone ? null : (ref === ENTRY.id || ref === ENTRY.topic ? ENTRY : null) }));
+  return !over.gone && id === ENTRY.id ? ENTRY : null;
 };
+const users = (names = []) => async ({ id, exceptSlug }) => (id === ENTRY.id ? names.filter((n) => n.slug !== exceptSlug).map((n) => n.name) : []);
 
 test("a report from a task that saved a research-library entry links to it: the row says how many sources, and Artifacts finds it under Reports", async () => {
   const asked = [];
-  const r = rig({ over: { researchOf: async (a) => { asked.push(a.sessionID); return SAVED; } }, researchLookup: library() });
+  const r = rig({ over: { researchOf: async (a) => { asked.push(a.sessionID); return SAVED; } }, researchEntry: library(), researchUsers: users() });
   try {
     const out = await r.call({ kind: "report", title: "Rendering generated HTML safely in Electron", body: "# Answer\n\nUse a sandboxed iframe." });
     assert.equal(out.status, 200, JSON.stringify(out.body));
@@ -548,14 +550,14 @@ test("a report from a task that saved a research-library entry links to it: the 
 });
 
 test("a delivery from a task that saved nothing, a text, and a link carry no research link", async () => {
-  const r = rig({ over: { researchOf: async () => null }, researchLookup: library() });
+  const r = rig({ over: { researchOf: async () => null }, researchEntry: library(), researchUsers: users() });
   try {
     const rep = await r.call({ kind: "report", title: "No research", body: "Plain." });
     assert.equal(r.rows().find((x) => x.id === rep.body.id).research, undefined);
     assert.equal((await r.fx.book.get({ id: rep.body.id })).research, undefined);
   } finally { r.close(); }
   let asked = 0;
-  const t = rig({ over: { researchOf: async () => { asked++; return SAVED; } }, researchLookup: library() });
+  const t = rig({ over: { researchOf: async () => { asked++; return SAVED; } }, researchEntry: library(), researchUsers: users() });
   try {
     const out = await t.call(text());
     assert.equal(t.rows().find((x) => x.id === out.body.id).research, undefined, "a text to paste is not a research result");
@@ -564,7 +566,7 @@ test("a delivery from a task that saved nothing, a text, and a link carry no res
 });
 
 test("a page delivered by a task that saved an entry is marked the same way", async () => {
-  const r = rig({ over: { researchOf: async () => SAVED }, researchLookup: library() });
+  const r = rig({ over: { researchOf: async () => SAVED }, researchEntry: library(), researchUsers: users() });
   try {
     writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
     const out = await r.call(page());
@@ -575,14 +577,14 @@ test("a page delivered by a task that saved an entry is marked the same way", as
 });
 
 test("when the entry was replaced or deleted the panel says it is no longer in the library; when the library can't be read it says that, and the report still opens", async () => {
-  const gone = rig({ over: { researchOf: async () => SAVED }, researchLookup: library({ gone: true }) });
+  const gone = rig({ over: { researchOf: async () => SAVED }, researchEntry: library({ gone: true }), researchUsers: users() });
   try {
     const out = await gone.call({ kind: "report", title: "R", body: "Body text." });
     const got = await gone.fx.book.get({ id: out.body.id });
     assert.deepEqual(got.research, { state: "missing", topic: SAVED.topic });
     assert.equal(got.row.id, out.body.id);
   } finally { gone.close(); }
-  const broken = rig({ over: { researchOf: async () => SAVED }, researchLookup: library({ throws: true }) });
+  const broken = rig({ over: { researchOf: async () => SAVED }, researchEntry: library({ throws: true }), researchUsers: users() });
   try {
     const out = await broken.call({ kind: "report", title: "R", body: "Body text." });
     const got = await broken.fx.book.get({ id: out.body.id });
@@ -595,11 +597,44 @@ test("when the box can't tell what the task saved the report is still delivered,
   const warned = [];
   const spy = console.warn;
   console.warn = (...a) => warned.push(a.join(" "));
-  const r = rig({ over: { researchOf: async () => { throw new Error("the library file is damaged"); } }, researchLookup: library() });
+  const r = rig({ over: { researchOf: async () => { throw new Error("the library file is damaged"); } }, researchEntry: library(), researchUsers: users() });
   try {
     const out = await r.call({ kind: "report", title: "R", body: "Body text." });
     assert.equal(out.status, 200, JSON.stringify(out.body));
     assert.equal(r.rows()[0].research, undefined);
     assert.ok(warned.some((w) => /research library/i.test(w) && /damaged/.test(w)), warned.join("\n"));
   } finally { console.warn = spy; r.close(); }
+});
+
+test("the block is the stored entry's own id and nothing else: an entry saved again under the same topic (another agent's, another scope's) never takes its place, the panel says it is no longer in the library", async () => {
+  const REPLACEMENT = { ...ENTRY, id: "rl_bbbbbbbbbbbb", scope: "project", checkedBy: "dev", findings: [{ index: 0, claim: "Dev's replacement finding", url: "https://dev.example/x", quote: null, date: "2026-12-20", private: false }] };
+  const asked = [];
+  // a library that has the topic twice, under other ids (a project entry by dev, a global entry by seo), and not the stored one
+  const entryById = async (a) => { asked.push(a); return [REPLACEMENT, { ...ENTRY, id: "rl_cccccccccccc", checkedBy: "seo" }].find((e) => e.id === a.id) ?? null; };
+  const r = rig({ over: { researchOf: async () => ({ ...SAVED, project: "envie" }) }, researchEntry: entryById, researchUsers: users() });
+  try {
+    const out = await r.call({ kind: "report", title: "SEO report", body: "Body text." });
+    const got = await r.fx.book.get({ id: out.body.id });
+    assert.deepEqual(got.research, { state: "missing", topic: SAVED.topic });
+    assert.ok(!JSON.stringify(got).includes("Dev's replacement finding"));
+    assert.deepEqual(asked, [{ project: "envie", id: SAVED.id }], "the box asked for that id, in the project the entry was saved in, and nothing by topic");
+  } finally { r.close(); }
+});
+
+test("the block tells the agent that saved the entry apart from the agents that use it: the saver is checkedBy, usedBy never lists it; who uses it unreadable is said, not left out", async () => {
+  const names = [{ slug: "tech-lead", name: "Tech lead" }, { slug: "dev", name: "Dev" }, { slug: "reviewer", name: "Reviewer" }];
+  const r = rig({ over: { researchOf: async () => SAVED }, researchEntry: library(), researchUsers: users(names) });
+  try {
+    const out = await r.call({ kind: "report", title: "R", body: "Body text." });
+    const got = (await r.fx.book.get({ id: out.body.id })).research;
+    assert.equal(got.checkedBy, "tech-lead");
+    assert.deepEqual(got.usedBy, ["Dev", "Reviewer"]);
+    assert.equal(got.usedByError, undefined);
+  } finally { r.close(); }
+  const broken = rig({ over: { researchOf: async () => SAVED }, researchEntry: library(), researchUsers: async () => { throw new Error("the changes file is damaged"); } });
+  try {
+    const out = await broken.call({ kind: "report", title: "R", body: "Body text." });
+    const got = (await broken.fx.book.get({ id: out.body.id })).research;
+    assert.deepEqual([got.state, got.usedBy, got.usedByError, got.topic], ["ok", [], true, ENTRY.topic], "the entry still shows");
+  } finally { broken.close(); }
 });

@@ -16,9 +16,9 @@ export function ageText(ageDays: number): string {
   return ageDays <= 0 ? "today" : `${plural(ageDays, "day", "days")} old`;
 }
 
-/** The entry's line: "6 sources · 2 days old · checked by @tech-lead". */
+/** The entry's line: "6 sources · 2 days old · saved by @tech-lead". */
 export function entryMeta(e: Pick<Ok, "sourceCount" | "ageDays" | "checkedBy">): string {
-  return [plural(e.sourceCount, "source", "sources"), ageText(e.ageDays), e.checkedBy ? `checked by @${e.checkedBy}` : ""].filter(Boolean).join(" · ");
+  return [plural(e.sourceCount, "source", "sources"), ageText(e.ageDays), e.checkedBy ? `saved by @${e.checkedBy}` : ""].filter(Boolean).join(" · ");
 }
 
 const monthYear = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric", timeZone: "UTC" });

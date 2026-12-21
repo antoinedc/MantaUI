@@ -1,5 +1,5 @@
 // The "Research library" block of a research report's Read panel (HTML artifacts step 3; mockup `research.html`): the findings the task saved, each with the quote the box checked and its source link, then
-// the entry itself (topic, fresh / stale / thin, age) and a way to the agent's Research tab, where library entries live today. The entry is read live by the box when the panel opens.
+// the entry itself (topic, fresh / stale / thin, age, who saved it and, apart, which agents use it). The entry is read live by the box when the panel opens.
 
 import { BookOpen } from "lucide-react";
 import type { ArtifactResearch } from "../../shared/workTypes";
@@ -7,7 +7,7 @@ import { ExternalLink } from "../Linkified";
 import { entryMeta, findingSource, siteOf } from "./researchView";
 import { Pill } from "./StatusPill";
 
-export function ResearchLibraryBlock({ research, onOpenEntry }: { research: ArtifactResearch; onOpenEntry: (agent: string) => void }) {
+export function ResearchLibraryBlock({ research }: { research: ArtifactResearch }) {
   if (research.state !== "ok") {
     return (
       <section className="wm-rlib" data-testid="research-block" aria-label="Research library">
@@ -22,7 +22,6 @@ export function ResearchLibraryBlock({ research, onOpenEntry }: { research: Arti
       </section>
     );
   }
-  const agent = research.checkedBy;
   return (
     <section className="wm-rlib" data-testid="research-block" aria-label="Research library">
       {(research.findings.length > 0 || research.privateFindings > 0) && (
@@ -66,12 +65,18 @@ export function ResearchLibraryBlock({ research, onOpenEntry }: { research: Arti
             {research.thin && <Pill tone="wait" label={`Thin: ${research.sourceCount === 1 ? "1 source" : `${research.sourceCount} sources`}`} />}
             <span>{entryMeta(research)}</span>
           </div>
+          {research.usedByError ? (
+            <div className="wm-rlib-used wm-err" role="alert">
+              Couldn’t read which agents use it.
+            </div>
+          ) : (
+            (research.usedBy?.length ?? 0) > 0 && (
+              <div className="wm-rlib-used" data-testid="research-used-by">
+                Used by {research.usedBy!.join(", ")}
+              </div>
+            )
+          )}
         </div>
-        {agent && (
-          <button type="button" className="wm-btn wm-rlib-open" onClick={() => onOpenEntry(agent)}>
-            Open entry
-          </button>
-        )}
       </div>
     </section>
   );

@@ -211,7 +211,7 @@ export type ArtifactPage = {
 /**
  * The "Research library" block of a research report: the entry its task saved, as the library has it NOW. `ok`: the entry (`status` fresh / stale by its shelf life, `thin` when it rests on too few independent
  * sources; `findings` are the public ones with the quote the box checked against the fetched page and an http(s) link; `privateFindings` counts the ones that rest on a private source, never listed;
- * `checkedBy` is the agent that saved it, whose Research tab is where entries live). `missing`: the library no longer has it. `unavailable`: the library couldn't be read.
+ * `checkedBy` is the agent that saved it). `missing`: the library no longer has that exact entry (an entry saved again under the same topic is another entry).  `unavailable`: the library couldn't be read.
  */
 export type ArtifactResearch =
   | {
@@ -227,6 +227,9 @@ export type ArtifactResearch =
       sourceCount: number;
       findings: Array<{ claim: string; quote: string | null; url: string | null; date: string; publisher?: string }>;
       privateFindings: number;
+      /** The agents (by name, sorted) whose applied changes rest on this exact entry, other than `checkedBy`, the one that saved it. `usedByError`: the box couldn't read who uses it. Absent on a box that predates it. */
+      usedBy?: string[];
+      usedByError?: boolean;
     }
   | { state: "missing" | "unavailable"; topic: string };
 

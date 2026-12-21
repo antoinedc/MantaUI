@@ -142,7 +142,7 @@ const RESEARCH_SEEDS: ArtifactSeed[] = WM_RESEARCH
         "Raw HTML in a report stays text: <script>alert(1)</script>",
       ].join("\n"),
       library: {
-        state: "ok", id: "rl_demo1", topic: "Rendering generated HTML safely in Electron", scope: "global", status: "fresh", thin: false, ageDays: 2, checkedAt: "2026-12-19", checkedBy: "tech-lead", sourceCount: 6, privateFindings: 1,
+        state: "ok", id: "rl_demo1", topic: "Rendering generated HTML safely in Electron", scope: "global", status: "fresh", thin: false, ageDays: 2, checkedAt: "2026-12-19", checkedBy: "tech-lead", sourceCount: 6, privateFindings: 1, usedBy: ["Dev", "Reviewer"],
         findings: [
           { claim: "Claude runs each artifact in a sandboxed iframe on its own origin, with a strict CSP.", quote: "We use iFrame sandboxes with full-site process isolation… We also use strict Content Security Policies (CSPs) to enforce limited and controlled network access.", url: "https://newsletter.pragmaticengineer.com/p/how-anthropic-built-artifacts", date: "2024-08-01", publisher: "The Pragmatic Engineer" },
           { claim: "Open WebUI recommends blocking all outbound requests from previews.", quote: "…blocking all fetch/XMLHttpRequest/WebSocket traffic, useful when you do not want a model to be able to exfiltrate session data through a generated preview.", url: "https://docs.openwebui.com/getting-started/advanced-topics/hardening/", date: "2026-06-01", publisher: "Open WebUI docs" },

@@ -85,7 +85,8 @@
 .wm-rlib-f blockquote { margin: 0 0 6px; padding: 2px 0 2px 12px; border-left: 3px solid var(--line2); color: var(--tx2); font-size: 13.5px; }
 .wm-rlib-src { margin: 0; font-size: 12px; color: var(--tx3); }
 .wm-rlib-note { margin: 8px 0 0; font-size: 12.5px; color: var(--tx3); }
-.wm-rlib-card { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center; margin-top: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--sunk); }
+.wm-rlib-card { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; align-items: center; margin-top: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--sunk); }
 .wm-rlib-ico { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--card); color: var(--tx2); }
 .wm-rlib-topic { font-weight: 600; overflow-wrap: anywhere; }
 .wm-rlib-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 12.5px; color: var(--tx3); }
+.wm-rlib-used { margin-top: 4px; font-size: 12.5px; color: var(--tx3); }

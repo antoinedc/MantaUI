@@ -123,14 +123,55 @@ describe("research artifacts", () => {
     expect(findings[1].querySelector("a")).toBeNull();
     const entry = block.querySelector('[data-testid="research-entry"]')!;
     expect(entry.querySelector(".wm-rlib-topic")!.textContent).toBe("Rendering generated HTML safely");
-    expect(entry.querySelector(".wm-rlib-meta")!.textContent).toBe("Fresh6 sources · 2 days old · checked by @tech-lead");
+    expect(entry.querySelector(".wm-rlib-meta")!.textContent).toBe("Fresh6 sources · 2 days old · saved by @tech-lead");
     expect(block.textContent).toContain("1 finding rests on a private source and isn’t listed.");
+    expect(block.querySelector('[data-testid="research-used-by"]')).toBeNull();
+    expect([...block.querySelectorAll("button")].map((b) => b.textContent)).toEqual([]);
+  });
+
+  it("the card names who saved the entry and, apart, the agents that use it; who uses it unreadable is said", async () => {
+    await mountRow(REPORT, { research: { ...ENTRY, usedBy: ["Dev", "Reviewer"] } });
+    await press(readBtn());
+    const card = read().querySelector('[data-testid="research-entry"]')!;
+    expect(card.querySelector(".wm-rlib-meta")!.textContent).toContain("saved by @tech-lead");
+    expect(card.querySelector(".wm-rlib-meta")!.textContent).not.toContain("Dev");
+    expect(card.querySelector('[data-testid="research-used-by"]')!.textContent).toBe("Used by Dev, Reviewer");
+    h!.unmount();
+    closeArtifactRead();
+    await mountRow(REPORT, { research: { ...ENTRY, usedBy: [], usedByError: true } });
+    await press(readBtn());
+    expect(read().querySelector('[data-testid="research-entry"] [role="alert"]')!.textContent).toBe("Couldn’t read which agents use it.");
+  });
+
+  it("an image in a report is never an image element: a remote one is a link showing its alt text, a relative or data: one is its alt text alone", async () => {
+    const md = [
+      "![remote chart](https://example.com/chart.png)",
+      "",
+      "![](https://example.com/noalt.png)",
+      "",
+      "![local shot](./shots/a.png)",
+      "",
+      "![inline dot](data:image/png;base64,iVBORw0KGgo=)",
+      "",
+      "![](./noalt-local.png)",
+    ].join("\n");
+    await mountRow(REPORT, { body: md });
+    await press(readBtn());
+    const body = read().querySelector(".wm-rd")!;
+    expect(body.querySelectorAll("img")).toHaveLength(0);
+    const links = [...body.querySelectorAll<HTMLAnchorElement>("a")];
+    expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([["remote chart", "https://example.com/chart.png"], ["https://example.com/noalt.png", "https://example.com/noalt.png"]]);
+    expect(body.textContent).toContain("local shot");
+    expect(body.textContent).toContain("inline dot");
+    expect(body.textContent).toContain("image");
+    expect(body.innerHTML).not.toContain("a.png\"");
+    expect(body.innerHTML).not.toContain("data:image");
   });
 
   it("a stale and thin entry says so; a report with no research gets no block", async () => {
     await mountRow(REPORT, { research: { ...ENTRY, status: "stale", thin: true, sourceCount: 2, ageDays: 45 } });
     await press(readBtn());
-    expect(read().querySelector(".wm-rlib-meta")!.textContent).toBe("StaleThin: 2 sources2 sources · 45 days old · checked by @tech-lead");
+    expect(read().querySelector(".wm-rlib-meta")!.textContent).toBe("StaleThin: 2 sources2 sources · 45 days old · saved by @tech-lead");
     h!.unmount();
     closeArtifactRead();
     await mountRow(PLAIN);
@@ -147,22 +188,6 @@ describe("research artifacts", () => {
     await mountRow(REPORT, { research: { state: "unavailable", topic: "Rendering generated HTML safely" } });
     await press(readBtn());
     expect(read().querySelector('[data-testid="research-block"] [role="alert"]')!.textContent).toContain("Couldn’t read the research library");
-  });
-
-  it("Open entry closes the panel and opens the saving agent's Research tab", async () => {
-    await mountRow(REPORT, { research: ENTRY });
-    await press(readBtn());
-    const heard = vi.fn();
-    window.addEventListener("manta-open-agent-profile", heard);
-    try {
-      const open = [...read().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Open entry")!;
-      await press(open);
-      expect(heard).toHaveBeenCalledTimes(1);
-      expect((heard.mock.calls[0][0] as CustomEvent).detail).toEqual({ slug: "tech-lead", tab: "research" });
-      expect(read().hasAttribute("open")).toBe(false);
-    } finally {
-      window.removeEventListener("manta-open-agent-profile", heard);
-    }
   });
 
   it("the words: age and the entry's line", () => {

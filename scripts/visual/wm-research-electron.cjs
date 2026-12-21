@@ -65,13 +65,13 @@ app.whenReady().then(async () => {
         strong: body.querySelector('strong')?.textContent,
         scriptEls: body.querySelectorAll('script, img').length, rawText: body.textContent.includes('<script>alert(1)</script>'),
         findings: rl.querySelectorAll('[data-testid="research-finding"]').length, quotes: rl.querySelectorAll('blockquote').length, links: [...rl.querySelectorAll('a')].map((a) => a.getAttribute('href')),
-        entry: rl.querySelector('.wm-rlib-meta')?.textContent, topic: rl.querySelector('.wm-rlib-topic')?.textContent, open: !!rl.querySelector('.wm-rlib-open'),
+        entry: rl.querySelector('.wm-rlib-meta')?.textContent, topic: rl.querySelector('.wm-rlib-topic')?.textContent, used: rl.querySelector('[data-testid="research-used-by"]')?.textContent, buttons: rl.querySelectorAll('button').length,
         pre: getComputedStyle(sb).whiteSpace, pseudo: getComputedStyle(rl, '::before').content, h2Align: getComputedStyle(rl.querySelector('h2')).textAlign, overflowX: sb.scrollWidth > sb.clientWidth + 1, bodyFont: getComputedStyle(body).fontSize,
       };
     })()`);
     check(`${scheme}: the markdown is rendered (a table with 3 headings, bold text), not shown as pre-wrapped source`, facts.table && facts.th === 3 && facts.strong === "iframe sandboxed with scripts only" && facts.pre === "normal", JSON.stringify({ table: facts.table, th: facts.th, strong: facts.strong, pre: facts.pre }));
     check(`${scheme}: raw HTML in the report stays text (no <script> or <img> element, the tag is visible)`, facts.scriptEls === 0 && facts.rawText);
-    check(`${scheme}: the library block has 4 findings, 4 quotes, 3 links, the topic and "Fresh6 sources · 2 days old · checked by @tech-lead"`, facts.findings === 4 && facts.quotes === 4 && facts.links.length === 3 && facts.topic === "Rendering generated HTML safely in Electron" && facts.entry === "Fresh6 sources · 2 days old · checked by @tech-lead" && facts.open, JSON.stringify(facts));
+    check(`${scheme}: the library block has 4 findings, 4 quotes, 3 links, the topic, "Fresh6 sources · 2 days old · saved by @tech-lead" and, apart, "Used by Dev, Reviewer" (no button)`, facts.findings === 4 && facts.quotes === 4 && facts.links.length === 3 && facts.topic === "Rendering generated HTML safely in Electron" && facts.entry === "Fresh6 sources · 2 days old · saved by @tech-lead" && facts.used === "Used by Dev, Reviewer" && facts.buttons === 0, JSON.stringify(facts));
     check(`${scheme}: nothing scrolls sideways`, !facts.overflowX);
     check(`${scheme}: the block's class meets no other rule (no ::before rule, headings left-aligned)`, facts.pseudo === "none" && /^(start|left)$/.test(facts.h2Align), `${facts.pseudo} ${facts.h2Align}`);
     await shot("read-side");

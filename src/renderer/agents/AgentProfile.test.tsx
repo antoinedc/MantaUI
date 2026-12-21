@@ -76,7 +76,7 @@ describe("AgentProfile", () => {
     h = null;
   });
 
-  async function open(overrides: Record<string, unknown> = {}, slug = "seo", initialTab?: "research") {
+  async function open(overrides: Record<string, unknown> = {}, slug = "seo") {
     ({ api } = installMockApi({
       agentsProfile: () => Promise.resolve(profile()),
       agentsHistory: () => Promise.resolve(HISTORY),
@@ -87,7 +87,7 @@ describe("AgentProfile", () => {
       agentsAutonomyGet: () => Promise.resolve({ mode: "balanced", overrides: {}, effective: { learn_preference: "tell" } }),
       ...overrides,
     }));
-    h = await mountProfile(slug, onBack, initialTab);
+    h = await mountProfile(slug, onBack);
   }
   const { q, qa, click } = profileDom(() => h);
   const btn = (text: string, scope: ParentNode = h!.container) => buttonIn(scope, text, true);
@@ -191,13 +191,6 @@ describe("AgentProfile", () => {
       expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
       for (const n of ["Past conversations", "Skills", "Seats", "Learned", "History", "Research", "Settings"]) expect(panel(n).hidden).toBe(true);
       expect(panel("Overview").hidden).toBe(false);
-    });
-
-    it("opened on a given tab (a research report's Open entry), the profile starts on Research and not on the Overview", async () => {
-      await open({}, "seo", "research");
-      expect(tab("Research").getAttribute("aria-selected")).toBe("true");
-      expect(panel("Research").hidden).toBe(false);
-      expect(panel("Overview").hidden).toBe(true);
     });
 
     it("a click selects; only the selected tab is in the tab order", async () => {

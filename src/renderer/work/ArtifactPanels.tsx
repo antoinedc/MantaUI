@@ -8,7 +8,7 @@
 // the box to say which message it was; "Open #n" needs the task.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MarkdownBody, MarkdownTablesFocusable } from "../MarkdownBody";
+import { MarkdownBody, MarkdownImagesAsLinks, MarkdownTablesFocusable } from "../MarkdownBody";
 import type { ArtifactRow } from "../../shared/workTypes";
 import { errText } from "../agents/agentsView";
 import { nowMs } from "../clock";
@@ -155,19 +155,12 @@ function ReadPanel() {
       <div className="wm-sheet-body wm-sheet-md">
         <div className="wm-rd">
           <MarkdownTablesFocusable.Provider value={true}>
-            <MarkdownBody text={last.current.body} />
+            <MarkdownImagesAsLinks.Provider value={true}>
+              <MarkdownBody text={last.current.body} />
+            </MarkdownImagesAsLinks.Provider>
           </MarkdownTablesFocusable.Provider>
         </div>
-        {last.current.research && (
-          <ResearchLibraryBlock
-            research={last.current.research}
-            onOpenEntry={(agent) => {
-              // the Read panel is a modal dialog over the page: close it, then open the agent's Research tab
-              closeArtifactRead();
-              window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agent, tab: "research" } }));
-            }}
-          />
-        )}
+        {last.current.research && <ResearchLibraryBlock research={last.current.research} />}
       </div>
     </Sheet>
   );
