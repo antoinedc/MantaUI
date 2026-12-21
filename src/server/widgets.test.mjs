@@ -461,6 +461,30 @@ test("a transition the page starts itself (a change to the document) is still to
   assert.deepEqual(f.posted.at(-1), [{ height: 600 }, "*"]);
 });
 
+// Reviewer repro for #210 (round 1, finding 1): a transition the PAGE starts (a class set) shortly after the app resized the frame is claimed as the frame's,
+// so its growth after the first step and its end are never told and the card stays short of the content (measured in Chrome: chained / staggered reveals stop 49-240 px short).
+test("REVIEW #210: a page's own transition that starts soon after a frame resize is still told to its final height", () => {
+  const f = heightFrame({ content: 100 });
+  f.env.innerHeight = 100;
+  const a = {}, b = {};
+  f.mutate(); // the page opens panel a
+  f.transition("transitionrun", a);
+  f.env.content = 143;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 143 }, "*"]);
+  f.env.innerHeight = 143; // the app followed
+  f.frameResized();
+  f.mutate(); // the page opens panel b (a staggered reveal, or a second click)
+  f.env.content = 200;
+  f.resize();
+  f.transition("transitionrun", b);
+  f.env.content = 300;
+  f.resize();
+  f.env.content = 350;
+  f.transition("transitionend", b);
+  assert.deepEqual(f.posted.at(-1), [{ height: 350 }, "*"], "the card reaches the content's final height");
+});
+
 test("the height script sends at most one message per frame, however many changes arrive in it", () => {
   const f = heightFrame({ content: 100 });
   f.posted.length = 0;
