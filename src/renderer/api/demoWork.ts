@@ -12,7 +12,7 @@ import { nowMs } from "../clock.js";
 import { statusOf } from "../../server/work/statusRule.mjs";
 import type { Api } from "../../shared/api.js";
 import type {
-  ActivityRow, ArtifactFeedbackSent, FailureAction, ArtifactFeedbackTarget, ArtifactGet, ArtifactPage, ArtifactPageShare, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
+  ActivityRow, ArtifactFeedbackSent, FailureAction, ArtifactFeedbackTarget, ArtifactGet, ArtifactPage, ArtifactResearch, ArtifactPageShare, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
   WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
 } from "../../shared/workTypes.js";
 import type { NeedsYou, TaskQuestion } from "../../shared/types.js";
@@ -81,7 +81,7 @@ const PROJECTS: ProjectSeed[] = LIVE ? LIVE_PROJECTS : MIXED_PROJECTS;
 
 // ---- artifacts ---------------------------------------------------------------------------------------------------------------------------------------------
 
-type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing"; pageId?: string; superseded?: boolean };
+type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action" | "research"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing"; pageId?: string; superseded?: boolean; /** A research report: the library entry its task saved (the row says "Research · N sources", the Read panel shows the block). */ library?: ArtifactResearch };
 const ACTION = { text: "copy", link: "open", file: "download", report: "read", page: "open" } as const;
 const ART = (a: Omit<ArtifactSeed, "source">): ArtifactSeed => ({ source: "demo", ...a });
 
@@ -117,7 +117,42 @@ const ROUTINE_SEEDS: ArtifactSeed[] = ROUTINE_ROWS
     ]
   : [];
 
+/**
+ * `?wmresearch`: a research report on Envie's Artifacts tab (HTML artifacts step 3): markdown with a table, and the research-library entry its task saved (the "Research · 6 sources" marker and the Read panel's block).
+ * Not asked for: no such report, and no other demo state moves.
+ */
+const WM_RESEARCH = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmresearch");
+const RESEARCH_SEEDS: ArtifactSeed[] = WM_RESEARCH
+  ? [ART({ id: "art_res1", project: "envie", kind: "report", title: "Rendering generated HTML safely in Electron", itemId: "itm_214", number: 214, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, createdAt: ago(2 * 60), seen: false,
+      body: [
+        "## The question",
+        "",
+        "How should Manta show HTML that agents generate, inside the desktop app, without it being a browser?",
+        "",
+        "## Answer",
+        "",
+        "Load each page in an **iframe sandboxed with scripts only** (no same-origin), served by the box with a policy that blocks all network. This is what the app's chat widgets already do, and how Claude's and Open WebUI's artifacts isolate generated pages.",
+        "",
+        "| Option | Isolation | Works on |",
+        "| --- | --- | --- |",
+        "| `<iframe src>` with `sandbox=\"allow-scripts\"` | Opaque origin, no network | Desktop, web, iOS |",
+        "| `<iframe srcdoc>` | Inherits the app's policy | Desktop, web |",
+        "| `<webview>` | Separate process | Desktop only |",
+        "",
+        "Raw HTML in a report stays text: <script>alert(1)</script>",
+      ].join("\n"),
+      library: {
+        state: "ok", id: "rl_demo1", topic: "Rendering generated HTML safely in Electron", scope: "global", status: "fresh", thin: false, ageDays: 2, checkedAt: "2026-12-19", checkedBy: "tech-lead", sourceCount: 6, privateFindings: 1, usedBy: ["Dev", "Reviewer"],
+        findings: [
+          { claim: "Claude runs each artifact in a sandboxed iframe on its own origin, with a strict CSP.", quote: "We use iFrame sandboxes with full-site process isolation… We also use strict Content Security Policies (CSPs) to enforce limited and controlled network access.", url: "https://newsletter.pragmaticengineer.com/p/how-anthropic-built-artifacts", date: "2024-08-01", publisher: "The Pragmatic Engineer" },
+          { claim: "Open WebUI recommends blocking all outbound requests from previews.", quote: "…blocking all fetch/XMLHttpRequest/WebSocket traffic, useful when you do not want a model to be able to exfiltrate session data through a generated preview.", url: "https://docs.openwebui.com/getting-started/advanced-topics/hardening/", date: "2026-06-01", publisher: "Open WebUI docs" },
+          { claim: "Electron's guide: limit navigation and new windows for anything showing untrusted content.", quote: "If your app has no need for navigation, you can call event.preventDefault() in a will-navigate handler.", url: "https://www.electronjs.org/docs/latest/tutorial/security", date: "2026-11-02", publisher: "Electron docs" },
+          { claim: "Never combine allow-scripts with allow-same-origin.", quote: "with it on, script inside a preview is same-origin with the application and can reach your session.", url: null, date: "2026-06-01", publisher: "Open WebUI docs" },
+        ],
+      } })]
+  : [];
 const ARTIFACT_SEEDS: ArtifactSeed[] = [
+  ...RESEARCH_SEEDS,
   ...PAGE_SEEDS,
   ...ROUTINE_SEEDS,
   ART({ id: "art_a1", project: "envie", kind: "text", title: "TestFlight “What to test” notes, build 0.9.14", preview: "What changed: Places now show “Closed” after Google's closing time…", itemId: "itm_212", number: 212, agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(17), seen: false,
@@ -141,10 +176,10 @@ const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
 const isReady = (a: ArtifactSeed) => !LIVE && WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
-  const { seen: _seen, body: _body, availability: _availability, pageId: _pageId, superseded: _superseded, ...rest } = a;
+  const { seen: _seen, body: _body, availability: _availability, pageId: _pageId, superseded: _superseded, library, ...rest } = a;
   const st = readyState.get(a.id) ?? {};
   const seenAt = st.seenAt ?? (a.seen ? a.createdAt + MIN : undefined);
-  return { ...rest, projectName: nameOf(a.project), action: ACTION[a.kind], ready: isReady(a), ...(seenAt ? { seenAt } : {}), ...(st.dismissedAt ? { dismissedAt: st.dismissedAt } : {}) };
+  return { ...rest, ...(library?.state === "ok" ? { research: { sourceCount: library.sourceCount } } : {}), projectName: nameOf(a.project), action: ACTION[a.kind], ready: isReady(a), ...(seenAt ? { seenAt } : {}), ...(st.dismissedAt ? { dismissedAt: st.dismissedAt } : {}) };
 }
 const bySeed = new Map(ARTIFACT_SEEDS.map((a) => [a.id, a]));
 const newest = (rows: ArtifactSeed[]) => [...rows].sort((x, y) => y.createdAt - x.createdAt || (x.id < y.id ? 1 : -1));
@@ -459,6 +494,7 @@ const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }
   if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
   return {
     ...(a.kind === "page" ? { page: pageOf(a) } : {}),
+    ...(a.library ? { research: a.library } : {}),
     row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null,
     ...(a.kind === "file" ? (() => { const name = a.title.replace(/[^\w.-]+/g, "-").toLowerCase() + ".zip"; return { file: { sessionId: "ses_demo_envie", name, mime: "application/zip", path: `/home/demo/.manta-outbox/ses_demo_envie/${name}` } }; })() : {}),
   };

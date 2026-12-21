@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, pruneChangeRecords, fleetRecap, refreshDay, AgentError, CHANGE_KEEP_MS, CHANGE_MAX, AGENT_CHANGE_OFF, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
+import { researchBlock } from "./work/researchLink.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const DAY = 24 * 60 * 60 * 1000;
@@ -124,6 +125,14 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
     cleanup: () => rm(base, { recursive: true, force: true }),
   };
 }
+
+/** Agent files in the fixture's agents folder: `[[slug, name], …]`. */
+const addAgents = async (f, agents) => {
+  for (const [slug, name] of agents) {
+    await mkdir(join(f.root, slug));
+    await writeFile(join(f.root, slug, "agent.md"), `---\nname: ${name}\ndescription: d.\nisolation: none\n---\n${name}.\n`);
+  }
+};
 
 let n = 0;
 const change = (over = {}) => ({
@@ -1479,10 +1488,7 @@ test("profile research (Research tab): each entry lists its public sources — a
       }),
       entry({ id: "rl_2", topic: "No findings sent", findings: undefined }),
     ];
-    for (const [slug, name] of [["scout", "Scout"], ["ops", "Ops"]]) {
-      await mkdir(join(f.root, slug));
-      await writeFile(join(f.root, slug, "agent.md"), `---\nname: ${name}\ndescription: d.\nisolation: none\n---\n${name}.\n`);
-    }
+    await addAgents(f, [["scout", "Scout"], ["ops", "Ops"]]);
     await f.putChanges([
       change({ id: "d1", slug: "dev", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }, { id: "rl_2", topic: "No findings sent" }] }),
       change({ id: "s1", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
@@ -1504,6 +1510,47 @@ test("profile research (Research tab): each entry lists its public sources — a
     assert.equal("sources" in bare, false);
     assert.equal("privateSources" in bare, false);
     assert.equal("usedBy" in bare, false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("entryUsers (a report's Research library block): the agents whose applied changes rest on that exact entry id, apart from the agent that saved it; never by topic, discarded changes or deleted agents", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await addAgents(f, [["scout", "Scout"], ["ops", "Ops"], ["seo", "Seo"]]);
+    await f.putChanges([
+      change({ id: "d1", slug: "dev", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }), // the saver's own change
+      change({ id: "s1", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "s2", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - 2 * DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "o1", slug: "ops", agentName: "Ops", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "q1", slug: "seo", agentName: "Seo", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_old", topic: "Pricing pages" }] }), // the same topic, an older entry: not this one
+      change({ id: "x1", slug: "ops", agentName: "Ops", state: "discarded", decidedAt: T0 - DAY, basis: [{ id: "rl_9", topic: "Other" }] }),
+      change({ id: "g1", slug: "gone", agentName: "Gone", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+    ]);
+    assert.deepEqual(await f.engine.entryUsers({ id: "rl_1", exceptSlug: "dev" }), ["Ops", "Scout"], "once each, sorted; not the saver, not another entry of the same topic, not a deleted agent");
+    assert.deepEqual(await f.engine.entryUsers({ id: "rl_9", exceptSlug: null }), [], "a discarded change is not a use");
+    assert.deepEqual(await f.engine.entryUsers({ id: "", exceptSlug: null }), []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("entryUsers on a history that can't be read: it throws (never 'nobody uses it'), and the report's block then says it couldn't tell (usedByError) with the entry still shown", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const entry = { id: "rl_1", topic: "Pricing pages", scope: "global", status: "fresh", thin: false, ageDays: 1, checkedAt: "2026-12-20", checkedBy: "dev", sourceCount: 3, findings: [] };
+    const block = () => researchBlock({ id: "rl_1", topic: "Pricing pages", sourceCount: 3 }, { entryById: async () => entry, usersOf: (a) => f.engine.entryUsers(a), warn: () => {} });
+    // no history file at all is an empty history: nobody uses it
+    assert.deepEqual((await block()).usedBy, []);
+    for (const bad of ["{ not json", JSON.stringify({ version: 2, changes: "nope" })]) {
+      await writeFile(join(f.root, ".changes.json"), bad);
+      await assert.rejects(() => f.engine.entryUsers({ id: "rl_1", exceptSlug: "dev" }));
+      const out = await block();
+      assert.deepEqual([out.state, out.usedBy, out.usedByError, out.topic], ["ok", [], true, "Pricing pages"]);
+    }
   } finally {
     await f.cleanup();
   }

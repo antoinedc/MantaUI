@@ -10,6 +10,7 @@ import { readFile, stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { raiseContext, settleContext } from "./contextText.mjs";
 import { artifactKey } from "./contextKeys.mjs";
+import { researchBlock, storedResearch } from "./researchLink.mjs";
 
 export const KINDS = Object.freeze(["text", "link", "file", "report", "page"]);
 export const ACTION_OF_KIND = Object.freeze({ text: "copy", link: "open", file: "download", report: "read", page: "open" });
@@ -86,11 +87,12 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return {}; } };
  *   bodyPath?: (id: string) => string, removeBody?: (id: string) => Promise<void>|void, setTimer?: typeof setTimeout, warn?: (...a) => void,
  *   pageUrl?: (pageId: string) => string|null, hasPage?: (pageId: string) => Promise<boolean>, removePage?: (pageId: string) => Promise<void>|void }} deps
  *   `pageUrl` / `hasPage` / `removePage` are the page store's (pageStore.mjs): the address the frame loads, whether the file is still there, and its removal with a pruned row.
+ *   `researchEntry({ project, id })` is the research library's exact read of one entry (or null) and `researchUsers({ id, exceptSlug })` the names of the agents that use it: a report's "Research library" block in `artifacts:get` is that entry as the library has it now (work/researchLink.mjs).
  *   `handle` is the request store's `trackerHandle()`: the same connection, so a write here and a link there can share a transaction.
  *   `contextOf(id)` is the context text of an artifact for its panel (`artifacts:get`): the engine's stored block, never a model call.
  */
 export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, onRecorded = () => {}, contextOf = null, onSeen = () => {},
-  pageUrl = () => null, hasPage = async () => false, removePage = null }) {
+  pageUrl = () => null, hasPage = async () => false, removePage = null, researchEntry = null, researchUsers = null }) {
   let version = 0;
   const cache = { version: -1, entries: new Map() };
   const memo = (key, fn) => {
@@ -136,6 +138,9 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       row.runId = payload.runId;
       if (typeof payload.routineId === "string" && payload.routineId) row.routineId = payload.routineId;
     }
+    // a research report: the library entry its task saved (the count is as it was when the report was delivered)
+    const research = storedResearch(r.kind, payload);
+    if (research) row.research = { sourceCount: research.sourceCount };
     if (r.preview) row.preview = r.preview;
     if (r.kind === "link" && typeof payload.url === "string") row.url = payload.url;
     if (r.size != null) row.size = r.size;
@@ -400,6 +405,8 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     if (body != null) out.body = body;
     if (r.kind === "file") out.file = { sessionId: r.session_id, name: payload.name ?? null, mime: payload.mime ?? null, path: typeof payload.path === "string" ? payload.path : null };
     if (r.kind === "page") out.page = pageOf(r, payload);
+    const research = storedResearch(r.kind, payload);
+    if (research && researchEntry) out.research = await researchBlock(research, { entryById: researchEntry, usersOf: researchUsers ?? (async () => []), warn });
     return out;
   }
 
