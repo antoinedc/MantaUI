@@ -7,12 +7,13 @@
 // a write moves the box's version, the Needs-you counts change, the hour turns (the strip), a failure leaves its 24 hours, or a minute has passed (the project
 // list and names are read from the registry, which has no hint here).
 import { statusOf } from "./statusRule.mjs";
+import { FAILED_WINDOW_MS as WINDOW_MS, STANDING_FAILURE } from "./failureRule.mjs";
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
 /** How far back "finished since you last looked" reaches, and the window when nothing was ever looked at is the last day. */
 export const SINCE_LOOK_CAP_MS = 7 * DAY_MS;
-export const FAILED_WINDOW_MS = DAY_MS;
+export const FAILED_WINDOW_MS = WINDOW_MS;
 /** The longest a snapshot is kept without a hint (the registry's project list is the only input with none). */
 export const MAX_AGE_MS = 60_000;
 const FAILED_ROWS_MAX = 500;
@@ -23,14 +24,11 @@ export const SQL = Object.freeze({
   live: `SELECT r.project_slug AS project_slug, r.status AS status, COUNT(*) AS n FROM item_run r WHERE r.status IN ('queued','running')
     AND NOT (r.status='queued' AND r.item_id IS NOT NULL AND EXISTS (SELECT 1 FROM item_run x INDEXED BY item_run_live WHERE x.project_slug=r.project_slug AND x.status IN ('queued','running') AND x.status='running' AND x.item_id=r.item_id))
     GROUP BY r.project_slug, r.status`,
-  // failed in the last 24 h and nothing picked it up: no newer run on the item, no hold on it, no row of it waiting or claimed; a run of an item that is
-  // closed (done or dropped) is not a failure anyone has to look at
+  // failed in the last 24 h and nothing picked it up: no newer run on the item (of any status: queued, running, done, a failure of its own that then counts by itself), no hold on it,
+  // no row of it waiting or claimed; a run of an item that is closed (done or dropped) is not a failure anyone has to look at. A run cut off by a restart is a failure like any
+  // other until its restart exists (`feedSql` `failedRetriedCount` is the same probe for Earlier's counts: keep the two in step)
   failed: `SELECT r.project_slug AS project_slug, r.ended_at AS ended_at FROM item_run r INDEXED BY item_run_strip
-    WHERE r.status='failed' AND r.ended_at IS NOT NULL AND r.ended_at>=?
-      AND (r.item_id IS NULL OR EXISTS (SELECT 1 FROM item c WHERE c.id=r.item_id AND c.state_category IN ('open','active')))
-      AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=r.item_id AND n.created_at>r.ended_at)
-      AND NOT EXISTS (SELECT 1 FROM item i WHERE i.id=r.item_id AND i.held IS NOT NULL)
-      AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=r.item_id AND d.state IN ('waiting','claimed'))
+    WHERE ${STANDING_FAILURE}
     LIMIT ${FAILED_ROWS_MAX}`,
   // the strip: runs that ended in the last 24 h, counted in SQL by project and hour, leaving out runs that were lost (a few hundred small rows, never the runs themselves);
   // `item_run_strip` holds exactly these columns, so the range is read from the index alone

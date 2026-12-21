@@ -10,6 +10,7 @@ import { useModelCatalog } from "../modelCatalog";
 import { ReadState } from "./ReadState";
 import { StatusLogo } from "./StatusLogo";
 import { TaskRefs } from "./TaskRefs";
+import { FailureActions } from "./FailureActions";
 import { loadActivity } from "./activityLoad";
 import { catalogueOf, earlierLines, earlierRowView, nextRowViews, nowRowView, rangeOptions, rangeStart, type Range, type RowView } from "./projectView";
 import { openWorkItem } from "./taskPanelStore";
@@ -39,7 +40,7 @@ function RowLi({ r, label, first, last, gap, project }: { r: RowView; label: str
     </>
   );
   return (
-    <li className={`wm-row ${r.phase}${first ? " first" : ""}${last ? " last" : ""}${gap ? " gap" : ""}`} data-testid="wm-activity-row" data-phase={r.phase}>
+    <li className={`wm-row ${r.phase}${first ? " first" : ""}${last ? " last" : ""}${gap ? " gap" : ""}${r.failure ? " has-fail" : ""}`} data-testid="wm-activity-row" data-phase={r.phase}>
       <span className={`wm-ph${r.phase === "now" ? " on" : ""}`}>{label}</span>
       <span className="wm-rl">
         <span className="wm-dotbg">
@@ -53,6 +54,7 @@ function RowLi({ r, label, first, last, gap, project }: { r: RowView; label: str
       ) : (
         <div className="wm-b wm-b-still">{body}</div>
       )}
+      {r.failure && r.item != null && <FailureActions project={project} item={r.item} number={r.number} title={r.title} actions={r.failure.actions} endReason={r.failure.endReason} model={r.failure.model} />}
     </li>
   );
 }

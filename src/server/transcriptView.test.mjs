@@ -335,3 +335,37 @@ test("transcript-view.golden.json equals what annotateView produces (UPDATE_GOLD
   if (process.env.UPDATE_GOLDEN === "1") writeFileSync(GOLDEN_PATH, `${JSON.stringify(built, null, 2)}\n`);
   assert.deepEqual(JSON.parse(readFileSync(GOLDEN_PATH, "utf8")), built);
 });
+
+// ---- HTML artifacts step 2: the snippets a message made, found in the transcript so a reload draws them ----------------------------------------------------------
+import { canonicalWidgetEntries } from "./transcriptView.mjs";
+const WID = "ab".repeat(32);
+const widgetCall = (id, owner, { status = "completed", output = `Widget registered at https://box.example/widgets/${WID}.`, input = { html: "<html></html>", title: "Funnel", width: 520, height: 240 } } = {}) => ({
+  info: { id: owner, role: "assistant" }, parts: [{ type: "tool", id, tool: "widget_show", state: { status, input, output } }],
+});
+
+test("canonicalWidgetEntries: a completed widget_show call gives its message a snippet (address, title, starting size); the html never travels", () => {
+  const out = canonicalWidgetEntries([widgetCall("p1", "msg_1")]);
+  assert.deepEqual([...out.keys()], ["msg_1"]);
+  assert.deepEqual(out.get("msg_1"), [{ id: WID, url: `https://box.example/widgets/${WID}`, title: "Funnel", width: 520, height: 240, aspectRatio: null }]);
+  assert.equal(JSON.stringify(out.get("msg_1")).includes("<html>"), false);
+});
+
+test("canonicalWidgetEntries: a running or failed call, an answer with no widget address, another tool, and a user message draw nothing; one id is drawn once", () => {
+  assert.equal(canonicalWidgetEntries([widgetCall("p1", "m", { status: "running" })]).size, 0);
+  assert.equal(canonicalWidgetEntries([widgetCall("p1", "m", { status: "error", output: "boom" })]).size, 0);
+  assert.equal(canonicalWidgetEntries([widgetCall("p1", "m", { output: "Widget registered." })]).size, 0);
+  assert.equal(canonicalWidgetEntries([widgetCall("p1", "m", { output: "see https://box.example/widgets/short." })]).size, 0);
+  const other = widgetCall("p1", "m"); other.parts[0].tool = "media_show";
+  assert.equal(canonicalWidgetEntries([other]).size, 0);
+  const user = widgetCall("p1", "m"); user.info.role = "user";
+  assert.equal(canonicalWidgetEntries([user]).size, 0);
+  const twice = widgetCall("p1", "m"); twice.parts.push({ ...twice.parts[0], id: "p2" });
+  assert.equal(canonicalWidgetEntries([twice]).get("m").length, 1);
+});
+
+test("annotateView puts the snippets on `view.widgets` of the message that made them, beside the fields it always had; a message that made none gets none", () => {
+  const [m, other] = annotateView([widgetCall("p1", "msg_1"), { info: { id: "msg_2", role: "assistant" }, parts: [] }], { running: false });
+  assert.equal(m.view.widgets[0].id, WID);
+  assert.ok("runs" in m.view, "its other view fields are still there");
+  assert.equal(other.view?.widgets, undefined);
+});

@@ -117,7 +117,6 @@ describe("SessionHeader branch popover (BET-867)", () => {
     expect(text).not.toContain("Merge");
     expect(text).not.toContain("Draft PR…");
     // No PR → no merge surface / no reviewers rows.
-    expect(text).not.toContain("Review changes");
   });
 
   it("on the base branch the popover renders no PR surface (no Create pull request)", async () => {
@@ -174,7 +173,7 @@ describe("SessionHeader branch popover (BET-867)", () => {
     expect(text).not.toContain("Create pull request");
   });
 
-  it("PR present → Merge, Review changes and the Open-on-GitHub tooltip button, and NOT Create PR", async () => {
+  it("PR present → Merge and the Open-on-GitHub tooltip button, no Review changes (the panel it opened is gone), and NOT Create PR", async () => {
     const onOpenExternal = vi.fn();
     h = mountSessionHeader({
       branch: "feat/forge-seam",
@@ -190,7 +189,7 @@ describe("SessionHeader branch popover (BET-867)", () => {
     const text = bodyText();
     expect(text).toContain("Reviewers");
     expect(text).toContain("Unresolved threads");
-    expect(text).toContain("Review changes");
+    expect(text).not.toContain("Review changes");
     expect(text).not.toContain("Create pull request");
     expect(buttonWithText("Merge")).toBeTruthy();
 
@@ -201,23 +200,6 @@ describe("SessionHeader branch popover (BET-867)", () => {
     expect(openGithub).not.toBeNull();
     act(() => openGithub!.click());
     expect(onOpenExternal).toHaveBeenCalledWith(PR.url);
-  });
-
-  it("PR present → clicking Review changes calls onReviewChanges exactly once", async () => {
-    const onReviewChanges = vi.fn();
-    h = mountSessionHeader({
-      branch: "feat/forge-seam",
-      forgeConnected: true,
-      pr: PR,
-      view: PR_CAN_MERGE,
-      onReviewChanges,
-    });
-    openBranchChip(h);
-    await h.flush();
-
-    const reviewBtn = buttonWithText("Review changes");
-    act(() => reviewBtn.click());
-    expect(onReviewChanges).toHaveBeenCalledTimes(1);
   });
 
   it("Merge is disabled with the reason as title when canMerge is false", async () => {

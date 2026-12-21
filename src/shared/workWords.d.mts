@@ -14,7 +14,7 @@ export function statusSentence(facts: SentenceFacts, fmt?: (ms: number) => strin
 export function defaultClockFormat(ms: number, locale?: string | string[]): string;
 export type EarlierInput = {
   since: number;
-  counts: { shipped?: number; checks?: number; decisions?: number; failed?: number; failedThenPassed?: number };
+  counts: { shipped?: number; checks?: number; decisions?: number; failed?: number; failedThenPassed?: number; failedRetried?: number };
   names: { kind: string; items: Array<{ number: number | null; title: string }>; more: number } | null;
   total: number;
 };
@@ -27,3 +27,6 @@ export function modelLabel(
   key: string | null | undefined,
   catalogue?: Map<string, string> | Record<string, string> | Array<{ id?: string; key?: string; name: string }> | null,
 ): string;
+export function durationText(ms: number): string;
+export function isLostLogin(endReason: string | null | undefined): boolean;
+export function failureReason(endReason: string | null | undefined, opts?: { durationMs?: number | null }): string | null;

@@ -4,8 +4,6 @@
     - button "Retry now"
   - button "Show sidebar"
   - text: infra / Deploy new billing service feat/orders-csv-export
-  - button "Hide file explorer"
-  - button "Show artifacts"
   - button "Session actions"
   - text: File retention-report.pdf · application/pdf File migration-notes.md · text/markdown
   - button "Image" [expanded]

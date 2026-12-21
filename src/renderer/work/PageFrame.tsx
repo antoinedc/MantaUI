@@ -3,7 +3,8 @@
 //     `allow-same-origin` (with allow-scripts the page could take its own sandbox off). The address is the box's page route, which sends its own CSP (`connect-src 'none'`); the box token is not in it.
 //   - the page can say one thing to the app: `{ open: <address> }`, a link the person clicked. It is accepted only from THIS frame's window (`event.source`: a sandboxed frame's origin reads "null", so the
 //     origin can't tell frames apart), with exactly that shape and an http(s) address. Everything else is dropped without a word: a page can send what it likes.
-//   - and even that is only a request. What the page says proves nothing (its script runs in the page's realm), so WHETHER a link opens is not decided here: on the desktop the main process opens it, and only when
+//   - an inline frame (a chat snippet, a report's page) may also say `{ height: <px> }`, the content's height: the same rule (this frame's window only, exactly that shape), and the number is bounded by `heightFromFrameMessage`.
+//   - and even the link is only a request. What the page says proves nothing (its script runs in the page's realm), so WHETHER a link opens is not decided here: on the desktop the main process opens it, and only when
 //     the browser itself saw a real click (or Enter) on that very link a moment ago (`main/windowSecurity.ts` `createLinkGate`). Where there is no main process (the web client) the best check there is is the window's
 //     transient user activation, and where the browser can't say, nothing opens (fail closed). A refusal is said in a toast, never silence.
 //   - the frame never navigates away: the box's link script stops link clicks, the desktop's main process refuses any other navigation of a sub-frame (`will-frame-navigate`).
@@ -11,7 +12,7 @@
 import { useEffect, useRef } from "react";
 import { getMantaPreload } from "../preloadAccess";
 import { useStore } from "../store";
-import { linkFromFrameMessage } from "./pageView";
+import { heightFromFrameMessage, linkFromFrameMessage } from "./pageView";
 
 const REFUSED = "The page tried to open a link without a click on it, so it was blocked.";
 const FAILED = "Couldn’t open the link in your browser.";
@@ -31,13 +32,20 @@ export async function openPageLink(href: string): Promise<string | null> {
   return null;
 }
 
-export function PageFrame({ src, title, onLoad }: { src: string; title: string; onLoad?: () => void }) {
+export function PageFrame({ src, title, onLoad, onHeight, lazy = false }: { src: string; title: string; onLoad?: () => void; onHeight?: (height: number) => void; lazy?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const heightRef = useRef(onHeight);
+  heightRef.current = onHeight;
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const win = frame.current?.contentWindow;
       if (!win || event.source !== win) return;
+      const height = heightFromFrameMessage(event.data);
+      if (height !== null) {
+        heightRef.current?.(height);
+        return;
+      }
       const href = linkFromFrameMessage(event.data);
       if (!href) return;
       // a refusal or a failure is said, never swallowed
@@ -58,6 +66,7 @@ export function PageFrame({ src, title, onLoad }: { src: string; title: string; 
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       title={title}
+      loading={lazy ? "lazy" : undefined}
       onLoad={onLoad}
     />
   );

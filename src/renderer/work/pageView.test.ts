@@ -1,6 +1,6 @@
 // The rules a page's frame and note live by, as logic (HTML artifacts step 1).
 import { describe, expect, it } from "vitest";
-import { agoText, feedbackMessage, linkFromFrameMessage, pageSubtitle, sentLine, sharedText, toLine, versionLabel } from "./pageView";
+import { FRAME_MAX_HEIGHT, FRAME_MIN_HEIGHT, agoText, feedbackMessage, heightFromFrameMessage, linkFromFrameMessage, pageSubtitle, sentLine, sharedText, toLine, versionLabel } from "./pageView";
 
 describe("what a page's frame may tell the app", () => {
   it("accepts exactly { open: <http or https address> } and gives the normalised address", () => {
@@ -19,6 +19,26 @@ describe("what a page's frame may tell the app", () => {
     expect(linkFromFrameMessage({})).toBeNull();
     for (const bad of [null, undefined, "https://example.com", 7, ["open", "https://example.com"], true]) expect(linkFromFrameMessage(bad)).toBeNull();
     expect(linkFromFrameMessage({ open: `https://example.com/${"a".repeat(2100)}` })).toBeNull();
+  });
+});
+
+describe("the height a frame may claim (inline HTML, step 2)", () => {
+  it("accepts exactly { height: <finite number ≥ 0> }, rounded up", () => {
+    expect(heightFromFrameMessage({ height: 240 })).toBe(240);
+    expect(heightFromFrameMessage({ height: 240.2 })).toBe(241);
+  });
+
+  it("holds any claim between a floor and a ceiling: a huge or infinite-looking number can't make the card taller than FRAME_MAX_HEIGHT", () => {
+    expect(heightFromFrameMessage({ height: 0 })).toBe(FRAME_MIN_HEIGHT);
+    expect(heightFromFrameMessage({ height: 1e9 })).toBe(FRAME_MAX_HEIGHT);
+    expect(heightFromFrameMessage({ height: Number.MAX_VALUE })).toBe(FRAME_MAX_HEIGHT);
+    expect(heightFromFrameMessage({ height: FRAME_MAX_HEIGHT + 1 })).toBe(FRAME_MAX_HEIGHT);
+  });
+
+  it("drops everything else: other shapes, extra keys, non-numbers, NaN, Infinity, negatives", () => {
+    for (const bad of [{ height: "240" }, { height: NaN }, { height: Infinity }, { height: -1 }, { height: null }, { height: [240] }, { height: 240, open: "https://example.com" }, { h: 240 }, {}, null, undefined, 240, "240", [240]]) {
+      expect(heightFromFrameMessage(bad), JSON.stringify(bad)).toBeNull();
+    }
   });
 });
 

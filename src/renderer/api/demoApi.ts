@@ -36,7 +36,6 @@
 import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, ServerUpdateCheck, WorktreeInfo, DirListing } from "../../shared/types.js";
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
-import { demoArtifactsList } from "./demoArtifacts.js";
 import { WM_STATE, demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
@@ -578,13 +577,10 @@ const launchersList = (): Promise<AvailableLauncher[]> =>
 // panel's Links tab renders live/soon/expired state pills in the demo capture.
 const servePageList = (): Promise<ServedPageMeta[]> => Promise.resolve(demoState.pages);
 
-// Outbox mailbox listing for the artifacts panel's Files tab — empty in demo
+// Outbox mailbox listing — empty in demo
 // captures (the demo has no ~/.manta-outbox), so the Proxy fallback would also
 // have resolved a no-op; keep it explicit for parity with servePageList.
 const outboxList = (): Promise<OutboxFile[]> => Promise.resolve([]);
-
-const artifactsList = ({ sessionId }: { sessionId: string }) =>
-  Promise.resolve(demoArtifactsList(DEMO_STATE, sessionId, demoState));
 
 // Folder picker listing (BET-562). Without these the Proxy fallback resolves
 // null and the picker's folder list renders a raw "Cannot read properties of
@@ -769,7 +765,6 @@ export const explicitMethods = {
   launchersSetFlag: () => Promise.reject(new Error("Not available in the demo.")),
   servePageList,
   outboxList,
-  artifactsList,
   fsListDirs,
   fsResolvePaths,
   fsList,

@@ -28,6 +28,26 @@ export function prepareApp(): void {
   });
 }
 
+/** A paired box whose Envie project (`projects`) has its window 0 selected, with a `refresh` that does nothing and the given `activateWindow`: the state the project-page tests boot <App/> in. Call inside `act`. */
+export function pairEnvie(projects: unknown, activateWindow: unknown): void {
+  useStore.setState({
+    loaded: true,
+    onboardingForced: false,
+    serverUrl: `https://${VALID_BOX}.boxes.mantaui.com`,
+    boxId: VALID_BOX,
+    boxToken: VALID_BOX,
+    projects: projects as never,
+    activeProjectName: "envie",
+    activeWindowByProject: { envie: 0 },
+    status: {},
+    liveRunning: {},
+    drafts: [],
+    activeDraftId: null,
+    refresh: (() => Promise.resolve()) as never,
+    activateWindow: activateWindow as never,
+  });
+}
+
 /** `q` (one element), `press` (a click, then the reads it causes) and `rail` (a row of the rail by its label) over the mounted harness. */
 export function appDom(harness: () => Harness | null) {
   const q = (sel: string) => harness()!.container.querySelector<HTMLElement>(sel);

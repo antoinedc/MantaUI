@@ -19,7 +19,6 @@ import {
   setTreeOpen,
   setTreeWidth,
   shownRightPanel,
-  toggleArtifacts,
   toggleExpanded,
   toggleExplorer,
   toggleTree,
@@ -36,50 +35,23 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("right slot exclusivity (setRightPanel)", () => {
-  it("opening Explorer closes Artifacts, and the reverse", () => {
-    setRightPanel("a", "artifacts");
-    expect(shownRightPanel("a")).toBe("artifacts");
-    expect(localStorage.getItem("manta:artifacts:open")).toBe("1");
-
+describe("right slot (setRightPanel)", () => {
+  it("the Explorer is open in its own session only", () => {
     setRightPanel("a", "explorer");
     expect(shownRightPanel("a")).toBe("explorer");
-    expect(getAppState().artifactsOpen).toBe(false);
-    expect(localStorage.getItem("manta:artifacts:open")).toBe("0");
-
-    setRightPanel("a", "artifacts");
-    expect(shownRightPanel("a")).toBe("artifacts");
-    expect(getExplorerSession("a").layout.open).toBe(false);
-  });
-
-  it("closing the Explorer shows nothing (does not restore Artifacts)", () => {
-    setRightPanel("a", "artifacts");
-    setRightPanel("a", "explorer");
+    expect(shownRightPanel("b")).toBe("none");
     setRightPanel("a", "none");
     expect(shownRightPanel("a")).toBe("none");
   });
 
-  it("Artifacts is global: another session shows it, Explorer wins in its own session", () => {
-    setRightPanel("a", "explorer");
-    setRightPanel("b", "artifacts");
-    // b took the global Artifacts slot and closed ITS explorer only.
-    expect(shownRightPanel("b")).toBe("artifacts");
-    expect(getExplorerSession("a").layout.open).toBe(true);
-    expect(shownRightPanel("a")).toBe("explorer");
-  });
-
-  it("toggles route through the same writer", () => {
+  it("the toggle routes through the same writer", () => {
     toggleExplorer("a");
     expect(shownRightPanel("a")).toBe("explorer");
     toggleExplorer("a");
     expect(shownRightPanel("a")).toBe("none");
-    toggleArtifacts("a");
-    expect(shownRightPanel("a")).toBe("artifacts");
-    toggleArtifacts("a");
-    expect(shownRightPanel("a")).toBe("none");
   });
 
-  it("the toggle (header icon / ⌘E) opens with the tree; closing leaves the preference", () => {
+  it("the toggle (⌘E) opens with the tree; closing leaves the preference", () => {
     expect(getExplorerSession("a").layout.treeOpen).toBe(false);
     toggleExplorer("a");
     expect(getExplorerSession("a").layout.treeOpen).toBe(true);
@@ -218,11 +190,9 @@ describe("openFile", () => {
     expect(getExplorerSession("a").expanded).toBe(true);
   });
 
-  it("closes Artifacts when a link opens the Explorer", () => {
-    setRightPanel("a", "artifacts");
+  it("a link opens the side Explorer", () => {
     openFile({ abs: "/home/u/proj/a.ts", owner: owner("a") });
     expect(shownRightPanel("a")).toBe("explorer");
-    expect(getAppState().artifactsOpen).toBe(false);
   });
 
   it("a directory forces the tree open at that folder", () => {

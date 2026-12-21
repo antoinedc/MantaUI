@@ -1,5 +1,4 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
-import type { ArtifactsListResult } from "./artifactsTypes.js";
 import type {
   WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite, ArtifactPageShare, ArtifactFeedbackTarget, ArtifactFeedbackSent,
   WorkChangedHint, ArtifactsChangedHint, NeedsContextHint,
@@ -12,6 +11,7 @@ import type {
   RoutineInput,
   RoutineMoveTarget,
   RoutineRun,
+  RoutineRunGet,
   RoutinesSummary,
   RoutinesUpdatedPayload,
   SendToChatInput,
@@ -1036,8 +1036,8 @@ export interface Api {
   // `/api/download?path=<remotePath>` with the box token and writes the bytes
   // to `downloadsDir` (default `~/Downloads`), deduping a name collision.
   // Returns the saved local absolute path on success, "" on failure. On desktop
-  // every download (outbox toast Save, inline-media preview + hover overlay,
-  // artifacts panel) funnels through this; `agentPullFile` delegates to it on
+  // every download (outbox toast Save, inline-media preview + hover overlay)
+  // funnels through this; `agentPullFile` delegates to it on
   // desktop and keeps the browser blob fallback for mobile/web (no preload).
   downloadFileToDownloads(remotePath: string, filename: string): Promise<string>;
 
@@ -1312,7 +1312,7 @@ export interface Api {
   routinesUpdate(id: string, patch: Partial<RoutineInput>): Promise<Routine>;
   routinesDelete(id: string): Promise<{ deleted: boolean }>;
   routinesRunNow(id: string): Promise<{ run: RoutineRun; alreadyQueued: boolean }>;
-  routinesRunGet(runId: string): Promise<{ run: RoutineRun; routine: Routine; prevRunId: string | null; nextRunId: string | null }>;
+  routinesRunGet(runId: string): Promise<RoutineRunGet>;
   routinesMarkRead(runIds: string[] | "all"): Promise<{ updated: number }>;
   routinesMemorySet(id: string, text: string): Promise<{ ok: true }>;
   routinesSendToChat(input: SendToChatInput): Promise<SendToChatResult>;
@@ -1477,18 +1477,15 @@ export interface Api {
 
   // Published serve-page registry (manta-server owned; same box, read-only).
   // Returns the box's published pages (subdomain, public url, expiry, created,
-  // originating session) so the artifacts panel can render them. Pages are
+  // originating session). Pages are
   // published/stopped by the AI's `serve_page`/`stop_page` opencode tools, not
   // through any UI channel.
   servePageList(): Promise<ServedPageMeta[]>;
 
   // Returns the box's outbox (~/.manta-outbox) entries — files the AI dropped
-  // for the user to retrieve — so the artifacts panel's Files tab can show
-  // agent-pushed files alongside user uploads, scoped to `sessionId` (the
-  // workspace). Read-only; entries carry an `expiresAt` TTL and are only
+  // for the user to retrieve, scoped to `sessionId` (the workspace). Read-only; entries carry an `expiresAt` TTL and are only
   // removed by the box's expiry sweep, never by a download.
   outboxList(sessionId?: string): Promise<OutboxFile[]>;
-  artifactsList(opts: { sessionId: string }): Promise<ArtifactsListResult>;
 
   // Background delegation jobs (manta-server owned). list returns the full
   // job records (filtered by parent session when sessionId is passed; all
@@ -1614,6 +1611,10 @@ export interface Api {
   workActivity(input: WorkActivityInput): Promise<WorkActivity>;
   /** The task panel: `item` is an id, or a number (`#n` or n) with `project`. */
   workItem(input: { item: string | number; project?: string }): Promise<WorkItem>;
+  /** A failed task's "Run again": the box queues its run again (the failure clears once the new run exists). A refusal is a thrown sentence (a run is already queued or running, the task is closed, …). */
+  workRunAgain(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
+  /** A failed task's "Drop": the box closes it as dropped ("Dropped after a failed run"). A refusal is a thrown sentence. */
+  workDrop(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
   /** Write: the project's Overview has been on screen. Monotonic on the box. */
   workLooked(input: { project: string; at: number }): Promise<{ lastLookedAt: number | null }>;
   /** A decision's context (W5b; capability `needs-context-1`). `pending` = not written yet: the caller shows the fallback at once. */

@@ -1,7 +1,7 @@
 // Segmented — a two-or-more-option toggle (contract §P1,
-// docs/screens/explorer/contract.md). Lifted verbatim from the Artifacts
-// panel's Artifacts | Review mode switch; adopters: ArtifactsPanel (mode
-// switch, `fill`) and the explorer's Markdown Rendered | Source toggle.
+// docs/screens/explorer/contract.md). Lifted verbatim from the (since removed)
+// conversation Artifacts panel's mode switch; adopters: the explorer's Markdown
+// Rendered | Source toggle and the settings cards.
 // No `className` escape hatch (docs/components.md standing decision 3).
 // The active highlight is one framer-motion `layoutId` pill that slides between
 // segments; `layoutDependency={value}` makes only a value change animate, so a
@@ -18,7 +18,6 @@ export function Segmented<T extends string>({
   options,
   value,
   onChange,
-  fill = false,
   hook,
 }: {
   /** Accessible name of the group (required). */
@@ -26,8 +25,6 @@ export function Segmented<T extends string>({
   options: ReadonlyArray<SegmentedOption<T>>;
   value: T;
   onChange: (id: T) => void;
-  /** Stretch to the container width with equal segments. */
-  fill?: boolean;
   hook?: string;
 }) {
   const id = useId();
@@ -35,7 +32,7 @@ export function Segmented<T extends string>({
     <div
       role="group"
       aria-label={label}
-      className={`${hook ? `${hook} ` : ""}flex shrink-0 p-1 bg-inset border border-border-subtle rounded-md${fill ? " w-full" : ""}`}
+      className={`${hook ? `${hook} ` : ""}flex shrink-0 p-1 bg-inset border border-border-subtle rounded-md`}
     >
       {options.map((o) => {
         const on = o.id === value;
@@ -48,7 +45,6 @@ export function Segmented<T extends string>({
             className={
               "relative z-10 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-sm text-meta font-medium " +
               "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent " +
-              (fill ? "flex-1 " : "") +
               (on ? "text-text" : "text-text-faint hover:text-text")
             }
           >

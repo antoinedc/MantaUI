@@ -3,7 +3,7 @@
 // Those two tabs show today's chat panel and Explorer under the project's bar (`ProjectTopBar`), and each used to draw a header of its own under it: two bars. The project bar now has two empty
 // slots, and the header that would have been the second bar draws its pieces INTO them (React portals, so the pieces keep their own state and handlers):
 //   - `lead`: after "Projects / <project>", the session's title and its branch chip (the Explorer's folder);
-//   - `controls`: after the tabs, the context meter, the explorer and side-panel toggles and the "…" menu (the Explorer's tree toggle, quick open, expand and close).
+//   - `controls`: after the tabs, the context meter and the "…" menu (the Explorer's tree toggle, quick open, expand and close).
 // App provides the host to the ACTIVE chat only; a chat anywhere else (Manta's, an agent's, a window opened from the sidebar) has no host and draws its own header as before. A host whose slots are not
 // there yet (the bar mounts a commit later) is still a host: the header draws nothing rather than flash a second bar for one frame.
 //

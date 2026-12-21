@@ -1,9 +1,9 @@
 // The project page as words and rows (UI build plan rows 4–5, P2; round 6 §1–§2, round 9 §4, mockup `#project`). Pure: no DOM, no reads. The sentence and the Earlier lines are
 // `src/shared/workWords.mjs`'s (the iOS app ports it); this file decides which rows the Activity draws and how each reads.
 
-import { defaultClockFormat, defaultTimeFormat, earlierLines, modelLabel, slotsText, statusSentence } from "../../shared/workWords.mjs";
+import { defaultClockFormat, defaultTimeFormat, earlierLines, failureReason, modelLabel, slotsText, statusSentence } from "../../shared/workWords.mjs";
 import type { NeedsYou } from "../../shared/types";
-import type { ActivityRow, NextRow, NowRow, StatusBlock, WorkProject, WorkStatusState } from "../../shared/workTypes";
+import type { ActivityRow, FailureAction, NextRow, NowRow, StatusBlock, WorkProject, WorkStatusState } from "../../shared/workTypes";
 import type { LogoState } from "./StatusLogo";
 
 export { earlierLines, statusSentence };
@@ -109,6 +109,8 @@ export type RowView = {
   time: string;
   /** Its second line: "dev · Sonnet 5.5". */
   who: string | null;
+  /** A failed run whose failure still stands: what the box offers on it (`actions`), with the raw reason (a lost login adds Reconnect) and the model (which login to fix). */
+  failure?: { actions: FailureAction[]; endReason: string | null; model: string | null };
 };
 
 const lowerFirst = (s: string) => (s ? `${s[0].toLowerCase()}${s.slice(1)}` : s);
@@ -184,7 +186,8 @@ export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<strin
     case "run-ended": {
       const end = RUN_END[r.status ?? "done"];
       logo = end.logo;
-      sub = r.text ?? end.sub;
+      // a failed run says why in one plain sentence (the box's `text` is its raw end reason); the agent's own line when the reason isn't one the words know
+      sub = r.status === "failed" ? failureReason(r.text, { durationMs: r.durationMs ?? null }) ?? end.sub : r.text ?? end.sub;
       break;
     }
     case "run-started":
@@ -222,6 +225,7 @@ export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<strin
   return {
     key: `earlier:${activityKey(r)}`, phase: "earlier", logo, number: r.number ?? null, item: r.itemId ?? null, title: r.title, sub, time: timeText(r.at, now),
     who: whoLine(r.agentName ?? r.agent, r.model, catalogue, r.auto),
+    ...(r.kind === "run-ended" && r.status === "failed" && r.actions?.length ? { failure: { actions: r.actions, endReason: r.text ?? null, model: r.model ?? null } } : {}),
   };
 }
 

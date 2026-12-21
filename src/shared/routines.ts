@@ -78,6 +78,27 @@ export interface RunRef {
   seq: number;
 }
 
+/**
+ * A page a routine run delivered while it ran (HTML artifacts step 2): the report page draws it in its card. `url` is what the frame loads (null: this box has no address for pages); `createdAt` is when the run
+ * made it, which the card's header says as "numbers as of <time>". Additive on `routines:run-get`.
+ */
+export interface RunPage {
+  id: string;
+  title: string;
+  createdAt: number;
+  url: string | null;
+}
+
+/** `routines:run-get`'s answer. `pages` is absent from a box before step 2; `pagesError` says the run's pages couldn't be read (the report is complete without them). */
+export interface RoutineRunGet {
+  run: RoutineRun;
+  routine: Routine;
+  prevRunId: string | null;
+  nextRunId: string | null;
+  pages?: RunPage[];
+  pagesError?: string;
+}
+
 export interface RoutineRun {
   id: string; // 10 hex
   routineName: string; // denormalised for lists

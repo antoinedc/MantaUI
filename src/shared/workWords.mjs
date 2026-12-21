@@ -68,7 +68,7 @@ export function defaultClockFormat(ms, locale) {
 }
 
 /**
- * @typedef {{ since: number, counts: { shipped?: number, checks?: number, decisions?: number, failed?: number, failedThenPassed?: number },
+ * @typedef {{ since: number, counts: { shipped?: number, checks?: number, decisions?: number, failed?: number, failedThenPassed?: number, failedRetried?: number },
  *   names: { kind: "shipped" | "checks" | "decisions" | "failed", items: Array<{ number: number | null, title: string }>, more: number } | null, total: number }} Earlier
  */
 const NAMES_LABEL = Object.freeze({ shipped: "Shipped", checks: "Checks ran", decisions: "Decided", failed: "Didn’t finish" });
@@ -90,7 +90,9 @@ export function earlierLines(earlier, fmt = (ms) => defaultClockFormat(ms)) {
   if (c.decisions > 0) parts.push(`${c.decisions} ${c.decisions === 1 ? "decision" : "decisions"}`);
   if (c.failed > 0) {
     const passed = c.failedThenPassed > 0 ? (c.failedThenPassed >= c.failed ? ", then passed" : `, ${c.failedThenPassed} then passed`) : "";
-    parts.push(`${c.failed} didn’t finish${passed}`);
+    // a failure a later run picked up but that hasn't ended well yet (going, queued or waiting to launch): not a standing failure, and not "passed" either
+    const again = c.failedRetried > 0 ? (c.failedRetried >= c.failed ? ", started again" : `, ${c.failedRetried} started again`) : "";
+    parts.push(`${c.failed} didn’t finish${passed}${again}`);
   }
   if (parts.length === 1 && earlier.total > 0) parts.push(`${earlier.total} ${earlier.total === 1 ? "event" : "events"}`);
   const n = earlier.names;
@@ -145,4 +147,38 @@ export function cardLine(facts, { fmt = (ms) => defaultTimeFormat(ms), lastActiv
   if (slots > 0) return slotsText(slots);
   if (launchable > 0) return `${launchable} ready to start`;
   return lastActiveAt != null ? `Quiet since ${fmt(lastActiveAt)}` : "Quiet";
+}
+
+/** A length of time as the person says it: "4 h", "1 h 30 min", "45 min" (a failure's "after …"). */
+export function durationText(ms) {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/** Did the run fail because its login to the model provider was revoked or expired (an OAuth or token error)? Reconnect is offered for exactly these. */
+export const isLostLogin = (endReason) => /\boauth\b.*\brevoked\b|\btoken\b.*\b(revoked|expired)\b/i.test(String(endReason ?? ""));
+
+const REASON_MAX = 100;
+const clamp = (text) => (text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 1).trimEnd()}…` : text);
+
+/**
+ * One plain sentence for why a run failed, from the run's `end_reason` (the box's own word or the agent's own error line): where the UI lists a failed task it
+ * shows this, never the raw word. A reason this doesn't know is the agent's own line, clamped to one short line. Nothing known is `null` (the caller says "Didn’t finish").
+ * Pure; the iOS app ports it with `workWords.fixture.json`'s `failureCases`.
+ * @param {string | null | undefined} endReason
+ * @param {{ durationMs?: number | null }} [opts] how long the run went (only "ran out of time" uses it)
+ * @returns {string | null}
+ */
+export function failureReason(endReason, { durationMs = null } = {}) {
+  const text = String(endReason ?? "").replace(/\s+/g, " ").trim();
+  if (text === "") return null;
+  if (text === "time-limit") return `Ran out of time${durationMs != null && durationMs >= 60_000 ? ` after ${durationText(durationMs)}` : ""}`;
+  if (text === "stalled") return "Stopped making progress";
+  if (text === "never-started") return "Couldn’t start";
+  if (/^interrupted|cut off|upgrade/i.test(text)) return "Cut off by a restart"; // the same test as fleetOutcome's "interrupted"
+  if (isLostLogin(text)) return "Lost its login to the model provider";
+  if (/usage limit/i.test(text)) return "Hit the plan’s usage limit";
+  return clamp(text);
 }

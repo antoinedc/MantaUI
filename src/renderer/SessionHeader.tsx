@@ -21,7 +21,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { formatTokenCount } from "../shared/formatTokens.mjs";
-import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, PanelRight, FolderTree, Loader2, History, ArrowRightLeft, Plus } from "lucide-react";
+import { GitBranch, MoreHorizontal, GitFork, Minimize2, Eraser, Trash2, Terminal, Bot, MessageSquare, Clock, Loader2, History, ArrowRightLeft } from "lucide-react";
 import {
   ctxStageColor,
   cssVar,
@@ -48,8 +48,7 @@ import { ForgeMark, hasForgeMark } from "./ForgeMark";
 import { Dropdown, MenuItem } from "./MenuItem";
 import { Popover } from "./Popover";
 import { useStore, resolveSessionOwner } from "./store";
-import { MOD_KEY } from "./platform";
-import { toggleExplorer, useExplorerExpanded, useExplorerOpen, useShownRightPanel } from "./explorer/explorerStore";
+import { useExplorerExpanded, useShownRightPanel } from "./explorer/explorerStore";
 import { SidebarRevealButton } from "./SidebarToggle";
 import { WmNavButton } from "./shell/WmNarrow";
 import { useWmBarHost, useWmBarSlots, useWmMenuHost } from "./work/wmBarSlots";
@@ -100,8 +99,6 @@ export function SessionHeader({
   mode,
   onModeChange,
   availableLaunchers,
-  artifactsOpen,
-  onToggleArtifacts,
   hiddenStatusItems,
   pr,
   checks,
@@ -111,7 +108,6 @@ export function SessionHeader({
   forgeKind,
   forgeConnectOfferDismissed,
   onOpenExternal,
-  onReviewChanges,
   onFillComposer,
   onDismissForgeConnect,
   onConnectForge,
@@ -164,11 +160,6 @@ export function SessionHeader({
   // omitted → no launcher entries (desktop callers supply it; mobile owns
   // mode via its own <select> and passes neither this nor onModeChange).
   availableLaunchers?: AvailableLauncher[];
-  // BET-659: the Artifacts panel toggle. `artifactsOpen` labels + tints the
-  // button; onToggle flips the App-owned panel open state. Optional so test
-  // harnesses / non-desktop callers that don't own the panel omit them.
-  artifactsOpen?: boolean;
-  onToggleArtifacts?: () => void;
   // The project chat's "All topics" button (consolidated work, phase 3): present only when something is not shown by the chips.
   // BET-782: ids of registry items the user has permanently hidden (see
   // AppConfig.hiddenStatusItems). An id in this list is never rendered, in the
@@ -193,10 +184,6 @@ export function SessionHeader({
   forgeKind?: string | null;
   forgeConnectOfferDismissed?: boolean;
   onOpenExternal?: (url: string) => void;
-  // BET-869: from the PR-present branch popover, "Review changes" opens the
-  // artifacts panel on its Review tab. ChatPanel wires this to the
-  // `manta-open-review` window event.
-  onReviewChanges?: () => void;
   onFillComposer?: (text: string) => void;
   onDismissForgeConnect?: () => void;
   // BET-943: wires the ConnectOffer's "Connect" chip. When omitted (tests,
@@ -241,9 +228,9 @@ export function SessionHeader({
   routineChrome?: { crumb: ReactNode; tag: ReactNode; lead: ReactNode };
   // An AGENT's conversation: the crumb reads "<Name> / <conversation>"; there is no branch chip, forge item, Explorer toggle or
   // hand-off (it runs from the agent's home folder, and a conversation is summarized in place); a Profile button goes to the agent and,
-  // for the LEAD only (`onNew` given), a New conversation button starts another (nothing to confirm: this one stays listed; a specialist has
-  // none, consolidated work phase 1); the session menu holds only "Summarize earlier messages now" and the ordinary "Delete session"
-  // (with its confirmation).
+  // for the LEAD only (`onNew` given; its stale-cache action says "New conversation" and starts another, nothing to confirm: this one stays listed; a specialist has
+  // none, consolidated work phase 1); the session menu holds only "Summarize earlier messages now" and, for a specialist, the ordinary "Delete session"
+  // (with its confirmation). The lead's conversation has no New conversation button and no Delete session.
   agentConversation?: { name: string; onOpenProfile: () => void; onNew?: () => void; earlierParts: number | null; partsProblem?: string | null; onRetryParts?: () => void };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
@@ -251,26 +238,19 @@ export function SessionHeader({
   const fill = ctxStageColor(hasLimit && pct !== null ? pct : 0);
   const showContext = totalInput > 0;
   const stale = staleCache.isStale;
-  const artifactsToggle = onToggleArtifacts
-    ? { isOpen: artifactsOpen === true, toggle: onToggleArtifacts }
-    : null;
-  const explorerOpen = useExplorerOpen(sessionId ?? null);
   const hasOwnerWindow = useStore((s) => (sessionId ? resolveSessionOwner(s.projects, sessionId) !== null : false));
   // The header that touches the window's right edge reserves the OS caption
   // buttons' strip (Windows). When a right-hand panel is shown it is that
-  // panel's header that does (Explorer top bar / Artifacts title row), so this
-  // one gives the strip back. A host with no panel toggle never has one; an
-  // Explorer with no owning window is not rendered.
+  // panel's header that does (the Explorer's top bar), so this one gives the
+  // strip back. An Explorer with no owning window is not rendered.
   // Under a project's page this header is not a bar of its own: its title, branch and controls are drawn into the project's one bar (work/wmBarSlots.tsx). While that bar has not mounted its slots, or
   // while the File explorer tab shows (the Explorer's own pieces are in the bar then), it draws nothing.
   const barHost = useWmBarHost();
   const barSlots = useWmBarSlots("conversation");
   const inBar = barHost != null;
   const rightPanel = useShownRightPanel(sessionId ?? null);
-  // Under the project's one bar the bar spans the whole main area, above the Explorer: only the Artifacts panel (a sibling of <main>, full height) is at the window's right edge. A side Explorer is
-  // under the bar, so it never owns the edge and the bar keeps the caption buttons' strip clear.
-  const panelOwnsRightEdge =
-    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || (!inBar && rightPanel === "explorer" && hasOwnerWindow));
+  // Under the project's one bar the bar spans the whole main area, above the Explorer: a side Explorer is under the bar, so it never owns the edge and the bar keeps the caption buttons' strip clear.
+  const panelOwnsRightEdge = !routineChrome && !inBar && rightPanel === "explorer" && hasOwnerWindow;
   // The Explorer's Expanded mode folds this header away; its top bar then
   // carries the sidebar restore button instead, so exactly one copy shows.
   const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;
@@ -367,7 +347,7 @@ export function SessionHeader({
 
   const registry: StatusItem[] = [];
   // Checks sits FIRST in construction order so it is the leftmost item of the
-  // right group at wide widths (§4.5① [C3]: checks, context, artifacts, menu).
+  // right group at wide widths (§4.5① [C3]: checks, context, menu).
   // Its priority is a function of state (§4.3): red is pinned (never auto-hidden,
   // so it survives the narrow layout while the branch chip is displaced), green/
   // yellow overflow first.
@@ -414,43 +394,6 @@ export function SessionHeader({
       ),
     });
   }
-  // File explorer toggle — immediately BEFORE the Artifacts entry (the registry
-  // keeps insertion order). Chat sessions only: it needs an owning window to
-  // resolve the session folder from. 81 so it is never auto-hidden (≥ 80) and
-  // is not id-tie-sorted behind "artifacts" (selectStatusItems).
-  if (artifactsToggle && sessionId && hasOwnerWindow && !agentConversation) {
-    registry.push({
-      id: "explorer",
-      priority: 81,
-      render: () => (
-        <IconButton
-          icon={<FolderTree className={explorerOpen ? "text-[var(--accent-tx)]" : undefined} />}
-          label={explorerOpen ? "Hide file explorer" : "Show file explorer"}
-          title={`${explorerOpen ? "Hide file explorer" : "Show file explorer"} (${MOD_KEY}E)`}
-          hook="manta-explorer-toggle"
-          onClick={() => toggleExplorer(sessionId)}
-        />
-      ),
-    });
-  }
-  if (artifactsToggle) {
-    registry.push({
-      id: "artifacts",
-      priority: 80,
-      render: () => (
-        <IconButton
-          icon={
-            <PanelRight
-              className={artifactsToggle.isOpen ? "text-[var(--accent-tx)]" : undefined}
-            />
-          }
-          label={artifactsToggle.isOpen ? "Hide artifacts" : "Show artifacts"}
-          title={artifactsToggle.isOpen ? "Hide artifacts" : "Show artifacts"}
-          onClick={artifactsToggle.toggle}
-        />
-      ),
-    });
-  }
   if (hasSession && !readOnly) {
     registry.push({
       id: "menu",
@@ -458,6 +401,7 @@ export function SessionHeader({
       render: () => (
         <SessionMenu
           agentConversation={!!agentConversation}
+          leadConversation={!!agentConversation?.onNew}
           mode={mode}
           onModeChange={onModeChange}
           availableLaunchers={availableLaunchers}
@@ -532,7 +476,6 @@ export function SessionHeader({
           onCreatePr={onCreatePr}
           onEnsureShipPreview={onEnsureShipPreview}
           onOpenExternal={onOpenExternal}
-          onReviewChanges={onReviewChanges}
         />
       ) : branch && !routineChrome && !agentConversation ? (
         <Tag
@@ -555,23 +498,17 @@ export function SessionHeader({
   );
 
   // Right group — the registry's visible items + the overflow trigger. Order preserves today's
-  // wide-width visual (context, artifacts, menu — acceptance #1); priority drives only the overflow
+  // wide-width visual (context, menu — acceptance #1); priority drives only the overflow
   // cut. Opts out of the header's drag region so the controls stay clickable.
   const controlsGroup = (
     <div
       className={inBar ? "wm-bar-controls" : "ml-auto flex items-center gap-2"}
-      // in the project's bar, where no panel owns the window's right edge, the caption buttons' strip (Windows) is kept clear
-      style={{ WebkitAppRegion: "no-drag", ...(inBar && !panelOwnsRightEdge ? { marginRight: "var(--titlebar-inset-right, 0px)" } : {}) } as CSSProperties}
+      // in the project's bar the caption buttons' strip (Windows) is kept clear
+      style={{ WebkitAppRegion: "no-drag", ...(inBar ? { marginRight: "var(--titlebar-inset-right, 0px)" } : {}) } as CSSProperties}
     >
       {routineChrome?.lead}
       {agentConversation && (
         <>
-          {agentConversation.onNew && (
-            <Button tone="ghost" onClick={agentConversation.onNew} title={`Starts a fresh conversation with ${agentConversation.name}; this one stays listed`}>
-              <Plus size={14} aria-hidden="true" />
-              New conversation
-            </Button>
-          )}
           <Button tone="ghost" onClick={agentConversation.onOpenProfile} title={`Open ${agentConversation.name}'s profile`}>
             Profile
           </Button>
@@ -1078,6 +1015,7 @@ const GROUP_LABEL =
 
 function SessionMenu({
   agentConversation = false,
+  leadConversation = false,
   mode,
   onModeChange,
   availableLaunchers,
@@ -1090,6 +1028,8 @@ function SessionMenu({
 }: {
   /** An agent's conversation: Summarize and Delete session (nothing to fork, move or switch; a new conversation is its own button). */
   agentConversation?: boolean;
+  /** The lead's own conversation (Manta's): the menu holds only Summarize. It has no Delete session. */
+  leadConversation?: boolean;
   mode?: SessionMode;
   onModeChange?: (m: SessionMode) => void;
   availableLaunchers?: AvailableLauncher[];
@@ -1255,8 +1195,12 @@ function SessionMenu({
         {agentConversation ? (
           <>
             {item(<Minimize2 size={14} aria-hidden="true" />, "Summarize earlier messages now", onCompact)}
-            <div className="my-1 border-t border-border-subtle" role="separator" />
-            {item(<Trash2 size={14} aria-hidden="true" />, "Delete session", onRequestDelete, true)}
+            {!leadConversation && (
+              <>
+                <div className="my-1 border-t border-border-subtle" role="separator" />
+                {item(<Trash2 size={14} aria-hidden="true" />, "Delete session", onRequestDelete, true)}
+              </>
+            )}
           </>
         ) : (
         <>
@@ -1369,7 +1313,6 @@ type BranchPanelProps = {
   aheadCount: number | null;
   onCreatePr?: () => void;
   onOpenExternal?: (url: string) => void;
-  onReviewChanges?: () => void;
 };
 
 function BranchChip({
@@ -1483,7 +1426,6 @@ function BranchPanel({
   base,
   onCreatePr,
   onOpenExternal,
-  onReviewChanges,
 }: BranchPanelProps) {
   if (!pr) {
     // No pull request on this branch — the ship gate. On the base branch, a
@@ -1601,7 +1543,6 @@ function BranchPanel({
         >
           {mergeBusy ? "Merging…" : (<><ForgeMark kind={forgeKind} /> Merge</>)}
         </Button>
-        <Button tone="default" onClick={onReviewChanges}>Review changes</Button>
         {onOpenExternal && (
           <Button tone="ghost" title="Open on GitHub" onClick={() => onOpenExternal(pr.url)}>
             <ForgeMark kind={forgeKind} />

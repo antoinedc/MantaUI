@@ -28,8 +28,6 @@
   - button "Settings…"
 - main:
   - text: manta / peek-range-fix fix/peek-range
-  - button "Hide file explorer"
-  - button "Show artifacts"
   - button "Session actions"
   - text: /Why does the download \d+ for media shown inline\?/
   - button "Read a file, edited a file"
