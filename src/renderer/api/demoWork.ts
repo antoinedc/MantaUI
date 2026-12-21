@@ -368,7 +368,7 @@ const workItem = async ({ item, project }: { item: string | number; project?: st
   if (failed) {
     return {
       item: { id: `itm_${n}`, number: n, title: failed.title, state: "active", priority: "normal" }, header: { pill: "next" }, now: null, result: null,
-      failure: { actions: failed.actions, endReason: failed.reason, durationMs: failed.durationMs, at: ago(failed.endedAgo) },
+      failure: { actions: failed.actions, endReason: failed.reason, durationMs: failed.durationMs, at: ago(failed.endedAgo), model: failed.model },
       history: [{ at: ago(failed.endedAgo), kind: "run-ended", agent: "dev", agentName: "Dev", model: failed.model, status: "failed", text: failed.reason, durationMs: failed.durationMs }, { at: ago(failed.endedAgo + Math.round(failed.durationMs / MIN)), kind: "run-started", agent: "dev", agentName: "Dev", model: failed.model, text: "Build" }],
       artifacts: [], runs: [{ jobId: `job_${n}`, sessionId: `ses_demo_${n}`, status: "failed", live: false }],
     };

@@ -3,7 +3,7 @@
 // conversation handed over has no launch row.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { P, statusWorld, you } from "./statusWorld.mjs";
+import { P, Q, statusWorld, you } from "./statusWorld.mjs";
 import { createWorkFeed } from "./feed.mjs";
 import { createStatusBlock } from "./feedWiring.mjs";
 import { buildFailedActionHandlers, DROP_NOTE } from "./failedActions.mjs";
@@ -14,7 +14,7 @@ const CUT_OFF = "the run was cut off — opencode stopped before it finished";
 function world(t) {
   const w = statusWorld(t);
   w.h = w.store.trackerHandle();
-  w.handlers = buildFailedActionHandlers({ engine: w.engine, handle: w.h }, { warn: () => {} });
+  w.handlers = buildFailedActionHandlers({ engine: w.engine, handle: w.h, now: () => w.now }, { warn: () => {} });
   w.feed = createWorkFeed({ handle: w.h, versionOf: (p) => w.versions.of(p), now: () => w.now, statusBlock: createStatusBlock(w.reads) });
   /** A failed run of a task the tracker launched: its launch row (ended) carries the run's job. */
   w.trackerFailure = async ({ endReason = "time-limit", agoMs = 60_000 } = {}) => {
@@ -128,6 +128,81 @@ test("Drop is refused, with a sentence, when the task is closed already, a run o
   assert.notEqual(w.item(f.item.id).state_category, "dropped");
   w.h.run("UPDATE item SET state_category='done' WHERE id=?", f.item.id);
   assert.match((await refusal(w.handlers["work:drop"]({ item: f.item.id }))).message, /closed already/);
+});
+
+test("a task named with another project than its own is refused, and nothing is changed: Run again and Drop, by id and by number", async (t) => {
+  const w = world(t);
+  const tracked = await w.trackerFailure();
+  const handed = await w.ended("failed", { endReason: CUT_OFF });
+  const handedItem = w.item(w.sql("SELECT item_id FROM item_run WHERE job_id=?", handed.id).item_id);
+  for (const [channel, ref, project] of [["work:run-again", tracked.item.id, Q], ["work:drop", tracked.item.id, Q], ["work:drop", handedItem.id, Q], ["work:drop", String(handedItem.number), Q], ["work:run-again", String(tracked.item.number), Q]]) {
+    const e = await refusal(w.handlers[channel]({ item: ref, project }));
+    assert.deepEqual([e.rpcStatus, e.message], [404, "Task not found"], `${channel} ${ref} in ${project}`);
+  }
+  assert.equal(w.sql("SELECT state FROM dispatch WHERE id=?", tracked.dispatch.id).state, "ended", "nothing was retried");
+  assert.deepEqual([w.item(tracked.item.id).state_category, w.item(handedItem.id).state_category].map((s) => s === "dropped"), [false, false], "nothing was dropped");
+  assert.equal(await w.failedOpen(), 2);
+  // the engine refuses the pair too, for any caller that reaches it directly
+  const direct = await refusal(Promise.resolve().then(() => w.engine.rerun(you(Q), { item: tracked.item.id, project: Q })));
+  assert.equal(direct.status, 404);
+  assert.equal(w.sql("SELECT state FROM dispatch WHERE id=?", tracked.dispatch.id).state, "ended");
+  // named with its own project, the same calls work
+  assert.deepEqual(await w.handlers["work:run-again"]({ item: tracked.item.id, project: P }), { ok: true });
+});
+
+test("a stale Drop is refused: after Run again queued a retry it does not cancel it; on a task that has since been held it does not clear the question", async (t) => {
+  const w = world(t);
+  const f = await w.trackerFailure();
+  await w.handlers["work:run-again"]({ item: f.item.id });
+  const e = await refusal(w.handlers["work:drop"]({ item: f.item.id }));
+  assert.deepEqual([e.rpcStatus, e.message], [409, `A run of #${f.item.number} is queued or running, so it isn't dropped from here`]);
+  assert.equal(w.sql("SELECT state FROM dispatch WHERE id=?", f.dispatch.id).state, "waiting", "the retry stands");
+  assert.notEqual(w.item(f.item.id).state_category, "dropped");
+  // a claimed launch is just as much a run on its way
+  w.h.run("UPDATE dispatch SET state='claimed' WHERE id=?", f.dispatch.id);
+  assert.equal((await refusal(w.handlers["work:drop"]({ item: f.item.id }))).rpcStatus, 409);
+
+  const g = await w.trackerFailure();
+  const held = JSON.stringify({ reason: "scope", text: "Which one?", since: w.now });
+  w.h.run("UPDATE item SET held=? WHERE id=?", held, g.item.id);
+  const h = await refusal(w.handlers["work:drop"]({ item: g.item.id }));
+  assert.deepEqual([h.rpcStatus, h.message], [409, `#${g.item.number} is waiting for your answer, so it isn't dropped from here`]);
+  assert.equal(w.item(g.item.id).held, held, "the open question is still there");
+  assert.notEqual(w.item(g.item.id).state_category, "dropped");
+});
+
+test("a failure older than a day, or one that was superseded, is refused too; the same rule as the status", async (t) => {
+  const w = world(t);
+  const old = await w.trackerFailure({ agoMs: 25 * 3_600_000 });
+  assert.match((await refusal(w.handlers["work:drop"]({ item: old.item.id }))).message, /more than a day old/);
+  const sup = await w.trackerFailure();
+  const next = w.job({ title: "Newer", status: "running" });
+  await w.bind(next, { named: { item: sup.item.id } });
+  w.binder.runEnded({ ...next, status: "done", finishedAt: w.now + 1000 });
+  assert.match((await refusal(w.handlers["work:drop"]({ item: sup.item.id }))).message, /didn't fail/);
+});
+
+test("a Drop that was decided on a read of the item is refused when the item changed since (nothing is written between the check and the close)", async (t) => {
+  const w = world(t);
+  const f = await w.trackerFailure();
+  const sneaky = { rerun: (...a) => w.engine.rerun(...a), set: async (caller, input, opts) => {
+    // another call lands after the box's check and before its close
+    w.h.run("INSERT INTO item_event(item_id,kind,actor,cause_seq,data,at,project_slug) VALUES (?,?,?,NULL,?,?,?)", f.item.id, "commented", JSON.stringify({ kind: "you", id: "user" }), JSON.stringify({ note: "x" }), w.now, P);
+    return w.engine.set(caller, input, opts);
+  } };
+  const handlers = buildFailedActionHandlers({ engine: sneaky, handle: w.h, now: () => w.now }, { warn: () => {} });
+  const e = await refusal(handlers["work:drop"]({ item: f.item.id }));
+  assert.equal(e.rpcStatus, 409);
+  assert.notEqual(w.item(f.item.id).state_category, "dropped");
+});
+
+test("the feed carries the failed run's own model on the task's failure (which login Reconnect opens)", async (t) => {
+  const w = world(t);
+  const f = await w.trackerFailure({ endReason: "OAuth access token has been revoked." });
+  w.h.run("UPDATE item_run SET model=? WHERE job_id=?", "anthropic/claude-sonnet-5-5", f.job.id);
+  w.versions.bump(P);
+  const panel = await w.feed.item({ item: f.item.id });
+  assert.equal(panel.failure.model, "anthropic/claude-sonnet-5-5");
 });
 
 test("the feed offers the actions only while the failure stands: Run again where the tracker can launch it, Drop always; none once a run exists or the task is closed", async (t) => {

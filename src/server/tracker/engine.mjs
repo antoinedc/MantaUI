@@ -2135,6 +2135,8 @@ export function createTrackerEngine({
    */
   function rerun(caller, input = {}) {
     const row = find(caller, input.item, { input });
+    // an id names the item whatever project the caller says: a call that names another project than the item's is for no item at all
+    if (input.project != null && row.project_slug !== input.project) fail("NOT_FOUND", `No item ${input.item} in this project`, 404);
     return transact(() => {
       const i = itemRow(row.id);
       if (isClosed(i)) fail("INVALID", `#${i.number} is closed, so it can't run again`);

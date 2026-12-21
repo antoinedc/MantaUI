@@ -367,7 +367,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
       header: compact({ pill, startedFrom: startedFromOf(row.id) }),
       now: liveRuns.length ? nowRows(liveRuns)[0] : null,
       result,
-      failure: failure ? compact({ actions: failure, endReason: newest.end_reason ? oneLine(newest.end_reason, TEXT_MAX) : null, durationMs: durationOf(newest.started_at, newest.ended_at), at: newest.ended_at }) : null,
+      failure: failure ? compact({ actions: failure, model: newest.model, endReason: newest.end_reason ? oneLine(newest.end_reason, TEXT_MAX) : null, durationMs: durationOf(newest.started_at, newest.ended_at), at: newest.ended_at }) : null,
       history: history.slice(0, HISTORY_MAX),
       artifacts: artifacts ? artifacts.ofItem(row.id, ITEM_ARTIFACTS_MAX) : [],
       runs: runs.map((r) => ({ jobId: r.job_id, sessionId: r.session_id ?? null, status: r.status, live: r.status === "running" })),

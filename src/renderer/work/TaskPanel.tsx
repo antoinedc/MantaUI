@@ -108,7 +108,7 @@ export function WorkTaskPanel({ onShowWhere }: {
           {data.failure && (
             <div className="wm-panel-fail" data-testid="wm-panel-failure">
               <p className="wm-panel-fail-line">{failureReason(data.failure.endReason, { durationMs: data.failure.durationMs ?? null }) ?? "Didn’t finish"}</p>
-              <FailureActions project={ref?.project} item={data.item.id} number={data.item.number} title={data.item.title} actions={data.failure.actions} endReason={data.failure.endReason} model={agent?.model} beforeReconnect={closeWorkItem} />
+              <FailureActions project={ref?.project} item={data.item.id} number={data.item.number} title={data.item.title} actions={data.failure.actions} endReason={data.failure.endReason} model={data.failure.model} beforeReconnect={closeWorkItem} />
             </div>
           )}
           {focus && <RunResult run={focus} heading="This run" />}

@@ -538,12 +538,33 @@ describe("Overview", () => {
       expect(panel().querySelector("[data-testid=wm-panel-failure]")).toBeNull();
     });
 
+    it("Reconnect opens the login of the FAILED run's model, not of the newest agent in the history", async () => {
+      const asked: Array<{ provider?: string }> = [];
+      const onSettings = (e: Event) => asked.push((e as CustomEvent).detail);
+      window.addEventListener("manta-open-settings", onSettings);
+      try {
+        const failure: WorkItem["failure"] = { actions: ["drop"], endReason: "OAuth access token has been revoked.", at: ago(30), model: "openai/gpt-6.2-sol" };
+        // the newest agent entry of the history is an Anthropic reviewer: the failed run (older) ran on OpenAI
+        const history: WorkItem["history"] = [
+          { at: ago(5), kind: "run-ended", status: "done", agent: "reviewer", agentName: "Reviewer", model: "anthropic/claude-opus-5-5", text: "Review" },
+          { at: ago(30), kind: "run-ended", status: "failed", agent: "dev", agentName: "Dev", model: "openai/gpt-6.2-sol", text: "OAuth access token has been revoked." },
+        ];
+        await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure, history })) });
+        await press(rows("now")[0].querySelector("button")!);
+        await h!.flush();
+        await press([...panel().querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].find((b) => b.textContent === "Reconnect")!);
+        expect(asked).toEqual([{ section: "accounts", provider: "codex" }]);
+      } finally {
+        window.removeEventListener("manta-open-settings", onSettings);
+      }
+    });
+
     it("Reconnect in the task panel closes the panel and opens Settings → Accounts for a lost login", async () => {
       const asked: unknown[] = [];
       const onSettings = (e: Event) => asked.push((e as CustomEvent).detail);
       window.addEventListener("manta-open-settings", onSettings);
       try {
-        const failure: WorkItem["failure"] = { actions: ["drop"], endReason: "OAuth access token has been revoked.", at: ago(30) };
+        const failure: WorkItem["failure"] = { actions: ["drop"], endReason: "OAuth access token has been revoked.", at: ago(30), model: "anthropic/claude-sonnet-5-5" };
         await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure, history: [{ at: ago(30), kind: "run-ended", status: "failed", agent: "dev", agentName: "Dev", model: "anthropic/claude-sonnet-5-5", text: "OAuth access token has been revoked." }] })) });
         await press(rows("now")[0].querySelector("button")!);
         await h!.flush();

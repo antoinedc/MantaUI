@@ -250,7 +250,7 @@ export type WorkItem = {
   header: { pill: ItemPill; startedFrom?: { requestId: string; sessionId: string; messageId: string } | null };
   now?: NowRow | null;
   /** The newest run failed and its failure still stands: the box's raw reason and what can be done. Absent when nothing stands, and on an older box. */
-  failure?: { actions: FailureAction[]; endReason?: string; durationMs?: number; at: number } | null;
+  failure?: { actions: FailureAction[]; endReason?: string; durationMs?: number; at: number; /** The failed run's own model (which provider's login Reconnect opens). */ model?: string } | null;
   /** `endReason` / `durationMs`: a failure with no report of its own (its `text` is the same words, raw); `workWords.failureReason` words them. Absent on an older box. */
   result?: { status: "done" | "failed" | "stopped"; at: number; text?: string | null; endReason?: string; durationMs?: number } | null;
   history: ItemHistoryRow[];
