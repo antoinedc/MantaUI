@@ -1,5 +1,5 @@
 {
-  "about": "Input facts → the status sentence. Shared by the server's tests and the iOS port. `until` times are written with the formatter `(ms) => \"@\" + ms`. `earlierCases`: the Earlier row's two lines from `work:project`'s `earlier` (time written with `(ms) => \"@\" + ms`). `modelCases`: a `provider/model` key and the client's catalogue → the label. `cardCases`: a project card's one line from the facts (`lastActiveAt` is when it last finished something; time written with `(ms) => \"@\" + ms`).",
+  "about": "Input facts → the status sentence. Shared by the server's tests and the iOS port. `until` times are written with the formatter `(ms) => \"@\" + ms`. `earlierCases`: the Earlier row's two lines from `work:project`'s `earlier` (time written with `(ms) => \"@\" + ms`). `earlierCases` count `failedRetried` too (a failure a later run has started again). `modelCases`: a `provider/model` key and the client's catalogue → the label. `cardCases`: a project card's one line from the facts (`lastActiveAt` is when it last finished something; time written with `(ms) => \"@\" + ms`). `failureCases` (`lostLogin`: Reconnect is offered): a failed run's `end_reason` (and how long it ran) → the one plain sentence, or null when nothing is known (the caller says “Didn’t finish”).",
   "cases": [
     {
       "name": "quiet, nothing waiting",
@@ -458,6 +458,95 @@
         "line1": "Since @3 · 1 decision",
         "line2": "Decided #1 Pick"
       }
+    },
+    {
+      "name": "a failure a later run has started again is not a standing one: 'started again'",
+      "earlier": {
+        "since": 1000,
+        "counts": {
+          "shipped": 4,
+          "checks": 2,
+          "decisions": 2,
+          "failed": 1,
+          "failedRetried": 1
+        },
+        "names": {
+          "kind": "shipped",
+          "items": [
+            {
+              "itemId": "itm_205",
+              "number": 205,
+              "title": "split words in PDFs"
+            },
+            {
+              "itemId": "itm_148",
+              "number": 148,
+              "title": "“waiting” label"
+            },
+            {
+              "itemId": "itm_82",
+              "number": 82,
+              "title": "Google matching"
+            },
+            {
+              "itemId": "itm_84",
+              "number": 84,
+              "title": "Google matching"
+            }
+          ],
+          "more": 0
+        },
+        "total": 20
+      },
+      "lines": {
+        "line1": "Since @1000 · 4 shipped · 2 checks ran · 2 decisions · 1 didn’t finish, started again",
+        "line2": "Shipped #205 split words in PDFs, #148 “waiting” label, #82 Google matching, #84 Google matching"
+      }
+    },
+    {
+      "name": "three failures: one passed, one started again",
+      "earlier": {
+        "since": 1000,
+        "counts": {
+          "shipped": 4,
+          "checks": 2,
+          "decisions": 2,
+          "failed": 3,
+          "failedThenPassed": 1,
+          "failedRetried": 1
+        },
+        "names": {
+          "kind": "shipped",
+          "items": [
+            {
+              "itemId": "itm_205",
+              "number": 205,
+              "title": "split words in PDFs"
+            },
+            {
+              "itemId": "itm_148",
+              "number": 148,
+              "title": "“waiting” label"
+            },
+            {
+              "itemId": "itm_82",
+              "number": 82,
+              "title": "Google matching"
+            },
+            {
+              "itemId": "itm_84",
+              "number": 84,
+              "title": "Google matching"
+            }
+          ],
+          "more": 0
+        },
+        "total": 20
+      },
+      "lines": {
+        "line1": "Since @1000 · 4 shipped · 2 checks ran · 2 decisions · 3 didn’t finish, 1 then passed, 1 started again",
+        "line2": "Shipped #205 split words in PDFs, #148 “waiting” label, #82 Google matching, #84 Google matching"
+      }
     }
   ],
   "modelCases": [
@@ -836,6 +925,101 @@
         "launchable": 0
       },
       "line": "Quiet"
+    }
+  ],
+  "failureCases": [
+    {
+      "name": "a time limit says how long it ran",
+      "endReason": "time-limit",
+      "durationMs": 14400000,
+      "text": "Ran out of time after 4 h",
+      "lostLogin": false
+    },
+    {
+      "name": "a time limit with hours and minutes",
+      "endReason": "time-limit",
+      "durationMs": 5400000,
+      "text": "Ran out of time after 1 h 30 min",
+      "lostLogin": false
+    },
+    {
+      "name": "a time limit under an hour is in minutes",
+      "endReason": "time-limit",
+      "durationMs": 2700000,
+      "text": "Ran out of time after 45 min",
+      "lostLogin": false
+    },
+    {
+      "name": "a time limit with no known duration",
+      "endReason": "time-limit",
+      "text": "Ran out of time",
+      "lostLogin": false
+    },
+    {
+      "name": "a run that stalled",
+      "endReason": "stalled",
+      "text": "Stopped making progress",
+      "lostLogin": false
+    },
+    {
+      "name": "a run that never started",
+      "endReason": "never-started",
+      "text": "Couldn’t start",
+      "lostLogin": false
+    },
+    {
+      "name": "a run cut off by an opencode restart",
+      "endReason": "the run was cut off — opencode stopped before it finished",
+      "text": "Cut off by a restart",
+      "lostLogin": false
+    },
+    {
+      "name": "a run interrupted",
+      "endReason": "interrupted",
+      "text": "Cut off by a restart",
+      "lostLogin": false
+    },
+    {
+      "name": "a revoked OAuth token",
+      "endReason": "OAuth access token has been revoked.",
+      "text": "Lost its login to the model provider",
+      "lostLogin": true
+    },
+    {
+      "name": "a plan's usage limit",
+      "endReason": "The usage limit has been reached",
+      "text": "Hit the plan’s usage limit",
+      "lostLogin": false
+    },
+    {
+      "name": "the agent's own line is shown as it is",
+      "endReason": "The run failed.",
+      "text": "The run failed.",
+      "lostLogin": false
+    },
+    {
+      "name": "a long line is clamped to 100 characters",
+      "endReason": "The reviewer asked for the migration to be split and then kept going kept going kept going kept going kept going kept going kept going kept going kept going kept going kept going kept going ",
+      "text": "The reviewer asked for the migration to be split and then kept going kept going kept going kept goi…",
+      "lostLogin": false
+    },
+    {
+      "name": "no reason at all",
+      "endReason": "",
+      "text": null,
+      "lostLogin": false
+    },
+    {
+      "name": "a missing reason",
+      "endReason": null,
+      "text": null,
+      "lostLogin": false
+    },
+    {
+      "name": "an expired token is a lost login too, whichever words the provider uses",
+      "endReason": "The access token has expired",
+      "text": "Lost its login to the model provider",
+      "lostLogin": true
     }
   ]
 }

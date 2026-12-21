@@ -6,6 +6,7 @@ import { buildRequestHandlers } from "./requests/routes.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
 import { createPageFeedback } from "./work/pageFeedback.mjs";
 import { buildFeedHandlers } from "./work/feedRpc.mjs";
+import { buildFailedActionHandlers } from "./work/failedActions.mjs";
 import { buildContextHandlers } from "./work/contextRpc.mjs";
 import { buildWorkStatusHandlers } from "./work/statusRpc.mjs";
 import { RequestError } from "./requests/errors.mjs";
@@ -643,6 +644,8 @@ export function buildHandlers({
   contextText = null,
   // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
   workFeed = null,
+  // What the person can do about a failed task (src/server/work/failedActions.mjs): `work:run-again`, `work:drop`. `{ engine, handle }`; null when not wired (tests): they answer 503.
+  workActions = null,
   // The work-modes status reads (src/server/work/statusRpc.mjs). Null when not wired (tests): its channels then answer 503.
   workStatus = null,
   // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
@@ -2850,6 +2853,8 @@ export function buildHandlers({
     ...buildContextHandlers(contextText),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
     ...buildFeedHandlers(workFeed),
+    // ---- a failed task's actions (work modes): Run again, Drop ----
+    ...buildFailedActionHandlers(workActions),
     // ---- the project status reads (work modes): each project's status and counts, the Home read, and the per-project "last looked" mark ----
     ...buildWorkStatusHandlers(workStatus),
 

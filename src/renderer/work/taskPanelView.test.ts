@@ -63,6 +63,14 @@ describe("taskPanelView", () => {
     expect(finished.some((x) => x.logo === "run")).toBe(false);
   });
 
+  it("a failed run's history line and a failed task's Result say why in plain words; an agent's own report stays as written", () => {
+    const history = [{ at: 1, kind: "run-ended", status: "failed", text: "time-limit", durationMs: 4 * 3_600_000 }, { at: 2, kind: "run-ended", status: "failed", text: "never-started" }] as const;
+    expect(historyViews(itemData({ header: { pill: "done" }, history: [...history] }), NOW, MODELS).map((x) => x.label)).toEqual(["Ran out of time after 4 h", "Couldn’t start"]);
+    const result = (r: object) => factsOf(itemData({ header: { pill: "done" }, now: null, result: { status: "failed", at: ago(77), ...r } as never }), NOW, MODELS)[0].value;
+    expect(result({ text: "time-limit", endReason: "time-limit", durationMs: 4 * 3_600_000 })).toMatch(/^Ran out of time after 4 h at /);
+    expect(result({ text: "Stopped at the migration" })).toMatch(/^Stopped at the migration at /);
+  });
+
   it("a failed or stopped run, an answer and a close have their own words and logos", () => {
     const v = historyViews(
       itemData({

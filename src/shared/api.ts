@@ -1611,6 +1611,10 @@ export interface Api {
   workActivity(input: WorkActivityInput): Promise<WorkActivity>;
   /** The task panel: `item` is an id, or a number (`#n` or n) with `project`. */
   workItem(input: { item: string | number; project?: string }): Promise<WorkItem>;
+  /** A failed task's "Run again": the box queues its run again (the failure clears once the new run exists). A refusal is a thrown sentence (a run is already queued or running, the task is closed, …). */
+  workRunAgain(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
+  /** A failed task's "Drop": the box closes it as dropped ("Dropped after a failed run"). A refusal is a thrown sentence. */
+  workDrop(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
   /** Write: the project's Overview has been on screen. Monotonic on the box. */
   workLooked(input: { project: string; at: number }): Promise<{ lastLookedAt: number | null }>;
   /** A decision's context (W5b; capability `needs-context-1`). `pending` = not written yet: the caller shows the fallback at once. */
