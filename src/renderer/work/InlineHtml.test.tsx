@@ -200,11 +200,11 @@ describe("the over-the-page view (⤢)", () => {
     expect(dialog().open).toBe(false);
   });
 
-  it("stays expanded even when the person had collapsed the page viewer (its memory is its own)", async () => {
+  it("stays expanded whatever the session remembers for its kind of panel (it has no Collapse to remember)", async () => {
     const { useExpandedKind } = await import("./expandPanel");
     let set: (on: boolean) => void = () => {};
     const Probe = () => {
-      [, set] = useExpandedKind("wm-artifact-page", true);
+      [, set] = useExpandedKind("wm-inline-view", true);
       return null;
     };
     h = mount(
