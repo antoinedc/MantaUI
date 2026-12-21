@@ -822,6 +822,26 @@ async function oneBarConversation(scheme, width) {
   await ctx.js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
   await sleep(300);
 
+  // ---- the Explorer open beside the conversation: the bar still spans the window, every control still takes a native click
+  const tg = await ctx.rect(".manta-explorer-toggle");
+  await nativeClickAt(ctx, tg.x + tg.width / 2, tg.y + tg.height / 2);
+  await waitFor(ctx, `document.querySelector(".manta-explorer-top")`, "the side Explorer");
+  await sleep(500);
+  await ctx.save(`chrome-onebar-explorer-beside-${width}-${scheme}`);
+  const side = await ctx.js(`(() => { const bar = document.querySelector('[data-testid="wm-project-bar"]').getBoundingClientRect(), top = document.querySelector(".manta-explorer-top").getBoundingClientRect(); const m = document.querySelector(".manta-session-menu-trigger").getBoundingClientRect(); return { barBottom: bar.bottom, topTop: top.top, barRight: bar.right, menuRight: m.right, bars: [...document.querySelectorAll(${JSON.stringify(STACKED)})].filter((e) => e.getBoundingClientRect().height > 0 && !e.closest("[data-testid='sidebar']") && !e.closest('[data-screen="wm-home"]')).map((e) => e.className.toString().split(" ")[0]) }; })()`);
+  check(`${tag} Explorer beside: the project bar spans the window above the Explorer's own toolbar (a panel toolbar, not a second header bar)`, side.topTop >= side.barBottom - 0.5 && side.menuRight <= side.barRight + 0.5, JSON.stringify(side));
+  const buttons = [".manta-session-menu-trigger", ".manta-ctx-pill", ".manta-explorer-toggle", 'button[aria-label="Show artifacts"], button[aria-label="Hide artifacts"]'];
+  for (const sel of buttons) {
+    const r = await ctx.rect(sel);
+    const d = await nativeClickAt(ctx, r.x + r.width / 2, r.y + r.height / 2);
+    check(`${tag} Explorer beside: a native click on ${sel.split(",")[0]} reaches it`, d.length === 1, JSON.stringify(d));
+    await ctx.js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    await sleep(300);
+  }
+  // put the layout back for the checks below: the toggle that opened the Explorer closes it
+  await ctx.js(`document.querySelector(".manta-explorer-toggle")?.getAttribute("aria-label") === "Hide file explorer" && document.querySelector(".manta-explorer-toggle").click(); true`);
+  await sleep(600);
+
   // ---- transcript under the bar: it starts at the bar's bottom edge, nothing behind the bar when scrolled, nothing under the fade at the top
   await ctx.js(`(() => { const t = [...document.querySelectorAll(".manta-transcript")].find((e) => e.getBoundingClientRect().height > 0); document.querySelectorAll("[data-chrome-bar], [data-chrome-scroll]").forEach((e) => { e.removeAttribute("data-chrome-bar"); e.removeAttribute("data-chrome-scroll"); }); document.querySelector('[data-testid="wm-project-bar"]').setAttribute("data-chrome-bar", "1"); t.setAttribute("data-chrome-scroll", "1"); })()`);
   await pageFade(ctx, scheme, `one bar ${width}px conversation`, "chat", `onebar-${width}`);
