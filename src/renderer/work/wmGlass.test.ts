@@ -132,6 +132,8 @@ describe("the content scrolls under the bars", () => {
     expect(decl(rule(":root .wm-chat-top"), "z-index")).toBe("5");
     expect(decl(rule(":root .wm-chat-dock"), "z-index")).toBe("5");
     expect(decl(rule(":root .wm-chat-dock"), "margin-top")).toBe("auto");
+    // under a project's bar the offer to connect GitHub and a routine's run bar sit below it: the top keeps the bar's height as padding
+    expect(decl(rule(":root .wm-chat-top"), "padding-top")).toBe("var(--wm-under, 0px)");
     expect(decl(rule(":root .manta-transcript"), "scroll-padding-block")).toBe("calc(var(--wm-h) + 24px) calc(var(--wm-dock-h, 0px) + 24px)");
   });
 
