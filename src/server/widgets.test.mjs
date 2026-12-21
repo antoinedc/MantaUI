@@ -623,6 +623,26 @@ test("a person's input just before a frame resize (a toggle's transition is only
   assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"], "and so is its end");
 });
 
+// #213 round 2: a click or a key changes nothing in the document, so on a page sized by the viewport (a `100vh` wrapper and the default body margin) it must not be told as growth, or the card grows on every key (Chrome: 204 -> 528 px).
+for (const type of ["pointerdown", "keydown", "change"]) {
+  test(`a person's input (${type}) on a page sized by the viewport reports nothing: it is no change to the document`, () => {
+    const f = heightFrame({ content: 240 });
+    assert.equal(f.posted.length, 1);
+    f.env.innerHeight = 240; // the app followed the height told; the wrapper, sized by the viewport, grew by its margin
+    f.env.content = 256;
+    f.resize();
+    assert.equal(f.posted.length, 1, "growth the frame made is held");
+    for (let i = 0; i < 11; i++) {
+      f.env.now += 50;
+      f.input(type);
+      f.env.innerHeight = f.env.content; // the app follows whatever is told
+      f.env.content += 16;
+      f.resize();
+    }
+    assert.equal(f.posted.length, 1, "no step of viewport-made growth is told because a key or a click came in");
+  });
+}
+
 test("a chained reveal (the second panel opens on the first one's transitionend) is told to its final height", () => {
   const f = heightFrame({ content: 100 });
   f.env.innerHeight = 100;
