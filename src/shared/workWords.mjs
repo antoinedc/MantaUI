@@ -157,6 +157,9 @@ export function durationText(ms) {
   return h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`;
 }
 
+/** Did the run fail because its login to the model provider was revoked or expired (an OAuth or token error)? Reconnect is offered for exactly these. */
+export const isLostLogin = (endReason) => /\boauth\b.*\brevoked\b|\btoken\b.*\b(revoked|expired)\b/i.test(String(endReason ?? ""));
+
 const REASON_MAX = 100;
 const clamp = (text) => (text.length > REASON_MAX ? `${text.slice(0, REASON_MAX - 1).trimEnd()}…` : text);
 
@@ -175,7 +178,7 @@ export function failureReason(endReason, { durationMs = null } = {}) {
   if (text === "stalled") return "Stopped making progress";
   if (text === "never-started") return "Couldn’t start";
   if (/^interrupted|cut off|upgrade/i.test(text)) return "Cut off by a restart"; // the same test as fleetOutcome's "interrupted"
-  if (/\boauth\b.*\brevoked\b|\btoken\b.*\b(revoked|expired)\b/i.test(text)) return "Lost its login to the model provider";
+  if (isLostLogin(text)) return "Lost its login to the model provider";
   if (/usage limit/i.test(text)) return "Hit the plan’s usage limit";
   return clamp(text);
 }

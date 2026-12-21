@@ -8,6 +8,7 @@
 //  - the busy event kinds (label-added, work-started, …) are never read by a feed query: only shipped, answered, held, created and state-set.
 // Statements that name an index (`INDEXED BY`) do so because without statistics the planner may prefer an index that walks a whole history.
 import { LEAD_HOLD_REASONS } from "../tracker/batch.mjs";
+import { STANDING_FAILURE } from "./failureRule.mjs";
 
 const list = (values) => values.map((v) => `'${v}'`).join(","); // constants of this repo only, never input
 
@@ -62,6 +63,11 @@ export const SQL = Object.freeze({
     AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=f.item_id AND n.created_at>f.ended_at AND n.status='done')
     AND (EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=f.item_id AND n.created_at>f.ended_at AND n.status IN ('queued','running'))
       OR EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=f.item_id AND d.state IN ('waiting','claimed')))`,
+
+  // the actions of a failed run (Run again, Drop): offered only while the failure STANDS (the status rule's own predicate, `failureRule.mjs`), by the run's primary key; Run again only when the run was launched by the
+  // tracker (its launch row is the run's `job_id`, ended, and its step is still open: the same test the tracker's `rerun` makes)
+  failureStanding: `SELECT 1 AS x FROM item_run r WHERE r.job_id=? AND r.item_id IS NOT NULL AND ${STANDING_FAILURE}`,
+  failureRerunnable: "SELECT 1 AS x FROM dispatch d WHERE d.job_id=? AND d.state='ended' AND d.handler<>'manta' AND EXISTS (SELECT 1 FROM item_label il WHERE il.item_id=d.item_id AND il.label_id=d.label_id AND il.round=d.round AND il.removed_at IS NULL)",
 
   // the task panel
   itemById: "SELECT * FROM item WHERE id=?",

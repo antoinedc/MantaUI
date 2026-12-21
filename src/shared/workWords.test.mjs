@@ -32,7 +32,7 @@ test("missing facts read as zero: an older box's partial answer never throws", (
   assert.equal(statusSentence(undefined, fmt), "Nothing is running or waiting.");
 });
 
-import { cardLine, failedText, needsText, earlierLines, modelLabel, defaultClockFormat, failureReason } from "./workWords.mjs";
+import { cardLine, failedText, needsText, earlierLines, modelLabel, defaultClockFormat, failureReason, isLostLogin } from "./workWords.mjs";
 
 for (const c of fixture.earlierCases) {
   test(`earlierLines: ${c.name}`, () => {
@@ -43,6 +43,7 @@ for (const c of fixture.earlierCases) {
 for (const c of fixture.failureCases) {
   test(`failureReason: ${c.name}`, () => {
     assert.equal(failureReason(c.endReason, { durationMs: c.durationMs ?? null }), c.text);
+    assert.equal(isLostLogin(c.endReason), c.lostLogin === true);
   });
 }
 

@@ -3550,6 +3550,7 @@ rpcHandlers = buildHandlers({
   projectOfSession: (sid) => artifactWork.projectOfSession(sid),
   contextText: contextWork.text,
   workFeed,
+  workActions: { engine: trackerEngine, handle: requestsEngine.store.trackerHandle() },
   workStatus,
   readNeedsYou: () => needsYouMemo.get(),
   agentReads,

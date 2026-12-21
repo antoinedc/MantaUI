@@ -3,7 +3,7 @@
 
 import { defaultClockFormat, defaultTimeFormat, earlierLines, failureReason, modelLabel, slotsText, statusSentence } from "../../shared/workWords.mjs";
 import type { NeedsYou } from "../../shared/types";
-import type { ActivityRow, NextRow, NowRow, StatusBlock, WorkProject, WorkStatusState } from "../../shared/workTypes";
+import type { ActivityRow, FailureAction, NextRow, NowRow, StatusBlock, WorkProject, WorkStatusState } from "../../shared/workTypes";
 import type { LogoState } from "./StatusLogo";
 
 export { earlierLines, statusSentence };
@@ -109,6 +109,8 @@ export type RowView = {
   time: string;
   /** Its second line: "dev · Sonnet 5.5". */
   who: string | null;
+  /** A failed run whose failure still stands: what the box offers on it (`actions`), with the raw reason (a lost login adds Reconnect) and the model (which login to fix). */
+  failure?: { actions: FailureAction[]; endReason: string | null; model: string | null };
 };
 
 const lowerFirst = (s: string) => (s ? `${s[0].toLowerCase()}${s.slice(1)}` : s);
@@ -223,6 +225,7 @@ export function earlierRowView(r: ActivityRow, now: number, catalogue: Map<strin
   return {
     key: `earlier:${activityKey(r)}`, phase: "earlier", logo, number: r.number ?? null, item: r.itemId ?? null, title: r.title, sub, time: timeText(r.at, now),
     who: whoLine(r.agentName ?? r.agent, r.model, catalogue, r.auto),
+    ...(r.kind === "run-ended" && r.status === "failed" && r.actions?.length ? { failure: { actions: r.actions, endReason: r.text ?? null, model: r.model ?? null } } : {}),
   };
 }
 

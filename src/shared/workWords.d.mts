@@ -28,4 +28,5 @@ export function modelLabel(
   catalogue?: Map<string, string> | Record<string, string> | Array<{ id?: string; key?: string; name: string }> | null,
 ): string;
 export function durationText(ms: number): string;
+export function isLostLogin(endReason: string | null | undefined): boolean;
 export function failureReason(endReason: string | null | undefined, opts?: { durationMs?: number | null }): string | null;

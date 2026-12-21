@@ -12,6 +12,7 @@ import { holdIsForUser } from "../tracker/batch.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../../shared/subagentSync.mjs";
 import { WorkError, SLUG_RE } from "./statusRpc.mjs";
 import { SQL, SOURCES, CAPABILITY, TAGS, relationOf, pageSql, cursorParams, countSql, followsShipped } from "./feedSql.mjs";
+import { FAILED_WINDOW_MS } from "./failureRule.mjs";
 
 const DAY = 86_400_000;
 export const ACTIVITY_WINDOW_MS = 7 * DAY;
@@ -204,6 +205,13 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     return { since, counts, names, total };
   }
 
+  // ---- the actions of a failure that stands ----------------------------------------------------------------------------------------------------------
+  /** `["run-again", "drop"]` (or `["drop"]` when the box can't start it again), for a failed run whose failure still stands; null for any other run. */
+  function actionsOf(jobId, t) {
+    if (!jobId || !handle.get(SQL.failureStanding, jobId, t - FAILED_WINDOW_MS)) return null;
+    return handle.get(SQL.failureRerunnable, jobId) ? ["run-again", "drop"] : ["drop"];
+  }
+
   // ---- work:project -------------------------------------------------------------------------------------------------------------------------------------
   async function buildProject(slug) {
     const t = now();
@@ -278,7 +286,9 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     candidates.sort(newest);
     const page = candidates.slice(0, limit);
     const last = page.at(-1);
-    return { rows: page.map((c) => c.row ?? { at: c.at, ...rowOf[c.source](c.raw) }), nextCursor: candidates.length > limit && last ? `${last.at}:${last.tag}${last.key}` : null };
+    const t = now();
+    const withActions = (r) => { const actions = r.kind === "run-ended" && r.status === "failed" ? actionsOf(r.jobId, t) : null; return actions ? { ...r, actions } : r; };
+    return { rows: page.map((c) => withActions(c.row ?? { at: c.at, ...rowOf[c.source](c.raw) })), nextCursor: candidates.length > limit && last ? `${last.at}:${last.tag}${last.key}` : null };
   }
   async function activity(input) {
     const f = parseActivity(input && typeof input === "object" ? input : {}, now());
@@ -349,11 +359,15 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
       const reason = !report?.data.note && ended.status === "failed" && ended.end_reason ? { endReason: oneLine(ended.end_reason, TEXT_MAX), durationMs: durationOf(ended.started_at, ended.ended_at) } : {};
       result = compact({ status: statusOf(ended.status), at: ended.ended_at, text: text ? oneLine(text, RESULT_TEXT_MAX) : null, ...reason });
     }
+    // the newest run failed and its failure still stands: what the panel offers (the reason is raw, the client words it)
+    const newest = runs[0];
+    const failure = newest?.status === "failed" ? actionsOf(newest.job_id, now()) : null;
     return compact({
       item: compact({ id: row.id, number: row.number, title: row.title, state: row.state_category, priority: row.priority, held: held ? compact({ reason: held.reason, text: held.text ? oneLine(held.text, 300) : null, since: held.since }) : null }),
       header: compact({ pill, startedFrom: startedFromOf(row.id) }),
       now: liveRuns.length ? nowRows(liveRuns)[0] : null,
       result,
+      failure: failure ? compact({ actions: failure, endReason: newest.end_reason ? oneLine(newest.end_reason, TEXT_MAX) : null, durationMs: durationOf(newest.started_at, newest.ended_at), at: newest.ended_at }) : null,
       history: history.slice(0, HISTORY_MAX),
       artifacts: artifacts ? artifacts.ofItem(row.id, ITEM_ARTIFACTS_MAX) : [],
       runs: runs.map((r) => ({ jobId: r.job_id, sessionId: r.session_id ?? null, status: r.status, live: r.status === "running" })),

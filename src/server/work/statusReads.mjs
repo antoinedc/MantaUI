@@ -7,12 +7,13 @@
 // a write moves the box's version, the Needs-you counts change, the hour turns (the strip), a failure leaves its 24 hours, or a minute has passed (the project
 // list and names are read from the registry, which has no hint here).
 import { statusOf } from "./statusRule.mjs";
+import { FAILED_WINDOW_MS as WINDOW_MS, STANDING_FAILURE } from "./failureRule.mjs";
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
 /** How far back "finished since you last looked" reaches, and the window when nothing was ever looked at is the last day. */
 export const SINCE_LOOK_CAP_MS = 7 * DAY_MS;
-export const FAILED_WINDOW_MS = DAY_MS;
+export const FAILED_WINDOW_MS = WINDOW_MS;
 /** The longest a snapshot is kept without a hint (the registry's project list is the only input with none). */
 export const MAX_AGE_MS = 60_000;
 const FAILED_ROWS_MAX = 500;
@@ -27,11 +28,7 @@ export const SQL = Object.freeze({
   // no row of it waiting or claimed; a run of an item that is closed (done or dropped) is not a failure anyone has to look at. A run cut off by a restart is a failure like any
   // other until its restart exists (`feedSql` `failedRetriedCount` is the same probe for Earlier's counts: keep the two in step)
   failed: `SELECT r.project_slug AS project_slug, r.ended_at AS ended_at FROM item_run r INDEXED BY item_run_strip
-    WHERE r.status='failed' AND r.ended_at IS NOT NULL AND r.ended_at>=?
-      AND (r.item_id IS NULL OR EXISTS (SELECT 1 FROM item c WHERE c.id=r.item_id AND c.state_category IN ('open','active')))
-      AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=r.item_id AND n.created_at>r.ended_at)
-      AND NOT EXISTS (SELECT 1 FROM item i WHERE i.id=r.item_id AND i.held IS NOT NULL)
-      AND NOT EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=r.item_id AND d.state IN ('waiting','claimed'))
+    WHERE ${STANDING_FAILURE}
     LIMIT ${FAILED_ROWS_MAX}`,
   // the strip: runs that ended in the last 24 h, counted in SQL by project and hour, leaving out runs that were lost (a few hundred small rows, never the runs themselves);
   // `item_run_strip` holds exactly these columns, so the range is read from the index alone
