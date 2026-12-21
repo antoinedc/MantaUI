@@ -221,13 +221,14 @@ async function glassFade(ctx, scheme, name, page, tag) {
     // 8x8 block luminance, as lumaDiff: a layer that is there at opacity 0 may draw the text under it in greyscale rather than with subpixel fringes
     return lumaDiff(on, off).max;
   };
+  const diffAtTop = [];
 
   // ---- top: no glass, and the heading at full ink
   if (chat) await scrollUpByHand(ctx, p.scroll);
   await ctx.scrollTo(p.scroll, 0);
   const t0 = await glassOpacity(ctx, p.scroll, "top");
   check(`${scheme} ${name}: at the top there is no glass under the bar (every one of the seven layers is at opacity 0)`, allIn(t0, 0, 0.001), JSON.stringify(t0));
-  check(`${scheme} ${name}: at the top the bar's pixels and the 60 px under it are the page's own (the same as with the glass hidden)`, (await sameAsOff()) <= 1, "block luminance difference from the page without the glass");
+  check(`${scheme} ${name}: at the top the bar's pixels and the 60 px under it are the page's own (the same as with the glass hidden)`, (diffAtTop[0] = await sameAsOff()) <= 1, `largest 8x8 block luminance difference from the page without the glass: ${(diffAtTop[0] ?? 0).toFixed(2)}`);
   if (p.heading) {
     const h = await ctx.rect(p.heading);
     const hs = await ctx.shot({ x: Math.floor(h.x), y: Math.floor(h.y), width: Math.ceil(Math.min(h.width, 220)), height: Math.ceil(h.height) });
@@ -1289,14 +1290,13 @@ async function composerCrisp(ctx, scheme) {
   await sleep(200);
   const off = await ctx.shot(region);
   await glassOff(ctx, false);
-  let d = 0;
-  for (let y = 0; y < on.h; y++) for (let x = 0; x < on.w; x++) d = Math.max(d, maxDiff(on.at(x, y), off.at(x, y)));
+  const d = lumaDiff(on, off).max;
   const fg = parseColor(fill).slice(0, 3);
   const ta = await ctx.rect(".wm-chat-dock textarea");
   let peak = 0;
   for (let y = Math.max(0, Math.floor(ta.y) - region.y); y < Math.min(on.h, Math.ceil(ta.bottom) - region.y); y++) for (let x = Math.max(0, Math.floor(ta.x) - region.x); x < Math.min(on.w, Math.floor(ta.x) - region.x + 420); x++) peak = Math.max(peak, ratio(fg, on.at(x, y)));
   await ctx.js(`document.getElementById("chrome-no-caret")?.remove()`);
-  check(`${scheme} glass: the composer box keeps its solid fill (alpha 1) and its pixels are the same with the glass hidden`, parseColor(fill)[3] === 1 && d <= 1, `fill ${fill}, largest pixel difference ${d}`);
+  check(`${scheme} glass: the composer box keeps its solid fill (alpha 1) and its pixels are the same with the glass hidden (8x8 block luminance)`, parseColor(fill)[3] === 1 && d <= 1, `fill ${fill}, largest block luminance difference ${d.toFixed(2)}`);
   check(`${scheme} glass: the composer's text is crisp on its solid box (its darkest glyph pixels are ${peak.toFixed(1)}:1 against the fill: 7:1 or more, not a blurred smear)`, peak >= 7, peak.toFixed(2));
   await ctx.save(`chrome-glass-composer-${scheme}`);
 }
@@ -1356,7 +1356,7 @@ async function glassClicks(ctx, scheme) {
   check(`${tag}: a native click on the context meter opens its popover`, c.length === 1 && (await ctx.js(`!!document.querySelector('.manta-ctx-popover, [aria-label="Context usage"]')`)), JSON.stringify(c));
   await ctx.js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
   await sleep(300);
-  await nativeEmptyBarProbe(ctx, tag, GLASS_BAR);
+  // (the press in the bar's empty part is glassDrag's, last: under a window manager it starts a window move, which takes the next click)
   // a tab is a toggle between the project's views: Artifacts and back
   const artifacts = await ctx.js(`(() => { const b = [...document.querySelectorAll('${GLASS_BAR} nav button')].find((e) => /^Artifacts$/.test(e.textContent)).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
   const tabDown = await nativeClickAt(ctx, ...artifacts);
@@ -1386,6 +1386,7 @@ async function glassClicks(ctx, scheme) {
 async function glassDrag(ctx, scheme) {
   const g = await ctx.js(`(() => { const bar = document.querySelector(${JSON.stringify(GLASS_BAR)}), b = bar.getBoundingClientRect(), tabs = [...bar.querySelectorAll("nav button")].map((e) => e.getBoundingClientRect()); return { top: b.top, x: (tabs[0].left + tabs[tabs.length - 1].right) / 2 }; })()`);
   const before = ctx.win.getPosition();
+  await ctx.js(`window.__downs = []`);
   xdo("mousemove", String(Math.round(g.x)), String(Math.round(g.top + 3)));
   await sleep(200);
   xdo("mousedown", "1");
@@ -1394,6 +1395,7 @@ async function glassDrag(ctx, scheme) {
   xdo("mouseup", "1");
   await sleep(500);
   const after = ctx.win.getPosition();
+  check(`${scheme} glass: the press in the bar's empty part never reached the page`, (await ctx.js(`window.__downs.length`)) === 0);
   check(`${scheme} glass: dragging from the bar's empty part moves the window (it was at ${before} and is at ${after})`, after[0] - before[0] >= 60 && after[1] - before[1] >= 30, JSON.stringify({ before, after }));
   ctx.win.setPosition(0, 0);
   await sleep(300);
