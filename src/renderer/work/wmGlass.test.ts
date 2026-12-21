@@ -36,7 +36,7 @@ describe("the glass: six stacked blur layers and a tint, B2's stops", () => {
     expect(decl(tint, "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(-4)}, transparent ${px(6)})`);
     expect(decl(rule(":root .wm-window"), "--wm-glass-tint")).toBe("0.38");
     expect(decl(rule(':root[data-theme="dark"] .wm-window'), "--wm-glass-tint")).toBe("0.42");
-    expect(glassRules.filter((r) => r.media === null && /nth-child\(\d+\)/.test(r.selector))).toHaveLength(7);
+    expect(glassRules.filter((r) => r.media === null && /^:root \.wm-gl:nth-child\(\d+\)$/.test(r.selector))).toHaveLength(7);
   });
 
   it("the glass is as tall as the bar (or the dock) plus the widest band, 56 px, and the bottom one is the top one mirrored", () => {
