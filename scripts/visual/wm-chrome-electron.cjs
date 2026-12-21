@@ -1430,7 +1430,7 @@ async function jumpBehindComposer(scheme) {
   const ctx = await openGlassConversation(scheme);
   ctx.win.setContentSize(1440, 440); // the composer stops growing at 223 px: half of this
   await sleep(900);
-  await ctx.js(`(() => { window.api.opencodeSearchMessages = async (args) => ({ supported: true, truncated: false, groups: [{ sessionId: args.primarySessionId, isCurrent: true, workspace: null, name: null, label: "This conversation", hits: [{ sessionId: args.primarySessionId, messageId: "wg_u3", role: "user", pre: "", match: "round 4", post: ": show the reader's retry code, the weekly table and the chart", timeCreated: null }] }] }); })()`);
+  await ctx.js(`(() => { window.api.opencodeSearchMessages = async (args) => ({ supported: true, truncated: false, groups: [{ sessionId: args.primarySessionId, isCurrent: true, workspace: null, name: null, label: "This conversation", hits: [{ sessionId: args.primarySessionId, messageId: "wg_u28", role: "user", pre: "", match: "round 29", post: ": show the reader's retry code, the weekly table and the chart", timeCreated: null }] }] }); })()`);
   // a composer taller than half the viewport
   for (let n = 0; n < 40; n++) {
     const h = await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); document.execCommand("insertText", false, "a line of a long message\\n"); return document.querySelector(".wm-chat-dock").getBoundingClientRect().height; })()`);
@@ -1446,14 +1446,14 @@ async function jumpBehindComposer(scheme) {
   ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "F", modifiers: ["control"] });
   ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "F", modifiers: ["control"] });
   await waitFor(ctx, `document.querySelector(".manta-palette-overlay input")`, "the search palette");
-  await ctx.js(`(() => { const i = document.querySelector(".manta-palette-overlay input"); i.focus(); document.execCommand("insertText", false, "round 4"); })()`);
-  await waitFor(ctx, `[...document.querySelectorAll(".manta-palette-overlay [role='option'], .manta-palette-overlay button")].some((e) => /round 4/.test(e.textContent || ""))`, "the search hit");
+  await ctx.js(`(() => { const i = document.querySelector(".manta-palette-overlay input"); i.focus(); document.execCommand("insertText", false, "round 29"); })()`);
+  await waitFor(ctx, `[...document.querySelectorAll(".manta-palette-overlay [role='option'], .manta-palette-overlay button")].some((e) => /round 29/.test(e.textContent || ""))`, "the search hit");
   ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
   ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
   // the smooth scroll across the conversation takes a while: wait until the scroller has held still for 800 ms
   await ctx.js(`new Promise((ok) => { const s = document.querySelector("[data-chrome-scroll]"); let last = s.scrollTop, still = 0; const t = setInterval(() => { if (Math.abs(s.scrollTop - last) < 1) still += 100; else still = 0; last = s.scrollTop; if (still >= 800) { clearInterval(t); ok(); } }, 100); setTimeout(() => { clearInterval(t); ok(); }, 25000); })`);
   const g = await ctx.js(`(() => {
-    const row = document.querySelector('[data-message-id="wg_u3"]');
+    const row = document.querySelector('[data-message-id="wg_u28"]');
     const bar = document.querySelector('[data-testid="wm-project-bar"]').getBoundingClientRect(), dock = document.querySelector(".wm-chat-dock").getBoundingClientRect();
     if (!row) return { missing: true, ids: [...document.querySelectorAll("[data-message-id]")].map((e) => e.getAttribute("data-message-id")).slice(0, 6), scrollTop: document.querySelector("[data-chrome-scroll]").scrollTop, palette: !!document.querySelector(".manta-palette-overlay") };
     const r = row.getBoundingClientRect();

@@ -1,7 +1,7 @@
 // scripts/visual/wm-glass-frames.cjs — the frame cost of scrolling a long conversation, in the Electron the desktop ships (31, Chromium 126).
 //
 //   xvfb-run -a -s "-screen 0 1600x1000x24" <electron binary> --no-sandbox scripts/visual/wm-glass-frames.cjs      (after `npm run build`; on a Freestyle VM, as wm-chrome-electron.cjs)
-//   FRAMES_IDLE=natural|hidden|none measures the cost of a glass stack with nothing under it (see below). FRAMES_LITE=1 turns on the lighter three-blur fallback. FRAMES_NOGLASS=1 hides every glass layer (this build's layout without the blur). FRAMES_GPU=1 runs the compositor on the GPU path in software (ANGLE + SwiftShader) instead of the plain software compositor; FRAMES_OUT=<file> also writes the numbers as JSON.
+//   FRAMES_IDLE=natural|hidden|none (or `active`, the control with both stacks drawn) measures the cost of a glass stack with nothing under it (see below). FRAMES_LITE=1 turns on the lighter three-blur fallback. FRAMES_NOGLASS=1 hides every glass layer (this build's layout without the blur). FRAMES_GPU=1 runs the compositor on the GPU path in software (ANGLE + SwiftShader) instead of the plain software compositor; FRAMES_OUT=<file> also writes the numbers as JSON.
 //
 // It opens the project's Conversation on the demo's long transcript (`&wmglass`: 36 turns of code, a table and a bar chart; the same fixture on a checkout without the glass), and scrolls it with the
 // pointer-less equivalent of a long fling: a requestAnimationFrame loop moves the scroller by a fixed 1400 px/s, up and down between 1500 px from either end, for 8 s per run, and records the time between
@@ -48,7 +48,8 @@ async function run(scheme) {
   // `visibility: hidden` on it, `none` removes both stacks. A block under the composer's glass changes colour on every frame (what streaming text does there), so every frame has something to repaint.
   const idle = process.env.FRAMES_IDLE;
   if (idle) {
-    await js(`(() => { const s = [...document.querySelectorAll(".manta-transcript")].find((e) => e.getBoundingClientRect().height > 0); s.scrollTop = s.scrollHeight; })()`);
+    // `active` is the control: scrolled to the middle, where both stacks are drawn, so the same churn must show the cost the other three do not
+    await js(`(() => { const s = [...document.querySelectorAll(".manta-transcript")].find((e) => e.getBoundingClientRect().height > 0); s.scrollTop = ${idle === "active" ? "Math.round(s.scrollHeight / 2)" : "s.scrollHeight"}; })()`);
     await sleep(800);
     await js(`(() => {
       const body = [...document.querySelectorAll(".wm-chat-body")].find((e) => e.getBoundingClientRect().height > 0);
