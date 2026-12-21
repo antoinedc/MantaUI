@@ -151,6 +151,19 @@ describe("pinned feedback in the page panel", () => {
     await loadFrame();
     await press(comment());
   };
+  /** Comment mode on, and a Send that stays in flight until the returned function is called. */
+  const commentingWithSendInFlight = async () => {
+    let finish: () => void = () => {};
+    const pending = new Promise((ok) => { finish = () => ok(SENT); });
+    await mountPanel({ artifactsSendFeedback: () => pending });
+    await show();
+    await loadFrame();
+    await press(comment());
+    return async () => {
+      await act(async () => void finish());
+      await flush();
+    };
+  };
   /** a pin, then the note typed and added */
   const addNote = async (msg: unknown, words: string) => {
     await fromFrame(msg);
@@ -403,12 +416,7 @@ describe("pinned feedback in the page panel", () => {
     });
 
     it("a note changed while its bundle is going out is NOT marked sent: it stays a pending draft with its new words, and goes with the next Send", async () => {
-      let finish: () => void = () => {};
-      const pending = new Promise((ok) => { finish = () => ok(SENT); });
-      await mountPanel({ artifactsSendFeedback: () => pending });
-      await show();
-      await loadFrame();
-      await press(comment());
+      const finishSend = await commentingWithSendInFlight();
       await addNote(freePin(), "As sent.");
       await addNote(headlinePin(), "Untouched.");
       await press(sendBtn());
@@ -416,8 +424,7 @@ describe("pinned feedback in the page panel", () => {
       await fromFrame({ spot: { key: "note:4", x: 5, y: 6 } });
       await type(editor()!.querySelector("textarea")!, "Changed while sending.");
       await press(byText(editor()!, /^Update note$/));
-      await act(async () => void finish());
-      await flush();
+      await finishSend();
       expect(getPageNotes("lin_onboarding").map((n) => [n.n, n.text, n.sent])).toEqual([[4, "Changed while sending.", null], [1, "Untouched.", { version: 3 }]]);
       expect(sendBtn().getAttribute("aria-label")).toBe("Send 1 note");
       await press(sendBtn());
@@ -610,17 +617,11 @@ describe("pinned feedback in the page panel", () => {
     });
 
     it("a note written while the send is in flight stays a draft for the next one", async () => {
-      let finish: () => void = () => {};
-      const pending = new Promise((ok) => { finish = () => ok(SENT); });
-      await mountPanel({ artifactsSendFeedback: () => pending });
-      await show();
-      await loadFrame();
-      await press(comment());
+      const finishSend = await commentingWithSendInFlight();
       await addNote(freePin(), "First.");
       await press(sendBtn());
       await addNote(pinMsg({ tag: "li", text: "Connect your bank", path: "html > li" }), "Second.");
-      await act(async () => void finish());
-      await flush();
+      await finishSend();
       expect(getPageNotes("lin_onboarding").map((n) => [n.text, n.sent !== null])).toEqual([["First.", true], ["Second.", false]]);
     });
   });
