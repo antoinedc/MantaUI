@@ -110,3 +110,6 @@ button.wm-sent:focus-visible { outline: 2px solid var(--accent); border-radius: 
   .wm-rr-card { padding: 18px 18px 22px; }
   .wm-rr-btns { margin-left: 0; }
 }
+
+/* a page of the run that couldn't be drawn: said, and the report text stands without it */
+.wm-rpage-fail { margin: 16px 0 4px; padding: 10px 14px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--card); color: var(--tx2); font-size: 13px; }

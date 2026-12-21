@@ -4030,6 +4030,14 @@ export function applyWidgetEvent(
   return prev ?? { state: "pending", meta: baseWidgetMeta() };
 }
 
+/** A snippet the box found in the transcript (`message.view.widgets`) as the card's entry: what makes a snippet survive a reload. */
+export function viewWidgetToEntry(v: import("../shared/types").WidgetViewEntry): WidgetEntry {
+  return {
+    state: "ready",
+    meta: { id: v.id, url: v.url, title: v.title, width: v.width, height: v.height, aspectRatio: v.aspectRatio },
+  };
+}
+
 /** The one-switch widget dispatcher (mirrors dispatchMedia). The App-level
  *  `onWidget` listener hands it the raw payload; it routes to the matching
  *  handler so call sites never switch on `action` themselves. */

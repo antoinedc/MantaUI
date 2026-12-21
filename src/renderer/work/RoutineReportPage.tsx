@@ -12,17 +12,18 @@
 // See transcript needs a session and a project to open it in; Answer needs the run's task. Every press ends visibly: a page opens, or a toast says why not.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Routine, RoutineRun } from "../../shared/routines";
+import type { Routine, RoutineRun, RoutineRunGet, RunPage } from "../../shared/routines";
 import { MarkdownBody, MarkdownTablesFocusable } from "../MarkdownBody";
 import { nowMs } from "../clock";
 import { RoutineComposer } from "../RoutineComposer";
 import { sentLine } from "../routineSentLine";
 import { useModelCatalog } from "../modelCatalog";
 import { errMessage, useAlive, useRoutinesRefetch } from "../routinesData";
-import { projectLabel } from "../routinesView";
+import { clockHM, projectLabel } from "../routinesView";
 import { WmNavButton } from "../shell/WmNarrow";
 import { openFailure } from "../shell/openProject";
 import { useStore } from "../store";
+import { InlineHtml } from "./InlineHtml";
 import { catalogueOf, modelText, type PillTone } from "./projectView";
 import { ReadState } from "./ReadState";
 import { ScheduleControls } from "./ScheduleControls";
@@ -33,7 +34,7 @@ import { ITEM_WORD, itemCounts, memoryLine, noReportLine, replacesRefs, reportSt
 import { hasProject, projectSlugOf } from "./routineProject";
 import { cadenceWords, lastRunKind, logoOf, runLabel, tellsYou } from "./schedulesView";
 
-type Loaded = { run: RoutineRun; routine: Routine; prevRunId: string | null; nextRunId: string | null };
+type Loaded = RoutineRunGet;
 
 const PILL_TONE: Record<ReturnType<typeof lastRunKind>, PillTone> = { rep: "you", ok: "idle", fail: "bad", run: "you", queued: "idle", you: "wait", stopped: "idle", none: "idle" };
 
@@ -148,7 +149,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
     );
   }
 
-  const { run, routine, prevRunId, nextRunId } = data;
+  const { run, routine, prevRunId, nextRunId, pages = [], pagesError } = data;
   const state = reportState(run);
   const kind = lastRunKind(run);
   const now = nowMs();
@@ -196,6 +197,25 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
   const report = run.report;
   const meta = runLine(run, now, modelText(run.model, run.modelAuto, catalogue));
   const items = sortedItems(report?.items);
+  // the pages the run delivered, in the card after the summary: the same inline HTML component as a chat snippet (cap, Show all, ⤢), its header saying when the run made it ("numbers as of 09:02")
+  const runPages = (
+    <>
+      {pages.map((p: RunPage) =>
+        p.url ? (
+          <InlineHtml key={p.id} src={p.url} title={p.title} meta={`numbers as of ${clockHM(p.createdAt)}`} variant="report" without="report" />
+        ) : (
+          <p key={p.id} className="wm-rpage-fail" role="alert">
+            “{p.title}” didn’t load: this box has no address to show pages from. The report is complete without it.
+          </p>
+        ),
+      )}
+      {pagesError && (
+        <p className="wm-rpage-fail" role="alert">
+          {pagesError} The report is complete without them.
+        </p>
+      )}
+    </>
+  );
 
   const heading = (text: string) => (
     <h1 className="wm-rtitle" tabIndex={-1} ref={title} id="wm-rtitle">
@@ -291,6 +311,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
         )}
         {folded}
         {summary !== "" && summary !== body && <p className="wm-rsum">{summary}</p>}
+        {runPages}
         {body !== "" && (
           <div className="wm-rmd">
             <MarkdownTablesFocusable.Provider value={true}>

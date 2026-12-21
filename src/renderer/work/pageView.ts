@@ -19,6 +19,24 @@ export function linkFromFrameMessage(data: unknown): string | null {
   return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
 }
 
+/** The tallest an inline frame is ever drawn, whatever a page claims (a page can say any number: its script is its own). Past it the frame scrolls inside; ⤢ shows the whole page. */
+export const FRAME_MAX_HEIGHT = 6000;
+/** The shortest: a page that reports nothing (an empty body) still leaves a card you can see. */
+export const FRAME_MIN_HEIGHT = 32;
+
+/**
+ * The other message a page's frame may send (inline HTML, HTML artifacts step 2): `{ height: <px> }`, the content's height. Exactly that shape: one key, a finite number of at least 0.
+ * The number is a claim, never trusted: it is rounded up and held between `FRAME_MIN_HEIGHT` and `FRAME_MAX_HEIGHT`. Anything else is nothing (dropped without a word).
+ */
+export function heightFromFrameMessage(data: unknown): number | null {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return null;
+  const keys = Object.keys(data);
+  if (keys.length !== 1 || keys[0] !== "height") return null;
+  const raw = (data as { height: unknown }).height;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) return null;
+  return Math.min(FRAME_MAX_HEIGHT, Math.max(FRAME_MIN_HEIGHT, Math.ceil(raw)));
+}
+
 export const versionLabel = (version: number): string => `v${version}`;
 
 const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });

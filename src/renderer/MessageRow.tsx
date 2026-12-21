@@ -25,6 +25,7 @@ import {
   summarizeTodoProgress,
   todoStatusOf,
   viewMediaToEntry,
+  viewWidgetToEntry,
   canonicalMediaToDraw,
   type TodoStatus,
 } from "./chatUtils";
@@ -367,7 +368,7 @@ export const MessageRow = memo(function MessageRow({
     !isRenderableRow(msg, {
       blocks: rowBlocks,
       hasMedia: media != null || canonicalMediaToDraw(msg.view?.media, liveMediaHandles).length > 0,
-      hasWidget: widget != null,
+      hasWidget: widget != null || (msg.view?.widgets?.length ?? 0) > 0,
       hasFooter: turnDurationMs != null || truncation != null,
       hasSteps: steps != null,
     })
@@ -510,7 +511,11 @@ export const MessageRow = memo(function MessageRow({
         canonicalMediaToDraw(msg.view?.media, liveMediaHandles).map((entry) => (
           <MediaBody key={entry.id} entry={viewMediaToEntry(entry)} />
         ))}
+      {/* The live entry (this session's `widget` event) wins; otherwise the snippets the box found in the transcript (`view.widgets`): what makes a snippet survive a reload, kept as long as the conversation. */}
       {widget != null && !isUser && <WidgetBody entry={widget} />}
+      {widget == null &&
+        !isUser &&
+        msg.view?.widgets?.map((w) => <WidgetBody key={w.id} entry={viewWidgetToEntry(w)} />)}
       {rowBlocks.map((b) =>
         b.kind === "tools" ? (
           <ToolGroupRow

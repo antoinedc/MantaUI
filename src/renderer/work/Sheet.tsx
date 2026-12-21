@@ -98,7 +98,7 @@ export function useModalDialog(open: boolean, onClose: () => void, children: Rea
   return { ref, content: open || mounted ? (open ? children : kept.current) : null };
 }
 
-export function Sheet({ open, onClose, title, header, subtitle, children, testId, wide = false }: {
+export function Sheet({ open, onClose, title, header, subtitle, children, testId, wide = false, locked = false }: {
   open: boolean;
   onClose: () => void;
   title: ReactNode;
@@ -110,19 +110,22 @@ export function Sheet({ open, onClose, title, header, subtitle, children, testId
   testId?: string;
   /** A panel that is not text: it opens expanded (until the person collapses it, which is then remembered for the session) and is not held to the reading measure; its body lays itself out in the panel's column. */
   wide?: boolean;
+  /** Always expanded over the main area, with no Expand / Collapse button: only × (inline HTML opened with ⤢ is never shown in the small side panel). Implies `wide`. */
+  locked?: boolean;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const { ref, content } = useModalDialog(open, onClose, children, () => headingRef.current?.focus());
   // Expanded: the panel takes the whole main area (`expandPanel.tsx`), remembered for the session per kind of panel (`testId`: the task panel, the job panel, the Read panel …).
-  const [expanded, setExpanded] = useExpandedKind(testId ?? "sheet", wide);
+  const [rememberedExpanded, setExpanded] = useExpandedKind(testId ?? "sheet", wide || locked);
+  const expanded = locked || rememberedExpanded;
   const box = useMainBox(expanded, open);
 
   return (
-    <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} data-expanded={expanded ? "" : undefined} data-wide={wide ? "" : undefined} style={box ? { width: box.width } : undefined} className="wm-sheet" {...({ closedby: "any" } as object)}>
+    <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} data-expanded={expanded ? "" : undefined} data-wide={wide || locked ? "" : undefined} style={box ? { width: box.width } : undefined} className="wm-sheet" {...({ closedby: "any" } as object)}>
       <div className="wm-sheet-head">
         <div className="wm-sheet-tools">
-          <ExpandButton expanded={expanded} onToggle={() => setExpanded(!expanded)} />
+          {!locked && <ExpandButton expanded={expanded} onToggle={() => setExpanded(!expanded)} />}
           <button type="button" className="wm-sheet-x" aria-label="Close" onClick={() => ref.current?.close()}>
             ×
           </button>
