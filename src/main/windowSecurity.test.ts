@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import {
   shouldAllowNavigation,
@@ -386,5 +388,16 @@ describe("Comment mode in the link gate (setCommentMode, createPageCommentModeHa
     await expect(handle({ sender: contents, senderFrame: null }, false)).rejects.toThrow(/Refused/);
     for (const bad of ["true", 1, null, undefined, {}]) await expect(handle({ sender: contents, senderFrame: contents.mainFrame }, bad)).rejects.toThrow(/Refused: Comment mode is on or off/);
     expect(gate.setCommentMode).toHaveBeenCalledOnce();
+  });
+});
+
+// The screenshot of a pinned spot (HTML artifacts step 4) was built as a bridge that captured window pixels for a rectangle the renderer named, and removed in the security review: those pixels can't be proven to come
+// from the trusted page frame (app overlays, zoom rounding), and a page's pin message started a capture with no trusted gesture. Nothing of it may come back without a new design.
+describe("no screenshot bridge", () => {
+  it("the preload, the main process, the IPC names and the renderer's preload type carry no capture of the window for a page", () => {
+    for (const file of ["src/preload/index.ts", "src/main/index.ts", "src/main/windowSecurity.ts", "src/shared/types.ts", "src/renderer/preloadAccess.ts", "src/renderer/work/usePagePins.ts", "src/renderer/work/PageFrame.tsx"]) {
+      const code = readFileSync(resolve(process.cwd(), file), "utf8").replace(/\/\/.*$/gm, "");
+      expect(code, file).not.toMatch(/capturePage|capture-crop|pageCapture|capturePageCrop|data-page-capture/);
+    }
   });
 });

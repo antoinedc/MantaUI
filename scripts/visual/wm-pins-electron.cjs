@@ -186,8 +186,6 @@ app.whenReady().then(async () => {
     check(`${scheme}: with Comment on, a link request opens NOTHING: a forged one from the page (refused in the app), and one asked of the main process right after a real click on that link (refused by its gate)`, systemOpened.length === 0 && direct.opened === false, JSON.stringify({ systemOpened, direct }));
     await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
     await sleep(300);
-    await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
-    await sleep(300);
     await realClick("#nav");
     c = await inFrame("window.__clicks");
     check(`${scheme}: a real click on a BUTTON that navigates by script reaches nothing either (its handler did not run, no navigation was tried)`, c.nav === 0 && c.any === 0 && !navs.slice(navsBefore).some((n) => n.url.startsWith("https://example.org/")), JSON.stringify({ c, navs: navs.slice(navsBefore) }));
