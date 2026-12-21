@@ -14,10 +14,15 @@ const PROPS = { sessionId: "ses_test", tmuxSession: "proj", windowIndex: 1, cwd:
 const wid = (c: string) => c.repeat(64);
 const W = (c: string, title: string): WidgetViewEntry => ({ id: wid(c), url: `https://box.example/widgets/${wid(c)}`, title, width: 520, height: 240, aspectRatio: null });
 const showCall = (id: string, mid: string, c: string, title: string) => ({
-  type: "tool", id, messageID: mid, tool: "widget_show", callID: `call_${id}`,
+  type: "tool", id, messageID: mid, tool: "widget_show", callID: `call_${id}`, view: { runId: "run_1" },
   state: { status: "completed", input: { html: "<html></html>", title }, output: `Widget registered at https://box.example/widgets/${wid(c)}.`, time: { start: 1, end: 2 } },
 });
 const user = { info: { id: "u1", sessionID: "ses_test", role: "user", time: { created: 1 } }, parts: [{ type: "text", id: "pu1", messageID: "u1", text: "show me the numbers" }] };
+// an earlier tool-only step of the same turn: the snippet's message is a second tool-only step, which the transcript absorbs into the run (it draws no tool row of its own)
+const earlier = {
+  info: { id: "a0", sessionID: "ses_test", role: "assistant", time: { created: 1.5, completed: 1.9 } },
+  parts: [{ type: "tool", id: "p0", messageID: "a0", tool: "read", callID: "call_p0", view: { runId: "run_1" }, state: { status: "completed", input: { filePath: "/x/a.md" }, output: "ok", time: { start: 1, end: 2 } } }],
+} as unknown as OpencodeMessage;
 // the tool-only assistant message that made two snippets, then the assistant's separate text reply (opencode writes one message per step)
 const toolOnly = (widgets: WidgetViewEntry[]) =>
   ({
@@ -46,7 +51,7 @@ describe("ChatPanel — inline snippets after a reload", () => {
   const frames = () => [...h!.container.querySelectorAll<HTMLIFrameElement>("section.wm-inl iframe")].map((f) => f.getAttribute("src"));
 
   it("a tool-only message that made snippets, followed by a separate text reply, still draws its snippets with no live widget event", async () => {
-    await open([user as never, toolOnly([W("a", "Invoices per week"), W("b", "Weekly numbers")]), reply]);
+    await open([user as never, earlier, toolOnly([W("a", "Invoices per week"), W("b", "Weekly numbers")]), reply]);
     expect(h!.text()).toContain("Invoices are up 46 %.");
     expect(frames()).toEqual([`https://box.example/widgets/${wid("a")}`, `https://box.example/widgets/${wid("b")}`]);
   });

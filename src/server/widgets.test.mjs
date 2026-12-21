@@ -316,7 +316,7 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
   const posted = [];
   const observers = { resize: null, mutation: null };
   const frames = [];
-  const env = { content, width };
+  const env = { content, width, measures: 0 };
   const zero = new Proxy({}, { get: () => "0px" });
   const win = {
     pageYOffset: 0,
@@ -326,7 +326,7 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
     MutationObserver: class { constructor(cb) { observers.mutation = cb; } observe() {} },
     requestAnimationFrame: (f) => frames.push(f),
   };
-  const doc = { documentElement: {}, body: { lastElementChild: null }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => ({ width: 10, height: env.content, bottom: env.content }) }), addEventListener() {} };
+  const doc = { documentElement: {}, body: { lastElementChild: null }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => { env.measures += 1; return { width: 10, height: env.content, bottom: env.content }; } }), addEventListener() {} };
   const timers = [];
   const parent = framed ? { postMessage: (m, to) => posted.push([m, to]) } : win;
   const source = HEIGHT_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
@@ -380,13 +380,16 @@ test("growth that no change to the document explains (the frame's own new height
 test("the height script sends at most one message per frame, however many changes arrive in it", () => {
   const f = heightFrame({ content: 100 });
   f.posted.length = 0;
+  f.env.measures = 0;
   for (let i = 1; i <= 50; i++) {
     f.env.content = 100 + i;
     f.fire();
   }
   assert.equal(f.posted.length, 0, "nothing is sent until the frame runs");
+  assert.equal(f.env.measures, 0, "nothing is measured until the frame runs");
   f.frame();
   assert.deepEqual(f.posted, [[{ height: 150 }, "*"]], "one message, the last height");
+  assert.equal(f.env.measures, 1, "one measurement for the whole burst");
 });
 
 // ---------------------------------------------------------------------------
