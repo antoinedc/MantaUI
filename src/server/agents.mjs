@@ -9543,8 +9543,25 @@ export function createAgentsEngine({
     return { tmuxSession: chat.tmuxSession, windowIndex: chat.windowIndex };
   }
   /**
+   * The sentence for a chat that is gone. The questions waiting on it are retired now (the sweep that runs every minute would have), and "dropped" is only said once
+   * the stored questions confirm none is left open for it; a sweep or a read that failed, or a question still listed, says so plainly.
+   */
+  async function goneChatSentence(sessionId) {
+    const gone = "That conversation no longer exists";
+    if (!taskQuestions?.sweep || !taskQuestions?.listOpen) return `${gone}.`;
+    try {
+      await taskQuestions.sweep();
+      const left = ((await taskQuestions.listOpen()) ?? []).filter((q) => q?.parentSessionID === sessionId || q?.sessionID === sessionId);
+      if (left.length === 0) return `${gone}, so its question is dropped`;
+      return `${gone}, but its question is still listed here; try again in a minute`;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't retire the questions of the gone conversation ${sessionId}: ${e?.message ?? e}`);
+      return `${gone}, but the box couldn't drop its question just now; try again in a minute`;
+    }
+  }
+  /**
    * Needs you's "open" for a question asked in a chat that has no window any more: opens THAT conversation in a window (its project's workspace, else the agents'
-   * one) and says where. A window that already carries it is the answer. A conversation that is gone is an AgentError sentence, and the questions waiting on it are
+   * one) and says where. A window that already carries it is the answer, once the session is known to be a chat Manta leads. A conversation that is gone is an AgentError sentence, and the questions waiting on it are
    * retired right then (the sweep that runs every minute would have), so the row leaves Needs you. A session that isn't a chat Manta leads is refused with the reason.
    * `{ tmuxSession, windowIndex }`.
    */
@@ -9559,23 +9576,17 @@ export function createAgentsEngine({
       } catch {
         throw new AgentError(CHAT_COULDNT_CHECK);
       }
-      if (rs?.state === "missing") {
-        try {
-          await taskQuestions?.sweep?.();
-        } catch (e) {
-          log.warn?.(`[agents] couldn't retire the questions of the gone conversation ${sessionId}: ${e?.message ?? e}`);
-        }
-        throw new AgentError("That conversation no longer exists, so its question is dropped");
-      }
+      if (rs?.state === "missing") throw new AgentError(await goneChatSentence(sessionId));
       if (rs?.state !== "found" || !rs.session) throw new AgentError(CHAT_COULDNT_CHECK);
+      // classify BEFORE any window is returned: a specialist's own conversation, a live task's and an internal session may have a window, and still aren't ours to resolve here
+      const c = await classify(sessionId, await leadEntry(), rs);
+      if (c.kind === "unknown") throw new AgentError(CHAT_COULDNT_CHECK);
+      if (c.kind !== "led") throw new AgentError(withWhy("That isn't a conversation that can be opened in a window", c.why));
       const projects = (await tmux.listProjects()) ?? [];
       for (const p of projects) {
         const open = (p.windows ?? []).find((w) => w.opencodeSessionId === sessionId);
         if (open) return { tmuxSession: p.tmuxSession, windowIndex: open.index };
       }
-      const c = await classify(sessionId, await leadEntry(), rs);
-      if (c.kind === "unknown") throw new AgentError(CHAT_COULDNT_CHECK);
-      if (c.kind !== "led") throw new AgentError(withWhy("That isn't a conversation that can be opened in a window", c.why));
       const folder = rs.session.directory;
       let sessionName = resolveDirectoryOwner(projects, folder)?.tmuxSession;
       if (!sessionName) {
