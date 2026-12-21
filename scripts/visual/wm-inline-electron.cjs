@@ -241,6 +241,7 @@ app.whenReady().then(async () => {
     const s1 = await sizesNow();
     await sleep(1800);
     const s2 = await sizesNow();
+    info(`${scheme}: stress: frames ${JSON.stringify(wc.mainFrame.framesInSubtree.map((f) => { try { return f.url.slice(-12); } catch { return "?"; } }))}, cards ${JSON.stringify(await js(`[...document.querySelectorAll('section.wm-inl')].map((s) => s.dataset.state)`))}`);
     info(`${scheme}: stress: resizes applied ${JSON.stringify(applied)}, sizes ${JSON.stringify(s1)} -> ${JSON.stringify(s2)}`);
     check(`${scheme}: stress: viewport-tall body: a handful of resizes, then it stops, at the content's height (no inner scrollbar)`, applied[0] <= 4 && s1[0] === s2[0] && s2[0] < 200, `applied ${applied[0]}, ${s1[0]} -> ${s2[0]}`);
     const inner0 = await frameFor(IDS.vh).executeJavaScript(`({ scroll: document.documentElement.scrollHeight - document.documentElement.clientHeight, content: Math.ceil(document.getElementById("p").getBoundingClientRect().bottom + 14) })`);
