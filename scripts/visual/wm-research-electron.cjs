@@ -5,7 +5,7 @@
 //   CHECK_OUT=<dir>   where the screenshots go (default .visual-out)
 //
 // The app is the demo (`?demo&desktop&wmresearch`): Envie's Artifacts tab has a research report with its library entry. In light and dark it opens Read on it and shoots the panel (side, then expanded:
-// `wm-research-read-{side,expanded}-{light,dark}.png`) and checks what only a real browser can say: the row says "Research · 6 sources", the markdown is rendered (a table, no executed or drawn raw HTML), the
+// `wm-research-read-{side,expanded,expanded-library,side-library}-{light,dark}.png`) and checks what only a real browser can say: the row says "Research · 6 sources", the markdown is rendered (a table, no executed or drawn raw HTML), the
 // Research library block is there with its findings, quotes and links, and nothing overflows sideways. Exits 1 on a failed check.
 
 const { app, BrowserWindow, nativeTheme } = require("electron");
@@ -77,12 +77,15 @@ app.whenReady().then(async () => {
     await shot("read-side");
     await js(`document.querySelector('${dlg} .wm-sheet-expand').click()`);
     await sleep(500);
-    await js(`document.querySelector('${dlg} .wm-sheet-body').scrollTop = 600`);
-    await sleep(200);
-    await shot("read-expanded-scrolled");
-    await js(`document.querySelector('${dlg} .wm-sheet-body').scrollTop = 0`);
-    await sleep(200);
     await shot("read-expanded");
+    await js(`document.querySelector('${dlg} .wm-rlib-card').scrollIntoView({ block: 'end' })`);
+    await sleep(300);
+    await shot("read-expanded-library");
+    await js(`document.querySelector('${dlg} .wm-sheet-expand').click()`);
+    await sleep(400);
+    await js(`document.querySelector('${dlg} .wm-rlib-card').scrollIntoView({ block: 'end' })`);
+    await sleep(300);
+    await shot("read-side-library");
     win.destroy();
   }
   clearTimeout(watchdog);
