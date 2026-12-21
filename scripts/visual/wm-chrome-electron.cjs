@@ -230,6 +230,67 @@ async function pageFade(ctx, scheme, name, page, tag) {
   await ctx.scrollTo(p.scroll, 0);
 }
 
+/**
+ * Text contrast on the rendered pixels, as the designer measured it: for each label at the top of the page, the worst background pixel inside the box of its text. The labels' text is made transparent, the
+ * window is captured, and every pixel under a line of the label's text is compared with the label's own colour. Groups: grey sidebar labels (--tx3 on the wash), the breadcrumb (--tx3 on the page) and body
+ * text (--tx2 on the page). Prints the worst ratio of each group; each must be 4.5:1 or more.
+ */
+const CONTRAST_GROUPS = {
+  home: [
+    ["grey sidebar labels", "nav.wm-side .wm-grp, nav.wm-side .wm-nav-note"],
+    ["body text", ".wm-lede-list li, .wm-sec h2"],
+  ],
+  project: [
+    ["grey sidebar labels", "nav.wm-side .wm-grp, nav.wm-side .wm-nav-note"],
+    ["breadcrumb", '[data-testid="wm-project-bar"] .wm-crumb'],
+    ["body text", '[data-screen="wm-project"] .wm-sec h2'],
+  ],
+  chat: [["grey sidebar labels", "nav.wm-side .wm-grp, nav.wm-side .wm-nav-note"]],
+};
+async function washContrast(ctx, scheme, name, page) {
+  for (const [label, sel] of CONTRAST_GROUPS[page]) {
+    const boxes = await ctx.js(`(() => {
+      const out = [];
+      const vw = innerWidth, vh = innerHeight;
+      for (const e of document.querySelectorAll(${JSON.stringify(sel)})) {
+        const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+        const color = getComputedStyle(e).color;
+        for (let n = w.nextNode(); n; n = w.nextNode()) {
+          if (!n.textContent.trim()) continue;
+          const r = document.createRange();
+          r.selectNodeContents(n);
+          for (const q of r.getClientRects()) if (q.width > 2 && q.height > 2 && q.left >= 0 && q.top >= 0 && q.right <= vw && q.bottom <= vh) out.push({ x: Math.floor(q.left), y: Math.floor(q.top), w: Math.ceil(q.width), h: Math.ceil(q.height), color, text: n.textContent.trim().slice(0, 24) });
+        }
+        e.setAttribute("data-chrome-ink", "1");
+      }
+      const st = document.createElement("style");
+      st.id = "chrome-ink-off";
+      st.textContent = '[data-chrome-ink], [data-chrome-ink] * { color: transparent !important; -webkit-text-fill-color: transparent !important; }';
+      document.head.append(st);
+      return out;
+    })()`);
+    await sleep(250);
+    const size = await ctx.js(`({ w: innerWidth, h: innerHeight })`);
+    const bg = await ctx.shot({ x: 0, y: 0, width: size.w, height: size.h });
+    await ctx.save(`chrome-contrast-${page}-${scheme}`);
+    await ctx.js(`document.getElementById("chrome-ink-off")?.remove(); document.querySelectorAll("[data-chrome-ink]").forEach((e) => e.removeAttribute("data-chrome-ink"))`);
+    let worst = null;
+    for (const b of boxes) {
+      const fg = parseColor(b.color);
+      for (let y = b.y; y < b.y + b.h && y < bg.h; y++) for (let x = b.x; x < b.x + b.w && x < bg.w; x++) {
+        const r = ratio(fg, bg.at(x, y));
+        if (worst == null || r < worst.r) worst = { r, text: b.text, x, y };
+      }
+    }
+    check(`${scheme} ${name}: ${label}: the worst background pixel under the text is 4.5:1 or more (rendered pixels)`, worst != null && worst.r >= 4.5, worst ? `${worst.r.toFixed(2)}:1 worst of ${boxes.length} text boxes, at "${worst.text}" (${worst.x}, ${worst.y})` : "no text box on screen");
+    process.stdout.write(`[wm-chrome] CONTRAST ${scheme} ${page} ${label}: ${worst ? worst.r.toFixed(2) : "n/a"}\n`);
+  }
+}
+
+async function scrollTopOfPage(ctx, page) {
+  await ctx.scrollTo(PAGES[page].scroll, 0);
+}
+
 async function dragRegions(ctx, scheme) {
   const region = (sel) => ctx.js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return e ? getComputedStyle(e).getPropertyValue("-webkit-app-region") : null; })()`);
   // every page's top bar drags; its controls don't
@@ -662,6 +723,7 @@ async function conversationChecks(ctx, scheme, name, shot) {
   const tag = `${scheme} ${name}`;
   await tagConversation(ctx);
   await ctx.save(`chrome-${shot}-${scheme}`);
+  await washContrast(ctx, scheme, name, "chat");
 
   // nothing as wide as the main area paints a fill (a colour, an image, a blur), but the update row's own tint; so the wash is all that is seen
   const fills = await ctx.js(`(() => {
@@ -747,16 +809,27 @@ app.whenReady().then(async () => {
       check(`${scheme}: with no update the window has no row above the top bar`, (await ctx.js(`!document.querySelector(".wm-ubar")`)), "");
       check(`${scheme}: the sidebar, the top bar and the page paint nothing of their own`, clear(paint.sidebar) && clear(paint.top) && clear(paint.screen) && clear(paint.scroll), JSON.stringify(paint));
       check(`${scheme}: no border on the sidebar or the top bar, and no blur behind the bar`, paint.sidebarBorder === "0px" && paint.topBorder === "0px" && paint.topFilter === "none", JSON.stringify(paint));
-      // the wash itself: the left of the window is --sunk, easing into --canvas by 560 px
-      const sunk = (await ctx.js(`getComputedStyle(document.documentElement).getPropertyValue("--sunk").trim()`)).replace("#", "");
-      const canvas = (await ctx.js(`getComputedStyle(document.documentElement).getPropertyValue("--canvas").trim()`)).replace("#", "");
+      // the wash itself (option C): the left of the window is the wash's own side colour, easing into its page colour by 700 px; --sunk and --canvas are not what it paints with
+      const washVar = (n) => ctx.js(`getComputedStyle(document.querySelector('[data-screen="session"]')).getPropertyValue(${JSON.stringify(n)}).trim()`);
+      const side = (await washVar("--wm-wash-side")).replace("#", "");
+      const page = (await washVar("--wm-wash-page")).replace("#", "");
+      const want = scheme === "dark" ? ["13212E", "0E0D19"] : ["E8F1F8", "F7F6FC"];
+      check(`${scheme}: the wash's own colours are ${want.map((c) => "#" + c).join(" to ")} (option C)`, side.toUpperCase() === want[0] && page.toUpperCase() === want[1], `${side} ${page}`);
       const hex = (h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
       const wash = await ctx.shot({ x: 0, y: 640, width: 1100, height: 4 });
-      check(`${scheme}: far left of the window is --sunk, far right is --canvas`, maxDiff(wash.at(40, 1), hex(sunk)) <= 4 && maxDiff(wash.at(1080, 1), hex(canvas)) <= 4, `left ${wash.at(40, 1)} vs ${hex(sunk)}, right ${wash.at(1080, 1)} vs ${hex(canvas)}`);
+      check(`${scheme}: far left of the window is the wash's side colour, far right is its page colour`, maxDiff(wash.at(40, 1), hex(side)) <= 4 && maxDiff(wash.at(1080, 1), hex(page)) <= 4, `left ${wash.at(40, 1)} vs ${hex(side)}, right ${wash.at(1080, 1)} vs ${hex(page)}`);
+      const tokens = await ctx.js(`(() => { const r = getComputedStyle(document.documentElement); return { sunk: r.getPropertyValue("--sunk").trim(), canvas: r.getPropertyValue("--canvas").trim() }; })()`);
+      check(`${scheme}: --sunk and --canvas keep their own values (the wash does not borrow them)`, tokens.sunk.toUpperCase() !== "#" + side.toUpperCase() && tokens.canvas.toUpperCase() !== "#" + page.toUpperCase(), JSON.stringify(tokens));
+      // the cyan and violet glows are in the pixels: the top of the page is tinted more than the same x lower down
+      const glow = await ctx.shot({ x: 0, y: 0, width: 1100, height: 700 });
+      check(`${scheme}: the glows tint the top of the page (cyan near x 600, violet near x 1040) and are gone lower down`, maxDiff(glow.at(600, 150), glow.at(600, 640)) >= 6 && maxDiff(glow.at(1040, 100), glow.at(1040, 640)) >= 4, `cyan ${glow.at(600, 150)} vs ${glow.at(600, 640)}; violet ${glow.at(1040, 100)} vs ${glow.at(1040, 640)}`);
+      await washContrast(ctx, scheme, "Home", "home");
       await dragRegions(ctx, scheme);
       await trafficLights(ctx, scheme);
       await pageFade(ctx, scheme, "no update", "home", "none");
       await openProject(ctx);
+      await scrollTopOfPage(ctx, "project");
+      await washContrast(ctx, scheme, "project page", "project");
       await pageFade(ctx, scheme, "no update", "project", "none");
       ctx.win.destroy();
 
