@@ -90,9 +90,11 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
   };
 
   const { lead, sub } = rowWords(row);
+  // rows of one routine all lead with its name: the report's title (the visible second line) tells their title buttons and Dismiss buttons apart for assistive technology
+  const label = sub ? `${lead}: ${sub}` : lead;
   // a routine's report: the title and Read are ONE action (the run's report page, the row marked seen); every other row's title opens its Context
   const title = routineReportOf(row) ? (
-    <button type="button" className={`wm-atitle${unread ? " unread" : ""}`} title={`${lead}: open this run’s report`} onClick={() => void run(() => actOn(row))}>
+    <button type="button" className={`wm-atitle${unread ? " unread" : ""}`} aria-label={label} title={`${lead}: open this run’s report`} onClick={() => void run(() => actOn(row))}>
       {lead}
     </button>
   ) : canOpenContext() ? (
@@ -145,7 +147,7 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
         )}
         {onDismiss &&
           (unread ? (
-            <button type="button" className="wm-adis" disabled={busy} title="Dismiss: clear from Ready without opening" aria-label={`Dismiss ${lead}`} onClick={() => void run(() => onDismiss(row))}>
+            <button type="button" className="wm-adis" disabled={busy} title="Dismiss: clear from Ready without opening" aria-label={`Dismiss ${label}`} onClick={() => void run(() => onDismiss(row))}>
               <Glyph d="M4 4l8 8M12 4l-8 8" size={14} />
             </button>
           ) : (

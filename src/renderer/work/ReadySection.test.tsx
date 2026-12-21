@@ -283,7 +283,15 @@ describe("ReadySection", () => {
           expect(lead("art_routine").textContent).toBe("Weekly disk audit: what Manta should garbage-collect");
           expect(row("art_routine").querySelector(".wm-asub")!.textContent).toBe("Disk audit: root 95% full, opencode-v2.db +3 GB/week");
           expect(row("art_routine").querySelector(".wm-am")!.textContent).toMatch(/^Dev with .* today at /);
-          expect(row("art_routine").querySelector<HTMLElement>(".wm-adis")!.getAttribute("aria-label")).toBe("Dismiss Weekly disk audit: what Manta should garbage-collect");
+          });
+
+        it("two reports of one routine have different accessible names on the title and on Dismiss (the visible name stays the routine's)", async () => {
+          const OLDER = { ...NAMED, id: "art_routine_old", runId: "pulse52", title: "Disk audit: root 91% full", createdAt: NAMED.createdAt - 1000 };
+          await open(read([NAMED, OLDER]));
+          const names = (id: string) => [row(id).querySelector(".wm-atitle")!.getAttribute("aria-label"), row(id).querySelector(".wm-adis")!.getAttribute("aria-label")];
+          expect(names("art_routine")).toEqual([`${NAMED.routineName}: ${NAMED.title}`, `Dismiss ${NAMED.routineName}: ${NAMED.title}`]);
+          expect(names("art_routine_old")).toEqual([`${NAMED.routineName}: ${OLDER.title}`, `Dismiss ${NAMED.routineName}: ${OLDER.title}`]);
+          expect(lead("art_routine_old").textContent).toBe(NAMED.routineName);
         });
 
         it("a row the box gave no routine name leads with the report's title and has no second line", async () => {

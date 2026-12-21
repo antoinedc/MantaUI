@@ -1426,7 +1426,9 @@ export function createRoutinesEngine(deps) {
     const want = new Set(ids);
     const out = {};
     if (!want.size) return out;
-    for (const r of (await readStore()).routines) if (want.has(r.id) && typeof r.name === "string" && r.name) out[r.id] = r.name;
+    // the routines of the shared parse as they are: `readStore` would also normalize every run of the history, and this is asked on each Ready read
+    const store = loadShared ? await loadShared() : await loadStore();
+    for (const r of Array.isArray(store?.routines) ? store.routines : []) if (want.has(r.id) && typeof r.name === "string" && r.name) out[r.id] = r.name;
     return out;
   }
 
