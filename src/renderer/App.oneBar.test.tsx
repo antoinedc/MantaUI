@@ -303,7 +303,9 @@ describe("one top bar", () => {
       // the conversation's controls are in the bar again
       expect(q('[data-testid="wm-bar-controls"] .manta-session-menu-trigger')).not.toBeNull();
       expect(q('[data-testid="wm-bar-lead"] .wm-bar-title')!.textContent).toBe(LONG_TITLE);
-      expect(headers()).toEqual([bar()]);
+      // one header bar; a side Explorer's own toolbar (or one still sliding shut) is a panel toolbar under it, not a bar
+      expect(headers().filter((e) => !e.matches(".manta-explorer-top"))).toEqual([bar()]);
+      expect(qa(".manta-session-header")).toEqual([]);
     };
 
     it("closing the Explorer on the File explorer tab puts the page on Conversation, with the conversation's controls in the bar and the Explorer shut", async () => {
