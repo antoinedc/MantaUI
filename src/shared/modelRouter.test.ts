@@ -773,14 +773,17 @@ describe("chooseModel — the cost stage (BET-1269): measured mix, catalogue ref
     cost: { input: 3, output: 15 },
   };
 
+  const declaredSonnet = (providerID: string, cost: { input: number; output: number }) =>
+    _normalizeProviderModel(providerID, "declared-sonnet", { id: "declared-sonnet", status: "active", cost, capabilities: { toolcall: true } })!;
+
   it("3. a reseller quoting 0/0 for a model the catalogue prices in dollars loses", async () => {
     const services = await catalogueServices({
       declaredModels: { "b/declared-sonnet": { catalogId: "declared-sonnet", caches: false }, "a/declared-sonnet": { catalogId: "declared-sonnet", caches: false } },
       entries: { "declared-sonnet": ORIG_SONNET },
       endpoints: [{ providerID: "b", id: "declared-sonnet" }, { providerID: "a", id: "declared-sonnet" }],
     });
-    const reseller = _normalizeProviderModel("b", "declared-sonnet", { id: "declared-sonnet", status: "active", cost: { input: 0, output: 0 }, capabilities: { toolcall: true } })!;
-    const firstParty = _normalizeProviderModel("a", "declared-sonnet", { id: "declared-sonnet", status: "active", cost: { input: 3, output: 15 }, capabilities: { toolcall: true } })!;
+    const reseller = declaredSonnet("b", { input: 0, output: 0 });
+    const firstParty = declaredSonnet("a", { input: 3, output: 15 });
     const res = chooseModel({
       intent: { kind: "start", agent: "general", needs: {}, contextTokens: 1000 },
       catalog: [reseller, firstParty],
@@ -799,8 +802,8 @@ describe("chooseModel — the cost stage (BET-1269): measured mix, catalogue ref
       entries: { "declared-sonnet": ORIG_SONNET },
       endpoints: [{ providerID: "b", id: "declared-sonnet" }, { providerID: "a", id: "declared-sonnet" }],
     });
-    const declaredFree = _normalizeProviderModel("b", "declared-sonnet", { id: "declared-sonnet", status: "active", cost: { input: 3, output: 15 }, capabilities: { toolcall: true } })!;
-    const firstParty = _normalizeProviderModel("a", "declared-sonnet", { id: "declared-sonnet", status: "active", cost: { input: 3, output: 15 }, capabilities: { toolcall: true } })!;
+    const declaredFree = declaredSonnet("b", { input: 3, output: 15 });
+    const firstParty = declaredSonnet("a", { input: 3, output: 15 });
     const res = chooseModel({
       intent: { kind: "start", agent: "general", needs: {}, contextTokens: 1000 },
       catalog: [declaredFree, firstParty],
