@@ -61,7 +61,7 @@ describe("the one bar: what shrinks, in what order, and what never wraps", () =>
     expect(decl(rule(".wm-bar-controls"), "flex")).toBe("none");
     // the branch chip gives way after the title, and keeps a floor (it is never pushed out of the lead)
     expect(decl(rule(".wm-top-lead .wm-bar-branch"), "flex")).toBe("0 1 auto");
-    expect(decl(rule(".wm-top-lead .wm-bar-branch"), "min-width")).toBe("3.5rem");
+    expect(decl(rule(".wm-top-lead .wm-bar-branch"), "min-width")).toBe("3rem");
   });
 
   it("2. then the meter's number collapses into the meter (it is not removed: the tooltip and a screen reader keep it), at a wider bar than the one where the crumbs give way", () => {
