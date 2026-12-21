@@ -749,9 +749,12 @@ async function conversationChecks(ctx, scheme, name, shot) {
   const strip = await ctx.shot({ x: Math.floor(sb.right) - 44, y: y0, width: 88, height: 640 - y0 });
   const edge = 44; // the strip's x of the sidebar's edge
   const colL = (x) => { const v = []; for (let y = 0; y < strip.h; y++) v.push(lstar(strip.at(x, y))); return v.sort((a, b) => a - b)[Math.floor(v.length / 2)]; };
+  // Option C's ramp (170 px to 700 px, with the glows) is steeper than the old one, so a fixed 0.35 bound is no longer the ramp's own slope. A hard edge is a jump that the ramp around it doesn't have: the
+  // change over the 6 px at the edge is compared with the change over the same width 12 px to each side of it (the ramp's own slope), and it must stay small in absolute terms too.
   const step = Math.abs(colL(edge - 3) - colL(edge + 3));
+  const slope = Math.max(Math.abs(colL(edge - 15) - colL(edge - 9)), Math.abs(colL(edge + 9) - colL(edge + 15)));
   const far = Math.abs(colL(edge - 40) - colL(edge + 40));
-  check(`${tag}: no step where the sidebar meets the conversation (lightness 3 px each side of the edge differs by 0.35 or less)`, step <= 0.35, `L* ${colL(edge - 3).toFixed(2)} | ${colL(edge + 3).toFixed(2)}: ${step.toFixed(2)}`);
+  check(`${tag}: no hard edge where the sidebar meets the conversation (lightness 3 px each side of the edge differs by no more than the ramp's own change over 6 px, plus 0.1, and under 0.6)`, step <= slope + 0.1 && step < 0.6, `L* ${colL(edge - 3).toFixed(2)} | ${colL(edge + 3).toFixed(2)}: ${step.toFixed(2)}; ramp ${slope.toFixed(2)} per 6 px`);
   check(`${tag}: the sidebar and the conversation are about 2 % lightness apart or less, 40 px each side (the mockup's bound)`, far <= 2, `L* ${colL(edge - 40).toFixed(2)} | ${colL(edge + 40).toFixed(2)}: ${far.toFixed(2)}`);
 
   // the update row fades into the wash: where its tint is gone (near its right end, left of the buttons) the pixels above and below its bottom edge are the same
