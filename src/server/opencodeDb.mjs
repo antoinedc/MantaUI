@@ -395,3 +395,24 @@ export async function lookupProjectIdByDirectory(directory) {
     return null;
   }
 }
+
+/**
+ * The folder of one session, read locally: a single primary-key read of `session_v2` (no HTTP round trip to opencode, which can queue for
+ * minutes on a loaded box). `found` carries the directory; `missing` = no such row (not proof the session doesn't exist: a session created
+ * a moment ago may not be visible yet); `unavailable` = no readable DB or the query failed. Never throws, never opens the file writable.
+ * @param {string} sessionId
+ * @returns {Promise<{ state: "found", directory: string } | { state: "missing" } | { state: "unavailable" }>}
+ */
+export async function lookupSessionDirectory(sessionId) {
+  if (typeof sessionId !== "string" || sessionId.length === 0) return { state: "missing" };
+  try {
+    const db = await getDb();
+    if (!db) return { state: "unavailable" };
+    const row = db.prepare("SELECT directory FROM session_v2 WHERE id = ?").get(sessionId);
+    if (!row) return { state: "missing" };
+    return typeof row.directory === "string" && row.directory.length > 0 ? { state: "found", directory: row.directory } : { state: "missing" };
+  } catch (e) {
+    console.warn("[opencodeDb] session directory lookup failed:", e?.message ?? e);
+    return { state: "unavailable" };
+  }
+}

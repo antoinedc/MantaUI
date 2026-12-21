@@ -380,7 +380,7 @@ export function parseSseFrame(line) {
 
 const sessionDirectoryCache = new Map();
 
-function rememberSessionDirectory(sessionId, directory) {
+export function rememberSessionDirectory(sessionId, directory) {
   if (!sessionId || typeof directory !== "string" || directory.length === 0) return;
   sessionDirectoryCache.set(sessionId, directory);
 }
