@@ -769,6 +769,7 @@ async function oneBarConversation(scheme, width) {
     const bar = document.querySelector('[data-testid="wm-project-bar"]'), br = bar.getBoundingClientRect();
     const r = (sel) => { const e = bar.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return { x: b.left, right: b.right, top: b.top, bottom: b.bottom, w: b.width, h: b.height }; };
     const tabs = [...bar.querySelectorAll("nav button")].map((e) => { const b = e.getBoundingClientRect(); return { t: e.textContent, x: b.left, right: b.right, top: b.top, bottom: b.bottom }; });
+    const nm = bar.querySelector(".wm-top-lead > b");
     const title = bar.querySelector(".wm-bar-title"), pct = bar.querySelector(".manta-ctx-pct");
     const lead = bar.querySelector(".wm-top-lead");
     const chip = [...document.querySelectorAll('[data-testid="wm-bar-lead"] > *')].find((e) => (e.textContent || "").includes("feat/"));
@@ -776,13 +777,14 @@ async function oneBarConversation(scheme, width) {
     return { bar: { x: br.left, right: br.right, top: br.top, bottom: br.bottom, h: br.height, sw: bar.scrollWidth, cw: bar.clientWidth }, tabs, title: r(".wm-bar-title"), titleCut: title ? title.scrollWidth > title.clientWidth + 1 : null, titleOverflow: title ? getComputedStyle(title).textOverflow : null, titleTip: title ? title.getAttribute("title") : null,
       chip: cr && { x: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom }, lead: (() => { const b = lead.getBoundingClientRect(); return { x: b.left, right: b.right }; })(),
       pill: r(".manta-ctx-pill"), pct: pct ? { w: pct.getBoundingClientRect().width, text: pct.textContent } : null, explorer: r(".manta-explorer-toggle"), panel: r('button[aria-label="Show artifacts"], button[aria-label="Hide artifacts"]'), menu: r(".manta-session-menu-trigger"),
-      sep: bar.querySelectorAll(".wm-bar-sep").length, text: bar.textContent };
+      nameCut: nm.scrollWidth > nm.clientWidth + 1, sep: bar.querySelectorAll(".wm-bar-sep").length, text: bar.textContent };
   })()`);
   check(`${tag}: every former control is in the bar (title, branch chip, context meter, explorer toggle, side-panel toggle, "…" menu) and the five tabs`, g.title && g.chip && g.pill && g.explorer && g.panel && g.menu && g.tabs.length === 5, JSON.stringify({ title: !!g.title, chip: !!g.chip, pill: !!g.pill, explorer: !!g.explorer, panel: !!g.panel, menu: !!g.menu, tabs: g.tabs.length }));
   if (!(g.title && g.chip && g.pill && g.explorer && g.panel && g.menu)) { ctx.win.destroy(); return; }
   check(`${tag}: the workspace prefix is gone ("manta-agents /" is not in the bar), the title has its full text as tooltip`, !/manta-agents/.test(g.text) && g.titleTip === LONG_TITLE, g.titleTip);
   check(`${tag}: left to right: title, branch chip, tabs, meter, explorer toggle, side-panel toggle, "…"`, g.title.x < g.chip.x && g.chip.right <= g.tabs[0].x + 0.5 && g.tabs[4].right <= g.pill.x + 0.5 && g.pill.right <= g.explorer.x + 0.5 && g.explorer.right <= g.panel.x + 0.5 && g.panel.right <= g.menu.x + 0.5, JSON.stringify({ title: g.title.x, chip: g.chip.x, tab0: g.tabs[0].x, pill: g.pill.x, menu: g.menu.x }));
 
+  check(`${tag}: the project's name is whole (only the title is cut before it)`, g.nameCut === false);
   // ---- nothing wraps, nothing overflows
   const rows = [g.title, g.chip, ...g.tabs, g.pill, g.explorer, g.panel, g.menu];
   check(`${tag}: one line: the bar is 52 px tall and every part sits inside it, centred on one row`, g.bar.h <= 53 && rows.every((e) => e.top >= g.bar.top - 0.5 && e.bottom <= g.bar.bottom + 0.5) && Math.max(...g.tabs.map((t) => t.top)) - Math.min(...g.tabs.map((t) => t.top)) <= 1, JSON.stringify({ h: g.bar.h }));
