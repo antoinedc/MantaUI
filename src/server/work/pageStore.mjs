@@ -5,8 +5,9 @@
 //   - `GET /artifact-pages/<pageId>`: the 256-bit id is the secret (as for `/widgets/<id>`), and `Sec-Fetch-Dest` is defence in depth on top of it: a request that SAYS it is not for a frame (a browser tab says
 //     `document`) is refused (403) unless it carries a valid bearer; a request that says nothing is served, because a browser omits every `Sec-Fetch-*` header on an origin it doesn't consider trustworthy, and a
 //     Tailscale box is plain http on a non-loopback address. Served with the WIDGET CSP (sandbox without allow-same-origin, `connect-src 'none'`). The box token is never in the URL;
-//   - the served copy gets two small scripts before `</body>` (`framedHtml.mjs`): link clicks go to the app (`{ open: url }`) and the document's height is reported (`{ height }`); the stored file and the shared copy are the agent's own;
-//   - the `data-feedback` / `data-feedback-ask` tags are read once, at store time, and kept on the artifact (pins are a later step; nothing draws them yet).
+//   - the served copy gets two small scripts before `</body>` (`framedHtml.mjs`): link clicks go to the app (`{ open: url }`) and the document's height is reported (`{ height }`); and the pin script (`pinScript.mjs`, step 4)
+//     first in <head>: Comment mode, the markers and the pin reports. The stored file and the shared copy are the agent's own, without any of them;
+//   - the `data-feedback` / `data-feedback-ask` tags are read once, at store time, and kept on the artifact (the app draws them as the marked spots of Comment mode).
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
@@ -14,7 +15,7 @@ import { join } from "node:path";
 import { statePath } from "../../shared/paths.mjs";
 import { sandboxedHtmlHeaders } from "../htmlHeaders.mjs";
 import { WIDGET_CSP } from "../widgets.mjs";
-import { LINK_SCRIPT, withFrameScripts, withLinkScript } from "../framedHtml.mjs";
+import { LINK_SCRIPT, withLinkScript, withPageScripts } from "../framedHtml.mjs";
 
 export const PAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const PAGE_ROUTE_PREFIX = "/artifact-pages/";
@@ -27,7 +28,7 @@ export const genPageId = () => randomBytes(32).toString("hex");
 export const isValidPageId = (id) => typeof id === "string" && /^[0-9a-f]{64}$/.test(id);
 export const pageRoute = (pageId) => `${PAGE_ROUTE_PREFIX}${pageId}`;
 
-// ---- the in-page scripts (framedHtml.mjs): the link hand-off and the height report. Re-exported: this is where the link script was first made.
+// ---- the in-page scripts (framedHtml.mjs): the link hand-off, the height report and the pins. Re-exported: this is where the link script was first made.
 export { LINK_SCRIPT, withLinkScript };
 
 // ---- the feedback tags ------------------------------------------------------------------------------------------------------------------------------------
@@ -134,6 +135,6 @@ export function createPageView({ store, isAuthorized }) {
     catch (e) { console.warn("[artifact-pages] couldn't read a page:", e?.code ?? e?.message ?? e); return json(res, 500, { error: "couldn't read the page" }); }
     if (!html) return json(res, 404, { error: "not found" });
     res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP));
-    res.end(withFrameScripts(html));
+    res.end(withPageScripts(html));
   };
 }

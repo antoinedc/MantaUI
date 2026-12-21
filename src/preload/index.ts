@@ -119,6 +119,8 @@ const api = {
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC.openExternal, url),
   // A link a page offered: the main process opens it only if it saw a real click on that link (windowSecurity.ts); `{ opened: false }` is a refusal.
   openPageLink: (url: string): Promise<{ opened: boolean }> => ipcRenderer.invoke(IPC.pageOpenLink, url),
+  // A narrow screenshot of a spot of the open page panel: a rectangle relative to the page's own frame; the main process cuts it to that frame (windowSecurity.ts). Rejects with the reason when it can't.
+  capturePageCrop: (rect: { x: number; y: number; width: number; height: number }): Promise<{ jpeg: Uint8Array }> => ipcRenderer.invoke(IPC.pageCapture, rect),
 
   revealInFolder: (localPath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.revealInFolder, localPath),

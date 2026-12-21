@@ -3,16 +3,22 @@
 // versions; drawn only when there is more than one), and Share link at the right. An older version on screen says so in a band. Then the page in its locked frame (`PageFrame`), and the note
 // composer under it (`PageComposer`).
 //
-// There is no address field, no "sandboxed" label (the lock is enforced, not labelled), no Comment mode and no pins (a later step).
+// Pinned feedback (step 4) is in the bar and on the page: the Comment toggle (aria-pressed), the Notes button with its count (always there, Comment on or off) and the list it opens (`PageNotes.tsx`), and the note
+// popover at a spot; `usePagePins` holds the state and talks to the page's frame. The composer under the page is the Send of the whole bundle.
+//
+// There is no address field and no "sandboxed" label (the lock is enforced, not labelled).
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Share2 } from "lucide-react";
 import type { ArtifactGet, ArtifactRow } from "../../shared/workTypes";
 import { errText } from "../agents/agentsView";
 import { nowMs } from "../clock";
 import { closeArtifactPage, usePageRow } from "./pagePanelStore";
 import { PageComposer } from "./PageComposer";
-import { PageFrame } from "./PageFrame";
+import { PageFrame, type PageFrameHandle } from "./PageFrame";
+import { CommentToggle, hasPopover, NoteEditor, NotesButton, popoverOpen } from "./PageNotes";
+import { nextNumber } from "./pageNotesView";
+import { usePagePins } from "./usePagePins";
 import { agoText, pageSubtitle, sharedText, versionLabel } from "./pageView";
 import { ReadState } from "./ReadState";
 import { DelayedLoader } from "./DelayedLoader";
@@ -20,21 +26,10 @@ import { Sheet } from "./Sheet";
 import { Pill } from "./StatusPill";
 import { useWorkRead } from "./useWorkRead";
 
-const hasPopover = (): boolean => typeof HTMLElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "popover");
-
-/** Is this popover showing? (A browser without popovers doesn't know the selector: nothing is open.) */
-const popoverOpen = (el: HTMLElement | null): boolean => {
-  try {
-    return el?.matches(":popover-open") ?? false;
-  } catch {
-    return false;
-  }
-};
-
 /** A native popover (`popover="auto"`: top layer, light dismiss, Esc, focus back to its button) set under its button. Anchor positioning is newer than the desktop's Chromium (126), so the place is worked out when it opens. */
-function usePopoverUnder() {
+function usePopoverUnder<T extends HTMLElement = HTMLDivElement>() {
   const trigger = useRef<HTMLButtonElement>(null);
-  const pop = useRef<HTMLDivElement>(null);
+  const pop = useRef<T>(null);
   useEffect(() => {
     const el = pop.current;
     if (!el) return;
@@ -139,12 +134,38 @@ function ShareLink({ rowId, version }: { rowId: string; version: number }) {
 
 type PageRead = ReturnType<typeof useWorkRead<ArtifactGet>>;
 
+/** The box's address: where a voice note's audio is read from (the page's own address is on the box). */
+const originOf = (url: string | null | undefined): string | null => {
+  try {
+    return url ? new URL(url).origin : null;
+  } catch {
+    return null;
+  }
+};
+
 function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: string) => void; read: PageRead }) {
   const [loaded, setLoaded] = useState(false);
   const data = read.data;
   const page = data?.page;
   const src = page?.url && data?.availability === "available" ? page.url : null;
   useEffect(() => setLoaded(false), [src]);
+
+  const frameRef = useRef<PageFrameHandle>(null);
+  const pins = usePagePins({ page, frameRef, loaded });
+  const { trigger: notesTrigger, pop: notesPop } = usePopoverUnder<HTMLDialogElement>();
+  const openNotes = useCallback(() => {
+    const el = notesPop.current;
+    if (el && hasPopover() && !popoverOpen(el)) el.showPopover();
+  }, [notesPop]);
+  // a new version arrived while the page is open: the list opens by itself, so the person sees what became of the notes (only when there are notes to see)
+  const latestId = page?.latestId ?? null;
+  const seenLatest = useRef<string | null>(null);
+  const hasNotes = pins.groups.yours.length + pins.groups.earlier.length + pins.groups.notPlaced.length > 0;
+  useEffect(() => {
+    if (latestId === null) return;
+    if (seenLatest.current !== null && seenLatest.current !== latestId && hasNotes) openNotes();
+    seenLatest.current = latestId;
+  }, [latestId, hasNotes, openNotes]);
 
   const frameSays = (() => {
     if (read.error != null || data == null) return null;
@@ -155,10 +176,23 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
   })();
 
   const latest = page ? { id: page.latestId, version: page.versions[0]?.version ?? page.version } : null;
+  const pinned = page && src && hasPopover();
+  const edit = pins.edit;
+  const hint = pins.attaching !== null ? `Click where note ${pins.attaching} belongs.` : "Click a dashed spot, or anywhere, to leave a note.";
   return (
     <div className="wm-pagecol">
       <div className="wm-pbar">
         {page && <VersionMenu page={page} shownId={shownId} onPick={onPick} />}
+        {pinned && (
+          <>
+            <CommentToggle on={pins.mode} onToggle={pins.toggle} />
+            <NotesButton
+              trigger={notesTrigger}
+              popRef={notesPop}
+              props={{ groups: pins.groups, hasSpots: pins.spots.length > 0, shown: pins.shown, latest: pins.latest, sentLine: pins.sentLine, onJumpNote: pins.jumpToNote, onJumpAsk: pins.jumpToAsk, onAttach: pins.attach }}
+            />
+          </>
+        )}
         <span className="wm-pspace" />
         {page && hasPopover() && <ShareLink rowId={shownId} version={page.version} />}
       </div>
@@ -179,7 +213,7 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
         ) : (
           src && (
             <>
-              <PageFrame src={src} title={data.row.title} onLoad={() => setLoaded(true)} />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? pins.onFrame : undefined} capturable />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
@@ -189,7 +223,33 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
           )
         )}
       </div>
-      {page && latest && data && <PageComposer row={data.row} shown={page.version} latest={latest} lineage={page.lineage} />}
+      {pinned && pins.mode && (
+        <p className="wm-phint" role={pins.silent ? "alert" : "status"}>
+          {pins.silent ? "This page didn’t answer, so it can’t take pins." : hint}
+        </p>
+      )}
+      {pinned && edit && (
+        <NoteEditor
+          key={edit.seq}
+          edit={edit}
+          number={edit.note?.n ?? nextNumber(pins.spots, pins.notes, edit.anchor.id)}
+          ask={edit.anchor.id !== undefined ? pins.spots.find((s) => s.id === edit.anchor.id)?.ask : undefined}
+          asker={data?.row.agentName || data?.row.agent || "The agent"}
+          sessionId={data?.row.sessionId ?? shownId}
+          frameRef={frameRef}
+          onSave={pins.saveEdit}
+          onClose={pins.closeEdit}
+        />
+      )}
+      {page && latest && data && (
+        <PageComposer
+          row={data.row}
+          shown={page.version}
+          latest={latest}
+          lineage={page.lineage}
+          pins={{ drafts: pins.drafts, spots: pins.spots, audioBase: originOf(page.url), onSent: openNotes }}
+        />
+      )}
     </div>
   );
 }

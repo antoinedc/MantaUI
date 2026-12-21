@@ -47,6 +47,8 @@ import {
   isTrustedPageFrame,
   createLinkGate,
   openPageLinkChecked,
+  capturePageCropChecked,
+  PAGE_FRAME_RECT_SCRIPT,
   type LinkGate,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
@@ -407,6 +409,20 @@ function registerHandlers(): void {
   ipcMain.handle(IPC.pageOpenLink, (e, url: unknown) => {
     if (!pageLinkGate || !mainWindow || e.sender !== mainWindow.webContents || e.senderFrame !== mainWindow.webContents.mainFrame) return { opened: false };
     return openPageLinkChecked(pageLinkGate, url, (href) => shell.openExternal(href));
+  });
+
+  // A narrow screenshot of a spot of the open page panel (pinned feedback). Only the app's own page may ask; what may be taken is cut to the page's frame, never anything else (windowSecurity.ts).
+  ipcMain.handle(IPC.pageCapture, (e, request: unknown) => {
+    const contents = mainWindow?.webContents;
+    if (!contents || e.sender !== contents || e.senderFrame !== contents.mainFrame) throw new Error("Refused: only the app's own page may take a screenshot of a page.");
+    const trust = { boxOrigin: originOf(config.serverUrl), appUrl: contents.getURL() };
+    return capturePageCropChecked({
+      request,
+      zoom: contents.getZoomFactor(),
+      // a page frame of the box must really be there; where it is on screen comes from the app's own page, by a fixed script
+      frameRect: async () => (contents.mainFrame.frames.some((f) => isTrustedPageFrame(f, trust)) ? ((await contents.mainFrame.executeJavaScript(PAGE_FRAME_RECT_SCRIPT)) as { x: number; y: number; width: number; height: number } | null) : null),
+      capture: (rect) => contents.capturePage(rect),
+    });
   });
 
   // BET-1156: the ONE desktop download-to-downloads path. Pulls

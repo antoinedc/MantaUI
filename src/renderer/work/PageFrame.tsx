@@ -7,11 +7,15 @@
 //   - and even the link is only a request. What the page says proves nothing (its script runs in the page's realm), so WHETHER a link opens is not decided here: on the desktop the main process opens it, and only when
 //     the browser itself saw a real click (or Enter) on that very link a moment ago (`main/windowSecurity.ts` `createLinkGate`). Where there is no main process (the web client) the best check there is is the window's
 //     transient user activation, and where the browser can't say, nothing opens (fail closed). A refusal is said in a toast, never silence.
+//   - a page in the panel (not an inline one) may also tell the app about PINS, when the panel asked for them (`onPins`): one of three fixed shapes (`pagePins.ts`), the same rule (this frame's window only, exactly that shape,
+//     every field within bounds), and the app says things back to the frame with `post` (`{ mantaPins }`: Comment mode on or off, the marks to draw). The target origin of that `postMessage` is "*": a sandboxed frame's
+//     origin is opaque and can't be named; what is sent is the person's marks' places (never the words of a note), to the one window this frame has.
 //   - the frame never navigates away: the box's link script stops link clicks, the desktop's main process refuses any other navigation of a sub-frame (`will-frame-navigate`).
 
-import { useEffect, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { getMantaPreload } from "../preloadAccess";
 import { useStore } from "../store";
+import { type FrameMessage, type FramePinsMessage, pinMessageFromFrame } from "./pagePins";
 import { heightFromFrameMessage, linkFromFrameMessage } from "./pageView";
 
 const REFUSED = "The page tried to open a link without a click on it, so it was blocked.";
@@ -32,10 +36,29 @@ export async function openPageLink(href: string): Promise<string | null> {
   return null;
 }
 
-export function PageFrame({ src, title, onLoad, onHeight, lazy = false }: { src: string; title: string; onLoad?: () => void; onHeight?: (height: number) => void; lazy?: boolean }) {
+/** What a parent can do with the frame: say something to the page's script, and ask where the frame is (to place a popover over a spot, and to say which rectangle a screenshot may take). */
+export type PageFrameHandle = { post(message: FramePinsMessage): void; rect(): { left: number; top: number; width: number; height: number } | null };
+
+export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: the only frame a screenshot of a spot may be taken of (main/windowSecurity.ts) */ capturable?: boolean; lazy?: boolean }>(function PageFrame(
+  { src, title, onLoad, onHeight, onPins, capturable = false, lazy = false },
+  handle,
+) {
   const frame = useRef<HTMLIFrameElement>(null);
   const heightRef = useRef(onHeight);
   heightRef.current = onHeight;
+  const pinsRef = useRef(onPins);
+  pinsRef.current = onPins;
+  useImperativeHandle(
+    handle,
+    () => ({
+      post: (message) => frame.current?.contentWindow?.postMessage(message, "*"),
+      rect: () => {
+        const r = frame.current?.getBoundingClientRect();
+        return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+      },
+    }),
+    [],
+  );
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -47,7 +70,11 @@ export function PageFrame({ src, title, onLoad, onHeight, lazy = false }: { src:
         return;
       }
       const href = linkFromFrameMessage(event.data);
-      if (!href) return;
+      if (!href) {
+        const pin = pinsRef.current ? pinMessageFromFrame(event.data) : null;
+        if (pin) pinsRef.current?.(pin);
+        return;
+      }
       // a refusal or a failure is said, never swallowed
       const say = (message: string) => useStore.getState().pushAppToast({ tone: "error", message });
       void openPageLink(href).then((refusal) => refusal && say(refusal), () => say(FAILED));
@@ -67,7 +94,8 @@ export function PageFrame({ src, title, onLoad, onHeight, lazy = false }: { src:
       referrerPolicy="no-referrer"
       title={title}
       loading={lazy ? "lazy" : undefined}
+      data-page-capture={capturable ? "" : undefined}
       onLoad={onLoad}
     />
   );
-}
+});

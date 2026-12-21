@@ -1,0 +1,343 @@
+// The parts of pinned feedback the person sees (HTML artifacts step 4; mockup `feedback.html`, spec §4.D): the Comment toggle, the Notes button with its list (a popover under the button, so the page keeps its full
+// width), and the note being written at a spot (a `<dialog popover>`: top layer, light dismiss, Esc; the page stays interactive and is not made inert: guide `dialog` Rule 2).
+//
+// Every spot and every marker is a button in the page's tab order (the frame draws them); a free pin needs a pointer, the note under the page covers the keyboard. The state lives in `usePagePins`.
+
+import { Check, MessageSquare, Mic } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { formatClock } from "../../shared/waveform.mjs";
+import { MicButton, RecordingRow } from "../ComposerParts";
+import { useLiteVoice } from "../hooks/useLiteVoice";
+import type { PageFrameHandle } from "./PageFrame";
+import type { NoteVoice, PageNote } from "./pageNotesStore";
+import { noteState, shortPath, type Groups, type Spot } from "./pageNotesView";
+import type { Edit } from "./usePagePins";
+
+export const hasPopover = (): boolean => typeof HTMLElement !== "undefined" && Object.prototype.hasOwnProperty.call(HTMLElement.prototype, "popover");
+
+/** Is this popover showing? (A browser without popovers doesn't know the selector: nothing is open.) */
+export const popoverOpen = (el: HTMLElement | null): boolean => {
+  try {
+    return el?.matches(":popover-open") ?? false;
+  } catch {
+    return false;
+  }
+};
+
+const NOTE_W = 300;
+
+/** "Marked spot · headline" or "Free pin · near “Skip for now”". */
+export const spotTitle = (anchor: { id?: string; text: string }): string => (anchor.id !== undefined ? `Marked spot · ${anchor.id}` : anchor.text ? `Free pin · near “${anchor.text.length > 36 ? `${anchor.text.slice(0, 36)}…` : anchor.text}”` : "Free pin");
+
+/** The number on a marker, in its state's colour: hollow for a spot that waits, a check once resolved. */
+function Badge({ n, tone }: { n: number; tone: "ask" | "draft" | "sent" | "resolved" | "unplaced" }) {
+  return (
+    <span className="wm-pn-n" data-tone={tone} aria-hidden="true">
+      {tone === "resolved" ? <Check size={12} strokeWidth={3} /> : n}
+    </span>
+  );
+}
+
+function VoiceChip({ voices }: { voices: NoteVoice[] }) {
+  if (!voices.length) return null;
+  return (
+    <span className="wm-pn-vc">
+      <Mic size={12} aria-hidden="true" />
+      Voice note · {formatClock(voices.reduce((t, v) => t + v.durationMs, 0))}
+    </span>
+  );
+}
+
+// ---- Comment ------------------------------------------------------------------------------------------------------------------------------------------------------------
+export function CommentToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <button type="button" className="wm-btn" aria-pressed={on} onClick={onToggle}>
+      <MessageSquare size={14} aria-hidden="true" />
+      Comment
+    </button>
+  );
+}
+
+// ---- the Notes button and its list ---------------------------------------------------------------------------------------------------------------------------------
+export type NotesListProps = {
+  groups: Groups;
+  /** The agent marked spots on this page (so "Asked for feedback" has a place, even when every spot has its note). */
+  hasSpots: boolean;
+  shown: number;
+  latest: number;
+  sentLine: { text: string; version: number } | null;
+  onJumpNote: (n: number) => void;
+  onJumpAsk: (id: string) => void;
+  onAttach: (n: number) => void;
+};
+
+/**
+ * The Notes button (always in the bar, Comment on or off) with the number of notes, and the list it opens. The list is the page's own popover under the button: your notes in order, "Asked for feedback" (marked
+ * spots nobody has written on), "Not placed" (a note whose spot is not in this version), and "Earlier notes" (answered by a newer version; can be hidden). `popRef` lets the panel open it by itself after Send and on a new version.
+ */
+export function NotesButton({ props, trigger, popRef }: { props: NotesListProps; trigger: RefObject<HTMLButtonElement>; popRef: RefObject<HTMLDialogElement> }) {
+  const id = useId();
+  const { groups, shown, latest, sentLine, onJumpNote, onJumpAsk, onAttach } = props;
+  const [hideEarlier, setHideEarlier] = useState(false);
+  const count = groups.yours.length;
+  const toSend = groups.yours.filter((n) => !n.sent).length;
+  const close = () => popRef.current?.hidePopover();
+
+  const item = (note: PageNote, tone: "draft" | "sent" | "resolved", sub: string) => (
+    <li key={note.n}>
+      <button
+        type="button"
+        className="wm-pn-i"
+        onClick={() => {
+          close();
+          onJumpNote(note.n);
+        }}
+      >
+        <Badge n={note.n} tone={tone} />
+        <span className="wm-pn-b">
+          <span className="wm-pn-w">{sub}</span>
+          {note.text.trim() && <span className="wm-pn-tx">{note.text.trim()}</span>}
+          <VoiceChip voices={note.voices} />
+        </span>
+      </button>
+    </li>
+  );
+
+  return (
+    <>
+      <button ref={trigger} type="button" className="wm-btn wm-pnotes-btn" aria-label={`Notes: ${count}`} {...({ popovertarget: id } as object)}>
+        Notes
+        <span className="wm-pn-cnum" data-zero={count === 0 || undefined}>
+          {count}
+        </span>
+      </button>
+      <dialog id={id} ref={popRef} className="wm-pmenu wm-pnotes" aria-label="Notes on this page" {...({ popover: "auto" } as object)}>
+        <div className="wm-pn-h">
+          <b>Notes</b>
+          <span className="wm-pn-c">{count === 0 ? "" : toSend > 0 ? `${toSend} to send` : "sent"}</span>
+          <span className="wm-pspace" />
+          <button type="button" className="wm-inl-x" aria-label="Close notes" onClick={close}>
+            ×
+          </button>
+        </div>
+        <div className="wm-pn-l">
+          {sentLine && sentLine.version === latest && (
+            <p className="wm-pn-sent" role="status">
+              <Check size={14} aria-hidden="true" />
+              <span>
+                {sentLine.text} It will come back as v{sentLine.version + 1} of this page.
+              </span>
+            </p>
+          )}
+          <h3 className="wm-pn-sec">Your notes</h3>
+          {groups.yours.length ? (
+            <ul className="wm-pn-ul">{groups.yours.map((n) => item(n, noteState(n, shown) === "draft" ? "draft" : "sent", `${spotTitle(n.anchor)}${n.sent ? " · sent" : ""}`))}</ul>
+          ) : (
+            <p className="wm-pn-empty">No notes yet. Turn on Comment, then click a dashed spot or anywhere on the page.</p>
+          )}
+          {props.hasSpots && (
+            <>
+              <h3 className="wm-pn-sec">Asked for feedback</h3>
+              {groups.asks.length ? (
+                <ul className="wm-pn-ul">
+                  {groups.asks.map((s: Spot & { n: number }) => (
+                    <li key={s.id}>
+                      <button
+                        type="button"
+                        className="wm-pn-i"
+                        onClick={() => {
+                          close();
+                          onJumpAsk(s.id);
+                        }}
+                      >
+                        <Badge n={s.n} tone="ask" />
+                        <span className="wm-pn-b">
+                          <span className="wm-pn-w">Waiting for your note · {s.id}</span>
+                          {s.ask && <span className="wm-pn-tx wm-pn-q">{s.ask}</span>}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="wm-pn-empty">Every spot has a note.</p>
+              )}
+            </>
+          )}
+          {groups.notPlaced.length > 0 && (
+            <>
+              <h3 className="wm-pn-sec">Not placed</h3>
+              <ul className="wm-pn-ul">
+                {groups.notPlaced.map((n) => (
+                  <li key={n.n} className="wm-pn-np">
+                    <Badge n={n.n} tone="unplaced" />
+                    <span className="wm-pn-b">
+                      <span className="wm-pn-w">
+                        {spotTitle(n.anchor)} · not in v{shown}
+                      </span>
+                      {n.text.trim() && <span className="wm-pn-tx">{n.text.trim()}</span>}
+                      <VoiceChip voices={n.voices} />
+                      <button
+                        type="button"
+                        className="wm-pn-link"
+                        onClick={() => {
+                          close();
+                          onAttach(n.n);
+                        }}
+                      >
+                        Attach to a spot
+                      </button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {groups.earlier.length > 0 && (
+            <>
+              <h3 className="wm-pn-sec">
+                Earlier notes
+                <button type="button" className="wm-pn-link wm-pn-hide" aria-expanded={!hideEarlier} onClick={() => setHideEarlier((h) => !h)}>
+                  {hideEarlier ? "Show" : "Hide"}
+                </button>
+              </h3>
+              {!hideEarlier && <ul className="wm-pn-ul">{groups.earlier.map((n) => item(n, noteState(n, shown) === "resolved" ? "resolved" : "sent", `${spotTitle(n.anchor)} · sent on v${n.sent?.version}`))}</ul>}
+            </>
+          )}
+        </div>
+      </dialog>
+    </>
+  );
+}
+
+// ---- the note being written ------------------------------------------------------------------------------------------------------------------------------------------------
+/**
+ * The note at a spot: the agent's question for a marked spot, a box for the words, a microphone (a stored voice note: its transcript lands in the box and its audio goes with the note), and Add note. Mounted per
+ * spot (the panel keys it), opened as a popover over the page at the spot; Esc or a click outside drops what was not added. A note that was already sent is shown, not changed.
+ */
+export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSave, onClose }: {
+  edit: Edit;
+  number: number;
+  ask: string | undefined;
+  asker: string;
+  sessionId: string;
+  frameRef: RefObject<PageFrameHandle>;
+  onSave: (text: string, voices: NoteVoice[]) => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const readOnly = edit.note?.sent != null;
+  const [text, setText] = useState(edit.note?.text ?? "");
+  const [voices, setVoices] = useState<NoteVoice[]>(edit.note?.voices ?? []);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const submitRef = useRef<() => void>(() => {});
+  // the words are added with the button, never by the voice take ending: the transcript only lands in the box
+  submitRef.current = () => {};
+  // a second recorder beside the page's own composer: no keyboard shortcuts of its own (one take, not two)
+  const voice = useLiteVoice({ input: text, setInput: setText, inputRef, submitRef, setError, setNotice, setTranscribing, sessionId, keybinds: false, onNote: (n) => setVoices((v) => [...v, { id: n.id, durationMs: n.durationMs }]) });
+  const take = voice.voiceRecorder;
+  const taking = voice.voiceRecording;
+
+  // over the page at the spot, kept inside the window; shown in the top layer (the browser gives light dismiss and Esc)
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const f = frameRef.current?.rect();
+    const left = (f?.left ?? 0) + edit.x + 18;
+    const top = (f?.top ?? 0) + edit.y - 14;
+    el.style.left = `${Math.max(8, Math.min(Math.round(left), window.innerWidth - NOTE_W - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(Math.round(top), window.innerHeight - 260))}px`;
+    if (hasPopover()) el.showPopover();
+    inputRef.current?.focus();
+    // placed once, when it opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // closed by the browser (Esc, a click outside): what was not added is dropped
+    const onToggle = (e: Event) => {
+      if ((e as ToggleEvent).newState === "closed") onClose();
+    };
+    el.addEventListener("toggle", onToggle);
+    return () => el.removeEventListener("toggle", onToggle);
+  }, [onClose]);
+
+  const add = () => {
+    if (!text.trim() && voices.length === 0) {
+      setError("Write a note, or record one, first.");
+      inputRef.current?.focus();
+      return;
+    }
+    onSave(text.trim(), voices);
+  };
+
+  return (
+    <dialog ref={ref} className="wm-pnote-pop" aria-labelledby={titleId} {...({ popover: "auto" } as object)}>
+      <div className="wm-pnote-h">
+        <Badge n={number} tone={readOnly ? "sent" : "draft"} />
+        <span id={titleId} className="wm-pnote-t">
+          {spotTitle(edit.anchor)}
+        </span>
+        <button type="button" className="wm-inl-x" aria-label="Close" onClick={onClose}>
+          ×
+        </button>
+      </div>
+      {ask && (
+        <p className="wm-pnote-ask">
+          <b>{asker} asks:</b> {ask}
+        </p>
+      )}
+      {readOnly ? (
+        <>
+          {edit.note?.text.trim() && <p className="wm-pnote-words">{edit.note.text.trim()}</p>}
+          <VoiceChip voices={voices} />
+          <p className="wm-pnote-meta">Sent on v{edit.note?.sent?.version}. {edit.anchor.path ? shortPath(edit.anchor.path, 2) : ""}</p>
+        </>
+      ) : (
+        <>
+          {taking ? (
+            <RecordingRow phase={take.phase} elapsedMs={take.elapsedMs} liveWindowRef={take.liveWindowRef} discardArmed={take.discardArmed} onDiscard={take.requestDiscard} onPause={take.pause} onResume={take.resume} onSend={take.send} />
+          ) : (
+            <textarea
+              ref={inputRef}
+              className="wm-pnote-ta"
+              aria-label="Your note"
+              placeholder="Type a note, or record one"
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (error) setError(null);
+              }}
+            />
+          )}
+          <VoiceChip voices={voices} />
+          <div className="wm-pnote-o" aria-live="polite">
+            {error ? (
+              <p role="alert" className="wm-err">
+                {error}
+              </p>
+            ) : transcribing ? (
+              <p role="status">Transcribing the recording…</p>
+            ) : notice ? (
+              <p role="status">{notice}</p>
+            ) : edit.cropError ? (
+              <p role="status">No screenshot of this spot: {edit.cropError}</p>
+            ) : null}
+          </div>
+          <div className="wm-pnote-f">
+            {voice.voiceEnabled && <MicButton phase={take.phase} onStart={take.start} onStop={take.stop} onCancel={take.cancel} onSend={take.send} busy={voice.voiceProcessing} toggled />}
+            <span className="wm-pspace" />
+            <button type="button" className="wm-btn wm-btn-p" disabled={taking || transcribing} onClick={add}>
+              {edit.note ? "Update note" : "Add note"}
+            </button>
+          </div>
+        </>
+      )}
+    </dialog>
+  );
+}

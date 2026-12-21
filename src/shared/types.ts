@@ -1526,6 +1526,8 @@ export const IPC = {
   openExternal: "shell:open-external",
   pageOpenLink: "pages:open-link",
   pageLinkClicked: "pages:link-clicked",
+  // A screenshot of a spot of the open page panel (HTML artifacts step 4, pinned feedback): main:windowSecurity.ts capturePageCropChecked
+  pageCapture: "pages:capture-crop",
 
   // Native file-dialog bridge (BET-387). Opens Electron's
   // dialog.showOpenDialog (single file) and returns the chosen path. Used by

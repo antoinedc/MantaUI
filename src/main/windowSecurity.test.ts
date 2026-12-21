@@ -8,6 +8,12 @@ import {
   createLinkGate,
   isTrustedPageFrame,
   openPageLinkChecked,
+  cropInFrame,
+  capturePageCropChecked,
+  CROP_LIMIT,
+  PAGE_CAPTURE_SELECTOR,
+  PAGE_FRAME_RECT_SCRIPT,
+  type Rect,
   type FrameInfo,
   type FrameTrust,
 } from "./windowSecurity";
@@ -331,5 +337,77 @@ describe("openPageLinkChecked", () => {
     gate.noteLinkClick(LINK);
     await expect(openPageLinkChecked(gate, LINK, async () => { throw new Error("no browser"); })).rejects.toThrow("no browser");
     expect(await openPageLinkChecked(gate, LINK, async () => {})).toEqual({ opened: false });
+  });
+});
+
+// The screenshot bridge of pinned feedback (HTML artifacts step 4): whatever is asked, only a spot INSIDE the open page's own frame can be captured.
+describe("the screenshot of a spot of a page (cropInFrame, capturePageCropChecked)", () => {
+  const FRAME: Rect = { x: 300, y: 100, width: 800, height: 600 };
+  const image = (empty = false) => ({ isEmpty: () => empty, toJPEG: vi.fn(() => new Uint8Array([1, 2, 3])) });
+
+  it("a spot inside the frame is taken where it is on the window: the frame's top left plus the spot's own place", () => {
+    expect(cropInFrame(FRAME, { x: 10, y: 20, width: 100, height: 50 })).toEqual({ x: 310, y: 120, width: 100, height: 50 });
+  });
+
+  it("a request that reaches out of the frame is cut to the frame (never the sidebar to its left, the bar above or the composer below)", () => {
+    expect(cropInFrame(FRAME, { x: -50, y: 550, width: 200, height: 200 })).toEqual({ x: 300, y: 650, width: 150, height: 50 });
+    expect(cropInFrame(FRAME, { x: 700, y: -30, width: 400, height: 100 })).toEqual({ x: 1000, y: 100, width: 100, height: 70 });
+  });
+
+  it("a request wholly outside the frame is nothing, and one that is not a rectangle, or is not a spot-sized one, is refused", () => {
+    expect(cropInFrame(FRAME, { x: -300, y: 0, width: 100, height: 100 })).toBeNull();
+    expect(cropInFrame(FRAME, { x: 0, y: 900, width: 100, height: 100 })).toBeNull();
+    for (const bad of [null, "x", 5, {}, { x: 0, y: 0, width: 0, height: 10 }, { x: 0, y: 0, width: 10, height: -1 }, { x: NaN, y: 0, width: 10, height: 10 }, { x: 0, y: 0, width: Infinity, height: 10 }, { x: "0", y: 0, width: 10, height: 10 }]) {
+      expect(() => cropInFrame(FRAME, bad), JSON.stringify(bad)).toThrow(/Refused/);
+    }
+    expect(() => cropInFrame(FRAME, { x: 0, y: 0, width: CROP_LIMIT.width + 1, height: 10 })).toThrow(/larger than a spot/);
+    expect(() => cropInFrame(FRAME, { x: 0, y: 0, width: 10, height: CROP_LIMIT.height + 1 })).toThrow(/larger than a spot/);
+    expect(cropInFrame(FRAME, { x: 0, y: 0, width: CROP_LIMIT.width, height: CROP_LIMIT.height })).not.toBeNull();
+  });
+
+  it("whatever is asked, the pixels taken are inside the frame's rectangle (a sweep of awkward requests)", () => {
+    const taken: Rect[] = [];
+    const inside = (r: Rect) => r.x >= FRAME.x && r.y >= FRAME.y && r.x + r.width <= FRAME.x + FRAME.width && r.y + r.height <= FRAME.y + FRAME.height;
+    const asks = [-5000, -1, 0, 0.5, 1, 399, 400, 799, 800, 801, 5000];
+    for (const x of asks) for (const y of asks) for (const w of [1, 50, 800]) for (const h of [1, 50, 600]) {
+      try {
+        const area = cropInFrame(FRAME, { x, y, width: w, height: h });
+        if (area) taken.push(area);
+      } catch {
+        // refused: nothing is taken
+      }
+    }
+    expect(taken.length).toBeGreaterThan(100);
+    expect(taken.filter((r) => !inside(r))).toEqual([]);
+  });
+
+  it("takes the cut rectangle from the window and answers the JPEG; the frame's place is asked of the app's own page, never given by the caller", async () => {
+    const capture = vi.fn(() => Promise.resolve(image()));
+    const frameRect = vi.fn(() => Promise.resolve(FRAME));
+    const out = await capturePageCropChecked({ request: { x: -50, y: 550, width: 200, height: 200 }, frameRect, capture });
+    expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 300, y: 650, width: 150, height: 50 });
+    expect(out.jpeg).toEqual(new Uint8Array([1, 2, 3]));
+    expect(frameRect).toHaveBeenCalledOnce();
+  });
+
+  it("at a zoom the window's pixels are scaled with it (what the page shows at 125% takes 125% of the pixels)", async () => {
+    const capture = vi.fn(() => Promise.resolve(image()));
+    await capturePageCropChecked({ request: { x: 0, y: 0, width: 100, height: 40 }, frameRect: () => Promise.resolve(FRAME), capture, zoom: 1.25 });
+    expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 375, y: 125, width: 125, height: 50 });
+  });
+
+  it("with no open page frame it takes nothing and says so; a spot off the screen, a refused request and an empty capture all reject with their reason", async () => {
+    const capture = vi.fn(() => Promise.resolve(image()));
+    await expect(capturePageCropChecked({ request: { x: 0, y: 0, width: 10, height: 10 }, frameRect: () => Promise.resolve(null), capture })).rejects.toThrow("There is no open page to take a screenshot of.");
+    await expect(capturePageCropChecked({ request: { x: 0, y: 5000, width: 10, height: 10 }, frameRect: () => Promise.resolve(FRAME), capture })).rejects.toThrow("That spot is not on the screen.");
+    await expect(capturePageCropChecked({ request: { x: 0, y: 0, width: 5000, height: 10 }, frameRect: () => Promise.resolve(FRAME), capture })).rejects.toThrow(/Refused/);
+    await expect(capturePageCropChecked({ request: { x: 0, y: 0, width: 10, height: 10 }, frameRect: () => Promise.resolve(FRAME), capture: () => Promise.resolve(image(true)) })).rejects.toThrow("The screenshot came out empty.");
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it("finds the frame by a fixed script over the open page dialog's marked frame only", () => {
+    expect(PAGE_CAPTURE_SELECTOR).toBe('dialog[data-testid="wm-artifact-page"][open] iframe[data-page-capture]');
+    expect(PAGE_FRAME_RECT_SCRIPT).toContain(JSON.stringify(PAGE_CAPTURE_SELECTOR));
+    expect(PAGE_FRAME_RECT_SCRIPT).not.toMatch(/\$\{|\+\s*request/);
   });
 });
