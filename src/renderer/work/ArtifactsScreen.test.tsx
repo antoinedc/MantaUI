@@ -11,6 +11,7 @@ import { installMockApi, mount, resetStore, type Harness, type MockApi } from ".
 import { FLEET_REFETCH_DEBOUNCE_MS } from "../agents/agentsView";
 import { useStore } from "../store";
 import { ArtifactsScreen } from "./ArtifactsScreen";
+import { setRoutineReportOpener, type RoutineReportRef } from "./routineReportStore";
 import { art, homeData } from "./homeFixtures";
 
 const NOW = new Date(2026, 11, 18, 10, 15);
@@ -337,6 +338,31 @@ describe("the Artifacts screens", () => {
       expect(api.calls.artifactsSeen).toHaveLength(1);
       expect(bold()).toEqual([false, true, false, true, false, false]);
       expect(titles()).toHaveLength(6); // not removed: the tab is for finding
+    });
+
+    describe("a routine's report row", () => {
+      const ROUTINE = art({ id: "e_routine", project: "envie", projectName: "Envie", kind: "report", action: "read", source: "routine", runId: "run9", routineId: "rt1", routineName: "Weekly disk audit", title: "Disk audit: root 95% full", createdAt: at(18, 11, 0), ready: true });
+      const opened: RoutineReportRef[] = [];
+      let off: () => void = () => {};
+      beforeEach(() => {
+        opened.length = 0;
+        off = setRoutineReportOpener((r) => opened.push(r));
+      });
+      afterEach(() => off());
+
+      for (const [where, screen] of [["the global screen", global], ["a project's tab", tab]] as const) {
+        it(`on ${where} leads with the routine's name, and its title opens the run's report page and marks it seen, as Read does`, async () => {
+          await open(screen(), { artifactsAll: serve([ROUTINE]) });
+          const title = q('[data-testid="wm-artifact"] .wm-atitle')!;
+          expect(title.textContent).toBe("Weekly disk audit");
+          expect(q('[data-testid="wm-artifact"] .wm-asub')!.textContent).toBe("Disk audit: root 95% full");
+          await press(title);
+          await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+          expect(opened).toEqual([{ routineId: "rt1", runId: "run9" }]);
+          expect(api.calls.artifactsSeen).toEqual([[{ id: "e_routine" }]]);
+          expect(api.calls.artifactsGet ?? []).toHaveLength(0);
+        });
+      }
     });
 
     it("the title is the button of its Context panel", async () => {

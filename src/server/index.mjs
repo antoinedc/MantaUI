@@ -136,6 +136,7 @@ import { createBoxWorkFeed } from "./work/feedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
+import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -642,6 +643,11 @@ const { stop: stopTempFolderGc } = startTempFolderGc({
   }),
   projectFolders: async () => (await tmux.listProjects()).flatMap((p) => [p.defaultCwd, ...(p.windows ?? []).map((w) => w.paneCurrentPath)]),
 });
+
+// Migration safety copies (tracker #199, src/server/migrationCopyGc.mjs): the request store's `state.sqlite.pre-v<N>-<date>` and the topic store's
+// `state.sqlite.pre-resort-…-<date>` are deleted once the date in the name is over 60 days old. At start and then daily; one journal line per file; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopMigrationCopyGc } = startMigrationCopyGc();
 
 // The Summary model (cold-cache handoff spec, Part A): the connected model that
 // writes handoffs after a long break, session titles and remembered instructions.

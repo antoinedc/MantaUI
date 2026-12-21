@@ -125,6 +125,8 @@ export type ArtifactRow = {
   /** A routine's report: the run it is the report of, and its routine (the Schedules page with that run selected). Absent on every other row, and on a box that predates it. */
   runId?: string;
   routineId?: string;
+  /** A routine's report: the routine's name as the box has it now (the row leads with it). Absent when the box doesn't know the routine, and on a box that predates it. */
+  routineName?: string;
   kind: ArtifactKind;
   source: string;
   title: string;
