@@ -40,6 +40,14 @@ const pausedOnce = () => {
   let n = 0;
   return () => (n++ === 0 ? Promise.reject(new Error("The task is paused.")) : Promise.resolve({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 }));
 };
+/** A send that stays pending until `finish()` is called. */
+const pendingSend = () => {
+  let finish: () => void = () => {};
+  const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok) => {
+    finish = () => ok({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 });
+  });
+  return { send: () => sent, finish };
+};
 const TASK: ArtifactFeedbackTarget = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
 
 describe("the page panel", () => {
@@ -335,37 +343,32 @@ describe("the page panel", () => {
       expect(box().value).toBe("About onboarding");
     });
 
-    it("a send that completes late never erases what was written after it started (the reviewer's sequence: send First and keep it pending, switch versions, type Second, let the first complete, switch again)", async () => {
-      let finish: () => void = () => {};
-      const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok) => {
-        finish = () => ok({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 });
-      });
-      await mountPanel({ artifactsSendFeedback: () => sent });
-      await show();
-      await type(box(), "First");
-      await press(sendBtn()); // pending
-      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][1]); // v2: a new composer is drawn, over the same note
-      expect(box().value).toBe("First");
-      await type(box(), "Second");
-      await act(async () => void finish());
-      await h!.flush();
-      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][0]); // v3 again
-      expect(box().value).toBe("Second");
-    });
-
-    it("a send that completes while its words are still the note clears it, in the composer that is on screen now", async () => {
-      let finish: () => void = () => {};
-      const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok) => {
-        finish = () => ok({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 });
-      });
-      await mountPanel({ artifactsSendFeedback: () => sent });
+    /** Send "First" and keep it pending, then switch to v2 (a new composer is drawn over the same note). */
+    const sendFirstThenSwitch = async () => {
+      const pending = pendingSend();
+      await mountPanel({ artifactsSendFeedback: pending.send });
       await show();
       await type(box(), "First");
       await press(sendBtn());
       await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][1]);
       expect(box().value).toBe("First");
-      await act(async () => void finish());
-      await h!.flush();
+      return async () => {
+        await act(async () => void pending.finish());
+        await h!.flush();
+      };
+    };
+
+    it("a send that completes late never erases what was written after it started (the reviewer's sequence: send First and keep it pending, switch versions, type Second, let the first complete, switch again)", async () => {
+      const complete = await sendFirstThenSwitch();
+      await type(box(), "Second");
+      await complete();
+      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][0]); // v3 again
+      expect(box().value).toBe("Second");
+    });
+
+    it("a send that completes while its words are still the note clears it, in the composer that is on screen now", async () => {
+      const complete = await sendFirstThenSwitch();
+      await complete();
       expect(box().value, "what was sent is not still sitting there as if it hadn't been").toBe("");
     });
 
