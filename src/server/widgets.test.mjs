@@ -315,26 +315,28 @@ test("GET /widgets/<id> serves the model's document with the link and height scr
 function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
   const posted = [];
   const observers = { resize: null, mutation: null };
+  const listeners = { end: null };
   const frames = [];
-  const env = { content, width, measures: 0 };
+  const env = { content, width, innerHeight: 150, measures: 0 };
   const zero = new Proxy({}, { get: () => "0px" });
   const win = {
     pageYOffset: 0,
     get innerWidth() { return env.width; },
+    get innerHeight() { return env.innerHeight; },
     addEventListener() {},
     ResizeObserver: class { constructor(cb) { observers.resize = cb; } observe() {} },
     MutationObserver: class { constructor(cb) { observers.mutation = cb; } observe() {} },
     requestAnimationFrame: (f) => frames.push(f),
   };
-  const doc = { documentElement: {}, body: { lastElementChild: null }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => { env.measures += 1; return { width: 10, height: env.content, bottom: env.content }; } }), addEventListener() {} };
+  const doc = { documentElement: {}, body: { lastElementChild: null }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => { env.measures += 1; return { width: 10, height: env.content, bottom: env.content }; } }), addEventListener(type, f) { if (type === "transitionend") listeners.end = f; } };
   const timers = [];
   const parent = framed ? { postMessage: (m, to) => posted.push([m, to]) } : win;
   const source = HEIGHT_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
   new Function("window", "document", "parent", "ResizeObserver", "MutationObserver", "requestAnimationFrame", "setTimeout", "getComputedStyle", source)(
     win, doc, parent, win.ResizeObserver, win.MutationObserver, win.requestAnimationFrame, (f) => timers.push(f), () => zero,
   );
-  const frame = () => { const run = frames.splice(0); const late = timers.splice(0); [...run, ...late].forEach((f) => f()); };
-  return { posted, env, frame, fire: () => observers.mutation([]), mutate: () => { observers.mutation([]); frame(); }, resize: () => { observers.resize([]); frame(); } };
+  function frame() { const run = frames.splice(0); const late = timers.splice(0); [...run, ...late].forEach((f) => f()); };
+  return { posted, env, frame, fire: () => observers.mutation([]), fireEnd: () => { listeners.end(); frame(); }, mutate: () => { observers.mutation([]); frame(); }, resize: () => { observers.resize([]); frame(); } };
 }
 
 test("the height script reports the content's height once (rounded up), and again only when it changes", () => {
@@ -354,16 +356,18 @@ test("the height script says nothing when the document is not in a frame", () =>
   assert.deepEqual(heightFrame({ framed: false }).posted, []);
 });
 
-test("growth that no change to the document explains (the frame's own new height, with a box sized by the viewport) is not reported, so the frame can't chase its own tail; a real change always is", () => {
+test("growth that comes with the frame's own new height and no change to the document (a box sized by the viewport) is not reported, so the frame can't chase its own tail; a real change always is", () => {
   const f = heightFrame({ content: 240 });
   assert.equal(f.posted.length, 1);
   // the app resized the frame to what we said; a viewport-relative box inside grew by its margin; the only wake-up is a resize
+  f.env.innerHeight = 240;
   f.env.content = 256;
   f.resize();
+  f.env.innerHeight = 256;
   f.env.content = 272;
   f.resize();
-  assert.equal(f.posted.length, 1, "no mutation, same width: not content");
-  // the content really grows (a mutation): told, even though it is the same size of step
+  assert.equal(f.posted.length, 1, "frame height changed, no mutation, same width: not content");
+  // the content really grows (a mutation): told
   f.mutate();
   assert.deepEqual(f.posted.at(-1), [{ height: 272 }, "*"]);
   // and a change of width reflows text: told on a resize
@@ -375,6 +379,21 @@ test("growth that no change to the document explains (the frame's own new height
   f.env.content = 250;
   f.resize();
   assert.deepEqual(f.posted.at(-1), [{ height: 250 }, "*"]);
+});
+
+test("growth while the frame's height stayed the same (a CSS transition or animation: no mutation, only resize ticks) is the content's own and is reported, step by step to its final height", () => {
+  const f = heightFrame({ content: 100 });
+  assert.deepEqual(f.posted.at(-1), [{ height: 100 }, "*"]);
+  for (const h of [143, 260, 410, 550]) {
+    f.env.content = h; // the frame is not resized between ticks (innerHeight stays): the transition is the page's own
+    f.resize();
+    assert.deepEqual(f.posted.at(-1), [{ height: h }, "*"]);
+  }
+  // and the final size after the transition ends is not swallowed either, even right after the app resized the frame to an earlier step
+  f.env.innerHeight = 551;
+  f.env.content = 600;
+  f.fireEnd();
+  assert.deepEqual(f.posted.at(-1), [{ height: 600 }, "*"]);
 });
 
 test("the height script sends at most one message per frame, however many changes arrive in it", () => {

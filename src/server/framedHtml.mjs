@@ -15,13 +15,14 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //   - It measures the CONTENT: the bounding box of everything inside <body> (a Range over its contents) plus the insets around it (margins, padding, borders). It does NOT measure the root element's own box,
 //     which is at least as tall as the frame: a page with `body { min-height: 100vh }` and the default margin is always 16 px taller than whatever viewport it is given, so measuring the box and then resizing the
 //     frame to it chased its own tail.
-//   - A box that is sized by the viewport inside the body can still do that, so a second rule: growth seen with no change to the document (no mutation, no load) and the same width, in a frame whose height was just
-//     set from our own last report, is the frame's own new height talking and is not reported. A real change to the content (a mutation, a load) is always reported, as is a change of width (text reflows).
+//   - A box that is sized by the viewport inside the body can still do that, so a second rule: growth that comes with a change of the FRAME's own height (`innerHeight` differs from the last measurement), with no
+//     change to the document (no mutation, no load, no transition or animation end) and the same width, is the frame's new height talking and is not reported. Growth while the frame's height stayed the same is the
+//     content's own (a CSS transition or animation, an image, a font) and is always reported, as is a mutation, a load, the end of a transition or animation, or a change of width (text reflows).
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
 const HEIGHT_SOURCE = `
 (function () {
   if (parent === window) return;
-  var d = document.documentElement, last = -1, lastW = -1, dirty = true, waiting = 0;
+  var d = document.documentElement, last = -1, lastW = -1, lastH = -1, dirty = true, waiting = 0;
   function px(v) { v = parseFloat(v); return v > 0 ? v : 0; }
   function content() {
     var b = document.body;
@@ -40,8 +41,10 @@ const HEIGHT_SOURCE = `
   function send() {
     waiting = 0;
     var v = content();
+    var framed = window.innerHeight !== lastH;
+    lastH = window.innerHeight;
     if (v === last) return;
-    if (last >= 0 && !dirty && v > last && window.innerWidth === lastW) return;
+    if (last >= 0 && !dirty && framed && v > last && window.innerWidth === lastW) return;
     dirty = false;
     last = v;
     lastW = window.innerWidth;
@@ -66,6 +69,8 @@ const HEIGHT_SOURCE = `
   window.addEventListener("load", seen);
   window.addEventListener("resize", resized);
   document.addEventListener("load", seen, true);
+  document.addEventListener("transitionend", seen, true);
+  document.addEventListener("animationend", seen, true);
   send();
 })();
 `;

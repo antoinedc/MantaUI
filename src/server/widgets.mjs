@@ -192,11 +192,6 @@ export async function registerWidget(
   const id = genWidgetId();
   const widgetFile = resolveWidgetFile(id);
 
-  // Write the HTML as a stable snapshot (exactly as servePage copies the
-  // source file at register time).
-  await mkdir(dirname(widgetFile), { recursive: true });
-  await writeFile(widgetFile, html);
-
   const entry = {
     id,
     sessionId: sessionId ?? null,
@@ -207,10 +202,21 @@ export async function registerWidget(
     createdAt: Date.now(),
     expiresAt,
   };
+  // The whole registration is ONE turn of the registry lock, taken before the first async step: the file is written and the entry saved while no deletion of the same conversation (or sweep) can run in
+  // between. A deletion that comes while the file is still being written waits, and then finds the entry and removes both; one that came before finds nothing of this widget. (Taking the lock only for the
+  // entry let a delete miss a registration that was still writing its file, and the widget stayed served after it.) A save that fails removes the file it wrote: no orphan.
   await withRegistryLock(async () => {
-    const widgets = load();
-    widgets.push(entry);
-    await save(widgets);
+    // Write the HTML as a stable snapshot (exactly as servePage copies the source file at register time).
+    await mkdir(dirname(widgetFile), { recursive: true });
+    await writeFile(widgetFile, html);
+    try {
+      const widgets = load();
+      widgets.push(entry);
+      await save(widgets);
+    } catch (e) {
+      await rm(resolveWidgetDir(id), { recursive: true, force: true }).catch(() => {});
+      throw e;
+    }
   });
 
   const url = widgetUrl(baseUrl, id);
