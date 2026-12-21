@@ -6,7 +6,7 @@
 // A failed send keeps the words and says why. The message carries the same id across a retry, so a retry never makes a second message.
 // There are no pins here (marked spots and free pins are a later step): this is the whole-page note only.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
 import { Button } from "../Button";
 import type { Attachment } from "../chatShared";
@@ -19,7 +19,7 @@ import { NOT_DRAWN } from "../RoutineComposer";
 import { mintMessageId } from "../sendRetry";
 import type { PendingScreenshot } from "../store";
 import { sendFailure, tellProject, tellSession } from "./instruct";
-import { clearIfUnchanged, getDraft, messageIdFor, setDraft } from "./pageDraftStore";
+import { clearIfUnchanged, getDraft, messageIdFor, setDraft, subscribeDrafts } from "./pageDraftStore";
 import { feedbackMessage, sentLine, toLine } from "./pageView";
 
 /** What InputArea requires and a composer with no files never reads: the routine composer's list of inert props, and no attachments. */
@@ -41,8 +41,10 @@ type Targeted = { state: "loading" } | { state: "error"; message: string } | { s
  * @param latest  the newest version's row id and number: the note goes to its producer and says which version it is about
  */
 export function PageComposer({ row, shown, latest, lineage }: { row: ArtifactRow; shown: number; latest: { id: string; version: number }; /** the box's name for this page across its versions: the unsent note is kept under it (pageDraftStore.ts) */ lineage: string }) {
-  // The unsent note lives in the draft store, keyed by the page: a new version, the version menu, a remount while the page is read again, or closing and reopening the panel keep it; another page never sees it
-  const [input, setInputState] = useState(() => getDraft(lineage));
+  // The unsent note lives in the draft store, keyed by the page, and the store is what is shown: a new version, the version menu, a remount while the page is read again, or closing and reopening the panel keep it,
+  // another page never sees it, and a send that completes late (from a composer that has been replaced) clears only a note that still is what it sent.
+  const input = useSyncExternalStore(subscribeDrafts, () => getDraft(lineage));
+  const setInput = useCallback((v: string) => setDraft(lineage, v), [lineage]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -51,13 +53,6 @@ export function PageComposer({ row, shown, latest, lineage }: { row: ArtifactRow
   const [attempt, setAttempt] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const submitRef = useRef<() => void>(() => {});
-  const typed = useRef(input);
-  const setInput = useCallback((v: string) => {
-    typed.current = v;
-    setInputState(v);
-    setDraft(lineage, v);
-  }, [lineage]);
-
   // where it goes: asked once per page (and again on Retry); the NEWEST version's producer is the one that gets the note
   useEffect(() => {
     let cancelled = false;
@@ -71,13 +66,11 @@ export function PageComposer({ row, shown, latest, lineage }: { row: ArtifactRow
     };
   }, [latest.id, attempt]);
 
-  // another page is another note: its own words (none, or what was typed there before), and the last page's confirmation goes
+  // another page: the last page's confirmation and error go (its note is not here: the store keeps it under its own lineage)
   const shownLineage = useRef(lineage);
   useEffect(() => {
     if (shownLineage.current === lineage) return;
     shownLineage.current = lineage;
-    typed.current = getDraft(lineage);
-    setInputState(typed.current);
     setError(null);
     setNotice(null);
   }, [lineage]);
@@ -104,14 +97,13 @@ export function PageComposer({ row, shown, latest, lineage }: { row: ArtifactRow
       else await tellSession(target.sessionId, text, messageId);
       // only the draft that was sent is cleared: words typed while it was in flight stay for the next one
       clearIfUnchanged(lineage, sentDraft);
-      if (typed.current === sentDraft) setInput("");
       setNotice(sentLine(target, row.projectName, sent));
     } catch (e) {
       setError(`Couldn't send — ${target.to === "task" ? errText(e) : sendFailure(e)}`);
     } finally {
       setSending(false);
     }
-  }, [sending, target, input, row, shown, latest, lineage, setInput]);
+  }, [sending, target, input, row, shown, latest, lineage]);
   submitRef.current = () => void submit();
 
   return (

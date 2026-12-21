@@ -62,11 +62,12 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
 </script></body></html>`;
 
 // a script that throws, or a window that never answers, must end the run (an Electron app with no window left to close just sits there)
-const watchdog = setTimeout(() => { process.stdout.write("[wm-pages-electron] FAIL  watchdog: the run took more than 200 s\n"); app.exit(1); }, 200_000);
+const watchdog = setTimeout(() => { process.stdout.write("[wm-pages-electron] FAIL  watchdog: the run took more than 290 s\n"); app.exit(1); }, 290_000);
 app.whenReady().then(async () => {
   const { createPageStore, createPageView } = bundle(path.join(ROOT, "src/server/work/pageStore.mjs"), "box");
   const { installFrameNavigationGuard, createLinkGate, isTrustedPageFrame, openPageLinkChecked } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
   const { WIDGET_CSP } = bundle(path.join(ROOT, "src/server/widgets.mjs"), "csp");
+  const { sandboxedHtmlHeaders } = bundle(path.join(ROOT, "src/server/htmlHeaders.mjs"), "headers");
 
   // ---- the box: the real page route on HTTPS ----
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wm-pages-"));
@@ -283,6 +284,68 @@ app.whenReady().then(async () => {
     check(`${scheme}: opening the page's address as a plain tab shows a 403, not the page`, /forbidden/.test(tabText) && !/Get paid/.test(tabText), tabText.slice(0, 60));
     tab.destroy();
     win.destroy();
+  }
+  // ---- an http box: a Tailscale install (http://<tailnet address>:<port>, which the installer supports) ----
+  // The renderer's CSP allows the http scheme for frames; WHICH http origin is the main process's: the paired box's, exactly. A page and a widget of the paired box render; another http origin is refused (no request
+  // reaches it); so is a page or widget address of the paired box's origin under the wrong parent or with a query. Same code path for pages and widgets.
+  {
+    const http = require("node:http");
+    const WID = "9".repeat(64);
+    const seen = [];
+    const startHttpBox = (tag) => new Promise((ok) => {
+      const srv = http.createServer((req, res) => {
+        const p = new URL(req.url, "http://x").pathname;
+        seen.push({ tag, path: p });
+        if (p.startsWith("/artifact-pages/")) return view(req, res, p);
+        if (p.startsWith("/widgets/")) { res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP)); res.end(`<!doctype html><body><p id="w">widget from ${tag}</p></body>`); return; }
+        res.writeHead(404).end();
+      });
+      srv.listen(0, "127.0.0.1", () => ok(srv));
+    });
+    const paired = await startHttpBox("paired");
+    const other = await startHttpBox("other");
+    const PAIRED = `http://127.0.0.1:${paired.address().port}`;
+    const OTHER = `http://127.0.0.1:${other.address().port}`;
+    for (const v of ["v1", "v2", "v3"]) { fs.rmSync(store.file(IDS[v])); await store.write(IDS[v], pageHtml(v).replaceAll("${BASE}", PAIRED)); }
+    nativeTheme.themeSource = "light";
+    const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true } });
+    const wc = win.webContents;
+    const trust = () => ({ boxOrigin: new URL(PAIRED).origin, appUrl: wc.getURL() });
+    installFrameNavigationGuard(wc, trust);
+    const navs = [];
+    wc.on("will-frame-navigate", (e) => navs.push({ url: e.url, prevented: e.defaultPrevented }));
+    await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmpages=${encodeURIComponent(PAIRED)}` });
+    const js = (code) => wc.executeJavaScript(code);
+    const until = async (code, what, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await sleep(100); } check(`(waiting) ${what}`, false, "timed out"); return false; };
+    await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home (http box)");
+    await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
+    await until(`!!document.querySelector('dialog[data-testid="wm-artifact-page"][open] iframe')`, "the page panel opens (http box)");
+    await sleep(1500);
+    const frames = () => wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame);
+    const pageFrame = frames().find((f) => f.url.startsWith(`${PAIRED}/artifact-pages/`));
+    const pageText = pageFrame ? await pageFrame.executeJavaScript("document.body.innerText") : "";
+    check("http box: a page of the paired http origin renders in the app", /Get paid on time, every month \(v3\)/.test(pageText), pageFrame ? pageFrame.url : `no frame; frames ${JSON.stringify(frames().map((f) => f.url))}`);
+    fs.writeFileSync(path.join(OUT, "wm-pages-http-box-light.png"), (await wc.capturePage()).toPNG());
+    // a widget, framed the way WidgetBody frames it
+    const addFrame = (src) => js(`(() => { const f = document.createElement("iframe"); f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("referrerpolicy", "no-referrer"); f.src = ${JSON.stringify(src)}; f.style.cssText = "position:fixed;left:0;bottom:0;width:300px;height:80px;z-index:99999"; document.body.appendChild(f); return true; })()`);
+    await addFrame(`${PAIRED}/widgets/${WID}`);
+    await sleep(1200);
+    const widgetFrame = frames().find((f) => f.url === `${PAIRED}/widgets/${WID}`);
+    check("http box: a widget of the paired http origin renders", !!widgetFrame && /widget from paired/.test(await widgetFrame.executeJavaScript("document.body.innerText")), widgetFrame ? "" : JSON.stringify(frames().map((f) => f.url)));
+    // another http origin (another port: another origin), a page or a widget: no request reaches it and nothing loads
+    await addFrame(`${OTHER}/widgets/${WID}`);
+    await addFrame(`${OTHER}/artifact-pages/${IDS.v3}`);
+    await addFrame(`${PAIRED}/widgets/${WID}?x=1`);
+    await addFrame(`${PAIRED}/api/download?path=/etc/passwd`);
+    await addFrame("http://example.com/");
+    await sleep(1500);
+    const refused = navs.filter((n) => n.url.startsWith(OTHER) || n.url.includes("?x=1") || n.url.includes("/api/download") || n.url.startsWith("http://example.com/"));
+    check("http box: another http origin, a query on a widget address, another route of the box and an outside site are all refused", refused.length >= 5 && refused.every((n) => n.prevented), JSON.stringify(refused));
+    check("http box: nothing reached the other http origin", seen.filter((h) => h.tag === "other").length === 0, JSON.stringify(seen.filter((h) => h.tag === "other")));
+    check("http box: none of those frames loaded", frames().filter((f) => f.url.startsWith(OTHER) || f.url.includes("?x=1") || f.url.includes("/api/download") || f.url.startsWith("http://example.com")).length === 0, JSON.stringify(frames().map((f) => f.url)));
+    win.destroy();
+    paired.close();
+    other.close();
   }
   server.close();
   clearTimeout(watchdog);

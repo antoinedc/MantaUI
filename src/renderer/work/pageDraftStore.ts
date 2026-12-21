@@ -5,12 +5,22 @@
 type Draft = { text: string; /** the message id the same words are sent under again after a failed send (never a second message) */ sending: { text: string; id: string } | null };
 
 const drafts = new Map<string, Draft>();
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((l) => l());
+
+/** The store IS the note: every composer of the page (the one on screen, one that was just replaced) reads it from here, so what any of them does to it is what all of them show. */
+export const subscribeDrafts = (l: () => void): (() => void) => {
+  listeners.add(l);
+  return () => void listeners.delete(l);
+};
 
 export const getDraft = (lineage: string): string => drafts.get(lineage)?.text ?? "";
 
 export function setDraft(lineage: string, text: string): void {
+  if (getDraft(lineage) === text) return;
   if (text === "") drafts.delete(lineage);
   else drafts.set(lineage, { text, sending: drafts.get(lineage)?.sending ?? null });
+  emit();
 }
 
 /** The id this exact text is being sent under (made once, so a retry is the same message). */

@@ -146,6 +146,17 @@ describe("shouldAllowFrameNavigation", () => {
     expect(go({}, { ...TRUST, boxOrigin: null }), "nothing paired: no frame loads").toBe(false);
   });
 
+  it("an http box (a Tailscale install: http://<tailnet address>:<port>) works like an https one: ITS pages and widgets load, any other http origin, port, host or route does not", () => {
+    const tail = { boxOrigin: "http://100.64.1.7:8787", appUrl: TRUST.appUrl };
+    const at = (url: string) => go({ url }, tail);
+    expect(at(`http://100.64.1.7:8787/artifact-pages/${ID}`)).toBe(true);
+    expect(at(`http://100.64.1.7:8787/widgets/${ID}`)).toBe(true);
+    for (const url of [`http://100.64.1.7:9999/artifact-pages/${ID}`, `http://100.64.1.8:8787/widgets/${ID}`, `http://evil.example/widgets/${ID}`, `https://100.64.1.7:8787/widgets/${ID}`, `http://100.64.1.7:8787/widgets/${ID}?x=1`, "http://100.64.1.7:8787/api/download?path=/etc/passwd", "http://example.com/"]) {
+      expect(at(url), url).toBe(false);
+    }
+    expect(go({ url: PAGE }, tail), "an https address of the same host is another origin").toBe(false);
+  });
+
   it("denies a frame that already shows a page any other navigation, another page of the same box included, and lets it load its own address again", () => {
     const shows = child(PAGE);
     expect(go({ frame: shows, url: "https://evil.example/" })).toBe(false);

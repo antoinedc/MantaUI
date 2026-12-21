@@ -1,9 +1,9 @@
 // The two things the app asks of the box about a page besides reading it: Share (a public copy for 7 days, through the existing hosted pages) and where the person's feedback goes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { openFixture, input } from "./artifactFixture.mjs";
 import { ArtifactError, createArtifactBook } from "./artifactBook.mjs";
 import { createPageStore, genPageId } from "./pageStore.mjs";
@@ -36,7 +36,8 @@ test("Share copies the shown version's own file to the hosted pages for 7 days a
     const out = await share({ id: w.row.id });
     assert.deepEqual(out, { ok: true, url: "https://box.test/pages/share-abc123", expiresAt: T0 + 7 * 86400_000 });
     assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0][0], { subdomain: "share-abc123", filePath: w.store.file(w.pageId), ttlHours: 168 });
+    assert.deepEqual({ ...calls[0][0], filePath: undefined }, { subdomain: "share-abc123", filePath: undefined, ttlHours: 168 });
+    assert.match(calls[0][0].filePath, /manta-share-[^/]+\/index\.html$/);
     assert.equal(SHARE_TTL_HOURS, 168);
     assert.equal(calls[0][1].baseUrl, "https://box.test");
   } finally { w.close(); }
@@ -56,6 +57,40 @@ test("Share through the real hosted pages: the page is served at /pages/<sub> wi
     assert.equal(resolveExpiresAt(undefined, 0).expiresAt, 24 * 3600_000, "the default of serve_page is still 24 h");
     const again = await share({ id: w.row.id });
     assert.notEqual(again.url, out.url, "each press is its own link");
+  } finally { w.close(); }
+});
+
+test("Share publishes the bytes the hardened store read returned, from a private scratch copy, never the store's own path: a store file swapped for a link to a secret after the check changes nothing, and a link planted in the store is no page", async () => {
+  const w = world();
+  try {
+    await w.ready();
+    const secret = join(w.dir, "secret.html");
+    writeFileSync(secret, "<p>SECRET</p>");
+    // the store is read once; the moment after, its file is swapped for a link to the secret
+    const swapping = { ...w.store, read: async (id) => { const bytes = await w.store.read(id); rmSync(w.store.file(id)); symlinkSync(secret, w.store.file(id)); return bytes; } };
+    const seen = [];
+    const share = createPageShare({ book: w.book, store: swapping, baseUrl: () => "https://box.test", registerPage: async (a, d) => { seen.push([a.filePath, readFileSync(a.filePath, "utf8")]); return { ok: true, url: `https://box.test/pages/${a.subdomain}`, expiresAt: 1 }; }, genSubdomain: () => "share-aaaa" });
+    await share({ id: w.row.id });
+    assert.deepEqual(seen.map((x) => x[1]), ["<html><body>the page</body></html>"], "the verified bytes, not what the path says now");
+    assert.notEqual(seen[0][0], w.store.file(w.pageId), "a scratch file, not the store's path");
+    assert.ok(!existsSync(seen[0][0]) && !existsSync(dirname(seen[0][0])), "and it is gone afterwards");
+    // through the real hosted pages too: what is served is the verified page, not the secret
+    const w2 = world();
+    try {
+      await w2.ready();
+      writeFileSync(join(w2.dir, "secret.html"), "<p>SECRET</p>");
+      const swap2 = { ...w2.store, read: async (id) => { const b = await w2.store.read(id); rmSync(w2.store.file(id)); symlinkSync(join(w2.dir, "secret.html"), w2.store.file(id)); return b; } };
+      const out = await createPageShare({ book: w2.book, store: swap2, baseUrl: () => "https://box.test" })({ id: w2.row.id });
+      assert.equal((await readPage(out.url.split("/").pop())).html.toString("utf8"), "<html><body>the page</body></html>");
+    } finally { w2.close(); }
+    // a link planted in the store (before the share) is no page
+    const w3 = world();
+    try {
+      await w3.ready();
+      rmSync(w3.store.file(w3.pageId));
+      symlinkSync(secret, w3.store.file(w3.pageId));
+      await assert.rejects(createPageShare({ book: w3.book, store: w3.store, baseUrl: () => "https://box.test", registerPage: async () => { throw new Error("must not publish"); } })({ id: w3.row.id }), (e) => e.rpcStatus === 404);
+    } finally { w3.close(); }
   } finally { w.close(); }
 });
 

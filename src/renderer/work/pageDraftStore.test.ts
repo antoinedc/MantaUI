@@ -1,6 +1,6 @@
 // The unsent note under a page is the page's (review item 5): kept per lineage, one message id per text, cleared only when the sent words are still what is there.
 import { beforeEach, describe, expect, it } from "vitest";
-import { clearIfUnchanged, getDraft, messageIdFor, resetDraftsForTest, setDraft } from "./pageDraftStore";
+import { clearIfUnchanged, getDraft, messageIdFor, resetDraftsForTest, setDraft, subscribeDrafts } from "./pageDraftStore";
 
 beforeEach(resetDraftsForTest);
 
@@ -34,5 +34,27 @@ describe("pageDraftStore", () => {
     expect(messageIdFor("a", "framed first and more", mint)).toBe("msg_2");
     clearIfUnchanged("a", "first and more");
     expect(getDraft("a")).toBe("");
+  });
+
+  it("a late completion clears only a note that still is what was sent: the note of the SAME page written meanwhile survives (the store decides, not the composer that sent)", () => {
+    setDraft("a", "First");
+    setDraft("a", "Second"); // typed in the composer that replaced the one that sent "First"
+    clearIfUnchanged("a", "First");
+    expect(getDraft("a")).toBe("Second");
+    clearIfUnchanged("a", "Second");
+    expect(getDraft("a")).toBe("");
+  });
+
+  it("tells the composers on screen when the note changes, and says nothing when nothing changed", () => {
+    let n = 0;
+    const off = subscribeDrafts(() => void n++);
+    setDraft("a", "x");
+    setDraft("a", "x");
+    clearIfUnchanged("a", "other");
+    clearIfUnchanged("a", "x");
+    clearIfUnchanged("a", "x");
+    off();
+    setDraft("a", "y");
+    expect(n).toBe(2);
   });
 });

@@ -335,6 +335,40 @@ describe("the page panel", () => {
       expect(box().value).toBe("About onboarding");
     });
 
+    it("a send that completes late never erases what was written after it started (the reviewer's sequence: send First and keep it pending, switch versions, type Second, let the first complete, switch again)", async () => {
+      let finish: () => void = () => {};
+      const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok) => {
+        finish = () => ok({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 });
+      });
+      await mountPanel({ artifactsSendFeedback: () => sent });
+      await show();
+      await type(box(), "First");
+      await press(sendBtn()); // pending
+      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][1]); // v2: a new composer is drawn, over the same note
+      expect(box().value).toBe("First");
+      await type(box(), "Second");
+      await act(async () => void finish());
+      await h!.flush();
+      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][0]); // v3 again
+      expect(box().value).toBe("Second");
+    });
+
+    it("a send that completes while its words are still the note clears it, in the composer that is on screen now", async () => {
+      let finish: () => void = () => {};
+      const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok) => {
+        finish = () => ok({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 });
+      });
+      await mountPanel({ artifactsSendFeedback: () => sent });
+      await show();
+      await type(box(), "First");
+      await press(sendBtn());
+      await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][1]);
+      expect(box().value).toBe("First");
+      await act(async () => void finish());
+      await h!.flush();
+      expect(box().value, "what was sent is not still sitting there as if it hadn't been").toBe("");
+    });
+
     it("is gone once it is sent (and stays on a failed send), so reopening the page finds an empty box", async () => {
       await mountPanel({ artifactsSendFeedback: pausedOnce() });
       await show();
