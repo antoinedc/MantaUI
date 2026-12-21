@@ -41,6 +41,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# With NoNewPrivileges=yes, the opencode service blocks direct `sudo` by agents.
+# Agents may still gain root through other services.
+# Installed boxes get the same line from `upgradeV2Prepare.mjs prepare` (the
+# NEW payload's code, so it lands on the first update — the box's old
+# self-update.sh knows nothing about it) and, on later updates, from
+# ensure_opencode_no_new_privileges in scripts/lib/release.sh.
+NoNewPrivileges=yes
 ExecStart=@@OPENCODE_BIN@@ serve --port 4096 --hostname 127.0.0.1
 # Same PATH the LaunchAgent plists get — systemd --user services inherit a
 # minimal default PATH that excludes ~/.local/bin (claude CLI) and Homebrew

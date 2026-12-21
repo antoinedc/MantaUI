@@ -2,7 +2,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { readOpencodePassword, createOpencodeService, detectSupervisor, patchUnitText, serviceEnvFor, unitEnvValue, unitExecBin } from "./upgradeV2Service.mjs";
+import { readOpencodePassword, createOpencodeService, detectSupervisor, ensureNoNewPrivileges, patchUnitText, serviceEnvFor, unitEnvValue, unitExecBin } from "./upgradeV2Service.mjs";
 
 const UNIT = `[Unit]
 Description=opencode
@@ -54,6 +54,7 @@ describe("patchUnitText", () => {
   });
   test("text with no [Service] section is returned unchanged", () => {
     assert.equal(patchUnitText("nothing here", { bin: "/b" }), "nothing here");
+    assert.equal(ensureNoNewPrivileges("nothing here"), "nothing here");
   });
 });
 
@@ -125,6 +126,40 @@ describe("systemd controller", () => {
     assert.equal(unitExecBin(text), "/home/u/.opencode/bin/opencode-v1");
     for (const k of ["OPENCODE_PASSWORD", "OPENCODE_DB", "OPENCODE_DISABLE_AUTOUPDATE"]) assert.equal(unitEnvValue(text, k), null, k);
     assert.equal(unitEnvValue(text, "ANTHROPIC_CLI_VERSION"), "2.1.257");
+  });
+  // #84: the FIRST update to a release is run by the box's OLD self-update.sh, which never calls the
+  // shell patcher. The new payload's prepare step (this controller) is what reaches the unit then.
+  for (const variant of ["v2", "v1"]) {
+    test(`configure(${variant}) adds NoNewPrivileges=yes inside [Service], reports the change, and reloads`, async () => {
+      const io = fakeIO();
+      const svc = createOpencodeService({ platform: "linux", ...io.opts });
+      assert.equal(await svc.configure(variant), true);
+      const text = io.files.get("UNIT");
+      assert.equal(text.match(/^NoNewPrivileges=yes$/gm)?.length, 1);
+      assert.ok(text.indexOf("NoNewPrivileges=yes") > text.indexOf("[Service]"));
+      assert.ok(text.indexOf("NoNewPrivileges=yes") < text.indexOf("[Install]"));
+      assert.deepEqual(io.execs.at(-1), ["systemctl", "--user", "daemon-reload"]);
+    });
+    test(`configure(${variant}) reports a change when ONLY NoNewPrivileges is missing`, async () => {
+      const io = fakeIO();
+      const svc = createOpencodeService({ platform: "linux", ...io.opts });
+      await svc.configure(variant);
+      io.files.set("UNIT", io.files.get("UNIT").replace(/^NoNewPrivileges=yes\n/m, ""));
+      io.execs.length = 0;
+      assert.equal(await svc.configure(variant), true, "a restart is owed: the running unit still allows sudo");
+      assert.match(io.files.get("UNIT"), /^NoNewPrivileges=yes$/m);
+      io.execs.length = 0;
+      assert.equal(await svc.configure(variant), false);
+      assert.deepEqual(io.execs, []);
+    });
+  }
+  test("configure() keeps an explicit NoNewPrivileges line the operator set", async () => {
+    const io = fakeIO({ unit: UNIT.replace("Type=simple\n", "Type=simple\nNoNewPrivileges=no\n") });
+    const svc = createOpencodeService({ platform: "linux", ...io.opts });
+    await svc.configure("v2");
+    const text = io.files.get("UNIT");
+    assert.equal(text.match(/^NoNewPrivileges=/gm).length, 1);
+    assert.match(text, /^NoNewPrivileges=no$/m);
   });
   test("start/stop use systemctl --user on opencode-serve", async () => {
     const io = fakeIO();
