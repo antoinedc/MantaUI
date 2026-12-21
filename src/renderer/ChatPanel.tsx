@@ -3616,7 +3616,7 @@ export function ChatPanel({
       handoff.closePrevious();
     };
     return (
-      <div className="h-full w-full flex flex-col bg-bg font-sans text-prose relative">
+      <div className="h-full w-full flex flex-col font-sans text-prose relative">
         {pv.deleted ? (
           <>
             <DeletedSessionNotice />
@@ -3640,7 +3640,7 @@ export function ChatPanel({
 
   if (error || transcriptLoadError) {
     return (
-      <div className="h-full w-full flex flex-col items-center justify-center gap-4 bg-bg text-text-muted p-6 font-mono">
+      <div className="h-full w-full flex flex-col items-center justify-center gap-4 text-text-muted p-6 font-mono">
         <div className="max-w-md text-body text-center">
           <div className="font-semibold text-text mb-2">Couldn't load session</div>
           <pre className="whitespace-pre-wrap break-words text-meta text-text-faint">
@@ -3662,7 +3662,7 @@ export function ChatPanel({
     return (
       // The app's one waiting image, the same one iOS shows when a session
       // opens — replacing the generic grey ring that used to sit here.
-      <div className="h-full w-full flex flex-col items-center justify-center gap-4 bg-bg text-text-faint text-body">
+      <div className="h-full w-full flex flex-col items-center justify-center gap-4 text-text-faint text-body">
         <MantaLoader size="screen" label="Connecting to session" />
         <span>Connecting to session…</span>
       </div>
