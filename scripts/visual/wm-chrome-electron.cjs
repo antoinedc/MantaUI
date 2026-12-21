@@ -1,6 +1,6 @@
 // scripts/visual/wm-chrome-electron.cjs — the window chrome (approved mockup D, v4) in the Electron the desktop ships (31, Chromium 126), with real pixels and real input.
 //
-//   xvfb-run -a <electron binary> --no-sandbox scripts/visual/wm-chrome-electron.cjs      (after `npm run build`; on a Freestyle VM, as wm-polish-electron.cjs)
+//   xvfb-run -a -s "-screen 0 1600x1000x24" <electron binary> --no-sandbox scripts/visual/wm-chrome-electron.cjs      (after `npm run build`; on a Freestyle VM, as wm-polish-electron.cjs)
 //   CHROME_OUT=<dir> sets where the screenshots go (default .visual-out/wm-chrome). CHROME_ONLY=conversations runs only the lead's chat and an agent's conversation.
 //
 // What it proves (declarations alone, `src/renderer/work/wmChrome.test.ts`, cannot):
@@ -13,6 +13,8 @@
 //   - the lead's chat (Manta, "your chat") and an agent's conversation (Dev), under the update row of the box's tools ("2 updates available · Claude Code, Codex"), light and dark: one wash (the sidebar and
 //     the conversation meet with no step, and nothing in the main area paints a fill of its own), a bare header, the update row's tint fading out into the same wash, and the transcript dissolving under the
 //     header with nothing readable behind it (and nothing under the fade at the top);
+//   - the views a conversation has before its transcript ("Connecting to session…", "Couldn't load session") and the new-session draft, and every page: no fill of their own over the wash and no hard edge at the
+//     sidebar's boundary, light and dark (`waitingViews`, `washViews`; CHROME_ONLY=waiting runs just the first). The pages' screenshots are `chrome-page-*`, `chrome-lead-loading-*`, `chrome-lead-error-*`, `chrome-draft-*`.
 //   - ONE bar (`oneBar`): a project's Conversation tab with a long title and a branch, at 1440 and 1024 px, and its File explorer tab: a single bar (no second header under it), every former control in it and in
 //     order, the title cut first, the meter's number gone at 1024, nothing wrapping, a NATIVE click (xdotool, frameless window) on "…" opens its menu and on a menu item works, the empty part of the bar
 //     still drags (the press never reaches the page), nothing of the transcript behind the bar when scrolled; and the same count for an agent's conversation and the Sessions → session view. Needs `xdotool`.
@@ -309,9 +311,9 @@ async function dragRegions(ctx, scheme) {
   check(`${scheme}: the Team top bar is a drag region`, (await region('[data-screen="wm-team"] > .wm-top')) === "drag");
   const teamBtn = await ctx.js(`(() => [...document.querySelectorAll('[data-screen="wm-team"] .wm-top button')].map((e) => getComputedStyle(e).getPropertyValue("-webkit-app-region")))()`);
   check(`${scheme}: the Team bar's button opts out`, teamBtn.length > 0 && teamBtn.every((v) => v === "no-drag"), teamBtn.join(","));
-  await ctx.clickText("nav.wm-side button", "^Schedules");
+  await ctx.clickText("nav.wm-side button", "^Routines");
   await sleep(400);
-  check(`${scheme}: the Schedules top bar is a drag region`, (await region('[data-screen="wm-schedules"] > .wm-top')) === "drag");
+  check(`${scheme}: the Routines top bar is a drag region`, (await region('[data-screen="wm-schedules"] > .wm-top')) === "drag");
   await ctx.clickText("nav.wm-side button", "^Artifacts");
   await sleep(400);
   check(`${scheme}: the Artifacts top bar is a drag region`, (await region('[data-screen="wm-artifacts-all"] > .wm-top')) === "drag");
@@ -527,6 +529,7 @@ async function pageProbe(ctx, scheme, name, spec) {
   const bar = await ctx.rect(spec.bar);
   check(`${tag}: the page has a top bar`, bar != null, spec.bar);
   if (bar == null) return;
+  await washViews(ctx, scheme, name);
   if (sc == null) {
     // nothing scrolls in the demo: the page must at least not have a second, hidden scroller
     const doc = await ctx.js(`document.scrollingElement.scrollHeight <= document.scrollingElement.clientHeight + 1`);
@@ -679,7 +682,7 @@ async function otherPages(scheme) {
 
   // Schedules, a schedule's page, the report of a run (long), its settings
   ctx = await open(scheme, "", { hash: "&wmschedules&wmrun=long" });
-  await ctx.clickText("nav.wm-side button", "^Schedules");
+  await ctx.clickText("nav.wm-side button", "^Routines");
   await sleep(700);
   await pageProbe(ctx, scheme, "Schedules", { bar: SCREEN_BAR("wm-schedules") });
   await ctx.clickText('[data-testid="wm-schedule-row"]', "Daily Ronda pulse");
@@ -692,7 +695,7 @@ async function otherPages(scheme) {
   ctx.win.destroy();
 
   ctx = await open(scheme, "", { hash: "&wmschedules" });
-  await ctx.clickText("nav.wm-side button", "^Schedules");
+  await ctx.clickText("nav.wm-side button", "^Routines");
   await sleep(500);
   await ctx.clickText('[data-testid="wm-schedule-row"]', "Daily Ronda pulse");
   await sleep(500);
@@ -719,6 +722,100 @@ async function tagConversation(ctx) {
   if (!ok) { await ctx.save("stuck-conversation"); throw new Error("the conversation's header or transcript is not on screen"); }
 }
 
+/** Nothing in the main area as wide as the area (and at least `minHeight` tall: px, or a fraction of the area under 1) paints a fill (a colour, an image, a blur) but the update row's own tint: the wash is all that is seen. Any view, whatever it shows. */
+async function mainFills(ctx, tag, minHeight = 30, ignore = null) {
+  const fills = await ctx.js(`(() => {
+    const main = document.querySelector("main"), mr = main.getBoundingClientRect(), out = [], minH = ${minHeight} < 1 ? mr.height * ${minHeight} : ${minHeight};
+    const label = (e) => e.tagName.toLowerCase() + "." + String(e.className).split(/\\s+/).filter(Boolean).slice(0, 3).join(".");
+    for (const e of main.querySelectorAll("*")) {
+      const r = e.getBoundingClientRect();
+      if (r.width < mr.width * 0.9 || r.height < minH || e.closest(".wm-ubar") || ${JSON.stringify(ignore)} && e.matches(${JSON.stringify(ignore)})) continue;
+      const cs = getComputedStyle(e);
+      if (!/^(rgba\\(0, 0, 0, 0\\)|transparent)$/.test(cs.backgroundColor) || cs.backgroundImage !== "none" || cs.backdropFilter !== "none") out.push(label(e) + " " + cs.backgroundColor + " " + cs.backgroundImage.slice(0, 30) + " " + cs.backdropFilter);
+    }
+    return out;
+  })()`);
+  check(`${tag}: nothing in the main area paints a fill of its own (the one wash shows)`, fills.length === 0, fills.join("; "));
+}
+
+/**
+ * The sidebar and the view meet with no step: a column of pixels each side of the sidebar's edge, over the rows below the update row, compared as lightness. `far` also compares the columns 40 px each
+ * side (a conversation has nothing there; a page's cards may).
+ */
+async function sidebarEdge(ctx, tag, { far: checkFar = false } = {}) {
+  const sb = await ctx.rect('[data-testid="sidebar"]');
+  const ub = await ctx.rect(".wm-ubar");
+  const y0 = Math.ceil((ub ? ub.bottom : 0) + 70);
+  const strip = await ctx.shot({ x: Math.floor(sb.right) - 44, y: y0, width: 88, height: 640 - y0 });
+  const edge = 44; // the strip's x of the sidebar's edge
+  const colL = (x) => { const v = []; for (let y = 0; y < strip.h; y++) v.push(lstar(strip.at(x, y))); return v.sort((a, b) => a - b)[Math.floor(v.length / 2)]; };
+  // Option C's ramp (260 px to 1000 px, with the glows) is steeper than the old one, and the screenshot is 8-bit: the ramp moves one colour level every few dozen px, so a step of ONE level can fall on the edge
+  // (0.2 L* in light, 0.4 in dark). A hard edge is several levels (the old --sunk against --canvas was about 8). So the change over the 6 px at the edge may be the ramp's own change over 6 px (measured 12 px to
+  // each side of the edge), plus 0.1, or one colour level, whichever is more; and under 0.6.
+  const step = Math.abs(colL(edge - 3) - colL(edge + 3));
+  const slope = Math.max(Math.abs(colL(edge - 15) - colL(edge - 9)), Math.abs(colL(edge + 9) - colL(edge + 15)));
+  const level = (() => { const c = strip.at(edge + 3, Math.floor(strip.h / 2)); return lstar([c[0] + 1, c[1] + 1, c[2] + 1]) - lstar(c); })();
+  check(`${tag}: no hard edge where the sidebar meets the view (lightness 3 px each side of the edge differs by no more than the ramp's own change over 6 px plus 0.1, or one colour level, and under 0.6)`, step <= Math.max(slope + 0.1, level + 0.02) && step < 0.6, `L* ${colL(edge - 3).toFixed(2)} | ${colL(edge + 3).toFixed(2)}: ${step.toFixed(2)}; ramp ${slope.toFixed(2)} per 6 px; one level ${level.toFixed(2)}`);
+  if (checkFar) {
+    const far = Math.abs(colL(edge - 40) - colL(edge + 40));
+    check(`${tag}: the sidebar and the view are about 2 % lightness apart or less, 40 px each side (the mockup's bound)`, far <= 2, `L* ${colL(edge - 40).toFixed(2)} | ${colL(edge + 40).toFixed(2)}: ${far.toFixed(2)}`);
+  }
+}
+
+/** One view, whatever it is: it paints no fill of its own over the wash, and no hard edge shows where the sidebar meets it. */
+async function washViews(ctx, scheme, name, opts = {}) {
+  const tag = `${scheme} ${name}`;
+  // only a backdrop, an element covering most of the area, counts, and a page's own cards (`.wm-card`: a white content surface on purpose) are not backdrops
+  await mainFills(ctx, tag, 0.8, opts.ignore ?? ".wm-card");
+  await sidebarEdge(ctx, tag, opts);
+}
+
+/**
+ * The views a conversation has before it has a transcript, and the new-session draft: each was a flat `bg-bg` fill over the wash, a hard vertical edge at the sidebar (the "Connecting to session…" one was
+ * seen by the person). `&wmload=hang` leaves the transcript fetch pending (the lead's chat stays "Connecting to session…"); `&wmload=fail` rejects it (after the one retry, "Couldn't load session").
+ */
+async function waitingViews(scheme) {
+  let ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmload=hang", keepBars: true });
+  await ctx.clickText("nav.wm-side button", "^Manta");
+  await waitFor(ctx, `/Connecting to session/.test(document.querySelector("main").innerText)`, "the loading view");
+  await sleep(400);
+  check(`${scheme} lead chat loading: it is the loading view (no transcript, no header)`, await ctx.js(`!document.querySelector(".manta-session-header") || ![...document.querySelectorAll(".manta-session-header")].some((e) => e.getBoundingClientRect().height > 0)`));
+  await ctx.save(`chrome-lead-loading-${scheme}`);
+  await washViews(ctx, scheme, "lead chat loading", { far: true });
+  ctx.win.destroy();
+
+  ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmload=fail", keepBars: true });
+  await ctx.clickText("nav.wm-side button", "^Manta");
+  await waitFor(ctx, `/Couldn't load session/.test(document.querySelector("main").innerText)`, "the load error view", 20000);
+  await sleep(400);
+  await ctx.save(`chrome-lead-error-${scheme}`);
+  await washViews(ctx, scheme, "lead chat load error", { far: true });
+  ctx.win.destroy();
+
+  // the new-session draft, from the rail's "+": the layer over the pages and conversations that stay mounted behind it
+  ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents", keepBars: true });
+  await ctx.click('nav.wm-side button[aria-label="New project"]');
+  await waitFor(ctx, `document.querySelector(".wm-draft-layer")`, "the new-session draft");
+  await sleep(500);
+  await ctx.save(`chrome-draft-${scheme}`);
+  const layer = await ctx.js(`(() => { const e = document.querySelector(".wm-draft-layer"), cs = getComputedStyle(e); return { image: cs.backgroundImage.slice(0, 30), attach: cs.backgroundAttachment }; })()`);
+  check(`${scheme} new-session draft: its layer carries the wash (a gradient, fixed to the window), not a flat fill`, /gradient/.test(layer.image) && /^fixed(, fixed)*$/.test(layer.attach), JSON.stringify(layer));
+  // the layer paints the wash by design (it covers the panels behind it): what must hold is that no edge shows
+  await washViews(ctx, scheme, "new-session draft", { far: false, ignore: ".wm-draft-layer" });
+  ctx.win.destroy();
+}
+
+/** The violet glow is faint and far right now (centre x 1260): looked at in a window wide enough to show it, on the loading view (nothing at the top right). */
+async function violetGlow(scheme) {
+  const ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmload=hang" });
+  await ctx.clickText("nav.wm-side button", "^Manta");
+  await waitFor(ctx, `/Connecting to session/.test(document.querySelector("main").innerText)`, "the loading view");
+  const g = await ctx.shot({ x: 0, y: 0, width: 1440, height: 860 });
+  const d = maxDiff(g.at(1260, 20), g.at(1260, 700));
+  check(`${scheme}: the violet glow is a faint touch at the far top right (x 1260 is tinted more at the top than lower down, by a few levels only)`, d >= 2 && d <= 24, `${g.at(1260, 20)} vs ${g.at(1260, 700)}: ${d}`);
+  ctx.win.destroy();
+}
+
 /**
  * One conversation, whoever's it is: one wash across the sidebar and the conversation (no step where they meet, nothing in the main area painting a fill of its own), a bare header, the update row's tint
  * fading into that same wash, and the transcript dissolving under the header (nothing behind it, the page fully back below, nothing under the fade at the top).
@@ -729,40 +826,14 @@ async function conversationChecks(ctx, scheme, name, shot) {
   await ctx.save(`chrome-${shot}-${scheme}`);
   await washContrast(ctx, scheme, name, "chat");
 
-  // nothing as wide as the main area paints a fill (a colour, an image, a blur), but the update row's own tint; so the wash is all that is seen
-  const fills = await ctx.js(`(() => {
-    const main = document.querySelector("main"), mr = main.getBoundingClientRect(), out = [];
-    const label = (e) => e.tagName.toLowerCase() + "." + String(e.className).split(/\\s+/).filter(Boolean).slice(0, 3).join(".");
-    for (const e of main.querySelectorAll("*")) {
-      const r = e.getBoundingClientRect();
-      if (r.width < mr.width * 0.9 || r.height < 30 || e.closest(".wm-ubar")) continue;
-      const cs = getComputedStyle(e);
-      if (!/^(rgba\\(0, 0, 0, 0\\)|transparent)$/.test(cs.backgroundColor) || cs.backgroundImage !== "none" || cs.backdropFilter !== "none") out.push(label(e) + " " + cs.backgroundColor + " " + cs.backgroundImage.slice(0, 30) + " " + cs.backdropFilter);
-    }
-    return out;
-  })()`);
-  check(`${tag}: nothing in the main area paints a fill of its own (the one wash shows)`, fills.length === 0, fills.join("; "));
+  await mainFills(ctx, tag);
   const header = await ctx.js(`(() => { const h = document.querySelector("[data-chrome-bar]"), cs = getComputedStyle(h), a = getComputedStyle(h, "::after"); return { bg: cs.backgroundColor, bf: cs.backdropFilter, bb: cs.borderBottomWidth, after: a.content, region: cs.getPropertyValue("-webkit-app-region"), text: h.textContent }; })()`);
   check(`${tag}: the header paints nothing: no fill, no blur, no border, no hairline`, parseColor(header.bg)[3] === 0 && header.bf === "none" && header.bb === "0px" && (header.after === "none" || header.after === "normal"), JSON.stringify(header));
   check(`${tag}: the header drags the window`, header.region === "drag", header.region);
 
-  // the sidebar and the conversation meet with no step: a column of pixels each side of the sidebar's edge, over the rows below the update row, compared as lightness
-  const sb = await ctx.rect('[data-testid="sidebar"]');
-  const ub = await ctx.rect(".wm-ubar");
-  const y0 = Math.ceil((ub ? ub.bottom : 0) + 70);
-  const strip = await ctx.shot({ x: Math.floor(sb.right) - 44, y: y0, width: 88, height: 640 - y0 });
-  const edge = 44; // the strip's x of the sidebar's edge
-  const colL = (x) => { const v = []; for (let y = 0; y < strip.h; y++) v.push(lstar(strip.at(x, y))); return v.sort((a, b) => a - b)[Math.floor(v.length / 2)]; };
-  // Option C's ramp (170 px to 700 px, with the glows) is steeper than the old one, and the screenshot is 8-bit: the ramp moves one colour level every few dozen px, so a step of ONE level can fall on the edge
-  // (0.2 L* in light, 0.4 in dark). A hard edge is several levels (the old --sunk against --canvas was about 8). So the change over the 6 px at the edge may be the ramp's own change over 6 px (measured 12 px to
-  // each side of the edge), plus 0.1, or one colour level, whichever is more; and under 0.6.
-  const step = Math.abs(colL(edge - 3) - colL(edge + 3));
-  const slope = Math.max(Math.abs(colL(edge - 15) - colL(edge - 9)), Math.abs(colL(edge + 9) - colL(edge + 15)));
-  const level = (() => { const c = strip.at(edge + 3, Math.floor(strip.h / 2)); return lstar([c[0] + 1, c[1] + 1, c[2] + 1]) - lstar(c); })();
-  const far = Math.abs(colL(edge - 40) - colL(edge + 40));
-  check(`${tag}: no hard edge where the sidebar meets the conversation (lightness 3 px each side of the edge differs by no more than the ramp's own change over 6 px plus 0.1, or one colour level, and under 0.6)`, step <= Math.max(slope + 0.1, level + 0.02) && step < 0.6, `L* ${colL(edge - 3).toFixed(2)} | ${colL(edge + 3).toFixed(2)}: ${step.toFixed(2)}; ramp ${slope.toFixed(2)} per 6 px; one level ${level.toFixed(2)}`);
-  check(`${tag}: the sidebar and the conversation are about 2 % lightness apart or less, 40 px each side (the mockup's bound)`, far <= 2, `L* ${colL(edge - 40).toFixed(2)} | ${colL(edge + 40).toFixed(2)}: ${far.toFixed(2)}`);
+  await sidebarEdge(ctx, tag, { far: true });
 
+  const ub = await ctx.rect(".wm-ubar");
   // the update row fades into the wash: where its tint is gone (near its right end, left of the buttons) the pixels above and below its bottom edge are the same
   if (ub) {
     const a = await ctx.shot({ x: Math.floor(ub.right) - 220, y: Math.floor(ub.bottom) - 4, width: 40, height: 8 });
@@ -989,7 +1060,9 @@ app.whenReady().then(async () => {
   try {
     for (const scheme of ["light", "dark"]) {
       // CHROME_ONLY=conversations: just the lead's chat and an agent's (the fast loop of that part)
-      if (process.env.CHROME_ONLY === "conversations") { await conversations(scheme); continue; }
+      if (process.env.CHROME_ONLY === "conversations") { await conversations(scheme); await waitingViews(scheme); continue; }
+      // CHROME_ONLY=waiting: just the loading, error and draft views
+      if (process.env.CHROME_ONLY === "waiting") { await waitingViews(scheme); continue; }
       // CHROME_ONLY=onebar: just the one-bar checks (needs xdotool)
       if (process.env.CHROME_ONLY === "onebar") { await oneBar(scheme); continue; }
       const ctx = await open(scheme, "");
@@ -1008,20 +1081,24 @@ app.whenReady().then(async () => {
       check(`${scheme}: with no update the window has no row above the top bar`, (await ctx.js(`!document.querySelector(".wm-ubar")`)), "");
       check(`${scheme}: the sidebar, the top bar and the page paint nothing of their own`, clear(paint.sidebar) && clear(paint.top) && clear(paint.screen) && clear(paint.scroll), JSON.stringify(paint));
       check(`${scheme}: no border on the sidebar or the top bar, and no blur behind the bar`, paint.sidebarBorder === "0px" && paint.topBorder === "0px" && paint.topFilter === "none", JSON.stringify(paint));
-      // the wash itself (option C): the left of the window is the wash's own side colour, easing into its page colour by 700 px; --sunk and --canvas are not what it paints with
+      // the wash itself (option C): the left of the window is the wash's own side colour, easing into its page colour from 260 px to 1000 px; --sunk and --canvas are not what it paints with
       const washVar = (n) => ctx.js(`getComputedStyle(document.querySelector('[data-screen="session"]')).getPropertyValue(${JSON.stringify(n)}).trim()`);
       const side = (await washVar("--wm-wash-side")).replace("#", "");
       const page = (await washVar("--wm-wash-page")).replace("#", "");
-      const want = scheme === "dark" ? ["13212E", "0E0D19"] : ["E8F1F8", "F7F6FC"];
+      const want = scheme === "dark" ? ["13212E", "0E1319"] : ["E8F1F8", "F6F8FB"];
       check(`${scheme}: the wash's own colours are ${want.map((c) => "#" + c).join(" to ")} (option C)`, side.toUpperCase() === want[0] && page.toUpperCase() === want[1], `${side} ${page}`);
       const hex = (h) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
       const wash = await ctx.shot({ x: 0, y: 640, width: 1100, height: 4 });
       check(`${scheme}: far left of the window is the wash's side colour, far right is its page colour`, maxDiff(wash.at(40, 1), hex(side)) <= 4 && maxDiff(wash.at(1080, 1), hex(page)) <= 4, `left ${wash.at(40, 1)} vs ${hex(side)}, right ${wash.at(1080, 1)} vs ${hex(page)}`);
       const tokens = await ctx.js(`(() => { const r = getComputedStyle(document.documentElement); return { sunk: r.getPropertyValue("--sunk").trim(), canvas: r.getPropertyValue("--canvas").trim() }; })()`);
       check(`${scheme}: --sunk and --canvas keep their own values (the wash does not borrow them)`, tokens.sunk.toUpperCase() !== "#" + side.toUpperCase() && tokens.canvas.toUpperCase() !== "#" + page.toUpperCase(), JSON.stringify(tokens));
-      // the cyan and violet glows are in the pixels: the top of the page is tinted more than the same x lower down
+      // the cyan glow is in the pixels: the top of the page is tinted more than the same x lower down (the violet one, further right and fainter, is looked at in a wider window below)
       const glow = await ctx.shot({ x: 0, y: 0, width: 1100, height: 700 });
-      check(`${scheme}: the glows tint the top of the page (cyan near x 600, violet near x 1040) and are gone lower down`, maxDiff(glow.at(600, 150), glow.at(600, 640)) >= 6 && maxDiff(glow.at(1040, 100), glow.at(1040, 640)) >= 4, `cyan ${glow.at(600, 150)} vs ${glow.at(600, 640)}; violet ${glow.at(1040, 100)} vs ${glow.at(1040, 640)}`);
+      check(`${scheme}: the cyan glow tints the top of the page (near x 760) and is gone lower down`, maxDiff(glow.at(760, 30), glow.at(760, 640)) >= 6, `cyan ${glow.at(760, 30)} vs ${glow.at(760, 640)}`);
+      // the ramp starts past the sidebar: the top row is the side colour up to 260 px (the gradient is 100deg, so the start slides left going down; the top row is where it starts; no glow reaches it)
+      const top = await ctx.shot({ x: 0, y: 0, width: 1100, height: 4 });
+      check(`${scheme}: the ramp has not started at the sidebar's edge (the pixels at 200 and 250 px of the top row are the side colour)`, maxDiff(top.at(200, 1), hex(side)) <= 2 && maxDiff(top.at(250, 1), hex(side)) <= 2, `200 ${top.at(200, 1)}, 250 ${top.at(250, 1)} vs ${hex(side)}`);
+      await washViews(ctx, scheme, "Home");
       await washContrast(ctx, scheme, "Home", "home");
       await dragRegions(ctx, scheme);
       await trafficLights(ctx, scheme);
@@ -1029,6 +1106,7 @@ app.whenReady().then(async () => {
       await openProject(ctx);
       await scrollTopOfPage(ctx, "project");
       await washContrast(ctx, scheme, "project page", "project");
+      await washViews(ctx, scheme, "project page");
       await pageFade(ctx, scheme, "no update", "project", "none");
       ctx.win.destroy();
 
@@ -1037,7 +1115,9 @@ app.whenReady().then(async () => {
       await updateRow(scheme, "update-failed", "danger", "update failed");
       await updateRow(scheme, "version-skew", "must", "must update");
       await otherPages(scheme);
+      await violetGlow(scheme);
       await conversations(scheme);
+      await waitingViews(scheme);
       await oneBar(scheme);
     }
   } catch (e) {

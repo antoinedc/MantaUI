@@ -2508,7 +2508,7 @@ function Shell() {
                 {wmTeamView && <TeamRoot view={wmTeamView} setView={setWmView} needs={needs} tasks={fleetTasks} onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />}
               </PanelShell>
               {activeDraft && (
-                <div className="absolute inset-0 z-30 bg-bg">
+                <div className="wm-draft-layer absolute inset-0 z-30">
                   <NewSessionScreen draftId={activeDraft.id} />
                 </div>
               )}

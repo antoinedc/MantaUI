@@ -474,8 +474,15 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
   return [];
 };
 
+// `&wmload=hang|fail` (with `&wmagents`): the lead's and Dev's transcript never arrives ("Connecting to session…") or is refused ("Couldn't load session"), so the window-chrome check
+// (`scripts/visual/wm-chrome-electron.cjs`) can see the two views a conversation has before it has a transcript.
+const WM_LOAD = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("wmload") : null;
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  WM_SESSIONS && demoSessionMessages(sessionId)
+  WM_LOAD && WM_AGENT_CHAT && AGENT_CHAT_SESSIONS.has(sessionId)
+    ? WM_LOAD === "fail"
+      ? Promise.reject(new Error("demo: the transcript was refused"))
+      : new Promise<never>(() => {})
+    : WM_SESSIONS && demoSessionMessages(sessionId)
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(demoSessionMessages(sessionId)!))
     : IS_WORKCHAT
     ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(workChatTranscript()))
