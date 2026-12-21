@@ -382,7 +382,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
   }
   async function item(input) {
     const row = itemRowOf(input && typeof input === "object" ? input : {});
-    const base = memo(row.project_slug, `item:${row.id}`, () => buildItem(row));
+    const base = await memo(row.project_slug, `item:${row.id}`, () => buildItem(row));
     return base.now ? { ...base, now: withLines([base.now])[0] } : base;
   }
 

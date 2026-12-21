@@ -1045,3 +1045,22 @@ test("Run again still starts the work, untracked, when tracking was turned off s
   assert.equal(seen[0].untracked.resumed.input.callID, seen[0].input.callID);
   assert.equal(seen[0].untracked.resumed.verified.callerAgent, "build");
 });
+
+test("Run again starts from the task's own words, not from the evidence the first run was given: a code version it named would pin the old checkout, a fresh branch must not", async (t) => {
+  const w = await world(t); w.classify();
+  const seen = [];
+  const launch = async (input) => { seen.push(input); currentRequestLaunch()?.beginLaunch(); return { ok: true }; };
+  const first = await w.delivery.dispatch({ tool: "agent_handoff", input: w.body, launch });
+  w.store.transitionOperation(first.operationId, "terminal");
+  const note = w.store.recordEvidence({ request: first.request, requestRevision: 1, sourceKey: "support", kind: "report", summary: "Fix required", payload: { text: "descending is ascending", label: "needs a fix" }, observedAt: 10 });
+  const withEvidence = call(w, { ...w.args, inputEvidenceIds: [note.id] }, "with-evidence");
+  const second = await w.delivery.dispatch({ tool: "agent_handoff", input: withEvidence, launch });
+  assert.equal(second.ok, true, JSON.stringify(second));
+  const jobId = w.store.resolvePending(second.operationId).jobId;
+  w.delivery.journal.put("job", jobId, { jobId, tracking: { operationId: second.operationId } });
+  w.store.transitionOperation(second.operationId, "terminal");
+  seen.length = 0;
+  const again = await w.delivery.redispatch({ jobId, item: "#7", launch });
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.equal(seen[0].inputEvidenceIds, undefined);
+});
