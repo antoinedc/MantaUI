@@ -4038,6 +4038,21 @@ export function viewWidgetToEntry(v: import("../shared/types").WidgetViewEntry):
   };
 }
 
+/**
+ * The snippets a message draws: the ones the box found in the transcript (`view.widgets`, in call order) plus the live entry (this session's `widget` event) when it is not one of them. A message can hold
+ * several snippets but the live store keeps one entry per message, so the live entry never stands in for the others; where both name the same widget (`meta.id`) the box's entry is the one drawn (one card, not two).
+ * A live entry with no id yet (pending) is drawn as it is.
+ */
+export function widgetsToDraw(
+  live: WidgetEntry | null | undefined,
+  canonical: readonly import("../shared/types").WidgetViewEntry[] | undefined,
+): readonly WidgetEntry[] {
+  const fromBox = (canonical ?? []).map(viewWidgetToEntry);
+  if (!live) return fromBox;
+  const id = live.meta.id;
+  return id != null && fromBox.some((e) => e.meta.id === id) ? fromBox : [...fromBox, live];
+}
+
 /** The one-switch widget dispatcher (mirrors dispatchMedia). The App-level
  *  `onWidget` listener hands it the raw payload; it routes to the matching
  *  handler so call sites never switch on `action` themselves. */

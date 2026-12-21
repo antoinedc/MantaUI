@@ -8,7 +8,7 @@ import { act } from "react";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
-import { CAP, InlineHtml, bodyHeight, type InlineVariant } from "./InlineHtml";
+import { CAP, FRAME_MS, InlineHtml, STORM_COMMITS, bodyHeight, type InlineVariant } from "./InlineHtml";
 import { InlineHtmlPanel } from "./InlineHtmlPanel";
 import { closeInlineHtml, resetInlineHtml, useOpenInline } from "./inlineHtmlStore";
 
@@ -47,8 +47,10 @@ describe("InlineHtml", () => {
   };
   const frame = () => document.querySelector<HTMLIFrameElement>("iframe")!;
   const body = () => document.querySelector<HTMLElement>('[data-testid="wm-inline-body"]')!;
+  // the card applies a height a frame later (FRAME_MS): wait that out
   const say = async (data: unknown, source: unknown = frame().contentWindow) => {
     await act(async () => void window.dispatchEvent(new MessageEvent("message", { data, source: source as MessageEventSource })));
+    await act(async () => void (await new Promise((r) => setTimeout(r, FRAME_MS + 25))));
     await h!.flush();
   };
   const button = (re: RegExp) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => re.test(`${b.textContent} ${b.getAttribute("aria-label") ?? ""}`));
@@ -76,6 +78,38 @@ describe("InlineHtml", () => {
     expect(body().style.aspectRatio).toBe("");
     await say({ height: 210 });
     expect(body().style.height).toBe("210px");
+  });
+
+  it("a frame that sends heights as fast as it can costs a handful of resizes, not one per message, and settles on the last one; one-pixel wobble is no change", async () => {
+    await mountCard();
+    let applied = 0;
+    const seen = new MutationObserver(() => (applied += 1));
+    seen.observe(body(), { attributes: true, attributeFilter: ["style"] });
+    // 300 messages, 2 ms apart (a page that never stops changing): far more than the card can usefully draw
+    for (let i = 0; i < 300; i++) {
+      await act(async () => void window.dispatchEvent(new MessageEvent("message", { data: { height: 60 + ((i * 37) % 230) }, source: frame().contentWindow as MessageEventSource })));
+      await act(async () => void (await new Promise((r) => setTimeout(r, 2))));
+    }
+    await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+    await h!.flush();
+    seen.disconnect();
+    expect(applied).toBeLessThan(STORM_COMMITS + 8);
+    expect(body().style.height).toBe(`${60 + ((299 * 37) % 230)}px`);
+  }, 20000);
+
+  it("a wobble of one pixel around a settled height is no change at all", async () => {
+    await mountCard();
+    await say({ height: 250 });
+    expect(body().style.height).toBe("250px");
+    let applied = 0;
+    const seen = new MutationObserver(() => (applied += 1));
+    seen.observe(body(), { attributes: true, attributeFilter: ["style"] });
+    for (const h of [251, 249, 250, 251, 249]) await say({ height: h });
+    seen.disconnect();
+    expect(applied).toBe(0);
+    expect(body().style.height).toBe("250px");
+    await say({ height: 252 });
+    expect(body().style.height).toBe("252px");
   });
 
   it("ignores a height from any window but its frame's", async () => {
@@ -151,6 +185,26 @@ describe("InlineHtml", () => {
     await wait(80);
     expect(document.querySelector('[role="alert"]')!.textContent).toBe("This didn’t load. The report is complete without it.");
     expect(document.querySelector("iframe")).toBeNull();
+  });
+
+  it("a card drawn again with a remembered height still needs a fresh word from its frame: a page that has since gone is said not to have loaded", async () => {
+    await mountCard({ silentMs: 40 });
+    await say({ height: 260 });
+    h!.unmount();
+    h = mount(card({ silentMs: 40 }));
+    await h.flush();
+    expect(body().style.height).toBe("260px"); // the remembered height keeps the layout still
+    await act(async () => void frame().dispatchEvent(new Event("load")));
+    await wait(120);
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    // and one that answers again is fine
+    h!.unmount();
+    h = mount(card({ silentMs: 40 }));
+    await h.flush();
+    await act(async () => void frame().dispatchEvent(new Event("load")));
+    await say({ height: 260 });
+    await wait(120);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("a frame that does say its height is never called failed", async () => {

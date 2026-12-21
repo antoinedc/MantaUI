@@ -161,7 +161,7 @@ test("registerWidget stores a widget, publishes the bus event, and reads back", 
   // Round trip: the HTML was written to ~/.manta/widgets/<id>/index.html on
   // the (sandboxed) real filesystem, so readWidget with default I/O reads it
   // back byte-for-byte.
-  const read = await readWidget(r.id);
+  const read = await readWidget(r.id, { load: () => saved, save: async () => {} });
   assert.equal(read.ok, true);
   assert.equal(read.html.toString("utf-8"), source);
   await cleanup(r.id);
@@ -282,8 +282,8 @@ test("forgetSession removes the widgets of a deleted conversation (entries and f
   const n = await forgetSession("ses_gone", { load: () => registry, save: async (next) => { saved = next; } });
   assert.equal(n, 1);
   assert.deepEqual(saved.map((w) => w.id), [theirs.id, "c".repeat(64)]);
-  assert.equal((await readWidget(mine.id, { load: () => [], save: async () => {} })).ok, false, "the file went");
-  assert.equal((await readWidget(theirs.id)).ok, true, "another conversation's snippet stays");
+  assert.equal((await readWidget(mine.id, { load: () => saved, save: async () => {} })).ok, false, "gone from the registry: not served");
+  assert.equal((await readWidget(theirs.id, { load: () => saved, save: async () => {} })).ok, true, "another conversation's snippet stays");
   assert.equal(await forgetSession("", { load: () => registry, save: async () => { throw new Error("no write"); } }), 0);
   assert.equal(await forgetSession("ses_none", { load: () => registry, save: async () => { throw new Error("no write"); } }), 0);
   await cleanup(theirs.id);
@@ -311,30 +311,129 @@ test("GET /widgets/<id> serves the model's document with the link and height scr
   assert.equal(gone.status, 404);
 });
 
-test("the height script reports { height } once, again only when it changes, and says nothing when the document is not in a frame", () => {
-  const source = HEIGHT_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
-  // run the real source against a fake frame: the observers are captured so the test can fire them
-  const make = (framed, h) => {
-    const posted = [];
-    let observer = null;
-    const win = {
-      pageYOffset: 0,
-      addEventListener() {},
-      ResizeObserver: class { constructor(cb) { observer = cb; } observe() {} },
-    };
-    const doc = { documentElement: { getBoundingClientRect: () => ({ height: h.value }) }, body: { scrollHeight: 10, getBoundingClientRect: () => ({ top: 0 }) }, addEventListener() {} };
-    const parent = framed ? { postMessage: (m, to) => posted.push([m, to]) } : win;
-    const timers = [];
-    new Function("window", "document", "parent", "ResizeObserver", "setTimeout", source)(win, doc, parent, win.ResizeObserver, (f) => { timers.push(f); return timers.length; });
-    return { posted, fire: () => { observer?.(); while (timers.length) timers.shift()(); } };
+/** The height script run against a fake frame: the document's content box, the viewport, the observers (captured so the test fires them) and one frame at a time. */
+function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
+  const posted = [];
+  const observers = { resize: null, mutation: null };
+  const frames = [];
+  const env = { content, width };
+  const zero = new Proxy({}, { get: () => "0px" });
+  const win = {
+    pageYOffset: 0,
+    get innerWidth() { return env.width; },
+    addEventListener() {},
+    ResizeObserver: class { constructor(cb) { observers.resize = cb; } observe() {} },
+    MutationObserver: class { constructor(cb) { observers.mutation = cb; } observe() {} },
+    requestAnimationFrame: (f) => frames.push(f),
   };
-  const h = { value: 120.4 };
-  const framed = make(true, h);
-  assert.deepEqual(framed.posted, [[{ height: 121 }, "*"]], "told at once, rounded up");
-  framed.fire();
-  assert.equal(framed.posted.length, 1, "unchanged: nothing more is sent");
-  h.value = 480;
-  framed.fire();
-  assert.deepEqual(framed.posted.at(-1), [{ height: 480 }, "*"]);
-  assert.deepEqual(make(false, { value: 100 }).posted, [], "not in a frame: silent");
+  const doc = { documentElement: {}, body: { lastElementChild: null }, createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => ({ width: 10, height: env.content, bottom: env.content }) }), addEventListener() {} };
+  const timers = [];
+  const parent = framed ? { postMessage: (m, to) => posted.push([m, to]) } : win;
+  const source = HEIGHT_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
+  new Function("window", "document", "parent", "ResizeObserver", "MutationObserver", "requestAnimationFrame", "setTimeout", "getComputedStyle", source)(
+    win, doc, parent, win.ResizeObserver, win.MutationObserver, win.requestAnimationFrame, (f) => timers.push(f), () => zero,
+  );
+  const frame = () => { const run = frames.splice(0); const late = timers.splice(0); [...run, ...late].forEach((f) => f()); };
+  return { posted, env, frame, fire: () => observers.mutation([]), mutate: () => { observers.mutation([]); frame(); }, resize: () => { observers.resize([]); frame(); } };
+}
+
+test("the height script reports the content's height once (rounded up), and again only when it changes", () => {
+  const f = heightFrame({ content: 120.4 });
+  assert.deepEqual(f.posted, [[{ height: 121 }, "*"]], "told at once");
+  f.mutate();
+  assert.equal(f.posted.length, 1, "unchanged: nothing more is sent");
+  f.env.content = 480;
+  f.mutate();
+  assert.deepEqual(f.posted.at(-1), [{ height: 480 }, "*"]);
+  f.env.content = 200;
+  f.mutate();
+  assert.deepEqual(f.posted.at(-1), [{ height: 200 }, "*"], "a shrink is told too");
+});
+
+test("the height script says nothing when the document is not in a frame", () => {
+  assert.deepEqual(heightFrame({ framed: false }).posted, []);
+});
+
+test("growth that no change to the document explains (the frame's own new height, with a box sized by the viewport) is not reported, so the frame can't chase its own tail; a real change always is", () => {
+  const f = heightFrame({ content: 240 });
+  assert.equal(f.posted.length, 1);
+  // the app resized the frame to what we said; a viewport-relative box inside grew by its margin; the only wake-up is a resize
+  f.env.content = 256;
+  f.resize();
+  f.env.content = 272;
+  f.resize();
+  assert.equal(f.posted.length, 1, "no mutation, same width: not content");
+  // the content really grows (a mutation): told, even though it is the same size of step
+  f.mutate();
+  assert.deepEqual(f.posted.at(-1), [{ height: 272 }, "*"]);
+  // and a change of width reflows text: told on a resize
+  f.env.width = 400;
+  f.env.content = 300;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"]);
+  // a shrink on a resize is told as well
+  f.env.content = 250;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 250 }, "*"]);
+});
+
+test("the height script sends at most one message per frame, however many changes arrive in it", () => {
+  const f = heightFrame({ content: 100 });
+  f.posted.length = 0;
+  for (let i = 1; i <= 50; i++) {
+    f.env.content = 100 + i;
+    f.fire();
+  }
+  assert.equal(f.posted.length, 0, "nothing is sent until the frame runs");
+  f.frame();
+  assert.deepEqual(f.posted, [[{ height: 150 }, "*"]], "one message, the last height");
+});
+
+// ---------------------------------------------------------------------------
+// Review round: the registry has one writer at a time, and a widget is served only while the registry knows it
+// ---------------------------------------------------------------------------
+
+/** An in-memory registry shaped like the real one: `load` reads a fresh copy, `save` lands a tick later (the real one writes a file). */
+const memoryRegistry = (initial = []) => {
+  const db = { list: structuredClone(initial) };
+  return { db, load: () => structuredClone(db.list), save: async (next) => { await new Promise((r) => setImmediate(r)); db.list = structuredClone(next); } };
+};
+
+test("a widget registered while a conversation's snippets are being removed keeps its entry, and the deleted ones are not served", async () => {
+  const gone = await registerWidget({ html: "<html>gone</html>", sessionId: "ses_gone" }, { baseUrl: "https://x.test", load: () => [], save: async () => {} });
+  const reg = memoryRegistry([{ id: gone.id, sessionId: "ses_gone", expiresAt: null }]);
+  const [removed, fresh] = await Promise.all([
+    forgetSession("ses_gone", reg),
+    registerWidget({ html: "<html>fresh</html>", sessionId: "ses_new" }, { baseUrl: "https://x.test", load: reg.load, save: reg.save }),
+  ]);
+  assert.equal(removed, 1);
+  assert.equal(fresh.ok, true);
+  assert.deepEqual(reg.db.list.map((w) => w.id), [fresh.id], "the new widget's entry was not lost to the delete's older snapshot");
+  assert.equal((await readWidget(fresh.id, reg)).ok, true);
+  assert.equal((await readWidget(gone.id, reg)).ok, false, "the deleted conversation's widget is not served");
+  const res = answer();
+  await widgetView(res, `/widgets/${gone.id}`, { read: (id) => readWidget(id, reg) });
+  assert.equal(res.status, 404);
+  await cleanup(fresh.id);
+  await cleanup(gone.id);
+});
+
+test("registrations, deletions and the expiry sweep running together never lose or resurrect an entry", async () => {
+  const reg = memoryRegistry();
+  const keep = await Promise.all(Array.from({ length: 6 }, (_, i) => registerWidget({ html: `<html>${i}</html>`, sessionId: `ses_${i % 2}` }, { baseUrl: "https://x.test", load: reg.load, save: reg.save })));
+  const { sweep } = createCleanupSweep({ ...reg, now: () => new Date() });
+  const late = registerWidget({ html: "<html>late</html>", sessionId: "ses_1" }, { baseUrl: "https://x.test", load: reg.load, save: reg.save });
+  await Promise.all([forgetSession("ses_0", reg), sweep(), late]);
+  const lateId = (await late).id;
+  const want = [...keep.filter((_, i) => i % 2 === 1).map((k) => k.id), lateId].sort();
+  assert.deepEqual(reg.db.list.map((w) => w.id).sort(), want);
+  for (const id of want) await cleanup(id);
+  for (const k of keep) await cleanup(k.id);
+});
+
+test("a widget whose file is still on disk but is not in the registry is not served (membership, not only existence)", async () => {
+  const w = await registerWidget({ html: "<html>mine</html>", sessionId: "ses_a" }, { baseUrl: "https://x.test", load: () => [], save: async () => {} });
+  assert.equal((await readWidget(w.id, { load: () => [], save: async () => {} })).ok, false);
+  assert.equal((await readWidget(w.id, { load: () => [{ id: w.id }], save: async () => {} })).ok, true);
+  await cleanup(w.id);
 });

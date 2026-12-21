@@ -44,6 +44,16 @@ describe("MessageRow snippets", () => {
     expect(frames()).toHaveLength(1);
   });
 
+  it("a live entry for one snippet does not hide the message's other snippets; a live entry the box also found is drawn once; a live entry the box did not find is drawn too", () => {
+    const live = (c: string): WidgetEntry => ({ state: "ready", meta: { id: c.repeat(64), url: `https://box.example/widgets/${c.repeat(64)}`, title: c, width: 520, height: 240, aspectRatio: null } });
+    const both = [W("a".repeat(64), "A"), W("b".repeat(64), "B")];
+    render(live("b"), { widgets: both });
+    expect(frames().map((f) => f.getAttribute("src"))).toEqual(both.map((w) => w.url));
+    h!.unmount();
+    render(live("c"), { widgets: both });
+    expect(frames().map((f) => f.getAttribute("src"))).toEqual([...both.map((w) => w.url), live("c").meta.url]);
+  });
+
   it("a user message never draws a snippet; no view, no snippet", () => {
     render(null, { widgets: [W("a".repeat(64), "x")] }, "user");
     expect(frames()).toHaveLength(0);

@@ -2,7 +2,7 @@
 //
 //   - LINK_SCRIPT: a click on a link (or a middle click) is handed to the app as `{ open: <absolute url> }` and does not navigate the frame; a `#fragment` link keeps working in the page. The app decides what to
 //     do with it (http and https only, to the system browser, and only after a real click: `PageFrame.tsx`, `main/windowSecurity.ts`).
-//   - HEIGHT_SCRIPT (inline HTML, HTML artifacts step 2): the document's own height is told to the app as `{ height: <px> }` once it has loaded and again whenever it changes, so the card can take the content's height.
+//   - HEIGHT_SCRIPT (inline HTML, HTML artifacts step 2): the document's CONTENT height is told to the app as `{ height: <px> }` once it has loaded and again whenever it changes, so the card can take the content's height.
 //     The shape is fixed (one key, a number) and the app accepts it only from this frame's window, clamps it, and never lets it past the card's cap (`work/pageView.ts` `heightFromFrameMessage`). Both scripts do nothing
 //     when the document is not in a frame (the phone's own web view loads a widget as its top document: it never listens, and a link there is already inert).
 //
@@ -11,8 +11,67 @@
 /** A click on a link (or a middle click) is handed to the app as `{ open: <absolute url> }`; a `#fragment` link stays the page's own. */
 export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeType===1){if(e.localName==="a"&&e.hasAttribute("href"))return e;e=e.parentNode}return null}function c(e){var l=a(e.target);if(!l)return;var h=l.getAttribute("href");if(h.charAt(0)==="#")return;e.preventDefault();var u;try{u=new URL(h,document.baseURI).href}catch(x){return}parent.postMessage({open:u},"*")}document.addEventListener("click",c,true);document.addEventListener("auxclick",c,true)})();</script>`;
 
-/** The document's height, told to the parent as `{ height }` (whole px) on load and on every change: a resize, a mutation, an image arriving. Coalesced into one timer tick. */
-export const HEIGHT_SCRIPT = `<script>(function(){if(parent===window)return;var last=-1,t=0,d=document.documentElement;function m(){var b=document.body,v=d.getBoundingClientRect().height;if(b)v=Math.max(v,b.scrollHeight+b.getBoundingClientRect().top+(window.pageYOffset||0));return Math.ceil(v)}function s(){t=0;var v=m();if(v===last)return;last=v;parent.postMessage({height:v},"*")}function q(){if(!t)t=setTimeout(s,16)}if(window.ResizeObserver){var r=new ResizeObserver(q);r.observe(d);if(document.body)r.observe(document.body)}if(window.MutationObserver)new MutationObserver(q).observe(d,{childList:true,subtree:true,attributes:true,characterData:true});window.addEventListener("load",q);window.addEventListener("resize",q);document.addEventListener("load",q,true);s()})();</script>`;
+// The height script's source, readable; the shipped copy is this with its comments and indentation removed. What it does and why:
+//   - It measures the CONTENT: the bounding box of everything inside <body> (a Range over its contents) plus the insets around it (margins, padding, borders). It does NOT measure the root element's own box,
+//     which is at least as tall as the frame: a page with `body { min-height: 100vh }` and the default margin is always 16 px taller than whatever viewport it is given, so measuring the box and then resizing the
+//     frame to it chased its own tail.
+//   - A box that is sized by the viewport inside the body can still do that, so a second rule: growth seen with no change to the document (no mutation, no load) and the same width, in a frame whose height was just
+//     set from our own last report, is the frame's own new height talking and is not reported. A real change to the content (a mutation, a load) is always reported, as is a change of width (text reflows).
+//   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
+const HEIGHT_SOURCE = `
+(function () {
+  if (parent === window) return;
+  var d = document.documentElement, last = -1, lastW = -1, dirty = true, waiting = 0;
+  function px(v) { v = parseFloat(v); return v > 0 ? v : 0; }
+  function content() {
+    var b = document.body;
+    if (!b) return 0;
+    var cs = getComputedStyle(b), ds = getComputedStyle(d), le = b.lastElementChild;
+    var r = document.createRange();
+    r.selectNodeContents(b);
+    var box = r.getBoundingClientRect();
+    var ml = le ? px(getComputedStyle(le).marginBottom) : 0;
+    var inner = px(cs.paddingBottom) + px(cs.borderBottomWidth);
+    var below = (inner ? ml + inner + px(cs.marginBottom) : Math.max(ml, px(cs.marginBottom))) + px(ds.marginBottom) + px(ds.paddingBottom) + px(ds.borderBottomWidth);
+    var above = px(ds.marginTop) + px(ds.paddingTop) + px(cs.marginTop) + px(cs.paddingTop) + px(cs.borderTopWidth);
+    var bottom = box.width > 0 || box.height > 0 ? box.bottom + (window.pageYOffset || 0) : 0;
+    return Math.ceil(Math.max(bottom, above) + below);
+  }
+  function send() {
+    waiting = 0;
+    var v = content();
+    if (v === last) return;
+    if (last >= 0 && !dirty && v > last && window.innerWidth === lastW) return;
+    dirty = false;
+    last = v;
+    lastW = window.innerWidth;
+    parent.postMessage({ height: v }, "*");
+  }
+  function wake(changed) {
+    if (changed) dirty = true;
+    if (waiting) return;
+    var mine = (waiting = waiting + 1);
+    var go = function () { if (waiting === mine) send(); };
+    if (window.requestAnimationFrame) requestAnimationFrame(go);
+    setTimeout(go, 100);
+  }
+  function seen() { wake(true); }
+  function resized() { wake(false); }
+  if (window.ResizeObserver) {
+    var ro = new ResizeObserver(resized);
+    ro.observe(d);
+    if (document.body) ro.observe(document.body);
+  }
+  if (window.MutationObserver) new MutationObserver(seen).observe(d, { childList: true, subtree: true, attributes: true, characterData: true });
+  window.addEventListener("load", seen);
+  window.addEventListener("resize", resized);
+  document.addEventListener("load", seen, true);
+  send();
+})();
+`;
+
+/** The shipped copy: no comments' worth of indentation, one line. */
+export const HEIGHT_SCRIPT = `<script>${HEIGHT_SOURCE.replace(/\s*\n\s*/g, " ").replace(/\s{2,}/g, " ").trim()}</script>`;
 
 export const FRAME_SCRIPTS = LINK_SCRIPT + HEIGHT_SCRIPT;
 

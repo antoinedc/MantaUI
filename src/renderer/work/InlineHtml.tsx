@@ -12,7 +12,7 @@
 // Chat scroll: nothing here scrolls. The card only changes its own height; the transcript's follow state (`Transcript.tsx` `stickToTail`, on Virtuoso's `totalListHeightChanged`) keeps a transcript that was at the
 // bottom at the bottom. A card that scrolls out of the virtualised list and back keeps its fold and its last height (`inlineHtmlStore`).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppWindow, Maximize2 } from "lucide-react";
 import { boxStyle, type EmbedDims } from "../inlineEmbed";
 import { DelayedLoader } from "./DelayedLoader";
@@ -23,6 +23,17 @@ import { PageFrame } from "./PageFrame";
 export const CAP = { chat: 300, report: 330 } as const;
 /** A frame that loaded and has said nothing this long after is not a page. */
 export const SILENT_MS = 3000;
+
+/**
+ * What the card does with the heights a frame sends, however fast it sends them (a page can say anything, any number of times): at most one change is applied per `FRAME_MS` (about an animation frame; the last
+ * value of the burst wins), a change smaller than `MIN_STEP_PX` is not a change, and after `STORM_COMMITS` applied changes inside `STORM_MS` the next ones are spaced `STORM_GAP_MS` apart, so a page that
+ * never stops changing costs a handful of resizes a second and settles on its last height when it stops.
+ */
+export const FRAME_MS = 16;
+export const MIN_STEP_PX = 2;
+export const STORM_COMMITS = 12;
+export const STORM_MS = 1000;
+export const STORM_GAP_MS = 250;
 
 export type InlineVariant = keyof typeof CAP;
 
@@ -47,6 +58,8 @@ export function InlineHtml({ src, title, meta, variant, start, without, silentMs
   const [height, setHeight] = useState<number | null>(() => rememberedHeight(src));
   const [showAll, setShowAll] = useState(() => rememberedShowAll(src));
   const [loaded, setLoaded] = useState(false);
+  // a height heard from THIS load of the frame: the remembered one only keeps the layout still, it never says the page answered
+  const [reported, setReported] = useState(false);
   const [failed, setFailed] = useState(false);
 
   // another page is another card
@@ -54,19 +67,50 @@ export function InlineHtml({ src, title, meta, variant, start, without, silentMs
     setHeight(rememberedHeight(src));
     setShowAll(rememberedShowAll(src));
     setLoaded(false);
+    setReported(false);
     setFailed(false);
   }, [src]);
   // loaded, and still silent a moment later: not a page
   useEffect(() => {
-    if (!loaded || height !== null) return;
+    if (!loaded || reported) return;
     const t = setTimeout(() => setFailed(true), silentMs);
     return () => clearTimeout(t);
-  }, [loaded, height, silentMs]);
+  }, [loaded, reported, silentMs]);
 
-  const onHeight = (h: number) => {
+  // the latest height asked for, the timer that applies it, and when the last ones were applied
+  const heightNow = useRef(height);
+  heightNow.current = height;
+  const pending = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commits = useRef<number[]>([]);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = null;
+      pending.current = null;
+    },
+    [src],
+  );
+  const apply = () => {
+    timer.current = null;
+    const h = pending.current;
+    pending.current = null;
+    if (h === null || (heightNow.current !== null && Math.abs(h - heightNow.current) < MIN_STEP_PX)) return;
+    const t = Date.now();
+    commits.current = [...commits.current.filter((c) => t - c < STORM_MS), t];
     rememberHeight(src, h);
     setHeight(h);
+  };
+  const onHeight = (h: number) => {
+    // a word from the frame, whatever it says, is the page answering: the card is not a failed load
+    setReported(true);
     setFailed(false);
+    pending.current = h;
+    if (timer.current) return;
+    const t = Date.now();
+    const recent = commits.current.filter((c) => t - c < STORM_MS);
+    const wait = recent.length >= STORM_COMMITS ? Math.max(FRAME_MS, recent[recent.length - 1] + STORM_GAP_MS - t) : FRAME_MS;
+    timer.current = setTimeout(apply, wait);
   };
   const setAll = (on: boolean) => {
     rememberShowAll(src, on);

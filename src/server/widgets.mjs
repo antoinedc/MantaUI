@@ -143,6 +143,20 @@ function numOrNull(v) {
 }
 
 // ---------------------------------------------------------------------------
+// One writer at a time. Every change to the registry (register, delete a conversation's snippets, the expiry sweep, the prune of an entry whose file is gone) is
+// load → change → save, and a save that lands after another change's load would put the older list back: a widget registered meanwhile would lose its entry (and
+// a deleted one could come back). They all run through `withRegistryLock`, in order, so each loads what the one before saved. Reads of the list do not wait.
+// ---------------------------------------------------------------------------
+
+let registryTail = Promise.resolve();
+/** Run `fn` after every earlier registry change has finished; its result (or error) is its caller's, and a failure never blocks the ones after it. */
+export function withRegistryLock(fn) {
+  const run = registryTail.then(() => fn());
+  registryTail = run.then(() => {}, () => {});
+  return run;
+}
+
+// ---------------------------------------------------------------------------
 // CRUD — injectable via {load, save, publish, baseUrl}
 // ---------------------------------------------------------------------------
 
@@ -193,9 +207,11 @@ export async function registerWidget(
     createdAt: Date.now(),
     expiresAt,
   };
-  const widgets = load();
-  widgets.push(entry);
-  await save(widgets);
+  await withRegistryLock(async () => {
+    const widgets = load();
+    widgets.push(entry);
+    await save(widgets);
+  });
 
   const url = widgetUrl(baseUrl, id);
   if (publish) {
@@ -221,15 +237,17 @@ export async function registerWidget(
 // swept), matching readPage. I/O is injectable so tests don't need a real
 // filesystem.
 export async function readWidget(id, { load = loadWidgets, save = saveWidgets } = {}) {
+  // A widget is served only while the registry knows it: a deleted conversation's snippet (or an expired one) is gone from the registry first, whether or not its file has been removed yet.
+  if (!load().some((w) => w.id === id)) return { ok: false };
   const widgetFile = resolveWidgetFile(id);
   if (!existsSync(widgetFile)) {
     // Best-effort prune — a missing widget file is treated as "gone".
     try {
-      const widgets = load();
-      const filtered = widgets.filter((w) => w.id !== id);
-      if (filtered.length < widgets.length) {
-        await save(filtered);
-      }
+      await withRegistryLock(async () => {
+        const widgets = load();
+        const filtered = widgets.filter((w) => w.id !== id);
+        if (filtered.length < widgets.length) await save(filtered);
+      });
     } catch {
       // best-effort
     }
@@ -276,14 +294,17 @@ export async function widgetView(res, pathname, { read = readWidget } = {}) {
  */
 export async function forgetSession(sessionId, { load = loadWidgets, save = saveWidgets } = {}) {
   if (typeof sessionId !== "string" || sessionId === "") return 0;
-  const widgets = load();
-  const gone = widgets.filter((w) => w.sessionId === sessionId);
-  if (gone.length === 0) return 0;
-  for (const entry of gone) {
-    if (isValidWidgetId(entry.id)) await rm(resolveWidgetDir(entry.id), { recursive: true, force: true });
-  }
-  await save(widgets.filter((w) => w.sessionId !== sessionId));
-  return gone.length;
+  return withRegistryLock(async () => {
+    const widgets = load();
+    const gone = widgets.filter((w) => w.sessionId === sessionId);
+    if (gone.length === 0) return 0;
+    // the registry first: from this save on the widgets are not served, even if removing their files fails or is cut short
+    await save(widgets.filter((w) => w.sessionId !== sessionId));
+    for (const entry of gone) {
+      if (isValidWidgetId(entry.id)) await rm(resolveWidgetDir(entry.id), { recursive: true, force: true });
+    }
+    return gone.length;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -301,23 +322,24 @@ export function createCleanupSweep({
     if (inFlight) return;
     inFlight = true;
     try {
-      const widgets = load();
-      const expired = widgets.filter((w) => w.expiresAt && now().getTime() > w.expiresAt);
-      if (expired.length === 0) return;
-
-      for (const entry of expired) {
-        try {
-          const dir = resolveWidgetDir(entry.id);
-          if (existsSync(dir)) {
-            await rm(dir, { recursive: true });
+      await withRegistryLock(async () => {
+        const widgets = load();
+        const isExpired = (w) => w.expiresAt && now().getTime() > w.expiresAt;
+        const expired = widgets.filter(isExpired);
+        if (expired.length === 0) return;
+        // the registry first (the widgets stop being served), then the files
+        await save(widgets.filter((w) => !isExpired(w)));
+        for (const entry of expired) {
+          try {
+            const dir = resolveWidgetDir(entry.id);
+            if (existsSync(dir)) {
+              await rm(dir, { recursive: true });
+            }
+          } catch {
+            // best-effort per-widget cleanup
           }
-        } catch {
-          // best-effort per-widget cleanup
         }
-      }
-
-      const remaining = widgets.filter((w) => !(w.expiresAt && now().getTime() > w.expiresAt));
-      await save(remaining);
+      });
     } finally {
       inFlight = false;
     }
