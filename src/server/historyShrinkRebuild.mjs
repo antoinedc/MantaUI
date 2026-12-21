@@ -71,6 +71,7 @@ async function main() {
   const [src, dest] = process.argv.slice(2);
   let result;
   try {
+    process.umask(0o077); // the history is private: the new file must never be world-readable, not even while it is being built
     if (!src || !dest) throw new Error("usage: historyShrinkRebuild.mjs <src> <dest>");
     result = rebuildAndCheck({ src, dest, sqlite: await import("node:sqlite") });
   } catch (e) {

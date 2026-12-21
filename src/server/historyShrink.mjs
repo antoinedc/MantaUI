@@ -13,7 +13,7 @@
 // fake services. The real wiring is historyShrinkIo.mjs.
 
 import { dirname } from "node:path";
-import { link, open, realpath, rename, rm, stat } from "node:fs/promises";
+import { chmod, link, open, realpath, rename, rm, stat } from "node:fs/promises";
 
 // ------------------------------------------------------------------ constants (spec FR-001, FR-003, FR-004, FR-006)
 
@@ -368,6 +368,8 @@ export function createHistoryShrink(deps) {
       state.pid = null;
       if (!(result.destBytes < fingerprint.size)) throw new Error(`the rebuilt file (${gb(result.destBytes)}) is not smaller than the original (${gb(fingerprint.size)})`);
       await fsyncFile(tmp);
+      // the rebuild writes a world-readable file; the swapped-in history must be as private as the original (mirror its mode, never assume one)
+      await chmod(tmp, fingerprint.mode & 0o7777);
 
       // still the file we rebuilt? (a restart of opencode meanwhile would have written to it)
       if (await service.isRunning()) throw new Error("opencode started again during the rebuild");
@@ -453,6 +455,11 @@ export function createHistoryShrink(deps) {
           state.step = "done";
           state.lastResult = { ...(state.result ?? {}), at: now(), downtimeMs: null };
           say("the new file was already in place; opencode answers on it, the old file is deleted");
+        } else if (!backup || !(await statOrNull(backup))) {
+          // the old file was deleted before the "done" marker was saved: the swap had already succeeded, and there is nothing to put back
+          state.step = "done";
+          state.lastResult = { ...(state.result ?? {}), at: now(), downtimeMs: null };
+          say("the new file was already in place and the old file is gone; opencode is slow to answer, leaving it running");
         } else {
           say("opencode does not answer on the new file; putting the original back");
           await service.stop().catch(() => {});
@@ -483,7 +490,6 @@ export function createHistoryShrink(deps) {
   return {
     check,
     boot,
-    isActive: () => inFlight !== null,
     whenIdle: () => inFlight ?? Promise.resolve(),
     _state: () => state, // tests
   };

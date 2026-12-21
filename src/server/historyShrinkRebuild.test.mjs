@@ -73,6 +73,20 @@ test("a path with characters special to a URL is read as the file it is", () => 
   }
 });
 
+test("privacy: the rebuild child writes the new file readable by its owner only, from its first byte (not at the swap)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "shrink-rebuild-"));
+  try {
+    const src = makeHistory(dir, { sessions: 4, perSession: 3 });
+    const dest = join(dir, "new.db");
+    // umask 022 is what makes a plain file 0644; the child must not depend on its parent's umask
+    const r = spawnSync("sh", ["-c", `umask 022; exec "$0" "$@"`, process.execPath, SCRIPT, src, dest], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(statSync(dest).mode & 0o077, 0, "no group or other access");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a row count that differs after the rebuild fails the check", () => {
   const dir = mkdtempSync(join(tmpdir(), "shrink-rebuild-"));
   try {

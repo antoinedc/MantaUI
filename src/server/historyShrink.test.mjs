@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync, symlinkSync, existsSync, linkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync, symlinkSync, existsSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -218,6 +218,20 @@ test("US-1: a worthwhile file is rebuilt at night: stopped cleanly, rebuilt, swa
     assert.equal(h.gate(), null);
   } finally {
     h.cleanup();
+  }
+});
+
+test("privacy: the swapped-in file has the original's permissions, whatever they are (the rebuild writes a world-readable file)", async () => {
+  for (const mode of [0o600, 0o640]) {
+    const h = harness();
+    try {
+      chmodSync(h.real, mode);
+      await h.run();
+      assert.equal(h.saved().step, "done");
+      assert.equal(statSync(h.real).mode & 0o7777, mode, `mode ${mode.toString(8)} carried over`);
+    } finally {
+      h.cleanup();
+    }
   }
 });
 
@@ -671,6 +685,29 @@ test("FR-008: a restart after the swap where opencode will not answer puts the o
     assert.equal(sha(h.real), hash, "the original is back");
     assert.deepEqual(files(h.dir), ["opencode.db"]);
     assert.equal(h2.saved().step, "failed");
+    h2.cleanup();
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("FR-008: a restart after the swap with no backup left and opencode slow to answer treats the shrink as done and leaves opencode running", async () => {
+  const h = harness();
+  try {
+    const tmp = `${h.real}.shrink-new`;
+    const backup = `${h.real}.pre-shrink`;
+    rebuiltInto(h);
+    const newIno = statSync(tmp).ino;
+    renameSync(tmp, h.real); // swapped; the backup was already deleted, the "done" marker was not saved
+    const rebuilt = sha(h.real);
+    const h2 = harness({ dbFile: h.real, state: interrupted("starting", { db: h.real, tmp, backup, newIno }), waitAnswering: async () => false });
+    assert.deepEqual(await h2.engine.boot(), { action: "finished" });
+    assert.equal(h2.events.includes("stop"), false, "opencode is not stopped");
+    assert.equal(h2.isRunning(), true);
+    assert.equal(sha(h.real), rebuilt, "the rebuilt file stays in place");
+    assert.deepEqual(files(h.dir), ["opencode.db"]);
+    assert.equal(h2.saved().step, "done");
+    assert.equal(h2.saved().error ?? null, null);
     h2.cleanup();
   } finally {
     h.cleanup();
