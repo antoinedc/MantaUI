@@ -637,7 +637,7 @@ export async function gitRemoteOrigin(cwd) {
 const GIT_NET_TIMEOUT_MS = 120_000;
 
 export function spawnGitLong(
-  { cwd, args, timeoutMs = GIT_NET_TIMEOUT_MS, spawn = nodeSpawn, onProgress, signal },
+  { cwd, args, timeoutMs = GIT_NET_TIMEOUT_MS, spawn = nodeSpawn, onProgress, signal, env },
   { errorPrefix = "git" } = {},
 ) {
   return new Promise((resolve, reject) => {
@@ -646,7 +646,7 @@ export function spawnGitLong(
     let settled = false;
     let p;
     try {
-      p = spawn("git", ["-C", cwd, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+      p = spawn("git", ["-C", cwd, ...args], { stdio: ["ignore", "pipe", "pipe"], ...(env ? { env } : {}) });
     } catch (e) {
       reject(e);
       return;
@@ -740,15 +740,15 @@ export function parseCloneProgress(line) {
 // shared 10s `run()` would kill it. `--progress` is asserted so stderr carries
 // the byte-count lines parseCloneProgress reads. `onProgress` receives a
 // `{ percent, bytes }` snapshot (the latest parseable state) as chunks arrive.
-// An optional `token` is injected as an HTTP extraheader (`git -c
-// http.extraheader`) so private-repo clones authenticate without the token
-// ever appearing in the displayed URL. The credential uses GitHub's documented
-// HTTP **Basic** scheme with the token as the password under the
-// `x-access-token` username (server-side GitHub tokens are rejected under
-// `Authorization: Bearer`). `-c` must precede the `clone` subcommand (a
-// git-global option, per `spawnGitLong`'s `["git", "-C", cwd, ...args]` shape)
-// so the credential is applied to the fetch without being persisted into the
-// newly created repo's `.git/config`. Injected `spawn`/`parse` seam for tests.
+// An optional `token` is injected as an HTTP extraheader through git's
+// environment config (GIT_CONFIG_COUNT/KEY_n/VALUE_n, the same way the
+// knowledge writer's authed git does it) so private-repo clones authenticate
+// without the token in the displayed URL, in git's command line (visible to
+// every same-user process via `ps`), or in the new repo's `.git/config`. The
+// credential uses GitHub's documented HTTP **Basic** scheme with the token as
+// the password under the `x-access-token` username (server-side GitHub tokens
+// are rejected under `Authorization: Bearer`). An ambient GIT_CONFIG_COUNT is
+// extended, not replaced. Injected `spawn`/`parse` seam for tests.
 export async function gitClone(
   { url, dest, onProgress, timeoutMs = GIT_NET_TIMEOUT_MS, signal, token } = {},
   { spawn = nodeSpawn, parse = parseCloneProgress } = {},
@@ -764,16 +764,21 @@ export async function gitClone(
           try { onProgress(progress); } catch { /* progress is best-effort */ }
         }
       : undefined;
-  const authArgs = token
-    ? [
-        "-c",
-        `http.extraheader=Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
-      ]
-    : [];
+  let env;
+  if (token) {
+    const n = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
+    env = {
+      ...process.env,
+      GIT_CONFIG_COUNT: String(n + 1),
+      [`GIT_CONFIG_KEY_${n}`]: "http.extraheader",
+      [`GIT_CONFIG_VALUE_${n}`]: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    };
+  }
   return spawnGitLong(
     {
       cwd: "/",
-      args: [...authArgs, "clone", "--progress", url, ...(dest ? [dest] : [])],
+      args: ["clone", "--progress", url, ...(dest ? [dest] : [])],
+      env,
       onProgress: emit,
       timeoutMs,
       spawn,
