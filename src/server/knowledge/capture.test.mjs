@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_BACKLOG_WINDOWS_PER_DAY, MAX_INPUT_CHARS, SUMMARY_CLIP, buildCaptureInput, createCapture, createCaptureMessageSource, dropDeliveredPreamble, extractJson, makeReportCost, parseCaptureNotes, planCatchup, splitWindows } from "./capture.mjs";
+import { MAX_BACKLOG_WINDOWS_PER_DAY, MAX_INPUT_CHARS, RETRY_MS, SUMMARY_CLIP, buildCaptureInput, createCapture, createCaptureMessageSource, dropDeliveredPreamble, extractJson, makeReportCost, parseCaptureNotes, planCatchup, splitWindows } from "./capture.mjs";
 import { applyPreamble } from "../handoff/engine.mjs";
 import { createQueue } from "./queue.mjs";
 import { memState, tmpDir } from "./testHelpers.mjs";
@@ -922,6 +922,42 @@ test("tick: a budget refusal marks EVERY due session with unread content as held
   assert.equal(r.runs.length, 4, "from then on one backlog window per tick");
 });
 
+test("tick: transient transcript failures while the budget refuses back off, then mark catch-up on recovery", async () => {
+  const ids = ["ses_1", "ses_2"];
+  const reads = [];
+  let unavailable = true;
+  const r = await rig({ answer: ANSWER, over: { readSince: async ({ sessionID }) => {
+    reads.push(sessionID);
+    if (unavailable) throw new Error("ECONNRESET");
+    return four();
+  } } });
+  for (const id of ids) {
+    r.mapped[id] = { slug: SLUG };
+    r.cap.observeRaw(ev("session.execution.started", id));
+  }
+  r.setBudget(false);
+  r.advance(11 * MIN);
+  await r.cap.tick();
+  assert.deepEqual(reads, ids, "the first refusal and the session held back after it are both probed");
+  for (const id of ids) assert.equal(cursorOf(r, id).backlog_since, null);
+
+  r.advance(MIN);
+  await r.cap.tick();
+  r.advance(29 * MIN - 1);
+  await r.cap.tick();
+  assert.deepEqual(reads, ids, "neither session is probed again before the 30-minute retry");
+
+  unavailable = false;
+  r.advance(1);
+  await r.cap.tick();
+  assert.deepEqual(reads, [...ids, ...ids]);
+  for (const id of ids) assert.ok(cursorOf(r, id).backlog_since > 0);
+  assert.equal(r.runs.length, 0, "no model call while the budget refuses");
+
+  r.setBudget(true);
+  assert.equal((await r.cap.tick()).captured, 2);
+});
+
 test("a window ending behind the bookmark is passed over, not captured again: it moves to the end of the span read, or ends the catch-up when that is behind too", async () => {
   // the reader ignores the bookmark and returns messages at 1..60; the bookmark is set up in backlog at `cursorAt`
   const run = async (cursorAt) => {
@@ -952,3 +988,59 @@ test("the scanner probe sends a non-empty text", async () => {
   await r.cap.captureSession("ses_1", { backlogStep: true });
   assert.equal(seen[0], "x");
 });
+
+// ---- a deleted session stops being tracked; a read that merely failed is retried ----------------------------
+
+const NOT_FOUND_READ = () => new Error('opencode listMessages 404: {"name":"SessionNotFoundError"}'); // what oc.listMessages throws (no `status`)
+const rejecting = (counter, err) => async () => (counter.n++, Promise.reject(err()));
+
+test("a catch-up session whose conversation was deleted (confirmed missing) is forgotten on the first failed read and never read again", async () => {
+  const reads = { n: 0 };
+  const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, NOT_FOUND_READ), sessionState: async () => "missing" } });
+  r.state.db.prepare("INSERT INTO capture_session (session_id, last_event_at, dirty, cursor_at, cursor_id, backlog_since) VALUES ('ses_1', 1, 0, 5, 'msg_5', 1)").run();
+  const first = await r.cap.captureSession("ses_1", { backlogStep: true });
+  assert.equal(first.skipped, "session-deleted");
+  assert.equal(cursorOf(r), undefined, "its row is gone");
+  assert.equal(r.cap._tracked("ses_1"), null);
+  for (let i = 0; i < 3; i++) {
+    r.advance(RETRY_MS + MIN);
+    await r.cap.tick();
+  }
+  assert.equal(reads.n, 1, "no further reads");
+});
+
+test("a failed read of a session that is not confirmed missing (lookup says found, unknown, or throws) is retried later and keeps its row", async () => {
+  for (const [sessionState, readError] of [
+    [async () => "found", NOT_FOUND_READ],
+    [async () => "unknown", () => new Error("ECONNRESET")],
+    [async () => { throw new Error("ECONNRESET"); }, () => new Error("opencode listMessages 503: busy")],
+  ]) {
+    const reads = { n: 0 };
+    const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, readError), sessionState } });
+    r.state.db.prepare("INSERT INTO capture_session (session_id, last_event_at, dirty, cursor_at, cursor_id, backlog_since) VALUES ('ses_1', 1, 0, 5, 'msg_5', 1)").run();
+    assert.equal((await r.cap.captureSession("ses_1", { backlogStep: true })).skipped, "read-failed");
+    assert.ok(cursorOf(r), "row kept");
+    assert.equal((await r.cap.captureSession("ses_1", { backlogStep: true })).skipped, "backoff");
+    assert.equal(reads.n, 1, "no read during backoff");
+    r.advance(RETRY_MS + MIN);
+    await r.cap.captureSession("ses_1", { backlogStep: true });
+    assert.equal(reads.n, 2, "tried again after the backoff");
+  }
+});
+
+for (const budgetOk of [true, false]) {
+  test(`an idle session confirmed missing is forgotten even if the capture budget is ${budgetOk ? "available" : "exhausted"}`, async () => {
+    const reads = { n: 0 };
+    const r = await rig({ messages: [], answer: ANSWER, over: { readSince: rejecting(reads, NOT_FOUND_READ), sessionState: async () => "missing" } });
+    r.setBudget(budgetOk);
+    r.cap.observeRaw(ev("session.execution.started"));
+    r.cap.observeRaw(ev("session.execution.succeeded"));
+    r.advance(11 * MIN);
+    await r.cap.tick();
+    assert.equal(r.cap._tracked("ses_1"), null);
+    assert.equal(cursorOf(r), undefined);
+    r.advance(RETRY_MS + MIN);
+    await r.cap.tick();
+    assert.equal(reads.n, 1);
+  });
+}
