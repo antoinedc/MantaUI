@@ -162,11 +162,12 @@ app.whenReady().then(async () => {
     await sleep(2200); // the tall one grows by itself after 1.2 s
     const SC = ".manta-transcript";
     const gap = () => js(`(() => { const s = document.querySelector(${JSON.stringify(SC)}); return Math.round(s.scrollHeight - s.scrollTop - s.clientHeight); })()`);
-    const pressIn = async (i, sub) => { await js(`document.querySelectorAll('section.wm-inl')[${i}].querySelector(${JSON.stringify(sub)}).setAttribute('data-probe', '')`); await pressApp('[data-probe]'); await js(`document.querySelector('[data-probe]').removeAttribute('data-probe')`); };
+    const pressIn = async (i, sub) => { await js(`document.querySelectorAll('section.wm-inl')[${i}].querySelector(${JSON.stringify(sub)}).setAttribute('data-probe', '')`); await pressApp('[data-probe]'); await js(`document.querySelector('[data-probe]')?.removeAttribute('data-probe')`); };
     const bodies = () => js(`[...document.querySelectorAll('section.wm-inl')].map((s) => ({ title: s.getAttribute("aria-label"), body: Math.round(s.querySelector('[data-testid="wm-inline-body"]').getBoundingClientRect().height), folded: s.hasAttribute("data-folded"), text: s.textContent }))`);
     let b = await bodies();
     info(`${scheme}: chat cards ${JSON.stringify(b.map((x) => [x.title, x.body, x.folded]))}`);
-    check(`${scheme}: chat: the small snippet is the height of its content (about 150 + padding), not the agent's starting 200`, b[0].body > 150 && b[0].body < 200 && !b[0].folded, String(b[0].body));
+    const own = await frameFor(IDS.chart).executeJavaScript("Math.ceil(document.documentElement.getBoundingClientRect().height)");
+    check(`${scheme}: chat: the small snippet is exactly the height of its own content, not the agent's starting 200`, Math.abs(b[0].body - own) <= 2 && b[0].body !== 200 && !b[0].folded, `card ${b[0].body}, document ${own}`);
     check(`${scheme}: chat: the tall snippet stops at the cap (300 px) and offers Show all`, b[1].body === 300 && b[1].folded && /Show all/.test(b[1].text), String(b[1].body));
     check(`${scheme}: chat: no "sandboxed" or "no network" words in a card`, !b.some((x) => /sandbox|no network/i.test(x.text)));
     check(`${scheme}: chat: the transcript is at the bottom after the frames' resizes`, (await gap()) <= 2, `gap ${await gap()}`);
