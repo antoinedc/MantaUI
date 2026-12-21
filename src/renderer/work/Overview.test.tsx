@@ -529,9 +529,8 @@ describe("Overview", () => {
       await open({ workResume, workActivity: () => Promise.resolve({ rows: [failed({ text: "the run was cut off — opencode stopped before it finished", actions: ["resume", "run-again", "drop"] })], nextCursor: null }) });
       await showAll();
       const row = rows("earlier")[0];
-      expect(row.querySelector(".wm-s")!.textContent).toBe("Cut off by a restart");
-      expect(buttonsOf(row)).toEqual(["Resume", "Run again", "Drop"]);
-      await press([...row.querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].find((b) => b.textContent === "Resume")!);
+      expect([row.querySelector(".wm-s")!.textContent, buttonsOf(row)]).toEqual(["Cut off by a restart", ["Resume", "Run again", "Drop"]]);
+      await press([...row.querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")][0]);
       expect(workResume).toHaveBeenCalledWith({ item: "itm_214", project: "envie" });
       expect(useStore.getState().appToasts.map((t) => t.message)).toEqual(["#214 is picking up where it left off."]);
     });

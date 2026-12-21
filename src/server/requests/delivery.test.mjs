@@ -984,6 +984,14 @@ test("while an operation is still waiting to bind to a request, no request count
 
 // ---- "Run again" on a failed task a conversation handed over: the same hand-off again, started for the person ----
 
+/** The job receipt `jobPrepared` writes for an operation's run; the run then ends. Returns the job's id. */
+function receiptOf(w, operationId) {
+  const jobId = w.store.resolvePending(operationId).jobId;
+  w.delivery.journal.put("job", jobId, { jobId, tracking: { operationId } });
+  w.store.transitionOperation(operationId, "terminal");
+  return jobId;
+}
+
 /** A tracked hand-off (named a model and a project) that ran (its job receipt is written, as `jobPrepared` does) and then failed. */
 async function failedHandoff(t) {
   const w = await world(t); w.classify();
@@ -991,9 +999,7 @@ async function failedHandoff(t) {
   const launch = async (input) => { seen.push({ input, ticket: currentRequestLaunch() ?? null, untracked: currentUntrackedLaunch() ?? null }); currentRequestLaunch()?.beginLaunch(); return { ok: true, jobId: "job_again", agentName: "Dev" }; };
   const body = call(w, { ...w.args, model: "openai/gpt-6-sol", project: "other-0123456789" }, "original-call");
   const first = await w.delivery.dispatch({ tool: "agent_handoff", input: body, launch });
-  const jobId = w.store.resolvePending(first.operationId).jobId;
-  w.delivery.journal.put("job", jobId, { jobId, tracking: { operationId: first.operationId } });
-  w.store.transitionOperation(first.operationId, "terminal");
+  const jobId = receiptOf(w, first.operationId);
   seen.length = 0;
   return { w, first, jobId, launch, seen, body };
 }
@@ -1027,8 +1033,7 @@ test("Run again is refused, and nothing is launched, when the run's brief is not
   const fixArgs = { ...w.args, continueJob: "job_old" };
   const round = await w.delivery.dispatch({ tool: "agent_handoff", input: call(w, fixArgs, "fix"), launch });
   assert.equal(round.ok, true, JSON.stringify(round));
-  const roundJob = w.store.resolvePending(round.operationId).jobId;
-  w.delivery.journal.put("job", roundJob, { jobId: roundJob, tracking: { operationId: round.operationId } });
+  const roundJob = receiptOf(w, round.operationId);
   assert.equal(w.delivery.canRedispatch(roundJob), false);
   await assert.rejects(w.delivery.redispatch({ jobId: roundJob, item: "#7", launch }), { code: "not_found" });
   assert.equal(w.delivery.canRedispatch(jobId), true, "the plain hand-off still can");
@@ -1056,9 +1061,7 @@ test("Run again starts from the task's own words, not from the evidence the firs
   const withEvidence = call(w, { ...w.args, inputEvidenceIds: [note.id] }, "with-evidence");
   const second = await w.delivery.dispatch({ tool: "agent_handoff", input: withEvidence, launch });
   assert.equal(second.ok, true, JSON.stringify(second));
-  const jobId = w.store.resolvePending(second.operationId).jobId;
-  w.delivery.journal.put("job", jobId, { jobId, tracking: { operationId: second.operationId } });
-  w.store.transitionOperation(second.operationId, "terminal");
+  const jobId = receiptOf(w, second.operationId);
   seen.length = 0;
   const again = await w.delivery.redispatch({ jobId, item: "#7", launch });
   assert.equal(again.ok, true, JSON.stringify(again));
