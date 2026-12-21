@@ -227,21 +227,22 @@ test("conversationSeatFull: a marked-limited seat is full, one with room is not,
   assert.equal(full.svc.conversationSeatFull("claude", "c2"), false);
 });
 
-test("reconsider: manual mode never moves", async () => {
-  const h = assignerHarness(two({ mode: "manual" }), [snap(1, 90), snap(2, 10)]);
+async function assertLimitedConvStays(h) {
   await h.svc.resolve("claude", "conv");
   h.svc.markLimited("claude", "conv");
   assert.deepEqual(await h.svc.reconsider("claude", "conv"), { moved: false });
   assert.equal(h.svc.assignments("claude").conv.seatId, "seat-1");
+}
+
+test("reconsider: manual mode never moves", async () => {
+  const h = assignerHarness(two({ mode: "manual" }), [snap(1, 90), snap(2, 10)]);
+  await assertLimitedConvStays(h);
   assert.equal(h.moves.length, 0);
 });
 
 test("reconsider: no move when no other seat has room, or the conversation has no assignment / one seat only", async () => {
   const h = assignerHarness(two(), [snap(1, 90), snap(2, 100, { exhausted: true })]);
-  await h.svc.resolve("claude", "conv");
-  h.svc.markLimited("claude", "conv");
-  assert.deepEqual(await h.svc.reconsider("claude", "conv"), { moved: false });
-  assert.equal(h.svc.assignments("claude").conv.seatId, "seat-1");
+  await assertLimitedConvStays(h);
   assert.deepEqual(await h.svc.reconsider("claude", "never-seen"), { moved: false });
   assert.equal(h.svc.markLimited("claude", "never-seen"), null);
   const one = assignerHarness({ mode: "auto", activeSeatId: "seat-1", seats: [seat(1)] }, []);
