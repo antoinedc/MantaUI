@@ -38,13 +38,13 @@ test("a frame request gets the page with the widget CSP (sandbox without allow-s
   } finally { r.close(); }
 });
 
-test("a plain browser tab (no iframe destination, no token) gets 403, whether or not the id exists", async () => {
+test("a request that says it is not for a frame (a browser tab says `document`) and has no token gets 403, whether or not the id exists", async () => {
   const r = rig();
   try {
     const id = genPageId();
     await r.store.write(id, "<p>secret</p>");
     const view = createPageView({ store: r.store, isAuthorized: () => false });
-    for (const headers of [{}, { "sec-fetch-dest": "document" }, { "sec-fetch-dest": "empty" }, { "sec-fetch-dest": "iframe-ish" }]) {
+    for (const headers of [{ "sec-fetch-dest": "document" }, { "sec-fetch-dest": "empty" }, { "sec-fetch-dest": "iframe-ish" }, { "sec-fetch-dest": "" }, { "sec-fetch-dest": "frame" }, { "sec-fetch-dest": "embed" }]) {
       const present = await exchange(view, id, { headers });
       const absent = await exchange(view, genPageId(), { headers });
       assert.equal(present.status, 403, JSON.stringify(headers));
@@ -56,26 +56,46 @@ test("a plain browser tab (no iframe destination, no token) gets 403, whether or
   } finally { r.close(); }
 });
 
-test("an authenticated client (iOS fetches natively with its token) gets the page without a frame header", async () => {
+test("a request with NO Sec-Fetch-Dest at all is served with the widget CSP: the 256-bit id is the secret, and a browser leaves the header off on a non-trustworthy origin (a Tailscale box is plain http on a non-loopback address)", async () => {
+  const r = rig();
+  try {
+    const id = genPageId();
+    await r.store.write(id, "<html><body><p>mine</p></body></html>");
+    const view = createPageView({ store: r.store, isAuthorized: () => false });
+    const out = await exchange(view, id, { headers: { host: "100.64.1.7:8787" } });
+    assert.equal(out.status, 200);
+    assert.equal(out.headers["Content-Security-Policy"], WIDGET_CSP);
+    assert.equal(out.headers["Cache-Control"], "no-store");
+    assert.match(out.body, /<p>mine<\/p>/);
+    assert.ok(out.body.includes(LINK_SCRIPT));
+    // the id is still the whole secret: a page that isn't there, or an id that isn't one, is a 404 and nothing else
+    assert.equal((await exchange(view, genPageId(), { headers: {} })).status, 404);
+    for (const bad of ["short", "../../etc/passwd", `${id}/x`, ""]) assert.equal((await exchange(view, bad, { headers: {} })).status, 404, bad);
+  } finally { r.close(); }
+});
+
+test("an authenticated client (iOS fetches natively with its token) gets the page even when the request says it is not a frame; a wrong token does not change that for a request that says nothing", async () => {
   const r = rig();
   try {
     const id = genPageId();
     await r.store.write(id, "<p>hello</p>");
     const seen = [];
     const view = createPageView({ store: r.store, isAuthorized: (req) => { seen.push(req.headers.authorization); return req.headers.authorization === "Bearer good"; } });
-    assert.equal((await exchange(view, id, { headers: { authorization: "Bearer good" } })).status, 200);
-    assert.equal((await exchange(view, id, { headers: { authorization: "Bearer bad" } })).status, 403);
+    const doc = { "sec-fetch-dest": "document" };
+    assert.equal((await exchange(view, id, { headers: { ...doc, authorization: "Bearer good" } })).status, 200);
+    assert.equal((await exchange(view, id, { headers: { ...doc, authorization: "Bearer bad" } })).status, 403);
+    assert.equal((await exchange(view, id, { headers: { authorization: "Bearer bad" } })).status, 200, "no header: the id is the secret, the token is not asked");
     assert.deepEqual(seen, ["Bearer good", "Bearer bad"]);
   } finally { r.close(); }
 });
 
-test("the box token is never read from the URL: a query string with a token does not authorize a plain request", async () => {
+test("the box token is never read from the URL: a query string with a token does not authorize a request that says it is a document", async () => {
   const r = rig();
   try {
     const id = genPageId();
     await r.store.write(id, "<p>x</p>");
     const view = createPageView({ store: r.store, isAuthorized: (req) => req.headers.authorization === "Bearer good" });
-    const out = await exchange(view, id, { path: `${PAGE_ROUTE_PREFIX}${id}`, headers: {} });
+    const out = await exchange(view, id, { path: `${PAGE_ROUTE_PREFIX}${id}?token=good`, headers: { "sec-fetch-dest": "document" } });
     assert.equal(out.status, 403);
   } finally { r.close(); }
 });

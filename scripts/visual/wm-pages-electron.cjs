@@ -91,8 +91,10 @@ app.whenReady().then(async () => {
 
   // ---- the box's own answers, over a real socket ----
   const get = (urlPath, headers = {}) => new Promise((ok, no) => https.get(BASE + urlPath, { headers, rejectUnauthorized: false }, (res) => { let b = ""; res.on("data", (c) => (b += c)); res.on("end", () => ok({ status: res.statusCode, headers: res.headers, body: b })); }).on("error", no));
-  const asTab = await get(`/artifact-pages/${IDS.v3}`);
-  check("a plain request (no iframe destination, no token) is a 403", asTab.status === 403 && !asTab.body.includes("Get paid"), `status ${asTab.status}`);
+  const asTab = await get(`/artifact-pages/${IDS.v3}`, { "sec-fetch-dest": "document" });
+  check("a request that says it is a document (a tab) and has no token is a 403", asTab.status === 403 && !asTab.body.includes("Get paid"), `status ${asTab.status}`);
+  const noHeader = await get(`/artifact-pages/${IDS.v3}`);
+  check("a request that says nothing (a browser omits Sec-Fetch-* on a non-trustworthy http origin) is served with the widget CSP: the id is the secret", noHeader.status === 200 && noHeader.headers["content-security-policy"] === WIDGET_CSP, `status ${noHeader.status}`);
   const asFrame = await get(`/artifact-pages/${IDS.v3}`, { "sec-fetch-dest": "iframe" });
   check("a frame request gets the page with the widget CSP", asFrame.status === 200 && asFrame.headers["content-security-policy"] === WIDGET_CSP && /allow-scripts/.test(WIDGET_CSP) && !/allow-same-origin/.test(WIDGET_CSP) && /connect-src 'none'/.test(WIDGET_CSP), asFrame.headers["content-security-policy"]);
   check("the served page carries the link script", asFrame.body.includes("parent.postMessage"));
@@ -285,27 +287,30 @@ app.whenReady().then(async () => {
     tab.destroy();
     win.destroy();
   }
-  // ---- an http box: a Tailscale install (http://<tailnet address>:<port>, which the installer supports) ----
+  // ---- an http box: a Tailscale install (http://<tailnet address>:<port>, which the installer supports), on the machine's own NON-LOOPBACK address (loopback is "potentially trustworthy" to Chromium, which then sends Sec-Fetch-*; a tailnet address is not, and the headers are left off) ----
   // The renderer's CSP allows the http scheme for frames; WHICH http origin is the main process's: the paired box's, exactly. A page and a widget of the paired box render; another http origin is refused (no request
   // reaches it); so is a page or widget address of the paired box's origin under the wrong parent or with a query. Same code path for pages and widgets.
   {
     const http = require("node:http");
+    const LAN = Object.values(os.networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+    check("http box: the machine has a non-loopback address to serve from", !!LAN, LAN ?? "none");
+    if (!LAN) throw new Error("no non-loopback IPv4 address on this machine");
     const WID = "9".repeat(64);
     const seen = [];
     const startHttpBox = (tag) => new Promise((ok) => {
       const srv = http.createServer((req, res) => {
         const p = new URL(req.url, "http://x").pathname;
-        seen.push({ tag, path: p });
+        seen.push({ tag, path: p, dest: req.headers["sec-fetch-dest"] ?? null, host: req.headers.host });
         if (p.startsWith("/artifact-pages/")) return view(req, res, p);
         if (p.startsWith("/widgets/")) { res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP)); res.end(`<!doctype html><body><p id="w">widget from ${tag}</p></body>`); return; }
         res.writeHead(404).end();
       });
-      srv.listen(0, "127.0.0.1", () => ok(srv));
+      srv.listen(0, LAN, () => ok(srv));
     });
     const paired = await startHttpBox("paired");
     const other = await startHttpBox("other");
-    const PAIRED = `http://127.0.0.1:${paired.address().port}`;
-    const OTHER = `http://127.0.0.1:${other.address().port}`;
+    const PAIRED = `http://${LAN}:${paired.address().port}`;
+    const OTHER = `http://${LAN}:${other.address().port}`;
     for (const v of ["v1", "v2", "v3"]) { fs.rmSync(store.file(IDS[v])); await store.write(IDS[v], pageHtml(v).replaceAll("${BASE}", PAIRED)); }
     nativeTheme.themeSource = "light";
     const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true } });
@@ -326,7 +331,9 @@ app.whenReady().then(async () => {
     const frames = () => wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame && urlOf(f) !== null);
     const pageFrame = frames().find((f) => urlOf(f).startsWith(`${PAIRED}/artifact-pages/`));
     const pageText = pageFrame ? await pageFrame.executeJavaScript("document.body.innerText") : "";
-    check("http box: a page of the paired http origin renders in the app", /Get paid on time, every month \(v3\)/.test(pageText), pageFrame ? urlOf(pageFrame) : `no frame; frames ${JSON.stringify(frames().map(urlOf))}`);
+    const pageReq = seen.find((h) => h.tag === "paired" && h.path.startsWith("/artifact-pages/"));
+    process.stdout.write(`[wm-pages-electron] http box ${PAIRED}: the page request reached the box with Sec-Fetch-Dest ${JSON.stringify(pageReq ? pageReq.dest : "(no request)")}, host ${pageReq ? pageReq.host : "-"}\n`);
+    check("http box (non-loopback address): a page of the paired http origin renders in the app", /Get paid on time, every month \(v3\)/.test(pageText), pageFrame ? urlOf(pageFrame) : `no frame; frames ${JSON.stringify(frames().map(urlOf))}`);
     fs.writeFileSync(path.join(OUT, "wm-pages-http-box-light.png"), (await wc.capturePage()).toPNG());
     // a widget, framed the way WidgetBody frames it
     const addFrame = (src) => js(`(() => { const f = document.createElement("iframe"); f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("referrerpolicy", "no-referrer"); f.src = ${JSON.stringify(src)}; f.style.cssText = "position:fixed;left:0;bottom:0;width:300px;height:80px;z-index:99999"; document.body.appendChild(f); return true; })()`);

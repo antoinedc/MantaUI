@@ -4707,8 +4707,9 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Pages delivered to the app (frame requests, or an authenticated client) ----------
-  // GET /artifact-pages/<id>: a page artifact's document, with the widget CSP. NOT auth-exempt in the way /widgets is: the frame of the app sends `Sec-Fetch-Dest: iframe` and no
-  // Authorization header (and the box token is never in the URL), so the route answers a frame request itself; anything else must carry a valid token, or it is a 403.
+  // GET /artifact-pages/<id>: a page artifact's document, with the widget CSP. Like /widgets/<id> the 256-bit id is the secret (the frame of the app sends no Authorization header, and the box token is never in the
+  // URL), and `Sec-Fetch-Dest` is defence in depth: a request that says it is not for a frame is a 403 unless it carries a valid token; one that says nothing (a browser omits it on a non-trustworthy http origin: a
+  // Tailscale box) is served.
   // See src/server/work/pageStore.mjs.
   if (req.method === "GET" && path.startsWith(PAGE_ROUTE_PREFIX)) {
     await artifactPageView(req, res, path);

@@ -2,8 +2,9 @@
 // the box's own store under a 256-bit id and served to the app's frame.
 //
 //   - the file lives at <state>/artifact-pages/<pageId>.html (the id is the file name: the route never needs the database, as `/widgets/<id>` doesn't);
-//   - `GET /artifact-pages/<pageId>` answers a frame request (`Sec-Fetch-Dest: iframe`) or an authenticated client, and nothing else (403), with the
-//     WIDGET CSP (sandbox without allow-same-origin, `connect-src 'none'`). The box token is never in the URL;
+//   - `GET /artifact-pages/<pageId>`: the 256-bit id is the secret (as for `/widgets/<id>`), and `Sec-Fetch-Dest` is defence in depth on top of it: a request that SAYS it is not for a frame (a browser tab says
+//     `document`) is refused (403) unless it carries a valid bearer; a request that says nothing is served, because a browser omits every `Sec-Fetch-*` header on an origin it doesn't consider trustworthy, and a
+//     Tailscale box is plain http on a non-loopback address. Served with the WIDGET CSP (sandbox without allow-same-origin, `connect-src 'none'`). The box token is never in the URL;
 //   - the served copy gets one small script appended that hands link clicks to the app (`{ open: url }`); the stored file and the shared copy are the agent's own;
 //   - the `data-feedback` / `data-feedback-ask` tags are read once, at store time, and kept on the artifact (pins are a later step; nothing draws them yet).
 import { randomBytes } from "node:crypto";
@@ -125,14 +126,16 @@ export function createPageStore({ dir = statePath("artifact-pages") } = {}) {
 const json = (res, status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
 
 /**
- * `GET /artifact-pages/<id>`: answers only a frame (`Sec-Fetch-Dest: iframe`, which a page's script cannot forge) or a client that presents a valid box token (iOS fetches natively);
- * anything else, a browser tab with a pasted address, is a 403 and learns nothing about whether the id exists. The token is checked by `isAuthorized(req)` and never read from the URL.
+ * `GET /artifact-pages/<id>`. The id (256 random bits) is the secret, so a request that carries no `Sec-Fetch-Dest` at all is served: a browser leaves the Fetch Metadata headers off on an origin it doesn't consider
+ * potentially trustworthy, and a Tailscale install is plain http on a non-loopback address. When the header IS there it is a statement the page's own script can't forge, and anything but `iframe` (a browser tab with a
+ * pasted address says `document`) is a 403 that learns nothing about whether the id exists, unless the client presents a valid box token (iOS fetches natively). The token is checked by `isAuthorized(req)`
+ * and never read from the URL.
  * @param {{ store: ReturnType<typeof createPageStore>, isAuthorized: (req: object) => boolean }} deps
  */
 export function createPageView({ store, isAuthorized }) {
   return async function pageView(req, res, pathname) {
-    const frame = req.headers["sec-fetch-dest"] === "iframe";
-    if (!frame && !isAuthorized(req)) return json(res, 403, { error: "forbidden" });
+    const dest = req.headers["sec-fetch-dest"];
+    if (dest !== undefined && dest !== "iframe" && !isAuthorized(req)) return json(res, 403, { error: "forbidden" });
     const id = pathname.slice(PAGE_ROUTE_PREFIX.length).replace(/\/+$/, "");
     if (!isValidPageId(id)) return json(res, 404, { error: "not found" });
     let html;
