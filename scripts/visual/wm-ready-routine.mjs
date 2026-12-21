@@ -27,7 +27,7 @@ const openAll = async (page) => {
 };
 
 async function shoot(browser, baseURL, id, scheme, open, region) {
-  const png = await shootPage(browser, { url: appUrl(baseURL, EXTRA), viewport: WIDE, scheme, ready: APP_READY, actions: open, region, label: id });
+  const { png } = await shootPage(browser, { url: appUrl(baseURL, EXTRA), viewport: WIDE, scheme, ready: APP_READY, actions: open, region, label: id });
   await writeFile(join(OUT_DIR, `wm-ready-routine-${id}-${scheme}.png`), png);
   log(`shot ${id} (${scheme})`);
 }
