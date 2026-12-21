@@ -93,6 +93,14 @@ describe("rows", () => {
     expect(earlierRowView(activity({ kind: "run-ended", status: "done", text: "cut off" }), NOW, MODELS).sub, "only a failure is reworded").toBe("cut off");
   });
 
+  it("a failed run's row carries what the box offers on it, with the raw reason and the model; rows without a standing failure carry nothing", () => {
+    const failed = (over: object) => earlierRowView(activity({ kind: "run-ended", status: "failed", text: "OAuth access token has been revoked.", ...over }), NOW, MODELS);
+    expect(failed({ actions: ["drop"] }).failure).toEqual({ actions: ["drop"], endReason: "OAuth access token has been revoked.", model: "anthropic/claude-sonnet-5-5" });
+    expect(failed({}).failure).toBeUndefined();
+    expect(failed({ actions: [] }).failure).toBeUndefined();
+    expect(earlierRowView(activity({ kind: "run-ended", status: "done", actions: ["drop"] }), NOW, MODELS).failure).toBeUndefined();
+  });
+
   it("an earlier row says what happened, with the right logo", () => {
     expect(earlierRowView(activity(), NOW, MODELS)).toMatchObject({ logo: "ok", sub: "Shipped", number: 82, item: "itm_82", who: "Dev · Sonnet 5.5" });
     expect(earlierRowView(activity({ kind: "run-ended", status: "failed", text: "The Mac was offline" }), NOW, MODELS)).toMatchObject({ logo: "bad", sub: "The Mac was offline" });

@@ -12,7 +12,7 @@ import { nowMs } from "../clock.js";
 import { statusOf } from "../../server/work/statusRule.mjs";
 import type { Api } from "../../shared/api.js";
 import type {
-  ActivityRow, ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactGet, ArtifactPage, ArtifactPageShare, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
+  ActivityRow, ArtifactFeedbackSent, FailureAction, ArtifactFeedbackTarget, ArtifactGet, ArtifactPage, ArtifactPageShare, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
   WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
 } from "../../shared/workTypes.js";
 import type { NeedsYou, TaskQuestion } from "../../shared/types.js";
@@ -34,6 +34,12 @@ export const WM_STATE = (typeof window !== "undefined" && new URLSearchParams(wi
  * running, waiting or finished (Quiet). Anything else is the live Envie state.
  */
 export const WM_PROJECT_STATE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmpstate")) || "";
+
+/**
+ * `?wmfailed` adds two failed Envie tasks whose failure still stands (a run that ran out of time, one that lost its login) with the actions the box would offer; Run again and Drop work on this
+ * module's own copy (the failure leaves, the screens refetch), exactly as they do against a box.
+ */
+export const WM_FAILED = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmfailed");
 
 const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-opus-5-5", astra: "openai/gpt-6.2-astra", sol: "openai/gpt-6.2-sol" } as const;
 
@@ -180,7 +186,13 @@ const EARLIER_UNSORTED: ActivityRow[] = [
   { at: ago(520), kind: "check", title: "Live check L7", agent: "dev", agentName: "Dev", model: MODEL.sonnet },
   { at: ago(660), kind: "run-ended", title: "iOS build didn't run", status: "failed", text: "The Mac was offline; it ran at 09:54 and passed" },
 ];
-const EARLIER_ROWS = EARLIER_UNSORTED.sort((a, b) => b.at - a.at);
+const FAILED_SEEDS = [
+  { n: 214, title: "Export the duplicate-merge numbers as CSV", reason: "time-limit", durationMs: 4 * HOUR, endedAgo: 95, model: MODEL.sonnet, actions: ["run-again", "drop"] as FailureAction[], gone: false },
+  { n: 215, title: "Re-check the opening hours of the new places", reason: "OAuth access token has been revoked.", durationMs: 11 * MIN, endedAgo: 40, model: MODEL.sonnet, actions: ["run-again", "drop"] as FailureAction[], gone: false },
+];
+const standing = () => (WM_FAILED ? FAILED_SEEDS.filter((f) => !f.gone) : []);
+const failedRows = (): ActivityRow[] => standing().map((f) => ({ at: ago(f.endedAgo), kind: "run-ended", itemId: `itm_${f.n}`, number: f.n, title: f.title, agent: "dev", agentName: "Dev", model: f.model, status: "failed", text: f.reason, durationMs: f.durationMs, actions: f.actions }));
+const earlierRows = (): ActivityRow[] => [...EARLIER_ROWS, ...failedRows()].sort((a, b) => b.at - a.at);
 
 const ITEMS: Record<number, { title: string; pill: WorkItem["header"]["pill"]; state: string; priority: string; result?: WorkItem["result"]; history: WorkItem["history"]; startedFrom?: boolean }> = {
   210: { title: "Send duplicate-merge numbers to PostHog", pill: "running", state: "active", priority: "normal", startedFrom: true, history: [
@@ -321,7 +333,7 @@ const workProject = async ({ project }: { project: string }): Promise<WorkProjec
   return {
     project: p.slug, version, status: statusBlockOf(p), facts: factsOf(p), lastLookedAt: envie ? ago(755) : null,
     earlier: envie ? { since: ago(755), counts: { shipped: 4, checks: 2, decisions: 2, failed: 1, failedThenPassed: 1 },
-      names: { kind: "shipped", items: shipped.map((r) => ({ itemId: r.itemId!, number: r.number!, title: r.title })), more: 0 }, total: EARLIER_ROWS.length } : null,
+      names: { kind: "shipped", items: shipped.map((r) => ({ itemId: r.itemId!, number: r.number!, title: r.title })), more: 0 }, total: earlierRows().length } : null,
     now: envie ? NOW_ROWS : [], next: envie ? NEXT_ROWS : [],
   };
 };
@@ -331,7 +343,7 @@ const workActivity = async (input: WorkActivityInput): Promise<WorkActivity> => 
   if (input.project !== "envie") return { rows: [], nextCursor: null };
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   const edge = input.cursor ? Number(input.cursor.split(":")[0]) : Infinity;
-  const rows = EARLIER_ROWS.filter((r) => r.at < edge && (input.after == null || r.at >= input.after) && (input.before == null || r.at < input.before));
+  const rows = earlierRows().filter((r) => r.at < edge && (input.after == null || r.at >= input.after) && (input.before == null || r.at < input.before));
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return { rows: page, nextCursor: rows.length > limit && last ? `${last.at}:${page.length}` : null };
@@ -341,6 +353,15 @@ const workItem = async ({ item, project }: { item: string | number; project?: st
   const n = itemNumber(item);
   const known = ITEMS[n];
   const nowRow = NOW_ROWS.find((r) => r.number === n) ?? null;
+  const failed = standing().find((f) => f.n === n);
+  if (failed) {
+    return {
+      item: { id: `itm_${n}`, number: n, title: failed.title, state: "active", priority: "normal" }, header: { pill: "next" }, now: null, result: null,
+      failure: { actions: failed.actions, endReason: failed.reason, durationMs: failed.durationMs, at: ago(failed.endedAgo) },
+      history: [{ at: ago(failed.endedAgo), kind: "run-ended", agent: "dev", agentName: "Dev", model: failed.model, status: "failed", text: failed.reason, durationMs: failed.durationMs }, { at: ago(failed.endedAgo + Math.round(failed.durationMs / MIN)), kind: "run-started", agent: "dev", agentName: "Dev", model: failed.model, text: "Build" }],
+      artifacts: [], runs: [{ jobId: `job_${n}`, sessionId: `ses_demo_${n}`, status: "failed", live: false }],
+    };
+  }
   const title = known?.title ?? nowRow?.title ?? NEXT_ROWS.find((r) => r.number === n)?.title ?? EARLIER_ROWS.find((r) => r.number === n)?.title;
   if (!title || (project && project !== "envie")) throw new Error("Task not found");
   return {
@@ -350,6 +371,18 @@ const workItem = async ({ item, project }: { item: string | number; project?: st
     runs: nowRow ? [{ jobId: nowRow.jobId!, sessionId: nowRow.sessionId, status: "running", live: true }] : [],
   };
 };
+
+/** Run again and Drop in the demo: the failure leaves (the box's rule: a newer run exists, or the item is closed), and every screen refetches. */
+const leave = (item: string | number, what: string) => {
+  const f = FAILED_SEEDS.find((x) => x.n === itemNumber(item) && !x.gone);
+  if (!f || !WM_FAILED) throw new Error(`Task ${what}`);
+  f.gone = true;
+  version += 1;
+  for (const cb of workHeard) cb({ projects: ["envie"], version });
+  return { ok: true as const };
+};
+const workRunAgain = async ({ item }: { item: string | number; project?: string }) => leave(item, "isn’t failed any more");
+const workDrop = async ({ item }: { item: string | number; project?: string }) => leave(item, "isn’t failed any more");
 
 const workLooked = async ({ project, at }: { project: string; at: number }) => {
   seedOf(project);
@@ -428,8 +461,8 @@ const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => 
   return { ok: true, row: rowOf(a) };
 };
 
-export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
-  workCounts, workHome, workProject, workActivity, workItem, workLooked, needsContext, artifactsReady, artifactsAll, artifactsGet,
+export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workRunAgain" | "workDrop" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
+  workCounts, workHome, workProject, workActivity, workItem, workRunAgain, workDrop, workLooked, needsContext, artifactsReady, artifactsAll, artifactsGet,
   artifactsSeen: async ({ id }) => write(id, { seenAt: nowMs() }),
   artifactsDismiss: async ({ id }) => write(id, { dismissedAt: nowMs() }),
   ...demoPageWrites,
