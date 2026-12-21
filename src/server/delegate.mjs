@@ -373,7 +373,12 @@ const mergedSnapshots = new Map(); // store path -> { base, live, merged }: the 
 function mergedSnapshot(path, strict) {
   const base = strict ? jobsSnapshot.getStrict(path, EMPTY_JOBS) : jobsSnapshot.get(path, EMPTY_JOBS);
   if (base.length === 0) return base;
-  const live = liveSnapshot.get(livePathOf(path), null);
+  let live = null;
+  try {
+    live = liveSnapshot.getStrict(livePathOf(path), null); // missing is `null`; a damaged file is warned about (once) and read as absent, like `readLiveSync`
+  } catch (e) {
+    warnLiveOnce(livePathOf(path), e);
+  }
   const hit = mergedSnapshots.get(path);
   if (hit && hit.base === base && hit.live === live) return hit.merged;
   const overlaid = overlayLive(base, live, mainGens.get(base));
@@ -417,7 +422,12 @@ export async function saveJobs(jobs, path = STORE_PATH) {
     try {
       // compact: the file is read by programs only, and indenting it cost a third of its size
       await writeJsonAtomic(path, JSON.stringify({ jobs, gen }));
-      await writeJsonAtomic(livePathOf(path), JSON.stringify(liveDocOf(jobs, gen)));
+      try {
+        await writeJsonAtomic(livePathOf(path), JSON.stringify(liveDocOf(jobs, gen)));
+      } catch (e) {
+        // The main file already holds the whole list as of this save and readers ignore a live file of another `gen`: the save is done.
+        console.warn(`[delegate] the jobs were saved but ${livePathOf(path)} couldn't be written (${String(e?.message ?? e)}): running jobs show the progress of this save until their next update`);
+      }
     } finally {
       dropStoreCaches(path);
     }
