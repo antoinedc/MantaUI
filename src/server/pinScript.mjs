@@ -238,10 +238,21 @@ export function pinFrame(window, document, parent) {
     return results;
   }
 
+  /** A marked spot nobody has written on, pressed (or asked for): it is the pin a click in the middle of its element would be. */
+  function askPin(m) {
+    var hit = resolve(m);
+    if (!hit.el) return false;
+    var r = hit.el.getBoundingClientRect();
+    say({ pin: describe(hit.el, r.left + r.width / 2, r.top + r.height / 2) });
+    return true;
+  }
+
   function spotClick(e) {
     var b = e.currentTarget;
+    var key = b.getAttribute("data-key");
+    for (var i = 0; i < marks.length; i++) if (marks[i].key === key && marks[i].state === "ask" && askPin(marks[i])) return;
     var r = b.getBoundingClientRect();
-    say({ spot: { key: b.getAttribute("data-key"), x: round(r.left + 12), y: round(r.top + 12) } });
+    say({ spot: { key: key, x: round(r.left + 12), y: round(r.top + 12) } });
   }
 
   function later() {
@@ -339,9 +350,11 @@ export function pinFrame(window, document, parent) {
         if (!hit.el) break;
         if (hit.el.scrollIntoView) hit.el.scrollIntoView({ block: "center" });
         render();
-        var at = placeOf(marks[k], hit);
-        if (marks[k].state === "ask") say({ pin: describe(hit.el, at.rect.left + at.rect.width / 2, at.rect.top + at.rect.height / 2) });
-        else say({ spot: { key: rv.key, x: round(at.x + 12), y: round(at.y + 12) } });
+        if (marks[k].state === "ask") askPin(marks[k]);
+        else {
+          var at = placeOf(marks[k], hit);
+          say({ spot: { key: rv.key, x: round(at.x + 12), y: round(at.y + 12) } });
+        }
         break;
       }
     }

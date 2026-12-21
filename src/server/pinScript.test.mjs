@@ -228,6 +228,18 @@ test("a marker pressed reports { spot: { key, x, y } }, and a click on it is not
   assert.deepEqual(f.pins(), []);
 });
 
+test("a hollow marker (a marked spot nobody has written on) pressed is the pin a click on its element would be, so the note opens for it; a marker with a note is a spot", () => {
+  const f = boot(PAGE);
+  const h1 = f.document.querySelector("h1");
+  f.box(h1, 50, 40, 300, 30);
+  f.mode(true, [mark({ key: "ask:headline", n: 1, state: "ask", anchor: { id: "headline", path: "", ox: 0, oy: 0, quote: null } })]);
+  f.click(f.buttons()[0]);
+  assert.equal(f.pins().length, 1);
+  assert.equal(f.pins()[0].anchor.id, "headline");
+  assert.deepEqual([f.pins()[0].x, f.pins()[0].y], [200, 55]);
+  assert.equal(f.told.some((t) => t.message.spot), false);
+});
+
 test("where a mark is found: its marked id first; on its own version its path; else its text quote; else none, and it says how in `placed`", () => {
   const f = boot(PAGE);
   const q = { exact: "Connect your bank", prefix: "Add your business details", suffix: "Help centre" };
