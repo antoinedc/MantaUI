@@ -212,8 +212,10 @@ test("the feed offers the actions only while the failure stands: Run again where
   const rowsOf = async () => (await w.feed.activity({ project: P, limit: 100 })).rows.filter((r) => r.kind === "run-ended" && r.status === "failed");
   const actionsByJob = async () => Object.fromEntries((await rowsOf()).map((r) => [r.jobId, r.actions ?? null]));
   assert.deepEqual(await actionsByJob(), { [tracked.job.id]: ["run-again", "drop"], [handed.id]: ["drop"] });
+  w.h.run("UPDATE item_run SET model=? WHERE job_id=?", "openai/gpt-6.2-sol", tracked.job.id);
+  w.versions.bump(P);
   const panel = await w.feed.item({ item: tracked.item.id });
-  assert.deepEqual(panel.failure, { actions: ["run-again", "drop"], endReason: "time-limit", durationMs: 1000, at: w.now - 60_000 });
+  assert.deepEqual(panel.failure, { actions: ["run-again", "drop"], model: "openai/gpt-6.2-sol", endReason: "time-limit", durationMs: 1000, at: w.now - 60_000 });
   // a restart exists: the status stops counting it, and so does the feed
   await w.handlers["work:run-again"]({ item: tracked.item.id });
   // dropped: closed items stand for nothing
