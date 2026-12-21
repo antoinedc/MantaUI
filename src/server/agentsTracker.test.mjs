@@ -922,6 +922,65 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
 }));
 
+const sweeps = { n: 0, fail: false, left: [] };
+test("Needs you's open for a question in a chat with no window: that very conversation opens in a window of its project's workspace; an open one is reused; a task's session and a gone chat are refused with a sentence", () => run(async (f) => {
+  const dir = f.folders[RONDA];
+  f.world.sessions.ses_closed = { id: "ses_closed", directory: dir, time: { created: 1, updated: 5 } };
+  f.world.sessions.ses_other = { id: "ses_other", directory: dir, time: { created: 1, updated: 4 } };
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: dir, windows: [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: dir }] });
+  const opened = await f.engine.openSessionChat({ sessionId: "ses_closed" });
+  assert.deepEqual(opened, { tmuxSession: "ws", windowIndex: 3 });
+  const made = f.world.newWindows.at(-1);
+  assert.equal(made.existingSessionId, "ses_closed", "the question's own conversation, not a new or another chat");
+  assert.equal(made.sessionName, "ws");
+  assert.equal(made.cwd, dir);
+  assert.equal(made.chatMode, true);
+  // a window that already carries it is the answer: nothing new is made
+  const before = f.world.newWindows.length;
+  assert.deepEqual(await f.engine.openSessionChat({ sessionId: "ses_other" }), { tmuxSession: "ws", windowIndex: 1 });
+  assert.equal(f.world.newWindows.length, before);
+  // a live task's session is not a chat to open
+  await assert.rejects(f.engine.openSessionChat({ sessionId: "ses_job" }), (e) => e.name === "AgentError" && /can't be opened|cannot be opened|isn't a conversation/.test(e.message));
+  // a conversation that is gone: a sentence, and the questions waiting on it are retired at once
+  await assert.rejects(f.engine.openSessionChat({ sessionId: "ses_deleted" }), (e) => e.name === "AgentError" && /no longer exists/.test(e.message));
+  assert.equal(sweeps.n, 1, "the gone chat's questions are retired now, not at the next minute");
+  await assert.rejects(f.engine.openSessionChat({}), (e) => e.name === "AgentError");
+}, { extra: { taskQuestions: { sweep: async () => { sweeps.n += 1; if (sweeps.fail) throw new Error("store unreadable"); }, listOpen: async () => sweeps.left } } }));
+
+test("Needs you's open refuses a session that is not a chat Manta leads even when a window already carries it (a live task, an internal session, a specialist's own conversation)", () => run(async (f) => {
+  const dir = f.folders[RONDA];
+  f.world.sessions.ses_specialist = { id: "ses_specialist", directory: join(f.root, "scout", "home"), time: { created: 1, updated: 3 } };
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: dir, windows: [
+    { index: 1, opencodeSessionId: "ses_job", paneCurrentPath: dir },
+    { index: 2, opencodeSessionId: "ses_hidden", paneCurrentPath: dir },
+    { index: 3, opencodeSessionId: "ses_specialist", paneCurrentPath: dir },
+    { index: 4, opencodeSessionId: "ses_lead", paneCurrentPath: dir },
+  ] });
+  for (const sid of ["ses_job", "ses_hidden", "ses_specialist"]) {
+    await assert.rejects(f.engine.openSessionChat({ sessionId: sid }), (e) => e.name === "AgentError" && /isn't a conversation that can be opened in a window/.test(e.message), `${sid} has a window and is refused`);
+  }
+  assert.deepEqual(await f.engine.openSessionChat({ sessionId: "ses_lead" }), { tmuxSession: "ws", windowIndex: 4 }, "a chat Manta leads that has a window is still opened");
+  assert.equal(f.world.newWindows.length, 0);
+}));
+
+test("Needs you's open for a gone chat says 'dropped' only when the stored questions confirm it; a failed sweep or a question still listed says so plainly", () => run(async (f) => {
+  const say = async () => (await f.engine.openSessionChat({ sessionId: "ses_deleted" }).then(() => null, (e) => e.message));
+  sweeps.fail = false; sweeps.left = [];
+  assert.equal(await say(), "That conversation no longer exists, so its question is dropped");
+  sweeps.left = [{ id: "sq_1", parentSessionID: "ses_deleted" }];
+  assert.match(await say(), /no longer exists, but its question is still listed here/);
+  assert.doesNotMatch(await say(), /dropped/);
+  sweeps.left = []; sweeps.fail = true;
+  const failed = await say();
+  assert.match(failed, /no longer exists, but the box couldn't drop its question just now/);
+  assert.doesNotMatch(failed, /dropped/);
+  sweeps.fail = false;
+}, { extra: { log: { warn: () => {} }, taskQuestions: { sweep: async () => { if (sweeps.fail) throw new Error("store unreadable"); }, listOpen: async () => sweeps.left } } }));
+
+test("Needs you's open for a gone chat on a box with no question store says only that it is gone", () => run(async (f) => {
+  await assert.rejects(f.engine.openSessionChat({ sessionId: "ses_deleted" }), (e) => e.message === "That conversation no longer exists.");
+}));
+
 /** A tmux whose new windows register themselves as chats of the fixture world (after `delayMs`, the moment a second lookup must not race). */
 function chatMakingTmux(holder, delayMs = 0) {
   return {
