@@ -81,7 +81,7 @@
 :root :is(.wm-bar-controls, .wm-bar-controls-own):empty { display: none; }
 
 /* ---- the glass ---------------------------------------------------------------------------------------------------------------------------------------------- */
-/* Seven sibling layers over an edge: six blurs and the tint. The glass is as tall as the bar (or the composer's dock) plus 56 px: the blurs reach that far out. Each layer is masked to a band, in px from the
+/* Seven sibling layers over an edge (each box ends at its own outer stop, `--wm-gl-h`, so no blur pass covers more than its band): six blurs and the tint. The glass is as tall as the bar (or the composer's dock) plus 56 px: the blurs reach that far out. Each layer is masked to a band, in px from the
    glass's own edge (--wm-e: the bar's height; + is outside the bar), and the bands overlap, so the blur the eye meets is the sum of the layers that cover a point:
      0.5 px  +28 → +56     1 px  +14 → +40     2 px  +4 → +26     4 px  −4 → +14     8 px  −12 → +4     16 px (+ saturate 1.7)  −20 → −2
    Outside the bar the blur tops out at about 4 px and rises slowly; full strength is under the bar only. No edge highlight and no line on either bar. */
@@ -104,15 +104,17 @@
 }
 /* A layer draws nothing until content is under it (below). Its opacity is set on the layer, never on the stack: an ancestor with opacity under 1 is a backdrop root, and the layers inside it would blur
    nothing. */
-:root .wm-gl { position: absolute; inset: 0; display: block; opacity: 0; }
-:root .wm-gl:nth-child(1) { backdrop-filter: blur(0.5px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 28px), transparent calc(var(--wm-e) + 56px)); }
-:root .wm-gl:nth-child(2) { backdrop-filter: blur(1px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 14px), transparent calc(var(--wm-e) + 40px)); }
-:root .wm-gl:nth-child(3) { backdrop-filter: blur(2px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 4px), transparent calc(var(--wm-e) + 26px)); }
-:root .wm-gl:nth-child(4) { backdrop-filter: blur(4px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 4px), transparent calc(var(--wm-e) + 14px)); }
-:root .wm-gl:nth-child(5) { backdrop-filter: blur(8px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 12px), transparent calc(var(--wm-e) + 4px)); }
-:root .wm-gl:nth-child(6) { backdrop-filter: blur(16px) saturate(1.7); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 20px), transparent calc(var(--wm-e) - 2px)); }
+:root .wm-gl { position: absolute; left: 0; right: 0; top: 0; height: var(--wm-gl-h); display: block; opacity: 0; }
+:root .wm-glass[data-edge="bottom"] > .wm-gl { top: auto; bottom: 0; }
+:root .wm-gl:nth-child(1) { --wm-gl-h: calc(var(--wm-e) + 56px); backdrop-filter: blur(0.5px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 28px), transparent calc(var(--wm-e) + 56px)); }
+:root .wm-gl:nth-child(2) { --wm-gl-h: calc(var(--wm-e) + 40px); backdrop-filter: blur(1px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 14px), transparent calc(var(--wm-e) + 40px)); }
+:root .wm-gl:nth-child(3) { --wm-gl-h: calc(var(--wm-e) + 26px); backdrop-filter: blur(2px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 4px), transparent calc(var(--wm-e) + 26px)); }
+:root .wm-gl:nth-child(4) { --wm-gl-h: calc(var(--wm-e) + 14px); backdrop-filter: blur(4px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 4px), transparent calc(var(--wm-e) + 14px)); }
+:root .wm-gl:nth-child(5) { --wm-gl-h: calc(var(--wm-e) + 4px); backdrop-filter: blur(8px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 12px), transparent calc(var(--wm-e) + 4px)); }
+:root .wm-gl:nth-child(6) { --wm-gl-h: calc(var(--wm-e) - 2px); backdrop-filter: blur(16px) saturate(1.7); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 20px), transparent calc(var(--wm-e) - 2px)); }
 /* the tint: the window's page colour, 38 % in light and 42 % in dark, over the frost (a blurred dark token is still dark under the bar's text) */
 :root .wm-gl:nth-child(7) {
+  --wm-gl-h: calc(var(--wm-e) + 6px);
   background: color-mix(in srgb, var(--wm-wash-page) calc(var(--wm-glass-tint) * 100%), transparent);
   mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 4px), transparent calc(var(--wm-e) + 6px));
 }
@@ -140,8 +142,8 @@
    and there is no control for it. Blurs 1, 4 and 16 px (+ saturate 1.7) and the same tint; the 0.5, 2 and 8 px layers are not drawn. Stops, in px from the edge (+ is outside the bar): 1 px  +10 → +44,
    4 px  −6 → +18, 16 px  −20 → −2 (the last is B2's own). */
 :root .wm-glass-lite .wm-gl:is(:nth-child(1), :nth-child(3), :nth-child(5)) { display: none; }
-:root .wm-glass-lite .wm-gl:nth-child(2) { backdrop-filter: blur(1px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 10px), transparent calc(var(--wm-e) + 44px)); }
-:root .wm-glass-lite .wm-gl:nth-child(4) { backdrop-filter: blur(4px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 6px), transparent calc(var(--wm-e) + 18px)); }
+:root .wm-glass-lite .wm-gl:nth-child(2) { --wm-gl-h: calc(var(--wm-e) + 44px); backdrop-filter: blur(1px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 10px), transparent calc(var(--wm-e) + 44px)); }
+:root .wm-glass-lite .wm-gl:nth-child(4) { --wm-gl-h: calc(var(--wm-e) + 18px); backdrop-filter: blur(4px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 6px), transparent calc(var(--wm-e) + 18px)); }
 
 /* ---- where there is no glass ---------------------------------------------------------------------------------------------------------------------------------- */
 /* Reduced transparency (macOS "Reduce transparency"; Chromium 126 does not ship the query yet): no blur, the tint is the wash's page colour. */

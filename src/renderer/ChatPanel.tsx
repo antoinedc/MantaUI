@@ -34,6 +34,7 @@ import { useModelsPicker } from "./modelsPicker";
 import { flashMessageRow } from "./messageFlash";
 import { useShowWhereScroll } from "./work/useShowWhereScroll";
 import { WmGlass, WmMeasured } from "./work/WmGlass";
+import { centreOffset } from "./work/visibleArea";
 import {
   allTodosTerminal,
   OPTIMISTIC_COMMAND_PREFIX,
@@ -713,7 +714,8 @@ export function ChatPanel({
     // now only listens to user gestures (see classifyFollowOnScroll). Landing
     // near the bottom re-attaches on its own via the scroll listener.
     setFollowing(false);
-    virtuosoRef.current?.scrollToIndex({ index: idx, align: "center", behavior });
+    // centred in what the header and the composer leave visible, not in the whole panel (the transcript runs under both: work/visibleArea.ts)
+    virtuosoRef.current?.scrollToIndex({ index: idx, align: "center", behavior, offset: centreOffset(scrollerElRef.current) });
     return { rowId: revealedId ?? located?.rowId ?? messageId, revealed: revealedId !== null };
   }, [setFollowing]);
   const scrollToMessage = useCallback((messageId: string, behavior: "smooth" | "auto" = "smooth"): string | null => jumpToMessage(messageId, behavior, false)?.rowId ?? null, [jumpToMessage]);

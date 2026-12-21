@@ -28,12 +28,15 @@ describe("the glass: six stacked blur layers and a tint, B2's stops", () => {
     const layer = rule(`:root .wm-gl:nth-child(${n})`);
     expect(decl(layer, "backdrop-filter")).toBe(blur);
     expect(decl(layer, "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(solid)}, transparent ${px(gone)})`);
+    // the layer's box ends at its own outer stop: no blur pass covers more than its band
+    expect(decl(layer, "--wm-gl-h")).toBe(px(gone));
   });
 
   it("the seventh layer is the tint: the page's wash colour at 38 % in light and 42 % in dark, solid until 4 px under the bar's edge and gone 6 px past it", () => {
     const tint = rule(":root .wm-gl:nth-child(7)");
     expect(decl(tint, "background")).toBe("color-mix(in srgb, var(--wm-wash-page) calc(var(--wm-glass-tint) * 100%), transparent)");
     expect(decl(tint, "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(-4)}, transparent ${px(6)})`);
+    expect(decl(tint, "--wm-gl-h")).toBe(px(6));
     expect(decl(rule(":root .wm-window"), "--wm-glass-tint")).toBe("0.38");
     expect(decl(rule(':root[data-theme="dark"] .wm-window'), "--wm-glass-tint")).toBe("0.42");
     expect(glassRules.filter((r) => r.media === null && /^:root \.wm-gl:nth-child\(\d+\)$/.test(r.selector))).toHaveLength(7);
@@ -55,6 +58,16 @@ describe("the glass: six stacked blur layers and a tint, B2's stops", () => {
     expect(decl(glass, "pointer-events")).toBe("none");
     for (const prop of ["opacity", "filter", "backdrop-filter", "mask", "mask-image", "clip-path", "mix-blend-mode", "will-change", "animation", "transform"]) expect(decl(glass, prop), prop).toBeUndefined();
     expect(decl(rule(":root .wm-gl"), "position")).toBe("absolute");
+  });
+
+  it("each layer is sized to its own band, from the edge it is anchored to (the top glass at its top, the composer's at its bottom), not to the whole glass", () => {
+    const layer = rule(":root .wm-gl");
+    expect(decl(layer, "height")).toBe("var(--wm-gl-h)");
+    expect(decl(layer, "top")).toBe("0");
+    expect(decl(layer, "inset")).toBeUndefined();
+    const bottom = rule(':root .wm-glass[data-edge="bottom"] > .wm-gl');
+    expect(decl(bottom, "top")).toBe("auto");
+    expect(decl(bottom, "bottom")).toBe("0");
   });
 
   it("no edge highlight line on either bar: no 1 px line, border, shadow or pseudo-element on the glass or its layers", () => {
@@ -187,6 +200,8 @@ describe("the lighter fallback: three blurs, off unless the window root says so"
     expect(decl(rule(`${LITE} .wm-gl:is(:nth-child(1), :nth-child(3), :nth-child(5))`), "display")).toBe("none");
     expect(decl(rule(`${LITE} .wm-gl:nth-child(2)`), "backdrop-filter")).toBe("blur(1px)");
     expect(decl(rule(`${LITE} .wm-gl:nth-child(2)`), "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(10)}, transparent ${px(44)})`);
+    expect(decl(rule(`${LITE} .wm-gl:nth-child(2)`), "--wm-gl-h")).toBe(px(44));
+    expect(decl(rule(`${LITE} .wm-gl:nth-child(4)`), "--wm-gl-h")).toBe(px(18));
     expect(decl(rule(`${LITE} .wm-gl:nth-child(4)`), "backdrop-filter")).toBe("blur(4px)");
     expect(decl(rule(`${LITE} .wm-gl:nth-child(4)`), "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(-6)}, transparent ${px(18)})`);
     // the 16 px layer and the tint are not overridden: they are B2's
