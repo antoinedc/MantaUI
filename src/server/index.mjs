@@ -173,7 +173,7 @@ import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
 import { createFolderNotice, startFolderNotice } from "./routineFolderNotice.mjs";
-import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
+import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError, registryProjectName } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
 import { readCodexEntry } from "./codexRefresh.mjs";
@@ -895,6 +895,8 @@ const routinesEngine = createRoutinesEngine({
     if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
     return agentsEngine.routineFolderOf(directory);
   },
+  // the project a routine shows under on the Routines page: the project registry's (the identity the tracker and the Work reads use), read at call time like the rest
+  projectNameOf: (directory) => registryProjectName(knowledgeEngine.registry)(directory),
   jobsOf: async (sessionId) => ((await delegateEngine.loadRecords()) ?? []).filter((j) => j.parentSessionID === sessionId),
   // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
   itemsOfRun: (runId) => trackerEngine.itemsOfRun(runId),

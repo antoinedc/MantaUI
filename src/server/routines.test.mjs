@@ -7,9 +7,12 @@ import assert from "node:assert/strict";
 import { deepFreeze } from "./fileSnapshot.mjs";
 import { createStoreBackup } from "./jsonStore.mjs";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
+import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
+import { execGitRunner } from "./knowledge/testHelpers.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
 import { createRoutineReports, readRunOnSeen } from "./work/routineReports.mjs";
 import { ARTIFACT_WINDOW_MS, artifactPingOf, createPings } from "./work/pings.mjs";
@@ -26,6 +29,7 @@ import {
   missedSlots,
   nextOccurrence,
   resolveProjectName,
+  registryProjectName,
   notifyDecision,
   notifyTitle,
   unreadCandidates,
@@ -207,8 +211,10 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
   };
   let seq = 0;
   w.itemIds = { "#3": "itm_three", itm_three: "itm_three" }; // the tracker's items of the routine's project, by the ref a person gives
+  w.projectNameOf = null; // (directory) → the project a folder shows under (production: the project registry); null: none
   w.engine = createRoutinesEngine({
     itemIdOf: async ({ item }) => w.itemIds[item] ?? null,
+    projectNameOf: async (directory) => (w.projectNameOf ? w.projectNameOf(directory) : null),
     load: async () => {
       if (w.beforeLoad) await w.beforeLoad();
       return w.store ? JSON.parse(JSON.stringify(w.store)) : null;
@@ -1532,9 +1538,98 @@ test("projectName: the longest owning window cwd wins; a cwd equal to $HOME is i
   assert.equal(resolveProjectName([], "/x"), null);
 });
 
+// The project a routine shows under comes from the project registry, not from whichever tmux window sits in its folder (58 of 103 live routines showed under
+// "manta-agents", Manta's own workspace, because agent task windows sit in every project's folder).
+async function git(cwd, ...args) {
+  await execGitRunner().run(args, { cwd });
+}
+
+async function registryWorld() {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "routine-project-")));
+  const repo = async (name, remote) => {
+    const dir = join(base, name);
+    await mkdir(dir, { recursive: true });
+    await git(dir, "init", "-q", "-b", "main");
+    await git(dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+    await git(dir, "remote", "add", "origin", remote);
+    return dir;
+  };
+  const ronda = await repo("ronda", "https://github.com/acme/ronda.git");
+  const leasebot = await repo("leasebot-real", "https://github.com/acme/leasebot.git");
+  const boxHome = join(base, "home");
+  await mkdir(join(boxHome, ".manta", "agents", "dev", "home"), { recursive: true });
+  await mkdir(join(ronda, "apps", "web"), { recursive: true });
+  const worktree = join(base, "leasebot-wt");
+  await git(leasebot, "worktree", "add", "-q", "-b", "feature", worktree);
+  const link = join(base, "leasebot-link");
+  await symlink(leasebot, link);
+  const loose = join(base, "scratch");
+  await mkdir(loose);
+  let doc = emptyRegistry();
+  const registry = createProjectRegistry({
+    resolver: createIdentityResolver({ git: execGitRunner(), cacheMs: 0, home: boxHome, isBoxFolder: (d) => d.startsWith(`${boxHome}/.manta/`) }),
+    load: async () => doc,
+    save: async (d) => void (doc = JSON.parse(JSON.stringify(d))),
+  });
+  for (const dir of [ronda, leasebot, boxHome]) await registry.identify(dir);
+  return { base, ronda, leasebot, boxHome, worktree, link, loose, registry, cleanup: () => rm(base, { recursive: true, force: true }) };
+}
+
+test("project of a routine: the registry's project of its folder, whatever tmux windows sit in it", async () => {
+  const f = await registryWorld();
+  try {
+    const nameOf = registryProjectName(f.registry);
+    assert.equal(await nameOf(f.ronda), "ronda");
+    assert.equal(await nameOf(join(f.ronda, "apps", "web")), "ronda", "a folder inside the project");
+    assert.equal(await nameOf(f.link), "leasebot", "a symlink to the project's folder is that project");
+    assert.equal(await nameOf(f.worktree), "leasebot", "a linked worktree is its repository's project");
+    assert.equal(await nameOf(f.loose), null, "a folder no project owns is none");
+    assert.equal(await nameOf(join(f.base, "missing")), null, "a folder that is gone is none");
+    assert.equal(await nameOf(join(f.boxHome, ".manta", "agents", "dev", "home")), null, "an agent's home (Manta's own folders) is no project");
+    assert.equal(await nameOf(""), null);
+    assert.equal((await f.registry.list()).length, 3, "a read: nothing is registered by asking");
+
+    // through the engine: an agent task window sits in the ronda folder (as every project's folder has one) and the routine is still ronda's
+    const w = makeWorld();
+    w.dirs.add(f.ronda);
+    w.dirs.add(f.loose);
+    w.projects = [{ tmuxSession: "manta-agents", windows: [{ paneCurrentPath: f.ronda, name: "dev task", index: 3 }] }];
+    w.projectNameOf = nameOf;
+    const inRonda = await w.make({ name: "In ronda", directory: f.ronda });
+    await w.make({ name: "Loose", directory: f.loose });
+    const s = await w.engine.summary();
+    assert.deepEqual(s.routines.map((r) => [r.name, r.projectName]), [["In ronda", "ronda"], ["Loose", null]]);
+    assert.equal((await w.engine.get(inRonda.id)).routine.projectName, "ronda");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("project of a routine: the name is on the routine, its run and every answer that carries the routine; a lookup that fails says none and is logged", async () => {
+  const w = makeWorld();
+  w.projectNameOf = (d) => (d === "/proj" ? "Ronda" : null);
+  const r = await w.make({ name: "Digest", directory: "/proj" });
+  assert.equal(r.projectName, "Ronda", "create");
+  assert.equal((await w.engine.update(r.id, { name: "Digest 2" })).projectName, "Ronda", "update");
+  const { run } = await w.engine.runNow(r.id);
+  assert.equal(run.projectName, "Ronda", "a run records the project it started in");
+  assert.equal((await w.engine.runGet(run.id)).routine.projectName, "Ronda", "runGet");
+  const scheduled = await w.make({ name: "Scheduled", directory: "/proj" });
+  await w.tickAt(at(9, 0, 10));
+  assert.equal(w.runs(scheduled.id)[0].projectName, "Ronda", "a scheduled run too");
+
+  w.projectNameOf = () => {
+    throw new Error("the registry is not ready");
+  };
+  const s = await w.engine.summary();
+  assert.equal(s.routines[0].projectName, null);
+  assert.match(w.logs.join("\n"), /couldn't tell the project of \/proj: the registry is not ready/);
+});
+
 test("summary: counts, sections, ordering, and the wire shape hides server-only fields", async () => {
   const w = makeWorld({ concurrency: 1 });
   w.projects = [{ tmuxSession: "better-ui", windows: [{ paneCurrentPath: "/proj", name: "Chat", index: 1, opencodeSessionId: "ses_chat" }] }];
+  w.projectNameOf = (d) => (d === "/proj" ? "Better UI" : null);
   const a = await w.make({ name: "Beta" });
   w.t = at(8, 0, 1);
   const b = await w.make({ name: "alpha" });
@@ -1542,7 +1637,7 @@ test("summary: counts, sections, ordering, and the wire shape hides server-only 
   await w.tickAt(at(9, 0, 10));
   const s = await w.engine.summary();
   assert.deepEqual(s.routines.map((r) => r.name), ["alpha", "Beta"]);
-  assert.equal(s.routines[0].projectName, "better-ui");
+  assert.equal(s.routines[0].projectName, "Better UI");
   assert.equal(s.concurrency, 1);
   assert.equal(s.running.length, 1);
   assert.equal(s.waiting.length, 1);
