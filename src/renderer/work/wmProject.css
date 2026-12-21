@@ -13,7 +13,7 @@
 .wm-bar-slot { display: contents; }
 .wm-top-lead { flex: 1 1 0; min-width: 9rem; display: flex; align-items: center; gap: 10px; padding-block: 4px; overflow: hidden; }
 .wm-top-lead > *, .wm-bar-slot > * { flex: none; }
-.wm-top-lead > b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-top-lead > b { flex: none; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wm-top-lead .wm-bar-title { flex: 0 1000 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx2); }
 .wm-bar-sep { color: var(--tx3); }
 .wm-top-lead .wm-bar-branch { display: flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 3.5rem; overflow: hidden; }

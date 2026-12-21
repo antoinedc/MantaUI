@@ -49,13 +49,14 @@ describe("the one bar: what shrinks, in what order, and what never wraps", () =>
     expect(decl(rule(".wm-top-project"), "container")).toBe("wm-bar / inline-size");
   });
 
-  it("1. the session title is cut with an ellipsis and is what shrinks: far faster than the project's name, which is far faster than nothing else (the controls and the chip keep their size)", () => {
+  it("1. the session title is cut with an ellipsis and is what shrinks: far faster than the branch chip; the project's name and the controls keep their size", () => {
     const title = rule(".wm-top-lead .wm-bar-title");
     expect(decl(title, "flex")).toBe("0 1000 auto");
     expect(decl(title, "overflow")).toBe("hidden");
     expect(decl(title, "text-overflow")).toBe("ellipsis");
     expect(decl(title, "white-space")).toBe("nowrap");
-    expect(decl(rule(".wm-top-lead > b"), "flex")).toBe("0 1 auto"); // the project's name: shrink factor 1 against the title's 1000
+    expect(decl(rule(".wm-top-lead > b"), "flex")).toBe("none"); // the project's name keeps its size (cut only past 16 characters); Chromium gave it a share of the shrinking even at 1 against the title's 1000
+    expect(decl(rule(".wm-top-lead > b"), "max-width")).toBe("16ch");
     expect(decl(rule(".wm-top-lead > *, .wm-bar-slot > *"), "flex")).toBe("none"); // the chip, the separator, "Projects /": never shrunk
     expect(decl(rule(".wm-bar-controls"), "flex")).toBe("none");
     // the branch chip gives way after the title, and keeps a floor (it is never pushed out of the lead)
