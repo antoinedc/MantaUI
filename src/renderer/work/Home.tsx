@@ -19,6 +19,7 @@ import { ReadySection } from "./ReadySection";
 import { StatusLogo } from "./StatusLogo";
 import { applyProjectOrder, cardSentence, greeting, homeLede, logoForStatus, orderProjects, stripBars } from "./homeView";
 import { useWorkRead } from "./useWorkRead";
+import { WmScroll } from "./WmGlass";
 
 export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = false }: {
   /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
@@ -58,7 +59,7 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
         <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
         <b>Home</b>
       </div>
-      <div className="wm-scroll">
+      <WmScroll>
         <div className="wm-page">
           <h1>{greeting(new Date(nowMs()))}</h1>
           {home.error != null || home.unsupported ? (
@@ -117,7 +118,7 @@ export function Home({ needs, onOpenNeed, onOpenProject, onOpenMenu, menuOpen = 
             </>
           )}
         </div>
-      </div>
+      </WmScroll>
     </div>
   );
 }

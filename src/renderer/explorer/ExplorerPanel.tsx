@@ -260,7 +260,8 @@ export function ExplorerSplit({
           // Dragging the handle never collapses the Explorer: closing is the
           // X / ⌘E, so the stored open state and the panel can't disagree.
           collapsedThreshold="100%"
-          style={{ overflow: "hidden" }}
+          // under a project's bar that lies over the conversation (wmGlass.css) the side Explorer starts below it: it is a panel, not a page that scrolls under the bar
+          style={{ overflow: "hidden", paddingTop: "var(--wm-under, 0px)" }}
         >
           {mountContent && <ExplorerPanel sessionId={sessionId} cwd={cwd} heldWidth={anim?.width ?? null} />}
         </Panel>

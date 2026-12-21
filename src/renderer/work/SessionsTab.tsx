@@ -21,6 +21,7 @@ import { newChat, newTerminal } from "./sessionsActions";
 import { activeText, agentSessions, finishedLabel, windowRows, type AgentSessionRow } from "./sessionsView";
 import { useProjectWorkspace, useSessionWords } from "./sessionsWorkspace";
 import { useSessionManage } from "./useSessionManage";
+import { WmScroll } from "./WmGlass";
 
 export type SessionsActions = {
   /** The project's own conversation (its Conversation tab). */
@@ -130,7 +131,7 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
 
   return (
     <div className="wm-screen" data-screen="wm-sessions">
-      <div className="wm-scroll">
+      <WmScroll>
         <div className="wm-page">
           <div className="wm-titlerow">
             <h1>Sessions</h1>
@@ -221,7 +222,7 @@ export function SessionsTab({ slug, name, tasks, actions }: { slug: string; name
             </div>
           )}
         </div>
-      </div>
+      </WmScroll>
       {ctx.menu}
       {manage.dialogs}
     </div>

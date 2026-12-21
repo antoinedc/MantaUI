@@ -69,7 +69,47 @@ export function workChatTranscript(): OpencodeMessage[] {
     // the reply that delivers the notes: the artifact below was made while it was running (work/artifactMatch.ts)
     reply("wc_a4", [text("wc_a4", "Thanks. The iOS build ran on it at 09:54 and passed. The tester notes for this build are ready.")], at(9, 58) - 3_000),
     ...inlineSnippets(),
+    ...glassTurns(),
   ];
+}
+
+/** `?wmglass`: a long run of turns with busy content (code, a table, a bar chart), so the glass bars have something to blur while the conversation scrolls under them (scripts/visual/wm-chrome-electron.cjs). */
+const WM_GLASS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmglass");
+/** `&wmglass=solid`: the chart's bars are solid ink (█), the worst case for text over a blurred bar; by default they are the half-tone ▒ of a chart with lighter fills. */
+const WM_GLASS_BAR = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmglass") === "solid" ? "█" : "▒";
+function glassTurns(): OpencodeMessage[] {
+  if (!WM_GLASS) return [];
+  const code = (i: number) =>
+    "```ts\n" +
+    [
+      `export async function readHost${i}(url: string, opts: { retries: number; timeoutMs: number }): Promise<Result> {`,
+      "  const started = Date.now();",
+      "  for (let attempt = 0; attempt <= opts.retries; attempt += 1) {",
+      "    try {",
+      '      const res = await fetch(url, { signal: AbortSignal.timeout(opts.timeoutMs), headers: { accept: "text/html" } });',
+      '      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);',
+      "      return { ok: true, body: await res.text(), tookMs: Date.now() - started, attempt };",
+      "    } catch (err) {",
+      "      if (attempt === opts.retries) return { ok: false, error: String(err), tookMs: Date.now() - started, attempt };",
+      "    }",
+      "  }",
+      "}",
+    ].join("\n") +
+    "\n```";
+  const table = (i: number) =>
+    "| Host | Reads | Timeouts | Retries | p95 (ms) |\n| --- | ---: | ---: | ---: | ---: |\n" +
+    Array.from({ length: 6 }, (_, r) => `| host-${i}-${r}.example.com | ${(r + 3) * 41} | ${(r * 7 + i) % 13} | ${(r * 3 + i) % 9} | ${120 + ((r * 37 + i * 11) % 400)} |`).join("\n");
+  const chart = (i: number) =>
+    "```text\n" +
+    Array.from({ length: 7 }, (_, r) => `W${r + 1}  ${WM_GLASS_BAR.repeat(4 + ((r * 5 + i * 3) % 24))}${"░".repeat(28 - (4 + ((r * 5 + i * 3) % 24)))} ${4 + ((r * 5 + i * 3) % 24)}`).join("\n") +
+    "\n```";
+  const out: OpencodeMessage[] = [];
+  for (let i = 0; i < 36; i += 1) {
+    const t = at(10, 20) + i * 120_000;
+    out.push(user(`wg_u${i}`, `round ${i + 1}: show the reader's retry code, the weekly table and the chart`, t));
+    out.push(reply(`wg_a${i}`, [text(`wg_a${i}`, `Here is round ${i + 1}.\n\n${code(i)}\n\n${table(i)}\n\nTimeouts per week:\n\n${chart(i)}\n\nThe retry budget held in every week but the third.`)], t + 5_000));
+  }
+  return out;
 }
 
 /** `?wminline=<address>`: two inline HTML snippets at the end of the conversation, as the live `widget_show` tool leaves them in a transcript (the box finds them there: `canonicalWidgetEntries`). */

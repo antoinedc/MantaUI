@@ -54,6 +54,7 @@ import { cadenceWords, dayLabel } from "./schedulesView";
 import { useRoutineDetail } from "./useRoutineDetail";
 import { catalogueOf, modelText } from "./projectView";
 import { StatusLogo, type LogoState } from "./StatusLogo";
+import { WmScroll } from "./WmGlass";
 
 type Edits = Partial<SettingsValues>;
 type Save = { state: "idle" } | { state: "saving" } | { state: "failed"; message: string };
@@ -173,7 +174,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
     return (
       <div className="wm-screen wm-rs" data-screen="wm-routine-settings">
         <TopBar backLabel={backLabel} onBack={onBack} onOpenSchedules={onOpenSchedules} onOpenSchedule={onOpenSchedule} name={null} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
-        <div className="wm-scroll">
+        <WmScroll>
           <div className="wm-fpage">
             <Head title={title} lede={null} />
             {error != null ? (
@@ -192,7 +193,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
               </div>
             )}
           </div>
-        </div>
+        </WmScroll>
         </div>
     );
   }
@@ -295,7 +296,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
   return (
     <div className="wm-screen wm-rs" data-screen="wm-routine-settings">
       <TopBar backLabel={backLabel} onBack={onBack} onOpenSchedules={onOpenSchedules} onOpenSchedule={onOpenSchedule} name={routine.name} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
-      <div className="wm-scroll">
+      <WmScroll>
         <div className="wm-fpage">
           <Head title={title} lede={`${routine.name} · ${project}. Changes apply from the next run.`} />
 
@@ -563,7 +564,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
             </div>
           </div>
         )}
-      </div>
+      </WmScroll>
 
       {approved != null && modelOpen && (
         <ModelMenu
