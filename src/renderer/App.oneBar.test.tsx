@@ -261,6 +261,85 @@ describe("one top bar", () => {
     });
   });
 
+  describe("the Explorer beside the Conversation, and closing the File explorer", () => {
+    const controls = () => q('[data-testid="wm-bar-controls"] > .wm-bar-controls')!;
+    const caption = () => controls().getAttribute("style") ?? "";
+    const openRight = async (which: "explorer" | "artifacts") => {
+      await act(async () => explorerStore.setRightPanel("ses_envie", which));
+      await h!.flush();
+    };
+
+    it("with the Explorer open beside the Conversation the bar still spans the window: it keeps the caption buttons' strip clear (Windows), and the Explorer's row under it keeps none", async () => {
+      await mountApp();
+      await press(tab("Conversation"));
+      await h!.flush();
+      expect(caption()).toContain("--titlebar-inset-right"); // nothing open at the right
+      await openRight("explorer");
+      expect(explorerStore.shownRightPanel("ses_envie")).toBe("explorer");
+      expect(explorerStore.getExplorerSession("ses_envie").expanded).toBe(false);
+      expect(q(".manta-explorer-top")).not.toBeNull(); // the side Explorer's own toolbar, under the bar
+      expect(caption()).toContain("--titlebar-inset-right");
+      expect(q(".manta-explorer-top .titlebar-inset-right")).toBeNull(); // not at the window's top edge any more: no second strip
+    });
+
+    it("with the Artifacts panel open (a full-height panel at the window's edge, not under the bar) the bar gives the strip back", async () => {
+      await mountApp();
+      await press(tab("Conversation"));
+      await h!.flush();
+      await openRight("artifacts");
+      expect(caption()).not.toContain("--titlebar-inset-right");
+    });
+
+    const onFilesTab = async () => {
+      await mountApp();
+      await press(tab("File explorer"));
+      await h!.flush();
+      expect(tab("File explorer").getAttribute("aria-current")).toBe("page");
+      expect(qa('[data-testid="wm-bar-controls"] .manta-session-menu-trigger')).toEqual([]); // the Explorer's buttons are in the bar, not the conversation's
+    };
+    const backOnConversation = () => {
+      expect(tab("Conversation").getAttribute("aria-current")).toBe("page");
+      expect(tab("File explorer").getAttribute("aria-current")).toBeNull();
+      // the conversation's controls are in the bar again
+      expect(q('[data-testid="wm-bar-controls"] .manta-session-menu-trigger')).not.toBeNull();
+      expect(q('[data-testid="wm-bar-lead"] .wm-bar-title')!.textContent).toBe(LONG_TITLE);
+      expect(headers()).toEqual([bar()]);
+    };
+
+    it("closing the Explorer on the File explorer tab puts the page on Conversation, with the conversation's controls in the bar and the Explorer shut", async () => {
+      await onFilesTab();
+      await press(qa('[data-testid="wm-bar-controls"] button').find((b) => label(b) === "Close file explorer"));
+      await h!.flush();
+      backOnConversation();
+      expect(explorerStore.shownRightPanel("ses_envie")).toBe("none");
+    });
+
+    it("Back to transcript (the rail) puts the page on Conversation, with its controls, the Explorer beside it", async () => {
+      await onFilesTab();
+      await press(q(".manta-explorer-rail"));
+      await h!.flush();
+      backOnConversation();
+      expect(explorerStore.shownRightPanel("ses_envie")).toBe("explorer");
+      expect(explorerStore.getExplorerSession("ses_envie").expanded).toBe(false);
+    });
+
+    it("Restore split does the same", async () => {
+      await onFilesTab();
+      await press(qa('[data-testid="wm-bar-controls"] button').find((b) => label(b) === "Restore split"));
+      await h!.flush();
+      backOnConversation();
+      expect(explorerStore.shownRightPanel("ses_envie")).toBe("explorer");
+    });
+
+    it("pressing another tab still closes the Explorer (it is the tab that holds it open)", async () => {
+      await onFilesTab();
+      await press(tab("Overview"));
+      await h!.flush();
+      expect(tab("Overview").getAttribute("aria-current")).toBe("page");
+      expect(explorerStore.shownRightPanel("ses_envie")).toBe("none");
+    });
+  });
+
   describe("a conversation that is not under a project's page", () => {
     it("keeps its own header (the bar is drawn where there is no project bar)", async () => {
       await mountApp("none");

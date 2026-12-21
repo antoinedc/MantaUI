@@ -353,7 +353,8 @@ export function ExplorerPanel({
 
   const rootName = basename(root);
   // On a project's File explorer tab the project's bar is this panel's top bar (nothing is drawn here until its slots are mounted).
-  const inBar = useWmBarHost()?.tab === "files";
+  const barHost = useWmBarHost();
+  const inBar = barHost?.tab === "files";
   const barSlots = useWmBarSlots("files");
   const narrow = st.narrow;
   const expandLabel = expanded ? (narrow ? "Back to transcript" : "Restore split") : "Expand";
@@ -461,7 +462,8 @@ export function ExplorerPanel({
               <span className="truncate">{rootName}</span>
             </span>
             <span className="titlebar-no-drag flex items-center gap-1">{actions}</span>
-            <div className="titlebar-inset-right" />
+            {/* under a project's bar (the Explorer beside its Conversation) the bar keeps the caption buttons' strip clear; this row is not at the window's top edge */}
+            {!barHost && <div className="titlebar-inset-right" />}
           </div>
         )}
         <div className="flex min-h-0 flex-1">

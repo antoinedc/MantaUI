@@ -261,17 +261,19 @@ export function SessionHeader({
   // panel's header that does (Explorer top bar / Artifacts title row), so this
   // one gives the strip back. A host with no panel toggle never has one; an
   // Explorer with no owning window is not rendered.
-  const rightPanel = useShownRightPanel(sessionId ?? null);
-  const panelOwnsRightEdge =
-    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || (rightPanel === "explorer" && hasOwnerWindow));
-  // The Explorer's Expanded mode folds this header away; its top bar then
-  // carries the sidebar restore button instead, so exactly one copy shows.
-  const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;
   // Under a project's page this header is not a bar of its own: its title, branch and controls are drawn into the project's one bar (work/wmBarSlots.tsx). While that bar has not mounted its slots, or
   // while the File explorer tab shows (the Explorer's own pieces are in the bar then), it draws nothing.
   const barHost = useWmBarHost();
   const barSlots = useWmBarSlots("conversation");
   const inBar = barHost != null;
+  const rightPanel = useShownRightPanel(sessionId ?? null);
+  // Under the project's one bar the bar spans the whole main area, above the Explorer: only the Artifacts panel (a sibling of <main>, full height) is at the window's right edge. A side Explorer is
+  // under the bar, so it never owns the edge and the bar keeps the caption buttons' strip clear.
+  const panelOwnsRightEdge =
+    !!artifactsToggle && !routineChrome && (rightPanel === "artifacts" || (!inBar && rightPanel === "explorer" && hasOwnerWindow));
+  // The Explorer's Expanded mode folds this header away; its top bar then
+  // carries the sidebar restore button instead, so exactly one copy shows.
+  const explorerExpanded = useExplorerExpanded(sessionId ?? null) && hasOwnerWindow;
   // Narrow layout, a chat with no project bar: the ≡ lives in this header, so the shell draws no thin bar of its own above it.
   const menuHost = useWmMenuHost();
   const claimMenu = menuHost && !inBar && !explorerExpanded ? menuHost.claim : null;
