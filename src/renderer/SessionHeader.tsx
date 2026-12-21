@@ -591,7 +591,7 @@ export function SessionHeader({
             {createPortal(
               <>
                 {crumbPart}
-                {branchPart}
+                <span className="wm-bar-branch">{branchPart}</span>
               </>,
               barSlots.lead,
             )}

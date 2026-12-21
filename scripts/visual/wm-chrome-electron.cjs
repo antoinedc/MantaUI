@@ -790,7 +790,7 @@ async function oneBarConversation(scheme, width) {
   check(`${tag}: the tabs are all fully on screen (none cut by the bar)`, g.tabs.every((t) => t.x >= g.lead.right - 0.5 && t.right <= g.pill.x + 0.5), JSON.stringify(g.tabs.map((t) => [t.t, Math.round(t.x), Math.round(t.right)])));
   // ---- truncation order
   check(`${tag}: the long title is cut with an ellipsis (it is wider than the room it has)`, g.titleCut === true && g.titleOverflow === "ellipsis", `cut ${g.titleCut}, ${g.titleOverflow}`);
-  check(`${tag}: the branch chip is whole, right after the title (it is never what gets cut first)`, g.chip.right <= g.lead.right + 0.5 && g.chip.x - g.title.right < 24, `chip ${Math.round(g.chip.x)}–${Math.round(g.chip.right)}, lead right ${Math.round(g.lead.right)}, title right ${Math.round(g.title.right)}`);
+  check(`${tag}: the branch chip is inside the lead, right after the title, and never cut to nothing (its name is cut with the title, after it)`, g.chip.right <= g.lead.right + 0.5 && g.chip.x - g.title.right < 24 && g.chip.right - g.chip.x >= 56, `chip ${Math.round(g.chip.x)}–${Math.round(g.chip.right)}, lead right ${Math.round(g.lead.right)}, title right ${Math.round(g.title.right)}`);
   if (width >= 1200) check(`${tag}: wide: the meter shows its number (${g.pct && g.pct.text})`, g.pct && g.pct.w > 8, JSON.stringify(g.pct));
   else check(`${tag}: narrow: the meter's number has collapsed into the meter (1 px, still in the page for a screen reader), the meter itself stays`, g.pct && g.pct.w <= 1.5 && g.pill.w > 40, JSON.stringify({ pct: g.pct, pill: g.pill.w }));
 
@@ -801,7 +801,9 @@ async function oneBarConversation(scheme, width) {
   check(`${tag}: a native click on "…" reaches the page (the drag region does not swallow it)`, clicked.length === 1 && /Session actions/.test(clicked[0].label), JSON.stringify(clicked));
   await waitFor(ctx, `document.querySelector('[role="menu"]')`, "the … menu");
   const items = await ctx.js(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((e) => e.textContent.replace("✓", "").trim())`);
-  check(`${tag}: the "…" menu opened with every item`, JSON.stringify(items) === JSON.stringify(["Chat", "Terminal", "Fork session", "Compact context", "Clear session", "Delete session"]), JSON.stringify(items));
+  // the demo box has two AI-CLI launchers (Claude Code, Codex) between Terminal and Fork session: every item the menu had is there, in order
+  const want = ["Chat", "Terminal", "Fork session", "Compact context", "Clear session", "Delete session"];
+  check(`${tag}: the "…" menu opened with every item (${want.join(", ")}; the box's launchers among them)`, JSON.stringify(items.filter((i) => want.includes(i))) === JSON.stringify(want), JSON.stringify(items));
   await ctx.save(`chrome-onebar-menu-${width}-${scheme}`);
   const popRegion = await ctx.js(`getComputedStyle(document.querySelector('[role="menu"]')).getPropertyValue("-webkit-app-region")`);
   check(`${tag}: the menu's popover is no-drag`, popRegion === "no-drag", popRegion);
