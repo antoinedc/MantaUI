@@ -1,6 +1,6 @@
 // A Ready-for-you row's words and its one action (UI build plan row 8; round 7 §3, mockup `.arow`). Pure except `perform`, which is the action itself and calls the box.
 
-import type { ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactResearch, ArtifactRow } from "../../shared/workTypes";
 import { formatBytes } from "../../shared/formatBytes.mjs";
 import { saveToDownloads } from "../downloadFeedback";
 import { nowMs } from "../clock";
@@ -54,7 +54,7 @@ export function availabilityNote(kind: ArtifactRow["kind"], availability: "avail
 export const sizeText = (size: number | undefined): string => (size ? formatBytes(size) : "");
 
 /** What a finished action leaves: a line under the row (Copy), the text of a report to read, or a routine's report page that is open now (its run's page: the person is already there). */
-export type Performed = { note: string } | { read: { title: string; body: string } } | { opened: RoutineReportRef };
+export type Performed = { note: string } | { read: { title: string; body: string; research?: ArtifactResearch } } | { opened: RoutineReportRef };
 
 const sentence = (e: unknown) => errText(e).replace(/[.\s]+$/, "");
 
@@ -104,7 +104,7 @@ export async function perform(row: ArtifactRow): Promise<Performed> {
       }
       const got = await api.artifactsGet({ id: row.id, markSeen: true });
       if (got.availability !== "available" || typeof got.body !== "string") throw new Error("The report isn’t there any more.");
-      return { read: { title: got.row.title, body: got.body } };
+      return { read: { title: got.row.title, body: got.body, ...(got.research ? { research: got.research } : {}) } };
     }
   }
 }

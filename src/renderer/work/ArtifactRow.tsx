@@ -17,6 +17,7 @@ import { useTaskModelLabel } from "../taskModel";
 import { nowMs } from "../clock";
 import { openArtifactContext, openArtifactRead } from "./artifactPanelStore";
 import { ACTION_LABEL, KIND_LABEL, actOn, artifactSub, expiredNote, rowWords, type Performed } from "./readyView";
+import { researchTag } from "./researchView";
 import { routineReportOf } from "./routineReportStore";
 
 const KIND_PATH: Record<Row["kind"], string> = {
@@ -79,7 +80,7 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
     setError("");
     try {
       const done = await go();
-      if (done && "read" in done) openArtifactRead({ title: done.read.title, subtitle: artifactSub(row, model, nowMs()), body: done.read.body });
+      if (done && "read" in done) openArtifactRead({ title: done.read.title, subtitle: artifactSub(row, model, nowMs()), body: done.read.body, ...(done.read.research ? { research: done.read.research } : {}) });
       else if (done && "note" in done) setNote(done.note);
       onActed(row);
     } catch (e) {
@@ -125,7 +126,10 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
             {sub}
           </div>
         )}
-        <div className="wm-am">{artifactSub(row, model, nowMs())}</div>
+        <div className="wm-am">
+          {row.research && <span className="wm-tag wm-tag-research">{researchTag(row.research)}</span>}
+          {artifactSub(row, model, nowMs())}
+        </div>
         {row.kind === "text" && row.preview && <div className="wm-apv">{row.preview}</div>}
         <p className="wm-anote" role="status">
           {note || expired}

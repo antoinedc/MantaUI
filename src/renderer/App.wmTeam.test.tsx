@@ -62,6 +62,21 @@ describe("App — the Team row (P7)", () => {
     expect(q('[data-screen="wm-team"]')).toBeTruthy();
   });
 
+  it("a research report's Open entry (manta-open-agent-profile with tab research) opens that agent's page on its Research tab; without a tab it opens on the Overview", async () => {
+    await mountApp();
+    act(() => void window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: "dev", tab: "research" } })));
+    await h!.flush();
+    await h!.flush();
+    expect(q('[data-screen="wm-agent"]')).toBeTruthy();
+    const tab = (name: string) => [...q('[data-screen="wm-agent"]')!.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => (t.textContent ?? "").startsWith(name))!;
+    expect(tab("Research").getAttribute("aria-selected")).toBe("true");
+    await press(q('[data-testid="agents-crumbs"] button')!);
+    act(() => void window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: "dev" } })));
+    await h!.flush();
+    await h!.flush();
+    expect(tab("Overview").getAttribute("aria-selected")).toBe("true");
+  });
+
   it("Home takes the page back from Team", async () => {
     await mountApp();
     await press(rail(/^Team/));
