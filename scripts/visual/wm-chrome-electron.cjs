@@ -76,7 +76,7 @@ async function open(scheme, state, { width = 1120, height = 700, hash = "", keep
   // frameless, at the screen's origin: a content point is a screen point, and the drag regions work as on macOS and Windows (the one-bar check clicks with xdotool)
   const win = new BrowserWindow({ show: true, width, height, useContentSize: true, ...(frameless ? { frame: false, x: 0, y: 0 } : {}), webPreferences: { sandbox: false, contextIsolation: true } });
   const wc = win.webContents;
-  const js = (code) => wc.executeJavaScript(code);
+  const js = (code) => wc.executeJavaScript(code).catch((e) => { throw new Error(`${e && e.message} (in: ${String(code).replace(/\s+/g, " ").slice(0, 200)})`); });
   // every window starts as a first launch: the app remembers a project's last tab, the sidebar's visibility and more in localStorage, which the windows of one run would otherwise share
   await wc.session.clearStorageData({ storages: ["localstorage"] });
   await win.loadFile(path.join(__dirname, "../../out/renderer/index.html"), { search: `demo&desktop${state ? `&state=${state}` : ""}${hash}` });
