@@ -1705,7 +1705,7 @@ export function createTrackerEngine({
   /** Entries that parsed but didn't match the format are dropped one by one; this makes their number visible. */
   function reportBadEntries(kind, project, parsed) {
     if (!parsed.bad.length) return;
-    log.warn?.(`[tracker] the ${kind} batch for ${project}: ${parsed.bad.length} entries didn't match the format (items ${parsed.bad.map((n) => (Number.isInteger(n) ? `#${n}` : "none")).join(", ")})`);
+    log.warn?.(`[tracker] the ${kind} batch for ${project}: ${parsed.bad.length} entries didn't match the format (items ${parsed.bad.map((n) => (Number.isInteger(n) ? `#${n}` : "none")).join(", ")}): ${parsed.rules.map((r) => `${Number.isInteger(r.item) ? `#${r.item}` : "none"} ${r.rule}`).join("; ")}`);
   }
 
   /** The user's answers to questions about this item in the last `REASK_AFTER_ANSWER_MS`, newest first: `[{ at, reason, text, answer? | dismissed? }]` (the question each one answered, and what the user said when it was said in Needs you). */
@@ -1805,7 +1805,7 @@ export function createTrackerEngine({
   }
 
   async function applySortChoice(caller, item, c, labels, owners, seats) {
-    const kinds = ["priority", "mergeInto", "drop", "ask"].filter((k) => c[k] !== undefined);
+    const kinds = ["priority", "mergeInto", "drop", "close", "ask"].filter((k) => c[k] !== undefined);
     if (kinds.length !== 1) fail("INVALID", "one choice per item");
     const into = c.mergeInto !== undefined ? get("SELECT * FROM item WHERE project_slug=? AND number=?", item.project_slug, c.mergeInto) : null;
     if (c.mergeInto !== undefined && (!into || into.id === item.id || ["done", "dropped"].includes(into.state_category))) fail("INVALID", "unknown or closed merge target");
@@ -1835,6 +1835,8 @@ export function createTrackerEngine({
       await set(caller, { item: item.id, mergeInto: into.id }, { expectSeq: item.seq });
     } else if (c.drop !== undefined) {
       await set(caller, { item: item.id, state: "dropped", reason: c.drop.reason }, { expectSeq: item.seq });
+    } else if (c.close !== undefined) {
+      await set(caller, { item: item.id, state: "done", reason: c.close.reason }, { expectSeq: item.seq });
     } else if (askedAgain(item.id, c.ask)) {
       transact(() => {
         if (lastSeq(item.id) !== item.seq) throw staleError();
