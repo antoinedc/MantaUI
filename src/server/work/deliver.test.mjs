@@ -480,24 +480,26 @@ test("the 5 MB cap is enforced while reading: a file that grows after the size w
 // ---- HTML artifacts step 2: a page a routine run delivers belongs to the run's report ------------------------------------------------------------------------
 test("a page delivered by a routine run's own session is not a second Ready item (the routine's one Ready item is its report); the same session's other deliveries, and other sessions' pages, are for the user as before", async () => {
   const asked = [];
-  const r = rig({ over: { isRoutineRun: async (sid) => { asked.push(sid); return sid === IDS.sessionID; } } });
-  try {
+  const run = async (isRoutineRun) => {
+    const r = rig({ over: { isRoutineRun } });
     writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
     const out = await r.call(page());
-    assert.equal(out.status, 200, JSON.stringify(out.body));
-    const [row] = r.rows();
+    return { r, out };
+  };
+  const mine = await run(async (sid) => { asked.push(sid); return sid === IDS.sessionID; });
+  try {
+    assert.equal(mine.out.status, 200, JSON.stringify(mine.out.body));
+    const [row] = mine.r.rows();
     assert.deepEqual([row.kind, row.ready], ["page", false]);
-    assert.equal(r.fx.book.ready().counts.total, 0, "nothing new waits in Ready");
-    assert.equal(r.fx.handle.get("SELECT for_user FROM artifact WHERE id=?", out.body.id).for_user, 0);
+    assert.equal(mine.r.fx.book.ready().counts.total, 0, "nothing new waits in Ready");
+    assert.equal(mine.r.fx.handle.get("SELECT for_user FROM artifact WHERE id=?", mine.out.body.id).for_user, 0);
     assert.deepEqual(asked, [IDS.sessionID]);
     // a text from the same session is the person's as ever: only a PAGE is the run's own
-    await r.call(text(), { ids: { ...IDS, callID: "call_t" } });
-    assert.equal(r.fx.book.ready().counts.total, 1);
-  } finally { r.close(); }
-  const other = rig({ over: { isRoutineRun: async () => false } });
+    await mine.r.call(text(), { ids: { ...IDS, callID: "call_t" } });
+    assert.equal(mine.r.fx.book.ready().counts.total, 1);
+  } finally { mine.r.close(); }
+  const other = await run(async () => false);
   try {
-    writeFileSync(join(other.work, "mock.html"), PAGE_HTML());
-    await other.call(page());
-    assert.equal(other.rows()[0].ready, true, "a page from an ordinary conversation is for the user, as in step 1");
-  } finally { other.close(); }
+    assert.equal(other.r.rows()[0].ready, true, "a page from an ordinary conversation is for the user, as in step 1");
+  } finally { other.r.close(); }
 });
