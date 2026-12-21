@@ -26,12 +26,18 @@
 // checked 2026-12-20); a helper that dies leaves what it had started running and the server sends those SIGTERM (the child ends with
 // that signal) and restarts the helper with a growing delay while calls go direct.
 //
+// THE END OF A CALL IS NODE'S: the helper reports the command's own exit (frame EXITED) apart from "its output streams have closed"
+// (frame EXIT), and the look-alike emits 'exit' at the first and 'close' when the command has exited AND every output stream is closed
+// (one the caller destroyed counts as closed: execFile does that on a timeout or maxBuffer, so it ends at the exit, whatever a child of
+// the command still holds open; a `spawn` caller still reading waits for the pipes, as with Node). A killed command is therefore
+// reported ended when it has really exited, with its real code or signal, however long its cleanup takes: a call is never ended by a
+// clock while the command is alive. A command that ignores its kill makes its call wait, as a direct call does.
+//
 // A HELPER THAT HANGS instead of dying is noticed: no confirmation of a start within `startDeadlineMs` (2 s) declares it down (it is
-// SIGKILLed and restarted), and a kill (a `timeout`, `maxBuffer`) not followed by the exit within `killGraceMs` (2 s) ends the call
-// on the server side, with that signal. That bounds the call as a direct one is bounded (a direct timeout ends when the command exits,
-// whatever a child of it still holds open); a command slower than that to die is reported ended while it still cleans up. Both clocks
-// start when the request is WRITTEN to the helper, not when the call is made: a freeze of this process in between must not condemn a
-// healthy helper.
+// SIGKILLed and restarted), and a kill (a `timeout`, `maxBuffer`) the helper does not ACKNOWLEDGE within `killGraceMs` (2 s) ends the
+// call on the server side, with that signal. An acknowledged kill waits for the exit. Both clocks start when the request is WRITTEN to
+// the helper, not when the call is made: a freeze of this process in between must not condemn a healthy helper. A helper that freezes
+// after acknowledging a kill leaves that call waiting until another call's start deadline condemns it.
 //
 // A CONNECTION THAT IS REFUSED delivered nothing, so that call is started directly, from inside the look-alike child. Only a request
 // that may have reached the helper and then lost it fails, with an 'error' event with code ESPAWNHELPER (a second start could run a
@@ -84,7 +90,9 @@ const T = {
   SPAWNED: 0x50, // P  helper → client: JSON {pid}
   OUT: 0x4f, // O  helper → client: stdout bytes
   ERR: 0x52, // R  helper → client: stderr bytes
-  EXIT: 0x58, // X  helper → client: JSON {code, signal}, after the child's streams closed
+  EXITED: 0x59, // Y  helper → client: JSON {code, signal}, when the child itself has exited (its streams may still be open)
+  EXIT: 0x58, // X  helper → client: JSON {code, signal}, after the child's streams closed; the connection ends
+  ACK: 0x41, // A  helper → client: a kill request was received (the exit follows when the child ends, however long that takes)
   FAIL: 0x46, // F  helper → client: JSON error fields
 };
 const MAX_FRAME = 256 * 1024 * 1024;
@@ -137,10 +145,11 @@ const HELPER_KILL_DELAY_MS = 5000;
 
 /** Run as the helper: listen on `socketPath`, start children for each connection, let them finish when the server is gone. Never returns. */
 function runHelper(socketPath, ceilingMs, killDelayMs) {
-  const live = new Set(); // { child, detached, timeout, done, abandoned, timers }
+  const live = new Set(); // { child, detached, timeout, done, exited, killed, abandoned, timers }
   let draining = false;
 
   const signalEntry = (entry, signal) => {
+    if (entry.exited) return; // its pid may be someone else's by now
     try {
       if (entry.detached && entry.child.pid) process.kill(-entry.child.pid, signal);
       else entry.child.kill(signal);
@@ -157,9 +166,15 @@ function runHelper(socketPath, ceilingMs, killDelayMs) {
   function abandon(entry) {
     if (entry.abandoned || entry.done) return;
     entry.abandoned = true;
+    entry.child.stdin?.end();
+    if (entry.exited) return destroyOutputs(entry); // nothing left to wait for but a pipe some other process may hold
     entry.child.stdout?.resume();
     entry.child.stderr?.resume();
-    entry.child.stdin?.end();
+    if (entry.killed) {
+      // the caller already asked it to stop and it is cleaning up: no second SIGTERM on a short clock, SIGKILL only after the ceiling
+      entry.timers.push(setTimeout(() => signalEntry(entry, "SIGKILL"), ceilingMs));
+      return;
+    }
     const wait = entry.timeout > 0 ? Math.min(entry.timeout, ceilingMs) : ceilingMs;
     entry.timers.push(
       setTimeout(() => {
@@ -167,6 +182,12 @@ function runHelper(socketPath, ceilingMs, killDelayMs) {
         entry.timers.push(setTimeout(() => signalEntry(entry, "SIGKILL"), killDelayMs));
       }, wait),
     );
+  }
+
+  /** The child has exited and nobody reads its output: close the pipes so a process that inherited them cannot keep this entry alive. */
+  function destroyOutputs(entry) {
+    entry.child.stdout?.destroy();
+    entry.child.stderr?.destroy();
   }
 
   function exitWhenIdle() {
@@ -190,6 +211,8 @@ function runHelper(socketPath, ceilingMs, killDelayMs) {
         if (type === T.STDIN) entry.child.stdin?.write(payload);
         else if (type === T.STDIN_END) entry.child.stdin?.end();
         else if (type === T.KILL) {
+          entry.killed = true;
+          writeFrame(sock, T.ACK);
           try {
             entry.child.kill(JSON.parse(payload.toString()).signal);
           } catch {
@@ -220,7 +243,7 @@ function runHelper(socketPath, ceilingMs, killDelayMs) {
       sock.end();
       return;
     }
-    const entry = { child, detached: !!req.detached, timeout: Number(req.timeout) || 0, done: false, abandoned: false, timers: [] };
+    const entry = { child, detached: !!req.detached, timeout: Number(req.timeout) || 0, done: false, exited: false, killed: false, abandoned: false, timers: [] };
     setEntry(entry);
     live.add(entry);
     child.on("spawn", () => writeJson(sock, T.SPAWNED, { pid: child.pid }));
@@ -236,6 +259,12 @@ function runHelper(socketPath, ceilingMs, killDelayMs) {
     }
     sock.on("drain", () => {
       if (!entry.abandoned) for (const s of outputs) s?.resume();
+    });
+    child.on("exit", (code, signal) => {
+      entry.exited = true;
+      for (const t of entry.timers.splice(0)) clearTimeout(t);
+      writeJson(sock, T.EXITED, { code, signal });
+      if (entry.abandoned) destroyOutputs(entry);
     });
     child.on("close", (code, signal) => {
       entry.done = true;
@@ -299,7 +328,7 @@ const STREAM_BUFFER = 128 * 1024;
 const signalName = (s) => (typeof s === "string" ? s : (Object.entries(osConstants.signals).find(([, n]) => n === s)?.[0] ?? "SIGTERM"));
 
 /**
- * A ChildProcess look-alike. `request` is the SPAWN payload; `hooks`: `startDeadlineMs`, `killGraceMs`, `startDirect()` (the real spawn
+ * A ChildProcess look-alike. `request` is the SPAWN payload; `hooks`: `startDeadlineMs`, `killGraceMs`, `ownTimeout` (this child runs the spawn `timeout` option), `startDirect()` (the real spawn
  * of this call, for a connection that was refused), `countDirect()`, `onUnresponsive(child)` (no confirmation of the start in time).
  */
 class ProxyChild extends EventEmitter {
@@ -317,12 +346,14 @@ class ProxyChild extends EventEmitter {
     this._hooks = hooks;
     this._spawned = false;
     this._done = false;
+    this._exitSeen = false; // the command itself has exited (EXITED): 'exit' is out, 'close' waits for the streams
     this._timer = null;
     this._graceTimer = null;
     this._connected = false; // until the connection is made nothing has reached the helper: what is sent waits in `_pre`
     this._pre = [];
     this._direct = null; // the real child, when the connection was refused and this call started directly
     this._killSignal = null;
+    this._killAcked = false;
     this._unrefd = false;
     this.helper = null; // set by the installer: which helper this call went to
     this.stdin = plan.stdio[0]
@@ -335,9 +366,16 @@ class ProxyChild extends EventEmitter {
     this.stdout = plan.stdio[1] ? readable() : null;
     this.stderr = plan.stdio[2] ? readable() : null;
     this.stdio = [this.stdin, this.stdout, this.stderr];
-    // a consumer that destroys a stream (execFile past maxBuffer, a timeout) will never read it again: the connection must not wait for it
-    for (const s of [this.stdout, this.stderr]) s?.once("close", () => this._resume());
-    if (plan.timeout > 0) this._timer = setTimeout(() => this.kill(plan.killSignal), plan.timeout);
+    // a consumer that destroys a stream (execFile past maxBuffer, a timeout) will never read it again: the connection must not wait for it,
+    // and a command that has exited has nothing left to wait for
+    for (const s of [this.stdout, this.stderr]) {
+      s?.once("close", () => {
+        this._resume();
+        this._closeIfDrained();
+      });
+    }
+    // execFile runs its own timeout (collectOutput): a second timer here would send the command a second signal in the middle of its cleanup
+    if (plan.timeout > 0 && hooks.ownTimeout) this._timer = setTimeout(() => this.kill(plan.killSignal), plan.timeout);
     this._feed = frameReader((type, payload) => this._onFrame(type, payload), () => sock.destroy());
     sock.on("connect", () => {
       this._connected = true;
@@ -377,7 +415,7 @@ class ProxyChild extends EventEmitter {
   }
 
   _armKillGrace() {
-    // the exit must follow; if it does not, a timeout or a kill must still end the call
+    // the helper acknowledges a kill at once; an unanswered one means it is frozen, and a timeout or a kill must still end the call
     this._graceTimer = this._clock(() => this._killNotAnswered(), this._hooks.killGraceMs);
   }
 
@@ -404,6 +442,12 @@ class ProxyChild extends EventEmitter {
       this.pid = JSON.parse(payload.toString()).pid;
       this._spawned = true;
       this.emit("spawn");
+    } else if (type === T.ACK) {
+      this._killAcked = true;
+      clearTimeout(this._graceTimer);
+    } else if (type === T.EXITED) {
+      const { code, signal } = JSON.parse(payload.toString());
+      this._onExited(code, signal);
     } else if (type === T.FAIL) {
       clearTimeout(this._startTimer);
       const f = JSON.parse(payload.toString());
@@ -416,11 +460,31 @@ class ProxyChild extends EventEmitter {
     }
   }
 
+  /** The command itself has exited (not necessarily its streams): record how, say so once, end the call when nobody reads its output. */
+  _onExited(code, signal) {
+    if (this._done || this._exitSeen) return;
+    this._exitSeen = true;
+    this.exitCode = code;
+    this.signalCode = signal;
+    clearTimeout(this._timer);
+    clearTimeout(this._startTimer);
+    clearTimeout(this._graceTimer);
+    if (this._spawned) this.emit("exit", code, signal);
+    this._closeIfDrained();
+  }
+
+  /** After the exit, a call whose output streams are all destroyed (or that has none) ends now, as Node's 'close' does. */
+  _closeIfDrained() {
+    if (this._done || !this._exitSeen) return;
+    if ([this.stdout, this.stderr].every((s) => !s || s.destroyed)) this._finish(this.exitCode, this.signalCode);
+  }
+
   /** The connection is gone, or the helper was declared down: what became of the call depends on how far it got. */
   _helperGone() {
     if (this._done || this._direct) return;
     clearTimeout(this._startTimer);
     if (!this._connected) return this._startDirect(); // refused: the helper never saw the request, so a direct start cannot double it
+    if (this._exitSeen) return this._finish(this.exitCode, this.signalCode); // it ended for real; its pid is not ours to signal
     if (this._spawned && this.pid) {
       try {
         process.kill(this._plan.detached ? -this.pid : this.pid, "SIGTERM"); // what a lost helper had started is not left running unwatched
@@ -471,7 +535,7 @@ class ProxyChild extends EventEmitter {
     clearTimeout(this._graceTimer);
     this.exitCode = code;
     this.signalCode = signal;
-    if (this._spawned) this.emit("exit", code, signal);
+    if (this._spawned && !this._exitSeen) this.emit("exit", code, signal);
     const streams = [this.stdout, this.stderr].filter(Boolean);
     let open = streams.length;
     const closed = () => {
@@ -493,7 +557,7 @@ class ProxyChild extends EventEmitter {
   }
 
   kill(signal = "SIGTERM") {
-    if (this._done) return false;
+    if (this._done || this._exitSeen) return false; // an exited command is not signalled (Node's kill() returns false then too)
     if (this._direct) {
       const sent = this._direct.kill(signal);
       this.killed ||= sent;
@@ -510,7 +574,7 @@ class ProxyChild extends EventEmitter {
   }
 
   _killNotAnswered() {
-    if (this._done || this._direct) return;
+    if (this._done || this._direct || this._killAcked || this._exitSeen) return;
     if (this._spawned && this.pid) {
       try {
         process.kill(this._plan.detached ? -this.pid : this.pid, this._killSignal); // what the helper was asked to do, done from here
@@ -641,7 +705,7 @@ export function installSpawnHelper({
   }
 
   /** A ChildProcess look-alike for this call, or null when it must go to the real spawn. */
-  function proxySpawn(file, args, plan) {
+  function proxySpawn(file, args, plan, ownTimeout = true) {
     if (state !== "ready") return null;
     const sock = net.connect(sockPath);
     const request = {
@@ -656,6 +720,7 @@ export function installSpawnHelper({
     const hooks = {
       startDeadlineMs,
       killGraceMs,
+      ownTimeout,
       startDirect: () => orig.spawn(file, args, { cwd: plan.cwd, env: plan.env, detached: plan.detached, stdio: plan.stdio.map((piped) => (piped ? "pipe" : "ignore")) }),
       countDirect: () => ((stats.proxied -= 1), (stats.direct += 1)),
       onUnresponsive: (c) => {
@@ -703,7 +768,7 @@ export function installSpawnHelper({
     a ??= [];
     if (typeof o === "function") (cb = o), (o = null);
     const plan = state === "ready" && (cb == null || typeof cb === "function") ? planSpawn(file, a, o, EXEC_KEYS) : null;
-    const child = plan ? proxySpawn(file, a, plan) : null;
+    const child = plan ? proxySpawn(file, a, plan, false) : null;
     if (!child) {
       stats.direct += 1;
       return orig.execFile.apply(this, given);
