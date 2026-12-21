@@ -12,7 +12,7 @@ export const BASE_MARKER = "<!-- manta:base v1 -->";
 
 const PRIVATE_LABEL = "private: may receive confidential material; use it, never quote it or name it as a source";
 const OUTSIDE_LABEL = "outside: never put confidential or project-specific material in its query";
-const THIRD_PARTY = "outside, searched through a third party (Exa): never put confidential or project-specific material in its query";
+const THIRD_PARTY = "outside, searched through a third party (Brave Search): never put confidential or project-specific material in its query";
 
 const clip = (s, n) => {
   const t = String(s ?? "")

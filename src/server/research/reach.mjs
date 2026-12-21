@@ -1,11 +1,11 @@
-// reach.mjs — Reddit and X access for the Architect, ported from the agent-reach project's public route
-// (https://github.com/Panniantong/agent-reach, MIT; see THIRD_PARTY.md in this folder for the notice):
-//   search = Exa's free hosted search (JSON-RPC at mcp.exa.ai, no key) scoped with `site:`;
+// reach.mjs — Reddit and X access for the Architect:
+//   search = Brave Search's web API (its own index; the only keyed route that still returns Reddit and X — Exa dropped both in Dec 2026),
+//            scoped with `site:`, read with the box's own key (BRAVE_SEARCH_API_KEY, Settings → Secrets); no key → `not-configured`, no request;
 //   read   = the Jina reader (r.jina.ai), which renders pages a plain request can't (reddit blocks data-centre requests,
-//            x.com needs JavaScript).
-// Ported: the Exa response handling (JSON or `text/event-stream` `data:` lines, last message wins; a provider tool error and a
-// quota error told apart from an empty result), the `Title:/URL:/Published:/Author:` block parser, the Jina page parser, the
-// anti-bot / login-wall detection and the scope check. Not ported: the Python runtime, backends and browser.
+//            x.com needs JavaScript), ported from the agent-reach project's public route
+//            (https://github.com/Panniantong/agent-reach, MIT; see THIRD_PARTY.md in this folder for the notice).
+// Ported from agent-reach: the Jina page parser, the anti-bot / login-wall detection and the scope check.
+// Not ported: the Python runtime, backends and browser.
 //
 // Copyright (c) 2025 Agent Eyes — MIT License. Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal in the Software without restriction,
@@ -20,71 +20,20 @@
 import { ResearchError } from "./transport.mjs";
 import { isBlockPage, statusOfHttp } from "./status.mjs";
 
-export const EXA_ENDPOINT = "https://mcp.exa.ai/mcp";
+export const BRAVE_ENDPOINT = "https://api.search.brave.com/res/v1/web/search";
+export const BRAVE_KEY = "BRAVE_SEARCH_API_KEY";
 export const JINA_ORIGIN = "https://r.jina.ai/";
 /** Provider hosts the generic fetch never reaches: only the dedicated adapters build a request to them. */
-export const RESERVED_HOSTS = Object.freeze(["r.jina.ai", "mcp.exa.ai", "s.jina.ai"]);
+export const RESERVED_HOSTS = Object.freeze(["r.jina.ai", "api.search.brave.com", "s.jina.ai"]);
 export const RESERVED_SENTENCE = "Use research_search, or a Reddit or X post address, instead";
-export const RATE_LIMIT_SENTENCE = "Exa's search limit was reached; use the built-in websearch with site: instead";
 export const UNREADABLE_SENTENCE = "X/Reddit didn't return readable content";
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WINDOW_ASK = 25; // results asked of Exa when a window will cut them down
 const dayOf = (v) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : "");
-const RESTRICTION_RE = /no results matched the site restriction/i; // what Exa says when it could not apply `site:`
-
-const EXA_LIMIT_RE =
-  /\b429\b|rate[ _-]?limit|too many requests|\bquota\b|(?:usage|request|daily|monthly|free)[ _-]+limit|(?:credit|credits|balance).{0,40}(?:exhaust|deplet|insufficient|exceed|reach)|(?:out of|insufficient|exhausted).{0,20}credits?/i;
-
-/** What a failed Exa call says, told apart: `{ code: "rate-limited" | "bad-input" | "broken", message }`. */
-export function exaError(text, rpcCode) {
-  const t = String(text ?? "").slice(0, 300);
-  if (rpcCode === -32602 || rpcCode === "-32602") return new ResearchError(`Exa rejected the search: ${t}`, "bad-input");
-  if (rpcCode === 429 || rpcCode === "429" || EXA_LIMIT_RE.test(String(text ?? ""))) return new ResearchError(RATE_LIMIT_SENTENCE, "rate-limited");
-  return new ResearchError("Exa's search failed; try the built-in websearch with site: instead", "broken");
-}
-
-/** The text of one Exa tool call from its raw response (JSON, or SSE `data:` lines — the last message wins). Throws a ResearchError. */
-export function parseExaResponse(raw) {
-  const text = String(raw ?? "");
-  const payloads = text.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim());
-  let msg;
-  try {
-    msg = JSON.parse(payloads.length > 0 ? payloads[payloads.length - 1] : text);
-  } catch {
-    throw new ResearchError("Exa's search answered in a format that wasn't understood", "broken");
-  }
-  if (msg && typeof msg === "object" && msg.error) throw exaError(msg.error.message ?? JSON.stringify(msg.error), msg.error.code);
-  const result = msg?.result ?? {};
-  const out = (Array.isArray(result.content) ? result.content : []).filter((c) => c?.type === "text").map((c) => c.text ?? "").join("\n");
-  if (result.isError) throw exaError(out);
-  return out;
-}
-
-const EXA_HEADER_RE = /^(Title|URL|Published|Author):\s*(.*)$/;
-const na = (v) => (v == null || v === "" || v === "N/A" ? null : v);
-
-/** Split Exa's `Title: / URL: / Published: / Author:` blocks into items `{ title, url, author, published, text }`. */
-export function parseExaText(text) {
-  const items = [];
-  for (const block of `\n${String(text ?? "").trim()}`.split(/\n(?=Title: )/)) {
-    const lines = block.trim().split("\n");
-    if (!lines[0]?.startsWith("Title:")) continue;
-    const fields = {};
-    let i = 0;
-    for (; i < lines.length; i++) {
-      const m = EXA_HEADER_RE.exec(lines[i]);
-      if (!m) break;
-      fields[m[1].toLowerCase()] = m[2].trim();
-    }
-    const body = lines.slice(i).filter((l) => !["Highlights:", "Text:"].includes(l.trim()));
-    items.push({ title: na(fields.title), url: na(fields.url), author: na(fields.author), published: na(fields.published), text: body.join("\n").trim() });
-  }
-  return items;
-}
+const ymd = (ms) => new Date(ms).toISOString().slice(0, 10);
 
 export const SCOPES = Object.freeze({
-  reddit: { query: "site:reddit.com", hosts: ["reddit.com"] },
-  x: { query: "site:x.com OR site:twitter.com", hosts: ["x.com", "twitter.com"] },
+  reddit: { name: "Reddit", query: "site:reddit.com", hosts: ["reddit.com"] },
+  x: { name: "X", query: "(site:x.com OR site:twitter.com)", hosts: ["x.com", "twitter.com"] },
 });
 
 const hostIs = (host, base) => host === base || host.endsWith(`.${base}`);
@@ -99,64 +48,46 @@ export function inScope(url, platform) {
   }
 }
 
-/** The request body of one Exa search, scoped to a platform. */
-export function exaSearchBody(query, platform, limit = 10) {
-  const scoped = `(${query}) (${SCOPES[platform].query})`;
-  return JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "web_search_exa", arguments: { query: scoped, objective: scoped, numResults: limit } } });
+/** The request address of one Brave search, scoped to a platform; a window (`days`) is Brave's own date range, ending today (UTC). */
+export function braveSearchUrl(query, platform, { limit = 10, days = 0, now = Date.now } = {}) {
+  const u = new URL(BRAVE_ENDPOINT);
+  u.searchParams.set("q", `${query} ${SCOPES[platform].query}`);
+  u.searchParams.set("count", String(limit));
+  u.searchParams.set("extra_snippets", "true");
+  u.searchParams.set("result_filter", "web");
+  u.searchParams.set("text_decorations", "false");
+  if (days) u.searchParams.set("freshness", `${ymd(now() - days * DAY_MS)}to${ymd(now())}`);
+  return u.toString();
 }
 
 /**
- * Search one platform through Exa. `hop` is the guarded transport's single request. Returns `{ results, status?, note?, applied? }`: the in-scope
- * results `{ title, url, author, date, snippet, text }[]` (an out-of-scope result is dropped); when Exa could not apply the site restriction the answer is
- * `partial` with a note — never a filtered-down "no results". A response with no recognisable result is an error, never a "successful empty
- * search". Exa has no date filter in its free tool, so a window (`days`) is applied here on each result's published date: Exa is asked for more
- * (`WINDOW_ASK`) and `limit` come back; a result with no date can't be placed in a window and is left out, said in the note.
+ * Search one platform through Brave Search. `kit` is the engine's toolbox (`hop`: the guarded transport's single request; `resolveSecrets`;
+ * `deadline`). Returns `{ results, applied?, status?, note? }`: the in-scope results `{ title, url, date?, snippet, text }[]` (an out-of-scope
+ * result is dropped); `text` is the description and extra snippets, which the Reddit adapter reads engagement from and stores part of.
+ * No key → a `not-configured` error BEFORE any request. When Brave could not apply the site restriction, or nothing of the platform came back, the
+ * answer is `partial` with a note — never a quiet "no results" (Brave's Reddit and X coverage is thinner than Google's). A window (`days`) is
+ * Brave's own date range (`applied: "provider"`).
  */
-export async function exaSearch(hop, query, platform, { deadlineAt, limit = 10, days = 0, now = Date.now } = {}) {
-  const res = await hop({
-    url: EXA_ENDPOINT,
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-    body: exaSearchBody(query, platform, days ? Math.max(limit, WINDOW_ASK) : limit),
-    deadlineAt,
-    bytesLeft: 1024 * 1024,
-  });
-  const raw = res.body.toString("utf-8");
-  if (res.status === 429) throw exaError(raw, 429);
-  if (res.status >= 400) {
-    // Exa's own quota wording stays a rate limit; any other HTTP error takes the shared status map (403 blocked, 5xx failed, 504 timeout)
-    const e = exaError(raw.slice(0, 300));
-    throw e.code === "rate-limited" ? e : new ResearchError(e.message, statusOfHttp(res.status));
-  }
-  const text = parseExaResponse(raw);
-  const items = parseExaText(text);
-  const dropped = RESTRICTION_RE.test(text);
-  if (items.length === 0 && !dropped) throw new ResearchError("Exa returned no recognisable results", "broken");
-  const scoped = items.filter((it) => it.url && inScope(it.url, platform));
+export async function braveSearch(kit, query, platform, { limit = 10, days = 0, now = kit.now } = {}) {
+  const scope = SCOPES[platform];
+  const key = (await kit.resolveSecrets([BRAVE_KEY])).get(BRAVE_KEY)?.trim();
+  if (!key) throw new ResearchError(`${scope.name} search needs a Brave Search key saved as ${BRAVE_KEY} in Settings → Secrets; no free search engine indexes Reddit or X any more`, "not-configured");
+  const res = await kit.hop({ url: braveSearchUrl(query, platform, { limit, days, now }), headers: { Accept: "application/json", "X-Subscription-Token": key }, deadlineAt: kit.deadline(), bytesLeft: 2 * 1024 * 1024 });
+  if (res.status === 401 || res.status === 403) throw new ResearchError(`Brave Search refused the key saved as ${BRAVE_KEY}; check it in Settings → Secrets`, "blocked");
+  if (res.status === 402 || res.status === 429) throw new ResearchError("Brave's monthly credit or rate limit was reached; try again later or check the Brave plan", "rate-limited");
+  if (res.status !== 200) throw new ResearchError(`Brave Search answered with status ${res.status}`, statusOfHttp(res.status));
+  const json = kit.parseJson(res.body.toString("utf-8"), "Brave Search");
+  const found = Array.isArray(json?.web?.results) ? json.web.results : [];
+  const scoped = found.filter((it) => typeof it?.url === "string" && inScope(it.url, platform));
   const notes = [];
-  // Exa ignored `site:` (it says so, or gave only other sites): that is a coverage failure, never a quiet "no results"
-  if (dropped || scoped.length === 0) {
-    const host = SCOPES[platform].hosts[0];
-    notes.push(`Exa couldn't limit this search to ${host}, so results from other sites were dropped and coverage is thin; try the built-in websearch with site:${host}`);
-  }
-  let kept = scoped;
-  if (days) {
-    const from = now() - days * DAY_MS;
-    let undated = 0;
-    kept = scoped.filter((it) => {
-      const at = Date.parse(it.published ?? "");
-      if (!Number.isFinite(at)) {
-        undated += 1;
-        return false;
-      }
-      return at >= from;
-    });
-    if (kept.length === 0 && scoped.length > undated) notes.push(`The last ${days} days were checked in the ${scoped.length} result${scoped.length === 1 ? "" : "s"} this search returned, and none is inside them; that doesn't show nothing was posted in the window, so try a more specific or more recent query`);
-    if (undated > 0) notes.push(`${undated} result${undated === 1 ? "" : "s"} had no published date, so ${undated === 1 ? "it" : "they"} could not be placed in the last ${days} days and ${undated === 1 ? "was" : "were"} left out`);
-  }
-  // `text` is Exa's whole text for the result (the Reddit adapter reads engagement from it and stores part of it); the adapter drops it
-  const results = kept.slice(0, limit).map((it) => ({ title: it.title, url: it.url, author: it.author, ...(dayOf(it.published) ? { date: dayOf(it.published) } : {}), snippet: it.text.replace(/\s+/g, " ").slice(0, 200), text: it.text }));
-  return { results, ...(days ? { applied: "filtered" } : {}), ...(notes.length > 0 ? { status: "partial", note: notes.join(". ") } : {}) };
+  const host = scope.hosts[0];
+  if (json?.query?.search_operators?.applied === false) notes.push(`Brave Search couldn't limit this search to ${host}, so results from other sites were dropped and coverage is thin`);
+  if (scoped.length === 0) notes.push(`Brave Search returned nothing from ${host} for this query; coverage is thin, so that doesn't show nothing was posted there`);
+  const results = scoped.slice(0, limit).map((it) => {
+    const text = [it.description, ...(Array.isArray(it.extra_snippets) ? it.extra_snippets : [])].filter((t) => typeof t === "string" && t).join("\n");
+    return { title: it.title ?? null, url: it.url, ...(dayOf(it.page_age) ? { date: dayOf(it.page_age) } : {}), snippet: text.replace(/\s+/g, " ").slice(0, 200), text };
+  });
+  return { results, ...(days ? { applied: "provider" } : {}), ...(notes.length > 0 ? { status: "partial", note: notes.join(". ") } : {}) };
 }
 
 // ---- reading a post through Jina ----

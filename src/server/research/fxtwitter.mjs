@@ -1,7 +1,7 @@
 // fxtwitter.mjs — one X post through fxtwitter's public JSON API (https://api.fxtwitter.com/<user>/status/<id>, keyless).
 //
 // It answers from this box where x.com itself needs a login: the post's text, author, date, a quoted post, and its likes, reposts, replies,
-// quotes and views (`views` is null on older posts). Used for two things: enriching the X posts an Exa search found with their counts and date
+// quotes and views (`views` is null on older posts). Used for two things: enriching the X posts a search found with their counts and date
 // (`sources/x.mjs`), and reading one post (`research_fetch` of a status address). The request is built only from a user name and a status id
 // that already passed `STATUS_RE` — the id of a result the provider returned, never free text. Every request goes through `hop`.
 

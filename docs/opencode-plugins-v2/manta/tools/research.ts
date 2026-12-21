@@ -36,14 +36,14 @@ function windowLine(res: any): string {
   return res.window ? `Window: last ${res.window.days} day${res.window.days === 1 ? "" : "s"} — ${WINDOW_HOW[res.window.applied] ?? res.window.applied}.\n` : "";
 }
 
-// engagement: what each count measures, and when it was measured (Exa's numbers are a snapshot from its crawl, not live)
+// engagement: what each count measures, and when it was measured (a search engine's numbers are a snapshot from its crawl, not live)
 const ENGAGEMENT_LABELS: [string, string][] = [["points", "points"], ["likes", "likes"], ["reposts", "reposts"], ["replies", "replies"], ["quotes", "quotes"], ["comments", "comments"], ["views", "views"]];
 function engagementText(r: any): string {
   const e = r.engagement;
   if (!e || typeof e !== "object") return "";
   const parts = ENGAGEMENT_LABELS.filter(([k]) => typeof e[k] === "number").map(([k, label]) => `${e[k]} ${label}`);
   if (parts.length === 0) return "";
-  return `${parts.join(", ")}${r.engagementAsOf === "crawl" ? " (as of Exa's crawl, not live)" : ""}`;
+  return `${parts.join(", ")}${r.engagementAsOf === "crawl" ? " (as of the search engine's crawl, not live)" : ""}`;
 }
 
 function searchText(res: any): string {
