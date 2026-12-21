@@ -734,7 +734,7 @@ async function conversations(scheme) {
 // ---- ONE bar: the project's Conversation and File explorer tabs, an agent's conversation, Sessions → a session ----------------------------------------------------------------
 const STACKED = '[data-testid="wm-project-bar"], [data-testid="wm-session-bar"], .manta-session-header, .manta-explorer-top, .wm-narrow-bar, .wm-top';
 /** the headers a person sees stacked at the top of the main area: every bar-like element with a box (conversations stay mounted behind the one on screen, hidden) */
-const visibleBars = (ctx) => ctx.js(`[...document.querySelectorAll(${JSON.stringify(STACKED)})].filter((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.width > 0 && !e.closest('[data-screen="wm-home"]') && !e.closest("[data-testid='sidebar']"); }).map((e) => e.className.toString().split(/\s+/).slice(0, 3).join("."))`);
+const visibleBars = (ctx) => ctx.js(`[...document.querySelectorAll(${JSON.stringify(STACKED)})].filter((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.width > 0 && !e.closest('[data-screen="wm-home"]') && !e.closest("[data-testid='sidebar']"); }).map((e) => e.className.toString().split(" ").filter(Boolean).slice(0, 3).join("."))`);
 const xdo = (...args) => require("node:child_process").execFileSync("xdotool", args, { env: process.env }).toString();
 const LONG_TITLE = "Item 141 ready for review: the pulse follow-through, with the reader timeouts and the retry budget written up";
 
@@ -750,9 +750,8 @@ async function nativeClickAt(ctx, x, y) {
 
 async function oneBarConversation(scheme, width) {
   const tag = `${scheme} ${width}px`;
-  const ctx = await open(scheme, "work-chat", { width, height: 860, frameless: true });
-  // the demo box has no context reading: the conversation gets the one a real session has (10 % of the window), before it is opened, so the meter is in the bar
-  await ctx.js(`window.api.opencodeContext = async () => ({ freshInput: 9000, cacheRead: 0, cacheWrite: 0, totalInput: 9000, pct: 10, hasLimit: true, segments: [{ kind: "fresh", pct: 10 }], limit: 90000, model: null, basis: null }); true`);
+  // `&wmctx`: the demo conversation has a context reading (10 %), so the meter is in the bar
+  const ctx = await open(scheme, "work-chat", { width, height: 860, frameless: true, hash: "&wmctx" });
   await projectTab(ctx, "Conversation");
   await waitFor(ctx, `document.querySelector("textarea") && document.querySelector('[data-testid="wm-bar-lead"] .wm-bar-title')`, "the conversation's title in the bar");
   await sleep(600);
@@ -864,7 +863,7 @@ async function oneBarOthers(scheme) {
   ctx = await open(scheme, "", { width: 1440, height: 860, hash: "&wmsessions" });
   await projectTab(ctx, "Sessions");
   await waitFor(ctx, `document.querySelector('[data-screen="wm-sessions"] .wm-card, [data-screen="wm-sessions"] [data-testid]')`, "the Sessions list");
-  await ctx.js(`(() => { const b = [...document.querySelectorAll('[data-screen="wm-sessions"] button')].find((e) => /#\d+/.test(e.textContent || "")); if (b) b.click(); })()`);
+  await ctx.js(`(() => { const b = [...document.querySelectorAll('[data-screen="wm-sessions"] button')].find((e) => /#[0-9]+/.test(e.textContent || "")); if (b) b.click(); })()`);
   await waitFor(ctx, `document.querySelector('[data-screen="wm-agent-session"]')`, "a session's view");
   await sleep(600);
   bars = await visibleBars(ctx);
