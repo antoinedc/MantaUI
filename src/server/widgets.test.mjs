@@ -367,6 +367,10 @@ test("growth that comes with the frame's own new height and no change to the doc
   f.env.content = 272;
   f.resize();
   assert.equal(f.posted.length, 1, "frame height changed, no mutation, same width: not content");
+  // a SECOND look at the same content with the frame's height unchanged since the last look (what the real frame does: one resize, two notifications) is the same frame-made growth, not new
+  f.resize();
+  f.resize();
+  assert.equal(f.posted.length, 1, "seen already by the previous measurement: still not content");
   // the content really grows (a mutation): told
   f.mutate();
   assert.deepEqual(f.posted.at(-1), [{ height: 272 }, "*"]);

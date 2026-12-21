@@ -118,7 +118,7 @@ app.whenReady().then(async () => {
       return out;
     });
     installFrameNavigationGuard(wc, trust);
-    const js = (code) => wc.executeJavaScript(code);
+    const js = (code) => wc.executeJavaScript(code).catch((e) => { throw new Error(`${e.message} in: ${code.slice(0, 160)}`); });
     const until = async (code, what, ms = 10000) => {
       const t0 = Date.now();
       while (Date.now() - t0 < ms) { if (await js(code)) return true; await sleep(100); }
