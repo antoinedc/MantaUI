@@ -2845,7 +2845,7 @@ export function buildHandlers({
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
-    ...buildArtifactHandlers(artifactBook, { pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
+    ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
     ...buildContextHandlers(contextText),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----

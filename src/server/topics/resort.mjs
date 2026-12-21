@@ -31,7 +31,7 @@ export function createResort({ store, live, now = Date.now }) {
 
   /**
    * A copy of the store beside it, `state.sqlite.pre-resort-v<version>-<YYYY-MM-DD>`, made with VACUUM INTO and checked table by table against the source
-   * before it gets its name. A copy that exists was verified when it was made: it is kept, never overwritten and never pruned. Returns `{ ok, path }` or
+   * before it gets its name. A copy that exists was verified when it was made: it is never overwritten; migrationCopyGc.mjs deletes it once its date is over 60 days old. Returns `{ ok, path }` or
    * `{ ok: false, reason }` (no room, a copy that does not match, any error): the re-sort then does not start.
    */
   async function backup({ toVersion }) {
