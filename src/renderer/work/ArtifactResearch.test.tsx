@@ -6,7 +6,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import type { ArtifactGet, ArtifactResearch, ArtifactRow } from "../../shared/workTypes";
-import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
+import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { ArtifactPanels } from "./ArtifactPanels";
 import { ArtifactRow as Row } from "./ArtifactRow";
 import { ArtifactsScreen } from "./ArtifactsScreen";
@@ -30,7 +30,6 @@ const BODY = "# Answer\n\nLoad each page in an **iframe** sandboxed with scripts
 
 describe("research artifacts", () => {
   let h: Harness | null = null;
-  let api: MockApi;
   const q = (sel: string) => document.querySelector<HTMLElement>(sel);
   const read = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="wm-artifact-read"]')!;
   const press = async (el: HTMLElement) => {
@@ -51,11 +50,11 @@ describe("research artifacts", () => {
   });
 
   const mountRow = async (row: ArtifactRow, got: Partial<ArtifactGet> = {}, overrides: Record<string, unknown> = {}) => {
-    ({ api } = installMockApi({
+    installMockApi({
       artifactsGet: () => Promise.resolve({ row, body: BODY, context: null, availability: "available", ...got }),
       artifactsSeen: () => Promise.resolve({ ok: true, row }),
       ...overrides,
-    }));
+    });
     h = mount(
       <>
         <Row row={row} acted={false} onActed={() => {}} />
@@ -81,7 +80,7 @@ describe("research artifacts", () => {
       nextCursor: null,
       counts: { byProject: { envie: 2 }, byKind: { text: 1, link: 0, file: 0, report: 1 } },
     }));
-    ({ api } = installMockApi({ artifactsAll: all, workHome: () => Promise.resolve(homeData()) }));
+    installMockApi({ artifactsAll: all, workHome: () => Promise.resolve(homeData()) });
     vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
     h = mount(<ArtifactsScreen />);
     await h.flush();
