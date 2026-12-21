@@ -73,7 +73,7 @@
   :root .wm-side { scrollbar-color: auto; }
 }
 
-/* ---- the top bar: transparent, a drag region, and the page dissolving under it ------------------------------------------------------------------------ */
+/* ---- the top bar: transparent, a drag region, and the page scrolling under it (wmGlass.css) --------------------------------------------------------------------- */
 /* The bar's empty part drags the window (`.wm-top` says `-webkit-app-region: drag`); what can be pressed or typed in must not: a drag region swallows the mouse, so every control opts out. */
 :root :is(.wm-top, .wm-narrow-bar) :is(button, a, input, select, textarea, summary, [role="button"], .wm-seg) { -webkit-app-region: no-drag; }
 /* Drag regions ignore stacking: whatever opens over the header and has a control in its strip (a side panel's Expand and Close, a menu, a popover, the artifact preview, a dialog) is under the bar's

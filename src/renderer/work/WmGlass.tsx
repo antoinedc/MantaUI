@@ -9,7 +9,6 @@
 // content's padding and the glass's bands follow it.
 
 import { useLayoutEffect, useRef, type HTMLAttributes, type ReactNode } from "react";
-import { WmScroll } from "./WmGlass";
 
 /** Seven layers: the six blurs, then the tint. wmGlass.css gives each its blur and its band by position. */
 const LAYERS = [0, 1, 2, 3, 4, 5, 6] as const;
