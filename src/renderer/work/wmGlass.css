@@ -137,11 +137,11 @@
 
 /* ---- the lighter fallback: three blurs ---------------------------------------------------------------------------------------------------------------------- */
 /* The same look with half the layers (the cost is the blur: scripts/visual/wm-glass-frames.cjs measures it next to B2's and none). `wm-glass-lite` on the window root turns it on; nothing sets it, B2 is the default,
-   and there is no control for it. Blurs 1, 4 and 16 px (+ saturate 1.7) and the same tint; the 0.5, 2 and 8 px layers are not drawn. Stops, in px from the edge (+ is outside the bar): 1 px  +8 → +56,
-   4 px  −6 → +20, 16 px  −20 → −2 (the last is B2's own). */
+   and there is no control for it. Blurs 1, 4 and 16 px (+ saturate 1.7) and the same tint; the 0.5, 2 and 8 px layers are not drawn. Stops, in px from the edge (+ is outside the bar): 1 px  +10 → +44,
+   4 px  −6 → +18, 16 px  −20 → −2 (the last is B2's own). */
 :root .wm-glass-lite .wm-gl:is(:nth-child(1), :nth-child(3), :nth-child(5)) { display: none; }
-:root .wm-glass-lite .wm-gl:nth-child(2) { backdrop-filter: blur(1px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 8px), transparent calc(var(--wm-e) + 56px)); }
-:root .wm-glass-lite .wm-gl:nth-child(4) { backdrop-filter: blur(4px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 6px), transparent calc(var(--wm-e) + 20px)); }
+:root .wm-glass-lite .wm-gl:nth-child(2) { backdrop-filter: blur(1px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) + 10px), transparent calc(var(--wm-e) + 44px)); }
+:root .wm-glass-lite .wm-gl:nth-child(4) { backdrop-filter: blur(4px); mask-image: linear-gradient(var(--wm-to), #000 0, #000 calc(var(--wm-e) - 6px), transparent calc(var(--wm-e) + 18px)); }
 
 /* ---- where there is no glass ---------------------------------------------------------------------------------------------------------------------------------- */
 /* Reduced transparency (macOS "Reduce transparency"; Chromium 126 does not ship the query yet): no blur, the tint is the wash's page colour. */

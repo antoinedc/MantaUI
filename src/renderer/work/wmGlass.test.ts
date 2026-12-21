@@ -183,12 +183,12 @@ describe("the breadcrumb on glass is --tx2, separators included (--tx3 was 3.94:
 
 describe("the lighter fallback: three blurs, off unless the window root says so", () => {
   const LITE = ":root .wm-glass-lite";
-  it("hides the 0.5, 2 and 8 px layers and keeps 1 px (+8 → +56), 4 px (−6 → +20) and B2's own 16 px layer with saturate, over the same tint", () => {
+  it("hides the 0.5, 2 and 8 px layers and keeps 1 px (+10 → +44), 4 px (−6 → +18) and B2's own 16 px layer with saturate, over the same tint", () => {
     expect(decl(rule(`${LITE} .wm-gl:is(:nth-child(1), :nth-child(3), :nth-child(5))`), "display")).toBe("none");
     expect(decl(rule(`${LITE} .wm-gl:nth-child(2)`), "backdrop-filter")).toBe("blur(1px)");
-    expect(decl(rule(`${LITE} .wm-gl:nth-child(2)`), "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(8)}, transparent ${px(56)})`);
+    expect(decl(rule(`${LITE} .wm-gl:nth-child(2)`), "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(10)}, transparent ${px(44)})`);
     expect(decl(rule(`${LITE} .wm-gl:nth-child(4)`), "backdrop-filter")).toBe("blur(4px)");
-    expect(decl(rule(`${LITE} .wm-gl:nth-child(4)`), "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(-6)}, transparent ${px(20)})`);
+    expect(decl(rule(`${LITE} .wm-gl:nth-child(4)`), "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(-6)}, transparent ${px(18)})`);
     // the 16 px layer and the tint are not overridden: they are B2's
     expect(glassRules.filter((r) => r.selector.startsWith(LITE) && /nth-child\((6|7)\)/.test(r.selector))).toEqual([]);
   });

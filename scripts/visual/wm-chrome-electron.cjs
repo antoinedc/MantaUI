@@ -1186,7 +1186,7 @@ async function glassStructure(ctx, scheme) {
   })()`);
   const B2 = [["blur(0.5px)", 28, 56], ["blur(1px)", 14, 40], ["blur(2px)", 4, 26], ["blur(4px)", -4, 14], ["blur(8px)", -12, 4], ["blur(16px) saturate(1.7)", -20, -2]];
   // the lighter fallback draws 1, 4 and 16 px only (null: the layer is not drawn)
-  const LITE = [null, ["blur(1px)", 8, 56], null, ["blur(4px)", -6, 20], null, ["blur(16px) saturate(1.7)", -20, -2]];
+  const LITE = [null, ["blur(1px)", 10, 44], null, ["blur(4px)", -6, 18], null, ["blur(16px) saturate(1.7)", -20, -2]];
   for (const edge of ["top", "bottom"]) {
     const e = g[edge];
     check(`${scheme} glass ${edge}: seven layers, the glass is the ${edge === "top" ? "bar's" : "composer's"} height plus 56 px (${e.height} px for ${e.e} px), it takes no press, and it has no filter, fill or opacity of its own`, e.n === 7 && Math.abs(e.height - (e.e + 56)) <= 0.5 && e.pointer === "none" && e.bf === "none" && parseColor(e.bg)[3] === 0 && e.op === "1", JSON.stringify({ n: e.n, e: e.e, height: e.height }));
