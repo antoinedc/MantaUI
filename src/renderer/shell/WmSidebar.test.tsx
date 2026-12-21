@@ -31,9 +31,9 @@ describe("WmRail", () => {
     h = null;
   });
 
-  const open = async (page: RailPage = "home", overrides: Record<string, unknown> = {}, projectSlug: string | null = null, failedSchedules?: number) => {
+  const open = async (page: RailPage = "home", overrides: Record<string, unknown> = {}, projectSlug: string | null = null, unreadRoutines?: number) => {
     ({ api } = installMockApi({ workCounts: () => Promise.resolve(countsData()), workHome: () => Promise.resolve(homeData()), agentsList: () => Promise.resolve([{ slug: "manta", name: "Manta", role: "lead", description: "", isolation: "none", model: null, color: null, builtIn: true }]), ...overrides }));
-    h = mount(<WmRail page={page} projectSlug={projectSlug} failedSchedules={failedSchedules} {...cb} />);
+    h = mount(<WmRail page={page} projectSlug={projectSlug} unreadRoutines={unreadRoutines} {...cb} />);
     await h.flush();
     await h.flush();
   };
@@ -82,11 +82,11 @@ describe("WmRail", () => {
   });
 
   describe("A1.5 every row does something", () => {
-    it("Home, Team, Schedules, Settings and + call their opener, Manta opens its conversation and each project its page", async () => {
+    it("Home, Team, Routines, Settings and + call their opener, Manta opens its conversation and each project its page", async () => {
       await open();
       await press(row(/^Home/));
       await press(row(/^Team/));
-      await press(row(/^Schedules/));
+      await press(row(/^Routines/));
       await press(row(/^Settings/));
       await press(q('[aria-label="New project"]')!);
       await press(row(/^Manta/));
@@ -104,7 +104,7 @@ describe("WmRail", () => {
       await open();
       const calls = () => Object.values(cb).reduce((n, f) => n + f.mock.calls.length, 0) + opens.manta.mock.calls.length;
       const buttons = qa("nav button");
-      expect(buttons.length).toBe(1 + 1 + 1 + 3 + 3); // Home, Manta, +, three projects, Team, Schedules, Settings
+      expect(buttons.length).toBe(1 + 1 + 1 + 3 + 3); // Home, Manta, +, three projects, Team, Routines, Settings
       for (const b of buttons) {
         const before = calls();
         await press(b);
@@ -127,25 +127,21 @@ describe("WmRail", () => {
       }
     });
 
-    it("a row for a screen that doesn't exist yet is not drawn: no Artifacts row, and no count on Schedules", async () => {
+    it("a row for a screen that doesn't exist yet is not drawn: no Artifacts row, and no count on Routines", async () => {
       await open();
       expect(row(/Artifacts/)).toBeUndefined();
-      expect(row(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
+      expect(row(/^Routines/).querySelector(".wm-cnt")).toBeNull();
     });
 
-    it("A8.2 Schedules carries one count, red: the failed runs nobody has picked up, absent at 0", async () => {
+    it("Routines carries one count, the unread runs, absent at 0", async () => {
       await open("home", {}, null, 3);
-      const badge = row(/^Schedules/).querySelector(".wm-cnt")!;
+      const badge = row(/^Routines/).querySelector(".wm-cnt")!;
       expect(badge.textContent).toBe("3");
-      expect(badge.classList.contains("wm-cnt-bad")).toBe(true);
-      expect(badge.getAttribute("aria-label")).toBe("3 failed runs nobody has picked up");
-      expect(row(/^Schedules/).querySelectorAll(".wm-cnt")).toHaveLength(1);
-      h!.unmount();
-      await open("home", {}, null, 1);
-      expect(row(/^Schedules/).querySelector(".wm-cnt")!.getAttribute("aria-label")).toBe("1 failed run nobody has picked up");
+      expect(badge.getAttribute("aria-label")).toBe("3 unread");
+      expect(row(/^Routines/).querySelectorAll(".wm-cnt")).toHaveLength(1);
       h!.unmount();
       await open("home", {}, null, 0);
-      expect(row(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
+      expect(row(/^Routines/).querySelector(".wm-cnt")).toBeNull();
     });
 
     it("a project row opens that project's page, by its slug", async () => {
@@ -167,7 +163,7 @@ describe("WmRail", () => {
 
   describe("what is selected", () => {
     it("marks the page that is open, and only that one", async () => {
-      for (const [page, label] of [["home", /^Home/], ["team", /^Team/], ["schedules", /^Schedules/], ["settings", /^Settings/]] as const) {
+      for (const [page, label] of [["home", /^Home/], ["team", /^Team/], ["schedules", /^Routines/], ["settings", /^Settings/]] as const) {
         await open(page);
         expect(qa("nav [aria-current]").map((b) => b.textContent)).toEqual([row(label).textContent]);
         h!.unmount();

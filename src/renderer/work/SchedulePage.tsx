@@ -39,7 +39,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
       <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
       <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="wm-schedule-crumbs">
         <button type="button" className="wm-link wm-crumb" onClick={onBack}>
-          Schedules
+          Routines
         </button>
         {name != null && (
           <>
@@ -57,7 +57,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
         {top(null)}
         <div className="wm-scroll">
           <div className="wm-page">
-            <ReadState loading={error == null} error={error} subject="this schedule" onRetry={() => void load()} />
+            <ReadState loading={error == null} error={error} subject="this routine" onRetry={() => void load()} />
           </div>
         </div>
       </div>

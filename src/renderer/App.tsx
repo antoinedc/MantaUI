@@ -346,7 +346,7 @@ function Shell() {
       page={railPage}
       onNavigate={onNavigate}
       projectSlug={wmProject.view?.slug ?? null}
-      failedSchedules={routinesSummary?.failedUnpicked ?? 0}
+      unreadRoutines={routinesSummary?.unread ?? 0}
       onHome={() => openWmPage({ page: "home" })}
       onOpenProject={(slug) => {
         useStore.setState({ activeDraftId: null });
@@ -359,7 +359,7 @@ function Shell() {
       onNewProject={openNewProject}
     />
   );
-  // One summary subscription for the rail's failed count and the Schedules pages (it also polls every 60 s).
+  // One summary subscription for the rail's unread count and the Routines pages (it also polls every 60 s).
   const { summary: routinesSummary, error: routinesError, reload: reloadRoutines } = useRoutinesSummary(60_000, apiGeneration);
   // A run named from outside (a notification, a chat card): its report page, the Schedules page of its schedule with the run selected. The back link goes to the page the person was on.
   const currentBackRef = useRef<() => PageBack | undefined>(() => undefined);

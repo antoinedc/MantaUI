@@ -90,8 +90,21 @@ const PAGE_SEEDS: ArtifactSeed[] = WM_PAGES
       createdAt: [ago(26 * 60), ago(2 * 60), ago(25)][i], seen: v !== "v3", superseded: v !== "v3", pageId: DEMO_PAGE_IDS[v], size: 4_000 }))
   : [];
 
+/**
+ * `?wmroutinerows`: two unread routine reports in Ready (Ronda's daily pulse, Envie's weekly disk audit): each row leads with its routine's name and keeps the report's title as the second line.
+ * The pulse names the run the Schedules demo (`&wmschedules`) has, so its title and Read open that run's page. Not asked for: no such rows, and no other demo state moves.
+ */
+const ROUTINE_ROWS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmroutinerows");
+const ROUTINE_SEEDS: ArtifactSeed[] = ROUTINE_ROWS
+  ? [
+      { ...ART({ id: "art_rt1", project: "ronda", kind: "report", title: "Pulse Dec 20: a 3-week-old signup built 2 sites", routineId: "rondapuls", routineName: "Daily Ronda pulse", runId: "pulse53", agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(31), seen: false, body: "1 signup, 32 edits by 2 workspaces." }), source: "routine" },
+      { ...ART({ id: "art_rt2", project: "envie", kind: "report", title: "Disk audit: root 95% full, opencode-v2.db +3 GB/week, three folders worth clearing", routineId: "weeklydisk", routineName: "Weekly disk audit: what Manta should garbage-collect", runId: "disk7", agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(48), seen: false, body: "Root is 95% full." }), source: "routine" },
+    ]
+  : [];
+
 const ARTIFACT_SEEDS: ArtifactSeed[] = [
   ...PAGE_SEEDS,
+  ...ROUTINE_SEEDS,
   ART({ id: "art_a1", project: "envie", kind: "text", title: "TestFlight “What to test” notes, build 0.9.14", preview: "What changed: Places now show “Closed” after Google's closing time…", itemId: "itm_212", number: 212, agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(17), seen: false,
     body: "What changed:\n• Places now show “Closed” after Google's closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”." }),
   ART({ id: "art_a2", project: "envie", kind: "file", title: "Instagram review templates", preview: "6 PNG · 2.4 MB", size: 2_400_000, agent: "product-designer", agentName: "Product designer", model: MODEL.astra, createdAt: ago(23 * 60 + 39), seen: false }),

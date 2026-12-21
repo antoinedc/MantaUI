@@ -19,8 +19,8 @@ export function pageBack(view: WmView, projectName: string, scheduleName?: strin
     case "agent":
       return { label: "Team", view };
     case "schedules":
-      return { label: "Schedules", view };
+      return { label: "Routines", view };
     case "schedule":
-      return view.run ? view.back : { label: scheduleName || "Schedule", view };
+      return view.run ? view.back : { label: scheduleName || "Routine", view };
   }
 }

@@ -33,6 +33,7 @@ import { checkLookbackDays } from "./checkupSummaries.mjs";
 import { artifactVerdict, isAlreadyOpen, isQuietWatchRun } from "./work/routineReports.mjs";
 import { failedUnpickedOf } from "./work/routineFailures.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
+import { BOX_ID } from "./knowledge/identity.mjs";
 import { deriveProjectName, slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { firstCronMatchAtOrAfter, validateCron as validateFollowupCron } from "./schedule.mjs";
 
@@ -460,6 +461,21 @@ export function resolveProjectName(projects, directory, home = homedir()) {
     }
   }
   return best;
+}
+
+/**
+ * The project NAME a folder shows under on the Routines page, from the box's project registry (the identity the tracker and the Work reads use): the folder's real path
+ * (a symlink resolves), a linked worktree is its repository's project. The read-only `lookup`: it registers nothing, so a folder the registry doesn't know is "none".
+ * The box's own pseudo-project (the home folder, Manta's own folders, e.g. an agent's home) is no project either. Not the tmux windows that happen to sit in a folder:
+ * agent task windows sit in every project's folder and made them all "manta-agents".
+ */
+export function registryProjectName(registry) {
+  return async (directory) => {
+    if (typeof directory !== "string" || !directory) return null;
+    const found = await registry?.lookup?.(directory);
+    if (!found || found.canonicalId === BOX_ID) return null;
+    return found.displayName || null;
+  };
 }
 
 /** What (if anything) a run's end notifies about, per the routine's policy (spec §6.3). */
@@ -953,6 +969,9 @@ export function createRoutinesEngine(deps) {
     // `projectFolderOf(directory)` → the usable folder of the project that owns `directory`, or null (none): the resolver a launch uses. Creating a routine or
     // moving it to another folder needs one (null dep: no check, the test worlds that don't care); a failure to tell is thrown.
     projectFolderOf = null,
+    // `projectNameOf(directory)` → the name of the project a folder shows under on the Routines page (`registryProjectName`: the project registry), or null (none: the
+    // test worlds that don't care, and a folder no project owns). Display only: where a chat window is placed still follows the tmux windows (`placeWindow`).
+    projectNameOf = null,
     // `itemIdOf({ directory, item })` → the id of the tracker item (`#n` or `itm_…`) in the project that owns `directory`, or null when there is none (null dep: no check)
     itemIdOf = null,
     jobsOf = async () => [],
@@ -1130,7 +1149,24 @@ export function createRoutinesEngine(deps) {
     store.runs.push(run);
     return run;
   }
-  const projectNameFor = (projs, routine) => resolveProjectName(projs, routine.directory, home);
+  // The project name of each folder, asked of the registry once per folder and BEFORE a store write (no I/O under the lock). A lookup that fails says "none" and is logged:
+  // a project label is never worth failing a list for.
+  async function projectNamesOf(routines) {
+    const names = new Map();
+    await Promise.all(
+      [...new Set(routines.map((r) => r.directory))].map(async (directory) => {
+        try {
+          names.set(directory, (await projectNameOf?.(directory)) ?? null);
+        } catch (e) {
+          log(`[routines] couldn't tell the project of ${directory}: ${e?.message ?? e}`);
+          names.set(directory, null);
+        }
+      }),
+    );
+    return names;
+  }
+  const projectNameFor = (names, routine) => names.get(routine.directory) ?? null;
+  const projectNameOfRoutine = async (routine) => projectNameFor(await projectNamesOf([routine]), routine);
 
   // ---- views -----------------------------------------------------------------
   async function followupRows(jobs, projs) {
@@ -1170,10 +1206,11 @@ export function createRoutinesEngine(deps) {
 
   async function summary() {
     const [store, projs, jobs] = await Promise.all([readStore(), projects(), followupJobs()]);
+    const names = await projectNamesOf(store.routines);
     const slots = await concurrency();
     const t = now();
     const wire = (r) => runWire(r, { memory: false });
-    const routines = [...store.routines].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((r) => routineWire(r, projectNameFor(projs, r)));
+    const routines = [...store.routines].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((r) => routineWire(r, projectNameFor(names, r)));
     const lastRuns = {};
     for (const r of store.routines) {
       let last = null;
@@ -1185,12 +1222,16 @@ export function createRoutinesEngine(deps) {
     const running = store.runs.filter((r) => r.status === "running").sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
     const waiting = store.runs.filter((r) => r.status === "queued").sort(byQueued);
     const orphaned = jobs
-      ? store.routines.filter((r) => r.destination?.type === "session" && !jobs.find((j) => j.id === r.destination.followupId && !j.disabled)).map((r) => routineWire(r, projectNameFor(projs, r)))
+      ? store.routines.filter((r) => r.destination?.type === "session" && !jobs.find((j) => j.id === r.destination.followupId && !j.disabled)).map((r) => routineWire(r, projectNameFor(names, r)))
       : [];
     const failed = failedUnpickedOf(store, t, { failurePickedUp, log });
+    const unreadBy = {};
+    for (const run of unread) unreadBy[run.routineId] ??= run.endedAt ?? 0;
     return {
       needsYou: needs.length,
       unread: unread.length,
+      // routineId → when its newest unread run ended (`unread` is newest first): the Routines page lists these routines first, however many unread runs there are (`findings` is cut at 20)
+      unreadBy,
       failedUnpicked: failed.total,
       failedUnpickedBy: failed.by,
       concurrency: slots,
@@ -1208,16 +1249,17 @@ export function createRoutinesEngine(deps) {
   }
 
   async function get(id, { beforeSeq, findingsOnly } = {}) {
-    const [store, projs] = await Promise.all([readStore(), projects()]);
+    const store = await readStore();
     const routine = store.routines.find((r) => r.id === id);
     if (!routine) throw bad("That routine no longer exists.", 404);
+    const names = await projectNamesOf([routine]);
     let runs = store.runs.filter((r) => r.routineId === id).sort((a, b) => b.seq - a.seq);
     if (findingsOnly) runs = runs.filter((r) => isFindingRun(r) && r.foldedInto == null);
     if (typeof beforeSeq === "number") runs = runs.filter((r) => r.seq < beforeSeq);
     const all = store.runs.filter((r) => r.routineId === id && r.startedAt != null);
     const tokens = all.map((r) => r.tokens).filter((n) => typeof n === "number");
     return {
-      routine: routineWire(routine, projectNameFor(projs, routine)),
+      routine: routineWire(routine, projectNameFor(names, routine)),
       memory: await readMemory(id),
       runs: runs.slice(0, DETAIL_PAGE).map((r) => runWire(r, { memory: false })),
       hasMore: runs.length > DETAIL_PAGE,
@@ -1250,7 +1292,7 @@ export function createRoutinesEngine(deps) {
   const justRead = (run) => ({ id: run.id, rev: run.artifactRev ?? 0 });
 
   async function runGet(runId) {
-    const projs = await projects();
+    const names = await projectNamesOf((await readStore()).routines);
     const read = [];
     return txn(async (store, touch) => {
       const { run, routine } = findRun(store, runId);
@@ -1264,7 +1306,7 @@ export function createRoutinesEngine(deps) {
       const at = siblings.findIndex((r) => r.id === runId);
       return {
         run: runWire(run),
-        routine: routineWire(routine, projectNameFor(projs, routine)),
+        routine: routineWire(routine, projectNameFor(names, routine)),
         prevRunId: at > 0 ? siblings[at - 1].id : null,
         nextRunId: at >= 0 && at < siblings.length - 1 ? siblings[at + 1].id : null,
       };
@@ -1421,6 +1463,17 @@ export function createRoutinesEngine(deps) {
     return [...out];
   }
 
+  /** The name of each routine asked for, by id; an id no routine has is left out. Read-only (the shared parse); throws when the store can't be read. */
+  async function routineNames(ids) {
+    const want = new Set(ids);
+    const out = {};
+    if (!want.size) return out;
+    // the routines of the shared parse as they are: `readStore` would also normalize every run of the history, and this is asked on each Ready read
+    const store = loadShared ? await loadShared() : await loadStore();
+    for (const r of Array.isArray(store?.routines) ? store.routines : []) if (want.has(r.id) && typeof r.name === "string" && r.name) out[r.id] = r.name;
+    return out;
+  }
+
   // ---- CRUD ------------------------------------------------------------------
   /** A routine's agent: null (none) or the slug of a valid specialist; anything else is a sentence. */
   async function checkAgent(value) {
@@ -1500,7 +1553,6 @@ export function createRoutinesEngine(deps) {
     if (checkFolder) await requireProjectFolder(fields.directory);
     const agent = noAgent || input?.agent === undefined ? null : await checkAgent(input.agent);
     const itemId = input?.item ? await resolveItem(fields.directory, input.item) : null;
-    const projs = await projects();
     const routine = await txn(async (store, touch) => {
       let id = newId(4);
       while (store.routines.some((r) => r.id === id)) id = newId(4);
@@ -1535,7 +1587,7 @@ export function createRoutinesEngine(deps) {
       touch({ routineId: id });
       return clone(r);
     });
-    return routineWire(routine, projectNameFor(projs, routine));
+    return routineWire(routine, await projectNameOfRoutine(routine));
   }
 
   /** On a refresh routine the editor may switch it on or off and move its time: nothing else. */
@@ -1563,7 +1615,6 @@ export function createRoutinesEngine(deps) {
       const current = (await readStore()).routines.find((x) => x.id === id);
       if (current) itemPatch = { itemId: patch.item ? await resolveItem(fields.directory ?? current.directory, patch.item) : null };
     }
-    const projs = await projects();
     const routine = await txn(async (store, touch) => {
       const r = store.routines.find((x) => x.id === id);
       if (!r) throw bad("That routine no longer exists.", 404);
@@ -1591,7 +1642,7 @@ export function createRoutinesEngine(deps) {
       touch({ routineId: id });
       return clone(r);
     });
-    return routineWire(routine, projectNameFor(projs, routine));
+    return routineWire(routine, await projectNameOfRoutine(routine));
   }
 
   /**
@@ -1687,7 +1738,7 @@ export function createRoutinesEngine(deps) {
     } catch (e) {
       throw bad(e.message);
     }
-    const projs = await projects();
+    const names = await projectNamesOf((await readStore()).routines.filter((r) => r.id === id));
     const out = await txn(async (store, touch) => {
       const routine = store.routines.find((r) => r.id === id);
       if (!routine) throw bad("That routine no longer exists.", 404);
@@ -1698,7 +1749,7 @@ export function createRoutinesEngine(deps) {
       if (queued) return { run: clone(queued), alreadyQueued: true };
       const t = now();
       const behind = [...new Set(store.runs.filter((r) => r.status === "running").map((r) => r.routineName))];
-      const run = makeRun(store, routine, trigger, t, { projectName: projectNameFor(projs, routine), queuedBehind: behind });
+      const run = makeRun(store, routine, trigger, t, { projectName: projectNameFor(names, routine), queuedBehind: behind });
       if (lookback !== null) run.windowDays = lookback;
       touch({ routineId: id, runId: run.id });
       return { run: clone(run), alreadyQueued: false };
@@ -1745,7 +1796,7 @@ export function createRoutinesEngine(deps) {
 
   // ---- tick / dispatch -------------------------------------------------------
   async function tick() {
-    const [projs, jobs] = await Promise.all([projects(), followupJobs()]);
+    const [names, jobs] = await Promise.all([readStore().then((store) => projectNamesOf(store.routines)), followupJobs()]);
     await txn(async (store, touch) => {
       const t = now();
       for (const r of store.routines) {
@@ -1778,7 +1829,7 @@ export function createRoutinesEngine(deps) {
         const { count, latest } = missedSlots(r.cron, r.nextRunAt, t);
         const alreadyWaiting = store.runs.some((x) => x.routineId === r.id && x.status === "queued");
         if (!alreadyWaiting) {
-          const projectName = projectNameFor(projs, r);
+          const projectName = projectNameFor(names, r);
           const behind = [...new Set(store.runs.filter((x) => x.status === "running").map((x) => x.routineName))];
           let run;
           if (late < CATCH_UP_GRACE_MS) {
@@ -3005,11 +3056,10 @@ export function createRoutinesEngine(deps) {
       throw bad("Wait for the current run to finish.", 409);
     }
     const [row] = await followupRows([job], await projects());
-    return { routine: routineWire(moved, resolveProjectName(projs, moved.directory, home)), followup: row };
+    return { routine: routineWire(moved, await projectNameOfRoutine(moved)), followup: row };
   }
 
   async function moveBack(id) {
-    const projs = await projects();
     const before = (await readStore()).routines.find((r) => r.id === id);
     if (!before) throw bad("That routine no longer exists.", 404);
     if (before.destination?.type !== "session") throw bad("This routine already runs in Routines.", 409);
@@ -3027,7 +3077,7 @@ export function createRoutinesEngine(deps) {
       return clone(r);
     });
     if (!routine) throw bad("That routine no longer exists.", 404);
-    return routineWire(routine, projectNameFor(projs, routine));
+    return routineWire(routine, await projectNameOfRoutine(routine));
   }
 
   return {
@@ -3039,6 +3089,7 @@ export function createRoutinesEngine(deps) {
     liveRunStarts,
     runFacts,
     runSessionIds,
+    routineNames,
     create,
     routinesWithoutProjectFolder,
     createInternal,
