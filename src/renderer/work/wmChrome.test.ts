@@ -58,18 +58,35 @@ const must = (rules: Rule[], selector: string, media: string | null = null): Rul
 };
 
 describe("B's colours: one wash, and nothing else paints", () => {
-  it("the window root carries the wash: a cyan glow and the sunk-to-canvas ramp over the canvas", () => {
+  it("the window root carries option C's wash: a cyan glow, a violet glow at the top right, and the side-to-page ramp over the page colour", () => {
     const root = must(chromeRules, ":root .wm-window");
-    expect(decl(root, "background-color")).toBe("var(--canvas)");
+    expect(decl(root, "background-color")).toBe("var(--wm-wash-page)");
     const image = decl(root, "background-image") ?? "";
-    expect(image).toMatch(/radial-gradient\(460px 280px at 440px -50px, color-mix\(in srgb, var\(--brand-2\) var\(--wm-glow\), transparent\), transparent 75%\)/);
-    expect(image).toMatch(/linear-gradient\(100deg, var\(--sunk\) 0, var\(--sunk\) 150px, var\(--canvas\) 560px\)/);
+    expect(image).toMatch(/radial-gradient\(640px 360px at 600px -90px, color-mix\(in srgb, var\(--brand-2\) var\(--wm-glow\), transparent\), transparent 75%\)/);
+    expect(image).toMatch(/radial-gradient\(560px 340px at 1040px -60px, color-mix\(in srgb, #8B7CF6 var\(--wm-glow-2\), transparent\), transparent 75%\)/);
+    expect(image).toMatch(/linear-gradient\(100deg, var\(--wm-wash-side\) 0, var\(--wm-wash-side\) 170px, var\(--wm-wash-page\) 700px\)/);
+    // the violet glow is the second layer, to the right of the cyan one
+    expect(image.indexOf("640px 360px at 600px")).toBeLessThan(image.indexOf("560px 340px at 1040px"));
     expect(decl(root, "background-repeat")).toBe("no-repeat");
   });
 
-  it("the glow is 14 % in light and 12 % in dark", () => {
-    expect(decl(must(chromeRules, ":root .wm-window"), "--wm-glow")).toBe("14%");
-    expect(decl(must(chromeRules, ':root[data-theme="dark"] .wm-window'), "--wm-glow")).toBe("12%");
+  it("the wash has its own colours: #E8F1F8 to #F7F6FC in light, #13212E to #0E0D19 in dark; --sunk and --canvas are not what it paints with", () => {
+    const light = must(chromeRules, ":root .wm-window");
+    expect(decl(light, "--wm-wash-side")).toBe("#E8F1F8");
+    expect(decl(light, "--wm-wash-page")).toBe("#F7F6FC");
+    const dark = must(chromeRules, ':root[data-theme="dark"] .wm-window');
+    expect(decl(dark, "--wm-wash-side")).toBe("#13212E");
+    expect(decl(dark, "--wm-wash-page")).toBe("#0E0D19");
+    expect(light.body).not.toMatch(/var\(--(sunk|canvas)\)/);
+  });
+
+  it("the cyan glow is 18 % in light and 24 % in dark, the violet one 12 % and 18 %", () => {
+    const light = must(chromeRules, ":root .wm-window");
+    const dark = must(chromeRules, ':root[data-theme="dark"] .wm-window');
+    expect(decl(light, "--wm-glow")).toBe("18%");
+    expect(decl(light, "--wm-glow-2")).toBe("12%");
+    expect(decl(dark, "--wm-glow")).toBe("24%");
+    expect(decl(dark, "--wm-glow-2")).toBe("18%");
   });
 
   it("the sidebar paints nothing: no fill and no border (the shell's old fill is gone)", () => {
