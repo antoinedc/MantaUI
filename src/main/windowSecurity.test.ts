@@ -164,6 +164,8 @@ describe("shouldAllowFrameNavigation", () => {
   it("only a DIRECT child of the app's own page navigates: a frame inside a frame, a top-level frame that claims to be a child, and a child of any other document are refused", () => {
     const nested = { url: "about:blank", parent: { url: PAGE, parent: { url: `${APP}?demo`, parent: null } } };
     expect(go({ frame: nested })).toBe(false);
+    const appInsideAnotherFrame = { url: "about:blank", parent: { url: `${APP}?demo`, parent: { url: "https://evil.example/shell.html", parent: null } } };
+    expect(go({ frame: appInsideAnotherFrame }), "the app's own address is not enough when the app is itself framed").toBe(false);
     expect(go({ frame: { url: "about:blank", parent: null } }), "no parent: a top frame is will-navigate's").toBe(false);
     expect(go({ frame: child("about:blank", "https://evil.example/app.html") })).toBe(false);
     expect(go({ frame: child("about:blank", `${BOX}/artifact-pages/${ID}`) }), "a page's own document is not the app").toBe(false);
