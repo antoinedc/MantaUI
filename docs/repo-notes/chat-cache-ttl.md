@@ -128,6 +128,7 @@ request and carried unchanged by the rest of the reply, whatever its fetches wou
 - `manta/lib/lead.ts` (lead brief, tracker notes, running work, the one-reply autonomy fallback): one decision per (session, reply); a failed ask
   reuses the session's last text byte-identical, else adds nothing for the whole reply (no retry in the middle of it); the next reply asks again.
   The `cache: false` rule and the brief's per-session cache are unchanged. `session.created` prefetches the brief so the first request has it; only a non-empty prefetched brief is kept (an empty one is asked again at the first request). A failed ask with no earlier brief to reuse is retried once (≤ 500 ms) within the first request of the reply, then held.
+- `manta/lib/toolScope.ts` (the tool list, the FIRST block of the cached prompt): the same reply key (`lib/replyKey.ts`, shared with `lead.ts`; nothing else is shared). An "ask again" answer holds for the reply; a failed ask reuses the session's last applied list (tracker #151). Details: `agents-handoff-and-tasks.md`.
 - `manta/lib/briefing.ts` (knowledge briefing): a failed fetch is retried once (≤ 500 ms) within the first request, then means "missed for this start" like a timeout; a compaction starts afresh.
 - When the turns can't be counted (an event with no messages) each request decides for itself, as before.
 
