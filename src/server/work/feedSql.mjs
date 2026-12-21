@@ -29,7 +29,7 @@ export const HISTORY_EVENT_KINDS = Object.freeze(["created", "handler-report", "
 const EV = "item_event e INDEXED BY item_event_feed";
 const EV_FROM = `${EV} JOIN item i ON i.id=e.item_id`;
 const evWhere = (kind, extra) => `e.project_slug=? AND e.kind='${kind}' AND e.at>=? AND e.at<=?${extra ? ` AND ${extra}` : ""}`;
-const RUN_COLS = "r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.auto_routed AS auto_routed, r.title AS run_title, r.status AS status, r.end_reason AS end_reason, i.number AS number, i.title AS item_title";
+const RUN_COLS = "r.job_id AS job_id, r.item_id AS item_id, r.kind AS run_kind, r.agent AS agent, r.agent_name AS agent_name, r.model AS model, r.auto_routed AS auto_routed, r.title AS run_title, r.status AS status, r.end_reason AS end_reason, r.started_at AS started_at, i.number AS number, i.title AS item_title";
 
 export const SQL = Object.freeze({
   // Now and Next
@@ -56,6 +56,12 @@ export const SQL = Object.freeze({
   failedNames: `SELECT r.item_id AS item_id, i.number AS number, i.title AS title FROM item_run r INDEXED BY item_run_ended LEFT JOIN item i ON i.id=r.item_id WHERE r.project_slug=? AND r.ended_at>=? AND r.ended_at<=? AND r.status='failed' ORDER BY r.ended_at DESC LIMIT ?`,
   // a failed run counts as "then passed" when a later run of the same item ended done (the status rule's "newer run": created after the failure ended)
   failedThenPassedCount: "SELECT COUNT(*) AS n FROM item_run f INDEXED BY item_run_ended WHERE f.project_slug=? AND f.ended_at>=? AND f.ended_at<=? AND f.status='failed' AND f.item_id IS NOT NULL AND EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=f.item_id AND n.created_at>f.ended_at AND n.status='done')",
+  // a failed run counts as "started again" when a later run of the same item is going or queued, or a row of the item waits to launch, and none ended done (the status
+  // rule's "picked up": the failure no longer stands, but nothing has passed yet). The same two probes as the status rule's `failed` statement (statusReads.mjs).
+  failedRetriedCount: `SELECT COUNT(*) AS n FROM item_run f INDEXED BY item_run_ended WHERE f.project_slug=? AND f.ended_at>=? AND f.ended_at<=? AND f.status='failed' AND f.item_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=f.item_id AND n.created_at>f.ended_at AND n.status='done')
+    AND (EXISTS (SELECT 1 FROM item_run n WHERE n.item_id=f.item_id AND n.created_at>f.ended_at AND n.status IN ('queued','running'))
+      OR EXISTS (SELECT 1 FROM dispatch d WHERE d.item_id=f.item_id AND d.state IN ('waiting','claimed')))`,
 
   // the task panel
   itemById: "SELECT * FROM item WHERE id=?",

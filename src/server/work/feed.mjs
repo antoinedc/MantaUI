@@ -40,6 +40,8 @@ const bad = (message) => new WorkError("invalid_input", message, 400);
 const parse = (s) => { try { return JSON.parse(s) ?? {}; } catch { return {}; } };
 const oneLine = (text, max) => { const t = String(text ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 /** An object without its undefined / null optional fields. */
+/** How long a failed run went, for a failure that says "ran out of time after 4 h": null unless both times are known and in order. */
+const durationOf = (startedAt, endedAt) => (startedAt != null && endedAt != null && endedAt >= startedAt ? endedAt - startedAt : null);
 const compact = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));
 /** A run's status as a person reads it: a lost run (the box lost its record) is shown as stopped. */
 const statusOf = (s) => (s === "done" || s === "failed" ? s : "stopped");
@@ -176,7 +178,10 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
       failed: n(SQL.failedCount, slug, since, t),
     };
     const counts = { ...Object.fromEntries(Object.entries(raw).filter(([, v]) => v > 0)) }; // a kind with nothing in it is absent
-    if (raw.failed > 0) { const passed = n(SQL.failedThenPassedCount, slug, since, t); if (passed > 0) counts.failedThenPassed = passed; }
+    if (raw.failed > 0) {
+      const passed = n(SQL.failedThenPassedCount, slug, since, t); if (passed > 0) counts.failedThenPassed = passed;
+      const again = n(SQL.failedRetriedCount, slug, since, t); if (again > 0) counts.failedRetried = again;
+    }
     const total = SOURCES.reduce((sum, s) => sum + n(countSql(s), ...s.params(slug, since, t)), 0) + (capabilityJobs ? capabilityJobs({ project: slug, from: since, until: t }).length : 0);
     if (total === 0) return null; // nothing since the last look: the row isn't drawn
     const largest = KIND_ORDER.filter((k) => raw[k] > 0).sort((a, b) => raw[b] - raw[a])[0] ?? null;
@@ -248,7 +253,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     created: (r) => ({ kind: "created", itemId: r.item_id, number: r.number, title: r.title }),
     closed: (r) => { const d = parse(r.data); return compact({ kind: "closed", itemId: r.item_id, number: r.number, title: r.title, status: d.state === "done" ? "done" : "stopped", text: d.reason ? oneLine(d.reason, TEXT_MAX) : null }); },
     runStarted: (r) => compact({ kind: "run-started", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, auto: autoOf(r) }),
-    runEnded: (r) => compact({ kind: "run-ended", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, auto: autoOf(r), status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }),
+    runEnded: (r) => compact({ kind: "run-ended", runKind: r.run_kind, jobId: r.job_id, itemId: r.item_id, number: r.number, title: r.item_title ?? r.run_title, agent: r.agent, agentName: r.agent_name, model: r.model, auto: autoOf(r), status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null, durationMs: r.status === "failed" ? durationOf(r.started_at, r.at) : null }),
     artifact: (r) => compact({ kind: "artifact", itemId: r.item_id, number: r.number, title: r.art_title, artifactId: r.key, agent: r.agent, agentName: r.agent_name, model: r.model }),
     request: (r) => ({ kind: "request", requestId: r.request_id, title: r.title }),
   };
@@ -318,7 +323,7 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     for (const r of runs) {
       const who = { agent: r.agent, agentName: r.agent_name, model: r.model, auto: autoOf(r) };
       if (r.started_at != null) history.push(compact({ at: r.started_at, kind: "run-started", ...who, text: oneLine(r.title, TEXT_MAX) }));
-      if (r.ended_at != null) history.push(compact({ at: r.ended_at, kind: "run-ended", ...who, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null }));
+      if (r.ended_at != null) history.push(compact({ at: r.ended_at, kind: "run-ended", ...who, status: statusOf(r.status), text: r.end_reason ? oneLine(r.end_reason, TEXT_MAX) : null, durationMs: r.status === "failed" ? durationOf(r.started_at, r.ended_at) : null }));
     }
     const shippedSeqs = new Set(events.filter((e) => e.kind === "shipped").map((e) => e.seq));
     for (const e of events) {
@@ -340,7 +345,9 @@ export function createWorkFeed({ handle, versionOf, artifacts = null, lastLooked
     if (ended) {
       const report = events.find((e) => e.kind === "handler-report" && e.at >= (ended.started_at ?? ended.created_at));
       const text = report?.data.note ?? ended.end_reason ?? null;
-      result = compact({ status: statusOf(ended.status), at: ended.ended_at, text: text ? oneLine(text, RESULT_TEXT_MAX) : null });
+      // a failure that has no report of its own: the run's end reason, raw, for the client to put in plain words (`workWords.failureReason`)
+      const reason = !report?.data.note && ended.status === "failed" && ended.end_reason ? { endReason: oneLine(ended.end_reason, TEXT_MAX), durationMs: durationOf(ended.started_at, ended.ended_at) } : {};
+      result = compact({ status: statusOf(ended.status), at: ended.ended_at, text: text ? oneLine(text, RESULT_TEXT_MAX) : null, ...reason });
     }
     return compact({
       item: compact({ id: row.id, number: row.number, title: row.title, state: row.state_category, priority: row.priority, held: held ? compact({ reason: held.reason, text: held.text ? oneLine(held.text, 300) : null, since: held.since }) : null }),
