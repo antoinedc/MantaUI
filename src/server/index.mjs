@@ -217,12 +217,10 @@ import {
   pageResponseHeaders,
   isValidSubdomain,
 } from "./servePage.mjs";
-import { sandboxedHtmlHeaders } from "./htmlHeaders.mjs";
 import {
-  WIDGET_CSP,
-  isValidWidgetId,
   registerWidget,
-  readWidget,
+  forgetSession as forgetWidgetsOfSession,
+  widgetView,
   startCleanupPoller as startWidgetCleanupPoller,
 } from "./widgets.mjs";
 import { publishPlanBundle } from "./planRender.mjs";
@@ -4011,6 +4009,8 @@ function pumpRest(raw) {
     if (evt.type === "session.deleted") agentsEngine.conversationDeleted(evt.properties?.sessionID).catch((e) => console.warn("[agents] couldn't move the chat record off a deleted conversation:", e?.message ?? e));
     // Shared knowledge: a deleted session's capture tracking is dropped (the adapted lifecycle event is the reliable signal).
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
+    // The chat snippets (widgets) of a deleted conversation go with it: they are kept as long as the conversation exists. Logged, never thrown.
+    if (evt.type === "session.deleted") forgetWidgetsOfSession(evt.properties?.sessionID).catch((e) => console.warn("[widgets] couldn't remove the snippets of a deleted conversation:", e?.message ?? e));
     try {
       observeLifecycleEvent(evt, raw);
     } catch (e) {
@@ -4689,20 +4689,7 @@ const handleRequest = async (req, res) => {
   // `document.location`, which would hand the model's HTML the user's box
   // credentials. See src/server/widgets.mjs.
   if (req.method === "GET" && path.startsWith("/widgets/")) {
-    const id = path.slice("/widgets/".length).replace(/\/+$/, "");
-    // Sub-paths (/widgets/a/b) → 404 JSON. isValidWidgetId concurrently guards
-    // the registry key and the filesystem traversal.
-    if (!id || id.includes("/") || !isValidWidgetId(id)) {
-      respondJson(res, 404, { error: "not found" });
-      return;
-    }
-    const result = await readWidget(id);
-    if (!result.ok) {
-      respondJson(res, 404, { error: `widget "${id}" not found` });
-      return;
-    }
-    res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP));
-    res.end(result.html);
+    await widgetView(res, path);
     return;
   }
 

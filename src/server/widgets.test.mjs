@@ -15,7 +15,11 @@ import {
   registerWidget,
   readWidget,
   createCleanupSweep,
+  forgetSession,
+  resolveExpiresAt,
+  widgetView,
 } from "./widgets.mjs";
+import { FRAME_SCRIPTS, HEIGHT_SCRIPT } from "./framedHtml.mjs";
 import { sandboxedHtmlHeaders } from "./htmlHeaders.mjs";
 import { pageResponseHeaders } from "./servePage.mjs";
 import { STATE_DIRNAME } from "../shared/paths.mjs";
@@ -236,4 +240,101 @@ test("widgetUrl builds the widget URL under the box's base URL", () => {
     widgetUrl("https://0123abc.boxes.mantaui.com", "a".repeat(64)),
     `https://0123abc.boxes.mantaui.com/widgets/${"a".repeat(64)}`,
   );
+});
+
+// ---------------------------------------------------------------------------
+// HTML artifacts step 2 — a chat snippet is kept as long as its conversation
+// ---------------------------------------------------------------------------
+
+test("a widget made in a conversation has no expiry; one made outside any conversation keeps the 24 h default; an explicit ttlHours is honoured", () => {
+  const NOW = 5_000_000;
+  assert.deepEqual(resolveExpiresAt(undefined, NOW, { inConversation: true }), { ok: true, expiresAt: null });
+  assert.deepEqual(resolveExpiresAt(null, NOW, { inConversation: true }), { ok: true, expiresAt: null });
+  assert.deepEqual(resolveExpiresAt(undefined, NOW), { ok: true, expiresAt: NOW + 24 * 3600 * 1000 });
+  assert.deepEqual(resolveExpiresAt(2, NOW, { inConversation: true }), { ok: true, expiresAt: NOW + 2 * 3600 * 1000 });
+  assert.equal(resolveExpiresAt(-1, NOW, { inConversation: true }).ok, false);
+});
+
+test("registerWidget: a snippet made in a conversation is stored without an expiry, so the sweep never takes it", async () => {
+  let saved = null;
+  const base = { baseUrl: "https://0123abc.boxes.mantaui.com", load: () => [], save: async (w) => { saved = w; } };
+  const inChat = await registerWidget({ html: "<html></html>", sessionId: "ses_a", messageId: "msg_1" }, base);
+  assert.equal(inChat.ok, true);
+  assert.equal(saved[0].expiresAt, null);
+  const loose = await registerWidget({ html: "<html></html>" }, base);
+  assert.equal(loose.ok, true);
+  assert.ok(saved[0].expiresAt > Date.now(), "outside any conversation: the old 24 h default");
+  // and the sweep leaves a never-expiring snippet alone, a day later or ten years later
+  const entry = { id: inChat.id, sessionId: "ses_a", expiresAt: null };
+  let kept = null;
+  const { sweep } = createCleanupSweep({ load: () => [entry], save: async (n) => { kept = n; }, now: () => new Date(Date.now() + 10 * 365 * 24 * 3600 * 1000) });
+  await sweep();
+  assert.equal(kept, null, "nothing expired: nothing is rewritten");
+  await cleanup(inChat.id);
+  await cleanup(loose.id);
+});
+
+test("forgetSession removes the widgets of a deleted conversation (entries and files) and no other", async () => {
+  const mine = await registerWidget({ html: "<html>mine</html>", sessionId: "ses_gone" }, { baseUrl: "https://x.test", load: () => [], save: async () => {} });
+  const theirs = await registerWidget({ html: "<html>theirs</html>", sessionId: "ses_stays" }, { baseUrl: "https://x.test", load: () => [], save: async () => {} });
+  const registry = [{ id: mine.id, sessionId: "ses_gone", expiresAt: null }, { id: theirs.id, sessionId: "ses_stays", expiresAt: null }, { id: "c".repeat(64), sessionId: null, expiresAt: 1 }];
+  let saved = null;
+  const n = await forgetSession("ses_gone", { load: () => registry, save: async (next) => { saved = next; } });
+  assert.equal(n, 1);
+  assert.deepEqual(saved.map((w) => w.id), [theirs.id, "c".repeat(64)]);
+  assert.equal((await readWidget(mine.id, { load: () => [], save: async () => {} })).ok, false, "the file went");
+  assert.equal((await readWidget(theirs.id)).ok, true, "another conversation's snippet stays");
+  assert.equal(await forgetSession("", { load: () => registry, save: async () => { throw new Error("no write"); } }), 0);
+  assert.equal(await forgetSession("ses_none", { load: () => registry, save: async () => { throw new Error("no write"); } }), 0);
+  await cleanup(theirs.id);
+});
+
+const answer = () => {
+  const res = { status: null, headers: null, body: null, writeHead(s, h) { res.status = s; res.headers = h; }, end(b) { res.body = b; } };
+  return res;
+};
+
+test("GET /widgets/<id> serves the model's document with the link and height scripts before </body>, under the widget CSP", async () => {
+  const id = genWidgetId();
+  const res = answer();
+  await widgetView(res, `/widgets/${id}`, { read: async () => ({ ok: true, html: Buffer.from("<html><body><p>chart</p></body></html>") }) });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers["Content-Security-Policy"], WIDGET_CSP);
+  assert.equal(res.body, `<html><body><p>chart</p>${FRAME_SCRIPTS}</body></html>`);
+  for (const bad of ["/widgets/", "/widgets/short", `/widgets/${id}/x`, "/widgets/../etc"]) {
+    const r = answer();
+    await widgetView(r, bad, { read: async () => { throw new Error("not read"); } });
+    assert.equal(r.status, 404, bad);
+  }
+  const gone = answer();
+  await widgetView(gone, `/widgets/${id}`, { read: async () => ({ ok: false }) });
+  assert.equal(gone.status, 404);
+});
+
+test("the height script reports { height } once, again only when it changes, and says nothing when the document is not in a frame", () => {
+  const source = HEIGHT_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
+  // run the real source against a fake frame: the observers are captured so the test can fire them
+  const make = (framed, h) => {
+    const posted = [];
+    let observer = null;
+    const win = {
+      pageYOffset: 0,
+      addEventListener() {},
+      ResizeObserver: class { constructor(cb) { observer = cb; } observe() {} },
+    };
+    const doc = { documentElement: { getBoundingClientRect: () => ({ height: h.value }) }, body: { scrollHeight: 10, getBoundingClientRect: () => ({ top: 0 }) }, addEventListener() {} };
+    const parent = framed ? { postMessage: (m, to) => posted.push([m, to]) } : win;
+    const timers = [];
+    new Function("window", "document", "parent", "ResizeObserver", "setTimeout", source)(win, doc, parent, win.ResizeObserver, (f) => { timers.push(f); return timers.length; });
+    return { posted, fire: () => { observer?.(); while (timers.length) timers.shift()(); } };
+  };
+  const h = { value: 120.4 };
+  const framed = make(true, h);
+  assert.deepEqual(framed.posted, [[{ height: 121 }, "*"]], "told at once, rounded up");
+  framed.fire();
+  assert.equal(framed.posted.length, 1, "unchanged: nothing more is sent");
+  h.value = 480;
+  framed.fire();
+  assert.deepEqual(framed.posted.at(-1), [{ height: 480 }, "*"]);
+  assert.deepEqual(make(false, { value: 100 }).posted, [], "not in a frame: silent");
 });

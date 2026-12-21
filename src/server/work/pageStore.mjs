@@ -5,7 +5,7 @@
 //   - `GET /artifact-pages/<pageId>`: the 256-bit id is the secret (as for `/widgets/<id>`), and `Sec-Fetch-Dest` is defence in depth on top of it: a request that SAYS it is not for a frame (a browser tab says
 //     `document`) is refused (403) unless it carries a valid bearer; a request that says nothing is served, because a browser omits every `Sec-Fetch-*` header on an origin it doesn't consider trustworthy, and a
 //     Tailscale box is plain http on a non-loopback address. Served with the WIDGET CSP (sandbox without allow-same-origin, `connect-src 'none'`). The box token is never in the URL;
-//   - the served copy gets one small script appended that hands link clicks to the app (`{ open: url }`); the stored file and the shared copy are the agent's own;
+//   - the served copy gets two small scripts before `</body>` (`framedHtml.mjs`): link clicks go to the app (`{ open: url }`) and the document's height is reported (`{ height }`); the stored file and the shared copy are the agent's own;
 //   - the `data-feedback` / `data-feedback-ask` tags are read once, at store time, and kept on the artifact (pins are a later step; nothing draws them yet).
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { statePath } from "../../shared/paths.mjs";
 import { sandboxedHtmlHeaders } from "../htmlHeaders.mjs";
 import { WIDGET_CSP } from "../widgets.mjs";
+import { LINK_SCRIPT, withFrameScripts, withLinkScript } from "../framedHtml.mjs";
 
 export const PAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const PAGE_ROUTE_PREFIX = "/artifact-pages/";
@@ -26,18 +27,8 @@ export const genPageId = () => randomBytes(32).toString("hex");
 export const isValidPageId = (id) => typeof id === "string" && /^[0-9a-f]{64}$/.test(id);
 export const pageRoute = (pageId) => `${PAGE_ROUTE_PREFIX}${pageId}`;
 
-// ---- the in-page script ---------------------------------------------------------------------------------------------------------------------------------
-// A click on a link (or a middle click) is handed to the app as `{ open: <absolute url> }` and does not navigate the frame; a `#fragment` link keeps working in the page.
-// The app decides what to do with it (http and https only, to the system browser). The frame can also not navigate by itself on the desktop (`will-frame-navigate`).
-export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeType===1){if(e.localName==="a"&&e.hasAttribute("href"))return e;e=e.parentNode}return null}function c(e){var l=a(e.target);if(!l)return;var h=l.getAttribute("href");if(h.charAt(0)==="#")return;e.preventDefault();var u;try{u=new URL(h,document.baseURI).href}catch(x){return}parent.postMessage({open:u},"*")}document.addEventListener("click",c,true);document.addEventListener("auxclick",c,true)})();</script>`;
-
-/** The page as the frame gets it: the stored document with the link script before its last `</body>` (at the end when it has none). */
-export function withLinkScript(html) {
-  const text = Buffer.isBuffer(html) ? html.toString("utf8") : String(html);
-  let at = -1;
-  for (const m of text.matchAll(/<\/body\s*>/gi)) at = m.index;
-  return at < 0 ? text + LINK_SCRIPT : text.slice(0, at) + LINK_SCRIPT + text.slice(at);
-}
+// ---- the in-page scripts (framedHtml.mjs): the link hand-off and the height report. Re-exported: this is where the link script was first made.
+export { LINK_SCRIPT, withLinkScript };
 
 // ---- the feedback tags ------------------------------------------------------------------------------------------------------------------------------------
 const TAG = /<[a-zA-Z][^\s/>]*(?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/g;
@@ -143,6 +134,6 @@ export function createPageView({ store, isAuthorized }) {
     catch (e) { console.warn("[artifact-pages] couldn't read a page:", e?.code ?? e?.message ?? e); return json(res, 500, { error: "couldn't read the page" }); }
     if (!html) return json(res, 404, { error: "not found" });
     res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP));
-    res.end(withLinkScript(html));
+    res.end(withFrameScripts(html));
   };
 }

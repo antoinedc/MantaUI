@@ -14,9 +14,12 @@
 // chars). It is both the registry key and the path-traversal guard before any
 // filesystem touch, mirroring servePage's isValidSubdomain.
 //
-// Widgets expire after a configurable TTL (default 24h); a cleanup sweep
-// removes expired entries every 5 minutes (the same startPoller shape the
-// neighbouring stores use).
+// A widget is a chat snippet, kept as long as its conversation exists (HTML
+// artifacts step 2): it has no expiry when it was made in a conversation, and
+// goes when that conversation is deleted (`forgetSession`). A caller's own
+// `ttlHours` is still honoured, and a widget made outside any conversation keeps
+// the old 24 h default. A cleanup sweep removes expired entries every 5 minutes
+// (the same startPoller shape the neighbouring stores use).
 
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -25,6 +28,8 @@ import { join, dirname } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
+import { sandboxedHtmlHeaders } from "./htmlHeaders.mjs";
+import { withFrameScripts } from "./framedHtml.mjs";
 
 const STORE_PATH = statePath("widgets.json");
 const WIDGETS_DIR = statePath("widgets");
@@ -104,13 +109,14 @@ export function saveWidgets(widgets, path = STORE_PATH) {
 
 // Resolve the registry's `expiresAt` from the caller-provided `ttlHours`,
 // mirroring servePage's resolveExpiresAt:
-//   - undefined/null → DEFAULT_TTL_HOURS from `now`
+//   - undefined/null → null (kept with its conversation) when the widget was made
+//                      in one (`inConversation`), else DEFAULT_TTL_HOURS from `now`
 //   - 0              → null (never expires; sweep filter skips falsy)
 //   - any other number → now + ttlHours * 3600 * 1000
 //   - non-number / negative / non-finite → {ok:false, error}
-export function resolveExpiresAt(ttlHours, now = Date.now()) {
+export function resolveExpiresAt(ttlHours, now = Date.now(), { inConversation = false } = {}) {
   if (ttlHours === undefined || ttlHours === null) {
-    return { ok: true, expiresAt: now + DEFAULT_TTL_HOURS * 3600 * 1000 };
+    return { ok: true, expiresAt: inConversation ? null : now + DEFAULT_TTL_HOURS * 3600 * 1000 };
   }
   if (ttlHours === 0) {
     return { ok: true, expiresAt: null };
@@ -163,7 +169,7 @@ export async function registerWidget(
   }
 
   // Validate ttlHours before anything is written.
-  const ttlResult = resolveExpiresAt(ttlHours);
+  const ttlResult = resolveExpiresAt(ttlHours, Date.now(), { inConversation: typeof sessionId === "string" && sessionId !== "" });
   if (!ttlResult.ok) {
     return { ok: false, error: ttlResult.error };
   }
@@ -235,6 +241,49 @@ export async function readWidget(id, { load = loadWidgets, save = saveWidgets } 
   } catch {
     return { ok: false };
   }
+}
+
+// ---------------------------------------------------------------------------
+// The route — GET /widgets/<id>
+// ---------------------------------------------------------------------------
+
+const jsonAnswer = (res, status, body) => {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+};
+
+/**
+ * `GET /widgets/<id>` (public: the frame can't send a header; the 256-bit id is the secret). The document is the model's own with the box's two small scripts
+ * before `</body>` (the link hand-off and the height report, `framedHtml.mjs`), under the widget CSP. A sub-path, a malformed id or a widget that isn't there is a 404.
+ */
+export async function widgetView(res, pathname, { read = readWidget } = {}) {
+  const id = pathname.slice("/widgets/".length).replace(/\/+$/, "");
+  // Sub-paths (/widgets/a/b) → 404 JSON. isValidWidgetId concurrently guards the registry key and the filesystem traversal.
+  if (!id || id.includes("/") || !isValidWidgetId(id)) return jsonAnswer(res, 404, { error: "not found" });
+  const result = await read(id);
+  if (!result.ok) return jsonAnswer(res, 404, { error: `widget "${id}" not found` });
+  res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP));
+  res.end(withFrameScripts(result.html));
+}
+
+// ---------------------------------------------------------------------------
+// A deleted conversation takes its snippets with it
+// ---------------------------------------------------------------------------
+
+/**
+ * The widgets made in this conversation go: their registry entries and their files. Called when opencode says the session was deleted. A conversation
+ * the box never heard about being deleted (the box was off) keeps its snippets: they are a few KB each. Returns how many went.
+ */
+export async function forgetSession(sessionId, { load = loadWidgets, save = saveWidgets } = {}) {
+  if (typeof sessionId !== "string" || sessionId === "") return 0;
+  const widgets = load();
+  const gone = widgets.filter((w) => w.sessionId === sessionId);
+  if (gone.length === 0) return 0;
+  for (const entry of gone) {
+    if (isValidWidgetId(entry.id)) await rm(resolveWidgetDir(entry.id), { recursive: true, force: true });
+  }
+  await save(widgets.filter((w) => w.sessionId !== sessionId));
+  return gone.length;
 }
 
 // ---------------------------------------------------------------------------

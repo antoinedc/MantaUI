@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FRAME_SCRIPTS } from "../framedHtml.mjs";
 import { PAGE_ROUTE_PREFIX, LINK_SCRIPT, createPageStore, createPageView, feedbackSpots, genPageId, isValidPageId, withLinkScript } from "./pageStore.mjs";
 import { WIDGET_CSP } from "../widgets.mjs";
 import { isExemptPath } from "../auth.mjs";
@@ -67,7 +68,7 @@ test("a request with NO Sec-Fetch-Dest at all is served with the widget CSP: the
     assert.equal(out.headers["Content-Security-Policy"], WIDGET_CSP);
     assert.equal(out.headers["Cache-Control"], "no-store");
     assert.match(out.body, /<p>mine<\/p>/);
-    assert.ok(out.body.includes(LINK_SCRIPT));
+    assert.ok(out.body.includes(FRAME_SCRIPTS), "the link script and the height script");
     // the id is still the whole secret: a page that isn't there, or an id that isn't one, is a 404 and nothing else
     assert.equal((await exchange(view, genPageId(), { headers: {} })).status, 404);
     for (const bad of ["short", "../../etc/passwd", `${id}/x`, ""]) assert.equal((await exchange(view, bad, { headers: {} })).status, 404, bad);
@@ -115,14 +116,14 @@ test("a frame asking for a malformed id or a page that isn't there gets 404, and
   } finally { r.close(); }
 });
 
-test("the served copy carries the link script before </body> (end of file when there is none); the stored file is untouched", async () => {
+test("the served copy carries the link and height scripts before </body> (end of file when there is none); the stored file is untouched", async () => {
   const r = rig();
   try {
     const id = genPageId();
     const html = "<html><body><a href=\"https://example.com\">x</a></body></html>";
     await r.store.write(id, html);
     const out = await exchange(createPageView({ store: r.store, isAuthorized: () => false }), id, { headers: { "sec-fetch-dest": "iframe" } });
-    assert.equal(out.body, html.replace("</body>", `${LINK_SCRIPT}</body>`));
+    assert.equal(out.body, html.replace("</body>", `${FRAME_SCRIPTS}</body>`));
     assert.equal((await r.store.read(id)).toString("utf8"), html);
     assert.equal(withLinkScript("<p>no body tag</p>"), `<p>no body tag</p>${LINK_SCRIPT}`);
     assert.equal(withLinkScript("<BODY>a</BODY>b</body >").endsWith(`${LINK_SCRIPT}</body >`), true, "before the LAST closing tag");
