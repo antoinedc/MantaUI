@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify, createRealProjects, folderOf, inspectFolder, REAL_WINDOW_DAYS, SQL, workspaceFoldersOf } from "./realProjects.mjs";
 import { planOf } from "./queryPlan.mjs";
+import { BOX_ID, slugFor } from "../knowledge/identity.mjs";
 import { P, Q, T0, statusWorld } from "./statusWorld.mjs";
 
 const DAY = 86_400_000;
@@ -156,14 +157,16 @@ test("a not-real project stays on Home and in the counts while an unread Ready a
   assert.deepEqual(await home(), [P], "nothing waits any more: both go");
 });
 
+const BOX = slugFor(BOX_ID, "Box"); // the registry's slug for the Box pseudo-project (`box-26f8567f25`), never the bare id
+
 test("the Box pseudo-project is never listed on Home or in the counts, whatever waits in it; its unread Ready artifact and decision still count in the box's totals", async (t) => {
-  const w = statusWorld(t, { projects: [{ slug: P, name: "One" }, { slug: "box", name: "Box" }] });
-  w.projectList = [{ slug: P, name: "One", real: true }, { slug: "box", name: "Box", real: true }];
-  w.ready = { byProject: { box: 2 }, total: 2 };
-  w.askYou("box", 1);
-  w.versions.bump("box");
-  const failed = await w.ended("failed", { project: "box" });
-  w.versions.bump("box");
+  const w = statusWorld(t, { projects: [{ slug: P, name: "One" }, { slug: BOX, name: "Box" }] });
+  w.projectList = [{ slug: P, name: "One", real: true }, { slug: BOX, name: "Box", real: true }];
+  w.ready = { byProject: { [BOX]: 2 }, total: 2 };
+  w.askYou(BOX, 1);
+  w.versions.bump(BOX);
+  const failed = await w.ended("failed", { project: BOX });
+  w.versions.bump(BOX);
   assert.ok(failed.id);
   const home = await w.reads.home();
   assert.deepEqual(home.projects.map((p) => p.slug), [P], "no Box row on Home");

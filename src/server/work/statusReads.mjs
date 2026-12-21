@@ -6,7 +6,7 @@
 // counts are counted in SQL, from covering indexes (`item_run_strip`, `item_run_done`), so a cold read costs the same at ten times today's history (`statusTiming.test.mjs`). One snapshot answers both reads for the whole box. It is kept until
 // a write moves the box's version, the Needs-you counts change, the hour turns (the strip), a failure leaves its 24 hours, or a minute has passed (the project
 // list and names are read from the registry, which has no hint here).
-import { BOX_ID } from "../knowledge/identity.mjs";
+import { BOX_ID, slugFor } from "../knowledge/identity.mjs";
 import { statusOf } from "./statusRule.mjs";
 import { FAILED_WINDOW_MS as WINDOW_MS, STANDING_FAILURE } from "./failureRule.mjs";
 
@@ -56,6 +56,9 @@ const PROVIDER_WAIT = "plan";
 // a wait of another kind (the box refused for a reason that is neither): still a wait the sentence must say, or a blocked project would read "nothing is waiting"
 const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", other: "other" });
 
+// the registry's slug for the Box pseudo-project: `slugFor(canonicalId, name)` of its fixed identity (`box-26f8567f25`), not the bare canonical id
+const BOX_SLUG = slugFor(BOX_ID, "Box");
+
 /**
  * @param {object} deps
  * @param {{ all: Function, get: Function }} deps.handle the request store's `trackerHandle()`
@@ -81,7 +84,7 @@ export function createStatusReads({ handle, versions, needs, readyCounts, projec
     // a project the registry marks not real (`real: false`, realProjects.mjs) is left out of the rail and Home, unless something waits on the person in it:
     // a decision (needs), an unread Ready artifact, or a failure nobody picked up
     // The Box pseudo-project (Manta's own conversation; it has no folder) is never listed, whatever waits in it: its decisions and Ready artifacts stay in the box's totals below
-    const list = (await projects()).filter((p) => p.slug !== BOX_ID).filter((p) => p.real !== false || (needsNow.counts.byProject[p.slug] ?? 0) > 0 || (ready.byProject[p.slug] ?? 0) > 0 || (failed.get(p.slug)?.length ?? 0) > 0);
+    const list = (await projects()).filter((p) => p.slug !== BOX_SLUG).filter((p) => p.real !== false || (needsNow.counts.byProject[p.slug] ?? 0) > 0 || (ready.byProject[p.slug] ?? 0) > 0 || (failed.get(p.slug)?.length ?? 0) > 0);
     const doneSince = new Map(handle.all(SQL.doneSince, t - SINCE_LOOK_CAP_MS, t - DAY_MS, JSON.stringify(list.map((p) => p.slug))).map((r) => [r.project_slug, r.n]));
     const limits = by(handle.all(SQL.limits));
     const gates = by(handle.all(SQL.waits));

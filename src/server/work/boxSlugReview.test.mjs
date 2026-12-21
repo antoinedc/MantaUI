@@ -1,4 +1,4 @@
-// Reviewer reproduction for #207 (not product code): the registry's slug for the Box pseudo-project is `slugFor("box", "Box")`
+// #207 review reproduction, kept as a test: the registry's slug for the Box pseudo-project is `slugFor("box", "Box")`
 // (`box-26f8567f25` on every box), not the bare canonical id `box` the filter in statusReads.mjs compares against.
 import { test } from "node:test";
 import assert from "node:assert/strict";
