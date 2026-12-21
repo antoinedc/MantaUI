@@ -1,0 +1,224 @@
+// @vitest-environment jsdom
+//
+// The inline HTML component (HTML artifacts step 2; mockups transcript.html, report-funnel.html): a card with a header (title, meta, ⤢) over the locked frame; auto-height from the frame's own message, capped
+// (about 300 px in a chat, 330 in a report) with Show all / Show less in place; ⤢ opens it over the whole main section; a card that never hears from its frame says it didn't load. The lock itself is PageFrame's.
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
+import { resetExpandedPanels } from "./expandPanel";
+import { installDialogShim } from "./dialogShim";
+import { CAP, InlineHtml, SILENT_MS, bodyHeight, type InlineVariant } from "./InlineHtml";
+import { InlineHtmlPanel } from "./InlineHtmlPanel";
+import { closeInlineHtml, resetInlineHtml, useOpenInline } from "./inlineHtmlStore";
+
+beforeAll(() => installDialogShim());
+
+const SRC = `https://box.example/widgets/${"ab".repeat(32)}`;
+
+describe("bodyHeight", () => {
+  it("is the content's height, held to the cap until Show all", () => {
+    expect(bodyHeight(120, "chat", false)).toBe(120);
+    expect(bodyHeight(900, "chat", false)).toBe(CAP.chat);
+    expect(bodyHeight(900, "report", false)).toBe(CAP.report);
+    expect(bodyHeight(900, "chat", true)).toBe(900);
+  });
+});
+
+describe("InlineHtml", () => {
+  let h: Harness | null = null;
+  beforeEach(() => {
+    resetStore();
+    resetInlineHtml();
+    resetExpandedPanels();
+    installMockApi();
+  });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+    vi.useRealTimers();
+  });
+
+  const card = (over: Partial<Parameters<typeof InlineHtml>[0]> = {}) => (
+    <InlineHtml src={SRC} title="Invoices per week" variant="chat" without="message" start={{ width: 520, height: 240, aspectRatio: null }} {...over} />
+  );
+  const mountCard = async (over: Partial<Parameters<typeof InlineHtml>[0]> = {}) => {
+    h = mount(card(over));
+    await h.flush();
+  };
+  const frame = () => document.querySelector<HTMLIFrameElement>("iframe")!;
+  const body = () => document.querySelector<HTMLElement>('[data-testid="wm-inline-body"]')!;
+  const say = async (data: unknown, source: unknown = frame().contentWindow) => {
+    await act(async () => void window.dispatchEvent(new MessageEvent("message", { data, source: source as MessageEventSource })));
+    await h!.flush();
+  };
+  const button = (re: RegExp) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => re.test(`${b.textContent} ${b.getAttribute("aria-label") ?? ""}`));
+  const press = async (b: Element | undefined) => {
+    await act(async () => void (b as HTMLElement).click());
+    await h!.flush();
+  };
+
+  it("draws the title and meta in a header over a locked frame, and no 'sandboxed' or 'no network' words anywhere", async () => {
+    await mountCard({ meta: "numbers as of 09:02" });
+    expect(document.body.textContent).toContain("Invoices per week");
+    expect(document.body.textContent).toContain("numbers as of 09:02");
+    expect(document.body.textContent).not.toMatch(/sandbox|no network/i);
+    expect(frame().getAttribute("src")).toBe(SRC);
+    expect(frame().getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame().hasAttribute("srcdoc")).toBe(false);
+  });
+
+  it("keeps the agent's starting size until the frame says its height, then is the content's height", async () => {
+    await mountCard();
+    expect(body().style.aspectRatio).not.toBe("");
+    expect(body().style.height).toBe("");
+    await say({ height: 180 });
+    expect(body().style.height).toBe("180px");
+    expect(body().style.aspectRatio).toBe("");
+    await say({ height: 210 });
+    expect(body().style.height).toBe("210px");
+  });
+
+  it("ignores a height from any window but its frame's", async () => {
+    await mountCard();
+    await say({ height: 180 }, window);
+    await say({ height: 180 }, null);
+    expect(body().style.height).toBe("");
+  });
+
+  it.each<[InlineVariant, number]>([["chat", CAP.chat], ["report", CAP.report]])("caps a tall %s card at %i px with a Show all, whatever the page claims, and no Show all while it fits", async (variant, cap) => {
+    await mountCard({ variant });
+    await say({ height: cap - 10 });
+    expect(button(/show all/i)).toBeUndefined();
+    expect(body().style.height).toBe(`${cap - 10}px`);
+    await say({ height: 1e9 });
+    expect(body().style.height).toBe(`${cap}px`);
+    expect(button(/show all/i)).toBeDefined();
+    expect(document.querySelector("[data-folded]")).not.toBeNull();
+  });
+
+  it("Show all expands in place (the card takes the content's height, bounded), Show less folds it back", async () => {
+    await mountCard();
+    await say({ height: 900 });
+    expect(body().style.height).toBe("300px");
+    await press(button(/show all/i));
+    expect(body().style.height).toBe("900px");
+    expect(button(/show all/i)).toBeUndefined();
+    await press(button(/show less/i));
+    expect(body().style.height).toBe("300px");
+    expect(button(/show less/i)).toBeUndefined();
+    await press(button(/show all/i));
+    await say({ height: 1e9 });
+    expect(body().style.height).toBe("6000px");
+  });
+
+  it("a card that is drawn again (scrolled out of the transcript and back) comes back as it was: its fold and its last height", async () => {
+    await mountCard();
+    await say({ height: 900 });
+    await press(button(/show all/i));
+    h!.unmount();
+    h = mount(card());
+    await h.flush();
+    expect(body().style.height).toBe("900px");
+    expect(button(/show less/i)).toBeDefined();
+  });
+
+  it("⤢ opens the content over the main section (the store the viewer reads), never changing the card", async () => {
+    let seen: ReturnType<typeof useOpenInline> = null;
+    const Probe = () => {
+      seen = useOpenInline();
+      return null;
+    };
+    h = mount(
+      <>
+        {card({ meta: "numbers as of 09:02" })}
+        <Probe />
+      </>,
+    );
+    await h.flush();
+    await say({ height: 250 });
+    await press(button(/open over the page/i));
+    expect(seen).toEqual({ src: SRC, title: "Invoices per week", meta: "numbers as of 09:02" });
+    expect(body().style.height).toBe("250px");
+    act(() => closeInlineHtml());
+  });
+
+  it("a frame that loaded and never said a height didn't load: it says so, and what the card sits in is complete without it", async () => {
+    vi.useFakeTimers();
+    await mountCard({ without: "report", variant: "report" });
+    await act(async () => void frame().dispatchEvent(new Event("load")));
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => void vi.advanceTimersByTime(SILENT_MS + 10));
+    expect(document.querySelector('[role="alert"]')!.textContent).toBe("This didn’t load. The report is complete without it.");
+    expect(document.querySelector("iframe")).toBeNull();
+    // and a late word from the page puts it back
+  });
+
+  it("a frame that does say its height is never called failed", async () => {
+    vi.useFakeTimers();
+    await mountCard();
+    await act(async () => void frame().dispatchEvent(new Event("load")));
+    await say({ height: 200 });
+    await act(async () => void vi.advanceTimersByTime(SILENT_MS * 3));
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+describe("the over-the-page view (⤢)", () => {
+  let h: Harness | null = null;
+  beforeEach(() => {
+    resetStore();
+    resetInlineHtml();
+    resetExpandedPanels();
+    installMockApi();
+  });
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  const dialog = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="wm-inline-view"]')!;
+
+  it("opens over the whole main section with only × (no Expand / Collapse, never the side panel), holding the same locked frame; × closes it", async () => {
+    h = mount(<InlineHtmlPanel />);
+    await h.flush();
+    expect(dialog().open).toBe(false);
+    const { openInlineHtml } = await import("./inlineHtmlStore");
+    await act(async () => void openInlineHtml({ src: SRC, title: "Invoices per week", meta: "numbers as of 09:02" }));
+    await h.flush();
+    expect(dialog().open).toBe(true);
+    expect(dialog().hasAttribute("data-expanded")).toBe(true);
+    expect(dialog().querySelector('button[aria-label="Expand"]')).toBeNull();
+    expect(dialog().querySelector('button[aria-label="Collapse"]')).toBeNull();
+    const buttons = [...dialog().querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
+    expect(buttons).toEqual(["Close"]);
+    const f = dialog().querySelector("iframe")!;
+    expect(f.getAttribute("src")).toBe(SRC);
+    expect(f.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(dialog().textContent).toContain("Invoices per week");
+    expect(dialog().textContent).toContain("numbers as of 09:02");
+    await act(async () => void dialog().querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
+    await h.flush();
+    expect(dialog().open).toBe(false);
+  });
+
+  it("stays expanded even when the person had collapsed the page viewer (its memory is its own)", async () => {
+    const { useExpandedKind } = await import("./expandPanel");
+    let set: (on: boolean) => void = () => {};
+    const Probe = () => {
+      [, set] = useExpandedKind("wm-artifact-page", true);
+      return null;
+    };
+    h = mount(
+      <>
+        <Probe />
+        <InlineHtmlPanel />
+      </>,
+    );
+    await h.flush();
+    act(() => set(false));
+    const { openInlineHtml } = await import("./inlineHtmlStore");
+    await act(async () => void openInlineHtml({ src: SRC, title: "x" }));
+    await h.flush();
+    expect(dialog().hasAttribute("data-expanded")).toBe(true);
+  });
+});
