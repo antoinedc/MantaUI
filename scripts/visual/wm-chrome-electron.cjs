@@ -1450,7 +1450,8 @@ async function jumpBehindComposer(scheme) {
   await waitFor(ctx, `[...document.querySelectorAll(".manta-palette-overlay [role='option'], .manta-palette-overlay button")].some((e) => /round 4/.test(e.textContent || ""))`, "the search hit");
   ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
   ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
-  await sleep(2500);
+  // the smooth scroll across the conversation takes a while: wait until the scroller has held still for 800 ms
+  await ctx.js(`new Promise((ok) => { const s = document.querySelector("[data-chrome-scroll]"); let last = s.scrollTop, still = 0; const t = setInterval(() => { if (Math.abs(s.scrollTop - last) < 1) still += 100; else still = 0; last = s.scrollTop; if (still >= 800) { clearInterval(t); ok(); } }, 100); setTimeout(() => { clearInterval(t); ok(); }, 25000); })`);
   const g = await ctx.js(`(() => {
     const row = document.querySelector('[data-message-id="wg_u3"]');
     const bar = document.querySelector('[data-testid="wm-project-bar"]').getBoundingClientRect(), dock = document.querySelector(".wm-chat-dock").getBoundingClientRect();
