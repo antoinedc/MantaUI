@@ -525,6 +525,7 @@ describe("Overview", () => {
 
     it("a handed-over task's failed row offers Resume first; pressing it calls the box with the task and says it did", async () => {
       const workResume = vi.fn(() => Promise.resolve({ ok: true }));
+      useStore.setState({ appToasts: [] });
       await open({ workResume, workActivity: () => Promise.resolve({ rows: [failed({ text: "the run was cut off — opencode stopped before it finished", actions: ["resume", "run-again", "drop"] })], nextCursor: null }) });
       await showAll();
       const row = rows("earlier")[0];
