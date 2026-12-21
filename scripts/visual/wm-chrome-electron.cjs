@@ -937,7 +937,7 @@ async function oneBarOthers(scheme) {
   await tagConversation(ctx);
   const leadBar = await ctx.js(`document.querySelector("[data-chrome-bar]").textContent`);
   check(`${scheme} Manta's chat: Profile is in the header and there is no New conversation button`, /Profile/.test(leadBar) && !/New conversation/.test(leadBar), leadBar);
-  await ctx.js(`document.querySelector(".manta-session-menu-trigger").click(); true`);
+  await ctx.js(`document.querySelector("[data-chrome-bar] .manta-session-menu-trigger").click(); true`); // the visible header's (other conversations stay mounted, hidden)
   await waitFor(ctx, `document.querySelector('[role="menu"]')`, "Manta's … menu");
   await sleep(400);
   const leadItems = await ctx.js(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((e) => e.textContent.trim())`);
