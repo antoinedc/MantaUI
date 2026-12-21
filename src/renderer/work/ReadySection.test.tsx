@@ -270,6 +270,55 @@ describe("ReadySection", () => {
         expect(seenCalls()).toHaveLength(0);
       });
 
+      describe("the row leads with the routine's name; its title and Read are one action", () => {
+        const NAMED = { ...ROUTINE, routineName: "Weekly disk audit: what Manta should garbage-collect", title: "Disk audit: root 95% full, opencode-v2.db +3 GB/week" };
+        const lead = (id: string) => row(id).querySelector<HTMLElement>(".wm-atitle")!;
+
+        it("the routine's name is the title, the report's own title is the second line, and the meta line still says who and when", async () => {
+          await open(read([NAMED]));
+          expect(lead("art_routine").textContent).toBe("Weekly disk audit: what Manta should garbage-collect");
+          expect(row("art_routine").querySelector(".wm-asub")!.textContent).toBe("Disk audit: root 95% full, opencode-v2.db +3 GB/week");
+          expect(row("art_routine").querySelector(".wm-am")!.textContent).toMatch(/^Dev with .* today at /);
+          expect(row("art_routine").querySelector<HTMLElement>(".wm-adis")!.getAttribute("aria-label")).toBe("Dismiss Weekly disk audit: what Manta should garbage-collect");
+        });
+
+        it("pressing the title does what Read does: marks the row seen with the box, opens the run's page, opens no Context and reads no body", async () => {
+          await open(read([NAMED]));
+          await press(lead("art_routine"));
+          await settle();
+          expect(opened).toEqual([{ routineId: "rondapuls", runId: "pulse53" }]);
+          expect(seenCalls()).toEqual([[{ id: "art_routine" }]]);
+          expect(api.calls.artifactsGet ?? []).toHaveLength(0);
+          expect(document.querySelector("dialog[data-testid='wm-artifact-context']")?.hasAttribute("open") ?? false).toBe(false);
+          expect(lead("art_routine").classList.contains("unread")).toBe(false);
+        });
+
+        it("a title press the box won't take says why and leaves the row bold, like Read", async () => {
+          await open(read([NAMED]), { artifactsSeen: () => Promise.reject(new Error("no route to the box")) });
+          await press(lead("art_routine"));
+          await settle();
+          expect(opened).toEqual([]);
+          expect(row("art_routine").querySelector('[role="alert"]')!.textContent).toBe("no route to the box");
+          expect(lead("art_routine").classList.contains("unread")).toBe(true);
+        });
+
+        it("a row the box gave no routine name leads with the report's title and has no second line", async () => {
+          await open(read([ROUTINE]));
+          expect(lead("art_routine").textContent).toBe(ROUTINE.title);
+          expect(row("art_routine").querySelector(".wm-asub")).toBeNull();
+        });
+
+        it("a report row that names no run (a box before this) keeps its own title, as the button of its Context", async () => {
+          await open(read([{ ...NAMED, runId: undefined, routineId: undefined }]));
+          expect(lead("art_routine").textContent).toBe(NAMED.title);
+          expect(row("art_routine").querySelector(".wm-asub")).toBeNull();
+          await press(lead("art_routine"));
+          await settle();
+          expect(opened).toEqual([]);
+          expect(seenCalls()).toHaveLength(0);
+        });
+      });
+
       it("a report row that names no run (a box before this) still opens the panel", async () => {
         await open(read([{ ...ROUTINE, runId: undefined, routineId: undefined }]), { artifactsGet: () => Promise.resolve({ row: ROUTINE, body: "Body of the pulse.", context: null, availability: "available" }) });
         await press(primary("art_routine"));

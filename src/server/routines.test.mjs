@@ -391,6 +391,16 @@ async function runningRoutine(extra = {}, opts = {}) {
 // validation
 // ---------------------------------------------------------------------------
 
+test("routineNames: the name of each routine asked for; an id no routine has is left out", async () => {
+  const w = makeWorld();
+  const a = await w.make({ name: "Weekly disk audit: what Manta should garbage-collect" });
+  const b = await w.make({ name: "Other" });
+  assert.deepEqual(await w.engine.routineNames([a.id, "nope"]), { [a.id]: "Weekly disk audit: what Manta should garbage-collect" });
+  assert.deepEqual(await w.engine.routineNames([]), {});
+  await w.engine.update(a.id, { name: "Renamed" });
+  assert.deepEqual(await w.engine.routineNames([a.id, b.id]), { [a.id]: "Renamed", [b.id]: "Other" });
+});
+
 test("validation: name, prompt, icon, directory, enums", async () => {
   const w = makeWorld();
   const base = { name: "x", prompt: "y", directory: "/proj", cron: "0 9 * * *" };

@@ -27,6 +27,15 @@ export function artifactSub(row: Pick<ArtifactRow, "agent" | "agentName" | "crea
   return [who && model ? `${who} with ${model}` : who, whenText(row.createdAt, now)].filter(Boolean).join(" ");
 }
 
+/**
+ * What a row leads with, and its quieter second line. A routine's report (one that names its run: its title and Read both open that run's page) leads with the routine's name (the run's own date and time are in the row's meta line) and keeps the report's title as the
+ * second line; every other row leads with its title and has none. A routine report row the box gave no name for (an older box, a routine it no longer has) leads with the report's title, as before.
+ */
+export function rowWords(row: Pick<ArtifactRow, "source" | "title" | "routineName" | "runId" | "routineId">): { lead: string; sub: string | null } {
+  if (routineReportOf(row) && row.routineName && row.routineName !== row.title) return { lead: row.routineName, sub: row.title };
+  return { lead: row.title, sub: null };
+}
+
 const NOUN: Record<ArtifactRow["kind"], string> = { text: "The text", link: "This link", file: "This file", report: "The report", page: "The page" };
 
 /** A link or a file whose time is up: the sentence that says so, the same one its action would fail with. null for everything else (a text or report has no expiry). */

@@ -1421,6 +1421,15 @@ export function createRoutinesEngine(deps) {
     return [...out];
   }
 
+  /** The name of each routine asked for, by id; an id no routine has is left out. Read-only (the shared parse); throws when the store can't be read. */
+  async function routineNames(ids) {
+    const want = new Set(ids);
+    const out = {};
+    if (!want.size) return out;
+    for (const r of (await readStore()).routines) if (want.has(r.id) && typeof r.name === "string" && r.name) out[r.id] = r.name;
+    return out;
+  }
+
   // ---- CRUD ------------------------------------------------------------------
   /** A routine's agent: null (none) or the slug of a valid specialist; anything else is a sentence. */
   async function checkAgent(value) {
@@ -3039,6 +3048,7 @@ export function createRoutinesEngine(deps) {
     liveRunStarts,
     runFacts,
     runSessionIds,
+    routineNames,
     create,
     routinesWithoutProjectFolder,
     createInternal,
