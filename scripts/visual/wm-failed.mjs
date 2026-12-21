@@ -45,7 +45,7 @@ const SPECS = [
   { id: "rows", actions: openEnvie, region: '[data-testid="wm-activity"]' },
   { id: "panel-time-limit", actions: (p) => openPanel(p, 214), region: "dialog[data-testid='wm-task-panel']" },
   { id: "panel-lost-login", actions: (p) => openPanel(p, 215), region: "dialog[data-testid='wm-task-panel']" },
-  { id: "confirm", actions: openConfirm, region: "dialog.wm-confirm" },
+  { id: "confirm", actions: openConfirm, region: "dialog.wm-confirm[open]" },
 ];
 
 main("wm-failed", async () => {

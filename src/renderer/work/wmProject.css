@@ -175,13 +175,13 @@
 }
 .wm-b-still { cursor: default; }
 /* what the person can do about a failed task: under its reason, in the row's text column (Earlier rows) and in the task panel */
-.wm-row.has-fail .wm-rl { grid-row: 1 / span 2; }
+.wm-row.has-fail .wm-rl { grid-column: 2; grid-row: 1 / span 2; }
 .wm-fail { grid-column: 3 / 5; display: grid; gap: 6px; padding: 0 10px 8px; }
 .wm-fail-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .wm-fail .wm-err { margin: 0; }
-.wm-panel-fail { margin-top: 12px; display: grid; gap: 6px; }
+.wm-panel-fail { display: grid; gap: 8px; padding: 12px 20px 0; }
 .wm-panel-fail .wm-fail { grid-column: auto; padding: 0; }
-.wm-panel-fail-line { margin: 0; color: var(--tx2); font-size: 13px; }
+.wm-panel-fail-line { margin: 0; color: var(--tx1); font: 550 13px/1.4 var(--font-sans); }
 button.wm-b:hover { background: var(--hover); }
 button.wm-b:hover .wm-t { color: var(--accent); }
 .wm-b:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
