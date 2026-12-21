@@ -10,6 +10,7 @@ import {
   openPageLinkChecked,
   cropInFrame,
   capturePageCropChecked,
+  createPageCaptureHandler,
   CROP_LIMIT,
   PAGE_CAPTURE_SELECTOR,
   PAGE_FRAME_RECT_SCRIPT,
@@ -409,5 +410,44 @@ describe("the screenshot of a spot of a page (cropInFrame, capturePageCropChecke
     expect(PAGE_CAPTURE_SELECTOR).toBe('dialog[data-testid="wm-artifact-page"][open] iframe[data-page-capture]');
     expect(PAGE_FRAME_RECT_SCRIPT).toContain(JSON.stringify(PAGE_CAPTURE_SELECTOR));
     expect(PAGE_FRAME_RECT_SCRIPT).not.toMatch(/\$\{|\+\s*request/);
+  });
+});
+
+describe("createPageCaptureHandler (the IPC handler of the screenshot bridge)", () => {
+  const BOX = "https://box.example";
+  const APP = "file:///app/index.html";
+  const trust = () => ({ boxOrigin: BOX, appUrl: APP });
+  const appFrame = { url: APP, parent: null };
+  const pageFrame = { url: `${BOX}/artifact-pages/${"a".repeat(64)}`, parent: appFrame };
+  const setup = (frames: unknown[] = [pageFrame], rect: Rect | null = { x: 300, y: 100, width: 800, height: 600 }) => {
+    const mainFrame = { frames: frames as FrameInfo[], executeJavaScript: vi.fn(() => Promise.resolve(rect)) };
+    const capturePage = vi.fn((_r: Rect) => Promise.resolve({ isEmpty: () => false, toJPEG: () => new Uint8Array([7]) }));
+    const contents = { mainFrame, getZoomFactor: () => 1, capturePage };
+    return { contents, mainFrame, capturePage, handle: createPageCaptureHandler(contents, trust) };
+  };
+
+  it("takes a spot of the open page for the app's own page, cut to the frame's rectangle, asking the frame's place of the app's page by the fixed script", async () => {
+    const { handle, contents, mainFrame, capturePage } = setup();
+    await expect(handle({ sender: contents, senderFrame: mainFrame }, { x: -20, y: 10, width: 100, height: 50 })).resolves.toEqual({ jpeg: new Uint8Array([7]) });
+    expect(capturePage).toHaveBeenCalledExactlyOnceWith({ x: 300, y: 110, width: 80, height: 50 });
+    expect(mainFrame.executeJavaScript).toHaveBeenCalledExactlyOnceWith(PAGE_FRAME_RECT_SCRIPT);
+  });
+
+  it("refuses any other asker: another window's contents, a sub-frame (a page's own frame can't reach it, and must not be able to ask), nothing", async () => {
+    const { handle, contents, mainFrame, capturePage } = setup();
+    await expect(handle({ sender: {}, senderFrame: mainFrame }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow(/Refused: only the app's own page/);
+    await expect(handle({ sender: contents, senderFrame: pageFrame }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow(/Refused/);
+    await expect(handle({ sender: contents, senderFrame: null }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow(/Refused/);
+    expect(capturePage).not.toHaveBeenCalled();
+  });
+
+  it("takes nothing when no page frame of the box is there (a frame of another site, a widget under another parent, no frame), and says so", async () => {
+    for (const frames of [[], [{ url: "https://evil.example/artifact-pages/" + "a".repeat(64), parent: appFrame }], [{ url: `${BOX}/artifact-pages/${"a".repeat(64)}`, parent: { url: "https://other.example/", parent: null } }]]) {
+      const { handle, contents, mainFrame, capturePage } = setup(frames);
+      await expect(handle({ sender: contents, senderFrame: mainFrame }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow("There is no open page to take a screenshot of.");
+      expect(capturePage).not.toHaveBeenCalled();
+    }
+    const none = setup([pageFrame], null);
+    await expect(none.handle({ sender: none.contents, senderFrame: none.mainFrame }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow("There is no open page to take a screenshot of.");
   });
 });

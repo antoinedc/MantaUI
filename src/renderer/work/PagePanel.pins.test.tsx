@@ -136,6 +136,8 @@ describe("pinned feedback in the page panel", () => {
     });
   const byText = (scope: ParentNode, re: RegExp, sel = "button") => [...scope.querySelectorAll<HTMLElement>(sel)].find((b) => re.test(b.textContent ?? ""));
   const comment = () => byText(dialog().querySelector(".wm-pbar")!, /^Comment$/)!;
+  /** the note popover's recorder (the page's own composer has one too: only this one turned its shortcuts off) */
+  const editorVoice = () => voiceCalls.args.filter((a) => a.keybinds === false).at(-1)!;
   const notesBtn = () => dialog().querySelector<HTMLButtonElement>(".wm-pnotes-btn")!;
   const notesList = () => dialog().querySelector<HTMLDialogElement>("dialog.wm-pnotes")!;
   const editor = () => dialog().querySelector<HTMLDialogElement>("dialog.wm-pnote-pop");
@@ -214,7 +216,7 @@ describe("pinned feedback in the page panel", () => {
       const pop = editor()!;
       expect(pop.getAttribute("popover")).toBe("auto");
       expect(pop.getAttribute("aria-labelledby")).toBeTruthy();
-      expect(pop.querySelector(`#${CSS.escape(pop.getAttribute("aria-labelledby")!)}`)!.textContent).toBe("Marked spot · headline");
+      expect(document.getElementById(pop.getAttribute("aria-labelledby")!)!.textContent).toBe("Marked spot · headline");
       expect(pop.querySelector(".wm-pnote-ask")!.textContent).toBe("Product designer asks: Does this headline say what Envie does?");
       expect(pop.querySelector("textarea")!.getAttribute("aria-label")).toBe("Your note");
       expect(pop.querySelector('button[aria-label="hold to talk · tap to record"]'), "the voice-note button").toBeTruthy();
@@ -304,8 +306,9 @@ describe("pinned feedback in the page panel", () => {
     it("the recorder in the popover has no keyboard shortcuts of its own (the page's composer keeps them: one take, not two), and its stored voice notes go with the note", async () => {
       await commenting();
       await fromFrame(freePin());
-      const call = voiceCalls.args.at(-1)!;
+      const call = editorVoice();
       expect(call.keybinds).toBe(false);
+      expect(voiceCalls.args.some((a) => a.keybinds === undefined), "the page's own composer keeps the shortcuts").toBe(true);
       expect(call.sessionId).toBe("art_p3");
       await act(async () => void (call.onNote as (n: unknown) => void)({ id: "a".repeat(32), durationMs: 7000, transcript: "Make it warmer." }));
       expect(editor()!.querySelector(".wm-pn-vc")!.textContent).toBe("Voice note · 0:07");
@@ -318,7 +321,7 @@ describe("pinned feedback in the page panel", () => {
     it("a voice note alone is a note (its transcript is the words)", async () => {
       await commenting();
       await fromFrame(freePin());
-      await act(async () => void (voiceCalls.args.at(-1)!.onNote as (n: unknown) => void)({ id: "b".repeat(32), durationMs: 3000, transcript: "" }));
+      await act(async () => void (editorVoice().onNote as (n: unknown) => void)({ id: "b".repeat(32), durationMs: 3000, transcript: "" }));
       await press(byText(editor()!, /^Add note$/));
       expect(getPageNotes("lin_onboarding")[0].voices).toHaveLength(1);
     });
@@ -405,7 +408,7 @@ describe("pinned feedback in the page panel", () => {
     it("a voice note is sent as its transcript and an audio link on the box", async () => {
       await commenting();
       await fromFrame(freePin());
-      await act(async () => void (voiceCalls.args.at(-1)!.onNote as (n: unknown) => void)({ id: "c".repeat(32), durationMs: 7000, transcript: "Warmer." }));
+      await act(async () => void (editorVoice().onNote as (n: unknown) => void)({ id: "c".repeat(32), durationMs: 7000, transcript: "Warmer." }));
       await type(editor()!.querySelector("textarea")!, "Warmer, please.");
       await press(byText(editor()!, /^Add note$/));
       await press(sendBtn());

@@ -231,6 +231,29 @@ export async function capturePageCropChecked({ request, frameRect, capture, zoom
   return { jpeg: image.toJPEG(80) };
 }
 
+/** The parts of the main window's `WebContents` the capture handler uses (a test hands a stand-in). */
+export type PageCaptureContents = {
+  mainFrame: { frames: FrameInfo[]; executeJavaScript(code: string): Promise<unknown> };
+  getZoomFactor(): number;
+  capturePage(rect: Rect): Promise<CapturedImage>;
+};
+
+/**
+ * The IPC handler of the screenshot bridge. Only the app's own page may ask (the top frame of the main window: the preload exposes the bridge to no sub-frame, and a page can't reach it); a page frame of the box
+ * must really be there; where the page panel's frame is comes from the app's own page by a fixed script, never from the caller; what is taken is cut to that frame (`capturePageCropChecked`).
+ */
+export function createPageCaptureHandler(contents: PageCaptureContents, trust: () => FrameTrust) {
+  return (e: { sender: unknown; senderFrame: unknown }, request: unknown): Promise<{ jpeg: Uint8Array }> => {
+    if (e.sender !== contents || e.senderFrame !== contents.mainFrame) return Promise.reject(new Error("Refused: only the app's own page may take a screenshot of a page."));
+    return capturePageCropChecked({
+      request,
+      zoom: contents.getZoomFactor(),
+      frameRect: async () => (contents.mainFrame.frames.some((f) => isTrustedPageFrame(f, trust())) ? ((await contents.mainFrame.executeJavaScript(PAGE_FRAME_RECT_SCRIPT)) as Rect | null) : null),
+      capture: (rect) => contents.capturePage(rect),
+    });
+  };
+}
+
 // The parsed http/https policy lives in src/shared so the renderer applies the
 // very same one (terminal links); re-exported here for the main-process callers.
 export { externalUrlOrNull };

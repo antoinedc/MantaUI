@@ -470,7 +470,7 @@ const artifactsAll = async (input?: ArtifactsAllInput): Promise<ArtifactsAll> =>
 function pageOf(a: ArtifactSeed): ArtifactPage {
   const line = ARTIFACT_SEEDS.filter((x) => x.kind === "page" && x.title === a.title).sort((x, y) => x.createdAt - y.createdAt);
   const versions = line.map((x, i) => ({ id: x.id, version: i + 1, createdAt: x.createdAt })).reverse();
-  return { url: `${WM_PAGES}/artifact-pages/${a.pageId}`, lineage: `demo-${a.title.replace(/\W+/g, "-").toLowerCase()}`, version: versions.find((v) => v.id === a.id)?.version ?? 1, latestId: versions[0].id, versions, feedback: [{ id: "headline", ask: "Does this say what Envie does?" }] };
+  return { url: `${WM_PAGES}/artifact-pages/${a.pageId}`, lineage: `demo-${a.title.replace(/\W+/g, "-").toLowerCase()}`, version: versions.find((v) => v.id === a.id)?.version ?? 1, latestId: versions[0].id, versions, feedback: [{ id: "headline", ask: "Does this say what Envie does?" }, { id: "steps", ask: "Are these the right steps?" }] };
 }
 /** What the demo does with a page's Share and feedback: nothing leaves the page; the answers are the box's shapes. */
 const demoPageWrites: Pick<Api, "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback"> = {

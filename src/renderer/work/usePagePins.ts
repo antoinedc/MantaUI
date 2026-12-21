@@ -183,5 +183,5 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const groups: Groups = useMemo(() => noteGroups({ notes, spots, shown, latest, placement }), [notes, spots, shown, latest, placement]);
   const drafts = useMemo(() => notes.filter((n) => !n.sent), [notes]);
 
-  return { lineage, shown, latest, spots, notes, mode, toggle, groups, drafts, sentLine, edit, closeEdit, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent };
+  return { lineage, shown, latest, spots, notes, mode, toggle, groups, drafts, sentLine, edit, closeEdit, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered };
 }
