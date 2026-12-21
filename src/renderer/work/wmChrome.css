@@ -3,16 +3,22 @@
    Guides: customize-scrollbar-color-and-thickness, browser-ui-theming, scrollability-affordance-hints, adapt-scrollbar-to-contrast-preferences, state-aware-sticky-headers (modern-web-guidance). */
 
 /* ---- B's colours: one wash for the whole window ------------------------------------------------------------------------------------------------------------ */
-/* The sidebar, the update row, the top bar and the page paint nothing of their own, and there are no borders: this is the only fill. --sunk on the left eases into --canvas by about 560 px, and the
-   page's cyan glow sits over the left of the page (kept off the sidebar's text, where any cyan drops --tx3 under 4.5:1 in light). One static layer. */
+/* The sidebar, the update row, the top bar and the page paint nothing of their own, and there are no borders: this is the only fill. Option C ("Bold, tinted") of
+   docs/superpowers/specs/work-modes/chrome/gradient-options.html (branch wm-chrome-blend): a cyan glow and a violet glow over the top of the page, then the side colour easing into the page colour
+   (side to 170 px, page from 700 px). The wash has its own tokens, --wm-wash-side and --wm-wash-page, so --sunk and --canvas (the segmented tabs, chips and icon tiles use --sunk) don't move.
+   The cyan sits over the left of the page, off the sidebar's text, where any cyan drops --tx3 under 4.5:1 in light. One static layer. */
 :root .wm-window {
-  --wm-glow: 14%;
-  background-color: var(--canvas);
-  background-image: radial-gradient(460px 280px at 440px -50px, color-mix(in srgb, var(--brand-2) var(--wm-glow), transparent), transparent 75%),
-    linear-gradient(100deg, var(--sunk) 0, var(--sunk) 150px, var(--canvas) 560px);
+  --wm-wash-side: #E8F1F8;
+  --wm-wash-page: #F7F6FC;
+  --wm-glow: 18%;
+  --wm-glow-2: 12%;
+  background-color: var(--wm-wash-page);
+  background-image: radial-gradient(640px 360px at 600px -90px, color-mix(in srgb, var(--brand-2) var(--wm-glow), transparent), transparent 75%),
+    radial-gradient(560px 340px at 1040px -60px, color-mix(in srgb, #8B7CF6 var(--wm-glow-2), transparent), transparent 75%),
+    linear-gradient(100deg, var(--wm-wash-side) 0, var(--wm-wash-side) 170px, var(--wm-wash-page) 700px);
   background-repeat: no-repeat;
 }
-:root[data-theme="dark"] .wm-window { --wm-glow: 12%; }
+:root[data-theme="dark"] .wm-window { --wm-wash-side: #13212E; --wm-wash-page: #0E0D19; --wm-glow: 24%; --wm-glow-2: 18%; }
 :root [data-testid="sidebar"] { background: none; border-width: 0; }
 /* the conversation is a page too: its own fill would hide the wash */
 :root .manta-chat-panel { background: none; }
