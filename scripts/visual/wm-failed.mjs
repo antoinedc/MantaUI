@@ -24,7 +24,7 @@ const openEnvie = async (page) => {
   await page.waitForSelector('[data-testid="wm-project-card"][data-slug="envie"]', { state: "visible", timeout: 30_000 });
   await page.locator('[data-testid="wm-project-card"][data-slug="envie"]').click();
   await page.waitForSelector('[data-testid="wm-activity"]', { state: "visible" });
-  await page.locator('[data-testid="wm-earlier"] button').click();
+  await page.locator('[data-testid="wm-earlier"] button.wm-btn').click();
   await page.waitForSelector(ROW(214), { state: "visible" });
   await page.mouse.move(0, 0);
 };
