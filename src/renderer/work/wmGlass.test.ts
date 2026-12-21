@@ -36,7 +36,7 @@ describe("the glass: six stacked blur layers and a tint, B2's stops", () => {
     expect(decl(tint, "mask-image")).toBe(`linear-gradient(var(--wm-to), #000 0, #000 ${px(-4)}, transparent ${px(6)})`);
     expect(decl(rule(":root .wm-window"), "--wm-glass-tint")).toBe("0.38");
     expect(decl(rule(':root[data-theme="dark"] .wm-window'), "--wm-glass-tint")).toBe("0.42");
-    expect(glassRules.filter((r) => /nth-child\(\d+\)/.test(r.selector))).toHaveLength(7);
+    expect(glassRules.filter((r) => r.media === null && /nth-child\(\d+\)/.test(r.selector))).toHaveLength(7);
   });
 
   it("the glass is as tall as the bar (or the dock) plus the widest band, 56 px, and the bottom one is the top one mirrored", () => {
@@ -175,7 +175,7 @@ describe("high contrast and forced colours: a solid bar and a line, no glass", (
   const MEDIA = "@media (prefers-contrast: more), (forced-colors: active)";
   it("the glass is not drawn, the bars take a solid fill and a line under them, the dock a line over it", () => {
     expect(decl(rule(":root .wm-glass", MEDIA), "display")).toBe("none");
-    const bars = rule(":root :is(.wm-screen > .wm-top, .wm-top-project[data-overlay], .wm-chat-top:has(> .manta-session-header))", MEDIA);
+    const bars = rule(":root :is(.wm-screen > .wm-top, .wm-top-project[data-overlay], .wm-chat-top:not([data-under-bar] .wm-chat-top))", MEDIA);
     expect(decl(bars, "background")).toBe("var(--wm-solid)");
     expect(decl(bars, "border-bottom")).toBe("1px solid var(--wm-line)");
     const dock = rule(":root .wm-chat-dock", MEDIA);

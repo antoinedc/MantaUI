@@ -140,7 +140,7 @@
 }
 @media (prefers-contrast: more), (forced-colors: active) {
   :root .wm-glass { display: none; }
-  :root :is(.wm-screen > .wm-top, .wm-top-project[data-overlay], .wm-chat-top:has(> .manta-session-header)) {
+  :root :is(.wm-screen > .wm-top, .wm-top-project[data-overlay], .wm-chat-top:not([data-under-bar] .wm-chat-top)) {
     background: var(--wm-solid);
     border-bottom: 1px solid var(--wm-line);
   }
