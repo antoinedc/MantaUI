@@ -95,7 +95,8 @@ describe("one top bar", () => {
   const bar = () => q('[data-testid="wm-project-bar"]')!;
   const tab = (name: string) => qa('nav[aria-label="Project view"] button').find((t) => t.textContent === name)!;
   /** every header a person can see stacked at the top of the main area: the project's bar, the conversation's header, the Explorer's top bar, the thin ≡ bar */
-  const headers = () => qa('[data-testid="wm-project-bar"], .manta-session-header, .manta-explorer-top, .wm-narrow-bar').filter((e) => e.closest('[style*="display: none"]') == null);
+  const shown = (e: Element) => e.closest('[style*="display: none"]') == null; // the conversations stay mounted behind the one on screen, hidden
+  const headers = () => qa('[data-testid="wm-project-bar"], .manta-session-header, .manta-explorer-top, .wm-narrow-bar').filter(shown);
   const label = (el: Element) => el.getAttribute("aria-label") ?? el.textContent ?? "";
 
   async function mountApp(opened: "project" | "none" = "project") {
@@ -263,10 +264,11 @@ describe("one top bar", () => {
     it("keeps its own header (the bar is drawn where there is no project bar)", async () => {
       await mountApp("none");
       expect(qa('[data-testid="wm-project-bar"]')).toEqual([]);
-      expect(qa(".manta-session-header")).toHaveLength(1);
-      expect(headers()).toHaveLength(1);
-      expect(q(".manta-session-header .wm-bar-title")).toBeNull();
-      expect(q(".manta-session-header")!.textContent).toContain("manta-agents / Reader debugging");
+      const own = qa(".manta-session-header").filter(shown);
+      expect(own).toHaveLength(1);
+      expect(headers()).toEqual(own);
+      expect(own[0].querySelector(".wm-bar-title")).toBeNull();
+      expect(own[0].textContent).toContain("manta-agents / Reader debugging");
     });
 
     it("on the narrow layout the ≡ is in that header: one bar, not a thin bar of its own above the header", async () => {
@@ -274,7 +276,7 @@ describe("one top bar", () => {
       await mountApp("none");
       expect(qa(".wm-narrow-bar")).toEqual([]);
       expect(headers()).toHaveLength(1);
-      expect(q('.manta-session-header [aria-label="Menu"]')).not.toBeNull();
+      expect(headers()[0].querySelector('[aria-label="Menu"]')).not.toBeNull();
     });
   });
 });
