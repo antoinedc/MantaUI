@@ -35,6 +35,13 @@ describe("the chips carry the box's counts", () => {
     expect(kindChips({ text: 1 }, ["text"]).map((c) => [c.label, c.on])).toEqual([["All", false], ["Text", true], ["Links", false], ["Files", false], ["Reports", false]]);
   });
 
+  it("Pages: a box that counts pages gets a Pages chip after Reports; a box that doesn't gets none (unless it is pressed, so it can be turned off)", () => {
+    expect(kindChips({ text: 1, page: 2 }, []).map((c) => [c.label, c.count])).toEqual([["All", 3], ["Text", 1], ["Links", 0], ["Files", 0], ["Reports", 0], ["Pages", 2]]);
+    expect(kindChips({ text: 1 }, []).map((c) => c.label)).not.toContain("Pages");
+    expect(kindChips({ text: 1 }, ["page"]).map((c) => [c.label, c.on])).toContainEqual(["Pages", true]);
+    expect(queryOf({ projects: [], kinds: ["page"] })).toEqual({ kinds: ["page"] });
+  });
+
   it("Project: All is the sum, then the projects by name; a pressed project the box counts none of stays, so it can be turned off", () => {
     const name = (s: string) => ({ envie: "Envie", ronda: "Ronda", mantaui: "MantaUI" })[s] ?? s;
     expect(projectChips({ ronda: 1, envie: 4 }, [], name).map((c) => `${c.label} ${c.count}`)).toEqual(["All 5", "Envie 4", "Ronda 1"]);

@@ -1,7 +1,7 @@
 // ArtifactRow — one thing an agent made for the person (UI build plan row 8; round 7 §3, 7b, 7e, 7f; mockup `.arow`). The one row of Ready for you (Home, Overview), the project's Artifacts tab and the
 // global Artifacts screen; lane B's compact chat card reuses the pieces exported here (`KindTile`, `ActionGlyph`, `actOn` of readyView.ts, `openArtifactContext`).
 //
-//   kind tile · title (a button: its Context panel) [project pill, only where the list mixes projects]
+//   kind tile · title (a button: its Context panel; a routine's report leads with the routine's name and its title opens the run's report page, like Read) [project pill, only where the list mixes projects]
 //   "Dev with Sonnet 5.5 today at 9:58 AM"                                          [Copy | Open | Download | Read: 116 px] [×: 32 px slot]
 //
 // An unopened artifact (`row.ready`) has a bold title and a blue primary: nothing else says "new" (no label, no dot, no band). The primary action sits in a fixed 116 px slot and Dismiss is a quiet × in
@@ -16,13 +16,16 @@ import { projectHue } from "../../shared/projectHue.mjs";
 import { useTaskModelLabel } from "../taskModel";
 import { nowMs } from "../clock";
 import { openArtifactContext, openArtifactRead } from "./artifactPanelStore";
-import { ACTION_LABEL, KIND_LABEL, actOn, artifactSub, expiredNote, type Performed } from "./readyView";
+import { ACTION_LABEL, KIND_LABEL, actOn, artifactSub, expiredNote, rowWords, type Performed } from "./readyView";
+import { researchTag } from "./researchView";
+import { routineReportOf } from "./routineReportStore";
 
 const KIND_PATH: Record<Row["kind"], string> = {
   text: "M3 4h10M3 7h10M3 10h7M3 13h5",
   link: "M7 9a3 3 0 0 0 4.2 0l2-2a3 3 0 0 0-4.2-4.2l-.8.8M9 7a3 3 0 0 0-4.2 0l-2 2a3 3 0 0 0 4.2 4.2l.8-.8",
   file: "M4 2h5l3 3v9H4zM9 2v3h3",
   report: "M3 2.5h10v11H3zM5.5 6h5M5.5 8.5h5M5.5 11h3",
+  page: "M2.5 3h11v10h-11zM2.5 6h11M5 8.5h3M5 10.5h6",
 };
 const ACTION_PATH: Record<Row["action"], string> = {
   copy: "M5 5h8v8H5zM3 10.5V4a1 1 0 0 1 1-1h6.5",
@@ -77,7 +80,7 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
     setError("");
     try {
       const done = await go();
-      if (done && "read" in done) openArtifactRead({ title: done.read.title, subtitle: artifactSub(row, model, nowMs()), body: done.read.body });
+      if (done && "read" in done) openArtifactRead({ title: done.read.title, subtitle: artifactSub(row, model, nowMs()), body: done.read.body, ...(done.read.research ? { research: done.read.research } : {}) });
       else if (done && "note" in done) setNote(done.note);
       onActed(row);
     } catch (e) {
@@ -87,7 +90,15 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
     }
   };
 
-  const title = canOpenContext() ? (
+  const { lead, sub } = rowWords(row);
+  // rows of one routine all lead with its name: the report's title (the visible second line) tells their title buttons and Dismiss buttons apart for assistive technology
+  const label = sub ? `${lead}: ${sub}` : lead;
+  // a routine's report: the title and Read are ONE action (the run's report page, the row marked seen); every other row's title opens its Context
+  const title = routineReportOf(row) ? (
+    <button type="button" className={`wm-atitle${unread ? " unread" : ""}`} aria-label={label} title={`${lead}: open this run’s report`} onClick={() => void run(() => actOn(row))}>
+      {lead}
+    </button>
+  ) : canOpenContext() ? (
     <button type="button" className={`wm-atitle${unread ? " unread" : ""}`} title={`${row.title}: what it is and why it was made`} onClick={() => openArtifactContext(row)}>
       {row.title}
     </button>
@@ -110,7 +121,15 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
           )}
           {title}
         </div>
-        <div className="wm-am">{artifactSub(row, model, nowMs())}</div>
+        {sub && (
+          <div className="wm-asub" title={sub}>
+            {sub}
+          </div>
+        )}
+        <div className="wm-am">
+          {row.research && <span className="wm-tag wm-tag-research">{researchTag(row.research)}</span>}
+          {artifactSub(row, model, nowMs())}
+        </div>
         {row.kind === "text" && row.preview && <div className="wm-apv">{row.preview}</div>}
         <p className="wm-anote" role="status">
           {note || expired}
@@ -132,7 +151,7 @@ export function ArtifactRow({ row, projectName, acted, leaving = false, onActed,
         )}
         {onDismiss &&
           (unread ? (
-            <button type="button" className="wm-adis" disabled={busy} title="Dismiss: clear from Ready without opening" aria-label={`Dismiss ${row.title}`} onClick={() => void run(() => onDismiss(row))}>
+            <button type="button" className="wm-adis" disabled={busy} title="Dismiss: clear from Ready without opening" aria-label={`Dismiss ${label}`} onClick={() => void run(() => onDismiss(row))}>
               <Glyph d="M4 4l8 8M12 4l-8 8" size={14} />
             </button>
           ) : (

@@ -274,8 +274,10 @@ test("parseCloneProgress clamps percent into 0..100", () => {
 // exit code 0 once `close` is subscribed. It records every argv it's given.
 function makeSpawn() {
   const calls = [];
-  const spawn = (cmd, argv) => {
+  calls.opts = [];
+  const spawn = (cmd, argv, opts) => {
     calls.push(argv);
+    calls.opts.push(opts);
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -310,26 +312,43 @@ test("gitPush: explicit remote is honored with setUpstream", async () => {
   assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/r", "push", "-u", "upstream", "feat/x"]);
 });
 
-test("gitClone: token emits -c BEFORE clone with an HTTP Basic x-access-token header", async () => {
+test("gitClone: the token goes to git through its environment config as an HTTP Basic x-access-token header, never on the command line", async () => {
   const { spawn, calls } = makeSpawn();
   await gitClone({ url: "https://github.com/acme/private.git", dest: "/d", token: "tok_123" }, { spawn });
-  const argv = calls[0];
-  // (the box's own hardening `-c` pairs come first; the credential is the one naming the header)
-  const cIdx = argv.findIndex((a) => a.startsWith("http.extraheader=")) - 1;
-  const cloneIdx = argv.indexOf("clone");
-  assert.ok(cIdx !== -1 && cloneIdx !== -1, "both -c and clone are present");
-  assert.ok(cIdx < cloneIdx, "-c must precede clone so the credential is not persisted");
-  const header = argv[cIdx + 1];
-  assert.ok(header.startsWith("http.extraheader=Authorization: Basic "), "header uses HTTP Basic");
-  const b64 = header.slice("http.extraheader=Authorization: Basic ".length);
-  assert.equal(Buffer.from(b64, "base64").toString("utf8"), "x-access-token:tok_123");
+  // (the box's own hardening `-c` pairs come first; the credential is never on the command line)
+  assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/", "clone", "--progress", "https://github.com/acme/private.git", "/d"]);
+  const b64 = Buffer.from("x-access-token:tok_123").toString("base64");
+  for (const a of calls[0]) {
+    assert.ok(!a.includes("tok_123") && !a.includes(b64), "no part of the credential is in argv");
+  }
+  const env = calls.opts[0].env;
+  assert.equal(env.GIT_CONFIG_COUNT, "1");
+  assert.equal(env.GIT_CONFIG_KEY_0, "http.extraheader");
+  assert.equal(env.GIT_CONFIG_VALUE_0, `Authorization: Basic ${b64}`);
 });
 
-test("gitClone: no token emits no -c argument at all", async () => {
+test("gitClone: an ambient GIT_CONFIG_COUNT is extended, not clobbered", async () => {
+  const saved = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"].map((k) => [k, process.env[k]]);
+  process.env.GIT_CONFIG_COUNT = "1";
+  process.env.GIT_CONFIG_KEY_0 = "x.y";
+  process.env.GIT_CONFIG_VALUE_0 = "z";
+  try {
+    const { spawn, calls } = makeSpawn();
+    await gitClone({ url: "https://github.com/acme/private.git", token: "tok_123" }, { spawn });
+    const env = calls.opts[0].env;
+    assert.deepEqual([env.GIT_CONFIG_COUNT, env.GIT_CONFIG_KEY_0, env.GIT_CONFIG_VALUE_0], ["2", "x.y", "z"]);
+    assert.equal(env.GIT_CONFIG_KEY_1, "http.extraheader");
+  } finally {
+    for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test("gitClone: no token emits no credential in argv or env", async () => {
   const { spawn, calls } = makeSpawn();
   await gitClone({ url: "https://github.com/acme/public.git" }, { spawn });
   assert.ok(!calls[0].some((a) => a.startsWith("http.extraheader")), "public clone emits no extraheader");
   assert.deepEqual(calls[0], [...HARDENED_GIT_CONFIG, "-C", "/", "clone", "--progress", "https://github.com/acme/public.git"]);
+  assert.ok(!JSON.stringify(calls.opts[0].env ?? {}).includes("extraheader"), "no header in env");
 });
 
 // ---------------------------------------------------------------------------

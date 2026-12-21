@@ -1,6 +1,5 @@
 // Layout numbers that belong to the file explorer alone — constants in code, not
-// tokens (docs/screens/explorer/contract.md §Constants; same precedent as the
-// Artifacts panel's 340 px default width). Pure helpers only.
+// tokens (docs/screens/explorer/contract.md §Constants). Pure helpers only.
 
 /** Explorer `defaultSize` (react-resizable-panels v4: a string is a percent). */
 export const EXPLORER_DEFAULT_SIZE = "48%";
@@ -61,7 +60,6 @@ export function cornerInsetVars({ isMac, sidebarHidden, bannerShown }: CornerIns
 /** localStorage keys. */
 export const SIDEBAR_HIDDEN_KEY = "manta:sidebarHidden";
 export const MD_VIEW_KEY = "manta:explorer:mdView";
-export const ARTIFACTS_OPEN_KEY = "manta:artifacts:open";
 export const explorerLayoutKey = (sessionId: string) => `manta:explorer:${sessionId}`;
 export const LAYOUT_PERSIST_DEBOUNCE_MS = 250;
 

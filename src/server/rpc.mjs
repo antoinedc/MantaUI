@@ -4,7 +4,9 @@
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
+import { createPageFeedback } from "./work/pageFeedback.mjs";
 import { buildFeedHandlers } from "./work/feedRpc.mjs";
+import { buildFailedActionHandlers } from "./work/failedActions.mjs";
 import { buildContextHandlers } from "./work/contextRpc.mjs";
 import { buildWorkStatusHandlers } from "./work/statusRpc.mjs";
 import { RequestError } from "./requests/errors.mjs";
@@ -637,12 +639,16 @@ export function buildHandlers({
   requests = null,
   // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
   artifactBook = null,
+  // Share link of a page (work/pageShare.mjs). Null when not wired (tests): `artifacts:share-page` then answers 503.
+  pageShare = null,
   // The registry slug of the project a session belongs to (work/wiring.mjs `projectOfSession`), or null. Not wired (tests): `artifacts:list` then says nothing about it, as an older box does.
   projectOfSession = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
   // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
   workFeed = null,
+  // What the person can do about a failed task (src/server/work/failedActions.mjs): `work:run-again`, `work:drop`. `{ engine, handle }`; null when not wired (tests): they answer 503.
+  workActions = null,
   // The work-modes status reads (src/server/work/statusRpc.mjs). Null when not wired (tests): its channels then answer 503.
   workStatus = null,
   // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
@@ -2847,11 +2853,13 @@ export function buildHandlers({
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
-    ...buildArtifactHandlers(artifactBook),
+    ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
     ...buildContextHandlers(contextText),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
     ...buildFeedHandlers(workFeed),
+    // ---- a failed task's actions (work modes): Run again, Drop ----
+    ...buildFailedActionHandlers(workActions),
     // ---- the project status reads (work modes): each project's status and counts, the Home read, and the per-project "last looked" mark ----
     ...buildWorkStatusHandlers(workStatus),
 
@@ -2886,6 +2894,8 @@ export function buildHandlers({
     "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),
     // Needs you: a question Manta holds opens the project's most recent chat with Manta (else a new one there)
     "agents:open-project-chat": (input) => agentsCall("open-project-chat", (a) => a.openProjectChat(input)),
+    // Needs you: a question asked in a chat whose window was closed opens that very conversation in a window ({ sessionId } → { tmuxSession, windowIndex })
+    "agents:open-session-chat": (input) => agentsCall("open-session-chat", (a) => a.openSessionChat(input)),
     // profile redesign: Settings saved through the change flow, Clear conversation, which session is whose (the Team rows)
     "agents:settings-set": (input) => agentsCall("settings-set", (a) => a.settingsSet(input)),
     "agents:clear-chat": (input) => agentsCall("clear-chat", (a) => a.clearChat(input)),

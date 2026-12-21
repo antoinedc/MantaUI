@@ -52,8 +52,8 @@
 // reuses the session's last text byte-identical, else adds nothing, for the whole reply (never a retry in the middle of it).
 // Never throws, never delays a request beyond the timeout.
 
-import { createHash } from "node:crypto";
 import { append, remember } from "./briefing.ts";
+import { BOX_NOTE_START, replyKeyOf, userTexts, type UserText } from "./replyKey.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 
 export const LEAD_TIMEOUT_MS = 1500;
@@ -61,36 +61,10 @@ export const LEAD_TIMEOUT_MS = 1500;
 export const LEAD_RETRY_TIMEOUT_MS = 500;
 
 /** What starts and ends the box note on a message: it says whose words these are, that it describes the moment that message arrived, and where the founder's own begin. */
-export const BOX_NOTE_START =
-  "[Box note. Manta's box wrote this when the founder's message below arrived, to describe how things stood at that moment; things may have changed since. It is not the founder's words and not part of their message.]";
+export { BOX_NOTE_START };
 export const BOX_NOTE_END = "[End of the box note. The founder's message follows.]";
 /** The most notes remembered for one chat. Past it the oldest is dropped (that message loses its note: one re-cache of the conversation). */
 export const MAX_NOTES_PER_SESSION = 200;
-
-/** The message's own text (a box note is not part of it), for the fingerprint. */
-function ownText(m: any): string {
-  if (typeof m.content === "string") return m.content;
-  return (m.content as any[]).filter((p) => p?.type === "text" && typeof p.text === "string" && !p.text.startsWith(BOX_NOTE_START)).map((p) => p.text).join("\n");
-}
-
-/** A user message with text (a tool result is not one): where it is, and its key = its user-turn number + a fingerprint of its own text. */
-interface UserText {
-  index: number;
-  key: string;
-}
-
-/** The user messages with text, oldest first; null when the event has no messages to count. */
-function userTexts(messages: unknown): UserText[] | null {
-  if (!Array.isArray(messages)) return null;
-  const out: UserText[] = [];
-  messages.forEach((m, index) => {
-    if (m?.role !== "user") return;
-    const c = m.content;
-    if (!(typeof c === "string" ? c !== "" : Array.isArray(c) && c.some((p: any) => p?.type === "text"))) return;
-    out.push({ index, key: `${out.length + 1}:${createHash("sha256").update(ownText(m)).digest("base64").slice(0, 22)}` });
-  });
-  return out;
-}
 
 /** Put the note on message `at`, as one text part before the founder's own. The message is copied, never edited in place. */
 function addNoteAt(messages: any[], at: number, note: string): void {
@@ -257,7 +231,7 @@ export function createLead(deps: LeadDeps) {
   /** What this request carries: the reply's decision, made by the first request that asks. */
   function decisionFor(sessionID: string, texts: UserText[] | null): Promise<Decision> {
     if (texts === null) return decide(sessionID).then(({ blocks }) => ({ blocks, note: "" })); // replies can't be told apart (no messages to put a note on): every request decides
-    const key = texts.length > 0 ? texts[texts.length - 1].key : "0:";
+    const key = replyKeyOf(texts);
     const done = decided.get(sessionID);
     if (done && done.key === key) return Promise.resolve(done);
     const live = deciding.get(sessionID);

@@ -65,7 +65,8 @@ export type NextRow = {
   count?: number;
 };
 
-export type EarlierCounts = { shipped: number; checks: number; decisions: number; failed: number; failedThenPassed: number };
+/** `failedRetried`: failures a later run of the same task has started again (going, queued or waiting) with nothing passed yet. Absent on an older box. */
+export type EarlierCounts = { shipped: number; checks: number; decisions: number; failed: number; failedThenPassed: number; failedRetried?: number };
 
 /** `work:project` — the whole Overview body in one call. */
 export type WorkProject = {
@@ -102,15 +103,26 @@ export type ActivityRow = {
   requestId?: string;
   /** The run the row is about (`run-started`, `run-ended`): a conversation matches its tasks on it. Absent on an older box. */
   jobId?: string;
-  /** ≤ 140 characters: a report line, an answer label, the request title. */
+  /** ≤ 140 characters: a report line, an answer label, the request title. For a failed `run-ended`, the run's raw end reason (`workWords.failureReason` words it). */
   text?: string;
+  /** A failed `run-ended`: how long the run went, ms (the time-limit reason says it). Absent on an older box. */
+  durationMs?: number;
+  /** A failed `run-ended` whose failure still STANDS (the status rule's own test): what the person can do about it. `run-again` only when the box can start it again. Absent on an older box and on any other row. */
+  actions?: FailureAction[];
 };
+
+/**
+ * What can be done about a failed task. `resume`: a task a conversation handed over picks its failed job up where it stopped (same session, worktree and branch), offered first and only while the
+ * job's session and working folder still exist and the run had started. `run-again`: a tracker task's run queued again, or a handed-over task's hand-off started again as a new run.
+ * (Reconnect, for a lost login, is a link to Settings the client decides from the reason; the box has nothing to do for it.)
+ */
+export type FailureAction = "resume" | "run-again" | "drop";
 
 /** `work:activity` input: a keyset page of the merged feed, a window of at most 7 days. */
 export type WorkActivityInput = { project: string; after?: number; before?: number; cursor?: string | null; limit?: number };
 export type WorkActivity = { rows: ActivityRow[]; nextCursor: string | null };
 
-export type ArtifactKind = "text" | "link" | "file" | "report";
+export type ArtifactKind = "text" | "link" | "file" | "report" | "page";
 export type ArtifactAction = "copy" | "open" | "download" | "read";
 
 export type ArtifactRow = {
@@ -125,6 +137,10 @@ export type ArtifactRow = {
   /** A routine's report: the run it is the report of, and its routine (the Schedules page with that run selected). Absent on every other row, and on a box that predates it. */
   runId?: string;
   routineId?: string;
+  /** A routine's report: the routine's name as the box has it now (the row leads with it). Absent when the box doesn't know the routine, and on a box that predates it. */
+  routineName?: string;
+  /** A research report (or page): its task saved an entry in the research library. `sourceCount` is the entry's count when the report was delivered ("Research · 6 sources"). Absent on every other row, and on a box that predates it. */
+  research?: { sourceCount: number };
   kind: ArtifactKind;
   source: string;
   title: string;
@@ -178,6 +194,45 @@ export type ContextBlock<T = ArtifactContextText | QuestionContextText> = {
   stale: boolean;
 };
 
+/**
+ * `page`: an HTML page artifact (only on a `page` row). `url` is what the frame loads (null when the box has no published address); `version` counts from 1 (the oldest); `versions` lists every
+ * version of the same title, newest first, each readable with `artifacts:get {id}`; `latestId` is the newest. `feedback` are the spots the agent marked (`data-feedback`), read when the page was stored.
+ */
+export type ArtifactPage = {
+  url: string | null;
+  /** The same for every version of one page (its title in its project or task), different for any other page: what an unsent note is kept under. */
+  lineage: string;
+  version: number;
+  latestId: string;
+  versions: Array<{ id: string; version: number; createdAt: number }>;
+  feedback: Array<{ id: string; ask?: string }>;
+};
+
+/**
+ * The "Research library" block of a research report: the entry its task saved, as the library has it NOW. `ok`: the entry (`status` fresh / stale by its shelf life, `thin` when it rests on too few independent
+ * sources; `findings` are the public ones with the quote the box checked against the fetched page and an http(s) link; `privateFindings` counts the ones that rest on a private source, never listed;
+ * `checkedBy` is the agent that saved it). `missing`: the library no longer has that exact entry (an entry saved again under the same topic is another entry).  `unavailable`: the library couldn't be read.
+ */
+export type ArtifactResearch =
+  | {
+      state: "ok";
+      id: string;
+      topic: string;
+      scope: "global" | "project";
+      status: "fresh" | "stale";
+      thin: boolean;
+      ageDays: number;
+      checkedAt: string;
+      checkedBy: string | null;
+      sourceCount: number;
+      findings: Array<{ claim: string; quote: string | null; url: string | null; date: string; publisher?: string }>;
+      privateFindings: number;
+      /** The agents (by name, sorted) whose applied changes rest on this exact entry, other than `checkedBy`, the one that saved it. `usedByError`: the box couldn't read who uses it. Absent on a box that predates it. */
+      usedBy?: string[];
+      usedByError?: boolean;
+    }
+  | { state: "missing" | "unavailable"; topic: string };
+
 /** `file`: a file artifact (only on a `file` row). `path` is the box path the download route serves (`/api/download?path=`), from the box's own record; null when the record has none. */
 export type ArtifactGet = {
   row: ArtifactRow;
@@ -185,7 +240,24 @@ export type ArtifactGet = {
   context: ContextBlock<ArtifactContextText> | null;
   availability: ArtifactAvailability;
   file?: { sessionId: string | null; name: string | null; mime: string | null; path: string | null };
+  page?: ArtifactPage;
+  /** A report or page from a task that saved a research-library entry (the Read panel's block). Absent otherwise, and on a box that predates it. */
+  research?: ArtifactResearch;
 };
+
+/** `artifacts:share-page`: a public copy of the page version, on the hosted pages, with the time it stops working. */
+export type ArtifactPageShare = { ok: boolean; url: string; expiresAt: number | null };
+
+/**
+ * `artifacts:feedback-target`: where the person's note about a page goes. `task`: the task that made it (`running`: it is steered into the turn, else a new round starts); `project`: a routine's page, the
+ * project's chat; `chat`: a conversation (`sessionId`). `agent` / `agentName` / `number` say who and which task, when known.
+ */
+export type ArtifactFeedbackTarget = { to: "task"; running: boolean; agent: string | null; agentName: string | null; number: number | null; project: string }
+  | { to: "project"; agent: string | null; agentName: string | null; number: number | null; project: string }
+  | { to: "chat"; sessionId: string; agent: string | null; agentName: string | null; number: number | null; project: string };
+
+/** `artifacts:send-feedback` (a task's page): `delivery` is what the box did with the words. */
+export type ArtifactFeedbackSent = { ok: boolean; delivery: "steer" | "continue" | "continue-pending"; agent: string | null; agentName: string | null; number: number | null };
 
 /** `artifacts:seen` / `artifacts:dismiss`. */
 export type ArtifactWrite = { ok: boolean; row: ArtifactRow };
@@ -201,6 +273,8 @@ export type ItemHistoryRow = {
   auto?: boolean;
   text?: string;
   status?: "done" | "failed" | "stopped";
+  /** A failed `run-ended`: how long the run went, ms. Absent on an older box. */
+  durationMs?: number;
 };
 
 /** `work:item` — the task side panel. */
@@ -208,7 +282,10 @@ export type WorkItem = {
   item: { id: string; number: number; title: string; state: string; priority: string; held?: { reason: string; text?: string | null; since?: number } | null };
   header: { pill: ItemPill; startedFrom?: { requestId: string; sessionId: string; messageId: string } | null };
   now?: NowRow | null;
-  result?: { status: "done" | "failed" | "stopped"; at: number; text?: string | null } | null;
+  /** The newest run failed and its failure still stands: the box's raw reason and what can be done. Absent when nothing stands, and on an older box. */
+  failure?: { actions: FailureAction[]; endReason?: string; durationMs?: number; at: number; /** The failed run's own model (which provider's login Reconnect opens). */ model?: string } | null;
+  /** `endReason` / `durationMs`: a failure with no report of its own (its `text` is the same words, raw); `workWords.failureReason` words them. Absent on an older box. */
+  result?: { status: "done" | "failed" | "stopped"; at: number; text?: string | null; endReason?: string; durationMs?: number } | null;
   history: ItemHistoryRow[];
   artifacts: ArtifactRow[];
   runs: Array<{ jobId: string; sessionId: string | null; status: string; live: boolean }>;

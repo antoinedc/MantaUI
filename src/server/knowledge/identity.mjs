@@ -85,6 +85,22 @@ export function pickRemoteName(names) {
   return list.includes("origin") ? "origin" : list[0];
 }
 
+/**
+ * `git remote -v` → `{ names, fetchUrls }`: every remote's name, and each one's fetch URL (what `git remote get-url <name>` prints, with
+ * `url.<base>.insteadOf` rewriting applied). One run answers both questions the resolver used to ask in two.
+ */
+export function parseRemotes(verbose) {
+  const names = [];
+  const fetchUrls = new Map();
+  for (const line of String(verbose ?? "").split("\n")) {
+    const m = /^(\S+)\t(.*) \((fetch|push)\)$/.exec(line.trimEnd());
+    if (!m) continue;
+    names.push(m[1]);
+    if (m[3] === "fetch" && !fetchUrls.has(m[1])) fetchUrls.set(m[1], m[2]);
+  }
+  return { names, fetchUrls };
+}
+
 /** First `worktree <path>` of `git worktree list --porcelain` = the main worktree. */
 export function parseMainWorktree(porcelain) {
   for (const line of String(porcelain ?? "").split("\n")) {
@@ -162,11 +178,13 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
     // these folders are no project whatever git says about them (a home folder under version control is a dotfiles setup, not a project)
     if (await isBox(dir)) return { ...BOX_PROJECT };
     // the three questions are independent: asked together (a cold lookup used to wait for four git runs one after another, and
-    // the Fleet page asks about several folders at once); the answers are read in the same order as before
-    const [top, wtOut, names] = await Promise.all([
+    // the Fleet page asks about several folders at once); the answers are read in the same order as before. `remote -v` gives the
+    // remote names AND their URLs, so a repository with a remote costs three git runs, not four (each is a process start from a
+    // 1–2 GB server: docs/reviews/2026-12-20-fix-design-backend-speed.md B2).
+    const [top, wtOut, remotesOut] = await Promise.all([
       gitOut(dir, ["rev-parse", "--show-toplevel"]),
       gitOut(dir, ["worktree", "list", "--porcelain"]),
-      gitOut(dir, ["remote"]),
+      gitOut(dir, ["remote", "-v"]),
     ]);
     if (top === NOT_A_REPO) return plainFolderProject(dir);
     if (top === TRANSIENT || String(top).trim() === "") return TRANSIENT;
@@ -178,11 +196,12 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
     } catch {
       /* keep as reported */
     }
-    if (names === TRANSIENT || names === NOT_A_REPO) return TRANSIENT;
-    const remoteName = pickRemoteName(names.split("\n"));
+    if (remotesOut === TRANSIENT || remotesOut === NOT_A_REPO) return TRANSIENT;
+    const { names, fetchUrls } = parseRemotes(remotesOut);
+    const remoteName = pickRemoteName(names);
     if (remoteName) {
-      const url = await gitOut(dir, ["remote", "get-url", remoteName]);
-      if (url === TRANSIENT || url === NOT_A_REPO) return TRANSIENT;
+      const url = fetchUrls.get(remoteName);
+      if (url === undefined) return TRANSIENT; // a remote with no fetch URL line: git could not say (as a failing `remote get-url` was)
       const parsed = normalizeRemote(url);
       if (parsed) return withLazyRoot({ canonicalId: parsed.id, name: parsed.name, repoRoot: root, kind: "remote", pathId: `path:${root}` }, dir);
     }

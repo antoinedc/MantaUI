@@ -1,0 +1,57 @@
+// Owner-review probes (not part of the branch): the three paths the review questions.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createPendingAsks } from "./pendingAsks.mjs";
+
+const form = (id, sessionID) => ({ id, sessionID, metadata: { kind: "question" }, fields: [{ key: "q0", title: "Pick", description: "Which?", type: "string", options: [{ value: "a", label: "A" }] }] });
+const formCreated = (id, sessionID) => ({ type: "form.created", data: { sessionID, form: form(id, sessionID) } });
+const ids = (l) => (l ?? []).map((x) => x.id).sort();
+const notFound = (sid) => Object.assign(new Error(`opencode listQuestions 404: {"_tag":"SessionNotFoundError","sessionID":"${sid}"}`), {});
+
+test("R1 a session deleted during a stream gap (its session.deleted missed): its ask is held for ever, re-asked every minute", async () => {
+  const deleted = new Set();
+  let reads = 0;
+  const list = async (sid) => {
+    if (sid === undefined) return [];
+    if (deleted.has(sid)) { reads++; throw notFound(sid); }
+    return [];
+  };
+  const asks = createPendingAsks({ listQuestions: list, listPermissions: list, sessionIds: async () => [], log: { warn() {} } });
+  await asks.reconcile();
+  asks.observe(formCreated("f_ghost", "ses_del"));
+  asks.invalidate(); // gap: session.deleted for ses_del is missed
+  deleted.add("ses_del");
+  for (let i = 0; i < 5; i++) await asks.reconcile();
+  assert.deepEqual(ids(asks.questions()), ["f_ghost"], "the ghost survives five reconciles");
+  assert.ok(reads >= 5, `and costs a 404 read each minute (${reads})`);
+});
+
+test("R2 the reconnect's reconcile joins a pass that started before the gap: not trusted until the next minute", async () => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let first = true;
+  const list = async (sid) => { if (sid === undefined && first) { first = false; await gate; } return []; };
+  const asks = createPendingAsks({ listQuestions: list, listPermissions: async () => [], sessionIds: async () => [] });
+  const minute = asks.reconcile(); // the poller's pass
+  asks.invalidate(); // onDisconnect
+  const onConnect = asks.reconcile(); // onConnect: joins
+  assert.equal(minute, onConnect, "the same pass");
+  release();
+  await onConnect;
+  assert.equal(asks.questions(), null, "Needs you falls back to direct reads until the next minute");
+});
+
+test("R3 a pass that starts while the stream is down vouches for the index; an ask made before the stream is back is missing until the next pass", async () => {
+  const world = { q: [] };
+  const list = async (sid) => (sid === undefined ? [] : []);
+  const qlist = async (sid) => (sid === "ses_a" ? world.q : []);
+  const asks = createPendingAsks({ listQuestions: qlist, listPermissions: list, sessionIds: async () => ["ses_a"] });
+  await asks.reconcile();
+  asks.invalidate(); // stream down
+  const during = asks.reconcile(); // the minute poller fires while the stream is down
+  const onConnect = asks.reconcile(); // stream back before it ends: joins
+  await during; await onConnect;
+  world.q = [{ id: "f_new", sessionID: "ses_a", questions: [{ question: "Which?" }] }]; // asked after the read, while no event could arrive... (no form.created observed)
+  assert.deepEqual(ids(asks.questions()), [], "trusted, and the ask is not there");
+  assert.notEqual(asks.questions(), null);
+});

@@ -12,15 +12,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Routine, RoutineRun } from "../shared/routines";
 import { InputArea } from "./InputArea";
+import { ComposerOutcome } from "./ComposerOutcome";
 import { MeasureColumn } from "./MeasureColumn";
 import { splitSendableAttachments, type Attachment } from "./chatShared";
 import { useComposerAttachments } from "./hooks/useComposerAttachments";
-import { useVoice } from "./hooks/useVoice";
-import { useStore } from "./store";
+import { useLiteVoice } from "./hooks/useLiteVoice";
 import { basename } from "./routinesView";
 
 /** The props InputArea requires but never reads in `lite` mode (each belongs to a control the lightened composer does not draw). */
-const NOT_DRAWN = {
+export const NOT_DRAWN = {
   modelLabel: null,
   chatAutoAllow: false,
   setChatAutoAllow: async () => {},
@@ -65,25 +65,10 @@ export function RoutineComposer({ run, routine, onSent }: { run: RoutineRun; rou
   const [transcribing, setTranscribing] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const submitRef = useRef<() => void>(() => {});
-  const groqApiKey = useStore((s) => s.groqApiKey);
   const projectName = routine.projectName ?? basename(routine.directory);
 
-  const voice = useVoice({
-    input,
-    setInput,
-    inputRef,
-    submitRef,
-    setSendError: setError,
-    setSystemNotice: setNotice,
-    groqApiKey,
-    // the recording is stored under the run's own session (the chat it is sent to is not known until it is sent)
-    sessionId: run.sessionID ?? run.id,
-    setPendingVoiceNote: (p) => {
-      setTranscribing(p != null && !p.error);
-      if (p?.error) setError(`Couldn't transcribe the recording — ${p.error}`);
-    },
-    setVoiceNotes: () => {},
-  });
+  // the recording is stored under the run's own session (the chat it is sent to is not known until it is sent)
+  const voice = useLiteVoice({ input, setInput, inputRef, submitRef, setError, setNotice, setTranscribing, sessionId: run.sessionID ?? run.id });
   const files = useComposerAttachments({ uploadProjectName: `routine-${routine.id}`, setAttachments });
 
   const submit = useCallback(async () => {
@@ -127,18 +112,7 @@ export function RoutineComposer({ run, routine, onSent }: { run: RoutineRun; rou
   return (
     <div className="manta-routine-composer shrink-0 border-t border-border-subtle bg-bg" data-testid="routine-composer">
       <MeasureColumn>
-        {/* The outcome of the last send or voice take: a polite status for what worked, an alert for what did not. */}
-        <div className="min-h-5 pt-2 text-meta">
-          {error ? (
-            <p role="alert" className="text-danger">
-              {error}
-            </p>
-          ) : (
-            <p role="status" className="text-text-faint">
-              {transcribing ? "Transcribing the recording…" : (notice ?? "")}
-            </p>
-          )}
-        </div>
+        <ComposerOutcome error={error} notice={notice} transcribing={transcribing} padTop />
       </MeasureColumn>
       <InputArea
         {...NOT_DRAWN}

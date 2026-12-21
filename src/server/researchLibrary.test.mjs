@@ -707,6 +707,80 @@ test("used: find and save record the entry ids per task root (find: the top 5 re
   }
 });
 
+test("saved: the entry a task SAVED is remembered apart from the ones it only found; the newest saved comes back with its source count and project", async () => {
+  const f = await fixture({ caller: { child: "ses_a", project: "proj-1", agent: "seo", rootJobId: ROOT }, sources: { [`ses_a:${SRC.id}`]: SRC } });
+  try {
+    assert.equal(await f.lib.latestSaved(ROOT), null, "nothing saved yet");
+    const first = await save(f, { scope: "global", topic: "Pricing page layout" });
+    const second = await save(f, { scope: "project", topic: "Our own pricing page" });
+    assert.equal(first.ok && second.ok, true);
+    // a find of an older entry moves it to the end of `ids` but is not a save
+    await f.lib.find(call({ query: "pricing page layout" }));
+    assert.deepEqual(await f.lib.latestSaved(ROOT), { id: second.id, topic: "Our own pricing page", project: "proj-1", sourceCount: 1 });
+    // a task that only found something has saved nothing
+    f.state.caller.rootJobId = "job_root_other";
+    await f.lib.find(call({ query: "pricing" }));
+    assert.ok((await f.lib.usedBy("job_root_other")).length > 0, "it found something");
+    assert.equal(await f.lib.latestSaved("job_root_other"), null);
+    // the used list of the first task still reads as before (ids only)
+    assert.deepEqual((await readUsed(f)).ids.map((x) => x.topic).sort(), ["Our own pricing page", "Pricing page layout"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("saved: an entry that was replaced since is skipped for the one before it; an unsafe root answers null", async () => {
+  const f = await fixture({ caller: { child: "ses_a", project: "proj-1", agent: "seo", rootJobId: ROOT }, sources: { [`ses_a:${SRC.id}`]: SRC } });
+  try {
+    const a = await save(f, { topic: "Topic alpha" });
+    const b = await save(f, { topic: "Topic beta" });
+    f.state.caller.rootJobId = "job_root_2";
+    await save(f, { topic: "Topic beta" }); // another task saves the same topic again: the first task's entry is replaced
+    assert.deepEqual(await f.lib.latestSaved(ROOT), { id: a.id, topic: "Topic alpha", project: null, sourceCount: 1 });
+    assert.equal(b.ok, true);
+    assert.equal(await f.lib.latestSaved("../escape"), null);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("byId: an entry is found by its id exactly; the same topic saved again by another task, agent or scope is a different entry and the old id answers null", async () => {
+  const f = await fixture({ caller: { child: "ses_a", project: "proj-1", agent: "seo", rootJobId: ROOT }, sources: { [`ses_a:${SRC.id}`]: SRC, [`ses_b:${SRC.id}`]: SRC } });
+  try {
+    const mine = await save(f, { scope: "project", topic: "Pricing page layout" });
+    const found = await f.lib.byId({ project: "proj-1", id: mine.id });
+    assert.deepEqual([found.id, found.topic, found.checkedBy, found.sourceCount], [mine.id, "Pricing page layout", "seo", 1]);
+    // another agent's task saves the same topic in the same project scope: it replaces the entry, with a new id
+    f.state.caller = { child: "ses_b", project: "proj-1", agent: "dev", rootJobId: "job_root_b" };
+    const replacement = await save(f, { scope: "project", topic: "Pricing page layout" });
+    assert.notEqual(replacement.id, mine.id);
+    assert.equal(await f.lib.byId({ project: "proj-1", id: mine.id }), null, "the replaced entry's id never answers with its replacement");
+    assert.equal((await f.lib.byId({ project: "proj-1", id: replacement.id })).checkedBy, "dev");
+    // a GLOBAL entry of the same topic does not stand in for the project's one either
+    const global = await save(f, { scope: "global", topic: "Pricing page layout" });
+    assert.equal(await f.lib.byId({ project: "proj-1", id: mine.id }), null);
+    assert.equal((await f.lib.byId({ project: "proj-1", id: global.id })).checkedBy, "dev");
+    // a project entry is invisible to another project, a global one is visible to all; an empty or unknown id is null
+    assert.equal(await f.lib.byId({ project: "proj-2", id: replacement.id }), null);
+    assert.equal((await f.lib.byId({ project: "proj-2", id: global.id })).id, global.id);
+    assert.equal(await f.lib.byId({ project: "proj-1", id: "" }), null);
+    assert.equal(await f.lib.byId({ project: "proj-1", id: "rl_nope" }), null);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("byId: an unreadable library throws, it is never 'missing'", async () => {
+  const f = await fixture();
+  try {
+    await mkdir(join(f.file, ".."), { recursive: true });
+    await writeFile(f.file, "{ not json");
+    await assert.rejects(() => f.lib.byId({ project: "proj-1", id: "rl_x" }), /couldn't be read/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("used: a task with no root is not recorded; an unknown root reads as empty; an unsafe root is never a path", async () => {
   const f = await fixture({ sources: { [`ses_a:${SRC.id}`]: SRC } });
   try {

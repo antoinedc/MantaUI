@@ -6,6 +6,8 @@
 // this server over HTTPS (paired, Bearer-token auth). One less moving part,
 // one less auth surface.
 
+// B2: patches child_process (spawn counter, later the spawn helper) — it must stay the first import, see spawnSeam.mjs
+import "./spawnSeam.mjs";
 import { createServer } from "node:http";
 import { startMemoryGauge } from "./memoryGauge.mjs";
 import { startBlockProfiler } from "./blockProfiler.mjs";
@@ -14,7 +16,7 @@ import { latency, startGaugeSampler, startLatencyReporter, trackHttpLatency } fr
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { readFile, stat, mkdir, rm } from "node:fs/promises";
-import { createWriteStream, readFileSync, realpathSync, statSync } from "node:fs";
+import { createWriteStream, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
 import { homedir, hostname } from "node:os";
@@ -43,7 +45,7 @@ import {
   validateRepoTable,
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
-import { readJsonSync, writeJsonAtomic, settleJsonWrites } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesIn } from "./jsonStore.mjs";
 import * as tmux from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
 import * as oc from "./opencode.mjs";
@@ -122,6 +124,8 @@ import { runBoundaryOf } from "./transcriptRuns.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
+import { PAGE_ROUTE_PREFIX, createPageView } from "./work/pageStore.mjs";
+import { createPageShare } from "./work/pageShare.mjs";
 import { createDecisionWatch, createFailureScan, seenStore } from "./work/pingReads.mjs";
 import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
@@ -131,9 +135,11 @@ import { createContextWork } from "./work/contextWiring.mjs";
 import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
 import { registerContextReaders } from "./work/contextGatherers.mjs";
 import { createBoxWorkFeed } from "./work/feedWiring.mjs";
+import { createBoxHandedActions } from "./work/handedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
+import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -171,7 +177,7 @@ import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
 import { createFolderNotice, startFolderNotice } from "./routineFolderNotice.mjs";
-import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
+import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError, registryProjectName } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
 import { readCodexEntry } from "./codexRefresh.mjs";
@@ -198,7 +204,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
+import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -215,12 +221,10 @@ import {
   pageResponseHeaders,
   isValidSubdomain,
 } from "./servePage.mjs";
-import { sandboxedHtmlHeaders } from "./htmlHeaders.mjs";
 import {
-  WIDGET_CSP,
-  isValidWidgetId,
   registerWidget,
-  readWidget,
+  forgetSession as forgetWidgetsOfSession,
+  widgetView,
   startCleanupPoller as startWidgetCleanupPoller,
 } from "./widgets.mjs";
 import { publishPlanBundle } from "./planRender.mjs";
@@ -279,6 +283,7 @@ import {
   createMediaSweep,
 } from "./media.mjs";
 import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict } from "./secrets.mjs";
+import { createExaKeySync, wireExaKeySync } from "./exaKeySync.mjs";
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
@@ -372,6 +377,8 @@ import { registerWithGateway, publicBaseUrl, loadAuthFile, DEFAULT_AUTH_PATH } f
 import { readServerVersion, opencodeInfo, writeVersionResponse } from "./version.mjs";
 import { handleAuthRevoke } from "./authRevokeRoute.mjs";
 import { createUpgradeV2, createDefaultDeps as createUpgradeDeps, createUpgradeRoutes } from "./upgradeV2.mjs";
+import { createHistoryShrink } from "./historyShrink.mjs";
+import { createHistoryShrinkIo } from "./historyShrinkIo.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(__dirname, "..", "..");
@@ -641,6 +648,11 @@ const { stop: stopTempFolderGc } = startTempFolderGc({
   projectFolders: async () => (await tmux.listProjects()).flatMap((p) => [p.defaultCwd, ...(p.windows ?? []).map((w) => w.paneCurrentPath)]),
 });
 
+// Migration safety copies (tracker #199, src/server/migrationCopyGc.mjs): the request store's `state.sqlite.pre-v<N>-<date>` and the topic store's
+// `state.sqlite.pre-resort-…-<date>` are deleted once the date in the name is over 60 days old. At start and then daily; one journal line per file; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopMigrationCopyGc } = startMigrationCopyGc();
+
 // The Summary model (cold-cache handoff spec, Part A): the connected model that
 // writes handoffs after a long break, session titles and remembered instructions.
 // The reconciler picks one at boot (and after a provider change / catalogue
@@ -824,6 +836,13 @@ await boxTimeZone.start();
 await migrateLegacyInternalSessions();
 await removeLegacyCtoData();
 
+// Temp files of an interrupted atomic store write (a crash, or a full disk before writeJsonAtomic cleaned up after itself) are never
+// reused; remove the ones left in the state folder, any store's, once per boot. A file under 10 minutes old is kept (a write in flight).
+{
+  const leftovers = await removeStaleTempFilesIn(statePath());
+  if (leftovers > 0) console.log(`[state] removed ${leftovers} leftover temp file(s) of interrupted store writes`);
+}
+
 // Scheduled-prompt engine: durable jobs in ~/.manta/schedule.json, fired
 // by re-submitting the stored prompt into its opencode session — the
 // scheduled work then streams into the user's open ChatPanel as a new turn.
@@ -845,6 +864,7 @@ const { stop: stopSchedulePoller } = startSchedulePoller(
 // set once the artifact record and the request store exist (work modes S2): a routine run's report as an artifact, and whether a failed run was picked up
 let routineReportSink = null;
 let routineReadSink = null;
+let routinePagesSink = null;
 let routineFailuresSink = null;
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
@@ -893,6 +913,8 @@ const routinesEngine = createRoutinesEngine({
     if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
     return agentsEngine.routineFolderOf(directory);
   },
+  // the project a routine shows under on the Routines page: the project registry's (the identity the tracker and the Work reads use), read at call time like the rest
+  projectNameOf: (directory) => registryProjectName(knowledgeEngine.registry)(directory),
   jobsOf: async (sessionId) => ((await delegateEngine.loadRecords()) ?? []).filter((j) => j.parentSessionID === sessionId),
   // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
   itemsOfRun: (runId) => trackerEngine.itemsOfRun(runId),
@@ -906,6 +928,11 @@ const routinesEngine = createRoutinesEngine({
   onRunsRead: (runs) => {
     if (!routineReadSink) throw new Error("the artifact record isn't ready yet");
     return routineReadSink(runs);
+  },
+  // HTML artifacts step 2: the pages a run delivered while it ran (the report page draws them in its card)
+  pagesOfRun: (a) => {
+    if (!routinePagesSink) throw new Error("the artifact record isn't ready yet");
+    return routinePagesSink(a);
   },
   failurePickedUp: (run) => {
     if (!routineFailuresSink) throw new Error("the work store isn't ready yet");
@@ -1266,6 +1293,19 @@ const { stop: stopSeatRetrySweep } = startPoller(() => seatRetryWatch.sweep(), {
   label: "seat-retry-sweep",
   immediate: false,
   skip: backoffWhileOcQueued("seat-retry-sweep"),
+});
+
+// Websearch quota (#211): a shared `EXA_API_KEY` secret becomes OpenCode's `exa` integration key (lifts the keyless per-IP
+// cap), checked once after boot and on every secrets change. No such secret: OpenCode is never called.
+// eslint-disable-next-line no-unused-vars
+const stopExaKeySync = wireExaKeySync({
+  sync: createExaKeySync({
+    loadSecrets: loadSecretsStrict,
+    readKey: oc.readProviderApiKey,
+    setKey: oc.setProviderApiKey,
+    removeAuth: oc.removeProviderAuth,
+  }),
+  subscribe: (fn) => bus.subscribe(fn),
 });
 
 // Provider health (W4/W5/W8, BET-1536): the TWO health registers — account
@@ -3433,12 +3473,22 @@ const artifactWork = createArtifactWork({
     return knowledgeEngine.registry.identify(directory);
   },
   publish: BUS_PUBLISH_DEPS.publish,
+  baseUrl: () => publicBaseUrl(), // a page's frame address (work/pageStore.mjs)
   // PR artifacts: the forge question for a run's branch, and where the catch-up pass reads recent runs (the delegate engine's records, a shared snapshot)
   findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
   endedRuns: async (a) => runItemSink.endedRuns(a), // the run table (one indexed read), not the job store
   onArtifactChange: (project) => workVersions.touch([project]), // Ready counts are part of the status reads
   // opening a routine run's report artifact reads that run (work modes P8: the Schedules page and the run's unread mark agree)
   onArtifactSeen: readRunOnSeen((ids) => routinesEngine.markRead(ids)),
+  // a page a routine run delivers is part of that run's report: it is not a second Ready item (work/deliver.mjs)
+  isRoutineRun: (sessionID) => routinesEngine.isRunSession(sessionID),
+  // a report or page from a task that saved a research-library entry is marked as research and shows the entry in its panel (HTML artifacts step 3, work/researchLink.mjs)
+  researchOf: async ({ sessionID }) => {
+    const job = newestDelegateRecordFor((await delegateEngine.loadRecordsStrict()) ?? [], sessionID);
+    return job ? researchLibrary.latestSaved(delegateRootJobOf(job)) : null;
+  },
+  researchEntry: (a) => researchLibrary.byId(a),
+  researchUsers: (a) => agentsEngine.entryUsers(a),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
   // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
   onArtifactRecorded: (recorded) => {
@@ -3472,11 +3522,16 @@ try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPat
 const workStatusReads = createStatusReads({ handle: requestsEngine.store.trackerHandle(), versions: workVersions, needs: needsCounts, readyCounts: () => artifactWork.book.readyCounts(), projects: workRealProjects });
 const workStatus = { reads: workStatusReads, handle: requestsEngine.store.trackerHandle(), versions: workVersions, projects: workStatusProjects };
 // the one-time 7-day backfill runs off the request path and asks again each minute until the box knows its public address and every session is placed
+const artifactPageView = createPageView({
+  store: artifactWork.pageStore,
+  isAuthorized: (req) => authEngine.authorize({ method: "GET", path: new URL(req.url, "http://box").pathname, authorization: req.headers["authorization"] }).ok,
+});
 startPoller(() => artifactWork.backfill(), { intervalMs: 60_000, label: "artifact-backfill" });
 startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artifact-prune", immediate: false });
 pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
 routineReportSink = (a) => artifactWork.routineReports.deliver(a);
 routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
+routinePagesSink = (a) => artifactWork.book.pagesOfRun(a);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
@@ -3514,7 +3569,21 @@ startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "c
 // the project feed (work modes W4): Earlier / Now / Next, the activity page and the task panel, read from the request store's indexes; the activity line,
 // the routines' next runs and the agents' configured models come from memory (cached a minute), never from the job store or routines.json per request
 try { const settled = backfillEventProjects(requestsEngine.store.trackerHandle()); if (settled) console.log(`[work] gave ${settled} recent item events their project`); } catch (e) { console.warn("[work] couldn't settle the recent item events' projects; the feed may miss some until the next boot:", e?.message ?? e); }
+// what can be done about a failed task a conversation handed over (no tracker launch row): resume its job, or start its hand-off again (work modes; the feed offers, `work:resume` / `work:run-again` act)
+const handedActions = createBoxHandedActions({
+  handle: requestsEngine.store.trackerHandle(),
+  delegate: delegateEngine,
+  readSession: (sessionId) => oc.readSession(sessionId),
+  pathExists: (path) => existsSync(path),
+  samePath: (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return a === b; } },
+  branchOf: (directory) => currentBranch(directory),
+  delivery: requestDeliveryRegistration,
+  touch: (projects) => workVersions.touch(projects),
+});
+// the verdicts Resume is offered on are made here, off every screen read (the feed never reads the job store, opencode or the disk: spec work-modes-backend A9.3)
+startPoller(() => handedActions.refresh(), { intervalMs: 30_000, label: "handed-actions" });
 const workFeed = createBoxWorkFeed({
+  handed: handedActions,
   store: requestsEngine.store,
   versions: workVersions,
   statusReads: workStatusReads,
@@ -3543,9 +3612,11 @@ rpcHandlers = buildHandlers({
   agents: agentsEngine,
   requests: requestsEngine,
   artifactBook: artifactWork.book,
+  pageShare: createPageShare({ book: artifactWork.book, store: artifactWork.pageStore, baseUrl: () => publicBaseUrl(), publish: BUS_PUBLISH_DEPS.publish }),
   projectOfSession: (sid) => artifactWork.projectOfSession(sid),
   contextText: contextWork.text,
   workFeed,
+  workActions: { engine: trackerEngine, handle: requestsEngine.store.trackerHandle(), handed: handedActions },
   workStatus,
   readNeedsYou: () => needsYouMemo.get(),
   agentReads,
@@ -4015,6 +4086,8 @@ function pumpRest(raw) {
     if (evt.type === "session.deleted") agentsEngine.conversationDeleted(evt.properties?.sessionID).catch((e) => console.warn("[agents] couldn't move the chat record off a deleted conversation:", e?.message ?? e));
     // Shared knowledge: a deleted session's capture tracking is dropped (the adapted lifecycle event is the reliable signal).
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
+    // The chat snippets (widgets) of a deleted conversation go with it: they are kept as long as the conversation exists. Logged, never thrown.
+    if (evt.type === "session.deleted") forgetWidgetsOfSession(evt.properties?.sessionID).catch((e) => console.warn("[widgets] couldn't remove the snippets of a deleted conversation:", e?.message ?? e));
     try {
       observeLifecycleEvent(evt, raw);
     } catch (e) {
@@ -4693,20 +4766,17 @@ const handleRequest = async (req, res) => {
   // `document.location`, which would hand the model's HTML the user's box
   // credentials. See src/server/widgets.mjs.
   if (req.method === "GET" && path.startsWith("/widgets/")) {
-    const id = path.slice("/widgets/".length).replace(/\/+$/, "");
-    // Sub-paths (/widgets/a/b) → 404 JSON. isValidWidgetId concurrently guards
-    // the registry key and the filesystem traversal.
-    if (!id || id.includes("/") || !isValidWidgetId(id)) {
-      respondJson(res, 404, { error: "not found" });
-      return;
-    }
-    const result = await readWidget(id);
-    if (!result.ok) {
-      respondJson(res, 404, { error: `widget "${id}" not found` });
-      return;
-    }
-    res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP));
-    res.end(result.html);
+    await widgetView(res, path);
+    return;
+  }
+
+  // ---------- Pages delivered to the app (frame requests, or an authenticated client) ----------
+  // GET /artifact-pages/<id>: a page artifact's document, with the widget CSP. Like /widgets/<id> the 256-bit id is the secret (the frame of the app sends no Authorization header, and the box token is never in the
+  // URL), and `Sec-Fetch-Dest` is defence in depth: a request that says it is not for a frame is a 403 unless it carries a valid token; one that says nothing (a browser omits it on a non-trustworthy http origin: a
+  // Tailscale box) is served.
+  // See src/server/work/pageStore.mjs.
+  if (req.method === "GET" && path.startsWith(PAGE_ROUTE_PREFIX)) {
+    await artifactPageView(req, res, path);
     return;
   }
 
@@ -6442,6 +6512,34 @@ const handleRequest = async (req, res) => {
 // MODE (see the gate right after the auth gate in handleRequest). Pausing background work = stopping
 // the three pollers that start turns / jobs on their own; resuming re-creates them.
 const upgradePausable = { schedule: stopSchedulePoller, routines: stopRoutinesPoller, sweeper: stopDelegateSweeper, activity: stopDelegateActivityPoller, reconciler: () => stopDelegateReconciler?.(), handoff: pauseHandoffMaintenance };
+// Pause / resume of the pollers that start work on their own: the upgrade stops them for its whole run, the history-file rebuild (below)
+// for the minutes opencode is down.
+const backgroundWork = {
+  pauseBackground: async () => {
+    for (const k of Object.keys(upgradePausable)) {
+      try { upgradePausable[k]?.(); } catch { /* already stopped */ }
+      upgradePausable[k] = null;
+    }
+  },
+  resumeBackground: async () => {
+    if (upgradePausable.schedule) return; // never ran a pause, or already resumed
+    upgradePausable.schedule = startSchedulePoller(
+      {
+        sendPrompt: (args) => promptDelivery.deliver(args),
+        fireNotify: (args) => push.fireNotify(args),
+        publish: (evt) => bus.publish(evt),
+      },
+      { intervalMs: 30000 },
+    ).stop;
+    upgradePausable.routines = startRoutinesPoller(routinesEngine).stop;
+    upgradePausable.sweeper = delegateEngine.startSweeper().stop;
+    upgradePausable.activity = delegateEngine.startActivityPoller().stop;
+    stopDelegateReconciler = delegateEngine.startActiveSessionReconciler().stop;
+    upgradePausable.reconciler = () => stopDelegateReconciler?.();
+    resumeHandoffMaintenance();
+    upgradePausable.handoff = pauseHandoffMaintenance;
+  },
+};
 const upgradeV2 = createUpgradeV2(
   createUpgradeDeps({
     mantaHome: PROJECT_ROOT,
@@ -6449,38 +6547,36 @@ const upgradeV2 = createUpgradeV2(
     resolveVerifyModel: () => resolveModelForClass("upgrade-verify", { configGet: () => local.configGet() }),
     publish: (evt) => bus.publish(evt),
     notify: (args) => push.fireNotify(args),
-    services: {
-      pauseBackground: async () => {
-        for (const k of Object.keys(upgradePausable)) {
-          try { upgradePausable[k]?.(); } catch { /* already stopped */ }
-          upgradePausable[k] = null;
-        }
-      },
-      resumeBackground: async () => {
-        if (upgradePausable.schedule) return; // never ran a pause, or already resumed
-        upgradePausable.schedule = startSchedulePoller(
-          {
-            sendPrompt: (args) => promptDelivery.deliver(args),
-            fireNotify: (args) => push.fireNotify(args),
-            publish: (evt) => bus.publish(evt),
-          },
-          { intervalMs: 30000 },
-        ).stop;
-        upgradePausable.routines = startRoutinesPoller(routinesEngine).stop;
-        upgradePausable.sweeper = delegateEngine.startSweeper().stop;
-        upgradePausable.activity = delegateEngine.startActivityPoller().stop;
-        stopDelegateReconciler = delegateEngine.startActiveSessionReconciler().stop;
-        upgradePausable.reconciler = () => stopDelegateReconciler?.();
-        resumeHandoffMaintenance();
-        upgradePausable.handoff = pauseHandoffMaintenance;
-      },
-    },
+    services: backgroundWork,
   }),
 );
 const upgradeRoutes = createUpgradeRoutes(upgradeV2);
 // Resume an interrupted upgrade, or start one when this release finds a V1 history DB to migrate.
 // Never blocks startup and never throws into it.
 upgradeV2.boot().catch((e) => console.warn("[upgrade] boot hook failed:", e?.message ?? e));
+
+// One-time rebuild of the conversation history file once enough of it is free space (src/server/historyShrink.mjs; spec
+// docs/superpowers/specs/2026-12-21-history-file-one-time-shrink.md). At night, with nothing running. A restart mid-rebuild is finished or
+// undone by boot() before the nightly check starts. No setting, no route: clients only see the fixed sentence while opencode is down.
+const historyShrink = createHistoryShrink({
+  ...createHistoryShrinkIo({}),
+  background: backgroundWork,
+  // why work is running right now, or null: a turn (a pending question holds its turn), a task or a prompt waiting for a busy conversation
+  busy: async () => {
+    if (upgradeV2.isUpgradeMode()) return "an upgrade is running";
+    const turns = (await oc.listActiveSessionIds()).length;
+    if (turns > 0) return `${turns} turn${turns === 1 ? "" : "s"} running`;
+    const tasks = liveJobIds(await delegateEngine.loadRecordsStrict()).size;
+    if (tasks > 0) return `${tasks} background task${tasks === 1 ? "" : "s"} running or queued`;
+    const queued = promptDelivery.queuedCount();
+    if (queued > 0) return `${queued} prompt${queued === 1 ? "" : "s"} waiting`;
+    return null;
+  },
+});
+historyShrink
+  .boot()
+  .then(() => startPoller(() => historyShrink.check(), { intervalMs: 10 * 60_000, label: "history-shrink", immediate: false }))
+  .catch((e) => console.warn("[history-shrink] start failed:", e?.message ?? e));
 
 // The stop is graceful (drain.mjs): the listeners below are registered with the drain, and every request goes through its wrapper.
 httpDrain = createDrain({ wsClients: () => wss.clients });

@@ -1,6 +1,6 @@
 // What a row of Needs you does when the card can't answer it (UI build plan P11; the old Needs-you page is gone). Each kind goes where it is answered:
 // a change the Architect proposes → Team ("Waiting for your click"); a question in an agent's own conversation → that conversation; a task's question → the chat that owns the task
-// (where its card shows the answer form); a question asked in one of your chats, or a chat waiting for a permission → that chat; a task that ended needing a decision → the task's
+// (where its card shows the answer form); a question asked in one of your chats, or a chat waiting for a permission → that chat (opened again in a window when it was closed); a task that ended needing a decision → the task's
 // session; a tracker hold the card has no answer for → Manta's conversation in the project (what the old page's button did). Both outcomes are shown: a window opens, or a toast says why not.
 
 import { useCallback } from "react";
@@ -31,8 +31,8 @@ export async function openNeedAction(action: OtherAction, openTeam: () => void):
       await st.refresh();
       const owner = resolveSessionOwner(useStore.getState().projects, action.sessionId);
       if (!owner) {
-        if (!action.fallbackSlug) throw new Error("that conversation isn’t open in a window");
-        const r = await window.api.agentsOpenChat({ slug: action.fallbackSlug });
+        // a closed chat is opened again where it was: its own session in a window of its project's workspace (the box says so in a sentence when it is gone)
+        const r = action.fallbackSlug ? await window.api.agentsOpenChat({ slug: action.fallbackSlug }) : await window.api.agentsOpenSessionChat({ sessionId: action.sessionId });
         await openChatWindow(r.tmuxSession, r.windowIndex);
         return;
       }

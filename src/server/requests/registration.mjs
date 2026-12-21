@@ -62,6 +62,9 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
   core.registerAdapters({ delivery: adapter });
   return { delivery, adapter, reconnect, maintain, launch,
     dispatch: (tool, input) => delivery.dispatch({ tool, input, launch: launch[tool] }),
+    /** A failed hand-off started again for the person (`work:run-again`): the brief it started from, as a new tracked run on `item`. */
+    redispatch: ({ jobId, item }) => delivery.redispatch({ jobId, item, launch: launch.agent_handoff }),
+    canRedispatch: (jobId) => delivery.canRedispatch(jobId),
     close() { delivery.close(); },
   };
 }

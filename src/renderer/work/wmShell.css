@@ -263,6 +263,7 @@ button.wm-atitle {
 button.wm-atitle.unread { font-weight: 650; }
 button.wm-atitle:hover { color: var(--accent); text-decoration-color: currentColor; }
 button.wm-atitle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wm-asub { margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 1.4; color: var(--tx2); }
 .wm-am { margin-top: 3px; font-size: 12.5px; color: var(--tx3); }
 .wm-apv { max-width: 60ch; max-height: 5.4em; margin: 8px 0 0; padding: 8px 10px; overflow: hidden; border-radius: 8px; background: var(--sunk); color: var(--tx2); font-size: 13px; white-space: pre-line; }
 .wm-anote { margin: 4px 0 0; font-size: 12.5px; color: var(--tx3); }

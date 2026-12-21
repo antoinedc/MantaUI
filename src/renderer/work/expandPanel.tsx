@@ -1,5 +1,5 @@
 // What every panel that can take the whole main area shares: the Expand / Collapse button, the session's memory of which kind of panel was left expanded, and the box of the main area it
-// expands into. `Sheet` (the work-modes side panels), the artifact preview and the conversation Artifacts panel all use these, so there is one control and one rule.
+// expands into. `Sheet` (the work-modes side panels), and the artifact preview use these, so there is one control and one rule.
 //
 // Expanded means: from `<main>`'s left edge to the window's right edge. The sidebar is not in it, so it stays uncovered (a hidden sidebar moves `<main>`'s edge, and the box follows it).
 
@@ -10,9 +10,9 @@ import { useCallback, useLayoutEffect, useState } from "react";
 const expandedKinds = new Map<string, boolean>();
 export const resetExpandedPanels = (): void => expandedKinds.clear();
 
-/** Whether panels of `kind` are expanded, and the way to change it (kept for the session). */
-export function useExpandedKind(kind: string): [boolean, (on: boolean) => void] {
-  const [expanded, setNow] = useState(() => expandedKinds.get(kind) ?? false);
+/** Whether panels of `kind` are expanded, and the way to change it (kept for the session). `initially`: what a kind nobody has changed yet is (a page opens expanded). */
+export function useExpandedKind(kind: string, initially = false): [boolean, (on: boolean) => void] {
+  const [expanded, setNow] = useState(() => expandedKinds.get(kind) ?? initially);
   const set = useCallback(
     (on: boolean) => {
       expandedKinds.set(kind, on);

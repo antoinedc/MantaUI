@@ -438,5 +438,8 @@ export function createPromptDelivery({
     return { delivered: false, queued: true, ...redirected };
   }
 
-  return { deliver, observeEvent, isBusy, startStaleSweep, sweepStale };
+  // How many prompts wait for a busy session (the history-file rebuild does not start while one waits).
+  const queuedCount = () => [...pending.values()].reduce((n, q) => n + q.length, 0);
+
+  return { deliver, observeEvent, isBusy, startStaleSweep, sweepStale, queuedCount };
 }

@@ -1,5 +1,5 @@
 // polymarket — prediction markets through Polymarket's public APIs (keyless): Gamma `/public-search` for active events and their markets,
-// the CLOB `/prices-history` for a price series. What it gives: each market's question, outcomes with their current prices (a price is the market's
+// the Data API's `/v2/prices-history` for a price series (the CLOB `/prices-history` was retired and answers 410). What it gives: each market's question, outcomes with their current prices (a price is the market's
 // probability), the one-day / one-week / one-month change when Polymarket reports it, volume and liquidity, the end date, and for the top
 // HISTORY_MARKETS markets a summary of the price over `days` (default 30): first, last, lowest and highest price.
 //
@@ -9,7 +9,7 @@ import { ResearchError } from "../transport.mjs";
 import { APPLIED, isoDay, windowStart } from "./util.mjs";
 
 const GAMMA = "https://gamma-api.polymarket.com/public-search";
-const CLOB = "https://clob.polymarket.com/prices-history";
+const HISTORY_URL = "https://data-api.polymarket.com/v2/prices-history";
 const RESULTS_MAX = 10;
 const PER_EVENT = 3; // an event may list a dozen brackets of one question: the three busiest, so other events still show
 const HISTORY_MARKETS = 3;
@@ -17,8 +17,9 @@ const HISTORY_DEFAULT_DAYS = 30;
 const SLUG_RE = /^[A-Za-z0-9._-]{1,200}$/;
 const TOKEN_RE = /^\d{1,100}$/;
 
-// the CLOB takes named intervals (a startTs/endTs range over a month is refused); the series is clipped to `days` afterwards
-const interval = (days) => (days <= 1 ? { name: "1d", fidelity: 60 } : days <= 7 ? { name: "1w", fidelity: 1440 } : days <= 31 ? { name: "1m", fidelity: 1440 } : { name: "max", fidelity: 1440 });
+// the history takes a named window (explicit start/end windows cap at 15 days); the bucket width is left to the server, which sizes it to the
+// window (1d: 60s, 1w: 300s, 1m: 1800s, max: 12h); the series is clipped to `days` afterwards
+const interval = (days) => (days <= 1 ? "1d" : days <= 7 ? "1w" : days <= 31 ? "1m" : "max");
 
 const num = (v) => {
   const n = typeof v === "string" ? Number(v) : v;
@@ -40,24 +41,23 @@ export function parseOutcomes(market) {
   return names.flatMap((name, i) => (typeof name === "string" && num(prices[i]) !== undefined ? [{ name, price: num(prices[i]) }] : []));
 }
 
-/** `{ from, to, min, max, days }` of a CLOB history (`[{ t, p }]`) clipped to the last `days`, or null when it has no point. */
+/** `{ from, to, min, max, days }` of a price history (`[{ timestamp, price }]`, epoch seconds) clipped to the last `days`, or null when it has no point. */
 export function summariseHistory(history, days, nowMs) {
   const since = windowStart(nowMs, days) / 1000;
-  const points = (Array.isArray(history) ? history : []).filter((h) => num(h?.t) !== undefined && num(h?.p) !== undefined && h.t >= since).sort((a, b) => a.t - b.t);
+  const points = (Array.isArray(history) ? history : []).filter((h) => num(h?.timestamp) !== undefined && num(h?.price) !== undefined && h.timestamp >= since).sort((a, b) => a.timestamp - b.timestamp);
   if (points.length === 0) return null;
-  const prices = points.map((h) => h.p);
-  return { from: points[0].p, to: points.at(-1).p, min: Math.min(...prices), max: Math.max(...prices), days };
+  const prices = points.map((h) => h.price);
+  return { from: points[0].price, to: points.at(-1).price, min: Math.min(...prices), max: Math.max(...prices), days };
 }
 
 export function createPolymarket(kit) {
   async function history(tokenId, days) {
-    const { name, fidelity } = interval(days);
-    const res = await kit.getResponse(`${CLOB}?market=${tokenId}&interval=${name}&fidelity=${fidelity}`);
+    const res = await kit.getResponse(`${HISTORY_URL}?token_id=${tokenId}&interval=${interval(days)}`);
     if (res.status !== 200) throw kit.httpError(`Polymarket's price history answered with status ${res.status}`, res);
     const json = kit.parseJson(res.body.toString("utf-8"), "Polymarket's price history");
-    // a missing or malformed `history` is a failed lookup (the answer is then `partial`), not "no price points"; only `history: []` is empty
-    if (!Array.isArray(json?.history)) throw new ResearchError("Polymarket's price history answer wasn't understood", "failed");
-    return summariseHistory(json.history, days, kit.now());
+    // a missing or malformed `data` is a failed lookup (the answer is then `partial`), not "no price points"; only `data: []` is empty
+    if (!Array.isArray(json?.data)) throw new ResearchError("Polymarket's price history answer wasn't understood", "failed");
+    return summariseHistory(json.data, days, kit.now());
   }
 
   return {

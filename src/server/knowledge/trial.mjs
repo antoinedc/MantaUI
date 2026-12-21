@@ -301,10 +301,10 @@ export function createTrial({
         return { status: "failed", reason: `start: ${String(e?.message ?? e).slice(0, 160)}`, sessionID: id };
       }
       const timeout = new Promise((resolve) => {
+        // Not unref'd: it is what ends a trial whose agent never finishes. Cleared as soon as the race settles or throws (and again in `finally`).
         timer = setTimeoutFn(() => resolve({ outcome: "timeout" }), ceilingMs);
-        timer?.unref?.();
       });
-      const end = await Promise.race([done, timeout]);
+      const end = await Promise.race([done, timeout]).finally(() => { if (timer) clearTimeoutFn(timer); });
       if (end.outcome === "timeout") await safely(() => oc.abortSession(id));
       let result = { text: "" };
       try {

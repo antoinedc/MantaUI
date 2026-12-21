@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 //
-// P8, the sidebar and the page: Schedules opens the Schedules page, its badge is the box's `failedUnpicked` (A8.2) and the old needs-you and unread badges of Routines are not drawn.
+// P8, the sidebar and the page: Routines opens the Routines page and its badge is the box's unread count; the failed count is not drawn.
 // Drives the real <App/>, like App.wmTeam.test.tsx.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -20,7 +20,7 @@ installCanvasStub();
 const { App } = await import("./App");
 
 
-describe("App — Schedules (P8)", () => {
+describe("App — Routines (P8)", () => {
   let h: Harness | null = null;
 
   beforeEach(prepareApp);
@@ -54,35 +54,28 @@ describe("App — Schedules (P8)", () => {
   };
   const { q, press, rail } = appDom(() => h);
 
-  it("A8.2 the Schedules badge is the box's failed-and-unpicked count; the old needs-you and unread counts are not drawn", async () => {
-    await mountApp(); // the summary also says 2 need you and 4 are unread
-    const badges = [...rail(/^Schedules/).querySelectorAll<HTMLElement>(".wm-cnt")];
-    expect(badges.map((b) => [b.textContent, b.getAttribute("aria-label")])).toEqual([["3", "3 failed runs nobody has picked up"]]);
-    expect(h!.container.querySelector('[aria-label*="unread"]')).toBeNull();
+  it("the Routines badge is the box's unread count; the failed count and today's needs-you badge are not drawn", async () => {
+    await mountApp(); // the summary also says 2 need you and 3 fail and nobody picked them up
+    const badges = [...rail(/^Routines/).querySelectorAll<HTMLElement>(".wm-cnt")];
+    expect(badges.map((b) => [b.textContent, b.getAttribute("aria-label")])).toEqual([["4", "4 unread"]]);
     expect(h!.container.querySelector(".manta-routines-nav")).toBeNull();
   });
 
-  it("no badge when the box counts none, or doesn't count at all (an older box)", async () => {
-    await mountApp({ ...schedulesFixture().summary, failedUnpicked: 0 });
-    expect(rail(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
-    h!.unmount();
-    const { failedUnpicked: _a, failedUnpickedBy: _b, ...older } = schedulesFixture().summary;
-    void _a;
-    void _b;
-    await mountApp(older as RoutinesSummary);
-    expect(rail(/^Schedules/).querySelector(".wm-cnt")).toBeNull();
+  it("no badge when nothing is unread", async () => {
+    await mountApp({ ...schedulesFixture().summary, unread: 0, unreadBy: {} });
+    expect(rail(/^Routines/).querySelector(".wm-cnt")).toBeNull();
   });
 
-  it("Schedules opens the new list (not today's Routines pane), a row opens the schedule's page, and its crumb goes back", async () => {
+  it("Routines opens the new list (not today's Routines pane), a row opens the schedule's page, and its crumb goes back", async () => {
     await mountApp();
-    await press(rail(/^Schedules/));
+    await press(rail(/^Routines/));
     expect(q('[data-screen="wm-schedules"]')).toBeTruthy();
     expect(q('[data-screen="routines"]')).toBeNull();
-    expect(rail(/^Schedules/).getAttribute("aria-current")).toBe("page");
+    expect(rail(/^Routines/).getAttribute("aria-current")).toBe("page");
     await press(q('[data-testid="wm-schedule-row"][data-id="wk0duplic"]')!);
     expect(q('[data-screen="wm-schedule"]')).toBeTruthy();
     expect(q('[data-screen="wm-schedules"]')).toBeNull();
-    expect(rail(/^Schedules/).getAttribute("aria-current")).toBe("page");
+    expect(rail(/^Routines/).getAttribute("aria-current")).toBe("page");
     await press(q('[data-testid="wm-schedule-crumbs"] button')!);
     expect(q('[data-screen="wm-schedules"]')).toBeTruthy();
   });
@@ -205,9 +198,9 @@ describe("App — Schedules (P8)", () => {
     expect(q('[data-screen="wm-home"]')).toBeTruthy();
   });
 
-  it("Home takes the page back from Schedules", async () => {
+  it("Home takes the page back from Routines", async () => {
     await mountApp();
-    await press(rail(/^Schedules/));
+    await press(rail(/^Routines/));
     await press(rail(/^Home/));
     expect(q('[data-screen="wm-schedules"]')).toBeNull();
     expect(q('[data-screen="wm-home"]')).toBeTruthy();

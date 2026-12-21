@@ -166,6 +166,26 @@ export function mainPoolQueued() {
   return agentStats(ocAgent).queued;
 }
 
+// MAINTENANCE (historyShrink.mjs): while the box rebuilds its history file opencode is stopped on purpose. Every request that needs it is
+// refused with ONE fixed sentence (class 1: it can reach a user's screen; nothing of an underlying error is in it) as a 503, instead of a
+// connection error that would show as a generic failure. The rebuild's own calls to opencode do not go through ocFetch.
+let maintenanceMessage = null;
+
+/** An error an rpc answers as `503 {error: message}` (rpc.mjs `rpcStatus`). */
+export class MaintenanceError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "MaintenanceError";
+    this.rpcStatus = 503;
+    this.code = "history_compacting";
+  }
+}
+
+/** Refuse every request that needs opencode with `message` (null: stop refusing). */
+export function holdOpencodeRequests(message) {
+  maintenanceMessage = typeof message === "string" && message ? message : null;
+}
+
 // The transport ocFetch uses. Production = the pooled http.request impl below
 // (`pooledOcRequest`). Tests can swap in a `(url, init) => Promise<Response>`
 // stub via `_setOcTransport` so they intercept requests without a live server
@@ -200,6 +220,7 @@ export function _pooledOcRequest(url, init) {
 // technique the desktop's previous pooledRequest used (over the SSH forward);
 // here the same pattern goes straight to opencode on this box.
 async function ocFetch(url, init) {
+  if (maintenanceMessage) throw new MaintenanceError(maintenanceMessage);
   const authed = await withAuth(init);
   // The request's source (a poller, an rpc channel: ocSource.mjs) may have only so many requests in flight: the rest wait in its own queue,
   // not in the pool's. The slot is held until the response is finished (the real transport releases it when the body is done; a test stub
@@ -1409,7 +1430,9 @@ export async function sessionExists(sessionId, { signal } = {}) {
  * @returns {Promise<{ state: "found", session: object } | { state: "missing" } | { state: "unknown" }>}
  */
 export async function readSession(sessionId, { signal } = {}) {
-  if (!sessionId) return { state: "missing" };
+  // Opencode refuses an id that does not start with "ses" as malformed (400), which reads as "unknown", so a stored id of
+  // that shape (a test fixture that leaked into a store) was re-asked forever. It can never name a session: "missing", no request.
+  if (typeof sessionId !== "string" || !sessionId.startsWith("ses")) return { state: "missing" };
   try {
     /** @type {{ state: "missing" } | { state: "unknown" } | undefined} */
     let refused;

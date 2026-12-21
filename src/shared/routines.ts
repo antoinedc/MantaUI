@@ -78,6 +78,27 @@ export interface RunRef {
   seq: number;
 }
 
+/**
+ * A page a routine run delivered while it ran (HTML artifacts step 2): the report page draws it in its card. `url` is what the frame loads (null: this box has no address for pages); `createdAt` is when the run
+ * made it, which the card's header says as "numbers as of <time>". Additive on `routines:run-get`.
+ */
+export interface RunPage {
+  id: string;
+  title: string;
+  createdAt: number;
+  url: string | null;
+}
+
+/** `routines:run-get`'s answer. `pages` is absent from a box before step 2; `pagesError` says the run's pages couldn't be read (the report is complete without them). */
+export interface RoutineRunGet {
+  run: RoutineRun;
+  routine: Routine;
+  prevRunId: string | null;
+  nextRunId: string | null;
+  pages?: RunPage[];
+  pagesError?: string;
+}
+
 export interface RoutineRun {
   id: string; // 10 hex
   routineName: string; // denormalised for lists
@@ -155,6 +176,8 @@ export interface FollowupRow {
 export interface RoutinesSummary {
   needsYou: number; // runs in needs_input
   unread: number; // unread runs (see §6.4)
+  /** routineId → when its newest unread run ended (every routine with an unread run, unlike `findings`, which is cut at 20). Absent on a box that predates it. */
+  unreadBy?: Record<string, number>;
   /**
    * Failed (or timed-out) runs of the last 24 h that nobody has picked up: no newer run of the routine, never put in a chat, and nothing in the work tracker
    * picked them up (its item closed, a newer run, held, a launch waiting). Absent on a box that predates it. `failedUnpickedBy` is per routine id (only the ones above 0).

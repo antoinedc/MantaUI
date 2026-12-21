@@ -7,7 +7,7 @@ import { demoWorkApi } from "./demoWork.js";
 import { statusSentence } from "../../shared/workWords.mjs";
 import { historyViews } from "../work/taskPanelView.js";
 
-const NEW_READS = ["workCounts", "workHome", "workProject", "workActivity", "workItem", "workLooked", "needsContext", "artifactsReady", "artifactsAll", "artifactsGet", "artifactsSeen", "artifactsDismiss", "onWorkChanged", "onArtifactsChanged", "onNeedsContext"] as const;
+const NEW_READS = ["workCounts", "workHome", "workProject", "workActivity", "workItem", "workRunAgain", "workResume", "workDrop", "workLooked", "needsContext", "artifactsReady", "artifactsAll", "artifactsGet", "artifactsSeen", "artifactsDismiss", "artifactsSharePage", "artifactsFeedbackTarget", "artifactsSendFeedback", "onWorkChanged", "onArtifactsChanged", "onNeedsContext"] as const;
 
 describe("demoWork", () => {
   it("E3 the demo transport answers every new read and hint by name (no Proxy null)", () => {

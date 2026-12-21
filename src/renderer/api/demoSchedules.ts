@@ -10,6 +10,7 @@
 import type { Api } from "../../shared/api.js";
 import type { RoutineDetail, RoutineInput, RoutineRun } from "../../shared/routines.js";
 import { nowMs } from "../clock.js";
+import { DEMO_INLINE_IDS, WM_INLINE } from "./demoWork.js";
 import { PULSE_BODY, PULSE_LONG_EXTRA, PULSE_ROUTINE_ID, pulseRuns } from "../work/routineReportFixtures.js";
 import { run, schedulesFixture } from "../work/schedulesFixtures.js";
 
@@ -112,7 +113,8 @@ export const demoWmSchedulesApi: Partial<Api> = {
     if (found.readAt == null && !["running", "queued", "needs_input"].includes(found.status)) found.readAt = nowMs();
     const siblings = (fx().details[routine.id]?.runs ?? []).slice().sort((a, b) => a.seq - b.seq);
     const at = siblings.findIndex((r) => r.id === runId);
-    return Promise.resolve({ run: found, routine, prevRunId: at > 0 ? siblings[at - 1].id : null, nextRunId: at >= 0 && at < siblings.length - 1 ? siblings[at + 1].id : null });
+    const pages = WM_INLINE && found.id === fx().summary.lastRuns[PULSE_ROUTINE_ID]?.id && found.report ? [{ id: "art_demo_funnel", title: "Signup funnel · 14 – 20 Dec", createdAt: new Date(2026, 11, 20, 9, 2).getTime(), url: `${WM_INLINE}/artifact-pages/${DEMO_INLINE_IDS.funnel}` }] : undefined;
+    return Promise.resolve({ ...(pages ? { pages } : {}), run: found, routine, prevRunId: at > 0 ? siblings[at - 1].id : null, nextRunId: at >= 0 && at < siblings.length - 1 ? siblings[at + 1].id : null });
   },
   routinesMarkRead: () => Promise.resolve({ updated: 0 }),
   routinesSendToChat: (input: { runId: string }) => {

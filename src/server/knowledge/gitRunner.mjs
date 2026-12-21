@@ -11,9 +11,20 @@
 // environment counts as explicit. So the child gets a whitelist of the ambient variables git
 // needs (never the box user's GIT_SSH_COMMAND/EDITOR/…), plus ours, and only OUR `GIT_*` names are
 // allow-listed.
+import { withSpawnSource } from "../spawnCounter.mjs";
+
 const AMBIENT_RE = /^(PATH|HOME|USER|LOGNAME|LANG|LC_[A-Z_]+|TMPDIR|TEMP|TMP|SYSTEMROOT|XDG_[A-Z_]+|SSH_AUTH_SOCK|HTTPS?_PROXY|NO_PROXY)$/i;
 const BASE_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" });
 const BLOCK_TIMEOUT_MS = 120_000;
+
+/** `rev-parse` for `["-c", "k=v", "-C", dir, "rev-parse", "--show-toplevel"]`: the first word that is not a flag or a flag's value. */
+function subcommandOf(args) {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "-c" || args[i] === "-C") { i++; continue; }
+    if (!String(args[i]).startsWith("-")) return String(args[i]);
+  }
+  return "?";
+}
 
 export function createGitRunner({ simpleGitFactory, defaultCwd } = {}) {
   let loading = null;
@@ -33,7 +44,8 @@ export function createGitRunner({ simpleGitFactory, defaultCwd } = {}) {
       // (see AMBIENT_RE), so only a caller that sets them explicitly can use this.
       const git = simpleGit({ baseDir: cwd, timeout: { block: BLOCK_TIMEOUT_MS }, allowEnvironment, unsafe: { allowUnsafeConfigEnvCount: true } }).env(full);
       try {
-        return await git.raw(args);
+        // simple-git starts git from inside node_modules, where the stack names no src/ frame: the spawn counter (B2a) reads this label
+        return await withSpawnSource(`knowledge/gitRunner.mjs git ${subcommandOf(args)}`, () => git.raw(args));
       } catch (e) {
         const err = new Error(String(e?.message ?? e));
         err.stderr = String(e?.message ?? e);

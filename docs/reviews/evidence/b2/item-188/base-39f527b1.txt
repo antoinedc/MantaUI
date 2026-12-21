@@ -1,0 +1,16 @@
+Base: origin/main 39f527b1 (B2 merged as #2045, round-4 state). Local run, Node v22.22.2, 2026-12-21, tech lead.
+Probes: review-probe.mjs.txt (round-3 copy, run from the repo root as review-probe.mjs) and lock-probe.mjs.txt.
+
+PROBE slow-sigterm {"mode":"direct","endedMs":4521,"signal":null,"code":1,"lockStillThereAtCallback":false,"lockAfter5s":false}
+PROBE slow-sigterm {"mode":"helper","endedMs":2508,"signal":"SIGTERM","code":null,"lockStillThereAtCallback":true,"lockAfter5s":true,"status":{"state":"ready","proxied":1,"direct":0,"restarts":0}}
+PROBE orphan-pipe {"mode":"direct","orphanHoldsPipe":{"endedMs":518,"signal":"SIGTERM","code":null},"noOrphanSlowTrap":{"endedMs":2537,"signal":null,"code":1}}
+PROBE orphan-pipe {"mode":"helper","orphanHoldsPipe":{"endedMs":2513,"signal":"SIGTERM","code":null},"noOrphanSlowTrap":{"endedMs":2508,"signal":"SIGTERM","code":null}}
+
+lock-probe (lock file timeline, 14 s window; trap = bash's SIGTERM cleanup, 4 s, then removes the lock):
+direct ["lock true at 109","callback 4516 null","lock false at 4556"] traps 1 lock at 14s false
+helper ["lock true at 106","callback 2523 SIGTERM"]                    traps 2 lock at 14s true
+
+Reading: through the helper the call ends at timeout + 2 s grace with SIGTERM while the command is still cleaning up; the server then
+signals it a second time (trap runs twice), the connection closes, the helper "abandons" it and SIGTERMs again after min(timeout, ceiling)
+and SIGKILLs it 5 s later, in the middle of its cleanup: the lock is never removed. Direct: one signal, the callback at the real exit
+(4.5 s, code 1), lock gone.

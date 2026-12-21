@@ -10,7 +10,7 @@ describe("pageBack", () => {
     const artifacts: WmView = { page: "project", slug: "ronda", tab: "artifacts" };
     expect(pageBack(artifacts, "Ronda")).toEqual({ label: "Ronda", view: artifacts });
     expect(pageBack({ page: "artifacts" }, "")?.label).toBe("Artifacts");
-    expect(pageBack({ page: "schedules" }, "")?.label).toBe("Schedules");
+    expect(pageBack({ page: "schedules" }, "")?.label).toBe("Routines");
   });
 
   it("a project whose name isn't known yet is its slug", () => {
@@ -30,7 +30,7 @@ describe("pageBack", () => {
   it("a schedule's own page (no run selected) is a page to come back to: its own link, named by the schedule", () => {
     const view: WmView = { page: "schedule", id: "rondapuls" };
     expect(pageBack(view, "", "Daily ronda pulse")).toEqual({ label: "Daily ronda pulse", view });
-    expect(pageBack(view, "")?.label).toBe("Schedule"); // (the name isn't known yet)
+    expect(pageBack(view, "")?.label).toBe("Routine"); // (the name isn't known yet)
     // arrived at with a way back of its own, it is still the page the person is on
     const withBack: WmView = { page: "schedule", id: "rondapuls", back: { label: "Home", view: { page: "home" } } };
     expect(pageBack(withBack, "", "Daily ronda pulse")).toEqual({ label: "Daily ronda pulse", view: withBack });

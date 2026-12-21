@@ -11,7 +11,7 @@ export const hasProject = (run: RunProject, routine: { projectName: string | nul
 export async function projectSlugOf(run: RunProject, routine: { projectName: string | null }): Promise<string> {
   if (run.projectSlug) return run.projectSlug;
   const name = run.projectName ?? routine.projectName;
-  if (!name) throw new Error("This schedule isn’t in a project.");
+  if (!name) throw new Error("This routine isn’t in a project.");
   const home = await window.api.workHome();
   const found = home.projects.find((p) => p.name === name) ?? home.projects.find((p) => p.name.toLowerCase() === name.toLowerCase());
   if (!found) throw new Error(`The box doesn’t list a project called ${name}.`);

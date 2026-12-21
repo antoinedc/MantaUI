@@ -50,9 +50,31 @@ export const AGENT_REPOS_DIRNAME = ".manta-agent-repos";
 // This is NOT a general "configurable state dir" feature: production must keep
 // resolving to $HOME so a stray env var can't silently orphan a box's identity.
 // Treat it as a test-isolation seam.
+//
+// THE WALL (#168). The sandbox is an env var only the npm scripts set, so a bare
+// `node --test src/server/x.test.mjs` used to resolve every store to the live
+// `~/.manta` and wrote fixture ids into the real internal-sessions and
+// model-prefs stores. A test process with no sandbox therefore REFUSES to resolve
+// the state folder. A test is recognised by the env var node's test runner sets in
+// every test-file process, or by a `.test.mjs` / `.test.js` entry file; the box
+// server has neither.
+function isTestProcess() {
+  if (process.env.NODE_TEST_CONTEXT) return true;
+  const entry = process.argv[1];
+  return typeof entry === "string" && /\.test\.(mjs|js)$/.test(entry);
+}
+
 export function stateHome() {
   const override = process.env.MANTA_STATE_HOME;
-  return typeof override === "string" && override.trim() !== "" ? override : homedir();
+  if (typeof override === "string" && override.trim() !== "") return override;
+  if (isTestProcess()) {
+    throw new Error(
+      "A test is about to use the live box's state folder (~/.manta): MANTA_STATE_HOME is not set. " +
+        "Run a server test file with `npm run test:file -- <file>` " +
+        "(= node --import ./scripts/testSandbox.mjs --test <file>), or the suite with `npm test` / `npm run test:server`; never a bare `node --test`.",
+    );
+  }
+  return homedir();
 }
 
 // `<stateHome>/.manta/<...parts>` — the box's own state files.

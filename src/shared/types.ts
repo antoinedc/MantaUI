@@ -1524,6 +1524,8 @@ export const IPC = {
   peekRemoteFile: "peek:remote-file",
   // Open a URL in the user's default browser
   openExternal: "shell:open-external",
+  pageOpenLink: "pages:open-link",
+  pageLinkClicked: "pages:link-clicked",
 
   // Native file-dialog bridge (BET-387). Opens Electron's
   // dialog.showOpenDialog (single file) and returns the chosen path. Used by
@@ -1929,13 +1931,11 @@ export const IPC = {
   servePageList: "serve-page:list", // () → ServedPageMeta[]
 
   // Registry of the box's ~/.manta-outbox mailbox (files the AI dropped for
-  // the user to retrieve). Read-only, used by the artifacts panel's Files tab
-  // so agent-pushed files show up alongside user uploads. The source file is
+  // the user to retrieve). Read-only. The source file is
   // removed on download (one-shot mailbox), so an entry can drop out on its
   // own. Mirrors src/shared/types.ts OutboxFile / src/server/outbox.mjs
   // listOutbox rows.
   outboxList: "outbox:list", // () → OutboxFile[]
-  artifactsList: "artifacts:list", // ({sessionId}) → ArtifactsListResult
 
   // ---- background delegation jobs (manta-server owned) ----
   // Background jobs are started by the AI's global `delegate` opencode tool
@@ -1964,6 +1964,7 @@ export const IPC = {
   agentsCreate: "agents:create", // (AgentCreateInput) → AgentInfo; throws with a human message
   agentsDispatch: "agents:dispatch", // (AgentDispatchInput) → { jobId }; throws with a human message
   agentsOpenChat: "agents:open-chat", // ({ slug, sessionId? }) → { tmuxSession, windowIndex }; throws with a human message
+  agentsOpenSessionChat: "agents:open-session-chat", // ({ sessionId }) → { tmuxSession, windowIndex }: opens that very chat in a window of its project's workspace (Needs you, a question whose chat was closed); throws with a human message, e.g. the chat is gone
   agentsOpenProjectChat: "agents:open-project-chat", // ({ project: slug | null }) → { tmuxSession, windowIndex }: the project's most recent chat with Manta, else a new one; throws with a human message
   agentsSettingsSet: "agents:settings-set", // ({ slug, field, value }) → { outcome, change }; a refusal is a sentence
   agentsClearChat: "agents:clear-chat", // ({ slug, fromSessionId? }) → { sessionId, windowIndex } — "New conversation"
@@ -2418,8 +2419,7 @@ export type SecretMeta = {
   overrides?: "project" | "shared" | null;
 };
 
-// A published serve-page registry entry — what the artifacts panel sees via
-// the read-only `serve-page:list` RPC channel. `url` is "" when the box has no
+// A published serve-page registry entry — what the read-only `serve-page:list` RPC channel returns. `url` is "" when the box has no
 // addressable base URL (publicBaseUrl() returned falsy); `sessionID` is the
 // opencode session that called `serve_page`. Store: ~/.manta/serve-page.json.
 export type ServedPageMeta = {
@@ -2431,7 +2431,7 @@ export type ServedPageMeta = {
 };
 
 // One entry in ~/.manta-outbox (the mailbox the AI drops files into for the
-// user to retrieve, surfaced by the artifacts panel's Files tab). Mirrors
+// user to retrieve). Mirrors
 // src/server/outbox.mjs `listOutbox` rows. `sessionID` is the workspace the
 // file belongs to (the subdir name = the opencode session that pushed it);
 // `expiresAt` is its TTL (mtime + TTL, default 7 days) — files are NOT deleted
@@ -3516,6 +3516,16 @@ export type MediaViewEntry = {
   handle: string | null;
 };
 
+/** One inline HTML snippet (`widget_show`) the box found in the transcript (`view.widgets`, HTML artifacts step 2): where it is served and the agent's starting size. Additive: an older client ignores it. */
+export type WidgetViewEntry = {
+  id: string;
+  url: string;
+  title: string | null;
+  width: number | null;
+  height: number | null;
+  aspectRatio: number | null;
+};
+
 /** A run's revision: the interpreter's process `epoch`, the ledger membership `gen`, and a per-session `seq` (WS11 D11). */
 export type RunRev = { epoch: string; gen: number; seq: number };
 
@@ -3553,6 +3563,8 @@ export type MessageView = {
   truncation?: TruncationView;
   /** Ready inline media this message OWNS (a begin's message, else the show's), in first-sight order. */
   media?: MediaViewEntry[];
+  /** The inline HTML snippets this message made (`canonicalWidgetEntries`): kept as long as the conversation, so a reload draws them. */
+  widgets?: WidgetViewEntry[];
   /** The runs this message touches (the full view on the run's placement message, a RunRef elsewhere). */
   runs?: Array<RunView | RunRef>;
 };

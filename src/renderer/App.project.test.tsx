@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { installCanvasStub, mount, resetStore, type Harness, type MockApi } from "./testHarness";
+import { pairEnvie } from "./work/appTestSupport";
 import { useStore } from "./store";
 import { resetPackageAgentsForTest } from "./packageAgents";
 import { installWork } from "./work/conversationTestSupport";
@@ -29,12 +30,10 @@ installCanvasStub();
 // The chat pane is a stub with one draft box: this file is about how App routes to it and keeps it.
 vi.mock("./ChatPanel", () => ({ ChatPanel: (p: { sessionId: string }) => <div data-testid={`chat-${p.sessionId}`}><textarea data-testid={`draft-${p.sessionId}`} defaultValue="" /></div> }));
 vi.mock("./Terminal", () => ({ Terminal: (p: { active: boolean }) => <div data-testid="terminal" data-active={String(p.active)} /> }));
-vi.mock("./ArtifactsPanel", () => ({ ArtifactsPanel: () => <aside data-testid="artifacts" /> }));
 
 const { App } = await import("./App");
 const explorerStore = await import("./explorer/explorerStore");
 
-const VALID_BOX = "7f3a9c1e0b8d4a62f1c9e5b7d0a4f8c2";
 const PROJECTS = [
   {
     tmuxSession: "envie",
@@ -78,24 +77,7 @@ describe("a project's page in App", () => {
       ...overrides,
     }, absent));
     resetPackageAgentsForTest();
-    act(() => {
-      useStore.setState({
-        loaded: true,
-        onboardingForced: false,
-        serverUrl: `https://${VALID_BOX}.boxes.mantaui.com`,
-        boxId: VALID_BOX,
-        boxToken: VALID_BOX,
-        projects: PROJECTS as never,
-        activeProjectName: "envie",
-        activeWindowByProject: { envie: 0 },
-        status: {},
-        liveRunning: {},
-        drafts: [],
-        activeDraftId: null,
-        refresh: (() => Promise.resolve()) as never,
-        activateWindow: activate as never,
-      });
-    });
+    act(() => pairEnvie(PROJECTS, activate));
     h = mount(<App />);
     await h.flush();
     await h.flush();
@@ -360,7 +342,7 @@ describe("a project's page in App", () => {
       // the rail lists Team, Artifacts, Schedules in that order
       const rows = [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].map((b) => b.textContent ?? "");
       expect(rows.findIndex((t) => /^Team/.test(t))).toBeLessThan(rows.findIndex((t) => /^Artifacts/.test(t)));
-      expect(rows.findIndex((t) => /^Artifacts/.test(t))).toBeLessThan(rows.findIndex((t) => /^Schedules/.test(t)));
+      expect(rows.findIndex((t) => /^Artifacts/.test(t))).toBeLessThan(rows.findIndex((t) => /^Routines/.test(t)));
       await press(rail(/^Home/)!);
       await h!.flush();
       expect(q('[data-screen="wm-artifacts-all"]')).toBeNull();

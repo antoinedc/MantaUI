@@ -321,7 +321,7 @@ export function createResearchEngine({
     });
 
   // THE chokepoint of every outgoing research request. All network access of this engine (the fetch tool's redirect following, every built-in
-  // adapter, the user's URL sources, Exa, Jina, GitHub) goes through `hop`, so no adapter can skip the outside-query check, redirect hops
+  // adapter, the user's URL sources, Brave, Jina, GitHub) goes through `hop`, so no adapter can skip the outside-query check, redirect hops
   // included, and a future one is checked by default: a request made outside any tool context is checked as an outside request. Only a call
   // explicitly marked private (a user source marked private — it may receive private material) or a person's own Settings → Test is not.
   const outbound = new AsyncLocalStorage();
@@ -419,7 +419,7 @@ export function createResearchEngine({
       if (post.error) throw new ResearchError(post.error);
       if (post.platform === "reddit") {
         // Reddit blocks this box's reads (and Jina's, and every mirror): nothing is requested, and the model is told where the text is
-        throw new ResearchError("Reddit doesn't allow reading posts from here. research_search with source reddit stores the text Exa returned for each post (its sourceId is on the result): read or quote that", "blocked");
+        throw new ResearchError("Reddit doesn't allow reading posts from here. research_search with source reddit stores the text of each result (its sourceId is on the result): read or quote that", "blocked");
       }
       if (post.platform) {
         // X: the post reader (fxtwitter: text, quoted post, counts), then the Jina reader as a fallback, from the validated components only
@@ -594,7 +594,7 @@ export function createResearchEngine({
       } catch (e) {
         log.warn?.(`[research] couldn't record a search: ${e?.message ?? e}`);
       }
-      // a result that carries its own text (Reddit, through Exa) is stored as a source of THIS session, so a quote from it can be checked later;
+      // a result that carries its own text (Reddit, through Brave) is stored as a source of THIS session, so a quote from it can be checked later;
       // the text lives in the cached answer and is stored per call, never shared with another session's store
       if (Array.isArray(answer.results)) {
         for (const r of answer.results) {

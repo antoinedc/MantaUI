@@ -667,7 +667,7 @@ export const demoMessages: OpencodeMessage[] = [
   },
 ];
 
-// Hosted pages the artifacts panel's Links tab renders. sessionID matches the
+// Hosted pages the demo's serve-page list returns. sessionID matches the
 // active demo session so deriveArtifacts includes them. Expiry anchors to the
 // capture's real "now" (evaluated at module load) — NOT DEMO_T0 — because the
 // panel computes pageState(expiresAt, Date.now()) against the LIVE clock, and a

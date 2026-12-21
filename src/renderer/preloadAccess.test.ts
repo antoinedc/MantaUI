@@ -26,6 +26,7 @@ function makeFakePreload(): MantaPreload {
     readClipboardText: vi.fn(async () => ""),
     readLocalFile: vi.fn(async () => new ArrayBuffer(0)),
     openExternal: vi.fn(async () => {}),
+    openPageLink: vi.fn(async () => ({ opened: true })),
     revealInFolder: vi.fn(async () => {}),
     setTitleBarOverlay: vi.fn(async () => {}),
     downloadFileToDownloads: vi.fn(async () => ""),

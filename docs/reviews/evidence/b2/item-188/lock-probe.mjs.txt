@@ -1,0 +1,19 @@
+import { createRequire } from "node:module";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installSpawnHelper } from "./src/server/spawnHelper.mjs";
+const real = createRequire(import.meta.url)("node:child_process");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const mode = process.argv[2];
+let cp = { spawn: real.spawn, execFile: real.execFile }, h = null;
+if (mode === "helper") { h = installSpawnHelper({ cp, log: () => {} }); while (h.status().state !== "ready") await sleep(20); }
+const dir = mkdtempSync(join(tmpdir(), "slowterm-"));
+const t0 = Date.now();
+const ev = [];
+cp.execFile("bash", ["-c", `touch ${dir}/lock; trap 'echo trap >> ${dir}/log; sleep 4; rm -f ${dir}/lock; exit 1' TERM; sleep 30 & wait`], { timeout: 500 }, (e) => ev.push(`callback ${Date.now()-t0} ${e?.signal}`));
+let last = true;
+while (Date.now() - t0 < 14000) { const x = existsSync(`${dir}/lock`); if (x !== last) { ev.push(`lock ${x} at ${Date.now()-t0}`); last = x; } await sleep(100); }
+let traps = 0; try { traps = (await import("node:fs")).readFileSync(`${dir}/log`,"utf8").split("\n").filter(Boolean).length; } catch {}
+console.log(mode, JSON.stringify(ev), "traps", traps, "lock at 14s", existsSync(`${dir}/lock`));
+h?.stop(); process.exit(0);

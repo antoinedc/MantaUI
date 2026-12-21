@@ -419,6 +419,23 @@ describe("lib/toolScope.ts says whether the box answered", () => {
     assert.equal(await scoper(down).onContext(request("ses_b")), false);
   });
 
+  test("tracker #151: a session that has had an answer stays answered when a later question fails, so a Code Mode session never flips back to direct tools", async () => {
+    let calls = 0;
+    const flaky = async () => (++calls === 1 ? new Response(JSON.stringify({ keep: ["lead"], cache: false }), { status: 200 }) : new Response("{}", { status: 503 }));
+    const s = scoper(flaky);
+    const { cm, records } = trial();
+    const sid = idOf("codemode");
+    const reply = (n) => Array.from({ length: n }, (_, i) => ({ role: "user", content: [{ type: "text", text: `message ${i + 1}` }] }));
+    const first = request(sid, { messages: reply(1) });
+    cm.onContext(first, { answered: await s.onContext(first) });
+    const second = request(sid, { messages: reply(2) }); // the next reply asks again, and the box can't answer
+    cm.onContext(second, { answered: await s.onContext(second) });
+    assert.equal(calls, 2);
+    assert.deepEqual(sorted(Object.keys(second.tools)), sorted(Object.keys(first.tools)), "the same tool list, request after request");
+    for (const n of CODE_MODE_TOOLS) assert.ok(!(n in second.tools), `${n} flipped back to a direct tool`);
+    assert.deepEqual(records.map((r) => r.applied), ["codemode"], "recorded once: the arm never changed");
+  });
+
   test("false for a request with no scoped tool to ask about, and for a shape it does not know", async () => {
     const s = scoper(ok);
     assert.equal(await s.onContext(request("ses_c", { tools: tools(["read", "execute"]) })), false);

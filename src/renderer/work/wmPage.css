@@ -1,0 +1,90 @@
+/* The page panel (HTML artifacts step 1; mockup page-panel.html): a wide Sheet whose body is a column — the page bar, the older-version band, the page's frame (the one thing that grows), the note composer. */
+
+/* The panel is a flex column while it is open (not on `dialog` alone: a closed dialog must stay display:none). Expanded or not, a page is not held to the text measure. */
+dialog.wm-sheet[data-wide][open] { display: flex; flex-direction: column; overflow: hidden; }
+dialog.wm-sheet[data-wide][data-expanded] > :not(.wm-sheet-head) { max-width: none; }
+dialog.wm-sheet[data-wide][data-expanded] .wm-sheet-head { padding-inline: 24px; padding-right: max(88px, 24px); }
+/* (the expanded rule above centres every child with auto side margins, which in a column shrinks a child to its content: a page's column takes the whole panel) */
+dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin-inline: 0; align-self: stretch; }
+
+.wm-pagecol { display: flex; flex-direction: column; min-width: 0; }
+.wm-pbar { display: flex; align-items: center; gap: 8px; padding: 10px 24px; border-bottom: 1px solid var(--border-subtle); }
+.wm-pspace { flex: 1 1 auto; }
+.wm-pver { padding: 0 8px; color: var(--tx2); font: 550 13px var(--font-sans); }
+.wm-pver-btn { padding-inline: 10px; }
+
+/* the older-version band */
+.wm-pold { margin: 0; padding: 8px 24px; background: var(--wait-bg); color: var(--wait); font-size: 13px; }
+
+/* the page: the frame fills what the bar, the band and the composer leave. It stays light in a dark app (its own colours; an opaque white behind a page that paints none). */
+.wm-pview { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.wm-pframe { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; color-scheme: light; }
+.wm-pload { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.wm-pnote { margin: 0; padding: 32px 24px; color: var(--tx2); font-size: 13.5px; }
+.wm-pview > .wm-read-error { padding-inline: 24px; }
+
+/* the version menu and the share popover: native popovers placed under their button by script (Usable on the desktop's Chromium 126, which has no anchor positioning) */
+.wm-pmenu {
+  margin: 0;
+  inset: auto;
+  position: fixed;
+  top: 0;
+  left: 0;
+  min-width: 200px;
+  max-width: min(360px, calc(100vw - 16px));
+  padding: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--tx1);
+  box-shadow: 0 18px 40px -16px rgb(16 40 80 / 0.3);
+  font-size: 13px;
+}
+.wm-pmi {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wm-pmi:hover { background: var(--hover); }
+.wm-pmi:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wm-pmi[aria-current="true"] { font-weight: 650; }
+.wm-pmi small { color: var(--tx3); font-size: 12px; }
+.wm-pshare { width: 340px; padding: 12px 14px; }
+.wm-pshare p { margin: 0 0 8px; line-height: 1.45; }
+.wm-pshare p:last-child { margin-bottom: 0; }
+.wm-purl { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line2); border-radius: 8px; background: var(--sunk); color: var(--tx1); font: 12.5px var(--font-mono, monospace); }
+
+/* the note under the page: the routine composer's pattern, pinned at the bottom of the panel */
+.wm-pcomposer { flex: none; border-top: 1px solid var(--border-subtle); background: var(--bg, var(--card)); }
+.wm-pto { padding-top: 8px; color: var(--tx2); }
+
+/* Inline HTML (HTML artifacts step 2; mockups transcript.html, report-funnel.html): the card in a chat and in a report. A header over the locked frame, the body clipped to the cap with a fade and Show all. */
+.wm-inl { margin: 10px 0 6px; max-width: var(--inline-max-w, 520px); border: 1px solid var(--border-subtle); border-radius: 12px; overflow: hidden; background: var(--card); box-shadow: var(--shadow-sm, none); }
+.wm-inl[data-variant="report"] { max-width: none; margin: 16px 0 4px; box-shadow: none; }
+.wm-inl-h { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 12px; border-bottom: 1px solid var(--border-subtle); font-size: 13px; min-width: 0; }
+.wm-inl-ico { flex: none; color: var(--tx3); }
+.wm-inl-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.wm-inl-meta { color: var(--tx3); font-size: 12.5px; white-space: nowrap; }
+.wm-inl-sp { flex: 1 1 auto; }
+.wm-inl-x { flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 7px; background: none; color: var(--tx3); cursor: pointer; }
+.wm-inl-x:hover { background: var(--hover); color: var(--tx1); }
+.wm-inl-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* the body: the page's own surface (light, whatever the app is), clipped. The cap is also here, so no height a page claims can lift it. */
+.wm-inl-b { position: relative; overflow: hidden; background: #fff; color-scheme: light; }
+.wm-inl[data-variant="chat"][data-folded] .wm-inl-b { max-height: 300px; }
+.wm-inl[data-variant="report"][data-folded] .wm-inl-b { max-height: 330px; }
+.wm-inl-b .wm-pframe { display: block; flex: none; width: 100%; height: 100%; }
+.wm-inl-in { width: 100%; }
+.wm-inl-load { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.wm-inl-more { position: absolute; left: 0; right: 0; bottom: 0; height: 90px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 12px; background: linear-gradient(transparent, #fff 70%); }
+.wm-inl-less { display: flex; justify-content: center; padding: 6px 0 10px; background: #fff; }
+.wm-inl-fail { display: grid; place-items: center; padding: 16px; text-align: center; color: var(--tx2); font-size: 13px; background: var(--card); }

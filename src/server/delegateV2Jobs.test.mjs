@@ -2305,6 +2305,18 @@ test("the final file count is the number of UNIQUE changed paths (base diff + un
   assert.equal(w2.job(id2).jobProgress.files.changed, null, "unknown, never 0 by mistake");
 });
 
+test("a file count whose git read never answers ends at its time budget as unknown, with nothing else keeping the process alive", async () => {
+  // The budget's timer must itself keep the event loop alive: if it is unref'd, a read that never settles lets the loop drain
+  // and the test runner cancels this test ("event loop has already resolved") instead of the sweep carrying on.
+  const w = liveWorld();
+  const id = await start(w);
+  // (only the file count's diff never answers: the sweep's other git reads, e.g. the worktree-lock listing, have no budget of their own)
+  w.deps.gitRun = (args) => (args.includes("diff") ? new Promise(() => {}) : Promise.resolve({ stdout: "" }));
+  w.state.now = T0 + 2 * MIN;
+  await sweepDelegateJobs(w.deps);
+  assert.equal(w.job(id).jobProgress.files.changed, null, "unknown, never 0 by mistake");
+});
+
 test("the A5 backstop queue: a rejection that failed is retried by the next sweep (after reconstruction) and dropped on success, not-found or lost ownership", async () => {
   const w = liveWorld();
   const id = await start(w);

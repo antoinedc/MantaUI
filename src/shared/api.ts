@@ -1,7 +1,6 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
-import type { ArtifactsListResult } from "./artifactsTypes.js";
 import type {
-  WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite,
+  WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite, ArtifactPageShare, ArtifactFeedbackTarget, ArtifactFeedbackSent,
   WorkChangedHint, ArtifactsChangedHint, NeedsContextHint,
 } from "./workTypes.js";
 import type { RequestCapabilities, RequestFailure, RequestRead, RequestDetailRead, RequestRef, RequestPage, RequestAnswer, RequestEvidenceItem, RequestListInput, RequestConversationInput, RequestPageInput } from "./requests.js";
@@ -12,6 +11,7 @@ import type {
   RoutineInput,
   RoutineMoveTarget,
   RoutineRun,
+  RoutineRunGet,
   RoutinesSummary,
   RoutinesUpdatedPayload,
   SendToChatInput,
@@ -1036,8 +1036,8 @@ export interface Api {
   // `/api/download?path=<remotePath>` with the box token and writes the bytes
   // to `downloadsDir` (default `~/Downloads`), deduping a name collision.
   // Returns the saved local absolute path on success, "" on failure. On desktop
-  // every download (outbox toast Save, inline-media preview + hover overlay,
-  // artifacts panel) funnels through this; `agentPullFile` delegates to it on
+  // every download (outbox toast Save, inline-media preview + hover overlay)
+  // funnels through this; `agentPullFile` delegates to it on
   // desktop and keeps the browser blob fallback for mobile/web (no preload).
   downloadFileToDownloads(remotePath: string, filename: string): Promise<string>;
 
@@ -1312,7 +1312,7 @@ export interface Api {
   routinesUpdate(id: string, patch: Partial<RoutineInput>): Promise<Routine>;
   routinesDelete(id: string): Promise<{ deleted: boolean }>;
   routinesRunNow(id: string): Promise<{ run: RoutineRun; alreadyQueued: boolean }>;
-  routinesRunGet(runId: string): Promise<{ run: RoutineRun; routine: Routine; prevRunId: string | null; nextRunId: string | null }>;
+  routinesRunGet(runId: string): Promise<RoutineRunGet>;
   routinesMarkRead(runIds: string[] | "all"): Promise<{ updated: number }>;
   routinesMemorySet(id: string, text: string): Promise<{ ok: true }>;
   routinesSendToChat(input: SendToChatInput): Promise<SendToChatResult>;
@@ -1477,18 +1477,15 @@ export interface Api {
 
   // Published serve-page registry (manta-server owned; same box, read-only).
   // Returns the box's published pages (subdomain, public url, expiry, created,
-  // originating session) so the artifacts panel can render them. Pages are
+  // originating session). Pages are
   // published/stopped by the AI's `serve_page`/`stop_page` opencode tools, not
   // through any UI channel.
   servePageList(): Promise<ServedPageMeta[]>;
 
   // Returns the box's outbox (~/.manta-outbox) entries — files the AI dropped
-  // for the user to retrieve — so the artifacts panel's Files tab can show
-  // agent-pushed files alongside user uploads, scoped to `sessionId` (the
-  // workspace). Read-only; entries carry an `expiresAt` TTL and are only
+  // for the user to retrieve, scoped to `sessionId` (the workspace). Read-only; entries carry an `expiresAt` TTL and are only
   // removed by the box's expiry sweep, never by a download.
   outboxList(sessionId?: string): Promise<OutboxFile[]>;
-  artifactsList(opts: { sessionId: string }): Promise<ArtifactsListResult>;
 
   // Background delegation jobs (manta-server owned). list returns the full
   // job records (filtered by parent session when sessionId is passed; all
@@ -1528,6 +1525,7 @@ export interface Api {
   agentsOpenChat(input: { slug: string; sessionId?: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
   /** Needs you's Open conversation for a question Manta holds: the project's most recent chat with Manta (null project: the most recent anywhere), else a new one in the project. */
   agentsOpenProjectChat(input: { project: string | null }): Promise<{ tmuxSession: string; windowIndex: number }>;
+  agentsOpenSessionChat(input: { sessionId: string }): Promise<{ tmuxSession: string; windowIndex: number }>;
   /** One field of an agent saved from its profile, through the change flow. `waiting`: an isolation raise, which waits for a click in Needs you. */
   agentsSettingsSet(input: { slug: string; field: AgentSettingsField; value: string | null }): Promise<{ outcome: "saved" | "waiting" | "unchanged"; change: AgentChange | null }>;
   /** New conversation: a new session for the agent in a window — the one carrying `fromSessionId` (re-stamped), else a new one. The old conversation stays listed. */
@@ -1613,6 +1611,15 @@ export interface Api {
   workActivity(input: WorkActivityInput): Promise<WorkActivity>;
   /** The task panel: `item` is an id, or a number (`#n` or n) with `project`. */
   workItem(input: { item: string | number; project?: string }): Promise<WorkItem>;
+  /**
+   * A failed task's "Run again": the box queues its run again, or for a task a conversation handed over starts its hand-off again as a new run (the failure clears once the new run exists). `queued`: the box is
+   * full and the run waits for a slot. A refusal is a thrown sentence (a run is already queued or running, the task is closed, …).
+   */
+  workRunAgain(input: { item: string | number; project?: string }): Promise<{ ok: true; queued?: boolean }>;
+  /** A failed handed-over task's "Resume": the same job, session and branch pick up where they stopped, told they were interrupted (the failure clears once the new round exists). `queued` as for `workRunAgain`. A refusal is a thrown sentence. */
+  workResume(input: { item: string | number; project?: string }): Promise<{ ok: true; queued?: boolean }>;
+  /** A failed task's "Drop": the box closes it as dropped ("Dropped after a failed run"). A refusal is a thrown sentence. */
+  workDrop(input: { item: string | number; project?: string }): Promise<{ ok: true }>;
   /** Write: the project's Overview has been on screen. Monotonic on the box. */
   workLooked(input: { project: string; at: number }): Promise<{ lastLookedAt: number | null }>;
   /** A decision's context (W5b; capability `needs-context-1`). `pending` = not written yet: the caller shows the fallback at once. */
@@ -1624,6 +1631,12 @@ export interface Api {
   artifactsSeen(input: { id: string }): Promise<ArtifactWrite>;
   /** Write: Dismiss. Idempotent. */
   artifactsDismiss(input: { id: string }): Promise<ArtifactWrite>;
+  /** Write: a page version's public copy (7 days). Each call makes its own link. Capability: a box that has the `page` kind. */
+  artifactsSharePage(input: { id: string }): Promise<ArtifactPageShare>;
+  /** Where a note about this page goes (its task, the project's chat, or a conversation). */
+  artifactsFeedbackTarget(input: { id: string }): Promise<ArtifactFeedbackTarget>;
+  /** Write: the note, to the task that made the page (steered while it runs, a new round once it has finished). `messageId` keeps a retry from making a second message. */
+  artifactsSendFeedback(input: { id: string; text: string; messageId?: string }): Promise<ArtifactFeedbackSent>;
   /** Bus kind `work.changed`: an item, run, mark or status of these projects (none = all) changed. A hint: refetch. */
   onWorkChanged(cb: (p: WorkChangedHint) => void): () => void;
   /** Bus kind `artifacts.changed`: an artifact of this project arrived, was seen or dismissed. A hint: refetch. */

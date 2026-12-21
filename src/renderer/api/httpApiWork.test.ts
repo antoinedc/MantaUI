@@ -40,6 +40,9 @@ describe("the work-modes channels", () => {
     ["workProject", () => httpApi.workProject({ project: "envie" }), "work:project", [{ project: "envie" }]],
     ["workActivity", () => httpApi.workActivity({ project: "envie", limit: 20, cursor: "1700:x" }), "work:activity", [{ project: "envie", limit: 20, cursor: "1700:x" }]],
     ["workItem", () => httpApi.workItem({ item: 212, project: "envie" }), "work:item", [{ item: 212, project: "envie" }]],
+    ["workRunAgain", () => httpApi.workRunAgain({ item: "itm_1", project: "envie" }), "work:run-again", [{ item: "itm_1", project: "envie" }]],
+    ["workResume", () => httpApi.workResume({ item: "itm_1", project: "envie" }), "work:resume", [{ item: "itm_1", project: "envie" }]],
+    ["workDrop", () => httpApi.workDrop({ item: 212, project: "envie" }), "work:drop", [{ item: 212, project: "envie" }]],
     ["workLooked", () => httpApi.workLooked({ project: "envie", at: 1700000000000 }), "work:looked", [{ project: "envie", at: 1700000000000 }]],
     ["needsContext", () => httpApi.needsContext({ key: "q:item:itm_13:1" }), "needs:context", [{ key: "q:item:itm_13:1" }]],
     ["artifactsReady (no input)", () => httpApi.artifactsReady(), "artifacts:ready", [{}]],
@@ -49,6 +52,9 @@ describe("the work-modes channels", () => {
     ["artifactsGet", () => httpApi.artifactsGet({ id: "art_1", markSeen: true }), "artifacts:get", [{ id: "art_1", markSeen: true }]],
     ["artifactsSeen", () => httpApi.artifactsSeen({ id: "art_1" }), "artifacts:seen", [{ id: "art_1" }]],
     ["artifactsDismiss", () => httpApi.artifactsDismiss({ id: "art_1" }), "artifacts:dismiss", [{ id: "art_1" }]],
+    ["artifactsSharePage", () => httpApi.artifactsSharePage({ id: "art_1" }), "artifacts:share-page", [{ id: "art_1" }]],
+    ["artifactsFeedbackTarget", () => httpApi.artifactsFeedbackTarget({ id: "art_1" }), "artifacts:feedback-target", [{ id: "art_1" }]],
+    ["artifactsSendFeedback", () => httpApi.artifactsSendFeedback({ id: "art_1", text: "hi", messageId: "msg_a" }), "artifacts:send-feedback", [{ id: "art_1", text: "hi", messageId: "msg_a" }]],
   ];
   for (const [name, call, channel, args] of cases) {
     it(`${name} is one call to ${channel}`, async () => {

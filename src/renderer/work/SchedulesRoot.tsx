@@ -31,7 +31,7 @@ export function SchedulesRoot({ view, setView, summary, error, reload, onShowWhe
         <RoutineSettingsPage
           key={view.id}
           routineId={view.id}
-          backLabel={view.run ? "Report" : "Schedule"}
+          backLabel={view.run ? "Report" : "Routine"}
           onBack={() => setView(at(view.run))}
           onOpenSchedules={() => setView({ page: "schedules" })}
           onOpenSchedule={() => setView(at())}

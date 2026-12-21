@@ -109,7 +109,7 @@ function Notice({ tone, logo, children }: { tone?: "bad"; logo?: LogoState; chil
 
 export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedules, onOpenSchedule, onDeleted, onChanged, onOpenMenu, menuOpen = false }: {
   routineId: string;
-  /** What the way back is called: "Report" when the person came from a run's report, else "Schedule". */
+  /** What the way back is called: "Report" when the person came from a run's report, else "Routine". */
   backLabel: string;
   onBack: () => void;
   onOpenSchedules: () => void;
@@ -260,7 +260,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
 
   const moveBack = async () => {
     setBusy("move");
-    const r = await runAction("move it back to Schedules", () => window.api.routinesMoveBack(routineId));
+    const r = await runAction("move it back to Routines", () => window.api.routinesMoveBack(routineId));
     if (alive.current) setBusy(null);
     if (r) {
       onChanged();
@@ -307,7 +307,7 @@ export function RoutineSettingsPage({ routineId, backLabel, onBack, onOpenSchedu
                   {" "}
                   Move it back to change them.{" "}
                   <button type="button" className="wm-btn" disabled={busy === "move"} onClick={() => void moveBack()}>
-                    Move back to Schedules
+                    Move back to Routines
                   </button>
                 </>
               )}
@@ -645,7 +645,7 @@ function TopBar({ backLabel, onBack, onOpenSchedules, onOpenSchedule, name, onOp
       </span>
       <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="wm-settings-crumbs">
         <button type="button" className="wm-link wm-crumb" onClick={onOpenSchedules}>
-          Schedules
+          Routines
         </button>
         {name != null && (
           <>
