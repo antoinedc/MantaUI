@@ -182,6 +182,8 @@ async function openHome(ctx) {
 async function scrollUpByHand(ctx, scrollSel) {
   const c = await ctx.rect(scrollSel);
   for (let i = 0; i < 3; i++) { ctx.wc.sendInputEvent({ type: "mouseWheel", x: Math.round(c.x + c.width / 2), y: Math.round(c.y + c.height / 2), deltaX: 0, deltaY: 120, canScroll: true }); await sleep(80); }
+  // and the same as an event on the scroller (the page's own wheel listener is what lets go of the tail), for a pointer that is not over it
+  await ctx.js(`document.querySelector(${JSON.stringify(scrollSel)}).dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }))`);
   await sleep(300);
 }
 
@@ -659,10 +661,10 @@ async function pageProbe(ctx, scheme, name, spec) {
       ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Tab" });
       ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
       await sleep(500);
-      const got = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'), sr = s.getBoundingClientRect(), r = t.getBoundingClientRect(); return { focused: document.activeElement === t, top: Math.round(r.top - sr.top), bottom: Math.round(sr.bottom - r.bottom), atEnd: s.scrollTop + s.clientHeight >= s.scrollHeight - 1 }; })()`);
+      const got = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'), sr = s.getBoundingClientRect(), r = t.getBoundingClientRect(); return { focused: document.activeElement === t, top: Math.round(r.top - sr.top), bottom: Math.round(sr.bottom - r.bottom), atEnd: s.scrollTop + s.clientHeight >= s.scrollHeight - 1, atStart: s.scrollTop <= 0 }; })()`);
       // a focused control is scrolled to 24 px below the bar's bottom edge (the scroller's scroll-padding: the bar's height + 24 px, measured from the scroller's top, which is the bar's top), not under the glass
       const need = sc.glass ? Math.round(bar.height) + 23 : 0;
-      check(`${tag}: Tab to "${pick.label}" (it was ${Math.round(before)} px below the scroller's top) scrolls it into view${sc.glass ? ` below the bar (at least ${need} px from the scroller's top, or the page is at its end)` : ""}`, got.focused && (got.top >= need || got.atEnd) && got.bottom >= -1, JSON.stringify(got));
+      check(`${tag}: Tab to "${pick.label}" (it was ${Math.round(before)} px below the scroller's top) scrolls it into view${sc.glass ? ` below the bar (at least ${need} px from the scroller's top, or the page cannot scroll further)` : ""}`, got.focused && (got.top >= need || got.atEnd || got.atStart) && got.bottom >= -1, JSON.stringify(got));
       await ctx.js(`document.querySelector('[data-chrome-focus-target="1"]')?.removeAttribute("data-chrome-focus-target")`);
     }
   }
