@@ -32,6 +32,23 @@ describe("demo: agent conversations", () => {
     expect(await api.agentsOpenChat!({ slug: "manta" })).toEqual({ tmuxSession: AGENTS_TMUX_SESSION, windowIndex: 1 });
   });
 
+  it("&wmload=fail refuses the agents' transcripts and &wmload=hang never answers them (the views before a transcript); other sessions are untouched", async () => {
+    const ids = async (extra: string) => {
+      const { api } = await demo(extra);
+      const snap = (await api.syncSnapshot!({})) as { changed: { projects: { tmuxSession: string; windows: { opencodeSessionId: string }[] }[] } };
+      return { api, sid: snap.changed.projects.find((p) => p.tmuxSession === AGENTS_TMUX_SESSION)!.windows[0].opencodeSessionId };
+    };
+    const failed = await ids("&wmagents&wmload=fail");
+    await expect(failed.api.opencodeMessages!(failed.sid, { view: true })).rejects.toThrow("refused");
+    const hung = await ids("&wmagents&wmload=hang");
+    const settled = vi.fn();
+    void Promise.resolve(hung.api.opencodeMessages!(hung.sid, { view: true })).then(settled, settled);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(settled).not.toHaveBeenCalled();
+    const normal = await ids("&wmagents");
+    expect(((await normal.api.opencodeMessages!(normal.sid, { view: true })) as unknown[]).length).toBeGreaterThan(5);
+  });
+
   it("without the flag the box has no agents' session", async () => {
     const { api } = await demo("");
     const snap = (await api.syncSnapshot!({})) as { changed: { projects: { tmuxSession: string }[] } };

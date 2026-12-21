@@ -58,35 +58,44 @@ const must = (rules: Rule[], selector: string, media: string | null = null): Rul
 };
 
 describe("B's colours: one wash, and nothing else paints", () => {
-  it("the window root carries option C's wash: a cyan glow, a violet glow at the top right, and the side-to-page ramp over the page colour", () => {
+  it("the window root carries option C's wash: a cyan glow over the middle of the page, a small violet glow at the far top right, and the side-to-page ramp (260 px to 1000 px) over the page colour", () => {
     const root = must(chromeRules, ":root .wm-window");
     expect(decl(root, "background-color")).toBe("var(--wm-wash-page)");
-    const image = decl(root, "background-image") ?? "";
-    expect(image).toMatch(/radial-gradient\(640px 360px at 600px -90px, color-mix\(in srgb, var\(--brand-2\) var\(--wm-glow\), transparent\), transparent 75%\)/);
-    expect(image).toMatch(/radial-gradient\(560px 340px at 1040px -60px, color-mix\(in srgb, #8B7CF6 var\(--wm-glow-2\), transparent\), transparent 75%\)/);
-    expect(image).toMatch(/linear-gradient\(100deg, var\(--wm-wash-side\) 0, var\(--wm-wash-side\) 170px, var\(--wm-wash-page\) 700px\)/);
+    expect(decl(root, "background-image")).toBe("var(--wm-wash-image)");
+    const image = decl(root, "--wm-wash-image") ?? "";
+    expect(image).toMatch(/radial-gradient\(640px 360px at 760px -90px, color-mix\(in srgb, var\(--brand-2\) var\(--wm-glow\), transparent\), transparent 75%\)/);
+    expect(image).toMatch(/radial-gradient\(560px 340px at 1260px -60px, color-mix\(in srgb, #8B7CF6 var\(--wm-glow-2\), transparent\), transparent 75%\)/);
+    expect(image).toMatch(/linear-gradient\(100deg, var\(--wm-wash-side\) 0, var\(--wm-wash-side\) 260px, var\(--wm-wash-page\) 1000px\)/);
     // the violet glow is the second layer, to the right of the cyan one
-    expect(image.indexOf("640px 360px at 600px")).toBeLessThan(image.indexOf("560px 340px at 1040px"));
+    expect(image.indexOf("at 760px")).toBeLessThan(image.indexOf("at 1260px"));
     expect(decl(root, "background-repeat")).toBe("no-repeat");
   });
 
-  it("the wash has its own colours: #E8F1F8 to #F7F6FC in light, #13212E to #0E0D19 in dark; --sunk and --canvas are not what it paints with", () => {
-    const light = must(chromeRules, ":root .wm-window");
-    expect(decl(light, "--wm-wash-side")).toBe("#E8F1F8");
-    expect(decl(light, "--wm-wash-page")).toBe("#F7F6FC");
-    const dark = must(chromeRules, ':root[data-theme="dark"] .wm-window');
-    expect(decl(dark, "--wm-wash-side")).toBe("#13212E");
-    expect(decl(dark, "--wm-wash-page")).toBe("#0E0D19");
-    expect(light.body).not.toMatch(/var\(--(sunk|canvas)\)/);
+  it("the new-session draft layer paints the same wash, fixed to the window, so it lines up with the root's (no flat fill, no edge at the sidebar)", () => {
+    const layer = must(chromeRules, ":root .wm-draft-layer");
+    expect(decl(layer, "background-color")).toBe("var(--wm-wash-page)");
+    expect(decl(layer, "background-image")).toBe("var(--wm-wash-image)");
+    expect(decl(layer, "background-attachment")).toBe("fixed");
+    expect(read("App.tsx")).toMatch(/className="wm-draft-layer absolute inset-0 z-30"/);
   });
 
-  it("the cyan glow is 18 % in light and 24 % in dark, the violet one 12 % and 18 %", () => {
+  it("the wash has its own colours: #E8F1F8 to #F6F8FB (cool grey) in light, #13212E to #0E1319 in dark; --sunk and --canvas are not what it paints with", () => {
+    const light = must(chromeRules, ":root .wm-window");
+    expect(decl(light, "--wm-wash-side")).toBe("#E8F1F8");
+    expect(decl(light, "--wm-wash-page")).toBe("#F6F8FB");
+    const dark = must(chromeRules, ':root[data-theme="dark"] .wm-window');
+    expect(decl(dark, "--wm-wash-side")).toBe("#13212E");
+    expect(decl(dark, "--wm-wash-page")).toBe("#0E1319");
+    expect(light.body).not.toMatch(/background[^;]*var\(--(sunk|canvas)\)/);
+  });
+
+  it("the cyan glow is 18 % in light and 24 % in dark, the violet one 5 % and 8 % (it was 12 % and 18 %)", () => {
     const light = must(chromeRules, ":root .wm-window");
     const dark = must(chromeRules, ':root[data-theme="dark"] .wm-window');
     expect(decl(light, "--wm-glow")).toBe("18%");
-    expect(decl(light, "--wm-glow-2")).toBe("12%");
+    expect(decl(light, "--wm-glow-2")).toBe("5%");
     expect(decl(dark, "--wm-glow")).toBe("24%");
-    expect(decl(dark, "--wm-glow-2")).toBe("18%");
+    expect(decl(dark, "--wm-glow-2")).toBe("8%");
   });
 
   it("the sidebar paints nothing: no fill and no border (the shell's old fill is gone)", () => {
@@ -230,6 +239,25 @@ describe("the conversation: the lead's chat, an agent's and a project's", () => 
 
   it("no stylesheet gives the conversation a fill of its own (a later file on equal specificity beats wmChrome.css's `none`: the lead's chat was a second panel beside the sidebar, with a hard edge)", () => {
     expect(paintsOf(".manta-chat-panel")).toEqual([]);
+  });
+
+  it("the conversation's other states paint nothing either: the previous session, \"Couldn't load session\" and \"Connecting to session…\" were flat `bg-bg` fills (a hard edge at the sidebar)", () => {
+    const src = read("ChatPanel.tsx");
+    for (const marker of ["Couldn't load session", "Connecting to session…"]) {
+      const at = src.indexOf(marker);
+      expect(at, marker).toBeGreaterThan(0);
+      const root = src.slice(src.lastIndexOf('<div className="h-full w-full', at), at);
+      expect(root.split("\n")[0], marker).not.toMatch(/\bbg-/);
+    }
+    const prev = src.indexOf("pvShown = handoff.previousView");
+    expect(src.slice(prev, src.indexOf("\n", src.indexOf('<div className="h-full w-full', prev)))).not.toMatch(/\bbg-/);
+  });
+
+  it("the Explorer paints no fill when it is the project's File explorer page (it covered the wash with a flat panel colour, and its \"Transcript\" rail a flat strip at the sidebar's edge); beside the conversation it keeps its own surface", () => {
+    const src = css("explorer/ExplorerPanel.tsx");
+    expect(src).toMatch(/className=\{`manta-explorer flex h-full min-w-0\$\{inBar \? "" : " bg-bg-elev"\}`\}/);
+    const rail = src.slice(src.indexOf('className="manta-explorer-rail'), src.indexOf("aria-label=\"Back to transcript\""));
+    expect(rail).not.toMatch(/\bbg-bg\b/);
   });
 
   it("its header paints nothing: no fill, no blur and no hairline (the top bars of every page are bare)", () => {
