@@ -156,6 +156,22 @@ test("a not-real project stays on Home and in the counts while an unread Ready a
   assert.deepEqual(await home(), [P], "nothing waits any more: both go");
 });
 
+test("the Box pseudo-project is never listed on Home or in the counts, whatever waits in it; its unread Ready artifact and decision still count in the box's totals", async (t) => {
+  const w = statusWorld(t, { projects: [{ slug: P, name: "One" }, { slug: "box", name: "Box" }] });
+  w.projectList = [{ slug: P, name: "One", real: true }, { slug: "box", name: "Box", real: true }];
+  w.ready = { byProject: { box: 2 }, total: 2 };
+  w.askYou("box", 1);
+  w.versions.bump("box");
+  const failed = await w.ended("failed", { project: "box" });
+  w.versions.bump("box");
+  assert.ok(failed.id);
+  const home = await w.reads.home();
+  assert.deepEqual(home.projects.map((p) => p.slug), [P], "no Box row on Home");
+  assert.deepEqual(Object.keys((await w.reads.counts()).projects), [P], "no Box in the rail's counts");
+  assert.equal(home.box.ready, 2, "its Ready artifact is still in the box's total (the global Ready list)");
+  assert.equal(home.box.needs, 1);
+});
+
 test("A9.1 the evidence read is one covering seek per project: item_project, the live runs' partial index, item_run_ended; no table scan but the project list handed in", async (t) => {
   const w = statusWorld(t);
   const plan = planOf(w.store.trackerHandle(), SQL.evidence).join(" | ");
