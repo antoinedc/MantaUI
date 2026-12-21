@@ -34,7 +34,7 @@ describe("ChatPanel — focus the composer on request", () => {
     act(() => {
       useStore.setState({ projects: [{ tmuxSession: "envie", defaultCwd: "/x", attached: false, windows: [{ index: 0, name: "Envie", active: true, paneCurrentPath: "/x", opencodeSessionId: "ses_env" }] }] as never });
     });
-    h = mount(<ChatPanel sessionId="ses_env" tmuxSession="envie" windowIndex={0} cwd="/x" isActive projectName="envie" winName="Envie" artifactsOpen={false} onToggleArtifacts={() => {}} />);
+    h = mount(<ChatPanel sessionId="ses_env" tmuxSession="envie" windowIndex={0} cwd="/x" isActive projectName="envie" winName="Envie" />);
     await h.flush();
     await h.flush();
     await h.flush();

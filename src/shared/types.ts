@@ -1937,7 +1937,6 @@ export const IPC = {
   // own. Mirrors src/shared/types.ts OutboxFile / src/server/outbox.mjs
   // listOutbox rows.
   outboxList: "outbox:list", // () → OutboxFile[]
-  artifactsList: "artifacts:list", // ({sessionId}) → ArtifactsListResult
 
   // ---- background delegation jobs (manta-server owned) ----
   // Background jobs are started by the AI's global `delegate` opencode tool

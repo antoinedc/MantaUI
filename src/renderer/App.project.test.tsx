@@ -29,7 +29,6 @@ installCanvasStub();
 // The chat pane is a stub with one draft box: this file is about how App routes to it and keeps it.
 vi.mock("./ChatPanel", () => ({ ChatPanel: (p: { sessionId: string }) => <div data-testid={`chat-${p.sessionId}`}><textarea data-testid={`draft-${p.sessionId}`} defaultValue="" /></div> }));
 vi.mock("./Terminal", () => ({ Terminal: (p: { active: boolean }) => <div data-testid="terminal" data-active={String(p.active)} /> }));
-vi.mock("./ArtifactsPanel", () => ({ ArtifactsPanel: () => <aside data-testid="artifacts" /> }));
 
 const { App } = await import("./App");
 const explorerStore = await import("./explorer/explorerStore");

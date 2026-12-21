@@ -784,7 +784,7 @@ async function conversations(scheme) {
   await ctx.clickText("nav.wm-side button", "^Manta");
   await tagConversation(ctx);
   const lead = await ctx.js(`document.querySelector("[data-chrome-bar]").textContent`);
-  check(`${scheme} lead chat: it is Manta's (New conversation and Profile in the header)`, /New conversation/.test(lead) && /Profile/.test(lead), lead);
+  check(`${scheme} lead chat: it is Manta's (Profile in the header, and no New conversation button: the lead's header has none)`, !/New conversation/.test(lead) && /Profile/.test(lead), lead);
   await conversationChecks(ctx, scheme, "lead chat", "lead");
   ctx.win.destroy();
   // an agent's conversation: Dev's, opened by the same row (`&wmagents=dev`: the demo has no other way to a specialist's window)
@@ -843,17 +843,18 @@ async function oneBarConversation(scheme, width) {
     const cr = chip ? chip.getBoundingClientRect() : null;
     return { bar: { x: br.left, right: br.right, top: br.top, bottom: br.bottom, h: br.height, sw: bar.scrollWidth, cw: bar.clientWidth }, tabs, title: r(".wm-bar-title"), titleCut: title ? title.scrollWidth > title.clientWidth + 1 : null, titleOverflow: title ? getComputedStyle(title).textOverflow : null, titleTip: title ? title.getAttribute("title") : null,
       chip: cr && { x: cr.left, right: cr.right, top: cr.top, bottom: cr.bottom }, lead: (() => { const b = lead.getBoundingClientRect(); return { x: b.left, right: b.right }; })(),
-      pill: r(".manta-ctx-pill"), pct: pct ? { w: pct.getBoundingClientRect().width, text: pct.textContent } : null, explorer: r(".manta-explorer-toggle"), panel: r('button[aria-label="Show artifacts"], button[aria-label="Hide artifacts"]'), menu: r(".manta-session-menu-trigger"),
+      pill: r(".manta-ctx-pill"), pct: pct ? { w: pct.getBoundingClientRect().width, text: pct.textContent } : null, gone: { explorerToggle: !!document.querySelector(".manta-explorer-toggle"), fileExplorerButton: !!document.querySelector('button[aria-label="Show file explorer"], button[aria-label="Hide file explorer"]'), artifactsToggle: !!document.querySelector('button[aria-label="Show artifacts"], button[aria-label="Hide artifacts"]') }, menu: r(".manta-session-menu-trigger"),
       nameCut: nm.scrollWidth > nm.clientWidth + 1, sep: bar.querySelectorAll(".wm-bar-sep").length, text: bar.textContent };
   })()`);
-  check(`${tag}: every former control is in the bar (title, branch chip, context meter, explorer toggle, side-panel toggle, "…" menu) and the five tabs`, g.title && g.chip && g.pill && g.explorer && g.panel && g.menu && g.tabs.length === 5, JSON.stringify({ title: !!g.title, chip: !!g.chip, pill: !!g.pill, explorer: !!g.explorer, panel: !!g.panel, menu: !!g.menu, tabs: g.tabs.length }));
-  if (!(g.title && g.chip && g.pill && g.explorer && g.panel && g.menu)) { ctx.win.destroy(); return; }
+  check(`${tag}: every control that is left is in the bar (title, branch chip, context meter, "…" menu) and the five tabs`, g.title && g.chip && g.pill && g.menu && g.tabs.length === 5, JSON.stringify({ title: !!g.title, chip: !!g.chip, pill: !!g.pill, menu: !!g.menu, tabs: g.tabs.length }));
+  check(`${tag}: the file explorer icon and the Artifacts side-panel toggle are gone from the page (no .manta-explorer-toggle, no "Show file explorer", no "Show artifacts")`, !g.gone.explorerToggle && !g.gone.fileExplorerButton && !g.gone.artifactsToggle, JSON.stringify(g.gone));
+  if (!(g.title && g.chip && g.pill && g.menu)) { ctx.win.destroy(); return; }
   check(`${tag}: the workspace prefix is gone ("manta-agents /" is not in the bar), the title has its full text as tooltip`, !/manta-agents/.test(g.text) && g.titleTip === LONG_TITLE, g.titleTip);
-  check(`${tag}: left to right: title, branch chip, tabs, meter, explorer toggle, side-panel toggle, "…"`, g.title.x < g.chip.x && g.chip.right <= g.tabs[0].x + 0.5 && g.tabs[4].right <= g.pill.x + 0.5 && g.pill.right <= g.explorer.x + 0.5 && g.explorer.right <= g.panel.x + 0.5 && g.panel.right <= g.menu.x + 0.5, JSON.stringify({ title: g.title.x, chip: g.chip.x, tab0: g.tabs[0].x, pill: g.pill.x, menu: g.menu.x }));
+  check(`${tag}: left to right: title, branch chip, tabs, meter, "…"`, g.title.x < g.chip.x && g.chip.right <= g.tabs[0].x + 0.5 && g.tabs[4].right <= g.pill.x + 0.5 && g.pill.right <= g.menu.x + 0.5, JSON.stringify({ title: g.title.x, chip: g.chip.x, tab0: g.tabs[0].x, pill: g.pill.x, menu: g.menu.x }));
 
   check(`${tag}: the project's name is whole (only the title is cut before it)`, g.nameCut === false);
   // ---- nothing wraps, nothing overflows
-  const rows = [g.title, g.chip, ...g.tabs, g.pill, g.explorer, g.panel, g.menu];
+  const rows = [g.title, g.chip, ...g.tabs, g.pill, g.menu];
   check(`${tag}: one line: the bar is 52 px tall and every part sits inside it, centred on one row`, g.bar.h <= 53 && rows.every((e) => e.top >= g.bar.top - 0.5 && e.bottom <= g.bar.bottom + 0.5) && Math.max(...g.tabs.map((t) => t.top)) - Math.min(...g.tabs.map((t) => t.top)) <= 1, JSON.stringify({ h: g.bar.h }));
   check(`${tag}: nothing pushes past the bar's right edge (controls end inside it; the bar does not scroll sideways)`, g.menu.right <= g.bar.right + 0.5 && g.bar.sw <= g.bar.cw + 1, `menu right ${g.menu.right}, bar right ${g.bar.right}, scrollWidth ${g.bar.sw}/${g.bar.cw}`);
   check(`${tag}: the tabs are all fully on screen (none cut by the bar)`, g.tabs.every((t) => t.x >= g.lead.right - 0.5 && t.right <= g.pill.x + 0.5), JSON.stringify(g.tabs.map((t) => [t.t, Math.round(t.x), Math.round(t.right)])));
@@ -890,14 +891,15 @@ async function oneBarConversation(scheme, width) {
   await sleep(300);
 
   // ---- the Explorer open beside the conversation: the bar still spans the window, every control still takes a native click
-  const tg = await ctx.rect(".manta-explorer-toggle");
-  await nativeClickAt(ctx, tg.x + tg.width / 2, tg.y + tg.height / 2);
+  // (the icon that opened it is gone: ⌘E opens the side Explorer, as a path link in the transcript does)
+  const cmdE = () => ctx.js(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "e", code: "KeyE", ctrlKey: true, metaKey: true, bubbles: true, cancelable: true })); true`);
+  await cmdE();
   await waitFor(ctx, `document.querySelector(".manta-explorer-top")`, "the side Explorer");
   await sleep(500);
   await ctx.save(`chrome-onebar-explorer-beside-${width}-${scheme}`);
   const side = await ctx.js(`(() => { const bar = document.querySelector('[data-testid="wm-project-bar"]').getBoundingClientRect(), top = document.querySelector(".manta-explorer-top").getBoundingClientRect(); const m = document.querySelector(".manta-session-menu-trigger").getBoundingClientRect(); return { barBottom: bar.bottom, topTop: top.top, barRight: bar.right, menuRight: m.right, bars: [...document.querySelectorAll(${JSON.stringify(STACKED)})].filter((e) => e.getBoundingClientRect().height > 0 && !e.closest("[data-testid='sidebar']") && !e.closest('[data-screen="wm-home"]')).map((e) => e.className.toString().split(" ")[0]) }; })()`);
   check(`${tag} Explorer beside: the project bar spans the window above the Explorer's own toolbar (a panel toolbar, not a second header bar)`, side.topTop >= side.barBottom - 0.5 && side.menuRight <= side.barRight + 0.5, JSON.stringify(side));
-  const buttons = [".manta-session-menu-trigger", ".manta-ctx-pill", ".manta-explorer-toggle", 'button[aria-label="Show artifacts"], button[aria-label="Hide artifacts"]'];
+  const buttons = [".manta-session-menu-trigger", ".manta-ctx-pill"];
   for (const sel of buttons) {
     const r = await ctx.rect(sel);
     const d = await nativeClickAt(ctx, r.x + r.width / 2, r.y + r.height / 2);
@@ -905,8 +907,8 @@ async function oneBarConversation(scheme, width) {
     await ctx.js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
     await sleep(300);
   }
-  // put the layout back for the checks below: the toggle that opened the Explorer closes it
-  await ctx.js(`document.querySelector(".manta-explorer-toggle")?.getAttribute("aria-label") === "Hide file explorer" && document.querySelector(".manta-explorer-toggle").click(); true`);
+  // put the layout back for the checks below: ⌘E closes the Explorer again
+  await cmdE();
   await sleep(600);
 
   // ---- transcript under the bar: it starts at the bar's bottom edge, nothing behind the bar when scrolled, nothing under the fade at the top
@@ -929,8 +931,21 @@ async function oneBarFiles(scheme) {
 }
 
 async function oneBarOthers(scheme) {
+  // Manta's own conversation: one header, the "…" menu opened: only "Summarize earlier messages now" (no Delete session), and no New conversation button in the header
+  let ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmctx" });
+  await ctx.clickText("nav.wm-side button", "^Manta");
+  await tagConversation(ctx);
+  const leadBar = await ctx.js(`document.querySelector("[data-chrome-bar]").textContent`);
+  check(`${scheme} Manta's chat: Profile is in the header and there is no New conversation button`, /Profile/.test(leadBar) && !/New conversation/.test(leadBar), leadBar);
+  await ctx.js(`document.querySelector(".manta-session-menu-trigger").click(); true`);
+  await waitFor(ctx, `document.querySelector('[role="menu"]')`, "Manta's … menu");
+  await sleep(400);
+  const leadItems = await ctx.js(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((e) => e.textContent.trim())`);
+  check(`${scheme} Manta's chat: the "…" menu holds only "Summarize earlier messages now" (no Delete session, no New conversation)`, JSON.stringify(leadItems) === JSON.stringify(["Summarize earlier messages now"]), JSON.stringify(leadItems));
+  await ctx.save(`chrome-onebar-manta-menu-${scheme}`);
+  ctx.win.destroy();
   // an agent's conversation: its own header, one bar (wide)
-  let ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents=dev" });
+  ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents=dev" });
   await ctx.clickText("nav.wm-side button", "^Manta");
   await tagConversation(ctx);
   let bars = await visibleBars(ctx);

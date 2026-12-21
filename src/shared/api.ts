@@ -1,5 +1,4 @@
 import type { FsResolveInput, FsResolveResult, FsListInput, FsListResult, FsGitStatusResult } from "./fsTypes.js";
-import type { ArtifactsListResult } from "./artifactsTypes.js";
 import type {
   WorkCounts, WorkHome, WorkProject, WorkActivity, WorkActivityInput, WorkItem, NeedsContext, ArtifactsReady, ArtifactsAll, ArtifactsAllInput, ArtifactGet, ArtifactWrite, ArtifactPageShare, ArtifactFeedbackTarget, ArtifactFeedbackSent,
   WorkChangedHint, ArtifactsChangedHint, NeedsContextHint,
@@ -1488,7 +1487,6 @@ export interface Api {
   // workspace). Read-only; entries carry an `expiresAt` TTL and are only
   // removed by the box's expiry sweep, never by a download.
   outboxList(sessionId?: string): Promise<OutboxFile[]>;
-  artifactsList(opts: { sessionId: string }): Promise<ArtifactsListResult>;
 
   // Background delegation jobs (manta-server owned). list returns the full
   // job records (filtered by parent session when sessionId is passed; all

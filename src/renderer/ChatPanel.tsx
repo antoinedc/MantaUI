@@ -209,11 +209,6 @@ type Props = {
   // header's session menu so a launcher mode is reachable from the running UI
   // (the header glyph only toggles Chat ↔ Terminal).
   availableLaunchers?: AvailableLauncher[];
-  // BET-659: the Artifacts panel toggle state + handler, owned by App (which
-  // mounts the panel as a sibling of <main>). Threaded through to the header.
-  // Optional so test harnesses that construct ChatPanel directly omit them.
-  artifactsOpen?: boolean;
-  onToggleArtifacts?: () => void;
   // A prompt to send through the panel's OWN submit path once, on mount —
   // used by the optimistic "new session" flow so the first prompt + running
   // indicator appear immediately in the real chat view. Optional; present
@@ -262,8 +257,6 @@ export function ChatPanel({
   mode = "chat",
   onModeChange,
   availableLaunchers = [],
-  artifactsOpen = false,
-  onToggleArtifacts = () => {},
   autoSubmit,
   registerModelControl,
   unregisterModelControl,
@@ -361,7 +354,6 @@ export function ChatPanel({
     setWebhookError,
     refreshWebhooks,
   } = resources;
-  const setChatMessages = useStore((s) => s.setChatMessages);
 
   // BET-418 §A: pre-flight background-job approvals. When trust mode is OFF
   // and the model's `delegate` call declared `tools`, the server holds the
@@ -1433,8 +1425,8 @@ export function ChatPanel({
     onMissing: () => pushAppToast({ tone: "error", message: "Couldn’t find where that task started: that message is older than what is loaded here. Use “Load earlier messages” at the top, then try again." }),
   });
 
-  // Artifacts panel → jump-to-message bridge (BET-660). Scrolls the transcript
-  // to the row that owns an artifact's messageId and flashes it for ~1.2s.
+  // Jump-to-message bridge (⌘F search in the same conversation). Scrolls the transcript
+  // to the row with the messageId and flashes it for ~1.2s.
   useEffect(() => {
     const onScrollToMessage = (e: Event) => {
       const detail = (e as CustomEvent).detail as
@@ -3196,21 +3188,6 @@ export function ChatPanel({
     ],
   );
 
-  // BET-659: lift this session's live transcript into the store so the
-  // Artifacts panel can derive artifacts without a second opencodeMessages
-  // fetch. `messages` only changes on an actual transcript commit (never on a
-  // keystroke re-render), and setChatMessages no-ops when the reference is
-  // unchanged, so this costs nothing during typing.
-  useEffect(() => {
-    setChatMessages(sessionId, messages ?? []);
-  }, [sessionId, messages, setChatMessages]);
-  // Clear the store entry on unmount / session change so a stale transcript
-  // from the previous session doesn't linger in the artifacts derivation.
-  useEffect(() => {
-    return () => setChatMessages(sessionId, []);
-  }, [sessionId, setChatMessages]);
-
-
   // ===== Pinned card stack (BET-783) =====
   // The cards that mount above the composer used to be ten hardcoded CardMount
   // blocks in JSX order, so the transcript was the only flexible child and a
@@ -3747,9 +3724,6 @@ export function ChatPanel({
         mode={mode}
         onModeChange={onModeChange}
         availableLaunchers={availableLaunchers}
-        artifactsOpen={artifactsOpen}
-        // A routine run has no artifacts panel (it is mounted by the chat pane only), so no dead toggle.
-        onToggleArtifacts={routineRun ? undefined : onToggleArtifacts}
         hiddenStatusItems={hiddenStatusItems}
         pr={forge.pr}
         checks={forge.checks}
@@ -3759,9 +3733,6 @@ export function ChatPanel({
         forgeKind={forge.kind}
         forgeConnectOfferDismissed={forgeConnectOfferDismissed}
         onOpenExternal={(url) => void window.api.openExternal(url)}
-        onReviewChanges={() =>
-          void window.dispatchEvent(new CustomEvent("manta-open-review"))
-        }
         onFillComposer={updateInputWithHistoryReset}
         onDismissForgeConnect={dismissForgeConnect}
         onConnectForge={openConnectGithub}

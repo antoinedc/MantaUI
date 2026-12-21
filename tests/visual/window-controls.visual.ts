@@ -42,8 +42,8 @@ test.afterAll(async () => {
   server?.close();
 });
 
-type Panel = "none" | "explorer" | "expanded" | "artifacts";
-const PANELS: Panel[] = ["none", "explorer", "expanded", "artifacts"];
+type Panel = "none" | "explorer" | "expanded";
+const PANELS: Panel[] = ["none", "explorer", "expanded"];
 
 const WIN_STRIP = { w: 138, h: 44 };
 const MAC_LIGHTS = { w: 76, h: 40 };
@@ -77,15 +77,13 @@ async function openCase(os: Os, o: { panel: Panel; sidebarHidden: boolean; banne
   if (o.banner) await page.waitForSelector('[role="status"]', { state: "visible" });
 
   if (o.panel === "explorer" || o.panel === "expanded") {
-    await page.getByRole("button", { name: "Show file explorer" }).click();
+    // the header's icon is gone: ⌘E opens the side Explorer (a path link in the transcript does too)
+    await page.keyboard.press("Control+e");
     await page.waitForSelector(".manta-explorer", { state: "visible" });
     if (o.panel === "expanded") {
       await page.getByRole("button", { name: "Expand" }).click();
       await page.waitForSelector(".manta-explorer-rail", { state: "visible" });
     }
-  } else if (o.panel === "artifacts") {
-    await page.getByRole("button", { name: "Show artifacts" }).click();
-    await page.getByRole("button", { name: "Search artifacts" }).waitFor({ state: "visible" });
   }
   await settle(page);
   return page;

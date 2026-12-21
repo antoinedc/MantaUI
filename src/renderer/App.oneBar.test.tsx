@@ -45,8 +45,6 @@ vi.mock("./ChatPanel", async () => {
           breadcrumb={{ project: "manta-agents", window: p.winName }}
           mode="chat"
           onModeChange={() => {}}
-          artifactsOpen={false}
-          onToggleArtifacts={() => {}}
         />
         <textarea data-testid={`draft-${p.sessionId}`} defaultValue="" />
       </div>
@@ -54,7 +52,6 @@ vi.mock("./ChatPanel", async () => {
   };
 });
 vi.mock("./Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
-vi.mock("./ArtifactsPanel", () => ({ ArtifactsPanel: () => <aside data-testid="artifacts" /> }));
 
 const { App } = await import("./App");
 const explorerStore = await import("./explorer/explorerStore");
@@ -193,14 +190,16 @@ describe("one top bar", () => {
       expect(title.compareDocumentPosition(branch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
-    it("every control of the old header is in the bar, after the tabs: the context meter, the explorer toggle, the side-panel toggle and the … menu", async () => {
+    it("every control of the old header that is left is in the bar, after the tabs: the context meter and the … menu (no explorer toggle, no side-panel toggle)", async () => {
       await mountApp();
       await press(tab("Conversation"));
       await h!.flush();
       const nav = bar().querySelector("nav")!;
       const controls = q('[data-testid="wm-bar-controls"]')!;
       const inside = [...controls.querySelectorAll<HTMLElement>("button")];
-      expect(inside.map((b) => b.className.match(/manta-ctx-pill|manta-explorer-toggle|manta-session-menu-trigger/)?.[0] ?? label(b))).toEqual(["manta-ctx-pill", "manta-explorer-toggle", "Show artifacts", "manta-session-menu-trigger"]);
+      expect(inside.map((b) => b.className.match(/manta-ctx-pill|manta-explorer-toggle|manta-session-menu-trigger/)?.[0] ?? label(b))).toEqual(["manta-ctx-pill", "manta-session-menu-trigger"]);
+      expect(qa("button").map(label)).not.toContain("Show file explorer");
+      expect(qa("button").map(label)).not.toContain("Show artifacts");
       expect(controls.querySelector(".manta-ctx-pill")!.textContent).toContain("10%");
       for (const b of inside) expect(nav.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING, label(b)).toBeTruthy();
       expect(bar().contains(controls)).toBe(true);
@@ -264,7 +263,7 @@ describe("one top bar", () => {
   describe("the Explorer beside the Conversation, and closing the File explorer", () => {
     const controls = () => q('[data-testid="wm-bar-controls"] > .wm-bar-controls')!;
     const caption = () => controls().getAttribute("style") ?? "";
-    const openRight = async (which: "explorer" | "artifacts") => {
+    const openRight = async (which: "explorer") => {
       await act(async () => explorerStore.setRightPanel("ses_envie", which));
       await h!.flush();
     };
@@ -280,14 +279,6 @@ describe("one top bar", () => {
       expect(q(".manta-explorer-top")).not.toBeNull(); // the side Explorer's own toolbar, under the bar
       expect(caption()).toContain("--titlebar-inset-right");
       expect(q(".manta-explorer-top .titlebar-inset-right")).toBeNull(); // not at the window's top edge any more: no second strip
-    });
-
-    it("with the Artifacts panel open (a full-height panel at the window's edge, not under the bar) the bar gives the strip back", async () => {
-      await mountApp();
-      await press(tab("Conversation"));
-      await h!.flush();
-      await openRight("artifacts");
-      expect(caption()).not.toContain("--titlebar-inset-right");
     });
 
     const onFilesTab = async () => {

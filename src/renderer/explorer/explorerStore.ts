@@ -1,17 +1,14 @@
 // Explorer shell state (spec §Layout, contract E0). Per-session layout is
 // persisted to localStorage (`manta:explorer:<sessionId>`, debounced); the open
 // file, tree root, history and Expanded flag live in memory per session. The
-// app-wide bits are the sidebar-hidden flag, the Markdown view preference and
-// the (global) Artifacts open flag.
+// app-wide bits are the sidebar-hidden flag and the Markdown view preference.
 //
-// `setRightPanel` is the ONLY writer of the right-slot state (Explorer and Artifacts
-// are mutually exclusive): every opener — toggles, ⌘E / ⌘I, path clicks,
-// `manta-open-review` — goes through it.
+// `setRightPanel` is the ONLY writer of the right-slot state (the Explorer open or
+// not): every opener — ⌘E, path clicks, the File explorer tab — goes through it.
 
 import { useSyncExternalStore } from "react";
 import type { FileTarget, MdView, OpenFileRequest } from "./types";
 import {
-  ARTIFACTS_OPEN_KEY,
   EXPLORER_DEFAULT_RATIO,
   LAYOUT_PERSIST_DEBOUNCE_MS,
   MD_VIEW_KEY,
@@ -23,7 +20,7 @@ import {
   treeToggleDisabled,
 } from "./layout";
 
-export type RightPanel = "explorer" | "artifacts" | "none";
+export type RightPanel = "explorer" | "none";
 
 export type SessionLayout = {
   open: boolean;
@@ -47,7 +44,7 @@ export type ExplorerSession = {
   history: { entries: FileTarget[]; index: number };
 };
 
-type AppState = { sidebarHidden: boolean; mdView: MdView; artifactsOpen: boolean };
+type AppState = { sidebarHidden: boolean; mdView: MdView };
 
 const HISTORY_LIMIT = 100;
 
@@ -108,7 +105,6 @@ function loadApp(): AppState {
   app = {
     sidebarHidden: readStorage(SIDEBAR_HIDDEN_KEY) === "1",
     mdView: readStorage(MD_VIEW_KEY) === "source" ? "source" : "rendered",
-    artifactsOpen: readStorage(ARTIFACTS_OPEN_KEY) === "1",
   };
   return app;
 }
@@ -218,14 +214,9 @@ export function useMdView(): MdView {
   return useSyncExternalStore(subscribe, () => loadApp().mdView);
 }
 
-export function useArtifactsOpen(): boolean {
-  return useSyncExternalStore(subscribe, () => loadApp().artifactsOpen);
-}
-
-/** Explorer if this session's Explorer is open; else Artifacts if open; else nothing. */
+/** Explorer if this session's Explorer is open; else nothing. */
 export function shownRightPanel(sessionId: string | null): RightPanel {
-  if (sessionId && loadSession(sessionId).layout.open) return "explorer";
-  return loadApp().artifactsOpen ? "artifacts" : "none";
+  return sessionId && loadSession(sessionId).layout.open ? "explorer" : "none";
 }
 
 export function useShownRightPanel(sessionId: string | null): RightPanel {
@@ -249,11 +240,6 @@ export function isEffectivelyExpanded(s: ExplorerSession): boolean {
 // --- right slot ---------------------------------------------------------------
 
 export function setRightPanel(sessionId: string | null, which: RightPanel): void {
-  const nextArtifacts = which === "artifacts";
-  if (loadApp().artifactsOpen !== nextArtifacts) {
-    writeStorage(ARTIFACTS_OPEN_KEY, nextArtifacts ? "1" : "0");
-    patchApp({ artifactsOpen: nextArtifacts });
-  }
   if (!sessionId) return;
   const cur = loadSession(sessionId);
   const open = which === "explorer";
@@ -266,17 +252,13 @@ export function setRightPanel(sessionId: string | null, which: RightPanel): void
 }
 
 /**
- * The header icon and ⌘E. Opening always shows the tree (2026-11-03 §7b); a path
+ * ⌘E. Opening always shows the tree (2026-11-03 §7b); a path
  * link goes through `openFileFromTranscript` instead and opens without it.
  */
 export function toggleExplorer(sessionId: string): void {
   const opening = shownRightPanel(sessionId) !== "explorer";
   setRightPanel(sessionId, opening ? "explorer" : "none");
   if (opening) setTreeOpen(sessionId, true);
-}
-
-export function toggleArtifacts(sessionId: string | null): void {
-  setRightPanel(sessionId, shownRightPanel(sessionId) === "artifacts" ? "none" : "artifacts");
 }
 
 // --- sidebar / markdown preference -------------------------------------------------
@@ -382,7 +364,7 @@ function sameTarget(a: FileTarget | null, b: FileTarget): boolean {
 /**
  * Open a path in its owner session's Explorer (the handler for
  * EXPLORER_OPEN_EVENT, and for navigation from inside the Explorer). Opens the
- * Explorer, closes Artifacts; a file becomes the open file (history grows), a
+ * Explorer; a file becomes the open file (history grows), a
  * directory opens the tree at that folder.
  */
 export function openFile(req: OpenFileRequest): void {

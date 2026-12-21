@@ -359,29 +359,6 @@ export function describeSavedFile(
   return { dir, name };
 }
 
-// Decode a `data:<mime>;base64,<payload>` (or url-encoded) URI into its MIME
-// type and raw bytes. Used by the artifacts panel so a self-contained inline
-// image (href is a data URI, not a box path) can be downloaded/attached
-// without a network round-trip. Returns null for anything that isn't a data
-// URI. `atob` / `TextEncoder` are global in the browser and Node 16+.
-export function decodeDataUri(dataUri: string): { mime: string; data: Uint8Array } | null {
-  if (!dataUri.startsWith("data:")) return null;
-  const comma = dataUri.indexOf(",");
-  if (comma < 0) return null;
-  const meta = dataUri.slice(5, comma);
-  const mime = /^[^;]+/.exec(meta)?.[0] ?? "application/octet-stream";
-  const payload = dataUri.slice(comma + 1);
-  let data: Uint8Array;
-  if (meta.includes(";base64")) {
-    const bin = atob(payload);
-    data = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
-  } else {
-    data = new TextEncoder().encode(decodeURIComponent(payload));
-  }
-  return { mime, data };
-}
-
 // Compact wall-clock duration (no spaces): "59s", "1m44s", "2h3m4s".
 // Used by the turn footer (`✻ 1m44s · 12.4k`) and the live running row so
 // the two read identically.
@@ -2531,7 +2508,7 @@ export function workingIndicatorLabel({
 // rendered. Same pre-mount-bridge pattern as __mantaScrollQuestionSession.
 // `query` is the trimmed search term; when present ChatPanel also highlights
 // the matched text in the destination row (BET-806). Absent ⇒ flash only, as
-// with the artifacts-panel jump.
+// with the ⌘F in-conversation jump.
 export type PendingMessageScroll = {
   sessionId: string;
   messageId: string;
@@ -3369,7 +3346,7 @@ export function needsSecondAccountNote(
 // mounted) and the set of session ids that still exist in some project
 // window, return the ids that should be unmounted. A visited session that no
 // longer exists anywhere is a zombie — its panel leaks its transcript, SSE
-// filters, intervals and a store.chatMessages copy. The active session is
+// filters and intervals. The active session is
 // never pruned even if it momentarily isn't in a project window.
 export function pruneVisitedSessions(
   visited: Set<string>,
@@ -3403,7 +3380,7 @@ export type StatusItem = {
 // The two container breakpoints the spec mandates (BET-782 §3). The width
 // passed in here is the header element's own measured width, taken by a
 // ResizeObserver in SessionHeader.tsx — NOT the viewport, which measures
-// the wrong thing when the sidebar / artifacts panel resize the pane.
+// the wrong thing when the sidebar resizes the pane.
 const STATUS_CUT_560 = 560;
 const STATUS_CUT_420 = 420;
 // The overflow cut refuses to auto-hide anything at ≥ 80 (artifacts / menu are
@@ -4257,13 +4234,4 @@ export function uncertainChatSendCopy(error: unknown): string | null {
   return ["AbortError", "TimeoutError"].includes(e?.name ?? "") || /failed to fetch|fetch failed|networkerror|network request failed|couldn't confirm this was sent/i.test(message)
     ? "Couldn't confirm this was sent — check pending messages"
     : null;
-}
-
-// Short expiry label for a hosted-page state pill: "23h" / "2h" for live/soon
-// pages (whole hours, floor at 1 so a fresh page never reads "0h"), "" for an
-// expired or unexpiring artifact (the pill is omitted entirely then).
-export function expiryLabel(expiresAt: number | null | undefined, now: number): string {
-  if (expiresAt == null || !Number.isFinite(expiresAt) || expiresAt <= now) return "";
-  const hours = Math.floor((expiresAt - now) / 3_600_000);
-  return `${Math.max(1, hours)}h`;
 }

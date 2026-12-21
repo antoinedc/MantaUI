@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // App-level wiring of the file explorer shell: ⌘B sidebar + the pinned toggle on
-// every pane, the Explorer ↔ Artifacts right slot, per-session state, the
+// every pane, the side Explorer's right slot, per-session state, the
 // EXPLORER_OPEN_EVENT handler, narrow-window Expanded, and the terminal
 // path-click → preview overlay.
 
@@ -19,19 +19,13 @@ installCanvasStub();
 // Each stubbed pane renders <SidebarRevealButton/> where its real header does (the
 // first child); the real headers' wiring is asserted in their own tests.
 vi.mock("./ChatPanel", () => ({
-  ChatPanel: (p: { sessionId: string; artifactsOpen?: boolean; onToggleArtifacts?: () => void }) => (
-    <div data-testid={`chat-${p.sessionId}`} data-artifacts={String(p.artifactsOpen)}>
+  ChatPanel: (p: { sessionId: string }) => (
+    <div data-testid={`chat-${p.sessionId}`}>
       <SidebarRevealButton />
-      <button type="button" data-testid={`chat-artifacts-${p.sessionId}`} onClick={p.onToggleArtifacts}>
-        artifacts
-      </button>
     </div>
   ),
 }));
 vi.mock("./Terminal", () => ({ Terminal: () => <div data-testid="terminal" /> }));
-vi.mock("./ArtifactsPanel", () => ({
-  ArtifactsPanel: (p: { open: boolean }) => <aside data-testid="artifacts" data-open={String(p.open)} />,
-}));
 vi.mock("./explorer/ExplorerViewer", () => ({
   ExplorerViewer: (p: { file: { abs: string; line?: number } | null }) => (
     <div data-testid="viewer">{p.file ? `${p.file.abs}:${p.file.line ?? ""}` : "empty"}</div>
@@ -214,55 +208,39 @@ describe("⌘B sidebar + the pinned toggle", () => {
   });
 });
 
-describe("right slot: Explorer vs Artifacts", () => {
-  it("⌘E toggles this session's Explorer; ⌘I toggles Artifacts and they exclude each other", async () => {
+describe("right slot: the side Explorer", () => {
+  it("⌘E toggles this session's Explorer", async () => {
     await mountApp();
     expect(q(".manta-explorer")).toBeNull();
     key({ key: "e", ...mod });
     expect(q(".manta-explorer")).not.toBeNull();
-    expect(q('[data-testid="artifacts"]')!.dataset.open).toBe("false");
-
-    key({ key: "i", ...mod });
-    await slideEnd();
-    expect(q(".manta-explorer")).toBeNull();
-    expect(q('[data-testid="artifacts"]')!.dataset.open).toBe("true");
-    expect(q('[data-testid="chat-ses_a"]')!.dataset.artifacts).toBe("true");
-
-    key({ key: "e", ...mod });
-    expect(q(".manta-explorer")).not.toBeNull();
-    expect(q('[data-testid="artifacts"]')!.dataset.open).toBe("false");
-    expect(localStorage.getItem("manta:artifacts:open")).toBe("0");
-
     key({ key: "e", ...mod });
     await slideEnd();
     expect(q(".manta-explorer")).toBeNull();
-    expect(q('[data-testid="artifacts"]')!.dataset.open).toBe("false");
   });
 
-  it("manta-open-review opens Artifacts and closes this session's Explorer", async () => {
+  it("⌘I no longer does anything: there is no Artifacts panel to toggle, and an open Explorer stays open", async () => {
+    await mountApp();
+    key({ key: "i", ...mod });
+    expect(q(".manta-explorer")).toBeNull();
+    key({ key: "e", ...mod });
+    key({ key: "i", ...mod });
+    await slideEnd();
+    expect(q(".manta-explorer")).not.toBeNull();
+    expect(store.shownRightPanel("ses_a")).toBe("explorer");
+  });
+
+  it("manta-open-review is no longer handled: it leaves the Explorer as it was", async () => {
     await mountApp();
     key({ key: "e", ...mod });
-    expect(q(".manta-explorer")).not.toBeNull();
     act(() => {
       window.dispatchEvent(new CustomEvent("manta-open-review"));
     });
     await slideEnd();
-    expect(q(".manta-explorer")).toBeNull();
-    expect(q('[data-testid="artifacts"]')!.dataset.open).toBe("true");
+    expect(q(".manta-explorer")).not.toBeNull();
   });
 
-  it("the header's Artifacts toggle (ChatPanel prop) goes through the same writer", async () => {
-    await mountApp();
-    key({ key: "e", ...mod });
-    click(q('[data-testid="chat-artifacts-ses_a"]'));
-    await slideEnd();
-    expect(q(".manta-explorer")).toBeNull();
-    expect(q('[data-testid="artifacts"]')!.dataset.open).toBe("true");
-    click(q('[data-testid="chat-artifacts-ses_a"]'));
-    expect(q('[data-testid="artifacts"]')!.dataset.open).toBe("false");
-  });
-
-  it("the Explorer is per session; Artifacts stays global", async () => {
+  it("the Explorer is per session", async () => {
     await mountApp();
     key({ key: "e", ...mod });
     expect(q(".manta-explorer")).not.toBeNull();
@@ -363,14 +341,6 @@ describe("EXPLORER_OPEN_EVENT", () => {
     await mountApp();
     open({ abs: "/home/u/proj/src", kind: "dir", owner });
     expect(q('[data-testid="tree"]')!.textContent).toBe("/home/u/proj/src");
-  });
-
-  it("closes Artifacts when a path opens the Explorer", async () => {
-    await mountApp();
-    key({ key: "i", ...mod });
-    open({ abs: "/home/u/proj/a.ts", owner });
-    expect(q('[data-testid="artifacts"]')!.dataset.open).toBe("false");
-    expect(q(".manta-explorer")).not.toBeNull();
   });
 
   it("opens for the OWNER, never whichever session is active", async () => {

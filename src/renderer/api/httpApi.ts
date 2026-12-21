@@ -1350,7 +1350,6 @@ export const httpApi: Api = {
   // Outbox mailbox listing, scoped to the active conversation — degrades to []
   // on a box without the channel.
   outboxList: (sessionId?: string) => rpcOptional(IPC.outboxList, [], sessionId),
-  artifactsList: (opts) => rpc(IPC.artifactsList, opts),
 
   // -- background delegation jobs (manta-server owned; in-process on mobile) --
   // list returns the full job records (the engine always returns an array;

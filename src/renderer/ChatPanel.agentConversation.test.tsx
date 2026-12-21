@@ -3,9 +3,10 @@
 // An agent's conversation inside the real <ChatPanel>: it is the ordinary chat with what doesn't apply taken away — no branch chip,
 // Explorer, fork, delete, plan mode, trust toggle or secrets button; ⏰ schedules and 🪝 webhooks only while this conversation has one
 // (so it can be cancelled) — and the MODEL PICKER kept, starting on the agent's own model and free to be changed for this conversation.
-// Whose conversation a window is comes from where it runs (the agent's home folder). A SPECIALIST's conversation has no New conversation
-// button and no /clear (consolidated work, phase 1: existing conversations stay readable, none can be started from here); the LEAD's keeps
-// both and starts a new session for the agent through its own channel (the generic /clear would drop the agent), asking nothing and refusing nothing.
+// Whose conversation a window is comes from where it runs (the agent's home folder). A SPECIALIST's conversation has no /clear
+// (consolidated work, phase 1: existing conversations stay readable, none can be started from here); the LEAD's keeps it
+// and starts a new session for the agent through its own channel (the generic /clear would drop the agent), asking nothing and refusing nothing.
+// Neither has a New conversation button, and the lead's menu has no Delete session.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
@@ -54,7 +55,7 @@ describe("ChatPanel — an agent's conversation", () => {
     act(() => {
       useStore.setState({ projects: [{ tmuxSession: tmux, defaultCwd: cwd, attached: false, windows: [{ index: 0, name: "Dev", active: true, paneCurrentPath: cwd, opencodeSessionId: session }] }] as never });
     });
-    h = mount(<ChatPanel sessionId={session} tmuxSession={tmux} windowIndex={0} cwd={cwd} isActive projectName={tmux} winName="Dev" artifactsOpen={false} onToggleArtifacts={() => {}} />);
+    h = mount(<ChatPanel sessionId={session} tmuxSession={tmux} windowIndex={0} cwd={cwd} isActive projectName={tmux} winName="Dev" />);
     await h.flush();
     await h.flush();
     await h.flush();
@@ -115,19 +116,29 @@ describe("ChatPanel — an agent's conversation", () => {
     expect(document.body.querySelector("dialog[open]")).toBeNull();
   });
 
-  it("the lead's header keeps its New conversation button (same channel, no dialog); a failure says why in the panel; a specialist's header has none", async () => {
+  it("the lead's header has no New conversation button, and neither has a specialist's: /clear is how the lead starts one, and a failure says why in the panel", async () => {
     await open({ session: "ses_manta", cwd: MANTA_HOME });
-    await act(async () => byText("New conversation")!.click());
-    await h!.flush();
-    expect(api.calls.agentsClearChat).toEqual([[{ slug: "manta", fromSessionId: "ses_manta" }]]);
+    expect(byText("New conversation")).toBeUndefined();
     h!.unmount();
     await open({ session: "ses_manta", cwd: MANTA_HOME, over: { agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) } });
-    await act(async () => byText("New conversation")!.click());
+    await type("/clear");
+    await enter();
     await h!.flush();
     expect(h!.container.textContent).toContain("OpenCode didn't start a chat for this agent");
     h!.unmount();
     await open();
     expect(byText("New conversation")).toBeUndefined();
+  });
+
+  it("Manta's own conversation menu has no Delete session; a specialist's keeps it", async () => {
+    await open({ session: "ses_manta", cwd: MANTA_HOME });
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    expect(byText("Summarize earlier messages now")).toBeTruthy();
+    expect(byText("Delete session")).toBeUndefined();
+    h!.unmount();
+    await open();
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    expect(byText("Delete session")).toBeTruthy();
   });
 
   it("hides what doesn't apply: Explorer, plan chip, trust toggle, secrets; and schedules / webhooks while there are none", async () => {

@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 //
-// The Explorer toggle in the session header: registered immediately BEFORE the
-// Artifacts entry, chat sessions only, and it drives the right slot.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
@@ -33,40 +31,22 @@ afterEach(() => {
   h = null;
 });
 
-const toggle = () => h!.container.querySelector<HTMLButtonElement>(".manta-explorer-toggle");
+const labels = () => [...h!.container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
 
-describe("SessionHeader — Explorer toggle", () => {
-  it("renders before the Artifacts toggle for a chat session", () => {
-    h = mountSessionHeader({ sessionId: "ses_a", artifactsOpen: false, onToggleArtifacts: () => {} });
-    const labels = [...h.container.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-    const ex = labels.indexOf("Show file explorer");
-    const art = labels.indexOf("Show artifacts");
-    expect(ex).toBeGreaterThanOrEqual(0);
-    expect(art).toBe(ex + 1);
-  });
-
-  it("toggles this session's Explorer and reflects the state in its label", () => {
-    h = mountSessionHeader({ sessionId: "ses_a", artifactsOpen: false, onToggleArtifacts: () => {} });
-    act(() => toggle()!.click());
-    expect(store.shownRightPanel("ses_a")).toBe("explorer");
-    expect(toggle()!.getAttribute("aria-label")).toBe("Hide file explorer");
-    act(() => toggle()!.click());
-    expect(store.shownRightPanel("ses_a")).toBe("none");
-    expect(toggle()!.getAttribute("aria-label")).toBe("Show file explorer");
-  });
-
-  it("opening it closes Artifacts (one writer)", () => {
-    store.setRightPanel("ses_a", "artifacts");
-    h = mountSessionHeader({ sessionId: "ses_a", artifactsOpen: true, onToggleArtifacts: () => {} });
-    act(() => toggle()!.click());
-    expect(store.getAppState().artifactsOpen).toBe(false);
-  });
-
-  it("is absent without an owning window (not a chat session), and without the panel plumbing", () => {
-    h = mountSessionHeader({ sessionId: "ses_unknown", artifactsOpen: false, onToggleArtifacts: () => {} });
-    expect(toggle()).toBeNull();
-    h.unmount();
+// The header no longer carries an Explorer toggle or an Artifacts toggle: the project's File explorer and Artifacts tabs are
+// the way in (⌘E and a path link in the transcript still open the side Explorer).
+describe("SessionHeader — no Explorer or Artifacts toggle", () => {
+  it("a chat session's header has neither icon", () => {
     h = mountSessionHeader({ sessionId: "ses_a" });
-    expect(toggle()).toBeNull();
+    expect(h.container.querySelector(".manta-explorer-toggle")).toBeNull();
+    expect(labels()).not.toContain("Show file explorer");
+    expect(labels()).not.toContain("Hide file explorer");
+    expect(labels()).not.toContain("Show artifacts");
+    expect(labels()).not.toContain("Hide artifacts");
+  });
+
+  it("still carries the session menu", () => {
+    h = mountSessionHeader({ sessionId: "ses_a" });
+    expect(labels()).toContain("Session actions");
   });
 });
