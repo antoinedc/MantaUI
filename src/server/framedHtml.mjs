@@ -20,11 +20,17 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     measurement WHILE THE FRAME'S HEIGHT STAYED THE SAME: that is the content's own growth (a CSS transition or animation, an image, a font). Growth that comes with a new frame height, or that was already
 //     seen by the previous measurement (the second look at what the frame's own resize made), is the frame's own height talking and is not reported. A mutation, a load, the end of a transition or animation, or
 //     a change of width (text reflows) always is.
+//   - A CSS TRANSITION that the frame's own resize starts (`height: calc(100vh + 16px); transition: height .15s`: every new frame height retargets it) grows step by step with the frame's height unchanged, so the
+//     rule above would report every step and the frame would chase it. Cause is told by events: a `transitionrun` within 250 ms of a height-only resize of the frame, when the document had not changed in the 250 ms
+//     before that resize (a transition a page's change starts is only run a frame or two later, and the resize event comes first in that frame) and has not changed since (a change voids the claim at once, so one
+//     made between the resize and the `transitionrun` is the page's), is the frame's (tracked per element and property); until it ends or is cancelled, or its element leaves the document, growth is not reported, and neither is its end. A transition that starts after a change to the document (a class set,
+//     a style written) is the page's own and is told as before.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
 const HEIGHT_SOURCE = `
 (function () {
   if (parent === window) return;
   var d = document.documentElement, last = -1, lastW = -1, meas = -1, measH = -1, dirty = true, waiting = 0;
+  var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false;
   function px(v) { v = parseFloat(v); return v > 0 ? v : 0; }
   function content() {
     var b = document.body;
@@ -43,11 +49,13 @@ const HEIGHT_SOURCE = `
   function send() {
     waiting = 0;
     var v = content();
-    var framed = window.innerHeight !== measH, grew = meas >= 0 && v > meas;
+    claims = claims.filter(function (c) { return c.el.isConnected !== false; });
+    var framed = window.innerHeight !== measH, grew = meas >= 0 && v > meas, held = claims.length > 0 || settling;
+    settling = false;
     meas = v;
     measH = window.innerHeight;
     if (v === last) return;
-    if (last >= 0 && !dirty && v > last && window.innerWidth === lastW && (framed || !grew)) return;
+    if (last >= 0 && !dirty && v > last && window.innerWidth === lastW && (framed || !grew || held)) return;
     dirty = false;
     last = v;
     lastW = window.innerWidth;
@@ -61,8 +69,32 @@ const HEIGHT_SOURCE = `
     if (window.requestAnimationFrame) requestAnimationFrame(go);
     setTimeout(go, 100);
   }
-  function seen() { wake(true); }
+  function seen() { turnAt = 0; seenAt = Date.now(); wake(true); }
   function resized() { wake(false); }
+  function frameResized() {
+    var only = window.innerWidth === rw && window.innerHeight !== rh;
+    turnAt = only && Date.now() - seenAt > 250 ? Date.now() : 0;
+    rw = window.innerWidth;
+    rh = window.innerHeight;
+    resized();
+  }
+  function started(e) {
+    if (!turnAt || Date.now() - turnAt > 250 || !e.target) return;
+    if (find(e) < 0) claims.push({ el: e.target, p: e.propertyName });
+  }
+  function find(e) {
+    for (var i = 0; i < claims.length; i++) if (claims[i].el === e.target && claims[i].p === e.propertyName) return i;
+    return -1;
+  }
+  function ended(e) {
+    var i = find(e);
+    if (i < 0) return false;
+    claims.splice(i, 1);
+    settling = true;
+    wake(false);
+    return true;
+  }
+  function over(e) { if (!ended(e)) seen(); }
   if (window.ResizeObserver) {
     var ro = new ResizeObserver(resized);
     ro.observe(d);
@@ -70,9 +102,11 @@ const HEIGHT_SOURCE = `
   }
   if (window.MutationObserver) new MutationObserver(seen).observe(d, { childList: true, subtree: true, attributes: true, characterData: true });
   window.addEventListener("load", seen);
-  window.addEventListener("resize", resized);
+  window.addEventListener("resize", frameResized);
   document.addEventListener("load", seen, true);
-  document.addEventListener("transitionend", seen, true);
+  document.addEventListener("transitionrun", started, true);
+  document.addEventListener("transitionend", over, true);
+  document.addEventListener("transitioncancel", ended, true);
   document.addEventListener("animationend", seen, true);
   send();
 })();
