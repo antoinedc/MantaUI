@@ -344,6 +344,8 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
     // the frame itself was resized (the window's own `resize` event, then the observer's tick), and a transition the page's CSS starts / ends / loses
     frameResized: () => { if (winOn.resize) winOn.resize({}); observers.resize([]); frame(); },
     transition: (type, target, prop) => { transition(type, target, prop); frame(); },
+    // a person's input reaches the document (a pointer press, a key, a changed control): it changes nothing in the DOM itself
+    input: (type) => { if (on[type]) on[type]({ target: box }); frame(); },
     mutate: () => { observers.mutation([]); frame(); }, resize: () => { observers.resize([]); frame(); } };
 }
 
@@ -593,6 +595,69 @@ test("a transition that starts more than 250 ms after the frame was resized is t
   soon.resize();
   assert.deepEqual(soon.posted, [[{ height: 100 }, "*"]], "held: it is the frame's own");
 });
+
+// #213: a CSS-only toggle (`input:checked + .panel { height: ... ; transition: height }`) changes no node and no attribute, so only the person's input says the page started the transition.
+// Chrome: two such panels clicked 100 ms apart, the card stopped at 591 px with the content at 640.
+for (const type of ["pointerdown", "keydown", "change"]) {
+  test(`a transition a CSS-only toggle starts right after a frame resize (${type} reaches the document first) is the page's and is told to its final height`, () => {
+    const f = heightFrame({ content: 100 });
+    f.env.now += 1000;
+    f.env.innerHeight = 140;
+    f.frameResized(); // the app followed the last height told; the document had been quiet
+    f.env.now += 100;
+    f.input(type); // the person toggles a panel: no DOM change
+    f.env.now += 20;
+    const a = {};
+    f.transition("transitionrun", a); // :checked starts the panel's height transition
+    f.env.content = 150;
+    f.resize();
+    f.env.content = 220;
+    f.resize();
+    assert.deepEqual(f.posted.at(-1), [{ height: 220 }, "*"], "its growth is told");
+    f.env.content = 300;
+    f.transition("transitionend", a);
+    assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"], "and so is its end");
+  });
+}
+
+test("a person's input just before a frame resize (a toggle's transition is only run a frame after it) claims nothing", () => {
+  const f = heightFrame({ content: 100 });
+  f.env.now += 1000;
+  f.input("pointerdown");
+  f.env.now += 30;
+  f.env.innerHeight = 140;
+  f.frameResized();
+  const a = {};
+  f.transition("transitionrun", a);
+  f.env.content = 150;
+  f.resize();
+  f.env.content = 220;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 220 }, "*"], "told: the transition is the page's");
+  f.env.content = 300;
+  f.transition("transitionend", a);
+  assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"], "and so is its end");
+});
+
+// #213 round 2: a click or a key changes nothing in the document, so on a page sized by the viewport (a `100vh` wrapper and the default body margin) it must not be told as growth, or the card grows on every key (Chrome: 204 -> 528 px).
+for (const type of ["pointerdown", "keydown", "change"]) {
+  test(`a person's input (${type}) on a page sized by the viewport reports nothing: it is no change to the document`, () => {
+    const f = heightFrame({ content: 240 });
+    assert.equal(f.posted.length, 1);
+    f.env.innerHeight = 240; // the app followed the height told; the wrapper, sized by the viewport, grew by its margin
+    f.env.content = 256;
+    f.resize();
+    assert.equal(f.posted.length, 1, "growth the frame made is held");
+    for (let i = 0; i < 11; i++) {
+      f.env.now += 50;
+      f.input(type);
+      f.env.innerHeight = f.env.content; // the app follows whatever is told
+      f.env.content += 16;
+      f.resize();
+    }
+    assert.equal(f.posted.length, 1, "no step of viewport-made growth is told because a key or a click came in");
+  });
+}
 
 test("a chained reveal (the second panel opens on the first one's transitionend) is told to its final height", () => {
   const f = heightFrame({ content: 100 });

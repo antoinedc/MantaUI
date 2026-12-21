@@ -27,7 +27,9 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     rule above would report every step and the frame would chase it. Cause is told by events: a `transitionrun` within 250 ms of a height-only resize of the frame, when the document had not changed in the 250 ms
 //     before that resize (a transition a page's change starts is only run a frame or two later, and the resize event comes first in that frame) and has not changed since (a change voids the claim at once, so one
 //     made between the resize and the `transitionrun` is the page's), is the frame's (tracked per element and property); until it ends or is cancelled, or its element leaves the document, growth is not reported, and neither is its end. A transition that starts after a change to the document (a class set,
-//     a style written) is the page's own and is told as before.
+//     a style written) is the page's own and is told as before. A person's input (a pointer press, a key, a changed control) voids the claim and restarts the 250 ms quiet period like a change does: a CSS-only toggle (`input:checked + .panel`, `:focus`)
+//     starts its transition without touching a node or an attribute, and the input is the only sign of it. Unlike a change it does not mark the document as changed: an input alone moves nothing, so a page sized to the viewport
+//     (a `100vh` wrapper with the default body margin) must not be told one step of growth for every key.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
 const HEIGHT_SOURCE = `
 (function () {
@@ -74,6 +76,7 @@ const HEIGHT_SOURCE = `
     setTimeout(go, 100);
   }
   function seen() { turnAt = 0; seenAt = Date.now(); wake(true); }
+  function input() { turnAt = 0; seenAt = Date.now(); }
   function resized() { wake(false); }
   function frameResized() {
     var only = window.innerWidth === rw && window.innerHeight !== rh;
@@ -108,6 +111,9 @@ const HEIGHT_SOURCE = `
   window.addEventListener("load", seen);
   window.addEventListener("resize", frameResized);
   document.addEventListener("load", seen, true);
+  document.addEventListener("pointerdown", input, true);
+  document.addEventListener("keydown", input, true);
+  document.addEventListener("change", input, true);
   document.addEventListener("transitionrun", started, true);
   document.addEventListener("transitionend", over, true);
   document.addEventListener("transitioncancel", ended, true);
