@@ -2,15 +2,13 @@
 // behaviour comes from the agent-isolation spec (US-7, FR-015, FR-016); only the forge is a stub.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentPublisher, isSafeRemoteUrl, scrubCredentials } from "./agentPublish.mjs";
 import { createGitRunner } from "./gitExec.mjs";
+import { sh } from "./fixtures/gitShell.mjs";
 
-const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const sh = (cwd, ...args) => execFileSync("git", args, { cwd, env: ENV, encoding: "utf8" }).trim();
 const commit = (cwd, file, text, msg = `edit ${file}`) => {
   writeFileSync(join(cwd, file), text);
   sh(cwd, "add", file);

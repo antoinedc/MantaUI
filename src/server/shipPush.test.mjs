@@ -3,15 +3,12 @@
 // a planted setting needs a transport that consults it.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createShipPush } from "./shipPush.mjs";
 import { createGitRunner } from "./gitExec.mjs";
-
-const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-const sh = (cwd, ...args) => execFileSync("git", args, { cwd, env: ENV, encoding: "utf8" }).trim();
+import { sh } from "./fixtures/gitShell.mjs";
 
 function world({ allowLocalRemotes = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-ship-"));
