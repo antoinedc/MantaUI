@@ -360,7 +360,7 @@ describe("a project's page in App", () => {
       // the rail lists Team, Artifacts, Schedules in that order
       const rows = [...h!.container.querySelectorAll<HTMLElement>("nav.wm-side button")].map((b) => b.textContent ?? "");
       expect(rows.findIndex((t) => /^Team/.test(t))).toBeLessThan(rows.findIndex((t) => /^Artifacts/.test(t)));
-      expect(rows.findIndex((t) => /^Artifacts/.test(t))).toBeLessThan(rows.findIndex((t) => /^Schedules/.test(t)));
+      expect(rows.findIndex((t) => /^Artifacts/.test(t))).toBeLessThan(rows.findIndex((t) => /^Routines/.test(t)));
       await press(rail(/^Home/)!);
       await h!.flush();
       expect(q('[data-screen="wm-artifacts-all"]')).toBeNull();

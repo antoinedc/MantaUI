@@ -3,8 +3,34 @@
    until the work-modes shell renders, i.e. never while the switch is off. Mockup tokens: --surface = --card, --line = --border-subtle, --brand = --accent, --bad = --danger. */
 
 /* ---- the top bar: breadcrumb and tabs ----------------------------------------------------------------------------------------------------------------------- */
-.wm-top-project { flex: none; position: relative; }
-.wm-top-project .wm-seg { margin-left: auto; }
+.wm-top-project { flex: none; position: relative; container: wm-bar / inline-size; }
+.wm-top-project .wm-seg { flex: 0 1 auto; min-width: 0; margin-left: auto; }
+
+/* ---- ONE bar on the Conversation and File explorer tabs (work/wmBarSlots.tsx) ---------------------------------------------------------------------------- */
+/* The left of the bar takes what the tabs and the controls leave: "Projects / Envie / <title>" and the branch chip. Nothing wraps: the title is cut with an ellipsis first (it is the one thing in the bar that
+   shrinks a lot), then, under 1080 px of bar, the meter gives up its number (it stays in the meter's tooltip and for a screen reader), then under 900 px "Projects /" goes, the tabs close up and the meter's bar is shorter; the tabs scroll
+   sideways before the lead shrinks below 9.25rem; the branch chip's name is cut too, after the title, so the chip is never pushed out of sight. The slots are `display: contents`: what a header draws into them is a flex item of the bar itself, in the bar's own order. */
+.wm-bar-slot { display: contents; }
+.wm-top-lead { flex: 1 1 0; min-width: 9.25rem; display: flex; align-items: center; gap: 10px; padding-block: 4px; overflow: hidden; }
+.wm-top-lead > *, .wm-bar-slot > * { flex: none; }
+.wm-top-lead > b { flex: none; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-top-lead .wm-bar-title { flex: 0 1000 auto; min-width: 2ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx2); }
+.wm-bar-sep { color: var(--tx3); }
+.wm-top-lead .wm-bar-branch { display: flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 3rem; overflow: hidden; }
+.wm-bar-branch > * { min-width: 0; max-width: 100%; overflow: hidden; }
+.wm-bar-branch .truncate { flex-shrink: 1; min-width: 0; }
+.wm-bar-title .wm-bar-ico { display: inline; margin-inline-end: 6px; vertical-align: -2px; color: var(--tx3); }
+/* the controls keep their size and their order, and are never a drag handle */
+.wm-bar-controls { display: flex; align-items: center; flex: none; gap: 8px; -webkit-app-region: no-drag; }
+@container wm-bar (max-width: 1080px) {
+  .manta-ctx-pct { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container wm-bar (max-width: 900px) {
+  .wm-top-project .wm-crumb { display: none; }
+  .wm-top-project .wm-seg button { padding: 4px 6px; }
+  /* the meter is a shorter bar (its number is already gone): the tabs and the title keep the room */
+  .wm-top-project .manta-ctx-bar { width: 2.5rem; }
+}
 .wm-seg {
   display: inline-flex;
   padding: 2px;

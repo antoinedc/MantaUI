@@ -136,7 +136,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
         {top(
           <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="wm-report-crumbs">
             <button type="button" className="wm-link wm-crumb" onClick={onOpenSchedules}>
-              Schedules
+              Routines
             </button>
           </nav>,
         )}
@@ -374,7 +374,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
         <>
           <nav aria-label="Breadcrumbs" className="wm-crumbs" data-testid="wm-report-crumbs">
             <button type="button" className="wm-link wm-crumb" onClick={onOpenSchedules}>
-              Schedules
+              Routines
             </button>
             <span aria-hidden="true">/</span>
             <button type="button" className="wm-link wm-crumb" onClick={() => onOpenSchedule(routine.id)}>

@@ -622,6 +622,8 @@ const EXPLORER_DEMO_VERSION = "1.0.0";
 // The update rows (window chrome) are captured over a window that has no wire-contract card of its own: those three states run on an aligned 1.0.0 pair, and "version-skew" raises minClient above it.
 // `&wmtools` is the box's CLI tools having updates (Claude Code and Codex): "2 updates available · Claude Code, Codex" with "Update all", over any state.
 const WM_TOOLS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmtools");
+// `&wmctx` gives every conversation a context reading (10 % of a 90 000-token window), so the meter is drawn in the header or the project's one bar (scripts/visual/wm-chrome-electron.cjs). Without it the demo has none.
+const WM_CTX = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmctx");
 const IS_UPDATE_ROW = DEMO_STATE === "update-available" || DEMO_STATE === "update-failed" || DEMO_STATE === "version-skew" || WM_TOOLS;
 const ALIGNED_DEMO_VERSION = IS_EXPLORER || IS_UPDATE_ROW;
 const getClientVersion = (): Promise<{ version: string }> =>
@@ -744,7 +746,7 @@ export const explicitMethods = {
   onStatusEvent,
   opencodeMessages,
   opencodeMessage,
-  opencodeContext: () => Promise.resolve(null),
+  opencodeContext: () => Promise.resolve(WM_CTX ? { freshInput: 9000, cacheRead: 0, cacheWrite: 0, totalInput: 9000, pct: 10, hasLimit: true, segments: [{ kind: "fresh" as const, pct: 10 }], limit: 90000, model: null, basis: null } : null),
   opencodeCache: () => Promise.resolve(null),
   opencodePermissions,
   opencodeQuestions,

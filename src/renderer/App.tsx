@@ -7,7 +7,6 @@ import { Terminal } from "./Terminal";
 import { ChatPanel } from "./ChatPanel";
 import { ArtifactsPanel } from "./ArtifactsPanel";
 import { ArtifactPreview } from "./ArtifactPreview";
-import { SidebarRevealButton } from "./SidebarToggle";
 import { useTitleBarOverlaySync } from "./titleBarOverlay";
 import { IS_MAC } from "./platform";
 import { ExplorerSplit } from "./explorer/ExplorerPanel";
@@ -65,7 +64,8 @@ import { SchedulesRoot } from "./work/SchedulesRoot"; // P8
 import { scheduleIdOfRun } from "./work/openSchedule"; // P8
 import { pageBack } from "./work/pageBack";
 import { setRoutineReportOpener } from "./work/routineReportStore";
-import { WmDrawer, WmNarrowBar, useNarrow } from "./shell/WmNarrow";
+import { WmDrawer, WmNarrowBar, WmNavButton, useNarrow } from "./shell/WmNarrow";
+import { WmBarProvider, WmMenuProvider, type WmBarHost, type WmMenuHost } from "./work/wmBarSlots";
 import type { PageBack, WmView } from "./shell/wmView";
 import { runLeave } from "./shell/leaveGuard";
 import { keepWmView, useWmProject } from "./shell/useWmProject";
@@ -334,6 +334,11 @@ function Shell() {
   // Under 760 px the sidebar is behind a ≡ (UI build plan row 27): the rail is hidden beside the page and shown in a drawer.
   const narrow = useNarrow();
   const [wmDrawerOpen, setWmDrawerOpen] = useState(false);
+  // The project bar's two slots (work/wmBarSlots.tsx): the conversation's (or the Explorer's) title and controls are drawn into them, so a project's page has one bar.
+  const [barLead, setBarLead] = useState<HTMLElement | null>(null);
+  const [barControls, setBarControls] = useState<HTMLElement | null>(null);
+  // Narrow layout, a chat with no project bar: its own header carries the ≡ (and says so), so no thin bar is drawn above it.
+  const [chatCarriesMenu, setChatCarriesMenu] = useState(false);
   useEffect(() => {
     if (!narrow) setWmDrawerOpen(false);
   }, [narrow]);
@@ -342,7 +347,7 @@ function Shell() {
       page={railPage}
       onNavigate={onNavigate}
       projectSlug={wmProject.view?.slug ?? null}
-      failedSchedules={routinesSummary?.failedUnpicked ?? 0}
+      unreadRoutines={routinesSummary?.unread ?? 0}
       onHome={() => openWmPage({ page: "home" })}
       onOpenProject={(slug) => {
         useStore.setState({ activeDraftId: null });
@@ -355,7 +360,7 @@ function Shell() {
       onNewProject={openNewProject}
     />
   );
-  // One summary subscription for the rail's failed count and the Schedules pages (it also polls every 60 s).
+  // One summary subscription for the rail's unread count and the Routines pages (it also polls every 60 s).
   const { summary: routinesSummary, error: routinesError, reload: reloadRoutines } = useRoutinesSummary(60_000, apiGeneration);
   // A run named from outside (a notification, a chat card): its report page, the Schedules page of its schedule with the run selected. The back link goes to the page the person was on.
   const currentBackRef = useRef<() => PageBack | undefined>(() => undefined);
@@ -470,6 +475,10 @@ function Shell() {
   // a run's session opened from its report page: the page it came from is where back goes
   const wmRunSession = wmSession?.kind === "agent" ? wmSession.run : undefined;
   const paneAside = wmHome || wmTeamView != null || wmArtifactsPage || wmSchedulesView != null || wmProjectOverview || wmProjectArtifacts || wmProjectSessions;
+  // the project's one bar is the header of the chat on its Conversation tab and of the Explorer on its File explorer tab
+  const barTab = wmProject.view?.tab === "conversation" || wmProject.view?.tab === "files" ? wmProject.view.tab : null;
+  const barHost = useMemo<WmBarHost | null>(() => (barTab ? { tab: barTab, lead: barLead, controls: barControls } : null), [barTab, barLead, barControls]);
+  const menuHost = useMemo<WmMenuHost | null>(() => (narrow ? { open: wmDrawerOpen, onOpen: () => setWmDrawerOpen(true), claim: setChatCarriesMenu } : null), [narrow, wmDrawerOpen]);
   // WM-P9 (notifications and toasts): the three pings as toasts, and the project on screen for the presence beacon (work/useWmPings.ts). A link from a ping first closes the page over its target.
   const wmLeavePages = () => { setSettingsOpen(false); useStore.setState({ activeDraftId: null }); };
   const wmPings = useWmPings({
@@ -2289,7 +2298,9 @@ function Shell() {
           className="titlebar-drag h-11 border-b border-border flex items-center pr-4 gap-2 min-w-0"
           style={{ paddingLeft: "max(var(--sp-4), var(--pane-inset-x, 0px))" }}
         >
-          <SidebarRevealButton />
+          <span className="titlebar-no-drag inline-flex shrink-0">
+            <WmNavButton onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined} menuOpen={wmDrawerOpen} />
+          </span>
           <div className="text-meta text-text-muted flex items-center gap-2 min-w-0">
             {activeProjectName && (
               <span className="text-text-faint shrink-0">
@@ -2357,7 +2368,8 @@ function Shell() {
         </div>
       )}
         {/* Narrow new shell (plan row 27): the ≡ above any page that has no top bar of its own (Home has its own). It is the shell's, not the chat header's. */}
-        {narrow && !wmHome && wmTeamView == null && !wmArtifactsPage && wmSchedulesView == null && !wmProject.view && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
+        {/* Only a chat whose header does not carry the ≡ (still loading, or failed to load) has one; a terminal's own bar carries it. */}
+        {narrow && !wmHome && wmTeamView == null && !wmArtifactsPage && wmSchedulesView == null && !wmProject.view && isChatPaneActive && !chatCarriesMenu && <WmNarrowBar open={wmDrawerOpen} onOpen={() => setWmDrawerOpen(true)} />}
         {/* A project's page (P2): its own top bar (breadcrumb and tabs) over whichever tab is showing. */}
         {wmProject.view && wmSession == null && (
           <ProjectTopBar
@@ -2367,6 +2379,8 @@ function Shell() {
             onTab={(t) => void wmProject.selectTab(t)}
             onOpenMenu={narrow ? () => setWmDrawerOpen(true) : undefined}
             menuOpen={wmDrawerOpen}
+            leadRef={setBarLead}
+            controlsRef={setBarControls}
           />
         )}
         {/* A terminal opened from the Sessions tab (P5): today's terminal, full height, under a bar of its own. */}
@@ -2456,6 +2470,8 @@ function Shell() {
                   : null;
                 return (
                   <PanelShell key={`chat:${sid}`} active={isActiveChat}>
+                    <WmBarProvider value={isActiveChat ? barHost : null}>
+                    <WmMenuProvider value={isActiveChat && !barHost ? menuHost : null}>
                     <ExplorerSplit sessionId={sid} cwd={owner?.cwd ?? ""} active={isActiveChat && owner != null}>
                     <ChatPanel
                       sessionId={sid}
@@ -2478,6 +2494,8 @@ function Shell() {
                       seedPrompt={seedPrompt?.sid === sid ? seedPrompt : undefined}
                     />
                     </ExplorerSplit>
+                    </WmMenuProvider>
+                    </WmBarProvider>
                   </PanelShell>
                 );
               })}

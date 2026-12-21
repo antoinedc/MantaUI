@@ -1027,11 +1027,11 @@ const WM_SCREENS = [
   },
 ];
 
-// P8: Schedules (UI build plan row 21; mockup `#routines`, `#schedule`). `&wmschedules` serves the mockup's thirteen schedules; the list's rail row carries the red 3.
+// P8: Schedules (UI build plan row 21; mockup `#routines`, `#schedule`). `&wmschedules` serves the mockup's thirteen schedules; the Routines rail row carries the unread 3.
 const WM_SCHEDULES_ROWS = [
-  { id: "wm-schedules", title: "Work modes — Schedules: one card per project, Project and Last-run filters, status logo, cadence in words, last outcome; the rail's red failed count", route: "#routines", screenRoot: "wm-schedules", final: '[data-screen="wm-schedules"] [data-testid="wm-schedule-row"]' },
+  { id: "wm-schedules", title: "Work modes — Routines: unread first, search, one card per project, Project and Last-run filters, status logo, cadence in words, last outcome; the rail's unread count", route: "#routines", screenRoot: "wm-schedules", final: '[data-screen="wm-schedules"] [data-testid="wm-schedule-row"]' },
   { id: "wm-schedule", title: "Work modes — a schedule's page: Active, Change it…, Run now, the runs newest first, what a run can produce", route: "#schedule", screenRoot: "wm-schedule", final: '[data-screen="wm-schedule"] [data-testid="wm-schedule-run"]', open: true },
-  { id: "wm-schedules-narrow", title: "Work modes — Schedules at 390 px: ≡ in the top bar, the outcome under each name", route: "#routines", final: '[data-screen="wm-schedules"] [data-testid="wm-schedule-row"]', narrow: true },
+  { id: "wm-schedules-narrow", title: "Work modes — Routines at 390 px: ≡ in the top bar, the outcome under each name", route: "#routines", final: '[data-screen="wm-schedules"] [data-testid="wm-schedule-row"]', narrow: true },
 ].map(({ id, title, route, screenRoot, final, open, narrow }) => ({
   id,
   title,
@@ -1040,7 +1040,7 @@ const WM_SCHEDULES_ROWS = [
   final,
   actions: async (page) => {
     await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible" });
-    await wmOpenRail(page, /^Schedules/);
+    await wmOpenRail(page, /^Routines/);
     await page.waitForSelector('[data-testid="wm-schedule-row"]', { state: "visible" });
     if (open) await page.locator('[data-testid="wm-schedule-row"]', { hasText: "Weekly duplicate-merge" }).click();
     await page.waitForSelector(final, { state: "visible" });
@@ -1053,10 +1053,10 @@ const WM_SCHEDULES_ROWS = [
   surfacesClosed: [],
 }));
 
-// the rail with the red failed count beside Schedules (the mockup's `.side` on `#routines`)
+// the rail with the unread count beside Routines (the mockup's `.side` on `#routines`)
 WM_SCHEDULES_ROWS.push({
   id: "wm-schedules-rail",
-  title: "Work modes — the sidebar with Schedules' one red count: failed runs nobody has picked up",
+  title: "Work modes — the sidebar with the count of unread runs beside Routines",
   url: `${WM_URL}&wmschedules`,
   ready: '[data-screen="session"]',
   final: '[data-testid="wm-rail-project"]',
