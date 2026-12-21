@@ -7,8 +7,10 @@
 // supersedes the previous code (auth.mjs keeps a single active code).
 //
 // It is the ONLY intended caller of /auth/pair — the route is loopback-gated in
-// src/server/index.mjs (rejects any request carrying proxy forwarding headers),
-// so this must run ON the box (or over an SSH -L forward that terminates here).
+// src/server/index.mjs (rejects any request carrying proxy forwarding headers) and
+// needs the box token, which this reads from ~/.manta/auth.json. So it must run ON
+// the box, as the box's user (from another machine: `ssh <box> '~/.local/bin/manta pair'`;
+// quote it so the remote shell expands the ~, and a non-login ssh command has no ~/.local/bin on its PATH).
 //
 // Install paths (see package.json + install.sh):
 //   * `npm run pair`            (from the repo)
@@ -20,7 +22,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { resolveConfig, formatPairingOutput } from "./install-lib.mjs";
+import { resolveConfig, formatPairingOutput, readBoxIdentity } from "./install-lib.mjs";
 
 // BET-267: the install writes `~/.manta/ingress.json` so `manta pair` (which
 // does NOT receive env vars from the install) can pick the right base URL for
@@ -46,11 +48,23 @@ async function main() {
   const cfg = resolveConfig();
   const url = `http://127.0.0.1:${cfg.port}/auth/pair`;
 
+  // The server only mints for a caller that holds the box token, so a process that merely runs on the box can't. Reading
+  // the 0600 file is what proves this is the box's own user.
+  const identity = readBoxIdentity(cfg.authFile);
+  if (!identity) {
+    fail(
+      `Could not read the box token from ${cfg.authFile}\n` +
+        "  Run `manta pair` on the box, as the user that runs manta-server (the file is missing, unreadable or invalid).",
+    );
+    return;
+  }
+  const headers = { "X-Manta-Pair": "1", Authorization: `Bearer ${identity.box_token}` };
+
   let res;
   try {
-    res = await fetch(url, { method: "POST", headers: { "X-Manta-Pair": "1" } });
+    res = await fetch(url, { method: "POST", headers });
     // a server from before the POST form (mid-update, before its restart) only answers GET: ask it the old way once
-    if (res.status === 404 || res.status === 405) res = await fetch(url, { method: "GET" });
+    if (res.status === 404 || res.status === 405) res = await fetch(url, { method: "GET", headers: { Authorization: headers.Authorization } });
   } catch (e) {
     fail(
       `Could not reach manta-server at ${url}\n` +
@@ -64,7 +78,16 @@ async function main() {
     fail(
       "manta-server refused to mint a pairing code: this command must run ON the box.\n" +
         "  Pairing codes are loopback-only. Run `manta pair` directly on the server\n" +
-        "  (or over an SSH -L 8787 forward that terminates on the box).",
+        "  (from another machine: `ssh <box> '~/.local/bin/manta pair'`).",
+    );
+    return;
+  }
+
+  if (res.status === 401) {
+    fail(
+      "manta-server did not accept the box token read from " + cfg.authFile + ".\n" +
+        "  The running server may hold a different identity (the box was reset or the file changed).\n" +
+        "  Restart it (systemctl --user restart manta-server) and run `manta pair` again.",
     );
     return;
   }

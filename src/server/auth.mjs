@@ -195,12 +195,20 @@ export function isLocalDirectRequest({ remoteAddress, headers } = {}) {
 // `Origin` to a cross-origin request, which is refused here. The `manta pair` CLI sends the header and no Origin.
 export const PAIR_HEADER = "x-manta-pair";
 
-/** `null` when the request may mint a code (the loopback check is separate), else `{ status, error, allow? }`. */
-export function pairMintRefusal({ method, headers } = {}) {
+/**
+ * `null` when the request may mint a code (the loopback check is separate), else `{ status, error, allow? }`.
+ * Loopback alone trusts every process on the box (an agent's shell command included), so the request must also carry the
+ * box token (`Authorization: Bearer`), which `manta pair` reads from ~/.manta/auth.json. `boxToken` is the server's current
+ * box token; without one nothing can match, so the check fails closed.
+ */
+export function pairMintRefusal({ method, headers, boxToken } = {}) {
   const h = headers && typeof headers === "object" ? headers : {};
   if (method !== "POST") return { status: 405, error: "use POST with the X-Manta-Pair: 1 header", allow: "POST" };
   if (h[PAIR_HEADER] !== "1") return { status: 403, error: "use POST with the X-Manta-Pair: 1 header" };
   if (h.origin != null) return { status: 403, error: "pairing codes can't be minted from a web page" };
+  if (!tokenMatches(boxToken, parseBearer(h.authorization))) {
+    return { status: 401, error: "pairing codes need the box token (run `manta pair` on the box)" };
+  }
   return null;
 }
 
