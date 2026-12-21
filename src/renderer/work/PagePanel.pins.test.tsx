@@ -188,6 +188,14 @@ describe("pinned feedback in the page panel", () => {
       expect(notesList().style.left).toBe("120px");
     });
 
+    it("the panel's own frame is the one a screenshot may be taken of, and it stays the locked frame", async () => {
+      await mountPanel();
+      await show();
+      expect(frame().hasAttribute("data-page-capture")).toBe(true);
+      expect(frame().getAttribute("sandbox")).toBe("allow-scripts");
+      expect(frame().hasAttribute("srcdoc")).toBe(false);
+    });
+
     it("draws neither when there is no frame to pin on (the page is gone, or the box has no address)", async () => {
       await mountPanel({ artifactsGet: () => Promise.resolve({ ...got(3), availability: "missing" }) });
       await show();
@@ -578,11 +586,12 @@ describe("pinned feedback in the page panel", () => {
       expect(sec(/Earlier notes/).textContent).toContain("Too generic.");
     });
 
-    it("every row names its number for a screen reader (\"Note 3\", \"Spot 4\"), not a bare digit, and its marker's number is not read twice", async () => {
+    it("every row names its number for a screen reader (\"Note 3\", \"Spot 4\") in visually hidden text, and the marker's own digit is hidden from it (not read twice)", async () => {
       await afterV4();
-      expect(byText(notesList(), /Waiting for your note · steps/)!.textContent).toMatch(/^Spot 4\. Waiting for your note/);
-      expect(byText(notesList(), /Draft on v3\./)!.textContent).toMatch(/^Note 3\. Free pin/);
-      expect(notesList().querySelector(".wm-pn-n [aria-hidden='true']")).not.toBeNull();
+      const ask = byText(notesList(), /Waiting for your note · steps/)!;
+      expect(ask.querySelector(".wm-pn-n > .sr-only")!.textContent).toBe("Spot 4. ");
+      expect(ask.querySelector(".wm-pn-n > [aria-hidden='true']")!.textContent).toBe("4");
+      expect(byText(notesList(), /Draft on v3\./)!.querySelector(".wm-pn-n > .sr-only")!.textContent).toBe("Note 3. ");
     });
 
     it("a note that a newer version answers is RESOLVED: a green check on its spot (told to the frame) and under Earlier notes, which can be hidden", async () => {
