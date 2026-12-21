@@ -84,11 +84,14 @@ function TrackerLine({ line }: { line: AgentTrackerLine | undefined }) {
 
 export function AgentProfile({
   slug,
+  initialTab,
   onBack,
   onOpenMenu,
   menuOpen = false,
 }: {
   slug: string;
+  /** The tab it opens on (a research report's "Open entry": Research). Absent: the Overview. */
+  initialTab?: ProfileTab;
   /** Back to the Team page. */
   onBack: () => void;
   /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
@@ -108,11 +111,11 @@ export function AgentProfile({
   const base = useId();
   const tabRefs = useRef<Partial<Record<ProfileTab, HTMLButtonElement | null>>>({});
 
-  // Another agent: start from its Overview.
+  // Another agent: start from its Overview (or the tab it was opened on).
   useEffect(() => {
-    setTab("overview");
+    setTab(initialTab ?? "overview");
     setActionError(null);
-  }, [slug]);
+  }, [slug, initialTab]);
   useEffect(() => {
     tabRefs.current[tab]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab]);

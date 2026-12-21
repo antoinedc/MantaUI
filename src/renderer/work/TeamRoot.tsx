@@ -16,7 +16,7 @@ export function TeamRoot({ view, setView, needs, tasks, onOpenMenu, menuOpen }: 
   menuOpen?: boolean;
 }) {
   if (view.page === "agent") {
-    return <AgentProfile key={view.slug} slug={view.slug} onBack={() => setView({ page: "team" })} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
+    return <AgentProfile key={view.slug} slug={view.slug} initialTab={view.tab} onBack={() => setView({ page: "team" })} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
   }
   return <TeamPage needs={needs} tasks={tasks} onOpenAgent={(slug) => setView({ page: "agent", slug })} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />;
 }

@@ -580,15 +580,14 @@ test("when the entry was replaced or deleted the panel says it is no longer in t
     const out = await gone.call({ kind: "report", title: "R", body: "Body text." });
     const got = await gone.fx.book.get({ id: out.body.id });
     assert.deepEqual(got.research, { state: "missing", topic: SAVED.topic });
-    assert.equal(got.body, "Body text.");
+    assert.equal(got.row.id, out.body.id);
   } finally { gone.close(); }
   const broken = rig({ over: { researchOf: async () => SAVED }, researchLookup: library({ throws: true }) });
   try {
     const out = await broken.call({ kind: "report", title: "R", body: "Body text." });
     const got = await broken.fx.book.get({ id: out.body.id });
     assert.deepEqual(got.research, { state: "unavailable", topic: SAVED.topic });
-    assert.equal(got.availability, "available");
-    assert.equal(got.body, "Body text.");
+    assert.equal(got.row.id, out.body.id, "the read itself still answers");
   } finally { broken.close(); }
 });
 

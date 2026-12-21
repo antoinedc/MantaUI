@@ -23,4 +23,4 @@ export type PageBack = { label: string; view: WmView };
 /** Overview, Artifacts and Sessions are pages of the new shell; Conversation and File explorer are today's chat panel and Explorer, so they need the project's window. */
 export const tabNeedsWindow = (tab: ProjectTab): boolean => tab === "conversation" || tab === "files";
 
-export type WmView = null | { page: "home" } | { page: "team" } | { page: "artifacts" } | { page: "schedules" } | { page: "schedule"; id: string; run?: string; back?: PageBack; settings?: true } | { page: "agent"; slug: string } | { page: "project"; slug: string; tab: ProjectTab; session?: SessionTarget };
+export type WmView = null | { page: "home" } | { page: "team" } | { page: "artifacts" } | { page: "schedules" } | { page: "schedule"; id: string; run?: string; back?: PageBack; settings?: true } | { page: "agent"; slug: string; /** Open on this tab of the profile (a research report's "Open entry" opens the Research tab). Absent: the Overview. */ tab?: "research" } | { page: "project"; slug: string; tab: ProjectTab; session?: SessionTarget };
