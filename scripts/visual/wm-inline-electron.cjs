@@ -124,12 +124,12 @@ app.whenReady().then(async () => {
     if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
     const mouse = (type, x, y, extra = {}) => wc.debugger.sendCommand("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" || type === "mouseWheel" ? "none" : "left", clickCount: type === "mousePressed" || type === "mouseReleased" ? 1 : 0, ...extra });
     const click = async (x, y) => { await mouse("mouseMoved", x, y); await sleep(250); await mouse("mousePressed", x, y); await sleep(50); await mouse("mouseReleased", x, y); await sleep(500); };
-    const centre = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); b.scrollIntoView({ block: "nearest" }); const r = b.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+    const centre = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
     const pressApp = async (sel) => { const { x, y } = await centre(sel); await click(x, y); };
     const inFrameCentre = async (id, sel) => {
       const f = frameFor(id);
       const r = await f.executeJavaScript(`(() => { const b = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
-      const off = await js(`(() => { const fr = [...document.querySelectorAll("iframe")].find((i) => i.src.includes(${JSON.stringify(id)})); fr.scrollIntoView({ block: "nearest" }); const b = fr.getBoundingClientRect(); return { x: b.left, y: b.top }; })()`);
+      const off = await js(`(() => { const fr = [...document.querySelectorAll("iframe")].find((i) => i.src.includes(${JSON.stringify(id)})); fr.scrollIntoView({ block: "center" }); const b = fr.getBoundingClientRect(); return { x: b.left, y: b.top }; })()`);
       return { x: Math.round(off.x + r.x), y: Math.round(off.y + r.y) };
     };
     const forge = async (id, url) => frameFor(id).executeJavaScript(`parent.postMessage({ open: ${JSON.stringify(url)} }, "*")`, true).then(() => sleep(500));
@@ -179,7 +179,8 @@ app.whenReady().then(async () => {
     await sleep(900);
     b = await bodies();
     const h1 = await js(`document.querySelector(${JSON.stringify(SC)}).scrollHeight`);
-    check(`${scheme}: chat: Show all expands the card in place to its content, and the transcript grows with it`, b[1].body > 800 && !b[1].folded && h1 - h0 > 400 && /Show less/.test(b[1].text), `body ${b[1].body}, transcript +${h1 - h0}`);
+    const ownTall = await frameFor(IDS.tall).executeJavaScript("Math.ceil(document.documentElement.getBoundingClientRect().height)");
+    check(`${scheme}: chat: Show all expands the card in place to its document's own height, and the transcript grows with it`, Math.abs(b[1].body - ownTall) <= 2 && ownTall > 700 && !b[1].folded && h1 - h0 > 400 && /Show less/.test(b[1].text), `body ${b[1].body}, document ${ownTall}, transcript +${h1 - h0}`);
     check(`${scheme}: chat: the transcript stayed pinned to the bottom when the card grew (nothing jumped)`, (await gap()) <= 2, `gap ${await gap()}`);
     await shot("chat-show-all");
     await pressIn(1, '.wm-inl-less button');
@@ -236,7 +237,8 @@ app.whenReady().then(async () => {
     await pressApp(`[data-testid="wm-report"] section.wm-inl .wm-inl-more button`);
     await sleep(700);
     const all = await js(`Math.round(document.querySelector('[data-testid="wm-report"] [data-testid="wm-inline-body"]').getBoundingClientRect().height)`);
-    check(`${scheme}: report: Show all expands in place to the page's own height`, all > 450 && !(await js(`document.querySelector('[data-testid="wm-report"] section.wm-inl').hasAttribute('data-folded')`)), String(all));
+    const ownFunnel = await frameFor(IDS.funnel).executeJavaScript("Math.ceil(document.documentElement.getBoundingClientRect().height)");
+    check(`${scheme}: report: Show all expands in place to the page's own height`, Math.abs(all - ownFunnel) <= 2 && all > 450 && !(await js(`document.querySelector('[data-testid="wm-report"] section.wm-inl').hasAttribute('data-folded')`)), String(all));
     await shot("report-show-all");
     await pressApp(`[data-testid="wm-report"] section.wm-inl .wm-inl-less button`);
     await sleep(500);
