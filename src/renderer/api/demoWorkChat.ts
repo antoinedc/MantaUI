@@ -5,7 +5,7 @@
 import type { DelegateJob, OpencodeMessage, OpencodePart } from "../../shared/types";
 import type { ActivityRow, ArtifactRow, WorkItem } from "../../shared/workTypes";
 import { demoActiveSessionId, demoState } from "./demoFixture.js";
-import { DEMO_INLINE_IDS, WM_INLINE } from "./demoWork.js";
+import { DEMO_INLINE_IDS, WM_INLINE, WM_INLINE_STRESS } from "./demoWork.js";
 
 // Dec 18 2026, local: the mockup's "today". The clock stamps on the step rows are local time.
 const at = (h: number, m: number): number => new Date(2026, 11, 18, h, m).getTime();
@@ -77,6 +77,20 @@ function inlineSnippets(): OpencodeMessage[] {
   if (!WM_INLINE) return [];
   const call = (mid: string, id: string, title: string, width: number, height: number, t: number): OpencodePart =>
     tool(mid, "widget_show", { html: "<html></html>", title, width, height }, t, `Widget registered at ${WM_INLINE}/widgets/${id}.`);
+  if (WM_INLINE_STRESS) {
+    return [
+      user("wc_u5", "show me the three odd ones", at(10, 4)),
+      reply(
+        "wc_a5",
+        [
+          call("wc_a5", DEMO_INLINE_IDS.vh, "Viewport-tall body", 520, 240, at(10, 5)),
+          call("wc_a5", DEMO_INLINE_IDS.vhChild, "Viewport-tall box", 520, 240, at(10, 5) + 1000),
+          call("wc_a5", DEMO_INLINE_IDS.churn, "Never stops changing", 520, 240, at(10, 5) + 2000),
+        ],
+        at(10, 5),
+      ),
+    ];
+  }
   return [
     user("wc_u5", "how did invoice volume move this month? and show me the long list of weekly numbers", at(10, 4)),
     reply(

@@ -35,7 +35,7 @@ const check = (name, ok, detail = "") => {
   process.stdout.write(`[wm-inline-electron] ${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}\n`);
 };
 const info = (m) => process.stdout.write(`[wm-inline-electron] ${m}\n`);
-const IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64) };
+const IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64) };
 
 function bundle(entry, name) {
   const outfile = path.join(os.tmpdir(), `wm-inline-${process.pid}-${name}.cjs`);
@@ -61,6 +61,10 @@ const DOCS = {
   chart: doc("Invoices per week", `<div style="height:150px"><a id="ext" href="https://example.com/setup">Read the setup guide</a></div>`),
   // 200 px of content, then (1.2 s later) 900 px; `window.more()` adds 400 px more (the check calls it after the reader scrolled away)
   tall: doc("Weekly numbers", `<div id="list">${rows(4)}</div>`, `<script>setTimeout(() => { document.getElementById("list").insertAdjacentHTML("beforeend", ${JSON.stringify(rows(16, 5))}); }, 1200); window.more = () => document.getElementById("list").insertAdjacentHTML("beforeend", ${JSON.stringify(rows(12, 21))});</script>`),
+  // the stress documents: a body as tall as the viewport (with the default margin), a box inside as tall as the viewport (with its own margin: it can never fit), and content that changes every frame for 2.5 s
+  vh: `<!doctype html><html><head><meta charset="utf-8"><style>body { min-height: 100vh; font: 14px system-ui }</style></head><body><p id="p">Hello from a page as tall as its viewport.</p></body></html>`,
+  vhChild: `<!doctype html><html><head><meta charset="utf-8"><style>body { margin: 0; padding: 8px; font: 14px system-ui } .w { min-height: 100vh; margin: 8px 0; background: #e8eefc }</style></head><body><div class="w">a box as tall as the viewport</div></body></html>`,
+  churn: `<!doctype html><html><head><meta charset="utf-8"><style>body { font: 14px system-ui }</style></head><body><div id="box" style="height:100px;background:#fde"></div><script>let n = 0; const t = setInterval(() => { document.getElementById("box").style.height = (100 + (n++ % 2) * 120) + "px"; if (n > 150) { clearInterval(t); document.getElementById("box").style.height = "180px"; } }, 16);</script></body></html>`,
   funnel: doc("Signup funnel", `<div style="height:60px"><a id="ext" href="https://example.com/funnel">Open the funnel in the browser</a></div>${rows(13)}`),
 };
 
@@ -91,6 +95,7 @@ app.whenReady().then(async () => {
   BASE = `https://127.0.0.1:${server.address().port}`;
   widgetDocs.set(IDS.chart, Buffer.from(DOCS.chart.replaceAll("${BASE}", BASE)));
   widgetDocs.set(IDS.tall, Buffer.from(DOCS.tall.replaceAll("${BASE}", BASE)));
+  for (const k of ["vh", "vhChild", "churn"]) widgetDocs.set(IDS[k], Buffer.from(DOCS[k]));
   await store.write(IDS.funnel, DOCS.funnel.replaceAll("${BASE}", BASE));
 
   for (const scheme of ["light", "dark"]) {
@@ -167,6 +172,8 @@ app.whenReady().then(async () => {
     let b = await bodies();
     info(`${scheme}: chat cards ${JSON.stringify(b.map((x) => [x.title, x.body, x.folded]))}`);
     const own = await frameFor(IDS.chart).executeJavaScript("Math.ceil(document.documentElement.getBoundingClientRect().height)");
+    const innerScroll = await frameFor(IDS.chart).executeJavaScript("document.documentElement.scrollHeight - document.documentElement.clientHeight");
+    check(`${scheme}: chat: the small snippet has no inner scrollbar`, innerScroll <= 1, String(innerScroll));
     check(`${scheme}: chat: the small snippet is exactly the height of its own content, not the agent's starting 200`, Math.abs(b[0].body - own) <= 2 && b[0].body !== 200 && !b[0].folded, `card ${b[0].body}, document ${own}`);
     check(`${scheme}: chat: the tall snippet stops at the cap (300 px) and offers Show all`, b[1].body === 300 && b[1].folded && /Show all/.test(b[1].text), String(b[1].body));
     check(`${scheme}: chat: no "sandboxed" or "no network" words in a card`, !b.some((x) => /sandbox|no network/i.test(x.text)));
@@ -218,6 +225,31 @@ app.whenReady().then(async () => {
     await sleep(500);
     check(`${scheme}: chat: × returns to the chat`, !(await js(`document.querySelector('dialog[data-testid="wm-inline-view"]').open`)) && (await js(`document.querySelectorAll('section.wm-inl').length`)) === 2);
     await shot("chat-back");
+
+    // ======================================= STRESS: the height report must not chase its own tail =======================================
+    await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&state=work-chat&wminline=${encodeURIComponent(BASE)}&wmstress=1` });
+    await until(`!!document.querySelector('[data-testid="wm-rail-project"][data-slug="envie"]')`, "the rail's Envie (stress)");
+    await js(`document.querySelector('[data-testid="wm-rail-project"][data-slug="envie"]').click()`);
+    await until(`!!document.querySelector('[data-testid="wm-project-bar"]')`, "the project page (stress)");
+    await js(`[...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((b) => /Conversation/.test(b.textContent)).click()`);
+    await until(`document.querySelectorAll('section.wm-inl').length === 3`, "the three stress snippets are in the transcript");
+    // count what each card's body is resized to, from now on (the frames are only starting to load)
+    await js(`(() => { window.__applied = [0, 0, 0]; window.__sizes = [[], [], []]; document.querySelectorAll('section.wm-inl').forEach((s, i) => { const b = s.querySelector('[data-testid="wm-inline-body"]'); new MutationObserver(() => { window.__applied[i] += 1; window.__sizes[i].push(Math.round(b.getBoundingClientRect().height)); }).observe(b, { attributes: true, attributeFilter: ["style"] }); }); })()`);
+    await sleep(6500); // the churning page changes for ~2.5 s after it loads, then stops at 180 px
+    const applied = await js("window.__applied");
+    const sizesNow = () => js(`[...document.querySelectorAll('section.wm-inl')].map((s) => Math.round(s.querySelector('[data-testid="wm-inline-body"]').getBoundingClientRect().height))`);
+    const s1 = await sizesNow();
+    await sleep(1800);
+    const s2 = await sizesNow();
+    info(`${scheme}: stress: resizes applied ${JSON.stringify(applied)}, sizes ${JSON.stringify(s1)} -> ${JSON.stringify(s2)}`);
+    check(`${scheme}: stress: viewport-tall body: a handful of resizes, then it stops, at the content's height (no inner scrollbar)`, applied[0] <= 4 && s1[0] === s2[0] && s2[0] < 200, `applied ${applied[0]}, ${s1[0]} -> ${s2[0]}`);
+    const inner0 = await frameFor(IDS.vh).executeJavaScript(`({ scroll: document.documentElement.scrollHeight - document.documentElement.clientHeight, content: Math.ceil(document.getElementById("p").getBoundingClientRect().bottom + 14) })`);
+    check(`${scheme}: stress: viewport-tall body: the card is exactly its content, with no inner scrollbar`, inner0.scroll <= 1 && Math.abs(s2[0] - inner0.content) <= 2, JSON.stringify({ ...inner0, card: s2[0] }));
+    check(`${scheme}: stress: viewport-tall box (can never fit): bounded resizes, then stable, nowhere near the ceiling`, applied[1] <= 4 && s1[1] === s2[1] && s2[1] < 600, `applied ${applied[1]}, ${s1[1]} -> ${s2[1]}`);
+    check(`${scheme}: stress: content that changes every frame for 2.5 s: bounded resize work (not one per change)`, applied[2] >= 2 && applied[2] <= 30, `applied ${applied[2]}`);
+    const churnContent = await frameFor(IDS.churn).executeJavaScript(`Math.ceil(document.getElementById("box").getBoundingClientRect().bottom + 8)`);
+    check(`${scheme}: stress: ...and it settles on the final content's height once it stops`, s1[2] === s2[2] && Math.abs(s2[2] - churnContent) <= 2, `card ${s2[2]}, content ${churnContent}`);
+    await shot("stress");
 
     // ======================================= REPORT =======================================
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmschedules&wminline=${encodeURIComponent(BASE)}` });
