@@ -35,6 +35,11 @@ const got = (n: N, over: Partial<ArtifactGet> = {}, latest: N = 3): ArtifactGet 
   row: rowOf(n), context: null, availability: "available",
   page: { url: URLS[n], lineage: "lin_onboarding", version: n, latestId: `art_p${latest}`, versions: versions(latest), feedback: [] }, ...over,
 });
+/** A send that is refused the first time ("The task is paused.") and goes the second. */
+const pausedOnce = () => {
+  let n = 0;
+  return () => (n++ === 0 ? Promise.reject(new Error("The task is paused.")) : Promise.resolve({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 }));
+};
 const TASK: ArtifactFeedbackTarget = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
 
 describe("the page panel", () => {
@@ -209,8 +214,7 @@ describe("the page panel", () => {
   });
 
   it("a failed send keeps the words and says why; sending them again is the same message", async () => {
-    let n = 0;
-    await mountPanel({ artifactsSendFeedback: () => (n++ === 0 ? Promise.reject(new Error("The task is paused.")) : Promise.resolve({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 })) });
+    await mountPanel({ artifactsSendFeedback: pausedOnce() });
     await show();
     const box = dialog().querySelector("textarea")!;
     await type(box, "Fix it");
@@ -332,8 +336,7 @@ describe("the page panel", () => {
     });
 
     it("is gone once it is sent (and stays on a failed send), so reopening the page finds an empty box", async () => {
-      let n = 0;
-      await mountPanel({ artifactsSendFeedback: () => (n++ === 0 ? Promise.reject(new Error("The task is paused.")) : Promise.resolve({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 })) });
+      await mountPanel({ artifactsSendFeedback: pausedOnce() });
       await show();
       await type(box(), "Please");
       await press(sendBtn());

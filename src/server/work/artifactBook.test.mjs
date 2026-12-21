@@ -442,10 +442,15 @@ test("get on a page answers its frame address, its version number, all its versi
   } finally { fx.close(); }
 });
 
-test("a page's lineage is the same for every version of it and different for any other page (the app keeps an unsent note under it)", async () => {
+/** A fixture and a book over it whose pages have no address (the box has none published) and whose files are all there. */
+const pageBookWithoutAddress = () => {
   const fx = openFixture({ now: () => T0 + 10_000 });
+  return { fx, book: createArtifactBook({ handle: fx.handle, now: () => T0 + 10_000, warn: () => {}, pageUrl: () => null, hasPage: async () => true }) };
+};
+
+test("a page's lineage is the same for every version of it and different for any other page (the app keeps an unsent note under it)", async () => {
+  const { fx, book } = pageBookWithoutAddress();
   try {
-    const book = createArtifactBook({ handle: fx.handle, now: () => T0 + 10_000, warn: () => {}, pageUrl: () => null, hasPage: async () => true });
     const [a1, a2] = [book.record(pageInput(1)).row, book.record(pageInput(2)).row];
     const other = book.record(pageInput(3, { versionKey: "deliver:envie:page:other", title: "Other" })).row;
     const sameTitleElsewhere = book.record(pageInput(4, { versionKey: "deliver:ronda:page:mock" })).row;
@@ -458,9 +463,8 @@ test("a page's lineage is the same for every version of it and different for any
 });
 
 test("two pages of different titles are two version lines; a page whose box has no address has url null", async () => {
-  const fx = openFixture({ now: () => T0 + 10_000 });
+  const { fx, book } = pageBookWithoutAddress();
   try {
-    const book = createArtifactBook({ handle: fx.handle, now: () => T0 + 10_000, warn: () => {}, pageUrl: () => null, hasPage: async () => true });
     const a = book.record(pageInput(1)).row, b = book.record(pageInput(2, { versionKey: "deliver:envie:page:other", title: "Other" })).row;
     assert.deepEqual((await book.get({ id: a.id })).page.versions.map((v) => v.id), [a.id]);
     assert.equal((await book.get({ id: b.id })).page.url, null);
