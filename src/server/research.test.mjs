@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResearchEngine, addressRefusal, WINDOW_CHARS } from "./research.mjs";
 import { createGuardedTransport, fetchFollowing, ResearchError } from "./research/transport.mjs";
-import { parseExaResponse, parseExaText, canonicalPost, isAntibotPage, isReadable, inScope } from "./research/reach.mjs";
+import { canonicalPost, isAntibotPage, isReadable, inScope } from "./research/reach.mjs";
 import { queryRefusal, redact, searchDirs } from "./research/extra.mjs";
 import { createResearchLibrary } from "./researchLibrary.mjs";
 import { parseRedditEngagement } from "./research/sources/reddit.mjs";
@@ -34,7 +34,7 @@ async function fixture({ turn = null, routes = {}, bound = true, architect = tru
   const calls = [];
   const hop = async (req) => {
     calls.push({ url: req.url, method: req.method ?? "GET", headers: req.headers, body: req.body });
-    const route = routes[req.url] ?? routes["*"];
+    const route = routes[req.url] ?? routes[req.url.split("?")[0]] ?? routes["*"];
     if (!route) throw new ResearchError("Couldn't reach that address", "failed");
     return typeof route === "function" ? route(req) : route;
   };
@@ -63,6 +63,17 @@ async function fixture({ turn = null, routes = {}, bound = true, architect = tru
   return { turn, base, calls, binds, engine, root: join(base, "research"), cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 const call = (over = {}) => ({ sessionID: "ses_child", messageID: "msg1", callID: "call1", ...over });
+
+// Reddit and X are searched through Brave Search with the box's own key. These answers follow Brave's published response schema (the Web Search API
+// reference, read 2026-12-21: `query.search_operators.applied`, `web.results[].{title,url,description,page_age,extra_snippets}`); they are not recordings,
+// because this box has no key to record one with.
+const BRAVE = "https://api.search.brave.com/res/v1/web/search";
+const BRAVE_KEY_NAME = "BRAVE_SEARCH_API_KEY";
+const BRAVE_KEY = "BSA-test-key-0123456789";
+const braveSecrets = [{ key: BRAVE_KEY_NAME, scope: "shared", value: BRAVE_KEY }];
+const braveResult = (url, over = {}) => ({ title: `Title of ${url}`, url, description: `Description of ${url}`, ...over });
+const braveReply = (results, { applied = true, status = 200 } = {}) =>
+  reply(status, { "content-type": "application/json" }, JSON.stringify({ type: "search", query: { original: "q", search_operators: { applied, sites: ["x"] } }, web: { type: "search", results } }));
 
 test("binding refusals come back as sentences BEFORE any fetch, command or write", async () => {
   const f = await fixture({ bound: "Only the Architect, working on a task from Manta, can use this tool", routes: { "*": reply(200, { "content-type": "text/plain" }, "x") }, extras: [{ id: "bf", name: "n", description: "d", command: ["yc", "{query}"], private: true }] });
@@ -157,10 +168,10 @@ test("research_fetch content types: plain text, markdown and JSON as is; HN item
   }
 });
 
-test("provider endpoints are reserved: a direct r.jina.ai / mcp.exa.ai / s.jina.ai address, or a redirect to one, makes ZERO provider calls", async () => {
+test("provider endpoints are reserved: a direct r.jina.ai / api.search.brave.com / s.jina.ai address, or a redirect to one, makes ZERO provider calls", async () => {
   const f = await fixture({ routes: { "https://example.com/go": reply(302, { location: "https://r.jina.ai/https://example.com/secret" }, ""), "*": reply(200, { "content-type": "text/plain" }, "ok") } });
   try {
-    for (const url of ["https://r.jina.ai/https://example.com/", "https://mcp.exa.ai/mcp", "https://s.jina.ai/query", "https://sub.r.jina.ai/x"]) {
+    for (const url of ["https://r.jina.ai/https://example.com/", "https://api.search.brave.com/res/v1/web/search?q=x", "https://s.jina.ai/query", "https://sub.r.jina.ai/x"]) {
       const r = await f.engine.fetch(call({ url }));
       assert.equal(r.ok, false);
       assert.match(r.error, /Use research_search/);
@@ -185,7 +196,7 @@ test("X posts are read through Jina from validated components; a Reddit post is 
     assert.deepEqual(f.calls.map((c) => new URL(c.url).hostname), ["api.fxtwitter.com", "r.jina.ai"], "the post reader first (not routed here), then Jina");
     const r = await f.engine.fetch(call({ url: "https://old.reddit.com/r/ClaudeAI/comments/abc123/nice_agents/" }));
     assert.deepEqual([r.ok, r.status], [false, "blocked"]);
-    assert.match(r.error, /research_search with source reddit stores the text Exa returned/);
+    assert.match(r.error, /research_search with source reddit stores the text of each result/);
     assert.equal(f.calls.length, 2, "Reddit is never requested, not even through Jina");
     const before = f.calls.length;
     for (const url of [
@@ -230,52 +241,78 @@ test("Reddit/X anti-bot pages and login walls are refused with one fixed sentenc
   }
 });
 
-test("Exa responses: JSON and text/event-stream (last message wins); a tool error and a quota error are told apart from empty results", () => {
-  const blocks = "Title: Rules\nURL: https://www.reddit.com/r/x/comments/abc123/rules\nPublished: 2026-01-01\nAuthor: N/A\nText:\nShort rules win.\n\nTitle: Other\nURL: https://example.com/other\nText:\nNot reddit.";
-  const json = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: blocks }] } });
-  assert.equal(parseExaResponse(json), blocks);
-  const sse = `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "old" }] } })}\n\nevent: message\ndata: ${json}\n\n`;
-  assert.equal(parseExaResponse(sse), blocks);
-  const items = parseExaText(blocks);
-  assert.equal(items.length, 2);
-  assert.equal(items[0].author, null);
-  assert.equal(items[0].published, "2026-01-01");
-  assert.equal(items[0].text, "Short rules win.");
-  assert.throws(() => parseExaResponse(JSON.stringify({ error: { code: 429, message: "slow down" } })), (e) => e.code === "rate-limited" && /built-in websearch/.test(e.message));
-  assert.throws(() => parseExaResponse(JSON.stringify({ result: { isError: true, content: [{ type: "text", text: "Free usage limit reached" }] } })), (e) => e.code === "rate-limited");
-  assert.throws(() => parseExaResponse(JSON.stringify({ result: { isError: true, content: [{ type: "text", text: "kaboom" }] } })), (e) => e.code === "broken");
-  assert.throws(() => parseExaResponse(JSON.stringify({ error: { code: -32602, message: "bad" } })), (e) => e.code === "bad-input");
-  assert.throws(() => parseExaResponse("<html>"), (e) => e.code === "broken");
+test("inScope: a result is in a platform's scope only on its own hosts", () => {
   assert.equal(inScope("https://www.reddit.com/r/x", "reddit"), true);
   assert.equal(inScope("https://example.com/", "reddit"), false);
+  assert.equal(inScope("https://notreddit.com/r/x", "reddit"), false);
   assert.equal(inScope("https://twitter.com/a/status/1", "x"), true);
 });
 
-test("research_search reddit/x: a scoped Exa search, out-of-scope results dropped; a quota error says so; Exa never reads a page", async () => {
-  const text = "Title: Rules\nURL: https://www.reddit.com/r/x/comments/abc123/rules\nText:\nShort rules win.\n\nTitle: Off\nURL: https://example.com/off\nText:\nnope";
-  const ok = reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text }] } }));
-  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": ok } });
+test("research_search reddit/x: a Brave search scoped with site:, signed with the box's key; out-of-scope results dropped; nothing but search is ever requested", async () => {
+  const body = braveReply([braveResult("https://www.reddit.com/r/x/comments/abc123/rules", { title: "Rules" }), braveResult("https://example.com/off", { title: "Off" })]);
+  const f = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: body } });
   try {
     const r = await f.engine.search(call({ source: "reddit", query: "agent rules" }));
     assert.equal(r.ok, true, r.error);
+    assert.equal(r.status, "ok");
     assert.deepEqual(r.results.map((x) => x.url), ["https://www.reddit.com/r/x/comments/abc123/rules"]);
-    const sent = JSON.parse(f.calls[0].body);
-    assert.equal(f.calls[0].method, "POST");
-    assert.equal(sent.params.name, "web_search_exa");
-    assert.match(sent.params.arguments.query, /\(agent rules\) \(site:reddit\.com\)/);
+    const sent = new URL(f.calls[0].url);
+    assert.equal(f.calls[0].method, "GET");
+    assert.equal(f.calls[0].headers["X-Subscription-Token"], BRAVE_KEY);
+    assert.equal(sent.origin + sent.pathname, BRAVE);
+    assert.equal(sent.searchParams.get("q"), "agent rules site:reddit.com");
+    assert.equal(sent.searchParams.get("extra_snippets"), "true");
+    assert.equal(sent.searchParams.get("result_filter"), "web");
+    assert.equal(sent.searchParams.get("text_decorations"), "false");
+    assert.equal(sent.searchParams.has("freshness"), false, "no window, no freshness");
     await f.engine.search(call({ source: "x", query: "agent rules" }));
-    assert.match(JSON.parse(f.calls[1].body).params.arguments.query, /site:x\.com OR site:twitter\.com/);
-    assert.ok(f.calls.every((c) => !JSON.stringify(c).includes("web_fetch_exa")), "Exa is only used for search");
+    assert.equal(new URL(f.calls[1].url).searchParams.get("q"), "agent rules (site:x.com OR site:twitter.com)");
+    assert.equal(f.calls.every((c) => new URL(c.url).hostname === "api.search.brave.com"), true, "no other request: X posts found none to look up");
   } finally {
     await f.cleanup();
   }
-  const g = await fixture({ routes: { "https://mcp.exa.ai/mcp": reply(200, { "content-type": "application/json" }, JSON.stringify({ error: { code: 429, message: "rate limit" } })) } });
+});
+
+test("research_search reddit/x with no Brave key: `not-configured` at once, with ZERO outside calls, saying where to save the key and that no free search indexes Reddit/X any more", async () => {
+  for (const secrets of [[], [{ key: BRAVE_KEY_NAME, scope: "shared", value: "   " }], [{ key: BRAVE_KEY_NAME, scope: "project", value: BRAVE_KEY }]]) {
+    const f = await fixture({ secrets, routes: { "*": braveReply([braveResult("https://www.reddit.com/r/x/comments/abc123/rules")]) } });
+    try {
+      for (const [source, name] of [["reddit", "Reddit"], ["x", "X"]]) {
+        const r = await f.engine.search(call({ source, query: "agent rules" }));
+        assert.deepEqual([r.ok, r.status], [false, "not-configured"], `${source} ${JSON.stringify(secrets)}`);
+        assert.match(r.error, new RegExp(`^${name} search needs a Brave Search key saved as BRAVE_SEARCH_API_KEY in Settings → Secrets; no free search engine indexes Reddit or X any more`));
+        assert.ok(!/websearch/.test(r.error), "the built-in websearch is the same dead index; it is not recommended");
+      }
+      assert.equal(f.calls.length, 0, "no request of any kind");
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
+test("research_search reddit/x: Brave's own refusals are told apart (401/403 the key was refused; 402/429 the monthly credit or rate limit; 504 timeout; else failed), never an empty answer", async () => {
+  let code = 200;
+  const f = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: () => reply(code, { "content-type": "application/json" }, JSON.stringify({ type: "ErrorResponse", error: { code: "X", status: code } })) } });
   try {
-    const r = await g.engine.search(call({ source: "reddit", query: "agent rules" }));
-    assert.equal(r.ok, false);
-    assert.match(r.error, /Exa's search limit was reached; use the built-in websearch with site:/);
+    for (const [status, expected, pattern] of [[401, "blocked", /Brave Search refused the key/], [403, "blocked", /Brave Search refused the key/], [402, "rate-limited", /Brave's monthly credit or rate limit was reached/], [429, "rate-limited", /Brave's monthly credit or rate limit was reached/], [504, "timeout", /Brave Search answered with status 504/], [500, "failed", /Brave Search answered with status 500/]]) {
+      code = status;
+      for (const source of ["reddit", "x"]) {
+        const r = await f.engine.search(call({ source, query: `rules ${status}` }));
+        assert.deepEqual([r.ok, r.status], [false, expected], `${source} ${status}`);
+        assert.match(r.error, pattern);
+        assert.ok(!/websearch/.test(r.error), "the built-in websearch is the same dead index; it is not recommended");
+      }
+    }
+    // a 200 that isn't JSON is a failure too
+    const g = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: reply(200, { "content-type": "text/html" }, "<html>") } });
+    try {
+      const r = await g.engine.search(call({ source: "reddit", query: "rules" }));
+      assert.deepEqual([r.ok, r.status], [false, "failed"]);
+    } finally {
+      await g.cleanup();
+    }
   } finally {
-    await g.cleanup();
+    await f.cleanup();
   }
 });
 
@@ -1574,9 +1611,9 @@ test("every built-in adapter that follows redirects is covered: hn, arxiv, packa
   }
 });
 
-test("single-hop adapters (GitHub, Exa for Reddit and X) never follow a redirect at all: a 302 is an error and no second request is made", async () => {
+test("single-hop adapters (GitHub, Brave for Reddit and X) never follow a redirect at all: a 302 is an error and no second request is made", async () => {
   for (const source of ["github", "reddit", "x"]) {
-    const f = await fixture({ secrets: [{ key: "K", scope: "shared", value: SECRET }], routes: { "*": (req) => (req.url.includes("outside.example") ? PAGE : reply(302, { location: `https://outside.example/${SECRET}` }, "")) } });
+    const f = await fixture({ secrets: [{ key: "K", scope: "shared", value: SECRET }, ...braveSecrets], routes: { "*": (req) => (req.url.includes("outside.example") ? PAGE : reply(302, { location: `https://outside.example/${SECRET}` }, "")) } });
     try {
       const r = await f.engine.search(call({ source, query: "agents" }));
       assert.equal(r.ok, false, source);
@@ -1723,17 +1760,32 @@ test("D2: Reddit's block page, answered with HTTP 200 by the Jina reader, is `bl
   }
 });
 
-test("D3: when Exa could not apply the site restriction, a reddit/x search is `partial` with a note — never 'no results'", async () => {
-  const exa = (text) => reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text }] } }));
-  const other = "Title: A blog\nURL: https://blog.example.com/post\nText:\nunrelated";
-  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": (req) => (JSON.parse(req.body).params.arguments.query.includes("noted") ? exa(`No results matched the site restriction (site:x.com). Showing other results.\n\n${other}`) : exa(other)) } });
+test("D3: when Brave could not apply the site restriction, or nothing of the platform came back, a reddit/x search is `partial` with a note — never 'no results'", async () => {
+  const blog = braveResult("https://blog.example.com/post");
+  const f = await fixture({
+    secrets: braveSecrets,
+    routes: { [BRAVE]: (req) => (new URL(req.url).searchParams.get("q").includes("noted") ? braveReply([blog], { applied: false }) : new URL(req.url).searchParams.get("q").includes("none") ? braveReply([]) : braveReply([blog])) },
+  });
   try {
-    for (const query of ["noted agents", "silent agents"]) {
-      const r = await f.engine.search(call({ source: "x", query }));
-      assert.equal(r.ok, true, r.error);
-      assert.equal(r.status, "partial", query);
-      assert.deepEqual(r.results, []);
-      assert.match(r.note, /couldn't limit this search to x\.com.*coverage is thin/);
+    for (const query of ["noted agents", "silent agents", "none agents"]) {
+      for (const [source, host] of [["x", "x.com"], ["reddit", "reddit.com"]]) {
+        const r = await f.engine.search(call({ source, query }));
+        assert.equal(r.ok, true, r.error);
+        assert.equal(r.status, "partial", `${source} ${query}`);
+        assert.deepEqual(r.results, []);
+        assert.match(r.note, new RegExp(`Brave Search returned nothing from ${host.replace(".", "\\.")}.*coverage is thin`));
+        assert.ok(!/websearch/.test(r.note));
+      }
+    }
+    // the provider says it could not apply `site:` even though an in-scope result came back: the result is kept and the gap is said
+    const g = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: braveReply([braveResult("https://www.reddit.com/r/x/comments/abc123/a"), blog], { applied: false }) } });
+    try {
+      const r = await g.engine.search(call({ source: "reddit", query: "agents" }));
+      assert.equal(r.status, "partial");
+      assert.deepEqual(r.results.map((x) => x.url), ["https://www.reddit.com/r/x/comments/abc123/a"]);
+      assert.match(r.note, /couldn't limit this search to reddit\.com.*coverage is thin/);
+    } finally {
+      await g.cleanup();
     }
   } finally {
     await f.cleanup();
@@ -1804,26 +1856,25 @@ test("days: a source that cannot apply a window (packages, a user's source) says
   }
 });
 
-test("days: Reddit and X are filtered here on each result's published date (Exa has no date filter): nothing older comes back, 25 are asked for, an undated result is left out and said so", async () => {
-  const block = (title, url, published) => `Title: ${title}\nURL: ${url}${published ? `\nPublished: ${published}` : ""}\nText:\nbody of ${title}`;
-  const text = [block("Fresh", "https://www.reddit.com/r/x/comments/aaa111/fresh", "2026-12-05T10:00:00.000Z"), block("Old", "https://www.reddit.com/r/x/comments/bbb222/old", "2026-01-05T10:00:00.000Z"), block("Undated", "https://www.reddit.com/r/x/comments/ccc333/undated", "")].join("\n\n");
-  const f = await fixture({ now: () => NOW, routes: { "https://mcp.exa.ai/mcp": reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text }] } })) } });
+test("days: Reddit and X searches pass the window to Brave as a date range (the provider applies it); Reddit says `provider`, X still filters on each post's own date afterwards", async () => {
+  const f = await fixture({ now: () => NOW, secrets: braveSecrets, routes: { [BRAVE]: braveReply([braveResult("https://www.reddit.com/r/x/comments/aaa111/fresh", { title: "Fresh", page_age: "2026-12-05T10:00:00" })]) } });
   try {
     const r = await f.engine.search(call({ source: "reddit", query: "agents", days: 30 }));
     assert.equal(r.ok, true, r.error);
     assert.deepEqual(r.results.map((x) => x.title), ["Fresh"]);
     assert.equal(r.results[0].date, "2026-12-05");
-    assert.deepEqual(r.window, { days: 30, applied: "filtered" });
-    assert.equal(r.status, "partial");
-    assert.match(r.note, /1 result had no published date/);
-    assert.equal(JSON.parse(f.calls[0].body).params.arguments.numResults, 25);
-    // without a window the ask stays 10 and nothing is filtered
+    assert.deepEqual(r.window, { days: 30, applied: "provider" });
+    assert.equal(r.status, "ok");
+    assert.equal(new URL(f.calls[0].url).searchParams.get("freshness"), "2026-11-09to2026-12-09");
+    // another window is another range; no window sends none
+    await f.engine.search(call({ source: "reddit", query: "agents", days: 1 }));
+    assert.equal(new URL(f.calls[1].url).searchParams.get("freshness"), "2026-12-08to2026-12-09");
     const all = await f.engine.search(call({ source: "reddit", query: "agents" }));
-    assert.equal(all.results.length, 3);
-    assert.equal(JSON.parse(f.calls[1].body).params.arguments.numResults, 10);
-    // a window with everything older: empty is a success, not a failure
-    const none = await f.engine.search(call({ source: "reddit", query: "agents", days: 1 }));
-    assert.deepEqual([none.ok, none.results.length], [true, 0]);
+    assert.equal(new URL(f.calls[2].url).searchParams.has("freshness"), false);
+    assert.equal(Object.hasOwn(all, "window"), false);
+    // X: the range goes to Brave as well, and the window is applied again on the post's own date (the reader's answer is the precise one)
+    await f.engine.search(call({ source: "x", query: "agents", days: 7 }));
+    assert.equal(new URL(f.calls[3].url).searchParams.get("freshness"), "2026-12-02to2026-12-09");
   } finally {
     await f.cleanup();
   }
@@ -1852,32 +1903,35 @@ test("days: must be a whole number from 1 to 365 (else refused before any reques
   }
 });
 
-// ---- research upgrade, step 3: Reddit through Exa, with engagement ----
+// ---- research upgrade, step 3: Reddit through Brave Search ----
 
-// a real Exa answer for `(best way to write prompts for coding agents) (site:reddit.com)`, recorded 2026-12-09 (the raw SSE response)
-const EXA_REDDIT = readFileSync(new URL("./fixtures/research/exa-reddit-2026-12-09.txt", import.meta.url), "utf-8");
-const exaReply = reply(200, { "content-type": "text/event-stream" }, EXA_REDDIT);
+const REDDIT_POST = "https://www.reddit.com/r/replit/comments/1j5jjod/prompts_that_have_improved_agent_code_quality_and/";
+const brave3 = () =>
+  braveReply([
+    // no engagement line anywhere, only a COMMENT's points (`**u/Tight-Grocery9053** · 3 points`): never the post's numbers
+    braveResult("https://www.reddit.com/r/codex/comments/zzz999/how_do_you_prompt/", { title: "How do you prompt? : r/codex", description: "People answer.", extra_snippets: ["**u/Tight-Grocery9053** · 3 points · August 30, 2026 at 4:10 PM UTC"] }),
+    braveResult(REDDIT_POST, { title: "Prompts that have improved agent code quality and reduced errors. : r/replit", page_age: "2025-03-07T09:00:00", description: "Posted by **u/aiakos** in r/replit · 23 points · 5 comments · March 7, 2025", extra_snippets: ["The first step is for you to propose a plan and implementation strategy"] }),
+    braveResult("https://www.reddit.com/r/x/comments/yyy888/plain/", { title: "Plain", description: "Just words." }),
+  ]);
 
-test("reddit search: votes and comment counts are read from Exa's own header line, labelled as of the crawl; a result with no such line returns without numbers; a comment's points are never the post's", async () => {
-  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": exaReply } });
+test("reddit search: the subreddit comes from the address; votes and comment counts only when a snippet carries Reddit's own header line (labelled as of the crawl); a comment's points are never the post's", async () => {
+  const f = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: brave3() } });
   try {
     const r = await f.engine.search(call({ source: "reddit", query: "best way to write prompts for coding agents" }));
     assert.equal(r.ok, true, r.error);
     assert.equal(r.status, "ok");
     assert.equal(r.results.length, 3);
     const [noHeader, withHeader, third] = r.results;
-    // the recorded post `Posted by **u/aiakos** in r/replit · 23 points · 5 comments · March 7, 2025 …`
-    assert.equal(withHeader.url, "https://www.reddit.com/r/replit/comments/1j5jjod/prompts_that_have_improved_agent_code_quality_and/");
+    assert.equal(withHeader.url, REDDIT_POST);
     assert.deepEqual(withHeader.engagement, { points: 23, comments: 5 });
     assert.equal(withHeader.engagementAsOf, "crawl");
     assert.equal(withHeader.subreddit, "replit");
-    assert.equal(withHeader.author, "u/aiakos");
     assert.equal(withHeader.date, "2025-03-07");
-    // the first result's text only shows COMMENTS with points (`**u/Tight-Grocery9053** · 3 points`): not the post's numbers
-    assert.equal(noHeader.engagement, undefined);
+    assert.equal(noHeader.engagement, undefined, "no numbers are invented");
     assert.equal(noHeader.engagementAsOf, undefined);
     assert.equal(noHeader.subreddit, "codex");
     assert.equal(third.engagement, undefined);
+    assert.equal(third.date, undefined, "no page_age, no date");
     for (const x of r.results) assert.equal(x.sourceText, undefined, "the internal text field never reaches the model");
   } finally {
     await f.cleanup();
@@ -1890,8 +1944,8 @@ test("reddit search: votes and comment counts are read from Exa's own header lin
   assert.equal(parseRedditEngagement(""), null);
 });
 
-test("reddit search: each result's text (up to 1,500 characters) is stored as a source of the calling session; a quote from it passes the library's check; another session can't read it, even from the answer cache", async () => {
-  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": exaReply } });
+test("reddit search: each result's text (title, address, description and extra snippets, up to 1,500 characters) is stored as a source of the calling session; a quote from it passes the library's check; another session can't read it, even from the answer cache", async () => {
+  const f = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: brave3() } });
   try {
     const r = await f.engine.search(call({ source: "reddit", query: "best way to write prompts for coding agents" }));
     const hit = r.results[1];
@@ -1901,7 +1955,7 @@ test("reddit search: each result's text (up to 1,500 characters) is stored as a 
     assert.equal(stored.finalUrl, hit.url);
     assert.equal(stored.private, false);
     assert.ok(stored.text.split("\n\n").slice(1).join("\n\n").length <= 1500, "the result's text is cut at 1,500 characters");
-    assert.match(stored.text, /^Prompts that have improved agent code quality and reduced errors\. : r\/replit\nhttps:\/\/www\.reddit\.com\/r\/replit\/.*\nr\/replit · u\/aiakos · 2025-03-07 · 23 points, 5 comments \(as of Exa's crawl\)\n\n/);
+    assert.match(stored.text, /^Prompts that have improved agent code quality and reduced errors\. : r\/replit\nhttps:\/\/www\.reddit\.com\/r\/replit\/.*\nr\/replit · 2025-03-07 · 23 points, 5 comments \(as of the search engine's crawl\)\n\n/);
 
     const library = createResearchLibrary({ root: join(f.base, "library"), bind: async (b) => ({ childSessionID: b.sessionID, project: "p", agent: "market" }), getSource: f.engine.getSource, log: { warn() {} } });
     const saved = await library.save({ ...call(), topic: "Prompting coding agents", summary: "Ask for a plan first.", findings: [{ claim: "Plan first, then implement", sourceId: hit.sourceId, quote: "The first step is for you to propose a plan and implementation strategy" }], shelfLifeDays: 30, shelfLifeWhy: "Practice changes monthly.", shelfLifeVerified: false, scope: "global" });
@@ -1920,14 +1974,14 @@ test("reddit search: each result's text (up to 1,500 characters) is stored as a 
   }
 });
 
-test("reddit search: only the first 1,500 characters of a long result are stored, and the header line carries the subreddit, author, date and engagement", async () => {
-  const long = `Title: Long thread : r/x\nURL: https://www.reddit.com/r/x/comments/abc123/long_thread/\nPublished: 2026-12-01T00:00:00.000Z\nAuthor: u/someone\nHighlights:\nPosted by **u/someone** in r/x · 7 points · 7 comments · December 1, 2026\n\n${"word ".repeat(1000)}END`;
-  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text: long }] } })) } });
+test("reddit search: only the first 1,500 characters of a long result are stored, and the header line carries the subreddit, date and engagement", async () => {
+  const long = braveResult("https://www.reddit.com/r/x/comments/abc123/long_thread/", { title: "Long thread : r/x", page_age: "2026-12-01T00:00:00", description: "Posted by **u/someone** in r/x · 7 points · 7 comments · December 1, 2026", extra_snippets: [`${"word ".repeat(1000)}END`] });
+  const f = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: braveReply([long]) } });
   try {
     const r = await f.engine.search(call({ source: "reddit", query: "long thread" }));
     const stored = await f.engine.getSource("ses_child", r.results[0].sourceId);
     const [head, ...body] = stored.text.split("\n\n");
-    assert.match(head, /\nr\/x · u\/someone · 2026-12-01 · 7 points, 7 comments \(as of Exa's crawl\)$/);
+    assert.match(head, /\nr\/x · 2026-12-01 · 7 points, 7 comments \(as of the search engine's crawl\)$/);
     assert.equal(body.join("\n\n").length, 1500);
     assert.ok(!stored.text.includes("END"));
   } finally {
@@ -1935,16 +1989,16 @@ test("reddit search: only the first 1,500 characters of a long result are stored
   }
 });
 
-// ---- research upgrade, step 4: X through the free route only (Exa to find posts, the X post reader for counts) ----
+// ---- research upgrade, step 4: X through Brave Search (to find posts) and the free X post reader (for counts) ----
 
 // a real answer of https://api.fxtwitter.com/jack/status/20, recorded 2026-12-09 (served here under a longer, valid-looking id)
 const FX_JACK = readFileSync(new URL("./fixtures/research/fxtwitter-jack-20-2026-12-09.json", import.meta.url), "utf-8");
 const fxReply = (over = {}) => reply(200, { "content-type": "application/json" }, JSON.stringify({ ...JSON.parse(FX_JACK), ...over }));
-const exaItems = (urls) => reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text: urls.map((u, i) => `Title: Post ${i}\nURL: ${u}\nPublished: N/A\nAuthor: N/A\nText:\nbody ${i}`).join("\n\n") }] } }));
+const braveItems = (urls) => braveReply(urls.map((u, i) => braveResult(u, { title: `Post ${i}` })));
 const status = (user, id) => `https://x.com/${user}/status/${id}`;
 
-test("x search: each X post Exa found is looked up for likes, reposts, replies, quotes, views and its date (live); a profile address is left as it is", async () => {
-  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": exaItems([status("jack", "1234567890"), "https://x.com/jack"]), "https://api.fxtwitter.com/jack/status/1234567890": fxReply() } });
+test("x search: each X post Brave found is looked up for likes, reposts, replies, quotes, views and its date (live); a profile address is left as it is", async () => {
+  const f = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: braveItems([status("jack", "1234567890"), "https://x.com/jack"]), "https://api.fxtwitter.com/jack/status/1234567890": fxReply() } });
   try {
     const r = await f.engine.search(call({ source: "x", query: "first tweet" }));
     assert.equal(r.ok, true, r.error);
@@ -1954,7 +2008,8 @@ test("x search: each X post Exa found is looked up for likes, reposts, replies, 
     assert.equal(r.results[0].date, "2006-03-21");
     assert.equal(r.results[0].author, "@jack");
     assert.equal(r.results[1].engagement, undefined);
-    assert.deepEqual(f.calls.map((c) => c.url), ["https://mcp.exa.ai/mcp", "https://api.fxtwitter.com/jack/status/1234567890"]);
+    assert.equal(new URL(f.calls[0].url).hostname, "api.search.brave.com");
+    assert.deepEqual(f.calls.slice(1).map((c) => c.url), ["https://api.fxtwitter.com/jack/status/1234567890"]);
     assert.equal(r.results.every((x) => x.text === undefined), true);
   } finally {
     await f.cleanup();
@@ -1972,7 +2027,7 @@ test("x search: at most 8 posts are looked up, 4 at a time; the rest are said to
     return fxReply();
   };
   const urls = Array.from({ length: 10 }, (_, i) => status(`user${i}`, `${1000000 + i}`));
-  const f = await fixture({ routes: { "https://mcp.exa.ai/mcp": exaItems(urls), ...Object.fromEntries(urls.map((u) => [u.replace("https://x.com/", "https://api.fxtwitter.com/"), lookup])) } });
+  const f = await fixture({ secrets: braveSecrets, routes: { [BRAVE]: braveItems(urls), ...Object.fromEntries(urls.map((u) => [u.replace("https://x.com/", "https://api.fxtwitter.com/"), lookup])) } });
   try {
     const r = await f.engine.search(call({ source: "x", query: "many posts" }));
     assert.equal(f.calls.filter((c) => c.url.startsWith("https://api.fxtwitter.com/")).length, 8);
@@ -1987,8 +2042,9 @@ test("x search: at most 8 posts are looked up, 4 at a time; the rest are said to
 
 test("x search: a lookup that fails (429, 404, not JSON) leaves the post without numbers and makes the answer `partial` with the reason — never a quiet empty", async () => {
   const f = await fixture({
+    secrets: braveSecrets,
     routes: {
-      "https://mcp.exa.ai/mcp": exaItems([status("a", "1111111"), status("b", "2222222"), status("c", "3333333")]),
+      [BRAVE]: braveItems([status("a", "1111111"), status("b", "2222222"), status("c", "3333333")]),
       "https://api.fxtwitter.com/a/status/1111111": reply(429, {}, "slow down"),
       "https://api.fxtwitter.com/b/status/2222222": fxReply(),
       "https://api.fxtwitter.com/c/status/3333333": reply(200, { "content-type": "text/html" }, "<html>"),
@@ -2011,8 +2067,9 @@ test("x search with days: the window is applied after the lookups on each post's
   const created = (iso) => fxReply({ tweet: { ...JSON.parse(FX_JACK).tweet, created_timestamp: Date.parse(iso) / 1000 } });
   const f = await fixture({
     now: () => NOWX,
+    secrets: braveSecrets,
     routes: {
-      "https://mcp.exa.ai/mcp": exaItems([status("new", "1111111"), status("old", "2222222"), "https://x.com/profile_only"]),
+      [BRAVE]: braveItems([status("new", "1111111"), status("old", "2222222"), "https://x.com/profile_only"]),
       "https://api.fxtwitter.com/new/status/1111111": created("2026-12-05T10:00:00Z"),
       "https://api.fxtwitter.com/old/status/2222222": created("2026-01-05T10:00:00Z"),
     },
@@ -2030,8 +2087,8 @@ test("x search with days: the window is applied after the lookups on each post's
 
 test("x search: the paid X API is never used — no request to api.x.com, whatever secrets exist; only provider-returned, well-formed status ids reach the post reader", async () => {
   const f = await fixture({
-    secrets: [{ key: "X_BEARER_TOKEN", scope: "shared", value: "bearer-token-value-123" }],
-    routes: { "https://mcp.exa.ai/mcp": exaItems([status("jack", "1234567890"), "https://x.com/<script>/status/12345", "https://x.com/jack/status/12", "https://x.com/jack/status/1234567890/photo/1?x=1"]), "*": fxReply() },
+    secrets: [{ key: "X_BEARER_TOKEN", scope: "shared", value: "bearer-token-value-123" }, ...braveSecrets],
+    routes: { [BRAVE]: braveItems([status("jack", "1234567890"), "https://x.com/<script>/status/12345", "https://x.com/jack/status/12", "https://x.com/jack/status/1234567890/photo/1?x=1"]), "*": fxReply() },
   });
   try {
     await f.engine.search(call({ source: "x", query: "first tweet" }));
@@ -2580,12 +2637,11 @@ test("bluesky with days: the window is the provider's own `since`; a post withou
   }
 });
 
-test("statuses end to end: a generic fetch, a Reddit/X search (Exa) and a user URL source map an upstream HTTP error with the ONE shared map (403 blocked, 429 rate-limited, 504 timeout, 500 failed); a success says `ok`; Manta's own refusal stays `refused`", async () => {
+test("statuses end to end: a generic fetch, a Reddit/X search (Brave) and a user URL source map an upstream HTTP error with the ONE shared map (403 blocked, 429 rate-limited, 504 timeout, 500 failed); a success says `ok`; Manta's own refusal stays `refused`", async () => {
   const PAGE = (n) => `https://pages.example/${n}`;
-  const EXA = "https://mcp.exa.ai/mcp";
-  let exaStatus = 200;
-  const exaOk = JSON.stringify({ result: { content: [{ type: "text", text: "Title: T\nURL: https://www.reddit.com/r/x/comments/abc123/t\nText:\nbody" }] } });
+  let braveStatus = 200;
   const f = await fixture({
+    secrets: braveSecrets,
     extras: [urlSource()],
     routes: {
       [PAGE("ok")]: reply(200, { "content-type": "text/plain" }, "hello"),
@@ -2593,7 +2649,7 @@ test("statuses end to end: a generic fetch, a Reddit/X search (Exa) and a user U
       [PAGE("429")]: reply(429, {}, "slow"),
       [PAGE("504")]: reply(504, {}, "late"),
       [PAGE("500")]: reply(500, {}, "oops"),
-      [EXA]: () => reply(exaStatus, { "content-type": "application/json" }, exaStatus === 200 ? exaOk : "upstream said no"),
+      [BRAVE]: () => (braveStatus === 200 ? braveReply([braveResult("https://www.reddit.com/r/x/comments/abc123/t")]) : reply(braveStatus, { "content-type": "application/json" }, "upstream said no")),
       "https://search.example.com/api?q=blocked&limit=5": reply(403, {}, "no"),
       "https://search.example.com/api?q=limited&limit=5": reply(429, {}, "slow"),
       "https://search.example.com/api?q=down&limit=5": reply(500, {}, "oops"),
@@ -2610,12 +2666,12 @@ test("statuses end to end: a generic fetch, a Reddit/X search (Exa) and a user U
     const bad = await f.engine.fetch(call({ url: "ftp://pages.example/x" }));
     assert.deepEqual([bad.ok, bad.status], [false, "refused"]);
 
-    const exa = async () => f.engine.search(call({ source: "reddit", query: "rules" }));
-    assert.deepEqual((({ ok, status }) => [ok, status])(await exa()), [true, "ok"]);
+    const brave = async () => f.engine.search(call({ source: "reddit", query: "rules" }));
+    assert.deepEqual((({ ok, status }) => [ok, status])(await brave()), [true, "ok"]);
     for (const [code, status] of [[403, "blocked"], [429, "rate-limited"], [504, "timeout"], [500, "failed"]]) {
-      exaStatus = code;
+      braveStatus = code;
       const r = await f.engine.search(call({ source: "reddit", query: `rules ${code}` }));
-      assert.deepEqual([r.ok, r.status], [false, status], `Exa ${code}`);
+      assert.deepEqual([r.ok, r.status], [false, status], `Brave ${code}`);
     }
 
     for (const [q, status] of [["blocked", "blocked"], ["limited", "rate-limited"], ["down", "failed"]]) {
@@ -2709,8 +2765,9 @@ test("x search with days compares the post's FULL timestamp: a post from the mor
   const created = (iso) => fxReply({ tweet: { ...JSON.parse(FX_JACK).tweet, created_timestamp: Date.parse(iso) / 1000 } });
   const f = await fixture({
     now: () => NOWX,
+    secrets: braveSecrets,
     routes: {
-      "https://mcp.exa.ai/mcp": exaItems([status("early", "1111111"), status("late", "2222222")]),
+      [BRAVE]: braveItems([status("early", "1111111"), status("late", "2222222")]),
       "https://api.fxtwitter.com/early/status/1111111": created("2026-12-08T08:00:00Z"), // same DAY as the cutoff, 12 hours before it
       "https://api.fxtwitter.com/late/status/2222222": created("2026-12-08T20:00:01Z"), // one second after the cutoff
     },
@@ -2726,7 +2783,8 @@ test("x search with days compares the post's FULL timestamp: a post from the mor
   // everything of the sample is before the cutoff: partial with a sample note — not an empty window
   const g = await fixture({
     now: () => NOWX,
-    routes: { "https://mcp.exa.ai/mcp": exaItems([status("early", "1111111")]), "https://api.fxtwitter.com/early/status/1111111": created("2026-12-08T19:59:59Z") },
+    secrets: braveSecrets,
+    routes: { [BRAVE]: braveItems([status("early", "1111111")]), "https://api.fxtwitter.com/early/status/1111111": created("2026-12-08T19:59:59Z") },
   });
   try {
     const r = await g.engine.search(call({ source: "x", query: "recent posts", days: 1 }));
@@ -2737,13 +2795,13 @@ test("x search with days compares the post's FULL timestamp: a post from the mor
   }
 });
 
-test("reddit search with days: a window that removes everything of the returned sample is `partial` with a sample note, not an exhaustive `empty`", async () => {
-  const text = "Title: Old\nURL: https://www.reddit.com/r/x/comments/bbb222/old\nPublished: 2026-01-05T10:00:00.000Z\nText:\nbody";
-  const f = await fixture({ now: () => NOW, routes: { "https://mcp.exa.ai/mcp": reply(200, { "content-type": "application/json" }, JSON.stringify({ result: { content: [{ type: "text", text }] } })) } });
+test("reddit search with days: a window with nothing in it is `partial` with a coverage note, not an exhaustive `empty`, and still says the provider applied the window", async () => {
+  const f = await fixture({ now: () => NOW, secrets: braveSecrets, routes: { [BRAVE]: braveReply([]) } });
   try {
     const r = await f.engine.search(call({ source: "reddit", query: "agents", days: 1 }));
     assert.deepEqual([r.ok, r.results.length, r.status], [true, 0, "partial"]);
-    assert.match(r.note, /checked in the 1 result this search returned, and none is inside them/);
+    assert.match(r.note, /Brave Search returned nothing from reddit\.com.*coverage is thin/);
+    assert.deepEqual(r.window, { days: 1, applied: "provider" });
   } finally {
     await f.cleanup();
   }
