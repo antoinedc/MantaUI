@@ -130,6 +130,16 @@ A tool call whose input is a plain (non-JSON) string used to abort ANY scan that
 reached it ("malformed JSON" from `json(json_extract(...))` in the part view); the
 view now uses `->`, which always yields valid JSON.
 
+**The history file gives its free space back once (`historyShrink*.mjs`).** Removing conversations (retention) only frees pages INSIDE opencode's SQLite
+file; it never gets smaller. So a box that finds ≥ 25 % and ≥ 1 GB of the file free, enough free disk (in use × 1.1 + 1 GB), 02:00–05:00 local time, nothing running
+(turns, tasks, queued prompts, an upgrade) and no attempt in the last 7 days rebuilds it ONCE: Manta's readers let go (`suspendDb`, `closeDbWorkers`) → opencode stops
+cleanly (no WAL may be left) → a child process (`historyShrinkRebuild.mjs`, killed at the time budget) runs `VACUUM INTO` on the immutable stopped file, then an integrity
+check and per-table row counts → the original is hard-linked to `.pre-shrink`, the new file is renamed over it → opencode starts and must answer → the link is deleted. Any failure
+before the rename leaves the original and a running opencode; one after it puts the link back. State is `~/.manta/history-shrink.json` (`boot()` finishes or undoes a rebuild a restart
+interrupted). While it runs, `ocFetch` refuses with ONE fixed class-1 sentence (`COMPACTING_MESSAGE`, `holdOpencodeRequests`) and `restartOpencode` refuses too. Rules: no recurring
+vacuum, no WAL work, never a plain `VACUUM`, Manta never writes the live file, no setting or control. Spec `docs/superpowers/specs/2026-12-21-history-file-one-time-shrink.md`;
+measure with `scripts/opencode-v2/shrink-measure.mjs` on a VM (synthetic file, never the box's own).
+
 **Rollback** (only from `failed`): stop V2 → drop the V2 copy → restore the V1
 tools/plugins/config from the backup → start the preserved V1 binary
 (`~/.opencode/bin/opencode-v1`) on the untouched V1 DB → re-install the previous
