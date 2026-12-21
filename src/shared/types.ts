@@ -3518,6 +3518,16 @@ export type MediaViewEntry = {
   handle: string | null;
 };
 
+/** One inline HTML snippet (`widget_show`) the box found in the transcript (`view.widgets`, HTML artifacts step 2): where it is served and the agent's starting size. Additive: an older client ignores it. */
+export type WidgetViewEntry = {
+  id: string;
+  url: string;
+  title: string | null;
+  width: number | null;
+  height: number | null;
+  aspectRatio: number | null;
+};
+
 /** A run's revision: the interpreter's process `epoch`, the ledger membership `gen`, and a per-session `seq` (WS11 D11). */
 export type RunRev = { epoch: string; gen: number; seq: number };
 
@@ -3555,6 +3565,8 @@ export type MessageView = {
   truncation?: TruncationView;
   /** Ready inline media this message OWNS (a begin's message, else the show's), in first-sight order. */
   media?: MediaViewEntry[];
+  /** The inline HTML snippets this message made (`canonicalWidgetEntries`): kept as long as the conversation, so a reload draws them. */
+  widgets?: WidgetViewEntry[];
   /** The runs this message touches (the full view on the run's placement message, a RunRef elsewhere). */
   runs?: Array<RunView | RunRef>;
 };

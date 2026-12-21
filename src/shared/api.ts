@@ -11,6 +11,7 @@ import type {
   RoutineInput,
   RoutineMoveTarget,
   RoutineRun,
+  RoutineRunGet,
   RoutinesSummary,
   RoutinesUpdatedPayload,
   SendToChatInput,
@@ -1311,7 +1312,7 @@ export interface Api {
   routinesUpdate(id: string, patch: Partial<RoutineInput>): Promise<Routine>;
   routinesDelete(id: string): Promise<{ deleted: boolean }>;
   routinesRunNow(id: string): Promise<{ run: RoutineRun; alreadyQueued: boolean }>;
-  routinesRunGet(runId: string): Promise<{ run: RoutineRun; routine: Routine; prevRunId: string | null; nextRunId: string | null }>;
+  routinesRunGet(runId: string): Promise<RoutineRunGet>;
   routinesMarkRead(runIds: string[] | "all"): Promise<{ updated: number }>;
   routinesMemorySet(id: string, text: string): Promise<{ ok: true }>;
   routinesSendToChat(input: SendToChatInput): Promise<SendToChatResult>;

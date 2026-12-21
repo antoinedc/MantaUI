@@ -139,6 +139,36 @@ describe("PageFrame", () => {
     expect(toasts()).toEqual([]);
   });
 
+  it("a height from this frame's own window is handed on, bounded; from any other window, or in any other shape, it is ignored (inline HTML, step 2)", async () => {
+    const heights: number[] = [];
+    h = mount(<PageFrame src={SRC} title="Funnel" onHeight={(n) => heights.push(n)} />);
+    await h.flush();
+    const other = document.createElement("iframe");
+    document.body.appendChild(other);
+    await post({ height: 412.5 });
+    await post({ height: 9_999_999 });
+    expect(heights).toEqual([413, 6000]);
+    await post({ height: 100 }, window);
+    await post({ height: 100 }, other.contentWindow);
+    await post({ height: 100 }, null);
+    await post({ height: "100" });
+    await post({ height: 100, open: "https://example.com" });
+    other.remove();
+    expect(heights).toEqual([413, 6000]);
+  });
+
+  it("a height message is not a link: it opens nothing, and a link message is not a height", async () => {
+    const heights: number[] = [];
+    const openPageLink = desktop();
+    h = mount(<PageFrame src={SRC} title="Funnel" onHeight={(n) => heights.push(n)} />);
+    await h.flush();
+    await post({ height: 300 });
+    expect(openPageLink).not.toHaveBeenCalled();
+    await post({ open: "https://example.com" });
+    expect(heights).toEqual([300]);
+    expect(openPageLink).toHaveBeenCalledOnce();
+  });
+
   it("stops listening when it goes away, and another address is another frame", async () => {
     activation(true);
     await mountFrame();

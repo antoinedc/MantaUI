@@ -69,6 +69,7 @@ import { keepWmView, useWmProject } from "./shell/useWmProject";
 import { Overview } from "./work/Overview";
 import { ArtifactPanels } from "./work/ArtifactPanels";
 import { PagePanel } from "./work/PagePanel";
+import { InlineHtmlPanel } from "./work/InlineHtmlPanel";
 import { DecisionContextPanel } from "./work/DecisionContextPanel";
 import { AgentSessionView } from "./work/AgentSessionView";
 import { SessionsTab } from "./work/SessionsTab";
@@ -2530,6 +2531,7 @@ function Shell() {
       <JobPanel />
       <ArtifactPanels onShowWhere={wmProject.showWhere} />
       <PagePanel />
+      <InlineHtmlPanel />
       <DecisionContextPanel />
       {settingsOpen && (
         <Settings

@@ -223,6 +223,32 @@ export function canonicalMediaEntries(messages) {
     .map(({ seq: _seq, ready: _ready, ...entry }) => entry);
 }
 
+/**
+ * The inline HTML snippets (`widget_show`) of each message, from the transcript itself (HTML artifacts step 2): a completed call whose answer names the widget's address ("Widget registered at <box>/widgets/<id>.").
+ * A snippet is kept as long as its conversation, so reading the conversation again (a reload, another device) draws it as it did live; the live `widget` event only makes it appear sooner. Each entry carries the
+ * agent's starting size and title, from the call's own arguments. A call that failed, or an answer with no widget address, draws nothing.
+ * @returns {Map<string, Array<{ id: string, url: string, title: string|null, width: number|null, height: number|null, aspectRatio: number|null }>>} by the message that made them
+ */
+export function canonicalWidgetEntries(messages) {
+  const byOwner = new Map();
+  for (const message of messages ?? []) {
+    if (message?.info?.role !== "assistant") continue;
+    for (const part of message.parts ?? []) {
+      if (part?.type !== "tool" || part.tool !== "widget_show") continue;
+      const state = part.state && typeof part.state === "object" ? part.state : {};
+      if (state.status !== "completed" || typeof state.output !== "string") continue;
+      const m = /(https?:\/\/\S*?\/widgets\/([0-9a-f]{64}))(?=[.\s]|$)/.exec(state.output);
+      if (!m) continue;
+      const input = state.input && typeof state.input === "object" ? state.input : {};
+      const list = byOwner.get(message.info.id) ?? [];
+      if (list.some((e) => e.id === m[2])) continue;
+      list.push({ id: m[2], url: m[1], title: nonEmpty(input.title), width: positive(input.width), height: positive(input.height), aspectRatio: positive(input.aspectRatio) });
+      byOwner.set(message.info.id, list);
+    }
+  }
+  return byOwner;
+}
+
 /** A file part that is an image/video on the box's disk: `{kind, path}`, else null. */
 export function filePartMedia(part) {
   if (part?.type !== "file") return null;
@@ -331,6 +357,7 @@ export function annotateView(messages, { running = false, ledger = null, single 
     if (!mediaByOwner.has(ownerMessageId)) mediaByOwner.set(ownerMessageId, []);
     mediaByOwner.get(ownerMessageId).push(rest);
   }
+  const widgetsByOwner = canonicalWidgetEntries(messages);
   const withRuns = withRunViews(messages, ledger, { single, runContext, runContextOpen });
   return withRuns.map((raw) => {
     const m = withFileViews(raw);
@@ -341,6 +368,8 @@ export function annotateView(messages, { running = false, ledger = null, single 
     if (truncation) view.truncation = truncation;
     const media = mediaByOwner.get(m?.info?.id);
     if (media) view.media = media;
+    const widgets = widgetsByOwner.get(m?.info?.id);
+    if (widgets) view.widgets = widgets;
     return Object.keys(view).length > 0 ? { ...m, view } : m;
   });
 }

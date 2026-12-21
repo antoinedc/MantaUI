@@ -14,9 +14,12 @@
 // chars). It is both the registry key and the path-traversal guard before any
 // filesystem touch, mirroring servePage's isValidSubdomain.
 //
-// Widgets expire after a configurable TTL (default 24h); a cleanup sweep
-// removes expired entries every 5 minutes (the same startPoller shape the
-// neighbouring stores use).
+// A widget is a chat snippet, kept as long as its conversation exists (HTML
+// artifacts step 2): it has no expiry when it was made in a conversation, and
+// goes when that conversation is deleted (`forgetSession`). A caller's own
+// `ttlHours` is still honoured, and a widget made outside any conversation keeps
+// the old 24 h default. A cleanup sweep removes expired entries every 5 minutes
+// (the same startPoller shape the neighbouring stores use).
 
 import { readFile, mkdir, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -25,6 +28,8 @@ import { join, dirname } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
+import { sandboxedHtmlHeaders } from "./htmlHeaders.mjs";
+import { withFrameScripts } from "./framedHtml.mjs";
 
 const STORE_PATH = statePath("widgets.json");
 const WIDGETS_DIR = statePath("widgets");
@@ -104,13 +109,14 @@ export function saveWidgets(widgets, path = STORE_PATH) {
 
 // Resolve the registry's `expiresAt` from the caller-provided `ttlHours`,
 // mirroring servePage's resolveExpiresAt:
-//   - undefined/null → DEFAULT_TTL_HOURS from `now`
+//   - undefined/null → null (kept with its conversation) when the widget was made
+//                      in one (`inConversation`), else DEFAULT_TTL_HOURS from `now`
 //   - 0              → null (never expires; sweep filter skips falsy)
 //   - any other number → now + ttlHours * 3600 * 1000
 //   - non-number / negative / non-finite → {ok:false, error}
-export function resolveExpiresAt(ttlHours, now = Date.now()) {
+export function resolveExpiresAt(ttlHours, now = Date.now(), { inConversation = false } = {}) {
   if (ttlHours === undefined || ttlHours === null) {
-    return { ok: true, expiresAt: now + DEFAULT_TTL_HOURS * 3600 * 1000 };
+    return { ok: true, expiresAt: inConversation ? null : now + DEFAULT_TTL_HOURS * 3600 * 1000 };
   }
   if (ttlHours === 0) {
     return { ok: true, expiresAt: null };
@@ -134,6 +140,20 @@ export function resolveExpiresAt(ttlHours, now = Date.now()) {
 // pushes the model to declare them so the client can reserve the box up front.
 function numOrNull(v) {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+// ---------------------------------------------------------------------------
+// One writer at a time. Every change to the registry (register, delete a conversation's snippets, the expiry sweep, the prune of an entry whose file is gone) is
+// load → change → save, and a save that lands after another change's load would put the older list back: a widget registered meanwhile would lose its entry (and
+// a deleted one could come back). They all run through `withRegistryLock`, in order, so each loads what the one before saved. Reads of the list do not wait.
+// ---------------------------------------------------------------------------
+
+let registryTail = Promise.resolve();
+/** Run `fn` after every earlier registry change has finished; its result (or error) is its caller's, and a failure never blocks the ones after it. */
+export function withRegistryLock(fn) {
+  const run = registryTail.then(() => fn());
+  registryTail = run.then(() => {}, () => {});
+  return run;
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +183,7 @@ export async function registerWidget(
   }
 
   // Validate ttlHours before anything is written.
-  const ttlResult = resolveExpiresAt(ttlHours);
+  const ttlResult = resolveExpiresAt(ttlHours, Date.now(), { inConversation: typeof sessionId === "string" && sessionId !== "" });
   if (!ttlResult.ok) {
     return { ok: false, error: ttlResult.error };
   }
@@ -171,11 +191,6 @@ export async function registerWidget(
 
   const id = genWidgetId();
   const widgetFile = resolveWidgetFile(id);
-
-  // Write the HTML as a stable snapshot (exactly as servePage copies the
-  // source file at register time).
-  await mkdir(dirname(widgetFile), { recursive: true });
-  await writeFile(widgetFile, html);
 
   const entry = {
     id,
@@ -187,9 +202,22 @@ export async function registerWidget(
     createdAt: Date.now(),
     expiresAt,
   };
-  const widgets = load();
-  widgets.push(entry);
-  await save(widgets);
+  // The whole registration is ONE turn of the registry lock, taken before the first async step: the file is written and the entry saved while no deletion of the same conversation (or sweep) can run in
+  // between. A deletion that comes while the file is still being written waits, and then finds the entry and removes both; one that came before finds nothing of this widget. (Taking the lock only for the
+  // entry let a delete miss a registration that was still writing its file, and the widget stayed served after it.) A save that fails removes the file it wrote: no orphan.
+  await withRegistryLock(async () => {
+    // Write the HTML as a stable snapshot (exactly as servePage copies the source file at register time).
+    await mkdir(dirname(widgetFile), { recursive: true });
+    await writeFile(widgetFile, html);
+    try {
+      const widgets = load();
+      widgets.push(entry);
+      await save(widgets);
+    } catch (e) {
+      await rm(resolveWidgetDir(id), { recursive: true, force: true }).catch(() => {});
+      throw e;
+    }
+  });
 
   const url = widgetUrl(baseUrl, id);
   if (publish) {
@@ -215,15 +243,17 @@ export async function registerWidget(
 // swept), matching readPage. I/O is injectable so tests don't need a real
 // filesystem.
 export async function readWidget(id, { load = loadWidgets, save = saveWidgets } = {}) {
+  // A widget is served only while the registry knows it: a deleted conversation's snippet (or an expired one) is gone from the registry first, whether or not its file has been removed yet.
+  if (!load().some((w) => w.id === id)) return { ok: false };
   const widgetFile = resolveWidgetFile(id);
   if (!existsSync(widgetFile)) {
     // Best-effort prune — a missing widget file is treated as "gone".
     try {
-      const widgets = load();
-      const filtered = widgets.filter((w) => w.id !== id);
-      if (filtered.length < widgets.length) {
-        await save(filtered);
-      }
+      await withRegistryLock(async () => {
+        const widgets = load();
+        const filtered = widgets.filter((w) => w.id !== id);
+        if (filtered.length < widgets.length) await save(filtered);
+      });
     } catch {
       // best-effort
     }
@@ -235,6 +265,52 @@ export async function readWidget(id, { load = loadWidgets, save = saveWidgets } 
   } catch {
     return { ok: false };
   }
+}
+
+// ---------------------------------------------------------------------------
+// The route — GET /widgets/<id>
+// ---------------------------------------------------------------------------
+
+const jsonAnswer = (res, status, body) => {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+};
+
+/**
+ * `GET /widgets/<id>` (public: the frame can't send a header; the 256-bit id is the secret). The document is the model's own with the box's two small scripts
+ * before `</body>` (the link hand-off and the height report, `framedHtml.mjs`), under the widget CSP. A sub-path, a malformed id or a widget that isn't there is a 404.
+ */
+export async function widgetView(res, pathname, { read = readWidget } = {}) {
+  const id = pathname.slice("/widgets/".length).replace(/\/+$/, "");
+  // Sub-paths (/widgets/a/b) → 404 JSON. isValidWidgetId concurrently guards the registry key and the filesystem traversal.
+  if (!id || id.includes("/") || !isValidWidgetId(id)) return jsonAnswer(res, 404, { error: "not found" });
+  const result = await read(id);
+  if (!result.ok) return jsonAnswer(res, 404, { error: `widget "${id}" not found` });
+  res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP));
+  res.end(withFrameScripts(result.html));
+}
+
+// ---------------------------------------------------------------------------
+// A deleted conversation takes its snippets with it
+// ---------------------------------------------------------------------------
+
+/**
+ * The widgets made in this conversation go: their registry entries and their files. Called when opencode says the session was deleted. A conversation
+ * the box never heard about being deleted (the box was off) keeps its snippets: they are a few KB each. Returns how many went.
+ */
+export async function forgetSession(sessionId, { load = loadWidgets, save = saveWidgets } = {}) {
+  if (typeof sessionId !== "string" || sessionId === "") return 0;
+  return withRegistryLock(async () => {
+    const widgets = load();
+    const gone = widgets.filter((w) => w.sessionId === sessionId);
+    if (gone.length === 0) return 0;
+    // the registry first: from this save on the widgets are not served, even if removing their files fails or is cut short
+    await save(widgets.filter((w) => w.sessionId !== sessionId));
+    for (const entry of gone) {
+      if (isValidWidgetId(entry.id)) await rm(resolveWidgetDir(entry.id), { recursive: true, force: true });
+    }
+    return gone.length;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -252,23 +328,24 @@ export function createCleanupSweep({
     if (inFlight) return;
     inFlight = true;
     try {
-      const widgets = load();
-      const expired = widgets.filter((w) => w.expiresAt && now().getTime() > w.expiresAt);
-      if (expired.length === 0) return;
-
-      for (const entry of expired) {
-        try {
-          const dir = resolveWidgetDir(entry.id);
-          if (existsSync(dir)) {
-            await rm(dir, { recursive: true });
+      await withRegistryLock(async () => {
+        const widgets = load();
+        const isExpired = (w) => w.expiresAt && now().getTime() > w.expiresAt;
+        const expired = widgets.filter(isExpired);
+        if (expired.length === 0) return;
+        // the registry first (the widgets stop being served), then the files
+        await save(widgets.filter((w) => !isExpired(w)));
+        for (const entry of expired) {
+          try {
+            const dir = resolveWidgetDir(entry.id);
+            if (existsSync(dir)) {
+              await rm(dir, { recursive: true });
+            }
+          } catch {
+            // best-effort per-widget cleanup
           }
-        } catch {
-          // best-effort per-widget cleanup
         }
-      }
-
-      const remaining = widgets.filter((w) => !(w.expiresAt && now().getTime() > w.expiresAt));
-      await save(remaining);
+      });
     } finally {
       inFlight = false;
     }

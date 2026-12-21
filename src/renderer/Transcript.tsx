@@ -72,6 +72,7 @@ import {
   type LiveTurn,
   workingIndicatorLabel,
   canonicalMediaToDraw,
+  widgetsToDraw,
 } from "./chatUtils";
 
 // ===== Virtuoso context =====
@@ -152,7 +153,7 @@ function rowContext(
     blocks: blocksByMessage.get(m.info.id),
     hasSteps: steps.has(m.info.id),
     hasMedia: media.has(m.info.id) || canonicalMediaToDraw(m.view?.media, liveMediaHandles).length > 0,
-    hasWidget: widgets.has(m.info.id),
+    hasWidget: widgetsToDraw(widgets.get(m.info.id), m.view?.widgets).length > 0,
     hasFooter:
       turns.get(m.info.id)?.turnDurationMs != null || finishes.get(m.info.id) != null || m.view?.truncation != null,
   };

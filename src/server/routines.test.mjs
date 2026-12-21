@@ -4271,3 +4271,37 @@ test("watch: a done run whose task ended needing a decision is not quiet: card, 
   assert.deepEqual(quiet.w.notes, [], "the same run, not blocked: silent");
   assert.equal("endedBlocked" in runWire(w.run(run.id)), false, "kept server-only");
 });
+
+// ---- HTML artifacts step 2: the pages a run delivered ride along with its report ------------------------------------------------------------------------
+test("pages: routines:run-get carries the pages the run delivered while it ran (its project, session and job, from its start to its end plus the late-report grace), as an additive `pages`", async () => {
+  const asked = [];
+  const page = { id: "art_1", title: "Signup funnel", createdAt: at(9, 2), url: "https://box.test/artifact-pages/" + "a".repeat(64) };
+  const { w, run } = await jobRun({}, { delivery: { pagesOfRun: async (a) => { asked.push(a); return [page]; } } });
+  await endWithItems(w, run, [item("a")]);
+  const got = await w.engine.runGet(run.id);
+  assert.deepEqual(got.pages, [page]);
+  assert.equal("pagesError" in got, false);
+  const ended = w.run(run.id);
+  assert.deepEqual(asked.at(-1), { project: "ronda", sessionId: ended.sessionID, jobId: ended.jobId, from: ended.startedAt, to: ended.endedAt + REPORT_GRACE_MS });
+  // the answer's other fields are as they were
+  assert.deepEqual(Object.keys(got).sort(), ["nextRunId", "pages", "prevRunId", "routine", "run"]);
+});
+
+test("pages: a run that is still going asks up to now; a box with no artifact record, or a run with no project, has no pages and says nothing", async () => {
+  const asked = [];
+  const live = await jobRun({}, { delivery: { pagesOfRun: async (a) => { asked.push(a); return []; } } });
+  await live.w.engine.runGet(live.run.id);
+  assert.equal(asked.at(-1).to, live.w.t + REPORT_GRACE_MS);
+  const none = await jobRun({}, {});
+  assert.deepEqual((await none.w.engine.runGet(none.run.id)).pages, []);
+});
+
+test("pages: a lookup that fails is logged and the report is still complete: `pages: []` with `pagesError` for the page to say so", async () => {
+  const { w, run } = await jobRun({}, { delivery: { pagesOfRun: async () => { throw new Error("the artifact record isn't ready yet"); } } });
+  await endWithItems(w, run, [item("a")]);
+  const got = await w.engine.runGet(run.id);
+  assert.deepEqual(got.pages, []);
+  assert.equal(got.pagesError, "The run's pages couldn't be read.");
+  assert.equal(got.run.report.title.length > 0, true, "the report is there");
+  assert.ok(w.logs.some((l) => /couldn.t read the pages a run delivered/.test(l)));
+});
