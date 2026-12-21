@@ -85,6 +85,11 @@ page + profile line (slice 3) are separate.
     a longer one. The question and URL pass the outside-query check before Gemini is called using the shared `GOOGLE_AI_STUDIO_API_KEY`. Its stored answer
     is labelled as a model description, not a transcript. Polymarket (Gamma + CLOB) and Bluesky (`api.bsky.app`) are keyless. All three sources are on by
     default and in `BASE_SOURCE_IDS` (a user can't take the id).
+  - **Built-in `websearch` (the `web` source) and the Exa key** (`exaKeySync.mjs`, #211): OpenCode's websearch calls Exa keyless, a per-IP daily cap
+    (shared with the Reddit/X adapters while those still use Exa). A shared `EXA_API_KEY` in Secrets is stored as OpenCode's `exa` integration key
+    (`setProviderApiKey`, hot, no restart) ten seconds after boot and on every `secrets.updated`; removing the secret disconnects it. No such secret:
+    OpenCode is never called. It never writes `websearch:` in `opencode.jsonc`. A secret removed while the server was down leaves the old credential
+    until someone disconnects it by hand (the sync disconnects only a key this process saw it connect).
   - **A user source whose id a built-in later takes is renamed `<id>-mine`** on read and persisted at boot (`researchSources.mjs` `renameClashes`), with a notice.
   - **Probe**: `node scripts/research/probe-sources.mjs [--json] [--only a,b]` (`research/probe.mjs`) runs one generic query per source through the real
     transport and prints a verdict per source (`ok`, `expected` = blocked by design, `degraded`, `empty`, `broken`); exit 1 when any needs attention. Run it
