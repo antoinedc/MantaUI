@@ -60,8 +60,8 @@ export interface MantaPreload {
   openExternal(url: string): Promise<void>;
   /** A link a page offered: the main process opens it only when it saw a real click on that link; `{ opened: false }` is a refusal. */
   openPageLink(url: string): Promise<{ opened: boolean }>;
-  /** A narrow screenshot (JPEG) of a spot of the open page panel: a rectangle relative to the page's own frame, which the main process cuts to that frame. Rejects with the reason. */
-  capturePageCrop(rect: { x: number; y: number; width: number; height: number }): Promise<{ jpeg: Uint8Array }>;
+  /** Comment mode of the open page panel is on or off: while it is on, the main process refuses every link a page asks to open. Rejects when the main process doesn't take it. */
+  setPageCommentMode(on: boolean): Promise<void>;
   revealInFolder(localPath: string): Promise<void>;
   // Windows: recolour the OS caption buttons (`#RRGGBB` both) so they follow
   // the theme and the header under them. Main no-ops off win32 and refuses

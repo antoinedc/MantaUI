@@ -243,7 +243,7 @@ describe("PageFrame", () => {
       expect(spy).toHaveBeenCalledExactlyOnceWith(message, "*");
     });
 
-    it("says where the frame is on screen, for the popover over a spot and for the screenshot", async () => {
+    it("says where the frame is on screen, for the popover over a spot", async () => {
       const ref = createRef<PageFrameHandle>();
       h = mount(<PageFrame ref={ref} src={SRC} title="Onboarding" />);
       await h.flush();
@@ -251,16 +251,30 @@ describe("PageFrame", () => {
       expect(ref.current!.rect()).toEqual({ left: 10, top: 20, width: 300, height: 200 });
     });
 
-    it("only the panel's own frame is marked as the one a screenshot may be taken of", async () => {
-      await mountFrame();
-      expect(frame().hasAttribute("data-page-capture")).toBe(false);
-      h!.unmount();
-      h = mount(<PageFrame src={SRC} title="Onboarding" capturable />);
+    it("while Comment mode is on (linksOff) no link request of the page is handed to anyone, with the window's activation on and a main process that would say yes; outside Comment mode it is the trusted-click rule as before", async () => {
+      const openPageLink = desktop();
+      activation(true);
+      h = mount(<PageFrame src={SRC} title="Onboarding" linksOff />);
       await h.flush();
-      expect(frame().hasAttribute("data-page-capture")).toBe(true);
-      // and nothing else about the lock changed
-      expect(frame().getAttribute("sandbox")).toBe("allow-scripts");
-      expect(frame().hasAttribute("srcdoc")).toBe(false);
+      await post({ open: "https://example.com/setup" });
+      await post({ open: "https://example.org/other" });
+      expect(openPageLink).not.toHaveBeenCalled();
+      expect(openExternal).not.toHaveBeenCalled();
+      expect(toasts()).toEqual(["The page asked to open a link while Comment is on, so it was blocked.", "The page asked to open a link while Comment is on, so it was blocked."]);
+      h.rerender(<PageFrame src={SRC} title="Onboarding" linksOff={false} />);
+      await post({ open: "https://example.com/setup" });
+      expect(openPageLink).toHaveBeenCalledExactlyOnceWith("https://example.com/setup");
+      h.rerender(<PageFrame src={SRC} title="Onboarding" linksOff />);
+      await post({ open: "https://example.com/setup" });
+      expect(openPageLink).toHaveBeenCalledOnce();
+    });
+
+    it("the web client too: Comment mode refuses the link even with a live user activation", async () => {
+      activation(true);
+      h = mount(<PageFrame src={SRC} title="Onboarding" linksOff />);
+      await h.flush();
+      await post({ open: "https://example.com/setup" });
+      expect(openExternal).not.toHaveBeenCalled();
     });
   });
 });

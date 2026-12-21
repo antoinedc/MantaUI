@@ -328,8 +328,6 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
               <p role="status">Transcribing the recording…</p>
             ) : notice ? (
               <p role="status">{notice}</p>
-            ) : edit.cropError ? (
-              <p role="status">No screenshot of this spot: {edit.cropError}</p>
             ) : null}
           </div>
           <div className="wm-pnote-f">

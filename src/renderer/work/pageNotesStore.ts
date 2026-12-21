@@ -6,8 +6,6 @@
 import type { PinAnchor } from "./pagePins";
 
 export type NoteVoice = { id: string; durationMs: number };
-/** The narrow screenshot of the spot (desktop only): the bytes, and where they are on the box once a Send has uploaded them. */
-export type NoteCrop = { bytes: Uint8Array; mime: string; remotePath?: string };
 export type PageNote = {
   /** The note's number: what the person sees on its marker, and what the agent reads. */
   n: number;
@@ -17,7 +15,6 @@ export type PageNote = {
   /** The words (typed, or the transcript of a voice note). */
   text: string;
   voices: NoteVoice[];
-  crop: NoteCrop | null;
   /** Set once sent: the version it was sent about (the latest at the time). */
   sent: { version: number } | null;
 };
@@ -56,11 +53,14 @@ export function patchNote(lineage: string, n: number, patch: Partial<Omit<PageNo
   emit();
 }
 
-/** These notes went in a bundle about `version`. */
-export function markSent(lineage: string, ns: number[], version: number): void {
+/**
+ * These notes, exactly as they were when the bundle was built, went about `version`. A note is marked sent only when it is STILL that revision (the store is immutable: an edit makes a new object): one the person
+ * changed while the send was in flight stays a pending draft with its new words.
+ */
+export function markSent(lineage: string, bundled: readonly PageNote[], version: number): void {
   const e = entries.get(lineage);
   if (!e) return;
-  e.notes = e.notes.map((x) => (ns.includes(x.n) ? { ...x, sent: { version } } : x));
+  e.notes = e.notes.map((x) => (bundled.includes(x) ? { ...x, sent: { version } } : x));
   emit();
 }
 

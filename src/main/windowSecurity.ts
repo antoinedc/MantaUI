@@ -121,8 +121,13 @@ export function installFrameNavigationGuard(contents: FrameNavigationSource, tru
 export type LinkGate = {
   /** A trusted click on a link whose address is `href` was reported by a page frame. */
   noteLinkClick(href: string): void;
-  /** May the page open `url` now? Only a link that was clicked, within the window, once. Consumes the click when it may. */
+  /** May the page open `url` now? Only a link that was clicked, within the window, once. Consumes the click when it may. Never while Comment mode is on. */
   authorize(url: string): boolean;
+  /**
+   * Comment mode of the page panel: while it is on, NO link request is authorized (and no click is remembered, so none can be used the moment it goes off). The page can't ask for this: it comes from the app's own
+   * page (`createPageCommentModeHandler`), and in Comment mode the person is pinning, never following links, whatever the page's own script says.
+   */
+  setCommentMode(on: boolean): void;
 };
 
 const hrefOrNull = (raw: string): string | null => {
@@ -135,6 +140,7 @@ const hrefOrNull = (raw: string): string | null => {
 
 export function createLinkGate({ now = Date.now, windowMs = 1500 }: { now?: () => number; windowMs?: number } = {}): LinkGate {
   let clicks: Array<{ at: number; href: string }> = [];
+  let commenting = false;
   const fresh = () => {
     const t = now();
     clicks = clicks.filter((c) => t - c.at <= windowMs);
@@ -142,11 +148,16 @@ export function createLinkGate({ now = Date.now, windowMs = 1500 }: { now?: () =
   return {
     noteLinkClick: (href) => {
       const h = hrefOrNull(href);
-      if (h === null) return;
+      if (h === null || commenting) return;
       fresh();
       clicks.push({ at: now(), href: h });
     },
+    setCommentMode: (on) => {
+      commenting = on;
+      clicks = [];
+    },
     authorize: (url) => {
+      if (commenting) return false;
       const wanted = hrefOrNull(url);
       fresh();
       const at = wanted === null ? -1 : clicks.findIndex((c) => c.href === wanted);
@@ -181,76 +192,19 @@ export async function openPageLinkChecked(gate: LinkGate, raw: unknown, open: (h
   return { opened: true };
 }
 
-// ---- a screenshot of a spot on a page ------------------------------------------------------------------------------------------------------------------------------
-// Pinned feedback (HTML artifacts step 4) can add a narrow picture of the pinned spot to a note. Only the main process can take it, so the renderer asks through ONE narrow bridge, and the bridge is what keeps it
-// narrow, whatever is asked:
-//   - the request is a rectangle RELATIVE TO THE PAGE'S OWN FRAME (the iframe of the open page panel, found by the main process itself from the app's own page, never named by the caller): it is cut to the frame's
-//     rectangle, and nothing of the sidebar, the composer, another window or the rest of the screen can be asked for;
-//   - at most `CROP_LIMIT` pixels either way, so it is a crop of a spot and not the whole page;
-//   - only the app's own page (the top frame of the main window) may ask, and the preload exposes it to no sub-frame: a page can't reach it;
-//   - when no page frame of the box is open, there is nothing to take, and it says so.
-export type Rect = { x: number; y: number; width: number; height: number };
-export const CROP_LIMIT = { width: 800, height: 600 };
-/** The page panel's frame: the iframe of the OPEN page dialog that the panel marked `data-page-capture` (an inline page in a report or a chat never is). */
-export const PAGE_CAPTURE_SELECTOR = 'dialog[data-testid="wm-artifact-page"][open] iframe[data-page-capture]';
-/** Run in the app's own page: where that frame is on screen (CSS pixels), or null. A constant: nothing the caller sends goes into it. */
-export const PAGE_FRAME_RECT_SCRIPT = `(() => { const f = document.querySelector(${JSON.stringify(PAGE_CAPTURE_SELECTOR)}); if (!f) return null; const r = f.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; })()`;
-
-const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const isRect = (v: unknown): v is Rect => typeof v === "object" && v !== null && ["x", "y", "width", "height"].every((k) => finite((v as Record<string, unknown>)[k]));
+/** The slice of the main window's `WebContents` the Comment-mode handler uses (a test hands a stand-in). */
+export type PageCommentContents = { mainFrame: unknown };
 
 /**
- * The part of a request (relative to the frame's top left, in the frame's own pixels) that lies inside the frame, as a rectangle in the window's own coordinates, rounded out to whole pixels;
- * null when nothing of it is inside, and an error when it is not a rectangle of a sensible size.
+ * The IPC handler of "Comment mode is on / off" (pinned feedback, HTML artifacts step 4). Only the app's own page may say it (the top frame of the main window; the preload exposes it to no sub-frame, so a page
+ * can't turn links back on). It is a boolean, nothing else.
  */
-export function cropInFrame(frame: Rect, request: unknown): Rect | null {
-  if (!isRect(request) || request.width <= 0 || request.height <= 0) throw new Error("Refused: that is not a rectangle to take.");
-  if (request.width > CROP_LIMIT.width || request.height > CROP_LIMIT.height) throw new Error("Refused: that area is larger than a spot of a page.");
-  const x0 = Math.max(0, request.x);
-  const y0 = Math.max(0, request.y);
-  const x1 = Math.min(frame.width, request.x + request.width);
-  const y1 = Math.min(frame.height, request.y + request.height);
-  if (x1 - x0 < 1 || y1 - y0 < 1) return null;
-  return { x: Math.floor(frame.x + x0), y: Math.floor(frame.y + y0), width: Math.ceil(x1 - x0), height: Math.ceil(y1 - y0) };
-}
-
-/** The slice of a captured image the bridge needs. */
-export type CapturedImage = { isEmpty(): boolean; toJPEG(quality: number): Uint8Array };
-
-/**
- * The desktop's "screenshot of a spot of the open page" handler. `frameRect` asks the app's own page where the page panel's frame is; `capture` takes the window's pixels for a rectangle (in the window's own
- * coordinates, scaled by `zoom`, the page's zoom factor). Everything wrong REJECTS with a sentence the person can read.
- */
-export async function capturePageCropChecked({ request, frameRect, capture, zoom = 1 }: { request: unknown; frameRect: () => Promise<Rect | null>; capture: (rect: Rect) => Promise<CapturedImage>; zoom?: number }): Promise<{ jpeg: Uint8Array }> {
-  const frame = await frameRect();
-  if (!frame || !isRect(frame)) throw new Error("There is no open page to take a screenshot of.");
-  const area = cropInFrame(frame, request);
-  if (!area) throw new Error("That spot is not on the screen.");
-  const image = await capture({ x: Math.floor(area.x * zoom), y: Math.floor(area.y * zoom), width: Math.ceil(area.width * zoom), height: Math.ceil(area.height * zoom) });
-  if (image.isEmpty()) throw new Error("The screenshot came out empty.");
-  return { jpeg: image.toJPEG(80) };
-}
-
-/** The parts of the main window's `WebContents` the capture handler uses (a test hands a stand-in). */
-export type PageCaptureContents = {
-  mainFrame: { frames: FrameInfo[]; executeJavaScript(code: string): Promise<unknown> };
-  getZoomFactor(): number;
-  capturePage(rect: Rect): Promise<CapturedImage>;
-};
-
-/**
- * The IPC handler of the screenshot bridge. Only the app's own page may ask (the top frame of the main window: the preload exposes the bridge to no sub-frame, and a page can't reach it); a page frame of the box
- * must really be there; where the page panel's frame is comes from the app's own page by a fixed script, never from the caller; what is taken is cut to that frame (`capturePageCropChecked`).
- */
-export function createPageCaptureHandler(contents: PageCaptureContents, trust: () => FrameTrust) {
-  return (e: { sender: unknown; senderFrame: unknown }, request: unknown): Promise<{ jpeg: Uint8Array }> => {
-    if (e.sender !== contents || e.senderFrame !== contents.mainFrame) return Promise.reject(new Error("Refused: only the app's own page may take a screenshot of a page."));
-    return capturePageCropChecked({
-      request,
-      zoom: contents.getZoomFactor(),
-      frameRect: async () => (contents.mainFrame.frames.some((f) => isTrustedPageFrame(f, trust())) ? ((await contents.mainFrame.executeJavaScript(PAGE_FRAME_RECT_SCRIPT)) as Rect | null) : null),
-      capture: (rect) => contents.capturePage(rect),
-    });
+export function createPageCommentModeHandler(contents: PageCommentContents, gate: Pick<LinkGate, "setCommentMode">) {
+  return (e: { sender: unknown; senderFrame: unknown }, on: unknown): Promise<void> => {
+    if (e.sender !== contents || e.senderFrame !== contents.mainFrame) return Promise.reject(new Error("Refused: only the app's own page may turn links off."));
+    if (typeof on !== "boolean") return Promise.reject(new Error("Refused: Comment mode is on or off."));
+    gate.setCommentMode(on);
+    return Promise.resolve();
   };
 }
 

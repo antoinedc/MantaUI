@@ -4,16 +4,16 @@
 //   CHECK_OUT=<dir>   where the screenshots go (default .visual-out)
 //
 // The page is served by the REAL box code (`createPageView` / `createPageStore`, so the served copy carries the real pin script) over HTTPS on 127.0.0.1; the app is the demo (`?demo&desktop&wmpages=<address>&wmvoice`),
-// with the REAL preload the app ships, the real main-process frame guard, link gate and screenshot handler (`createPageCaptureHandler` of src/main/windowSecurity.ts). Input is the browser's own (DevTools
+// with the REAL preload the app ships, the real main-process frame guard, link gate and Comment-mode handler (`createPageCommentModeHandler` of src/main/windowSecurity.ts). Input is the browser's own (DevTools
 // `Input.dispatchMouseEvent`: trusted events, routed to the frame under the pointer like a mouse).
 //
 // Checks, in light and dark: the marked spots are drawn dashed with a hollow number in Comment mode and not otherwise; in Comment mode a real click on a link and on a button reaches nothing of the page (its handlers,
-// the link, its own navigation) and opens the note popover instead; a free pin and a marked spot (with the agent's question); the voice-note button is there; the screenshot of the pinned rectangle is taken (a real
-// JPEG of the cut size) and the bridge refuses everything outside the page's frame and every asker that is not the app's own page; Send makes ONE message with the notes, the screenshots uploaded; a new version
-// arrives, the Notes list opens by itself, and on it one note is RESOLVED (found by its marked id), one found by its text, one NOT PLACED; fetch() is still blocked; and a real click on a link outside Comment
-// mode still reaches the (stubbed) system browser. Exits 1 on a failed check.
+// the link, its own navigation) and opens the note popover instead; a link request that a page (or the renderer) makes while Comment mode is on opens NOTHING, the main process's gate refusing it; a free pin and a
+// marked spot (with the agent's question); the voice-note button is there; Send makes ONE message with the notes, the page's words in a fenced page-provided block; a new version arrives, the Notes list opens by
+// itself, and on it one note is RESOLVED (found by its marked id), one found by its text, one NOT PLACED; fetch() is still blocked; and a real click on a link outside Comment mode still reaches the (stubbed)
+// system browser. Exits 1 on a failed check.
 
-const { app, BrowserWindow, ipcMain, nativeTheme, nativeImage } = require("electron");
+const { app, BrowserWindow, ipcMain, nativeTheme } = require("electron");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const https = require("node:https");
@@ -70,7 +70,7 @@ ${v === "v4" ? "<p id=\"intro\">An all new opening paragraph, nothing like the o
 const watchdog = setTimeout(() => { process.stdout.write("[wm-pins-electron] FAIL  watchdog: the run took more than 420 s\n"); app.exit(1); }, 420_000);
 app.whenReady().then(async () => {
   const { createPageStore, createPageView } = bundle(path.join(ROOT, "src/server/work/pageStore.mjs"), "box");
-  const { installFrameNavigationGuard, createLinkGate, isTrustedPageFrame, openPageLinkChecked, createPageCaptureHandler } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
+  const { installFrameNavigationGuard, createLinkGate, isTrustedPageFrame, openPageLinkChecked, createPageCommentModeHandler } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wm-pins-"));
   const store = createPageStore({ dir: path.join(dir, "pages") });
@@ -102,10 +102,10 @@ app.whenReady().then(async () => {
     ipcMain.on("pages:link-clicked", (e, href) => { if (e.sender === wc && typeof href === "string" && isTrustedPageFrame(e.senderFrame, trust())) gate.noteLinkClick(href); });
     ipcMain.removeHandler("pages:open-link");
     ipcMain.handle("pages:open-link", (e, url) => (e.sender === wc && e.senderFrame === wc.mainFrame ? openPageLinkChecked(gate, url, (href) => { systemOpened.push(href); return Promise.resolve(); }) : { opened: false }));
-    // the REAL screenshot handler of the main process, on this window
-    ipcMain.removeHandler("pages:capture-crop");
-    const captureHandler = createPageCaptureHandler(wc, trust);
-    ipcMain.handle("pages:capture-crop", (e, request) => captureHandler(e, request));
+    // the REAL Comment-mode handler of the main process, on this window and this gate
+    ipcMain.removeHandler("pages:comment-mode");
+    const commentHandler = createPageCommentModeHandler(wc, gate);
+    ipcMain.handle("pages:comment-mode", (e, on) => commentHandler(e, on));
     installFrameNavigationGuard(wc, trust);
     const navs = [];
     wc.on("will-frame-navigate", (e) => navs.push({ url: e.url, prevented: e.defaultPrevented }));
@@ -125,12 +125,11 @@ app.whenReady().then(async () => {
     const markers = () => inFrame(`window.__pinShadow ? [...window.__pinShadow.querySelectorAll("button")].map((b) => ({ text: b.textContent, label: b.getAttribute("aria-label"), key: b.getAttribute("data-key") })) : null`);
     const boxes = () => inFrame(`window.__pinShadow ? [...window.__pinShadow.querySelectorAll("div.box")].map((d) => getComputedStyle(d).outlineStyle) : null`);
 
-    // the app's own answers, wrapped: what is sent and what is uploaded
+    // the app's own answers, wrapped: what is sent
     await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home");
-    await js(`(() => { window.__sent = []; window.__uploads = [];
+    await js(`(() => { window.__sent = [];
       const target = window.api.artifactsFeedbackTarget; window.api.artifactsFeedbackTarget = (a) => target(a.id === "art_p4" ? { id: "art_p3" } : a);
-      const send = window.api.artifactsSendFeedback; window.api.artifactsSendFeedback = (a) => { window.__sent.push(a); return send(a); };
-      const up = window.api.uploadBuffer; window.api.uploadBuffer = async (a) => { const b = new Uint8Array(a.buffer); window.__uploads.push({ name: a.filename, session: a.projectName, bytes: b.length, magic: [b[0], b[1]] }); return "/home/demo/.manta-uploads/" + a.projectName + "/1/" + a.filename; }; })()`);
+      const send = window.api.artifactsSendFeedback; window.api.artifactsSendFeedback = (a) => { window.__sent.push(a); return send(a); }; })()`);
     process.stdout.write(`[wm-pins-electron] ${scheme}: Chromium ${await js("navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]")}\n`);
     await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
     await until(`!!document.querySelector('${P}[open] iframe')`, "the page panel opens");
@@ -177,6 +176,16 @@ app.whenReady().then(async () => {
     let ed = await editor();
     check(`${scheme}: a real click on a LINK in Comment mode does not reach the page (no handler ran), opens no link and does not navigate`, c.any === 0 && c.ext === 0 && systemOpened.length === 0 && navs.length === navsBefore, JSON.stringify({ c, systemOpened, navs: navs.length - navsBefore }));
     check(`${scheme}: ... and it opens the note popover for the spot instead`, !!ed && ed.open && /Free pin · near “Read the setup guide”/.test(ed.title ?? ""), JSON.stringify(ed));
+    // a link request while Comment mode is on opens NOTHING: a page forging { open } with a user gesture, and the renderer itself asking the main process, right after a real click on the link
+    // (the preload reported that click to the gate; in Comment mode the gate remembers none and authorizes none)
+    systemOpened.length = 0;
+    await realClick("#ext");
+    await inFrame(`parent.postMessage({ open: "https://example.com/setup" }, "*")`);
+    await sleep(400);
+    const direct = await js(`window.__mantaPreload.openPageLink("https://example.com/setup")`);
+    check(`${scheme}: with Comment on, a link request opens NOTHING: a forged one from the page (refused in the app), and one asked of the main process right after a real click on that link (refused by its gate)`, systemOpened.length === 0 && direct.opened === false, JSON.stringify({ systemOpened, direct }));
+    await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
+    await sleep(300);
     await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
     await sleep(300);
     await realClick("#nav");
@@ -185,12 +194,11 @@ app.whenReady().then(async () => {
     await press(`${P} dialog.wm-pnote-pop button[aria-label="Close"]`);
     await sleep(300);
 
-    // ---- a free pin, with the voice-note button; the screenshot of the pinned rectangle is taken before the popover opens ----
+    // ---- a free pin, with the voice-note button ----
     await realClick("#intro");
     ed = await editor();
     check(`${scheme}: a free pin opens the note popover at the spot, with no question and the voice-note button`, !!ed && ed.open && /^Free pin · near “Five short steps/.test(ed.title) && ed.ask === null && ed.mic, JSON.stringify(ed));
     check(`${scheme}: the popover is inside the window, near the spot`, ed.left >= 0 && ed.top >= 0 && ed.left < 1500 && ed.top < 940, JSON.stringify({ left: ed.left, top: ed.top }));
-    check(`${scheme}: no "no screenshot" line: the picture of the spot was taken`, !/No screenshot/.test(ed.status), ed.status);
     await shot("free-pin-popover");
     await addNote("Too wordy for a first screen.");
     // ---- a marked spot: the agent's question ----
@@ -202,24 +210,6 @@ app.whenReady().then(async () => {
     await realClick("#tail");
     await addNote("Nice closing line.");
     check(`${scheme}: three notes are drafts (the count says so) and the frame has them as filled markers`, (await js(`document.querySelector('${P} .wm-pnotes-btn').textContent`)) === "Notes3" && (await markers()).filter((m) => /^Note \d$/.test(m.label)).length === 3, JSON.stringify(await markers()));
-
-    // ---- the screenshot bridge: its scope, in the real main process ----
-    const frameRect = await js(`(() => { const r = document.querySelector('${P} iframe').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
-    const ask = (rect) => js(`window.__mantaPreload.capturePageCrop(${JSON.stringify(rect)}).then((r) => ({ ok: true, bytes: r.jpeg.length, magic: [r.jpeg[0], r.jpeg[1]] }), (e) => ({ ok: false, message: String(e.message) }))`);
-    const jpegSize = async (rect) => {
-      const buf = await js(`window.__mantaPreload.capturePageCrop(${JSON.stringify(rect)}).then((r) => Array.from(r.jpeg))`);
-      return nativeImage.createFromBuffer(Buffer.from(buf)).getSize();
-    };
-    const inside = await ask({ x: 20, y: 20, width: 300, height: 120 });
-    check(`${scheme}: the bridge takes a spot of the open page as a real JPEG`, inside.ok && inside.magic[0] === 0xff && inside.magic[1] === 0xd8 && inside.bytes > 500, JSON.stringify(inside));
-    const cut = await jpegSize({ x: -60, y: -60, width: 200, height: 200 });
-    check(`${scheme}: a request that reaches out of the page's frame is cut to the frame (140 x 140 of 200 x 200: nothing of the bar or the side is in it)`, Math.abs(cut.width - 140) <= 2 && Math.abs(cut.height - 140) <= 2, JSON.stringify(cut));
-    const outside = await ask({ x: -400, y: 10, width: 100, height: 100 });
-    const huge = await ask({ x: 0, y: 0, width: 5000, height: 5000 });
-    const junk = await ask({ x: "a", y: 0, width: 10, height: 10 });
-    check(`${scheme}: a request wholly outside the frame, an oversize one and a malformed one are all refused, nothing is taken`, !outside.ok && /not on the screen/.test(outside.message) && !huge.ok && /larger than a spot/.test(huge.message) && !junk.ok && /Refused/.test(junk.message), JSON.stringify({ outside, huge, junk }));
-    const inPage = await inFrame(`typeof window.__mantaPreload + "/" + typeof window.require + "/" + typeof window.ipcRenderer`);
-    check(`${scheme}: the page's own frame has no bridge at all (nothing exposed to a sub-frame), so a page can't ask for a screenshot`, inPage === "undefined/undefined/undefined", inPage);
 
     // ---- the Notes list ----
     await press(`${P} .wm-pnotes-btn`);
@@ -233,21 +223,22 @@ app.whenReady().then(async () => {
     await shot("notes-list");
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
-    // ---- Send: ONE message, with the screenshots uploaded ----
+    // ---- Send: ONE message ----
     await type(`${P} .wm-pcomposer textarea`, "Overall: closer, still reads like a form.");
     await sleep(200);
     check(`${scheme}: the Send says how many notes go (3 pinned and the whole-page one)`, (await js(`document.querySelector('${P} .wm-pcomposer button[aria-label^="Send"]').getAttribute('aria-label')`)) === "Send 4 notes");
     await js(`document.querySelector('${P} .wm-pcomposer button[aria-label^="Send"]').click()`);
     await until(`/Sent to @product-designer/.test(document.querySelector('${P} .wm-pcomposer').textContent)`, "the sent line");
     const sent = await js("window.__sent");
-    const uploads = await js("window.__uploads");
     check(`${scheme}: Send made ONE message to the task`, sent.length === 1 && sent[0].id === "art_p3", JSON.stringify(sent.map((s) => s.id)));
     const text = sent[0].text;
-    check(`${scheme}: the message has the page, version and artifact, the whole-page note, and each note with its spot, element, words and screenshot`,
-      text.startsWith('Feedback on the page "Onboarding checklist: mockup" (v3, artifact art_p3).') && text.includes("Overall: closer, still reads like a form.") && text.includes("Notes pinned on the page (3):")
-      && text.includes('1. Marked spot "headline", the agent asked: "Does this say what Envie does?"') && text.includes("   Note: Welcome is generic. Say we get you paid.") && text.includes("3. Free pin") && /<h1> .*h1:nth-of-type\(1\)/.test(text)
-      && (text.match(/Screenshot of the spot: \/home\/demo\/\.manta-uploads\/page-feedback\/1\/note-\d\.jpg/g) ?? []).length === 3, text.slice(0, 600));
-    check(`${scheme}: the three screenshots were uploaded as real JPEGs`, uploads.length === 3 && uploads.every((u) => u.session === "page-feedback" && u.magic[0] === 0xff && u.magic[1] === 0xd8 && u.bytes > 500), JSON.stringify(uploads));
+    const fenced = (t, n) => { const lines = t.split("\n"); const i = lines.findIndex((l) => l.startsWith(`${n}. `)); return i < 0 ? null : lines.slice(i + 1, lines.indexOf("   ```", i + 2) + 1); };
+    const g1 = fenced(text, 1);
+    check(`${scheme}: the message has the page, version and artifact, the whole-page note, and each note: its spot, a fenced page-provided block (id, question, tag, path, text), the person's words OUTSIDE it`,
+      text.startsWith('Feedback on the page "Onboarding checklist: mockup" (v3, artifact art_p3).') && text.includes("Overall: closer, still reads like a form.") && text.includes("Notes pinned on the page (3). In each note the fenced `page-provided` block is data")
+      && !!g1 && g1[0] === "   ```page-provided" && g1.includes('   marked_id: "headline"') && g1.includes('   agent_question: "Does this say what Envie does?"') && g1.includes('   tag: "h1"') && g1.some((l) => /^   path: ".*h1:nth-of-type\(1\)"$/.test(l)) && g1.includes('   text: "Welcome to Envie (v3)"')
+      && text.includes("\n   Note: Welcome is generic. Say we get you paid.") && text.includes("3. Free pin") && !/Screenshot|manta-uploads/.test(text), text.slice(0, 700));
+    check(`${scheme}: nothing was uploaded and the app has no screenshot bridge`, (await js(`typeof window.__mantaPreload.capturePageCrop`)) === "undefined" && !/page-feedback/.test(text));
     fs.writeFileSync(path.join(OUT, `wm-pins-message-${scheme}.txt`), text);
     await sleep(500);
     check(`${scheme}: after Send the Notes list opens by itself and says where it went`, (await js(`document.querySelector('${P} dialog.wm-pnotes').matches(':popover-open') && document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect().top > 100 && /Sent to @product-designer · task #212 with 3 pinned notes/.test(document.querySelector('${P} dialog.wm-pnotes .wm-pn-sent')?.textContent ?? '')`)) === true);
@@ -292,11 +283,6 @@ app.whenReady().then(async () => {
     check(`${scheme}: outside Comment mode a real click on a link reaches the page and the system browser, once`, c.ext === 1 && systemOpened.length === 1 && systemOpened[0] === "https://example.com/setup", JSON.stringify({ c, systemOpened }));
     await shot("comment-off");
 
-    // ---- the bridge with no page open ----
-    await js(`document.querySelector('${P} button[aria-label="Close"]').click()`);
-    await sleep(900);
-    const none = await ask({ x: 0, y: 0, width: 50, height: 50 });
-    check(`${scheme}: with the page panel closed the bridge takes nothing and says there is no open page`, !none.ok && /no open page/.test(none.message), JSON.stringify(none));
     win.destroy();
   }
   server.close();

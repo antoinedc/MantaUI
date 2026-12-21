@@ -8,13 +8,7 @@ import {
   createLinkGate,
   isTrustedPageFrame,
   openPageLinkChecked,
-  cropInFrame,
-  capturePageCropChecked,
-  createPageCaptureHandler,
-  CROP_LIMIT,
-  PAGE_CAPTURE_SELECTOR,
-  PAGE_FRAME_RECT_SCRIPT,
-  type Rect,
+  createPageCommentModeHandler,
   type FrameInfo,
   type FrameTrust,
 } from "./windowSecurity";
@@ -341,113 +335,56 @@ describe("openPageLinkChecked", () => {
   });
 });
 
-// The screenshot bridge of pinned feedback (HTML artifacts step 4): whatever is asked, only a spot INSIDE the open page's own frame can be captured.
-describe("the screenshot of a spot of a page (cropInFrame, capturePageCropChecked)", () => {
-  const FRAME: Rect = { x: 300, y: 100, width: 800, height: 600 };
-  const image = (empty = false) => ({ isEmpty: () => empty, toJPEG: vi.fn(() => new Uint8Array([1, 2, 3])) });
+// Comment mode of the page panel (HTML artifacts step 4): the gate refuses every link request while it is on, whatever the page's script says.
+describe("Comment mode in the link gate (setCommentMode, createPageCommentModeHandler)", () => {
+  const URL_A = "https://example.com/setup";
 
-  it("a spot inside the frame is taken where it is on the window: the frame's top left plus the spot's own place", () => {
-    expect(cropInFrame(FRAME, { x: 10, y: 20, width: 100, height: 50 })).toEqual({ x: 310, y: 120, width: 100, height: 50 });
+  it("while Comment mode is on no link request is authorized, even one for a link a real click was just reported on", () => {
+    let t = 1000;
+    const gate = createLinkGate({ now: () => t });
+    gate.noteLinkClick(URL_A);
+    gate.setCommentMode(true);
+    expect(gate.authorize(URL_A)).toBe(false);
+    gate.noteLinkClick(URL_A);
+    expect(gate.authorize(URL_A)).toBe(false);
+    t += 10;
+    expect(gate.authorize("https://evil.example/forged")).toBe(false);
   });
 
-  it("a request that reaches out of the frame is cut to the frame (never the sidebar to its left, the bar above or the composer below)", () => {
-    expect(cropInFrame(FRAME, { x: -50, y: 550, width: 200, height: 200 })).toEqual({ x: 300, y: 650, width: 150, height: 50 });
-    expect(cropInFrame(FRAME, { x: 700, y: -30, width: 400, height: 100 })).toEqual({ x: 1000, y: 100, width: 100, height: 70 });
+  it("a click made in Comment mode, or before it, can't be used the moment it goes off: outside Comment mode a link needs its own fresh click", () => {
+    const gate = createLinkGate({ now: () => 1000 });
+    gate.noteLinkClick(URL_A);
+    gate.setCommentMode(true);
+    gate.noteLinkClick(URL_A);
+    gate.setCommentMode(false);
+    expect(gate.authorize(URL_A)).toBe(false);
+    gate.noteLinkClick(URL_A);
+    expect(gate.authorize(URL_A)).toBe(true);
+    expect(gate.authorize(URL_A)).toBe(false);
   });
 
-  it("a request wholly outside the frame is nothing, and one that is not a rectangle, or is not a spot-sized one, is refused", () => {
-    expect(cropInFrame(FRAME, { x: -300, y: 0, width: 100, height: 100 })).toBeNull();
-    expect(cropInFrame(FRAME, { x: 0, y: 900, width: 100, height: 100 })).toBeNull();
-    for (const bad of [null, "x", 5, {}, { x: 0, y: 0, width: 0, height: 10 }, { x: 0, y: 0, width: 10, height: -1 }, { x: NaN, y: 0, width: 10, height: 10 }, { x: 0, y: 0, width: Infinity, height: 10 }, { x: "0", y: 0, width: 10, height: 10 }]) {
-      expect(() => cropInFrame(FRAME, bad), JSON.stringify(bad)).toThrow(/Refused/);
-    }
-    expect(() => cropInFrame(FRAME, { x: 0, y: 0, width: CROP_LIMIT.width + 1, height: 10 })).toThrow(/larger than a spot/);
-    expect(() => cropInFrame(FRAME, { x: 0, y: 0, width: 10, height: CROP_LIMIT.height + 1 })).toThrow(/larger than a spot/);
-    expect(cropInFrame(FRAME, { x: 0, y: 0, width: CROP_LIMIT.width, height: CROP_LIMIT.height })).not.toBeNull();
+  it("openPageLinkChecked opens nothing in Comment mode, and opens the clicked link outside it", async () => {
+    const gate = createLinkGate();
+    const open = vi.fn(() => Promise.resolve());
+    gate.setCommentMode(true);
+    gate.noteLinkClick(URL_A);
+    await expect(openPageLinkChecked(gate, URL_A, open)).resolves.toEqual({ opened: false });
+    gate.setCommentMode(false);
+    gate.noteLinkClick(URL_A);
+    await expect(openPageLinkChecked(gate, URL_A, open)).resolves.toEqual({ opened: true });
+    expect(open).toHaveBeenCalledExactlyOnceWith(URL_A);
   });
 
-  it("whatever is asked, the pixels taken are inside the frame's rectangle (a sweep of awkward requests)", () => {
-    const taken: Rect[] = [];
-    const inside = (r: Rect) => r.x >= FRAME.x && r.y >= FRAME.y && r.x + r.width <= FRAME.x + FRAME.width && r.y + r.height <= FRAME.y + FRAME.height;
-    const asks = [-5000, -1, 0, 0.5, 1, 399, 400, 799, 800, 801, 5000];
-    for (const x of asks) for (const y of asks) for (const w of [1, 50, 800]) for (const h of [1, 50, 600]) {
-      try {
-        const area = cropInFrame(FRAME, { x, y, width: w, height: h });
-        if (area) taken.push(area);
-      } catch {
-        // refused: nothing is taken
-      }
-    }
-    expect(taken.length).toBeGreaterThan(100);
-    expect(taken.filter((r) => !inside(r))).toEqual([]);
-  });
-
-  it("takes the cut rectangle from the window and answers the JPEG; the frame's place is asked of the app's own page, never given by the caller", async () => {
-    const capture = vi.fn(() => Promise.resolve(image()));
-    const frameRect = vi.fn(() => Promise.resolve(FRAME));
-    const out = await capturePageCropChecked({ request: { x: -50, y: 550, width: 200, height: 200 }, frameRect, capture });
-    expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 300, y: 650, width: 150, height: 50 });
-    expect(out.jpeg).toEqual(new Uint8Array([1, 2, 3]));
-    expect(frameRect).toHaveBeenCalledOnce();
-  });
-
-  it("at a zoom the window's pixels are scaled with it (what the page shows at 125% takes 125% of the pixels)", async () => {
-    const capture = vi.fn(() => Promise.resolve(image()));
-    await capturePageCropChecked({ request: { x: 0, y: 0, width: 100, height: 40 }, frameRect: () => Promise.resolve(FRAME), capture, zoom: 1.25 });
-    expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 375, y: 125, width: 125, height: 50 });
-  });
-
-  it("with no open page frame it takes nothing and says so; a spot off the screen, a refused request and an empty capture all reject with their reason", async () => {
-    const capture = vi.fn(() => Promise.resolve(image()));
-    await expect(capturePageCropChecked({ request: { x: 0, y: 0, width: 10, height: 10 }, frameRect: () => Promise.resolve(null), capture })).rejects.toThrow("There is no open page to take a screenshot of.");
-    await expect(capturePageCropChecked({ request: { x: 0, y: 5000, width: 10, height: 10 }, frameRect: () => Promise.resolve(FRAME), capture })).rejects.toThrow("That spot is not on the screen.");
-    await expect(capturePageCropChecked({ request: { x: 0, y: 0, width: 5000, height: 10 }, frameRect: () => Promise.resolve(FRAME), capture })).rejects.toThrow(/Refused/);
-    await expect(capturePageCropChecked({ request: { x: 0, y: 0, width: 10, height: 10 }, frameRect: () => Promise.resolve(FRAME), capture: () => Promise.resolve(image(true)) })).rejects.toThrow("The screenshot came out empty.");
-    expect(capture).not.toHaveBeenCalled();
-  });
-
-  it("finds the frame by a fixed script over the open page dialog's marked frame only", () => {
-    expect(PAGE_CAPTURE_SELECTOR).toBe('dialog[data-testid="wm-artifact-page"][open] iframe[data-page-capture]');
-    expect(PAGE_FRAME_RECT_SCRIPT).toContain(JSON.stringify(PAGE_CAPTURE_SELECTOR));
-    expect(PAGE_FRAME_RECT_SCRIPT).not.toMatch(/\$\{|\+\s*request/);
-  });
-});
-
-describe("createPageCaptureHandler (the IPC handler of the screenshot bridge)", () => {
-  const BOX = "https://box.example";
-  const APP = "file:///app/index.html";
-  const trust = () => ({ boxOrigin: BOX, appUrl: APP });
-  const appFrame = { url: APP, parent: null };
-  const pageFrame = { url: `${BOX}/artifact-pages/${"a".repeat(64)}`, parent: appFrame };
-  const setup = (frames: unknown[] = [pageFrame], rect: Rect | null = { x: 300, y: 100, width: 800, height: 600 }) => {
-    const mainFrame = { frames: frames as FrameInfo[], executeJavaScript: vi.fn(() => Promise.resolve(rect)) };
-    const capturePage = vi.fn((_r: Rect) => Promise.resolve({ isEmpty: () => false, toJPEG: () => new Uint8Array([7]) }));
-    const contents = { mainFrame, getZoomFactor: () => 1, capturePage };
-    return { contents, mainFrame, capturePage, handle: createPageCaptureHandler(contents, trust) };
-  };
-
-  it("takes a spot of the open page for the app's own page, cut to the frame's rectangle, asking the frame's place of the app's page by the fixed script", async () => {
-    const { handle, contents, mainFrame, capturePage } = setup();
-    await expect(handle({ sender: contents, senderFrame: mainFrame }, { x: -20, y: 10, width: 100, height: 50 })).resolves.toEqual({ jpeg: new Uint8Array([7]) });
-    expect(capturePage).toHaveBeenCalledExactlyOnceWith({ x: 300, y: 110, width: 80, height: 50 });
-    expect(mainFrame.executeJavaScript).toHaveBeenCalledExactlyOnceWith(PAGE_FRAME_RECT_SCRIPT);
-  });
-
-  it("refuses any other asker: another window's contents, a sub-frame (a page's own frame can't reach it, and must not be able to ask), nothing", async () => {
-    const { handle, contents, mainFrame, capturePage } = setup();
-    await expect(handle({ sender: {}, senderFrame: mainFrame }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow(/Refused: only the app's own page/);
-    await expect(handle({ sender: contents, senderFrame: pageFrame }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow(/Refused/);
-    await expect(handle({ sender: contents, senderFrame: null }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow(/Refused/);
-    expect(capturePage).not.toHaveBeenCalled();
-  });
-
-  it("takes nothing when no page frame of the box is there (a frame of another site, a widget under another parent, no frame), and says so", async () => {
-    for (const frames of [[], [{ url: "https://evil.example/artifact-pages/" + "a".repeat(64), parent: appFrame }], [{ url: `${BOX}/artifact-pages/${"a".repeat(64)}`, parent: { url: "https://other.example/", parent: null } }]]) {
-      const { handle, contents, mainFrame, capturePage } = setup(frames);
-      await expect(handle({ sender: contents, senderFrame: mainFrame }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow("There is no open page to take a screenshot of.");
-      expect(capturePage).not.toHaveBeenCalled();
-    }
-    const none = setup([pageFrame], null);
-    await expect(none.handle({ sender: none.contents, senderFrame: none.mainFrame }, { x: 0, y: 0, width: 10, height: 10 })).rejects.toThrow("There is no open page to take a screenshot of.");
+  it("the handler takes a boolean from the app's own page only: another window, a sub-frame and a non-boolean are refused and change nothing", async () => {
+    const contents = { mainFrame: {} };
+    const gate = { setCommentMode: vi.fn() };
+    const handle = createPageCommentModeHandler(contents, gate);
+    await expect(handle({ sender: contents, senderFrame: contents.mainFrame }, true)).resolves.toBeUndefined();
+    expect(gate.setCommentMode).toHaveBeenCalledExactlyOnceWith(true);
+    await expect(handle({ sender: {}, senderFrame: contents.mainFrame }, false)).rejects.toThrow(/Refused/);
+    await expect(handle({ sender: contents, senderFrame: {} }, false)).rejects.toThrow(/Refused/);
+    await expect(handle({ sender: contents, senderFrame: null }, false)).rejects.toThrow(/Refused/);
+    for (const bad of ["true", 1, null, undefined, {}]) await expect(handle({ sender: contents, senderFrame: contents.mainFrame }, bad)).rejects.toThrow(/Refused: Comment mode is on or off/);
+    expect(gate.setCommentMode).toHaveBeenCalledOnce();
   });
 });

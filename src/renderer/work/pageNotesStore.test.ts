@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getPageNotes, getSentLine, markSent, patchNote, putNote, resetNotesForTest, setSentLine, subscribeNotes, type PageNote } from "./pageNotesStore";
 
 const note = (n: number, over: Partial<PageNote> = {}): PageNote => ({
-  n, version: 3, text: `note ${n}`, voices: [], crop: null, sent: null,
+  n, version: 3, text: `note ${n}`, voices: [], sent: null,
   anchor: { tag: "p", path: "html > p", text: "x", quote: { exact: "x", prefix: "", suffix: "" }, ox: 0, oy: 0 },
   ...over,
 });
@@ -53,10 +53,26 @@ describe("the page's pinned notes", () => {
     putNote("lin_a", note(1));
     putNote("lin_a", note(2));
     putNote("lin_a", note(3));
-    markSent("lin_a", [1, 3], 3);
+    const [one, , three] = getPageNotes("lin_a");
+    markSent("lin_a", [one, three], 3);
     expect(getPageNotes("lin_a").map((n) => n.sent)).toEqual([{ version: 3 }, null, { version: 3 }]);
-    markSent("lin_unknown", [1], 3);
+    markSent("lin_unknown", [one], 3);
     expect(getPageNotes("lin_unknown")).toEqual([]);
+  });
+
+  it("a note changed while its bundle was going out is NOT marked sent: only the revision that was bundled is, so the later edit stays a pending draft with its new words", () => {
+    putNote("lin_a", note(1, { text: "as bundled" }));
+    putNote("lin_a", note(2, { text: "untouched" }));
+    const bundled = [...getPageNotes("lin_a")];
+    putNote("lin_a", note(1, { text: "edited while sending" }));
+    markSent("lin_a", bundled, 3);
+    const after = getPageNotes("lin_a");
+    expect(after.map((n) => [n.n, n.text, n.sent])).toEqual([[1, "edited while sending", null], [2, "untouched", { version: 3 }]]);
+    // the same revision patched (a field of it changed) is not the revision that was bundled either
+    const again = [...getPageNotes("lin_a")];
+    patchNote("lin_a", 1, { text: "patched" });
+    markSent("lin_a", again, 4);
+    expect(getPageNotes("lin_a")[0]).toMatchObject({ text: "patched", sent: null });
   });
 
   it("patching a note that is not there does nothing", () => {

@@ -2,18 +2,18 @@
 // holds the state and the talk with the frame (`pagePins.ts` says what may be said, `pageNotesStore.ts` keeps the notes per page, `pageNotesView.ts` decides the numbers, states and groups).
 //
 //   - Comment mode is local to the panel. The frame is told the mode and the marks whenever either changes and whenever the page has loaded; it answers with where it found each mark (`placement`).
-//   - a pin (a real click in Comment mode) opens the note being written at the spot; on desktop its picture is taken FIRST, before the popover can cover the spot. A click on a marked spot that already has a draft opens
-//     that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
+//   - a pin (a real click in Comment mode) opens the note being written at the spot. A click on a marked spot that already has a draft opens that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
 //   - a jump from the Notes list turns Comment mode on (the markers are only drawn in it) and asks the frame to scroll to the mark; the frame says where it is, and the note opens there.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { ArtifactPage } from "../../shared/workTypes";
 import { errText } from "../agents/agentsView";
 import { getMantaPreload } from "../preloadAccess";
+import { useStore } from "../store";
 import type { PageFrameHandle } from "./PageFrame";
-import { getPageNotes, getSentLine, patchNote, putNote, subscribeNotes, type NoteCrop, type NoteVoice, type PageNote } from "./pageNotesStore";
-import { askKey, cropRequest, marksFor, nextNumber, noteGroups, noteKey, type Groups, type Spot } from "./pageNotesView";
-import type { FrameMessage, FramePin, PinAnchor, Placement } from "./pagePins";
+import { getPageNotes, getSentLine, patchNote, putNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
+import { askKey, marksFor, nextNumber, noteGroups, noteKey, type Groups, type Spot } from "./pageNotesView";
+import type { FrameMessage, PinAnchor, Placement } from "./pagePins";
 
 const NO_SPOTS: Spot[] = [];
 let editSeq = 0;
@@ -31,27 +31,13 @@ export type Edit = {
   /** Where the spot is, in the frame's own pixels. */
   x: number;
   y: number;
-  crop: NoteCrop | null;
-  /** Why no picture of the spot was taken, when it should have been. */
-  cropError: string | null;
 };
 
-/** A sentence for an IPC rejection ("Error invoking remote method '…': Error: <reason>"). */
-const reasonOf = (e: unknown): string => errText(e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
-
-/** The narrow picture of the spot (desktop only; the web client has no bridge). `error` says why none was taken when the desktop could have. */
-async function takePicture(pin: FramePin, frame: PageFrameHandle | null): Promise<{ crop: NoteCrop | null; error: string | null }> {
+/** Say to the main process that Comment mode is on or off (the desktop only: the web client has no main process and no link gate to tell). */
+function tellMainCommentMode(on: boolean): void {
   const preload = getMantaPreload();
-  if (!preload || typeof preload.capturePageCrop !== "function") return { crop: null, error: null };
-  const view = frame?.rect();
-  const area = view ? cropRequest(pin, { w: view.width, h: view.height }) : null;
-  if (!area) return { crop: null, error: null };
-  try {
-    const { jpeg } = await preload.capturePageCrop(area);
-    return { crop: { bytes: jpeg, mime: "image/jpeg" }, error: null };
-  } catch (e) {
-    return { crop: null, error: reasonOf(e) };
-  }
+  if (!preload || typeof preload.setPageCommentMode !== "function") return;
+  preload.setPageCommentMode(on).catch((e: unknown) => useStore.getState().pushAppToast({ tone: "error", message: `Couldn’t turn the page’s links ${on ? "off" : "back on"} — ${errText(e)}` }));
 }
 
 export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | undefined; frameRef: RefObject<PageFrameHandle>; /** the page's document has loaded (the frame can be talked to) */ loaded: boolean }) {
@@ -70,7 +56,6 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const [attaching, setAttaching] = useState<number | null>(null);
   const [reveal, setReveal] = useState<{ key: string; seq: number } | null>(null);
   const revealSeq = useRef(0);
-  const pinSeq = useRef(0);
 
   // another version is another document: what the last one said about the marks is gone
   const src = page?.url ?? null;
@@ -85,6 +70,22 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     const t = setTimeout(() => setSilent(true), SILENCE_MS);
     return () => clearTimeout(t);
   }, [loaded, answered, src]);
+
+  // Comment mode is told to the main process FIRST (before the frame hears of it): while it is on, the main process's link gate refuses every link a page asks to open, whatever the page's script does. It goes off
+  // with the mode, and when the panel closes. A main process that doesn't take it is said (a toast), never ignored.
+  const toldOn = useRef(false);
+  useEffect(() => {
+    if (mode === toldOn.current) return;
+    toldOn.current = mode;
+    tellMainCommentMode(mode);
+  }, [mode]);
+  useEffect(
+    () => () => {
+      if (toldOn.current) tellMainCommentMode(false);
+      toldOn.current = false;
+    },
+    [],
+  );
 
   const marks = useMemo(() => marksFor({ notes, spots, shown }), [notes, spots, shown]);
   const marksJson = JSON.stringify(marks);
@@ -101,7 +102,6 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   live.current = { notes, spots, shown, attaching, mode, lineage };
 
   const open = useCallback((e: Omit<Edit, "seq">) => {
-    pinSeq.current++;
     setEdit(made(e));
   }, []);
 
@@ -117,7 +117,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       }
       if (m.kind === "spot") {
         const note = now.notes.find((n) => noteKey(n.n) === m.key);
-        if (note) open({ note, anchor: note.anchor, x: m.x, y: m.y, crop: note.crop, cropError: null });
+        if (note) open({ note, anchor: note.anchor, x: m.x, y: m.y });
         return;
       }
       // a pin: only in Comment mode (the frame sends none otherwise; one that comes anyway is not acted on)
@@ -130,23 +130,17 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       }
       const draft = pin.anchor.id !== undefined ? now.notes.find((n) => n.anchor.id === pin.anchor.id && !n.sent) : undefined;
       if (draft) {
-        open({ note: draft, anchor: draft.anchor, x: pin.x, y: pin.y, crop: draft.crop, cropError: null });
+        open({ note: draft, anchor: draft.anchor, x: pin.x, y: pin.y });
         return;
       }
-      // the picture is taken before the popover opens, so the popover can't be in it
-      const seq = ++pinSeq.current;
-      void takePicture(pin, frameRef.current).then(({ crop, error }) => {
-        if (seq !== pinSeq.current) return;
-        setEdit(made({ note: null, anchor: pin.anchor, x: pin.x, y: pin.y, crop, cropError: error }));
-      });
+      open({ note: null, anchor: pin.anchor, x: pin.x, y: pin.y });
     },
-    [frameRef, open],
+    [open],
   );
 
   const toggle = useCallback(() => {
     setMode((on) => !on);
     setAttaching(null);
-    pinSeq.current++;
     setEdit(null);
   }, []);
 
@@ -159,22 +153,24 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const jumpToAsk = useCallback((id: string) => jump(askKey(id)), [jump]);
   const attach = useCallback((n: number) => {
     setMode(true);
-    pinSeq.current++;
     setEdit(null);
     setAttaching(n);
   }, []);
 
   const closeEdit = useCallback(() => {
-    pinSeq.current++;
     setEdit(null);
   }, []);
-  /** Add the note (or change the draft): it is kept until Send. */
+  /**
+   * Add the note (or change the draft): it is kept until Send. A number is reused only to change a draft that is STILL a draft: a new note (a pin on a spot that already has a sent or a resolved note, or a draft that
+   * was sent while its popover was open) gets a fresh number, and what was sent is kept as it was.
+   */
   const saveEdit = useCallback(
     (text: string, voices: NoteVoice[]) => {
       if (!edit) return;
-      const n = edit.note?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor.id);
-      putNote(live.current.lineage, { n, version: edit.note?.version ?? live.current.shown, anchor: edit.anchor, text, voices, crop: edit.crop, sent: null });
-      pinSeq.current++;
+      const current = edit.note ? live.current.notes.find((n) => n.n === edit.note!.n) : undefined;
+      const draft = current && !current.sent ? current : undefined;
+      const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor.id);
+      putNote(live.current.lineage, { n, version: draft?.version ?? live.current.shown, anchor: edit.anchor, text, voices, sent: null });
       setEdit(null);
     },
     [edit],

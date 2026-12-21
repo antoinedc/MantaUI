@@ -225,7 +225,7 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
         ) : (
           src && (
             <>
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? pins.onFrame : undefined} capturable />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? pins.onFrame : undefined} linksOff={pins.mode} />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />

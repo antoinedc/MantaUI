@@ -4,9 +4,8 @@
 // Where it goes is the box's to say (`artifacts:feedback-target`): the task that made the page (steered into its turn while it runs, a new round once it has finished: the box decides), a routine's page
 // goes to the project's chat, a page made in a conversation goes back to that conversation. The line above the box says where before the send and the one under it after ("Sent to @dev · task #212.").
 // A failed send keeps the words and says why. The message carries the same id across a retry, so a retry never makes a second message.
-// With pinned notes (step 4: `usePagePins`, `PageNotes.tsx`) this box is also the SEND of the whole bundle: the pinned drafts and the whole-page note go as ONE message, "Send 3 notes". Each draft's screenshot (desktop) is
-// uploaded to the box first and named in the message; a failed upload fails the send and says which note (nothing is sent without the picture the person was promised). After a send the notes stay, marked sent: a
-// newer version of the page shows them resolved.
+// With pinned notes (step 4: `usePagePins`, `PageNotes.tsx`) this box is also the SEND of the whole bundle: the pinned drafts and the whole-page note go as ONE message, "Send 3 notes". After a send the notes stay,
+// marked sent (only the revisions that went: a note changed while the send was in flight stays a pending draft): a newer version of the page shows them resolved.
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
@@ -22,7 +21,7 @@ import { mintMessageId } from "../sendRetry";
 import type { PendingScreenshot } from "../store";
 import { sendFailure, tellProject, tellSession } from "./instruct";
 import { clearIfUnchanged, getDraft, messageIdFor, setDraft, subscribeDrafts } from "./pageDraftStore";
-import { markSent, patchNote, setSentLine, type PageNote } from "./pageNotesStore";
+import { markSent, setSentLine, type PageNote } from "./pageNotesStore";
 import { notesBlock, sendLabel, type Spot } from "./pageNotesView";
 import { feedbackMessage, sentLine, toLine } from "./pageView";
 
@@ -38,9 +37,6 @@ const NOT_DRAWN_HERE = {
   onDiscardScreenshot: () => {},
 };
 
-/** The session the pictures of pinned spots are stored under on the box (the upload route wants a safe name; the box sweeps them like any upload). */
-const CROP_SESSION = "page-feedback";
-
 /** What the pinned notes add to the note under the page. */
 export type PagePins = {
   /** The notes still to send, in order. */
@@ -55,30 +51,6 @@ export type PagePins = {
 const NO_NOTES: readonly PageNote[] = [];
 
 type Targeted = { state: "loading" } | { state: "error"; message: string } | { state: "ready"; target: ArtifactFeedbackTarget };
-
-class PictureError extends Error {}
-
-/** Upload each draft's picture that has not gone yet; the box's path is kept on the note, so a failed send that is tried again doesn't upload it twice. Rejects naming the note. */
-async function uploadPictures(lineage: string, notes: readonly PageNote[]): Promise<PageNote[]> {
-  const out: PageNote[] = [];
-  for (const note of notes) {
-    if (!note.crop || note.crop.remotePath) {
-      out.push(note);
-      continue;
-    }
-    const bytes = note.crop.bytes;
-    try {
-      const remotePath = await window.api.uploadBuffer({ projectName: CROP_SESSION, filename: `note-${note.n}.jpg`, buffer: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer });
-      if (!remotePath) throw new Error("the box gave no place for it");
-      const crop = { ...note.crop, remotePath };
-      patchNote(lineage, note.n, { crop });
-      out.push({ ...note, crop });
-    } catch (e) {
-      throw new PictureError(`couldn't upload the screenshot of note ${note.n} (${errText(e)})`);
-    }
-  }
-  return out;
-}
 
 /**
  * @param row     the version on screen
@@ -137,9 +109,7 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
     setError(null);
     setNotice(null);
     try {
-      // the pictures of the pinned spots go to the box first (once each: a retry keeps what already went)
-      const withPictures = await uploadPictures(lineage, pinned);
-      const notes = pinned.length ? notesBlock(withPictures, { shown, spots: pins?.spots ?? [], audioUrl: (id) => `${pins?.audioBase ?? ""}/api/voice/${id}` }) : undefined;
+      const notes = pinned.length ? notesBlock(pinned, { shown, spots: pins?.spots ?? [], audioUrl: (id) => `${pins?.audioBase ?? ""}/api/voice/${id}` }) : undefined;
       const text = feedbackMessage({ title: row.title, shown, latest: latest.version, artifactId: row.id, text: sentDraft, notes });
       // one message id per text: the same words sent again after a failure are the same message
       const messageId = messageIdFor(lineage, text, mintMessageId);
@@ -151,13 +121,13 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
       clearIfUnchanged(lineage, sentDraft);
       const line = sentLine(target, row.projectName, sent, pinned.length);
       if (pinned.length) {
-        markSent(lineage, pinned.map((n) => n.n), latest.version);
+        markSent(lineage, pinned, latest.version);
         setSentLine(lineage, { text: line, version: latest.version });
       }
       setNotice(line);
       if (pinned.length) pins?.onSent();
     } catch (e) {
-      setError(`Couldn't send — ${e instanceof PictureError ? e.message : target.to === "task" ? errText(e) : sendFailure(e)}`);
+      setError(`Couldn't send — ${target.to === "task" ? errText(e) : sendFailure(e)}`);
     } finally {
       setSending(false);
     }

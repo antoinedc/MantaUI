@@ -47,7 +47,7 @@ import {
   isTrustedPageFrame,
   createLinkGate,
   openPageLinkChecked,
-  createPageCaptureHandler,
+  createPageCommentModeHandler,
   type LinkGate,
 } from "./windowSecurity.js";
 import { downloadFileToDownloads } from "./download.js";
@@ -410,11 +410,10 @@ function registerHandlers(): void {
     return openPageLinkChecked(pageLinkGate, url, (href) => shell.openExternal(href));
   });
 
-  // A narrow screenshot of a spot of the open page panel (pinned feedback). Only the app's own page may ask; what may be taken is cut to the page's frame, never anything else (windowSecurity.ts).
-  ipcMain.handle(IPC.pageCapture, (e, request: unknown) => {
-    const contents = mainWindow?.webContents;
-    if (!contents) return Promise.reject(new Error("There is no window to take a screenshot of."));
-    return createPageCaptureHandler(contents, () => ({ boxOrigin: originOf(config.serverUrl), appUrl: contents.getURL() }))(e, request);
+  // Comment mode of the open page panel (pinned feedback): while it is on, the link gate refuses every page link request, whatever the page's script says (windowSecurity.ts). Only the app's own page may say it.
+  ipcMain.handle(IPC.pageCommentMode, (e, on: unknown) => {
+    if (!pageLinkGate || !mainWindow) return Promise.reject(new Error("There is no window to turn links off in."));
+    return createPageCommentModeHandler(mainWindow.webContents, pageLinkGate)(e, on);
   });
 
   // BET-1156: the ONE desktop download-to-downloads path. Pulls
