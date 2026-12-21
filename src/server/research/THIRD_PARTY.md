@@ -3,8 +3,8 @@
 ## Agent-Reach (Reddit / X access in `reach.mjs`)
 
 `reach.mjs` ports the public route of the Agent-Reach project (`agent_reach/runtime/public_web.py`,
-`agent_reach/channels/web.py`): Exa hosted search scoped with `site:`, the Jina reader for post pages, the Exa response
-parsing, the anti-bot / login-wall detection and the scope check. Only the ideas and small parsing rules were ported, in
+`agent_reach/channels/web.py`): the Jina reader for post pages, the anti-bot / login-wall detection and the scope check.
+(Its Exa search and response parsing were ported once and have since been removed: Exa no longer indexes Reddit or X.) Only the ideas and small parsing rules were ported, in
 JavaScript; none of its runtime, backends or browser tooling ships.
 
 MIT License
