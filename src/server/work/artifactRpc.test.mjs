@@ -40,3 +40,28 @@ test("errors are class 1: a safe sentence and a status, with the detail only in 
   const off = buildArtifactHandlers(null);
   await assert.rejects(off["artifacts:all"]({}), (e) => e.rpcStatus === 503);
 });
+
+test("a routine's report row carries its routine's name now; other rows, and a routine the box doesn't know, carry none; a failed name read keeps the list and is logged", async () => {
+  const fx = openFixture();
+  try {
+    const report = fx.book.record(input({ kind: "report", source: "routine", forUser: true, project: "envie", payload: { bodyFile: "x.md", routineId: "r1", runId: "run1" } })).row;
+    const gone = fx.book.record(input({ kind: "report", source: "routine", forUser: true, project: "envie", payload: { bodyFile: "y.md", routineId: "r2", runId: "run2" } })).row;
+    const other = fx.book.record(input({ kind: "report", source: "deliver", forUser: true, project: "envie", payload: { routineId: "r1" } })).row;
+    const asked = [];
+    const h = buildArtifactHandlers(fx.book, { routineNames: async (ids) => { asked.push(ids); return { r1: "Weekly disk audit" }; } });
+    for (const [channel, arg] of [["artifacts:ready", { project: "envie" }], ["artifacts:all", { projects: ["envie"] }]]) {
+      const rows = new Map((await dispatch(h, channel, [arg])).rows.map((r) => [r.id, r]));
+      assert.equal(rows.get(report.id).routineName, "Weekly disk audit", channel);
+      assert.equal("routineName" in rows.get(gone.id), false, `${channel}: a routine the box doesn't have`);
+      assert.equal("routineName" in rows.get(other.id), false, `${channel}: not a routine's report`);
+    }
+    assert.deepEqual(asked[0].sort(), ["r1", "r2"]);
+
+    const warnings = [];
+    const broken = buildArtifactHandlers(fx.book, { warn: (...a) => warnings.push(a.join(" ")), routineNames: async () => { throw new Error("routines.json unreadable"); } });
+    const rows = (await dispatch(broken, "artifacts:ready", [{ project: "envie" }])).rows;
+    assert.equal(rows.length, 3);
+    assert.equal(rows.some((r) => "routineName" in r), false);
+    assert.match(warnings.join("\n"), /routines\.json unreadable/);
+  } finally { fx.close(); }
+});

@@ -222,6 +222,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
           loadShared: async () => {
             if (w.beforeLoad) await w.beforeLoad(); // the tests that watch or race the store's reads see these too
             w.sharedLoads++;
+            if (w.sharedOverride) return w.sharedOverride(); // a test that hands the engine a store of its own making
             return w.store ? deepFreeze(JSON.parse(JSON.stringify(w.store))) : null;
           },
         }
@@ -390,6 +391,22 @@ async function runningRoutine(extra = {}, opts = {}) {
 // ---------------------------------------------------------------------------
 // validation
 // ---------------------------------------------------------------------------
+
+test("routineNames: the name of each routine asked for; an id no routine has is left out", async () => {
+  const w = makeWorld();
+  const a = await w.make({ name: "Weekly disk audit: what Manta should garbage-collect" });
+  const b = await w.make({ name: "Other" });
+  assert.deepEqual(await w.engine.routineNames([a.id, "nope"]), { [a.id]: "Weekly disk audit: what Manta should garbage-collect" });
+  assert.deepEqual(await w.engine.routineNames([]), {});
+  await w.engine.update(a.id, { name: "Renamed" });
+  assert.deepEqual(await w.engine.routineNames([a.id, b.id]), { [a.id]: "Renamed", [b.id]: "Other" });
+});
+
+test("routineNames reads the routines of the shared parse and never the run history (it is asked on every Ready read)", async () => {
+  const w = makeWorld();
+  w.sharedOverride = () => ({ version: 1, routines: [{ id: "r1", name: "Weekly disk audit" }, { id: "r2", name: "Other" }], get runs() { throw new Error("the run history was read"); } });
+  assert.deepEqual(await w.engine.routineNames(["r1", "nope"]), { r1: "Weekly disk audit" });
+});
 
 test("validation: name, prompt, icon, directory, enums", async () => {
   const w = makeWorld();
