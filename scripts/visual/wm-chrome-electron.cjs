@@ -752,7 +752,7 @@ async function oneBarConversation(scheme, width) {
   const tag = `${scheme} ${width}px`;
   const ctx = await open(scheme, "work-chat", { width, height: 860, frameless: true });
   // the demo box has no context reading: the conversation gets the one a real session has (10 % of the window), before it is opened, so the meter is in the bar
-  await ctx.js(`window.api.opencodeContext = async () => ({ freshInput: 9000, cacheRead: 0, cacheWrite: 0, totalInput: 9000, pct: 10, hasLimit: true, segments: [{ kind: "fresh", pct: 10 }], limit: 90000, model: null, basis: null })`);
+  await ctx.js(`window.api.opencodeContext = async () => ({ freshInput: 9000, cacheRead: 0, cacheWrite: 0, totalInput: 9000, pct: 10, hasLimit: true, segments: [{ kind: "fresh", pct: 10 }], limit: 90000, model: null, basis: null }); true`);
   await projectTab(ctx, "Conversation");
   await waitFor(ctx, `document.querySelector("textarea") && document.querySelector('[data-testid="wm-bar-lead"] .wm-bar-title')`, "the conversation's title in the bar");
   await sleep(600);
