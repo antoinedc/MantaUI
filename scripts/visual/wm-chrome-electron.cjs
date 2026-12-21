@@ -1421,6 +1421,49 @@ async function glassDrag(ctx, scheme) {
   await sleep(300);
 }
 
+/**
+ * Jump-to-message must not land behind the composer. The transcript runs under the header and the composer, so Virtuoso's "centre" is the middle of the whole panel; ChatPanel moves it to the middle of what is
+ * visible (work/visibleArea.ts). Here, in a 560 px window with a composer taller than half of it, the real ⌘F search (its box's answer stubbed to one hit) jumps to a short message far above: the message must
+ * be fully visible, between the bar and the composer, and about centred in that space.
+ */
+async function jumpBehindComposer(scheme) {
+  const ctx = await openGlassConversation(scheme);
+  ctx.win.setContentSize(1440, 560);
+  await sleep(900);
+  await ctx.js(`(() => { window.api.opencodeSearchMessages = async (args) => ({ supported: true, truncated: false, groups: [{ sessionId: args.primarySessionId, isCurrent: true, workspace: null, name: null, label: "This conversation", hits: [{ sessionId: args.primarySessionId, messageId: "wg_u3", role: "user", pre: "", match: "round 4", post: ": show the reader's retry code, the weekly table and the chart", timeCreated: null }] }] }); })()`);
+  // a composer taller than half the viewport
+  for (let n = 0; n < 40; n++) {
+    const h = await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); document.execCommand("insertText", false, "a line of a long message\n"); return document.querySelector(".wm-chat-dock").getBoundingClientRect().height; })()`);
+    await sleep(60);
+    if (h > 290) break;
+  }
+  await sleep(600);
+  const before = await ctx.js(`({ vh: innerHeight, dock: document.querySelector(".wm-chat-dock").getBoundingClientRect().height })`);
+  check(`${scheme} jump: the composer is taller than half the viewport (${before.dock.toFixed(0)} px of ${before.vh})`, before.dock > before.vh / 2, JSON.stringify(before));
+  await ctx.scrollTo(GLASS_SCROLL, 99999);
+  await sleep(500);
+  // the real ⌘F: the palette, the query, Enter
+  ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "F", modifiers: ["control"] });
+  ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "F", modifiers: ["control"] });
+  await waitFor(ctx, `document.querySelector(".manta-palette-overlay input")`, "the search palette");
+  await ctx.js(`(() => { const i = document.querySelector(".manta-palette-overlay input"); i.focus(); document.execCommand("insertText", false, "round 4"); })()`);
+  await waitFor(ctx, `[...document.querySelectorAll(".manta-palette-overlay [role='option'], .manta-palette-overlay button")].some((e) => /round 4/.test(e.textContent || ""))`, "the search hit");
+  ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
+  ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
+  await sleep(2500);
+  const g = await ctx.js(`(() => {
+    const row = document.querySelector('[data-message-id="wg_u3"]');
+    const bar = document.querySelector('[data-testid="wm-project-bar"]').getBoundingClientRect(), dock = document.querySelector(".wm-chat-dock").getBoundingClientRect();
+    if (!row) return null;
+    const r = row.getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, barBottom: bar.bottom, dockTop: dock.top, centreError: (r.top + r.bottom) / 2 - (bar.bottom + dock.top) / 2 };
+  })()`);
+  check(`${scheme} jump: the searched message is fully visible, between the bar and the composer, after the jump (top ${g && g.top.toFixed(0)}, bottom ${g && g.bottom.toFixed(0)}; visible area ${g && g.barBottom.toFixed(0)}–${g && g.dockTop.toFixed(0)})`, g != null && g.top >= g.barBottom - 0.5 && g.bottom <= g.dockTop + 0.5, JSON.stringify(g));
+  check(`${scheme} jump: it is about centred in the visible area (within 24 px)`, g != null && Math.abs(g.centreError) <= 24, g ? g.centreError.toFixed(1) : "no row");
+  await ctx.save(`chrome-glass-jump-${scheme}`);
+  ctx.win.destroy();
+}
+
 async function glassBars(scheme) {
   const ctx = await openGlassConversation(scheme);
   await ctx.save(`chrome-glass-open-${scheme}`);
@@ -1435,6 +1478,8 @@ async function glassBars(scheme) {
   await glassClicks(ctx, scheme);
   await glassDrag(ctx, scheme);
   ctx.win.destroy();
+
+  await jumpBehindComposer(scheme);
 
   // the worst case, for the record: the chart's bars solid ink (█) under the bar
   const solid = await openGlassConversation(scheme, { solid: true });
@@ -1471,6 +1516,8 @@ app.whenReady().then(async () => {
       if (process.env.CHROME_ONLY === "onebar") { await oneBar(scheme); continue; }
       // CHROME_ONLY=glass: just the glass bars on the long conversation (needs xdotool; a window manager, openbox, for the drag)
       if (process.env.CHROME_ONLY === "glass") { await glassBars(scheme); continue; }
+      // CHROME_ONLY=jump: just the jump-to-message check (the composer taller than half the window)
+      if (process.env.CHROME_ONLY === "jump") { await jumpBehindComposer(scheme); continue; }
       const ctx = await open(scheme, "");
       const ua = await ctx.js(`navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]`);
       process.stdout.write(`[wm-chrome] ${scheme}: Electron ${process.versions.electron}, Chromium ${ua}\n`);
