@@ -251,7 +251,7 @@ curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/downloads/Manta-lat
 curl -s https://mantaui.com/releases/manta-latest.txt   # version= + file_/sha256_ per arch
 curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/releases/manta-<version>-linux-x64.tar.gz
 curl -fsS https://gateway.mantaui.com/healthz    # gateway → {"ok":true}
-node /tmp/opencode/asc.mjs   # (on the box) — ASC build state for iOS (VALID = really uploaded)
+node scripts/release/asc.mjs   # (on the box) — ASC build state for iOS (VALID = really uploaded)
 ```
 For byte-parity, `sha256sum` the live file vs the repo copy (the web workflow
 already does this and fails red on drift).

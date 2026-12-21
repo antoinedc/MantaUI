@@ -11,8 +11,8 @@ Codemagic M2 runner, upload to TestFlight via the ASC API key integration
 (`APS Key`). Signing gotcha: the account caps at 2 distribution certs per type;
 when maxed, the build's fresh-key `create` 409s and it can't find a usable cert
 → archive fails "requires a provisioning profile". Fix: revoke stale certs via
-the ASC API (`/tmp/opencode/asc.mjs` on the box signs the JWT; a `DELETE
-/v1/certificates/<id>` frees a slot).
+the ASC API (`scripts/release/asc.mjs` signs the JWT: `node
+scripts/release/asc.mjs api DELETE /v1/certificates/<id>` frees a slot).
 
 Trigger chain: a version bump merged to `main` makes `ios-release-tag.yml`
 create `ios-v<MARKETING_VERSION>` and then CALL `codemagic-ios-trigger.yml`
