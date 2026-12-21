@@ -122,9 +122,14 @@ async function writeJsonAtomicNow(path, data, { mode } = {}) {
  * are removed (a write in flight, ours or a racing one, is never that old), and a file that can't be removed is reported and skipped.
  * Returns how many were removed; never throws.
  */
-export async function removeStaleTempFiles(path, { olderThanMs = 10 * 60_000, now = Date.now } = {}) {
-  const dir = dirname(path);
+export async function removeStaleTempFiles(path, opts) {
   const prefix = `${basename(path)}.tmp-`;
+  return sweepStaleTempFiles(dirname(path), (name) => name.startsWith(prefix), opts);
+}
+
+// The one scan-and-delete loop behind both public sweeps: every file directly in `dir` whose name `matches` and that is older than
+// `olderThanMs`. Never throws; returns how many were removed.
+async function sweepStaleTempFiles(dir, matches, { olderThanMs = 10 * 60_000, now = Date.now } = {}) {
   let removed = 0;
   let names;
   try {
@@ -134,7 +139,7 @@ export async function removeStaleTempFiles(path, { olderThanMs = 10 * 60_000, no
     return 0;
   }
   for (const name of names) {
-    if (!name.startsWith(prefix)) continue;
+    if (!matches(name)) continue;
     const file = join(dir, name);
     try {
       const st = await stat(file);
@@ -156,28 +161,8 @@ const ATOMIC_TEMP_NAME = /^.+\.tmp-\d+-\d+-[0-9a-z]+$/;
  * naming and is older than `olderThanMs`. For the state folder at boot, where the leftovers of a crash or a full disk of ANY store sit.
  * Does not descend into folders. Returns how many were removed; never throws.
  */
-export async function removeStaleTempFilesIn(dir, { olderThanMs = 10 * 60_000, now = Date.now } = {}) {
-  let removed = 0;
-  let names;
-  try {
-    names = await readdir(dir);
-  } catch (e) {
-    if (e?.code !== "ENOENT") console.warn(`[jsonStore] couldn't list ${dir} for leftover temp files:`, e?.message ?? e);
-    return 0;
-  }
-  for (const name of names) {
-    if (!ATOMIC_TEMP_NAME.test(name)) continue;
-    const file = join(dir, name);
-    try {
-      const st = await stat(file);
-      if (!st.isFile() || now() - st.mtimeMs < olderThanMs) continue;
-      await unlink(file);
-      removed++;
-    } catch (e) {
-      if (e?.code !== "ENOENT") console.warn(`[jsonStore] couldn't remove the leftover temp file ${file}:`, e?.message ?? e);
-    }
-  }
-  return removed;
+export async function removeStaleTempFilesIn(dir, opts) {
+  return sweepStaleTempFiles(dir, (name) => ATOMIC_TEMP_NAME.test(name), opts);
 }
 
 /**
