@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, stat, readdir, rm, writeFile, mkdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFiles, removeStaleTempFilesIn, createStoreBackup } from "./jsonStore.mjs";
 
 async function tmpDir() {
   const dir = await mkdtemp(join(tmpdir(), "manta-jsonstore-test-"));
@@ -109,6 +109,44 @@ test("removeStaleTempFiles removes this store's old temp files only: not a fresh
   assert.equal(await removeStaleTempFiles(path), 0, "nothing left to remove");
   assert.equal(await removeStaleTempFiles(join(dir, "nowhere", "x.json")), 0, "no such folder: nothing was ever written");
   await rm(dir, { recursive: true, force: true });
+});
+
+test("writeJsonAtomic removes its own temp file when the write fails (a full disk used to leave one per attempt)", async () => {
+  const dir = await tmpDir();
+  try {
+    const path = join(dir, "store.json");
+    await mkdir(path); // the final path is a folder: the temp file is written, the rename onto it fails
+    await assert.rejects(writeJsonAtomic(path, JSON.stringify({ v: 1 })));
+    assert.deepEqual(await readdir(dir), ["store.json"], "no temp file is left behind");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("removeStaleTempFilesIn removes every store's old atomic-write temp file in one folder, nothing else", async () => {
+  const dir = await tmpDir();
+  try {
+    const mk = async (name, ageMs) => {
+      const f = join(dir, name);
+      await writeFile(f, "partial");
+      const t = new Date(Date.now() - ageMs);
+      await utimes(f, t, t);
+    };
+    await mk("devices.json.tmp-2745720-1796723873566-rg", 3600_000);
+    await mk("usage-history.json.tmp-3762170-1797256709566-34", 3600_000);
+    await mk("devices.json.tmp-1-1-a", 60_000); // a write that may still be in flight
+    await mk("devices.json", 3600_000);
+    await mk("config.json.bak-pre-cachettl-20261216", 3600_000);
+    await mk("notes.tmp-draft", 3600_000); // not this module's naming
+    await mkdir(join(dir, "sub"));
+    await mk("sub/x.json.tmp-1-2-b", 3600_000); // only the folder itself is swept
+    assert.equal(await removeStaleTempFilesIn(dir), 2);
+    assert.deepEqual((await readdir(dir)).sort(), ["config.json.bak-pre-cachettl-20261216", "devices.json", "devices.json.tmp-1-1-a", "notes.tmp-draft", "sub"]);
+    assert.deepEqual(await readdir(join(dir, "sub")), ["x.json.tmp-1-2-b"]);
+    assert.equal(await removeStaleTempFilesIn(join(dir, "nowhere")), 0, "no such folder: nothing to remove");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- the one-time backup before a store is first rewritten destructively ----
