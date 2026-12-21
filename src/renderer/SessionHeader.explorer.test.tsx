@@ -36,8 +36,8 @@ const labels = () => [...h!.container.querySelectorAll("button")].map((b) => b.g
 // The header no longer carries an Explorer toggle or an Artifacts toggle: the project's File explorer and Artifacts tabs are
 // the way in (⌘E and a path link in the transcript still open the side Explorer).
 describe("SessionHeader — no Explorer or Artifacts toggle", () => {
-  it("a chat session's header has neither icon", () => {
-    h = mountSessionHeader({ sessionId: "ses_a" });
+  it("a chat session's header has neither icon, even when a host still hands it the old toggle props", () => {
+    h = mountSessionHeader({ sessionId: "ses_a", artifactsOpen: false, onToggleArtifacts: () => {} } as never);
     expect(h.container.querySelector(".manta-explorer-toggle")).toBeNull();
     expect(labels()).not.toContain("Show file explorer");
     expect(labels()).not.toContain("Hide file explorer");
