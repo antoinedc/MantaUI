@@ -232,6 +232,15 @@ export function useShownRightPanel(sessionId: string | null): RightPanel {
   return useSyncExternalStore(subscribe, () => shownRightPanel(sessionId));
 }
 
+/** Whether this session's Explorer is open and fills the content: the state of a project's File explorer tab. False for no session. */
+export function useExplorerFillsContent(sessionId: string | null): boolean {
+  return useSyncExternalStore(subscribe, () => {
+    if (!sessionId) return false;
+    const s = loadSession(sessionId);
+    return s.layout.open && isEffectivelyExpanded(s);
+  });
+}
+
 /** The Explorer fills the content (user choice, or the window is too narrow). */
 export function isEffectivelyExpanded(s: ExplorerSession): boolean {
   return s.expanded || s.narrow;
