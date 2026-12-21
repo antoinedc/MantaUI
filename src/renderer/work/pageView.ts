@@ -72,9 +72,9 @@ export function toLine(target: ArtifactFeedbackTarget, projectName: string): str
   return target.number != null ? `${who} · task #${target.number}` : who;
 }
 
-/** The line under the box after a send: "Sent to @product-designer · task #212." plus what the box did with it. */
-export function sentLine(target: ArtifactFeedbackTarget, projectName: string, sent: Pick<ArtifactFeedbackSent, "delivery"> | null): string {
-  const base = `Sent to ${toLine(target, projectName)}`;
+/** The line under the box after a send: "Sent to @product-designer · task #212 with 3 pinned notes." plus what the box did with it. */
+export function sentLine(target: ArtifactFeedbackTarget, projectName: string, sent: Pick<ArtifactFeedbackSent, "delivery"> | null, pinned = 0): string {
+  const base = `Sent to ${toLine(target, projectName)}${pinned > 0 ? ` with ${pinned} pinned note${pinned === 1 ? "" : "s"}` : ""}`;
   if (!sent) return `${base}.`;
   if (sent.delivery === "continue") return `${base}. It started a new round.`;
   if (sent.delivery === "continue-pending") return `${base}. It will start a new round when the task's current step ends.`;
@@ -82,10 +82,11 @@ export function sentLine(target: ArtifactFeedbackTarget, projectName: string, se
 }
 
 /**
- * The note as the agent reads it. It names the page, the version the person was looking at and the artifact, so the agent can deliver the next version under the same title; it is the person's own words
- * under that one line (the whole-page note; marked spots and pins are a later step).
+ * The note as the agent reads it. It names the page, the version the person was looking at and the artifact, so the agent can deliver the next version under the same title; then the person's own words about the
+ * whole page (when there are any) and the pinned notes (`pageNotesView.notesBlock`, when there are any): ONE message for the whole bundle.
  */
-export function feedbackMessage(o: { title: string; shown: number; latest: number; artifactId: string; text: string }): string {
+export function feedbackMessage(o: { title: string; shown: number; latest: number; artifactId: string; text: string; notes?: string }): string {
   const which = o.shown === o.latest ? versionLabel(o.shown) : `${versionLabel(o.shown)}, the latest is ${versionLabel(o.latest)}`;
-  return `Feedback on the page "${o.title}" (${which}, artifact ${o.artifactId}). Deliver the next version with the same title.\n\n${o.text.trim()}`;
+  const head = `Feedback on the page "${o.title}" (${which}, artifact ${o.artifactId}). Deliver the next version with the same title.`;
+  return [head, o.text.trim(), o.notes].filter((part) => part).join("\n\n");
 }

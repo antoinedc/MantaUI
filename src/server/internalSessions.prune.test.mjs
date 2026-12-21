@@ -7,6 +7,7 @@ import "./testStateGuard.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createInternalSessions } from "./internalSessions.mjs";
+import { readSession, _setOcTransport } from "./opencode.mjs";
 
 const HOUR = 3_600_000;
 
@@ -210,4 +211,29 @@ test("a backlog-sized pass (8,000 ids, 8,000 bookkeeping entries) does no repeat
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   assert.ok(bigSearches < 20, `${bigSearches} linear searches over the id list in one pass`);
   assert.ok(ms < 1000, `a pass took ${ms.toFixed(0)} ms`);
+});
+
+// #168: three test-fixture ids sat in the live list. Opencode answers 400 for an id that does not start with "ses", which read as
+// "unknown", so the pruner re-asked forever. The real read path now answers "missing" without a request, so the normal rule
+// (two sightings at least the grace apart) lets the box forget them.
+test("ids opencode would refuse as malformed are forgotten after two passes ≥ grace apart, with no request sent for them", async () => {
+  const mem = memoryStore();
+  const c = clock();
+  mem.payload = { v: 1, ids: ["internal-error", "partial-error", "partial-complete", "ses_real"] };
+  const inst = createInternalSessions({ store: mem.store, now: c.now });
+  const requested = [];
+  _setOcTransport(async (url) => {
+    requested.push(new URL(String(url)).pathname);
+    return new Response(JSON.stringify({ data: { id: "ses_real", directory: "/w", title: "t", time: { created: 1, updated: 1 } } }), { status: 200, headers: { "content-type": "application/json" } });
+  });
+  try {
+    const exists = async (sid) => (await readSession(sid)).state;
+    await inst.pruneOnce({ exists, graceMs: 6 * HOUR, batch: 50 });
+    c.advance(7 * HOUR);
+    await inst.pruneOnce({ exists, graceMs: 6 * HOUR, batch: 50 });
+  } finally {
+    _setOcTransport(null);
+  }
+  assert.deepEqual(mem.payload.ids, ["ses_real"]);
+  assert.ok(requested.length > 0 && requested.every((p) => p.endsWith("/ses_real")), `requests: ${requested.join(", ")}`);
 });

@@ -316,6 +316,10 @@ and add a test there. `vitest.config.ts` excludes `src/server/**`.
 only — no live tmux or opencode. Add tests for any new pure-parseable logic
 in the server modules.
 
+Run a single server test file with `npm run test:file -- <path>`, never a bare
+`node --test` / `node x.test.mjs`: a test process without the sandbox now refuses
+to resolve the state folder (`stateHome()` throws, `src/shared/paths.mjs`).
+
 **THE SUITE RUNS ON A LIVE BOX — its state dirs are sandboxed, keep them that
 way.** The tests execute as the same user, on the same machine, as a running
 box, and this repo's CI runner IS the maintainer's dev box. Every server module

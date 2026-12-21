@@ -119,6 +119,8 @@ const api = {
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC.openExternal, url),
   // A link a page offered: the main process opens it only if it saw a real click on that link (windowSecurity.ts); `{ opened: false }` is a refusal.
   openPageLink: (url: string): Promise<{ opened: boolean }> => ipcRenderer.invoke(IPC.pageOpenLink, url),
+  // Comment mode of the open page panel is on or off: while it is on the main process refuses every link a page asks to open (windowSecurity.ts). Rejects when the main process doesn't take it.
+  setPageCommentMode: (on: boolean): Promise<void> => ipcRenderer.invoke(IPC.pageCommentMode, on),
 
   revealInFolder: (localPath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.revealInFolder, localPath),

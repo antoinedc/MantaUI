@@ -375,6 +375,20 @@ test("readSession: 200 found (mapped), 404 missing, anything else unknown", asyn
   assert.equal((await readSession("")).state, "missing");
 });
 
+test("readSession: an id that cannot be an opencode session (no `ses` prefix) is missing with no request; a ses_<uuid> id is still asked", async () => {
+  await withV2({}, async (calls) => {
+    for (const id of ["internal-error", "partial-complete", "7c9e6679-7425-40de-944b-e07fc1f90ae7", 42, null]) {
+      assert.equal((await readSession(id)).state, "missing", String(id));
+    }
+    assert.equal(calls.length, 0, "no request for an id opencode would refuse as malformed");
+  });
+  const id = "ses_7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const calls = await withV2({ [`GET /api/session/${id}`]: () => new Response("x", { status: 404 }) }, async () => {
+    assert.equal((await readSession(id)).state, "missing");
+  });
+  assert.equal(calls.length, 1);
+});
+
 test("sessionExists: direct lookup — 200 alive, 404 gone, 5xx/network assume alive; empty id → false with no request", async () => {
   await withV2({ "GET /api/session/ses_a": { data: SESSION() } }, async () => assert.equal(await sessionExists("ses_a"), true));
   await withV2({ "GET /api/session/ses_a": () => new Response("x", { status: 404 }) }, async () => assert.equal(await sessionExists("ses_a"), false));
