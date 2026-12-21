@@ -58,6 +58,9 @@ test("A9.1 the Ready lists read the partial index, the chip counts the narrow on
     assert.match(planOf(fx, STATEMENTS.bySourceKey).join(" | "), /SEARCH artifact USING INDEX sqlite_autoindex_artifact_\d \(source_key=\?\)/);
     assert.match(planOf(fx, STATEMENTS.newerVersion).join(" | "), /artifact_version/);
     assert.match(planOf(fx, STATEMENTS.projectSlugs).join(" | "), /SEARCH artifact USING COVERING INDEX/);
+    // a routine run's pages: the project's time range, no scan and no sort
+    assert.match(planOf(fx, STATEMENTS.pagesOfRun).join(" | "), /SEARCH artifact USING INDEX artifact_project \(project_slug=\? AND created_at>\? AND created_at<\?\)/);
+    assert.doesNotMatch(planOf(fx, STATEMENTS.pagesOfRun).join(" | "), /TEMP B-TREE/);
     // the PR catch-up's "which runs already have a PR artifact": one time range of artifact_time, newest first, no sort
     assert.match(planOf(fx, STATEMENTS.jobsOfSourceSince).join(" | "), /SEARCH artifact USING INDEX artifact_time \(created_at>\?\)/);
     assert.doesNotMatch(planOf(fx, STATEMENTS.jobsOfSourceSince).join(" | "), /TEMP B-TREE/);

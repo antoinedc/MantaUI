@@ -845,6 +845,7 @@ const { stop: stopSchedulePoller } = startSchedulePoller(
 // set once the artifact record and the request store exist (work modes S2): a routine run's report as an artifact, and whether a failed run was picked up
 let routineReportSink = null;
 let routineReadSink = null;
+let routinePagesSink = null;
 let routineFailuresSink = null;
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
@@ -906,6 +907,11 @@ const routinesEngine = createRoutinesEngine({
   onRunsRead: (runs) => {
     if (!routineReadSink) throw new Error("the artifact record isn't ready yet");
     return routineReadSink(runs);
+  },
+  // HTML artifacts step 2: the pages a run delivered while it ran (the report page draws them in its card)
+  pagesOfRun: (a) => {
+    if (!routinePagesSink) throw new Error("the artifact record isn't ready yet");
+    return routinePagesSink(a);
   },
   failurePickedUp: (run) => {
     if (!routineFailuresSink) throw new Error("the work store isn't ready yet");
@@ -3428,6 +3434,8 @@ const artifactWork = createArtifactWork({
   onArtifactChange: (project) => workVersions.touch([project]), // Ready counts are part of the status reads
   // opening a routine run's report artifact reads that run (work modes P8: the Schedules page and the run's unread mark agree)
   onArtifactSeen: readRunOnSeen((ids) => routinesEngine.markRead(ids)),
+  // a page a routine run delivers is part of that run's report: it is not a second Ready item (work/deliver.mjs)
+  isRoutineRun: (sessionID) => routinesEngine.isRunSession(sessionID),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
   // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
   onArtifactRecorded: (recorded) => {
@@ -3470,6 +3478,7 @@ startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artif
 pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
 routineReportSink = (a) => artifactWork.routineReports.deliver(a);
 routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
+routinePagesSink = (a) => artifactWork.book.pagesOfRun(a);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),

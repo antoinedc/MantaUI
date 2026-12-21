@@ -100,10 +100,11 @@ async function fileInside(folder, path) {
  *   sessionFolder: (sessionID: string) => Promise<string|null>, pushFile: (path: string, sessionID: string, o?: object) => Promise<any>,
  *   writeBody: (id: string, text: string) => Promise<void>, removeBody: (id: string) => Promise<void>,
  *   writePage: (pageId: string, html: Buffer) => Promise<void>, removePage: (pageId: string) => Promise<void>,
- *   readSource?: typeof readConfinedFile (a page's file, confined to the folder; a test swaps the path while it runs), now?: () => number }} deps
+ *   readSource?: typeof readConfinedFile (a page's file, confined to the folder; a test swaps the path while it runs), now?: () => number,
+ *   isRoutineRun?: (sessionID: string) => Promise<boolean> (a page delivered by a routine run's own session is part of that run's report: not a second Ready item) }} deps
  * @returns {(body: object) => Promise<{ status: number, body: object }>}
  */
-export function createDeliver({ book, recorder, listMessages, sessionFolder, pushFile, writeBody, removeBody, writePage, removePage, readSource = readConfinedFile, now = Date.now }) {
+export function createDeliver({ book, recorder, listMessages, sessionFolder, pushFile, writeBody, removeBody, writePage, removePage, readSource = readConfinedFile, isRoutineRun = async () => false, now = Date.now }) {
   async function verify(ids, args) {
     try {
       await verifyRequestCall((sid, opts) => listMessages(sid, opts).then(withoutPathAlias), "deliver", { ...ids, ...args });
@@ -158,6 +159,8 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
 
       const id = `art_${randomUUID()}`;
       let payload, size = null, preview = null, expiresAt = null, wroteBody = false, pageId = null;
+      // a page a routine run delivers is drawn in that run's report (the run's own page); the routine's ONE Ready item stays its report, so the page is not "for you" as well
+      const forUser = who.forUser && !(spec.kind === "page" && await isRoutineRun(sessionID));
       if (spec.kind === "text" || spec.kind === "report") {
         size = Buffer.byteLength(spec.body, "utf8");
         preview = spec.body.replace(/\s+/g, " ").trim().slice(0, PREVIEW_CHARS);
@@ -195,7 +198,7 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
           id, sourceKey: `deliver:${sessionID}:${messageID}:${callID}`, versionKey: `deliver:${who.scope}:${spec.kind === "page" ? "page:" : ""}${normaliseTitle(spec.title)}`, // (a page's versions are pages: the picker lists them)
           project: who.project, itemId: who.itemId, requestId: who.requestId, jobId: who.jobId, sessionId: sessionID,
           kind: spec.kind, source: "deliver", title: spec.title, preview, payload, size,
-          agent: who.agent, agentName: who.agentName, model: who.model, forUser: who.forUser, createdAt: now(), expiresAt,
+          agent: who.agent, agentName: who.agentName, model: who.model, forUser, createdAt: now(), expiresAt,
         });
       } catch (e) {
         await discard();
