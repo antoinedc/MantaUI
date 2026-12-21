@@ -271,6 +271,20 @@ export function createCurator(kc) {
     }
   };
 
+  const commitPage = (tx, d, { rel, content, current, batchId, touched }) =>
+    wrapCommit(async () => {
+      const c = await tx.commit({
+        path: rel,
+        content,
+        message: describeDecision(d, { created: current === null }),
+        body: `${d.reason}\n\nRefs: ${d.evidence.map((e) => e.ref).join(" ")}`,
+        trailers: { "Manta-Decision": d.id, "Manta-Batch": batchId },
+      });
+      if (!c.changed) return { status: "dropped", reason: "The page already says this." };
+      touched.set(rel, c.sha);
+      return { status: "applied", sha: c.sha, rel, created: current === null };
+    });
+
   async function applyPage(tx, d, vctx, batchId, touched) {
     const rel = d.target.path;
     const current = await tx.read(rel);
@@ -294,18 +308,7 @@ export function createCurator(kc) {
     const b = checkBudgets(rel, built.source);
     if (!b.ok) return { status: "skipped", reason: b.reason };
     if (built.source === current) return { status: "dropped", reason: "The page already says this." };
-    return wrapCommit(async () => {
-      const c = await tx.commit({
-        path: rel,
-        content: built.source,
-        message: describeDecision(d, { created: current === null }),
-        body: `${d.reason}\n\nRefs: ${d.evidence.map((e) => e.ref).join(" ")}`,
-        trailers: { "Manta-Decision": d.id, "Manta-Batch": batchId },
-      });
-      if (!c.changed) return { status: "dropped", reason: "The page already says this." };
-      touched.set(rel, c.sha);
-      return { status: "applied", sha: c.sha, rel, created: current === null };
-    });
+    return commitPage(tx, d, { rel, content: built.source, current, batchId, touched });
   }
 
   async function applyActionsPage(tx, d, current, rel, batchId, touched) {
@@ -316,18 +319,7 @@ export function createCurator(kc) {
     } else proposed = parseActionsPage(d.content).entries;
     const ins = insertEntries(current, proposed);
     if (ins.added === 0) return { status: "dropped", reason: "Nothing new for the actions page." };
-    return wrapCommit(async () => {
-      const c = await tx.commit({
-        path: rel,
-        content: ins.source,
-        message: describeDecision(d, { created: current === null }),
-        body: `${d.reason}\n\nRefs: ${d.evidence.map((e) => e.ref).join(" ")}`,
-        trailers: { "Manta-Decision": d.id, "Manta-Batch": batchId },
-      });
-      if (!c.changed) return { status: "dropped", reason: "The page already says this." };
-      touched.set(rel, c.sha);
-      return { status: "applied", sha: c.sha, rel, created: current === null };
-    });
+    return commitPage(tx, d, { rel, content: ins.source, current, batchId, touched });
   }
 
   const bulletPathFor = (d, slug, sharing) => (d.type.startsWith("rule.") ? rules.path(slug) : feedsShared(sharing) ? PREFERENCES_PATH : `projects/${slug}/how-the-user-works-here.md`);

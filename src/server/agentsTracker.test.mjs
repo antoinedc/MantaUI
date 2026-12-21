@@ -355,14 +355,20 @@ test("the landed check wants the RECORDED version in the verified default branch
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, { extra: { trackerLandedRecheckMs: 0 } }));
 
+/** A clone of a bare remote in `dir`, one commit on the verified default `main`, checked out on a new `topic` branch. */
+function cloneOnTopic(dir) {
+  const origin = join(dir, "origin.git"), repo = join(dir, "repo");
+  git(dir, "init", "-q", "--bare", "-b", "main", origin);
+  git(dir, "clone", "-q", origin, repo);
+  commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
+  git(repo, "checkout", "-qb", "topic");
+  return repo;
+}
+
 test("the remote's default branch is the one that counts when there is a remote", () => run(async (f) => {
   const dir = mkdtempSync(join(tmpdir(), "tracker-landed-remote-"));
   try {
-    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
-    git(dir, "init", "-q", "--bare", "-b", "main", origin);
-    git(dir, "clone", "-q", origin, repo);
-    commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
-    git(repo, "checkout", "-qb", "topic");
+    const repo = cloneOnTopic(dir);
     const tip = commit(repo, "t.txt", "t\n", "topic work");
     // local main has it, the remote's main does not: not landed where it counts
     git(repo, "checkout", "-q", "main"); git(repo, "merge", "-q", "--ff-only", "topic");
@@ -439,11 +445,7 @@ async function gitSpawnsDuring(fn) {
 test("a commit found not landed is asked about once per default-branch TIP: the same tip costs one git call, a moved tip a full check, and landing on the new tip ships it", () => run(async (f) => {
   const dir = mkdtempSync(join(tmpdir(), "tracker-landed-tip-"));
   try {
-    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
-    git(dir, "init", "-q", "--bare", "-b", "main", origin);
-    git(dir, "clone", "-q", origin, repo);
-    commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
-    git(repo, "checkout", "-qb", "topic");
+    const repo = cloneOnTopic(dir);
     const work = commit(repo, "t.txt", "t\n", "topic work");
     const other = commit(repo, "u.txt", "u\n", "more topic work");
     git(repo, "checkout", "-q", "main");
@@ -494,11 +496,7 @@ test("an answer git didn't give (too slow) is never kept: it is neither 'landed'
 test("the branch tips string comes from one git call and changes with each of the four tips a branch verdict depends on", async () => {
   const dir = mkdtempSync(join(tmpdir(), "branch-tips-"));
   try {
-    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
-    git(dir, "init", "-q", "--bare", "-b", "main", origin);
-    git(dir, "clone", "-q", origin, repo);
-    commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
-    git(repo, "checkout", "-qb", "topic");
+    const repo = cloneOnTopic(dir);
     commit(repo, "t.txt", "t\n", "topic work");
     const tips = () => defaultBranchTips({ directory: repo, branch: "topic" });
     let before;
