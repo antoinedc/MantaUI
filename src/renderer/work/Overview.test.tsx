@@ -499,6 +499,11 @@ describe("Overview", () => {
       await press(qa("button").find((b) => /^Show all/.test(b.textContent ?? ""))!);
       await h!.flush();
     };
+    const openPanelWith = async (failure: WorkItem["failure"]) => {
+      await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure })) });
+      await press(rows("now")[0].querySelector("button")!);
+      await h!.flush();
+    };
     const buttonsOf = (row: HTMLElement) => [...row.querySelectorAll<HTMLButtonElement>(".wm-fail-btns button")].map((b) => b.textContent);
 
     it("a failed row whose failure stands shows its reason and the actions the box offers; one that doesn't stand, or any other row, shows none", async () => {
@@ -536,18 +541,12 @@ describe("Overview", () => {
     });
 
     it("the task panel offers Resume first for a handed-over task whose job can be picked up", async () => {
-      const failure: WorkItem["failure"] = { actions: ["resume", "run-again", "drop"], endReason: "the run was cut off — opencode stopped before it finished", at: ago(30) };
-      await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure })) });
-      await press(rows("now")[0].querySelector("button")!);
-      await h!.flush();
+      await openPanelWith({ actions: ["resume", "run-again", "drop"], endReason: "the run was cut off — opencode stopped before it finished", at: ago(30) });
       expect(buttonsOf(panel())).toEqual(["Resume", "Run again", "Drop"]);
     });
 
     it("the task panel says why and offers the same actions; a task with no standing failure has none", async () => {
-      const failure: WorkItem["failure"] = { actions: ["run-again", "drop"], endReason: "time-limit", durationMs: 4 * 3_600_000, at: ago(30) };
-      await open({ workItem: () => Promise.resolve(itemData({ header: { pill: "next" }, now: null, failure })) });
-      await press(rows("now")[0].querySelector("button")!);
-      await h!.flush();
+      await openPanelWith({ actions: ["run-again", "drop"], endReason: "time-limit", durationMs: 4 * 3_600_000, at: ago(30) });
       expect(panel().querySelector("[data-testid=wm-panel-failure] .wm-panel-fail-line")!.textContent).toBe("Ran out of time after 4 h");
       expect(buttonsOf(panel())).toEqual(["Run again", "Drop"]);
       act(() => panel().close());
