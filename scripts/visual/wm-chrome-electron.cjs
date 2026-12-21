@@ -1433,7 +1433,7 @@ async function jumpBehindComposer(scheme) {
   await ctx.js(`(() => { window.api.opencodeSearchMessages = async (args) => ({ supported: true, truncated: false, groups: [{ sessionId: args.primarySessionId, isCurrent: true, workspace: null, name: null, label: "This conversation", hits: [{ sessionId: args.primarySessionId, messageId: "wg_u3", role: "user", pre: "", match: "round 4", post: ": show the reader's retry code, the weekly table and the chart", timeCreated: null }] }] }); })()`);
   // a composer taller than half the viewport
   for (let n = 0; n < 40; n++) {
-    const h = await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); document.execCommand("insertText", false, "a line of a long message\n"); return document.querySelector(".wm-chat-dock").getBoundingClientRect().height; })()`);
+    const h = await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); document.execCommand("insertText", false, "a line of a long message\\n"); return document.querySelector(".wm-chat-dock").getBoundingClientRect().height; })()`);
     await sleep(60);
     if (h > 290) break;
   }
