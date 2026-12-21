@@ -125,6 +125,14 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
   };
 }
 
+/** Agent files in the fixture's agents folder: `[[slug, name], …]`. */
+const addAgents = async (f, agents) => {
+  for (const [slug, name] of agents) {
+    await mkdir(join(f.root, slug));
+    await writeFile(join(f.root, slug, "agent.md"), `---\nname: ${name}\ndescription: d.\nisolation: none\n---\n${name}.\n`);
+  }
+};
+
 let n = 0;
 const change = (over = {}) => ({
   id: `ach_${++n}`,
@@ -1479,10 +1487,7 @@ test("profile research (Research tab): each entry lists its public sources — a
       }),
       entry({ id: "rl_2", topic: "No findings sent", findings: undefined }),
     ];
-    for (const [slug, name] of [["scout", "Scout"], ["ops", "Ops"]]) {
-      await mkdir(join(f.root, slug));
-      await writeFile(join(f.root, slug, "agent.md"), `---\nname: ${name}\ndescription: d.\nisolation: none\n---\n${name}.\n`);
-    }
+    await addAgents(f, [["scout", "Scout"], ["ops", "Ops"]]);
     await f.putChanges([
       change({ id: "d1", slug: "dev", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }, { id: "rl_2", topic: "No findings sent" }] }),
       change({ id: "s1", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
@@ -1513,10 +1518,7 @@ test("entryUsers (a report's Research library block): the agents whose applied c
   const f = await fixture();
   try {
     await f.engine.init();
-    for (const [slug, name] of [["scout", "Scout"], ["ops", "Ops"], ["seo", "Seo"]]) {
-      await mkdir(join(f.root, slug));
-      await writeFile(join(f.root, slug, "agent.md"), `---\nname: ${name}\ndescription: d.\nisolation: none\n---\n${name}.\n`);
-    }
+    await addAgents(f, [["scout", "Scout"], ["ops", "Ops"], ["seo", "Seo"]]);
     await f.putChanges([
       change({ id: "d1", slug: "dev", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }), // the saver's own change
       change({ id: "s1", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
