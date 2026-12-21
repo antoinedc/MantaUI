@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, pruneChangeRecords, fleetRecap, refreshDay, AgentError, CHANGE_KEEP_MS, CHANGE_MAX, AGENT_CHANGE_OFF, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
+import { researchBlock } from "./work/researchLink.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const DAY = 24 * 60 * 60 * 1000;
@@ -1531,6 +1532,25 @@ test("entryUsers (a report's Research library block): the agents whose applied c
     assert.deepEqual(await f.engine.entryUsers({ id: "rl_1", exceptSlug: "dev" }), ["Ops", "Scout"], "once each, sorted; not the saver, not another entry of the same topic, not a deleted agent");
     assert.deepEqual(await f.engine.entryUsers({ id: "rl_9", exceptSlug: null }), [], "a discarded change is not a use");
     assert.deepEqual(await f.engine.entryUsers({ id: "", exceptSlug: null }), []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("entryUsers on a history that can't be read: it throws (never 'nobody uses it'), and the report's block then says it couldn't tell (usedByError) with the entry still shown", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const entry = { id: "rl_1", topic: "Pricing pages", scope: "global", status: "fresh", thin: false, ageDays: 1, checkedAt: "2026-12-20", checkedBy: "dev", sourceCount: 3, findings: [] };
+    const block = () => researchBlock({ id: "rl_1", topic: "Pricing pages", sourceCount: 3 }, { entryById: async () => entry, usersOf: (a) => f.engine.entryUsers(a), warn: () => {} });
+    // no history file at all is an empty history: nobody uses it
+    assert.deepEqual((await block()).usedBy, []);
+    for (const bad of ["{ not json", JSON.stringify({ version: 2, changes: "nope" })]) {
+      await writeFile(join(f.root, ".changes.json"), bad);
+      await assert.rejects(() => f.engine.entryUsers({ id: "rl_1", exceptSlug: "dev" }));
+      const out = await block();
+      assert.deepEqual([out.state, out.usedBy, out.usedByError, out.topic], ["ok", [], true, "Pricing pages"]);
+    }
   } finally {
     await f.cleanup();
   }

@@ -8053,12 +8053,12 @@ export function createAgentsEngine({
    */
   async function entryUsers({ id, exceptSlug = null }) {
     if (typeof id !== "string" || !id) return [];
+    // a strict read: an unreadable or malformed history THROWS, so the block says it couldn't tell, never "nobody uses it"
+    const resting = (await readChanges({ strict: true })).filter((r) => r.state === "applied" && r.slug && r.slug !== exceptSlug && basisItems(r).some((b) => b.id === id));
+    if (resting.length === 0) return [];
     const names = new Map((await scan()).entries.map((e) => [e.slug, e.info.name || e.slug]));
     const users = new Set();
-    for (const r of await readChanges()) {
-      if (r.state !== "applied" || !r.slug || r.slug === exceptSlug || !names.has(r.slug)) continue;
-      if (basisItems(r).some((b) => b.id === id)) users.add(names.get(r.slug));
-    }
+    for (const r of resting) if (names.has(r.slug)) users.add(names.get(r.slug));
     return [...users].sort((a, b) => a.localeCompare(b));
   }
 
