@@ -281,6 +281,7 @@ import {
   createMediaSweep,
 } from "./media.mjs";
 import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict } from "./secrets.mjs";
+import { createExaKeySync, wireExaKeySync } from "./exaKeySync.mjs";
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
@@ -1290,6 +1291,19 @@ const { stop: stopSeatRetrySweep } = startPoller(() => seatRetryWatch.sweep(), {
   label: "seat-retry-sweep",
   immediate: false,
   skip: backoffWhileOcQueued("seat-retry-sweep"),
+});
+
+// Websearch quota (#211): a shared `EXA_API_KEY` secret becomes OpenCode's `exa` integration key (lifts the keyless per-IP
+// cap), checked once after boot and on every secrets change. No such secret: OpenCode is never called.
+// eslint-disable-next-line no-unused-vars
+const stopExaKeySync = wireExaKeySync({
+  sync: createExaKeySync({
+    loadSecrets: loadSecretsStrict,
+    readKey: oc.readProviderApiKey,
+    setKey: oc.setProviderApiKey,
+    removeAuth: oc.removeProviderAuth,
+  }),
+  subscribe: (fn) => bus.subscribe(fn),
 });
 
 // Provider health (W4/W5/W8, BET-1536): the TWO health registers — account
