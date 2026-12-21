@@ -64,6 +64,7 @@ test("closeDbWorkers terminates every worker, so no worker keeps its own handle 
     w.postMessage = () => {};
     w.terminate = async () => {
       terminated++;
+      w.emit("exit", 1); // a real worker announces its end, which releases the job it was running
     };
     w.unref = () => {};
     w.ref = () => {};

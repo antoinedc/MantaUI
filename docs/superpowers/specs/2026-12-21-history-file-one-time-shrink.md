@@ -121,7 +121,7 @@ is compacting its conversation history. Try again in a few minutes." And not a g
   original; start opencode; wait until it answers; reopen the readers; delete the old file. A WAL file still present after the stop
   means an unclean stop: skip, start opencode, log.
 - **FR-006 Time budget.** If the rebuild has not finished within **max(10 min, 3 × the time measured for this box size on the copy
-  run)** [the number is set after the measurement in §7], it is abandoned per US-2.
+  run)** [set from the measurement in §7: max(10 min, 3 × in-use bytes ÷ 20 MB/s)], it is abandoned per US-2.
 - **FR-007 What clients see.** While the rebuild runs, a request that needs opencode answers with the sentence in US-5.
   Error body class: **class 1** (reaches the user's screen): a fixed safe sentence, nothing from the underlying error.
 - **FR-008 Survives a restart.** Progress is recorded in a small state file under the box's state directory; after a manta-server
@@ -147,8 +147,11 @@ is compacting its conversation history. Try again in a few minutes." And not a g
   space in use.
 - **Before building (tech check item 5, re-confirmed):** no Manta store keeps rowids of the history file (a rebuild may renumber
   rowids of tables without an integer primary key). The tech check's grep of the server found none.
-- **Measure first (tech check item 6):** run the rebuild on a copy of the dev-box file on a remote VM, after deleting ~half the
-  conversations on that copy to mimic retention; record the time and the peak disk use; that sets FR-006's budget. Not on the box.
+- **Measured (2026-12-21, build step 1):** on a throwaway VM (8 vCPU, 16 GB RAM), with `scripts/opencode-v2/shrink-measure.mjs` on a SYNTHETIC history file (V2 tables, message sizes like a real history, every other conversation
+  deleted): a 21.3 GB file, 49 % free, 10.7 GB in use → `VACUUM INTO` + integrity check + row counts took **89 s** (120 MB/s of live content), peak extra disk 10.7 GB (the new file, 10.69 GB: 0.5 % above the space in use; no temp
+  files); a 1 GB file (in page cache) 3 s (180 MB/s). Deviation from the first draft: the dev-box file itself was NOT copied to a VM (private conversations on an outside host, 14 GB to move); the synthetic file has the same
+  shape. **FR-006 budget:** max(10 min, 3 × in-use bytes ÷ 20 MB/s): the rate is 6× below the measured one because the box's history sits on a network volume that was not measured. A 7 GB rebuild gets 17.5 min. Revisit with
+  the first real run (its time is in the log line).
 - **Tests:** pure decision logic with injected facts (worth it / not; disk enough / not; window; busy; cooldown); the failure paths
   of US-2 each leave the original untouched; a restart at each step ends in a safe state; file work only against the V2 test
   fixture and temporary directories, never the live file. Builds, full test suites and typechecks run on the remote VMs, not on

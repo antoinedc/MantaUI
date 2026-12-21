@@ -28,7 +28,12 @@ export const STOP_WAIT_MS = 60_000;
 export const START_TIMEOUT_MS = 120_000;
 export const BUDGET_FLOOR_MS = 10 * 60_000;
 export const BUDGET_FACTOR = 3;
-/** Bytes of live content the rebuild (VACUUM INTO + integrity check + row counts) gets through per second; set from the measured run (spec §7). */
+/**
+ * Bytes of live content the rebuild (VACUUM INTO + integrity check + row counts) gets through per second, for the time budget. Measured on a throwaway VM
+ * with scripts/opencode-v2/shrink-measure.mjs (synthetic file, 21 GB with half of it free → 10.7 GB in use): 120 MB/s (89 s), 180 MB/s on a 1 GB file
+ * in cache. The box's history sits on a network volume that was not measured, so the budget uses 20 MB/s (6× slower than measured): a 7 GB rebuild
+ * gets 17.5 minutes, and the floor is 10. Revisit with the first real run (its time is in the log line, spec §11).
+ */
 export const REBUILD_BYTES_PER_SECOND = 20_000_000;
 
 /** The one sentence a client sees while the rebuild runs (US-5, FR-007: class 1, a fixed safe literal). */
