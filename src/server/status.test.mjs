@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { chainFake } from "./fixtures/tmuxChainFake.mjs";
 import { parseStatus, countSubagents, collectPanes, terminalTargets, createStatusPublisher, MARK } from "./status.mjs";
 
 // ----------------------------------------------------------------------------
@@ -138,7 +139,7 @@ test("collectPanes preserves target order regardless of capture-pane resolve ord
   // which capture-pane call settles first.
   const delays = { "a:0": 30, "b:1": 10, "c:2": 5 };
 
-  const fakeRun = async (cmd, args) => {
+  const fakeRun = chainFake(async (cmd, args) => {
     if (args[0] === "list-windows") {
       return { stdout: targets.join("\n") + "\n" };
     }
@@ -146,7 +147,7 @@ test("collectPanes preserves target order regardless of capture-pane resolve ord
     const target = args[2];
     await sleep(delays[target]);
     return { stdout: `body-${target}\n` };
-  };
+  });
 
   const stdout = await collectPanes(fakeRun);
   const parsed = parseStatus(stdout);
@@ -169,7 +170,7 @@ test("collectPanes preserves target order regardless of capture-pane resolve ord
 test("collectPanes isolates a per-window capture-pane failure without rejecting the whole call", async () => {
   const targets = ["a:0", "b:1", "c:2"];
 
-  const fakeRun = async (cmd, args) => {
+  const fakeRun = chainFake(async (cmd, args) => {
     if (args[0] === "list-windows") {
       return { stdout: targets.join("\n") + "\n" };
     }
@@ -178,7 +179,7 @@ test("collectPanes isolates a per-window capture-pane failure without rejecting 
       throw new Error("window killed between list and capture");
     }
     return { stdout: `body-${target}\n` };
-  };
+  });
 
   const stdout = await collectPanes(fakeRun);
   const parsed = parseStatus(stdout);
@@ -201,14 +202,14 @@ test("terminalTargets keeps terminal windows and drops chat-mode (stamped) ones"
 
 test("collectPanes never captures a chat-mode window", async () => {
   const captured = [];
-  const fakeRun = async (cmd, args) => {
+  const fakeRun = chainFake(async (cmd, args) => {
     if (args[0] === "list-windows") {
       assert.ok(args.includes("#{session_name}:#{window_index}\t#{@manta-session-id}"));
       return { stdout: "p:1\tses_one\np:2\t\np:3\tses_two\n" };
     }
     captured.push(args[2]);
     return { stdout: "" };
-  };
+  });
   const parsed = parseStatus(await collectPanes(fakeRun));
   assert.deepEqual(captured, ["p:2"]);
   assert.deepEqual(parsed.map((w) => `${w.session}:${w.windowIndex}`), ["p:2"]);
@@ -238,6 +239,86 @@ test("collectPanes returns empty string when list-windows itself fails", async (
     throw new Error("no tmux server running");
   };
   assert.equal(await collectPanes(fakeRun), "");
+});
+
+// ----------------------------------------------------------------------------
+// one fork for all captures (#59): a spawn from the big server process costs ~12 ms of main-thread time
+// ----------------------------------------------------------------------------
+
+// A box with `k` terminal windows (`t<i>:0`, body `body-<i>`) and a few chat windows, answered like tmux does.
+function boxWith(k, { gone = [] } = {}) {
+  const terminals = Array.from({ length: k }, (_, i) => `t${i}:0`);
+  const list = [...terminals.map((t) => `${t}\t`), "chat:1\tses_a", "chat:2\tses_b"].join("\n") + "\n";
+  const body = (t) => `body-${t}\n● Task(x)\n⎿  Running…\n`;
+  return {
+    terminals,
+    body,
+    transport: chainFake(async (cmd, args) => {
+      if (args[0] === "list-windows") return { stdout: list };
+      if (args[0] === "capture-pane") {
+        const t = args[args.indexOf("-t") + 1];
+        if (gone.includes(t)) throw new Error(`tmux exited 1: can't find window: ${t}`);
+        return { stdout: body(t) };
+      }
+      throw new Error(`unexpected tmux command ${args[0]}`);
+    }),
+  };
+}
+
+for (const k of [1, 3, 30]) {
+  test(`a status tick over ${k} terminal windows is two spawns: the list and one capture batch`, async () => {
+    const box = boxWith(k);
+    const stdout = await collectPanes(box.transport);
+    assert.equal(box.transport.spawns.length, 2);
+    assert.deepEqual(parseStatus(stdout).map((w) => w.session), box.terminals.map((t) => t.split(":")[0]));
+  });
+}
+
+test("a status tick over no terminal window is one spawn", async () => {
+  const box = boxWith(0);
+  assert.equal(await collectPanes(box.transport), "");
+  assert.equal(box.transport.spawns.length, 1);
+});
+
+test("the batch gives the same text as capturing the windows one by one, byte for byte", async () => {
+  const batched = boxWith(3);
+  const oneByOne = boxWith(3);
+  // a transport that refuses any chain, so every capture is its own process
+  const refuseChains = async (cmd, args) => {
+    if (args.includes(";")) throw new Error("chains refused");
+    return oneByOne.transport(cmd, args);
+  };
+  const a = await collectPanes(batched.transport);
+  const b = await collectPanes(refuseChains);
+  assert.equal(a, b);
+  assert.ok(a.includes(`${MARK}t1:0${MARK}\nbody-t1:0\n`));
+});
+
+test("a window that closes between the list and the capture: the batch aborts and the windows are captured one by one", async () => {
+  const box = boxWith(3, { gone: ["t1:0"] });
+  const stdout = await collectPanes(box.transport);
+  const parsed = parseStatus(stdout);
+  assert.deepEqual(parsed.map((w) => w.session), ["t0", "t1", "t2"]);
+  assert.deepEqual(parsed.map((w) => w.subagents), [1, 0, 1], "the vanished window has an empty body, as before");
+  assert.equal(stdout, `\n${MARK}t0:0${MARK}\n${box.body("t0:0")}\n${MARK}t1:0${MARK}\n\n${MARK}t2:0${MARK}\n${box.body("t2:0")}`);
+  assert.equal(box.transport.spawns.length, 1 + 1 + 3, "list, the aborted batch, then one capture per window");
+});
+
+test("a capture whose answers cannot be told apart is a fault, not an empty status", async () => {
+  const transport = async (cmd, args) => {
+    if (args[0] === "list-windows") return { stdout: "a:0\t\nb:1\t\n" };
+    return { stdout: "no separators here\n" };
+  };
+  await assert.rejects(collectPanes(transport), /one capture per window/);
+});
+
+test("a window whose screen shows the splitter text cannot cut another window's capture", async () => {
+  const transport = chainFake(async (cmd, args) => {
+    if (args[0] === "list-windows") return { stdout: "a:0\t\nb:1\t\n" };
+    return { stdout: args[args.indexOf("-t") + 1] === "a:0" ? "__MANTA_CAPTURE_END__ ### @@\n" : "● Task(x)\n⎿  Running…\n" };
+  });
+  const parsed = parseStatus(await collectPanes(transport));
+  assert.deepEqual(parsed.map((w) => w.subagents), [0, 1]);
 });
 
 test("createStatusPublisher publishes only changed batches and replays the last one as a snapshot", () => {
