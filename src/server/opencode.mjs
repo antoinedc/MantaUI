@@ -2221,8 +2221,53 @@ async function findForm(requestId, sessionId) {
  * @param {{ requestId: string, answers: string[][], sessionId?: string }} opts
  */
 export async function replyQuestion({ requestId, answers, sessionId }) {
-  const { form, sessionId: sid } = await findForm(requestId, sessionId);
-  await ocCall("replyQuestion", (c, o) => c.session.form.reply({ sessionID: sid, formID: requestId, answer: formAnswerFromAnswers(form, answers) }, o), { ignoreBody: true });
+  let found;
+  try {
+    found = await findForm(requestId, sessionId);
+  } catch (e) {
+    // the form is gone (404 on its read, or absent from the list): it may be the same answer arriving twice
+    if ((e?.status === 404 || /no pending question/.test(String(e?.message))) && (await timelineHoldsAnswer(sessionId, answers))) return;
+    throw e;
+  }
+  const { form, sessionId: sid } = found;
+  try {
+    await ocCall("replyQuestion", (c, o) => c.session.form.reply({ sessionID: sid, formID: requestId, answer: formAnswerFromAnswers(form, answers) }, o), { ignoreBody: true });
+  } catch (e) {
+    // opencode says the form is already settled (409): the same answer again is no error
+    if (e?.status === 409 && (await timelineHoldsAnswer(sid, answers))) return;
+    throw e;
+  }
+}
+
+/** The labels of one question's answer as the form answer holds them (a typed clarification rides along joined with ", "). */
+const answerText = (a) => (Array.isArray(a) ? a.map(String).join(", ") : String(a ?? ""));
+
+/**
+ * Does the session's timeline show its NEWEST `question` tool call answered with exactly these answers? That is how a repeated reply of a
+ * form whose first reply landed is told from one for a form that was never answered: the box's in-memory reply memory (replyOnce.mjs)
+ * is gone after a restart, the timeline is not. Only the newest question call counts (an older identical answer proves nothing about this form).
+ * A timeline that can't be read answers false: the caller then throws the error it had.
+ * @param {string | undefined} sessionId
+ * @param {string[][]} answers
+ */
+async function timelineHoldsAnswer(sessionId, answers) {
+  if (!sessionId || !Array.isArray(answers)) return false;
+  let timeline;
+  try {
+    timeline = await readTimeline(sessionId, { limit: 40 });
+  } catch {
+    return false;
+  }
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const content = timeline[i]?.type === "assistant" && Array.isArray(timeline[i].content) ? timeline[i].content : [];
+    for (let j = content.length - 1; j >= 0; j--) {
+      const part = content[j];
+      if (part?.type !== "tool" || part.name !== "question") continue;
+      const held = part.state?.status === "completed" ? part.state.metadata?.answers : null;
+      return Array.isArray(held) && held.length === answers.length && held.every((a, k) => answerText(a) === answerText(answers[k]));
+    }
+  }
+  return false;
 }
 
 /** Reject (dismiss) a question without answering.

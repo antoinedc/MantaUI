@@ -1963,6 +1963,71 @@ test("replyQuestion without a session finds the form in the global list; rejectQ
   });
 });
 
+// A form that was already answered (the first reply landed, its response was lost, the box restarted so the in-memory reply memory is gone): the
+// same answer again is a success when the session's timeline shows the question answered that way — send-responsiveness spec §4.2.
+const QUESTION_CALL = (id, answers, status = "completed") => ({
+  type: "tool",
+  id,
+  name: "question",
+  executed: false,
+  state: status === "completed" ? { status, input: { questions: [] }, content: [], metadata: { answers } } : { status, input: { questions: [] } },
+});
+const SENT_TIMELINE = (...assistants) => ({ "GET /api/session/ses_a/message": { data: [IDLE("msg_9"), ...assistants.reverse(), U("msg_1", "ask")], cursor: { next: null } } });
+
+test("replyQuestion: the form is gone and the timeline shows it answered with the same answer → success, no second reply", async () => {
+  const calls = await withV2(
+    { "GET /api/session/ses_a/form/frm_1": () => new Response("gone", { status: 404 }), ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Red"], ["S", "L"]])])) },
+    async () => {
+      await replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers: [["Red"], ["S", "L"]] });
+    },
+  );
+  assert.equal(only(calls, "POST", "/api/session/ses_a/form/frm_1/reply").length, 0);
+});
+
+test("replyQuestion: a typed clarification next to a picked option reads as the same answer the timeline holds (labels joined as the form answer joins them)", async () => {
+  await withV2(
+    { "GET /api/session/ses_a/form/frm_1": () => new Response("gone", { status: 404 }), ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Red, but darker"], []])])) },
+    async () => {
+      await replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers: [["Red", "but darker"], []] });
+    },
+  );
+});
+
+test("replyQuestion: a reply opencode refuses as already settled (409) is a success when the timeline shows the same answer", async () => {
+  await withV2(
+    { "GET /api/session/ses_a/form/frm_1": { data: FORM("frm_1") }, "POST /api/session/ses_a/form/frm_1/reply": () => new Response("settled", { status: 409 }), ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Red"], ["S"]])])) },
+    async () => {
+      await replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers: [["Red"], ["S"]] });
+    },
+  );
+});
+
+test("replyQuestion: the form is gone and the timeline does NOT show this answer (different answer, an unanswered or newer question, no question at all) → the error stands", async () => {
+  const gone = { "GET /api/session/ses_a/form/frm_1": () => new Response("gone", { status: 404 }) };
+  const ask = (answers) => replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers });
+  await withV2({ ...gone, ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Blue"]])])) }, async () => {
+    await assert.rejects(ask([["Red"]]), /getForm 404/, "answered differently");
+  });
+  await withV2({ ...gone, ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Red"]])]), A("msg_3", [QUESTION_CALL("toolu_q2", null, "running")])) }, async () => {
+    await assert.rejects(ask([["Red"]]), /getForm 404/, "the newest question isn't an answered one: an older identical answer proves nothing");
+  });
+  await withV2({ ...gone, ...SENT_TIMELINE(A("msg_2", [{ type: "text", text: "hi" }])) }, async () => {
+    await assert.rejects(ask([["Red"]]), /getForm 404/, "no question in the timeline");
+  });
+  await withV2({ "GET /api/form": { data: [] } }, async () => {
+    await assert.rejects(replyQuestion({ requestId: "frm_1", answers: [["Red"]] }), /no pending question/, "without a session there is no timeline to read");
+  });
+});
+
+test("replyQuestion: when the timeline can't be read the original error is thrown, not a guess", async () => {
+  await withV2(
+    { "GET /api/session/ses_a/form/frm_1": () => new Response("gone", { status: 404 }), "GET /api/session/ses_a/message": () => new Response("x", { status: 500 }) },
+    async () => {
+      await assert.rejects(replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers: [["Red"]] }), /getForm 404/);
+    },
+  );
+});
+
 // ---------------------------------------------------------------------------
 // models / providers
 // ---------------------------------------------------------------------------
