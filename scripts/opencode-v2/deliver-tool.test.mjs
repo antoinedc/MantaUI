@@ -38,6 +38,13 @@ describe("the deliver tool", () => {
     assert.match(deliver.description, /no CDN, no web fonts, no fetch/);
   });
 
+  test("its description says what Comment mode does with the marked spots, that the notes come back as ONE message, and to keep the ids stable across versions", () => {
+    assert.match(deliver.description, /in Comment mode the person sees each marked spot dashed and numbered, with your question over the box where they write/);
+    assert.match(deliver.description, /reach you as ONE message/);
+    assert.match(deliver.description, /Keep the same ids on the same elements when you deliver a new version \(the same title\)/);
+    assert.match(deliver.description, /'not placed'/);
+  });
+
   test("its description says a research write-up is a report (or a page for a table or chart), never a loose .md file; to save the library entry first so the box links it; and that kind 'file' stays for real files", () => {
     assert.match(deliver.description, /A research write-up \(what you found, with its sources\) is a 'report', or a 'page' when a table or chart says it better: never a loose \.md file in the worktree/);
     assert.match(deliver.description, /call research_library_save first.*the box links the report to it/);

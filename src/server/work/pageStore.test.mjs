@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FRAME_SCRIPTS } from "../framedHtml.mjs";
+import { PIN_SCRIPT } from "../pinScript.mjs";
 import { PAGE_ROUTE_PREFIX, LINK_SCRIPT, createPageStore, createPageView, feedbackSpots, genPageId, isValidPageId, withLinkScript } from "./pageStore.mjs";
 import { WIDGET_CSP } from "../widgets.mjs";
 import { isExemptPath } from "../auth.mjs";
@@ -116,14 +117,14 @@ test("a frame asking for a malformed id or a page that isn't there gets 404, and
   } finally { r.close(); }
 });
 
-test("the served copy carries the link and height scripts before </body> (end of file when there is none); the stored file is untouched", async () => {
+test("the served copy carries the pin script first in the document (after <html> when there is no <head>) and the link and height scripts before </body> (end of file when there is none); the stored file is untouched", async () => {
   const r = rig();
   try {
     const id = genPageId();
     const html = "<html><body><a href=\"https://example.com\">x</a></body></html>";
     await r.store.write(id, html);
     const out = await exchange(createPageView({ store: r.store, isAuthorized: () => false }), id, { headers: { "sec-fetch-dest": "iframe" } });
-    assert.equal(out.body, html.replace("</body>", `${FRAME_SCRIPTS}</body>`));
+    assert.equal(out.body, html.replace("<html>", `<html>${PIN_SCRIPT}`).replace("</body>", `${FRAME_SCRIPTS}</body>`));
     assert.equal((await r.store.read(id)).toString("utf8"), html);
     assert.equal(withLinkScript("<p>no body tag</p>"), `<p>no body tag</p>${LINK_SCRIPT}`);
     assert.equal(withLinkScript("<BODY>a</BODY>b</body >").endsWith(`${LINK_SCRIPT}</body >`), true, "before the LAST closing tag");

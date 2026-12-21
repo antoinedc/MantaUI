@@ -6,7 +6,10 @@
 //     The shape is fixed (one key, a number) and the app accepts it only from this frame's window, clamps it, and never lets it past the card's cap (`work/pageView.ts` `heightFromFrameMessage`). Both scripts do nothing
 //     when the document is not in a frame (the phone's own web view loads a widget as its top document: it never listens, and a link there is already inert).
 //
-// Both are in the page's own realm, so what they say proves nothing about a person or about the real height: the app treats it as a request and bounds it.
+// A PAGE (never a widget) also gets PIN_SCRIPT (`pinScript.mjs`, HTML artifacts step 4: pinned feedback), as the first thing in <head> so that its listeners are first in line when Comment mode stops a click.
+// The three are in the page's own realm, so what they say proves nothing about a person or about the real height: the app treats it as a request and bounds it.
+
+import { PIN_SCRIPT } from "./pinScript.mjs";
 
 /** A click on a link (or a middle click) is handed to the app as `{ open: <absolute url> }`; a `#fragment` link stays the page's own. */
 export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeType===1){if(e.localName==="a"&&e.hasAttribute("href"))return e;e=e.parentNode}return null}function c(e){var l=a(e.target);if(!l)return;var h=l.getAttribute("href");if(h.charAt(0)==="#")return;e.preventDefault();var u;try{u=new URL(h,document.baseURI).href}catch(x){return}parent.postMessage({open:u},"*")}document.addEventListener("click",c,true);document.addEventListener("auxclick",c,true)})();</script>`;
@@ -129,3 +132,22 @@ export function withScripts(html, scripts) {
 export const withLinkScript = (html) => withScripts(html, LINK_SCRIPT);
 /** The document as the app's frame gets it: the link script and the height script. */
 export const withFrameScripts = (html) => withScripts(html, FRAME_SCRIPTS);
+
+// ---- a page: the same two scripts, and the pin script first in <head> ---------------------------------------------------------------------------------------------------
+
+/** `text` with comments and the insides of <script> and <style> blanked (same length), so a tag is only found where the browser would see one. */
+const masked = (text) => text.replace(/<!--[\s\S]*?(?:-->|$)|<script\b[\s\S]*?(?:<\/script\s*>|$)|<style\b[\s\S]*?(?:<\/style\s*>|$)/gi, (m) => " ".repeat(m.length));
+
+/** `html` with `script` right after its opening <head> (else after <html>, else after the doctype, else first). */
+export function withEarlyScript(html, script) {
+  const text = Buffer.isBuffer(html) ? html.toString("utf8") : String(html);
+  const seen = masked(text);
+  for (const open of [/<head(?:\s[^>]*)?>/i, /<html(?:\s[^>]*)?>/i, /^\s*<!doctype[^>]*>/i]) {
+    const m = open.exec(seen);
+    if (m) return text.slice(0, m.index + m[0].length) + script + text.slice(m.index + m[0].length);
+  }
+  return script + text;
+}
+
+/** The document as the app's frame gets it for a PAGE: the link and height scripts before `</body>`, the pin script at the top of <head>. */
+export const withPageScripts = (html) => withEarlyScript(withScripts(html, FRAME_SCRIPTS), PIN_SCRIPT);
