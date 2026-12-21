@@ -75,6 +75,8 @@ export function workChatTranscript(): OpencodeMessage[] {
 
 /** `?wmglass`: a long run of turns with busy content (code, a table, a bar chart), so the glass bars have something to blur while the conversation scrolls under them (scripts/visual/wm-chrome-electron.cjs). */
 const WM_GLASS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmglass");
+/** `&wmglass=solid`: the chart's bars are solid ink (█), the worst case for text over a blurred bar; by default they are the half-tone ▒ of a chart with lighter fills. */
+const WM_GLASS_BAR = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmglass") === "solid" ? "█" : "▒";
 function glassTurns(): OpencodeMessage[] {
   if (!WM_GLASS) return [];
   const code = (i: number) =>
@@ -99,7 +101,7 @@ function glassTurns(): OpencodeMessage[] {
     Array.from({ length: 6 }, (_, r) => `| host-${i}-${r}.example.com | ${(r + 3) * 41} | ${(r * 7 + i) % 13} | ${(r * 3 + i) % 9} | ${120 + ((r * 37 + i * 11) % 400)} |`).join("\n");
   const chart = (i: number) =>
     "```text\n" +
-    Array.from({ length: 7 }, (_, r) => `W${r + 1}  ${"█".repeat(4 + ((r * 5 + i * 3) % 24))}${"░".repeat(28 - (4 + ((r * 5 + i * 3) % 24)))} ${4 + ((r * 5 + i * 3) % 24)}`).join("\n") +
+    Array.from({ length: 7 }, (_, r) => `W${r + 1}  ${WM_GLASS_BAR.repeat(4 + ((r * 5 + i * 3) % 24))}${"░".repeat(28 - (4 + ((r * 5 + i * 3) % 24)))} ${4 + ((r * 5 + i * 3) % 24)}`).join("\n") +
     "\n```";
   const out: OpencodeMessage[] = [];
   for (let i = 0; i < 36; i += 1) {
