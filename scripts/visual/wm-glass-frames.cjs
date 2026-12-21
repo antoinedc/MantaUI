@@ -1,7 +1,7 @@
 // scripts/visual/wm-glass-frames.cjs — the frame cost of scrolling a long conversation, in the Electron the desktop ships (31, Chromium 126).
 //
 //   xvfb-run -a -s "-screen 0 1600x1000x24" <electron binary> --no-sandbox scripts/visual/wm-glass-frames.cjs      (after `npm run build`; on a Freestyle VM, as wm-chrome-electron.cjs)
-//   FRAMES_GPU=1 runs the compositor on the GPU path in software (ANGLE + SwiftShader) instead of the plain software compositor; FRAMES_OUT=<file> also writes the numbers as JSON.
+//   FRAMES_NOGLASS=1 hides every glass layer (this build's layout without the blur). FRAMES_GPU=1 runs the compositor on the GPU path in software (ANGLE + SwiftShader) instead of the plain software compositor; FRAMES_OUT=<file> also writes the numbers as JSON.
 //
 // It opens the project's Conversation on the demo's long transcript (`&wmglass`: 36 turns of code, a table and a bar chart; the same fixture on a checkout without the glass), and scrolls it with the
 // pointer-less equivalent of a long fling: a requestAnimationFrame loop moves the scroller by a fixed 1400 px/s, up and down between 1500 px from either end, for 8 s per run, and records the time between
@@ -39,6 +39,8 @@ async function run(scheme) {
   await waitFor(`[...document.querySelectorAll(".manta-transcript")].some((e) => e.getBoundingClientRect().height > 0 && e.scrollHeight > e.clientHeight + 1000)`, "the long conversation");
   await sleep(1000);
   const hasGlass = await js(`!!document.querySelector(".wm-glass")`);
+  // FRAMES_NOGLASS=1: this build with every glass layer hidden, to tell the cost of the blur from the cost of the new layout
+  if (process.env.FRAMES_NOGLASS) await js(`(() => { const st = document.createElement("style"); st.textContent = ".wm-glass { display: none !important; }"; document.head.append(st); })()`);
   const runs = [];
   for (let i = 0; i < 3; i++) {
     const frames = await js(`new Promise((done) => {
