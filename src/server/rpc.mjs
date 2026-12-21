@@ -2884,6 +2884,8 @@ export function buildHandlers({
     "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),
     // Needs you: a question Manta holds opens the project's most recent chat with Manta (else a new one there)
     "agents:open-project-chat": (input) => agentsCall("open-project-chat", (a) => a.openProjectChat(input)),
+    // Needs you: a question asked in a chat whose window was closed opens that very conversation in a window ({ sessionId } → { tmuxSession, windowIndex })
+    "agents:open-session-chat": (input) => agentsCall("open-session-chat", (a) => a.openSessionChat(input)),
     // profile redesign: Settings saved through the change flow, Clear conversation, which session is whose (the Team rows)
     "agents:settings-set": (input) => agentsCall("settings-set", (a) => a.settingsSet(input)),
     "agents:clear-chat": (input) => agentsCall("clear-chat", (a) => a.clearChat(input)),

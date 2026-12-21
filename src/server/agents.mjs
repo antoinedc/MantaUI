@@ -9542,6 +9542,51 @@ export function createAgentsEngine({
     const chat = await projectChat(typeof input?.project === "string" && input.project ? input.project : null);
     return { tmuxSession: chat.tmuxSession, windowIndex: chat.windowIndex };
   }
+  /**
+   * Needs you's "open" for a question asked in a chat that has no window any more: opens THAT conversation in a window (its project's workspace, else the agents'
+   * one) and says where. A window that already carries it is the answer. A conversation that is gone is an AgentError sentence, and the questions waiting on it are
+   * retired right then (the sweep that runs every minute would have), so the row leaves Needs you. A session that isn't a chat Manta leads is refused with the reason.
+   * `{ tmuxSession, windowIndex }`.
+   */
+  function openSessionChat(input) {
+    const sessionId = typeof input?.sessionId === "string" ? input.sessionId : "";
+    if (!sessionId) return Promise.reject(new AgentError("Which conversation? It needs a session id"));
+    // one at a time: two presses on one row make one window
+    return chatLock.runExclusive(async () => {
+      let rs;
+      try {
+        rs = await oc.readSession(sessionId);
+      } catch {
+        throw new AgentError(CHAT_COULDNT_CHECK);
+      }
+      if (rs?.state === "missing") {
+        try {
+          await taskQuestions?.sweep?.();
+        } catch (e) {
+          log.warn?.(`[agents] couldn't retire the questions of the gone conversation ${sessionId}: ${e?.message ?? e}`);
+        }
+        throw new AgentError("That conversation no longer exists, so its question is dropped");
+      }
+      if (rs?.state !== "found" || !rs.session) throw new AgentError(CHAT_COULDNT_CHECK);
+      const projects = (await tmux.listProjects()) ?? [];
+      for (const p of projects) {
+        const open = (p.windows ?? []).find((w) => w.opencodeSessionId === sessionId);
+        if (open) return { tmuxSession: p.tmuxSession, windowIndex: open.index };
+      }
+      const c = await classify(sessionId, await leadEntry(), rs);
+      if (c.kind === "unknown") throw new AgentError(CHAT_COULDNT_CHECK);
+      if (c.kind !== "led") throw new AgentError(withWhy("That isn't a conversation that can be opened in a window", c.why));
+      const folder = rs.session.directory;
+      let sessionName = resolveDirectoryOwner(projects, folder)?.tmuxSession;
+      if (!sessionName) {
+        await ensureAgentsSpace(home);
+        sessionName = AGENTS_TMUX_SESSION;
+      }
+      const made = await tmux.newWindow({ sessionName, windowName: "Manta", cwd: folder, chatMode: true, existingSessionId: sessionId, oc });
+      await syncState?.refreshNow?.();
+      return { tmuxSession: sessionName, windowIndex: made.windowIndex };
+    });
+  }
   /** The chat for a project (or, with none, anywhere): the most recently active one Manta leads, else a new one made in the folder. `{ sessionId, tmuxSession, windowIndex }`; an AgentError sentence when the folder can't be found. */
   async function projectChat(project) {
     let folder = home;
@@ -9811,6 +9856,7 @@ export function createAgentsEngine({
     dispatch,
     openChat,
     openProjectChat,
+    openSessionChat,
     routineProjectOf,
     routineFolderOf,
     routineChat,

@@ -922,6 +922,31 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
 }));
 
+const sweeps = { n: 0 };
+test("Needs you's open for a question in a chat with no window: that very conversation opens in a window of its project's workspace; an open one is reused; a task's session and a gone chat are refused with a sentence", () => run(async (f) => {
+  const dir = f.folders[RONDA];
+  f.world.sessions.ses_closed = { id: "ses_closed", directory: dir, time: { created: 1, updated: 5 } };
+  f.world.sessions.ses_other = { id: "ses_other", directory: dir, time: { created: 1, updated: 4 } };
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: dir, windows: [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: dir }] });
+  const opened = await f.engine.openSessionChat({ sessionId: "ses_closed" });
+  assert.deepEqual(opened, { tmuxSession: "ws", windowIndex: 3 });
+  const made = f.world.newWindows.at(-1);
+  assert.equal(made.existingSessionId, "ses_closed", "the question's own conversation, not a new or another chat");
+  assert.equal(made.sessionName, "ws");
+  assert.equal(made.cwd, dir);
+  assert.equal(made.chatMode, true);
+  // a window that already carries it is the answer: nothing new is made
+  const before = f.world.newWindows.length;
+  assert.deepEqual(await f.engine.openSessionChat({ sessionId: "ses_other" }), { tmuxSession: "ws", windowIndex: 1 });
+  assert.equal(f.world.newWindows.length, before);
+  // a live task's session is not a chat to open
+  await assert.rejects(f.engine.openSessionChat({ sessionId: "ses_job" }), (e) => e.name === "AgentError" && /can't be opened|cannot be opened|isn't a conversation/.test(e.message));
+  // a conversation that is gone: a sentence, and the questions waiting on it are retired at once
+  await assert.rejects(f.engine.openSessionChat({ sessionId: "ses_deleted" }), (e) => e.name === "AgentError" && /no longer exists/.test(e.message));
+  assert.equal(sweeps.n, 1, "the gone chat's questions are retired now, not at the next minute");
+  await assert.rejects(f.engine.openSessionChat({}), (e) => e.name === "AgentError");
+}, { extra: { taskQuestions: { sweep: async () => { sweeps.n += 1; } } } }));
+
 /** A tmux whose new windows register themselves as chats of the fixture world (after `delayMs`, the moment a second lookup must not race). */
 function chatMakingTmux(holder, delayMs = 0) {
   return {
