@@ -109,6 +109,7 @@ function harness(over = {}) {
   };
   const engine = createHistoryShrink(deps);
   return {
+    deps,
     dir,
     real,
     engine,
@@ -531,6 +532,25 @@ test("US-2: opencode that will not answer on the new file gets the original back
     assert.equal(h.saved().step, "failed");
     assert.match(h.saved().error, /put back/);
     assert.equal(h.gate(), null);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a failure before anything is stopped (the background pause fails) touches nothing, starts no cooldown and is logged", async () => {
+  const h = harness();
+  try {
+    const hash = sha(h.real);
+    const engine = createHistoryShrink({
+      ...h.deps,
+      background: { pauseBackground: async () => { throw new Error("poller wedged"); }, resumeBackground: async () => void h.events.push("resume") },
+    });
+    await engine.check();
+    await engine.whenIdle();
+    assert.equal(sha(h.real), hash);
+    assert.equal(h.events.includes("stop"), false);
+    assert.equal(h.saved(), null);
+    assert.match(h.logs.at(-1), /could not start: poller wedged/);
   } finally {
     h.cleanup();
   }

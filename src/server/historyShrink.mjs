@@ -319,6 +319,7 @@ export function createHistoryShrink(deps) {
     let swapped = false;
     let outcome = null;
     let downtimeFrom = null;
+    let attempted = false; // the 7-day wait starts only once the attempt is on record
     try {
       // quiet: nothing may be running, and nothing new may start
       await background.pauseBackground();
@@ -328,6 +329,7 @@ export function createHistoryShrink(deps) {
         return;
       }
       state = { ...freshState(), step: "stopping", db, tmp, backup, startedAt: now(), lastAttemptAt: now() };
+      attempted = true;
       await save({ strict: true });
       // Manta's own readers first: a connection left open would stop opencode's last close from removing the WAL
       gate(COMPACTING_MESSAGE);
@@ -404,6 +406,10 @@ export function createHistoryShrink(deps) {
       await background.resumeBackground().catch(() => {});
     }
     if (!outcome) return; // skipped before anything was touched
+    if (!attempted) {
+      say(`could not start: ${outcome.error}`); // nothing was stopped or written; the next check tries again
+      return;
+    }
     if (outcome.ok) {
       state.step = "done";
       state.error = null;

@@ -76,7 +76,7 @@ test("closeDbWorkers terminates every worker, so no worker keeps its own handle 
   const fixture = await createFixtureDb({});
   try {
     await withFixtureDb(fixture, async () => {
-      const job = runDbTask("scanSessions", {}, { timeoutMs: 60_000 }).catch((e) => e);
+      const job = runDbTask("sessionsById", { ids: ["s"] }, { timeoutMs: 60_000 }).catch((e) => e);
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(made.length, 1, "a worker was started for the job");
       await closeDbWorkers();
