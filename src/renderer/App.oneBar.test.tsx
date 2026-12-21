@@ -210,6 +210,7 @@ describe("one top bar", () => {
       await mountApp();
       await press(tab("Conversation"));
       await h!.flush();
+      expect(bar().contains(q(".manta-session-menu-trigger"))).toBe(true);
       await press(q(".manta-session-menu-trigger"));
       await h!.flush();
       const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
