@@ -882,9 +882,12 @@ test("a routine run's task that finds the box full waits in the queue with the i
   assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1", shellCap: w.job(ids().jobId).shellCap, shellCapTask: ids().jobId, shellCapRound: ids().jobId } });
 });
 
+// a world whose routines engine says every run has nothing new, noting which tasks it was asked about
+const askedWorld = (asked) => world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+
 test("a run's task whose findings are all known ends withheld: nothing is posted to the chat", async () => {
   const asked = [];
-  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  const w = askedWorld(asked);
   await startJob(routineInput(), w.deps);
   await endRoutineTask(w, ids().childSessionId, "All clear.");
   assert.equal(w.job(ids().jobId).status, "done");
@@ -939,7 +942,7 @@ test("when the routines engine can't decide, the result stays pending (and is ne
 
 test("a task that is not a routine run's is never asked about, and posts its own result as before", async () => {
   const asked = [];
-  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  const w = askedWorld(asked);
   const res = await startJob(chatInput(), w.deps);
   await endRoutineTask(w, res.job.childSessionID, "I fixed it.");
   assert.deepEqual(asked, []);
@@ -949,7 +952,7 @@ test("a task that is not a routine run's is never asked about, and posts its own
 
 test("a round Manta adds to a run's finished task is an ordinary task's: it posts its own result", async () => {
   const asked = [];
-  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  const w = askedWorld(asked);
   await startJob(routineInput(), w.deps);
   await endRoutineTask(w, ids().childSessionId, "First.");
   const next = await continueJob(ids().jobId, { prompt: "Also check the logs", sessionID: PARENT }, w.deps);
