@@ -16,7 +16,9 @@
 // `git worktree remove` and marks the record `cleanedUp: true`, so retention prunes it next. The BRANCH is never touched: every commit survives.
 // A 14-day-old worktree with uncommitted changes is removed too (that is the point: those were the ones kept forever), and counted in the log.
 // A worktree folder that is missing is only treated as already removed when its parent folder exists; a missing parent too is a data volume
-// that did not mount, so the record stays (`parent-missing`) and the next run looks again.
+// that did not mount, so the record stays (`parent-missing`) and the next run looks again. Nor is one missing directly in MANTA_WORKTREE_ROOT
+// (`missing-under-root`, tracker #231): when that volume did not mount, the root can still be there (the mount point itself, or recreated by a
+// new job's `git worktree add`), so the folder's absence says nothing.
 //
 // WHAT IT NEVER REMOVES. A folder that is not a linked worktree of a git repository (git itself must list it, and it must not be the repo's own
 // checkout); one that is not named `<repo>-…` directly beside that repository or in MANTA_WORKTREE_ROOT (where `gitAddWorktree` makes them); a symlink; `/`, the home folder,
@@ -26,7 +28,8 @@
 //
 // WEEKLY PRUNE. About once a week (and once shortly after boot) `git worktree prune --expire=14.days.ago` runs in each repository a job record or
 // a project names: it forgets the metadata of worktree folders that no longer exist (never a locked one, never a recent one). A dry run comes
-// first: when a folder it would forget has no parent folder either (the data volume did not mount), that repository is skipped this run.
+// first: when a folder it would forget has no parent folder either, or sits directly in MANTA_WORKTREE_ROOT (both: the data volume may not have
+// mounted), that repository is skipped this run.
 //
 // BOUNDS. Per run: a time limit and a removal count; git runs as child processes, so the server's main thread is never held. What a run
 // does not finish is done by the next one. ONE LOG LINE per run. No setting, no UI.
@@ -54,6 +57,24 @@ const isGone = (e) => e?.code === "ENOENT" || e?.code === "ENOTDIR";
 const isTerminal = (j) => j?.status === "done" || j?.status === "failed" || j?.status === "stopped";
 const isAtOrInside = (inner, outer) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
 const dayCount = (ms) => Math.round(ms / (24 * 3600 * 1000));
+
+const realOrResolved = async (p, realpathFn = realpath) => {
+  try {
+    return await realpathFn(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+/** The real path of MANTA_WORKTREE_ROOT; no `root` when unset, an `error` when the value is refused (no worktree was ever made under it). */
+async function readWorktreeRoot(env, realpathFn) {
+  try {
+    const root = worktreeRootFromEnv(env);
+    return { root: root ? await realOrResolved(root, realpathFn) : undefined };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
 
 /**
  * The job records whose worktree may go: finished more than `maxAgeMs` ago, kept (`cleanedUp: false`), not superseded, not observed-only, result
@@ -150,24 +171,13 @@ export async function sweepStaleWorktrees({
     return finish();
   }
 
-  const realOf = async (p) => {
-    try {
-      return await f.realpath(p);
-    } catch {
-      return resolve(p);
-    }
-  };
+  const realOf = (p) => realOrResolved(p, f.realpath);
   const area = [];
   for (const a of areas) if (typeof a === "string" && isAbsolute(a)) area.push(resolve(a), await realOf(a));
   const protectedPaths = [];
   for (const p of ["/", home, tmp, ...projects]) if (typeof p === "string" && isAbsolute(p)) protectedPaths.push(await realOf(p));
-  let worktreeRoot;
-  try {
-    const root = worktreeRootFromEnv(env);
-    if (root) worktreeRoot = await realOf(root);
-  } catch (e) {
-    firstError = e.message; // a refused value holds no worktrees; the ones beside their repo are still reclaimed
-  }
+  const { root: worktreeRoot, error: rootError } = await readWorktreeRoot(env, f.realpath);
+  if (rootError) firstError = rootError; // the worktrees beside their repo are still reclaimed
 
   for (const job of candidates) {
     if (now() > deadline || res.removed >= maxRemovals) {
@@ -191,6 +201,7 @@ export async function sweepStaleWorktrees({
           if (isGone(pe)) return "parent-missing";
           throw pe;
         }
+        if (worktreeRoot && (await realOf(dirname(job.worktree))) === worktreeRoot) return "missing-under-root";
         ctx.gone = true;
         return null;
       }
@@ -253,21 +264,23 @@ export async function sweepStaleWorktrees({
 }
 
 /**
- * Reads `git worktree prune --dry-run --verbose` output (stdout + stderr) (`Removing worktrees/<id>: <reason>`). True when a worktree it would forget because
- * its folder is gone also has no parent folder: that is a volume that is not mounted, not a deleted worktree. Throws when the gitdir file of
- * such an entry cannot be read: the caller then does not prune (it cannot tell).
+ * Reads `git worktree prune --dry-run --verbose` output (stdout + stderr) (`Removing worktrees/<id>: <reason>`). A worktree it would forget
+ * because its folder is gone may only be on a volume that is not mounted: `"parent-missing"` when its parent folder is gone too,
+ * `"missing-under-root"` when it sits directly in MANTA_WORKTREE_ROOT, which can exist without its volume. Null when there is no such doubt.
+ * Throws when the gitdir file of an entry cannot be read: the caller then does not prune (it cannot tell).
  */
-async function wouldForgetUnmountedWorktrees(gitDir, dryRunOutput) {
+async function unmountedDoubt(gitDir, dryRunOutput, worktreeRoot) {
   for (const m of dryRunOutput.matchAll(/^Removing (worktrees\/[^\n:]+): gitdir file points to non-existent location$/gm)) {
     const target = (await readFile(join(gitDir, m[1], "gitdir"), "utf8")).trim().replace(/\/\.git$/, "");
     try {
       await stat(dirname(target));
     } catch (e) {
-      if (isGone(e)) return true;
+      if (isGone(e)) return "parent-missing";
       throw e;
     }
+    if (worktreeRoot && (await realOrResolved(dirname(target))) === worktreeRoot) return "missing-under-root";
   }
-  return false;
+  return null;
 }
 
 /**
@@ -281,12 +294,15 @@ export async function pruneWorktreeMetadata({
   maxAgeMs = WORKTREE_GC_MAX_AGE_MS,
   maxRunMs = WORKTREE_GC_MAX_RUN_MS,
   maxRepos = WORKTREE_GC_MAX_PRUNE_REPOS,
+  env = process.env,
   log = (l) => console.log(l),
 } = {}) {
   const startedAt = now();
   const res = { pruned: 0, failed: 0, skipped: 0, line: "" };
   const common = new Set();
-  let firstError = null;
+  let skippedUnderRoot = 0;
+  const { root: worktreeRoot, error: rootError } = await readWorktreeRoot(env);
+  let firstError = rootError ?? null;
   for (const dir of new Set((folders ?? []).filter((d) => typeof d === "string" && isAbsolute(d)))) {
     if (common.size >= maxRepos || now() > startedAt + maxRunMs) break;
     try {
@@ -302,8 +318,10 @@ export async function pruneWorktreeMetadata({
     try {
       // Dry run first: a data volume that did not mount makes every worktree on it look gone, and a real prune would forget them all.
       const dry = await git(["-C", gitDir, "worktree", "prune", "--dry-run", "--verbose", expire]); // git reports on stderr
-      if (await wouldForgetUnmountedWorktrees(gitDir, `${dry.stdout ?? ""}\n${dry.stderr ?? ""}`)) {
+      const doubt = await unmountedDoubt(gitDir, `${dry.stdout ?? ""}\n${dry.stderr ?? ""}`, worktreeRoot);
+      if (doubt) {
         res.skipped++;
+        if (doubt === "missing-under-root") skippedUnderRoot++;
         continue;
       }
       await git(["-C", gitDir, "worktree", "prune", expire]);
@@ -313,7 +331,7 @@ export async function pruneWorktreeMetadata({
       firstError ??= `${gitDir}: ${e?.message ?? e}`;
     }
   }
-  res.line = `[worktree-gc] prune: ${res.pruned} repositories pruned, ${res.failed} failed, ${res.skipped} skipped (parent folder missing), ${now() - startedAt} ms${firstError ? ` [first error: ${firstError}]` : ""}`;
+  res.line = `[worktree-gc] prune: ${res.pruned} repositories pruned, ${res.failed} failed, ${res.skipped - skippedUnderRoot} skipped (parent folder missing)${skippedUnderRoot ? `, ${skippedUnderRoot} skipped (missing under MANTA_WORKTREE_ROOT)` : ""}, ${now() - startedAt} ms${firstError ? ` [first error: ${firstError}]` : ""}`;
   try {
     log(res.line);
   } catch {
