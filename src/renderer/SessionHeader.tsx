@@ -1722,7 +1722,7 @@ function ConnectOffer({
   onConnect?: () => void;
 }) {
   return (
-    <div className="px-3 pb-2">
+    <div className="manta-connect-offer px-3 pb-2">
       <Callout tone="info">
         <div className="flex flex-wrap items-center gap-2">
           <span className="min-w-[180px] flex-1">

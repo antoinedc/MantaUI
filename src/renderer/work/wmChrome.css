@@ -83,7 +83,7 @@
    with native clicks by scripts/visual/wm-chrome-overlays-electron.cjs. */
 :root :is(dialog, [popover], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [aria-modal="true"], .manta-artifact-preview, .manta-palette-overlay) { -webkit-app-region: no-drag; }
 
-/* The scroller is the page below the bar, not a layer behind it, so nothing can sit under the bar. What is left to do is the dissolve: the first eighth of the fade is fully transparent (alpha 0, not a
+/* A page's scroller is below the bar, not a layer behind it, so nothing of it can sit under the bar (a conversation's transcript reaches a little way up, see below). What is left to do is the dissolve: the first eighth of the fade is fully transparent (alpha 0, not a
    dimmed colour: a filled blue button vanishes as completely as grey text, and the wash shows through), then it fades back in on an eased curve.
    One height for both edges (--wm-fade-h): the band under a conversation's last message down to the composer box, i.e. the transcript tail's top and bottom padding plus the gap under the scroller
    (Transcript.tsx), so the two can't drift apart. The top fade only exists once the page has scrolled: --wm-tf is 0 at the top (every stop sits on the scroller's edge, so nothing is under it) and grows
@@ -117,8 +117,13 @@
   min-height: 0;
   overflow: auto;
 }
-/* A conversation's transcript (Transcript.tsx's Virtuoso scroller) is a page's scroller too: it starts at the bottom edge of the conversation's header (`.manta-session-header`, in flow above it) and
-   dissolves under it the same way. It scrolls on its own (Virtuoso sets the overflow), so it takes only the mask and the scroll padding above. */
+/* A conversation's transcript (Transcript.tsx's Virtuoso scroller) is a page's scroller too and dissolves the same way. It scrolls on its own (Virtuoso sets the overflow), so it takes only the mask
+   and the scroll padding above. It reaches 10 px up into the empty lower edge of the bar above it (the conversation's header, or the project's bar), so messages stay visible up to the bottom of the
+   bar's text and tabs: the fade's transparent first eighth lies behind them. The bar is above it (z-index), so its buttons and tabs keep their bottom pixels; its empty part still drags the window.
+   Only when the transcript is directly under the bar: nothing reaches up into the connect offer or a routine's run bar. (ExplorerSplit, around the conversation, clips sideways only for this.) */
+:root :is(.manta-session-header, .wm-top-project) { z-index: 1; }
+:root .manta-transcript-region > .manta-transcript { margin-top: -10px; }
+:root .manta-chat-panel > :is(.manta-connect-offer, .manta-routines-runbar) ~ .manta-transcript-region > .manta-transcript { margin-top: 0; }
 /* the pages whose content is a column of its own (a session's conversation, a routine's report and its settings) */
 :root .wm-screen:is([data-screen="wm-agent-session"], [data-screen="wm-routine-report"], [data-screen="wm-routine-settings"]) > .wm-scroll { display: flex; flex-direction: column; }
 

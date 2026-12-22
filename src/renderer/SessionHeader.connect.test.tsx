@@ -66,6 +66,11 @@ describe("SessionHeader connect offer (BET-943)", () => {
     expect(onConnectForge).toHaveBeenCalledTimes(1);
   });
 
+  it("is marked, so the transcript under it does not reach up into it (wmChrome.css)", () => {
+    h = mountDisconnected({ onConnectForge: () => {} });
+    expect(connectButton(h)!.closest(".manta-connect-offer")).not.toBeNull();
+  });
+
   it("omitting onConnectForge renders the × but no Connect chip", () => {
     h = mountDisconnected({ onDismissForgeConnect: () => {} });
 

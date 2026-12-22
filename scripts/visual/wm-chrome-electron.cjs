@@ -19,6 +19,9 @@
 //   - ONE bar (`oneBar`): a project's Conversation tab with a branch and no conversation title, at 1440 and 1024 px, and its File explorer tab: a single bar (no second header under it), every former control in it and in
 //     order, the meter's number gone at 1024, nothing wrapping, a NATIVE click (xdotool, frameless window) on "…" opens its menu and on a menu item works, the empty part of the bar
 //     still drags (the press never reaches the page), nothing of the transcript behind the bar when scrolled; and the same count for an agent's conversation and the Sessions → session view. Needs `xdotool`.
+//   - 40 px bars (`bars`, CHROME_ONLY=bars): the project's bar on every tab and a conversation's header, the other pages' 52 px; the transcript 10 px up under them without being clipped, the bar above it
+//     (a native click on the bottom pixel row of a tab and of "…" works, the empty part still drags), messages seen up to the bar's bottom edge and not behind its text, the first message clear at the
+//     top, nothing over a connect offer or run bar between them, the narrow layout and the Windows inset.
 //   - light and dark. Screenshots: Home and a project page, top and scrolled, light and dark, with "update available" and "must update", and the other states; the conversations (`chrome-lead-*`, `chrome-agent-*`).
 // Exits 1 on a failed check.
 
@@ -205,8 +208,10 @@ async function pageFade(ctx, scheme, name, page, tag) {
   check(`${scheme} ${name}: scrolled, the fade has its full size (--wm-tf is --wm-fade-h, ${fade}px)`, fade > 0 && parseFloat(tf1) === fade, tf1);
   const bar = await ctx.rect(p.bar);
   const sc = await ctx.rect(p.scroll);
-  check(`${scheme} ${name}: the page starts at the bar's bottom edge (nothing is laid under the bar)`, Math.abs(sc.y - bar.bottom) <= 0.5, `bar bottom ${bar.bottom}, page top ${sc.y}`);
-  const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bar.height) + 5 };
+  // a page starts at its bar's bottom edge; a conversation's transcript reaches UNDERLAP px up under it, where the fade's first eighth (over 5 px) is fully transparent
+  const under = page === "chat" ? UNDERLAP : 0;
+  check(`${scheme} ${name}: the page starts ${under ? `${under} px above` : "at"} the bar's bottom edge`, Math.abs(sc.y - (bar.bottom - under)) <= 0.5, `bar bottom ${bar.bottom}, page top ${sc.y}`);
+  const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bar.height) + (page === "chat" ? -5 : 5) };
   const withPage = await ctx.shot(region);
   await ctx.save(`chrome-${page}-scrolled-${scheme}-${tag}`);
   await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = "hidden"`);
@@ -214,7 +219,7 @@ async function pageFade(ctx, scheme, name, page, tag) {
   const without = await ctx.shot(region);
   let behind = 0;
   for (let y = 0; y < withPage.h; y++) for (let x = 0; x < withPage.w; x++) behind = Math.max(behind, maxDiff(withPage.at(x, y), without.at(x, y)));
-  check(`${scheme} ${name}: scrolled, nothing of the page shows behind the breadcrumb and tabs, nor in the 5 px past the bar`, behind <= 1, `largest pixel difference from the page hidden: ${behind}`);
+  check(`${scheme} ${name}: scrolled, nothing of the page shows behind the breadcrumb and tabs${page === "chat" ? " (all of the bar but its bottom 5 px)" : ", nor in the 5 px past the bar"}`, behind <= 1, `largest pixel difference from the page hidden: ${behind}`);
   await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = ""`);
   await sleep(250); // the page has to be painted again before it is sampled
 
@@ -930,7 +935,7 @@ async function oneBarConversation(scheme, width) {
   check(`${tag}: the project's name is whole`, g.nameCut === false);
   // ---- nothing wraps, nothing overflows
   const rows = [g.chip, ...g.tabs, g.pill, g.menu];
-  check(`${tag}: one line: the bar is 52 px tall and every part sits inside it, centred on one row`, g.bar.h <= 53 && rows.every((e) => e.top >= g.bar.top - 0.5 && e.bottom <= g.bar.bottom + 0.5) && Math.max(...g.tabs.map((t) => t.top)) - Math.min(...g.tabs.map((t) => t.top)) <= 1, JSON.stringify({ h: g.bar.h }));
+  check(`${tag}: one line: the bar is 40 px tall and every part sits inside it, centred on one row`, Math.abs(g.bar.h - 40) <= 0.5 && rows.every((e) => e.top >= g.bar.top - 0.5 && e.bottom <= g.bar.bottom + 0.5) && Math.max(...g.tabs.map((t) => t.top)) - Math.min(...g.tabs.map((t) => t.top)) <= 1, JSON.stringify({ h: g.bar.h }));
   check(`${tag}: nothing pushes past the bar's right edge (controls end inside it; the bar does not scroll sideways)`, g.menu.right <= g.bar.right + 0.5 && g.bar.sw <= g.bar.cw + 1, `menu right ${g.menu.right}, bar right ${g.bar.right}, scrollWidth ${g.bar.sw}/${g.bar.cw}`);
   check(`${tag}: the tabs are all fully on screen (none cut by the bar)`, g.tabs.every((t) => t.x >= g.lead.right - 0.5 && t.right <= g.pill.x + 0.5), JSON.stringify(g.tabs.map((t) => [t.t, Math.round(t.x), Math.round(t.right)])));
   check(`${tag}: the branch chip is inside the lead and never cut to nothing`, g.chip.right <= g.lead.right + 0.5 && g.chip.right - g.chip.x >= 56, `chip ${Math.round(g.chip.x)}–${Math.round(g.chip.right)}, lead right ${Math.round(g.lead.right)}`);
@@ -1130,6 +1135,146 @@ async function fades(scheme) {
   ctx.win.destroy();
 }
 
+// ---- the 40 px bars and the transcript reaching up under them -----------------------------------------------------------------------------------------------
+const UNDERLAP = 10;
+const PROJECT_BAR_SEL = '[data-testid="wm-project-bar"]';
+
+/** every control, label and chip a person sees in the bar, with its box */
+const barParts = (ctx, sel) => ctx.js(`(() => {
+  const bar = [...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => e.getBoundingClientRect().height > 0), br = bar.getBoundingClientRect();
+  const parts = [...bar.querySelectorAll("button, a, b, .wm-seg, .wm-crumb, .wm-bar-title")].map((e) => { const r = e.getBoundingClientRect(); return { t: (e.getAttribute("aria-label") || e.textContent || "").trim().slice(0, 24), top: r.top - br.top, bottom: br.bottom - r.bottom, h: r.height, w: r.width }; }).filter((p) => p.h > 1 && p.w > 1);
+  return { h: br.height, parts };
+})()`);
+async function barHeight(ctx, tag, sel, want = 40) {
+  const g = await barParts(ctx, sel);
+  check(`${tag}: the bar is ${want} px`, Math.abs(g.h - want) <= 0.5, String(g.h));
+  const out = g.parts.filter((p) => p.top < -0.5 || p.bottom < -0.5);
+  check(`${tag}: nothing in the bar is clipped by its height (${g.parts.length} parts inside it)`, g.parts.length > 0 && out.length === 0, JSON.stringify(out));
+}
+
+/** marks the bar and the transcript on screen */
+const tagBarAndTranscript = (ctx, barSel) => ctx.js(`(() => {
+  const seen = (e) => e.getBoundingClientRect().height > 0;
+  document.querySelectorAll("[data-chrome-bar], [data-chrome-scroll]").forEach((e) => { e.removeAttribute("data-chrome-bar"); e.removeAttribute("data-chrome-scroll"); });
+  [...document.querySelectorAll(${JSON.stringify(barSel)})].find(seen).setAttribute("data-chrome-bar", "1");
+  [...document.querySelectorAll(".manta-transcript")].find(seen).setAttribute("data-chrome-scroll", "1");
+})()`);
+
+/** every button of the bar takes a press on its bottom pixel row (the transcript under the bar is not above it) */
+const bottomRows = (ctx) => ctx.js(`[...document.querySelector("[data-chrome-bar]").querySelectorAll("button")].filter((b) => { const r = b.getBoundingClientRect(); return r.height > 1 && r.width > 1; }).map((b) => { const r = b.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, Math.floor(r.bottom - 0.5)); return { t: (b.getAttribute("aria-label") || b.textContent || "").trim().slice(0, 24), ok: !!hit && (hit === b || b.contains(hit)) }; })`);
+
+async function underBar(ctx, scheme, tag, barSel) {
+  await tagBarAndTranscript(ctx, barSel);
+  await barHeight(ctx, tag, "[data-chrome-bar]");
+  const bar = await ctx.rect("[data-chrome-bar]");
+  const sc = await ctx.rect("[data-chrome-scroll]");
+  check(`${tag}: the transcript reaches ${UNDERLAP} px up under the bar`, Math.abs(bar.bottom - sc.y - UNDERLAP) <= 0.5, `bar bottom ${bar.bottom}, transcript top ${sc.y}`);
+  // not clipped by anything around the conversation: with the bar out of the way, the transcript is what is there
+  const at = `document.elementFromPoint(${Math.floor(sc.x + sc.width / 2)}, ${Math.floor(bar.bottom - 5)})`;
+  const hit = await ctx.js(`(() => { const bar = document.querySelector("[data-chrome-bar]"); const over = bar.contains(${at}); bar.style.visibility = "hidden"; const under = !!${at}?.closest("[data-chrome-scroll]"); bar.style.visibility = ""; return { over, under }; })()`);
+  check(`${tag}: the 10 px are really there (not clipped), and the bar is above them`, hit.over && hit.under, JSON.stringify(hit));
+  const rows = await bottomRows(ctx);
+  check(`${tag}: every button of the bar is on top at its bottom pixel row (${rows.length})`, rows.length > 0 && rows.every((r) => r.ok), JSON.stringify(rows.filter((r) => !r.ok)));
+  const textBottom = await ctx.js(`(() => { const bar = document.querySelector("[data-chrome-bar]"), w = document.createTreeWalker(bar, NodeFilter.SHOW_TEXT); let max = 0; for (let n = w.nextNode(); n; n = w.nextNode()) { if (!n.textContent.trim()) continue; const r = document.createRange(); r.selectNodeContents(n); for (const q of r.getClientRects()) if (q.width > 2) max = Math.max(max, q.bottom); } return max; })()`);
+  check(`${tag}: the bar's text ends above where the fade's transparent part ends`, textBottom <= sc.y + 5, `text bottom ${textBottom}, transcript top ${sc.y}`);
+
+  // at the top: nothing faded, the first message below the bar
+  const top = await scrollConversation(ctx, "top");
+  const first = await ctx.js(`(() => { const list = document.querySelector('[data-chrome-scroll] [data-testid="virtuoso-item-list"]'); return list.firstElementChild.getBoundingClientRect().top; })()`);
+  check(`${tag}: at the top nothing is faded and the first message is not under the bar`, top.tf === 0 && first >= bar.bottom, `--wm-tf ${top.tf}, first message ${first}, bar bottom ${bar.bottom}`);
+  await ctx.save(`bars-${tag.split(" ").slice(1).join("-").replace(/\W+/g, "-")}-top-${scheme}`);
+
+  // scrolled: the messages are seen right up to the bar's bottom edge, and not behind its text and tabs
+  await scrollConversation(ctx, "middle");
+  await ctx.save(`bars-${tag.split(" ").slice(1).join("-").replace(/\W+/g, "-")}-middle-${scheme}`);
+  const x = Math.floor(bar.x), width = Math.floor(bar.width) - 14;
+  const behind = { x, y: Math.floor(bar.y), width, height: Math.floor(bar.height) - 5 };
+  const edge = { x, y: Math.floor(bar.bottom) - 2, width, height: 7 };
+  const diff = (a, b) => { let m = 0; for (let y = 0; y < a.h; y++) for (let i = 0; i < a.w; i++) m = Math.max(m, maxDiff(a.at(i, y), b.at(i, y))); return m; };
+  const start = await ctx.js(`document.querySelector("[data-chrome-scroll]").scrollTop`);
+  let seenAtEdge = 0, seenBehind = 0;
+  // a few positions, so that a line of text is at the edge in one of them
+  for (const step of [0, 7, 14, 21, 28, 35]) {
+    await ctx.scrollTo("[data-chrome-scroll]", start + step);
+    const withEdge = await ctx.shot(edge), withBehind = await ctx.shot(behind);
+    // the messages are made all but invisible, not hidden: they are still drawn, so the bar's text is antialiased the same way in both shots (greyscale where a layer lies under it, subpixel where none does)
+    await ctx.js(`document.querySelectorAll('[data-chrome-scroll] > div').forEach((e) => { e.style.opacity = "0.004"; })`);
+    await sleep(150);
+    const noEdge = await ctx.shot(edge), noBehind = await ctx.shot(behind);
+    await ctx.js(`document.querySelectorAll('[data-chrome-scroll] > div').forEach((e) => { e.style.opacity = ""; })`);
+    await sleep(200);
+    seenAtEdge = Math.max(seenAtEdge, diff(withEdge, noEdge));
+    seenBehind = Math.max(seenBehind, diff(withBehind, noBehind));
+  }
+  check(`${tag}: scrolled, the messages are visible right up to the bar's bottom edge (2 px above to 5 px below it)`, seenAtEdge > 3, `largest difference from the transcript hidden ${seenAtEdge}`);
+  check(`${tag}: scrolled, no message shows behind the bar's text and tabs`, seenBehind <= 2, `largest difference ${seenBehind}`);
+
+  // something between the bar and the transcript: nothing overlaps it
+  for (const cls of ["manta-connect-offer", "manta-routines-runbar"]) {
+    const g = await ctx.js(`(() => {
+      const region = document.querySelector("[data-chrome-scroll]").closest(".manta-transcript-region"), d = document.createElement("div");
+      d.className = "${cls}"; d.style.cssText = "height:30px;flex:none"; region.before(d);
+      const r = d.getBoundingClientRect(), t = document.querySelector("[data-chrome-scroll]").getBoundingClientRect(), bar = document.querySelector("[data-chrome-bar]").getBoundingClientRect();
+      d.remove();
+      return { barBottom: bar.bottom, top: r.top, bottom: r.bottom, transcript: t.top };
+    })()`);
+    check(`${tag}: with a .${cls} between them, neither the bar nor the transcript overlaps it`, g.top >= g.barBottom - 0.5 && g.transcript >= g.bottom - 0.5, JSON.stringify(g));
+  }
+
+  // the Windows caption buttons' strip stays clear
+  const caps = await ctx.js(`(() => { const s = document.querySelector('[data-screen="session"]'); s.style.setProperty("--titlebar-inset-right", "138px"); const bar = document.querySelector("[data-chrome-bar]"), br = bar.getBoundingClientRect(); const right = Math.max(...[...bar.querySelectorAll("button")].map((b) => b.getBoundingClientRect().right)); s.style.removeProperty("--titlebar-inset-right"); return { right, barRight: br.right }; })()`);
+  check(`${tag}: with the Windows inset the bar's controls stay clear of the caption buttons`, caps.right <= caps.barRight - 138 + 0.5, JSON.stringify(caps));
+}
+
+async function bars(scheme) {
+  // a project: its bar on every tab, and its conversation under it
+  let ctx = await open(scheme, "work-chat", { width: 1440, height: 700, frameless: true, hash: "&wmctx" });
+  await barHeight(ctx, `${scheme} Home`, '[data-screen="wm-home"] > .wm-top', 52);
+  await openProject(ctx);
+  for (const tab of ["Overview", "Conversation", "File explorer", "Artifacts", "Sessions"]) {
+    await projectTab(ctx, tab);
+    await sleep(900);
+    await barHeight(ctx, `${scheme} project tab ${tab}`, PROJECT_BAR_SEL);
+    if (tab === "Overview") await ctx.save(`bars-overview-${scheme}`);
+  }
+  await projectTab(ctx, "Conversation");
+  await waitFor(ctx, `document.querySelector("textarea") && document.querySelector('[data-testid="wm-project-bar"] .manta-session-menu-trigger')`, "the conversation's controls in the bar");
+  await sleep(900);
+  await underBar(ctx, scheme, `${scheme} project conversation`, PROJECT_BAR_SEL);
+
+  // native presses: the bar's empty part drags to its last row; a tab takes a click on its bottom pixel row
+  const bar = await ctx.rect("[data-chrome-bar]");
+  const seg = await ctx.rect('[data-chrome-bar] .wm-seg');
+  const lead = await ctx.js(`Math.max(...[...document.querySelectorAll('[data-testid="wm-bar-lead"] *')].map((e) => e.getBoundingClientRect().right))`);
+  const empty = await nativeClickAt(ctx, (lead + seg.x) / 2, Math.floor(bar.bottom) - 2);
+  check(`${scheme}: the bar's empty lower edge still drags the window (the press never reaches the page)`, seg.x - lead > 20 && empty.length === 0, JSON.stringify({ empty, gap: seg.x - lead }));
+  const overview = await ctx.js(`(() => { const r = [...document.querySelectorAll('[data-testid="wm-project-bar"] .wm-seg button')].find((b) => b.textContent === "Overview").getBoundingClientRect(); return { x: r.left + r.width / 2, y: Math.floor(r.bottom - 0.5), bottom: r.bottom }; })()`);
+  await nativeClickAt(ctx, overview.x, overview.y);
+  check(`${scheme}: a native click on the bottom pixel row of a tab works`, overview.y >= Math.floor(bar.bottom) - UNDERLAP && (await ctx.js(`document.querySelector('[data-testid="wm-project-bar"] .wm-seg [aria-current="page"]')?.textContent`)) === "Overview", JSON.stringify(overview));
+
+  // the narrow layout
+  await projectTab(ctx, "Conversation");
+  ctx.win.setContentSize(700, 700);
+  await sleep(1200);
+  await tagBarAndTranscript(ctx, PROJECT_BAR_SEL);
+  await barHeight(ctx, `${scheme} narrow project conversation`, "[data-chrome-bar]");
+  const nb = await ctx.rect("[data-chrome-bar]"), ns = await ctx.rect("[data-chrome-scroll]");
+  check(`${scheme} narrow: the transcript reaches ${UNDERLAP} px under the bar`, Math.abs(nb.bottom - ns.y - UNDERLAP) <= 0.5, `${nb.bottom} ${ns.y}`);
+  await ctx.save(`bars-narrow-${scheme}`);
+  ctx.win.destroy();
+
+  // Manta's own conversation, under the update row: its header
+  ctx = await open(scheme, "work-chat", { width: 1440, height: 700, frameless: true, hash: "&wmagents&wmtools&wmctx", keepBars: true });
+  await ctx.clickText("nav.wm-side button", "^Manta");
+  await tagConversation(ctx);
+  check(`${scheme}: the update row is above Manta's conversation`, !!(await ctx.rect(".wm-ubar")));
+  await underBar(ctx, scheme, `${scheme} Manta conversation`, ".manta-session-header");
+  const menu = await ctx.js(`(() => { const r = document.querySelector("[data-chrome-bar] .manta-session-menu-trigger").getBoundingClientRect(); return { x: r.left + r.width / 2, y: Math.floor(r.bottom - 0.5) }; })()`);
+  await nativeClickAt(ctx, menu.x, menu.y);
+  check(`${scheme}: a native click on the bottom pixel row of the header's "…" opens its menu`, await ctx.js(`!!document.querySelector('[role="menu"]')`), JSON.stringify(menu));
+  ctx.win.destroy();
+}
+
 app.whenReady().then(async () => {
   try {
     for (const scheme of ["light", "dark"]) {
@@ -1139,6 +1284,8 @@ app.whenReady().then(async () => {
       if (process.env.CHROME_ONLY === "waiting") { await waitingViews(scheme); continue; }
       // CHROME_ONLY=fades: the two fades and the screenshots asked for
       if (process.env.CHROME_ONLY === "fades") { await fades(scheme); continue; }
+      // CHROME_ONLY=bars: the 40 px bars and the transcript under them (needs xdotool)
+      if (process.env.CHROME_ONLY === "bars") { await bars(scheme); continue; }
       // CHROME_ONLY=onebar: just the one-bar checks (needs xdotool)
       if (process.env.CHROME_ONLY === "onebar") { await oneBar(scheme); continue; }
       const ctx = await open(scheme, "");
@@ -1196,6 +1343,7 @@ app.whenReady().then(async () => {
       await waitingViews(scheme);
       await oneBar(scheme);
       await fades(scheme);
+      await bars(scheme);
     }
   } catch (e) {
     failed += 1;
