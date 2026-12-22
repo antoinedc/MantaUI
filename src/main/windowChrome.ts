@@ -17,11 +17,11 @@
  * through `titleBarOverlayUpdate` on mount and on every theme / right-panel
  * change, so these only show until that first sync.
  *
- * `height: 44` is the height of every header that sits under the caption
- * buttons: SessionHeader, the Explorer top bar, the App titlebar (terminal /
- * new-session panes), the Routines header and the Settings drag strip, all
- * `h-11`. If those ever disagree, the caption buttons stop lining up with the
- * header.
+ * `height: 44` is the height of the `h-11` headers that sit under the caption
+ * buttons: the Explorer top bar, the App titlebar (terminal / new-session
+ * panes), the Routines header and the Settings drag strip. If those ever
+ * disagree, the caption buttons stop lining up with the header. (The chats'
+ * top bar is 40 px: `--wm-chat-bar-h`.)
  */
 export const TITLE_BAR_OVERLAY_HEIGHT = 44;
 

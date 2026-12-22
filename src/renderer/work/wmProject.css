@@ -3,7 +3,7 @@
    until the work-modes shell renders, i.e. never while the switch is off. Mockup tokens: --surface = --card, --line = --border-subtle, --brand = --accent, --bad = --danger. */
 
 /* ---- the top bar: breadcrumb and tabs ----------------------------------------------------------------------------------------------------------------------- */
-.wm-top-project { flex: none; position: relative; container: wm-bar / inline-size; }
+.wm-top-project { flex: none; position: relative; height: var(--wm-chat-bar-h); container: wm-bar / inline-size; }
 .wm-top-project .wm-seg { flex: 0 1 auto; min-width: 0; margin-left: auto; }
 
 /* ---- ONE bar on the Conversation and File explorer tabs (work/wmBarSlots.tsx) ---------------------------------------------------------------------------- */

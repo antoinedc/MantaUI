@@ -90,7 +90,11 @@
    over the first --wm-fade-h of scroll. A conversation's transcript has the same dissolve mirrored at its bottom, just above the composer, only while there is more below: --wm-bf runs down to 0 over
    the last --wm-fade-h of scroll, so the last message is fully readable at the end (and where nothing scrolls, the timeline is inactive and it stays 0).
    The mask leaves the page's own scrollbar (10 px; 12 px here) out of it. */
-:root { --wm-fade-h: calc(var(--block-gap) + var(--sp-6) + var(--sp-2)); }
+:root {
+  --wm-fade-h: calc(var(--block-gap) + var(--sp-6) + var(--sp-2));
+  /* The height of a chat's top bar: the conversation's header (workConversation.css) and the project's bar (wmProject.css). The transcript starts at its bottom edge, so the top fade does too. */
+  --wm-chat-bar-h: 40px;
+}
 @property --wm-tf { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @property --wm-bf { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @keyframes wm-top-fade { to { --wm-tf: var(--wm-fade-h); } }

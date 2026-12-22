@@ -289,6 +289,23 @@ describe("the conversation: the lead's chat, an agent's and a project's", () => 
   });
 });
 
+describe("the chats' top bars", () => {
+  const conversation = parse(read("work/workConversation.css"));
+  const project = parse(read("work/wmProject.css"));
+
+  it("the conversation header and the project bar share one 40 px height; the other pages' top bar stays 52 px", () => {
+    expect(decl(must(chromeRules, ":root"), "--wm-chat-bar-h")).toBe("40px");
+    expect(decl(must(conversation, ":root .manta-session-header"), "height")).toBe("var(--wm-chat-bar-h)");
+    expect(decl(must(project, ".wm-top-project"), "height")).toBe("var(--wm-chat-bar-h)");
+    expect(decl(must(shellRules, ".wm-top"), "height")).toBe("52px");
+    // `.wm-top-project` and `.wm-top` are equally specific: the project bar's height wins by import order
+    const index = read("index.css");
+    expect(index.indexOf("./work/wmProject.css")).toBeGreaterThan(index.indexOf("./work/wmShell.css"));
+    // the header's height is the stylesheet's alone: a height class here would be a second, ignored number
+    expect(read("SessionHeader.tsx")).not.toMatch(/manta-session-header[^`]*\bh-\d/);
+  });
+});
+
 describe("every page of the shell has its scroller", () => {
   it("a component that draws a `.wm-screen` draws a `.wm-scroll` under it (a page without one would scroll the whole screen, bar included)", () => {
     const dirs = ["work", "agents"].map((d) => resolve(process.cwd(), "src/renderer", d));

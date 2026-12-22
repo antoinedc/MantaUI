@@ -533,7 +533,7 @@ export function SessionHeader({
       ) : (
         <div
           ref={headerRef}
-          className={`manta-session-header flex items-center gap-2 h-11 ${
+          className={`manta-session-header flex items-center gap-2 ${
             panelOwnsRightEdge ? "pr-3" : "pr-[calc(var(--sp-3)+var(--titlebar-inset-right))]"
           } border-b border-border shrink-0 min-w-0`}
           style={{ paddingLeft: "max(var(--sp-3), var(--pane-inset-x, 0px))", WebkitAppRegion: "drag" } as CSSProperties}

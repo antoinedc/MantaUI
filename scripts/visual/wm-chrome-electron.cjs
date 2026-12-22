@@ -930,7 +930,7 @@ async function oneBarConversation(scheme, width) {
   check(`${tag}: the project's name is whole`, g.nameCut === false);
   // ---- nothing wraps, nothing overflows
   const rows = [g.chip, ...g.tabs, g.pill, g.menu];
-  check(`${tag}: one line: the bar is 52 px tall and every part sits inside it, centred on one row`, g.bar.h <= 53 && rows.every((e) => e.top >= g.bar.top - 0.5 && e.bottom <= g.bar.bottom + 0.5) && Math.max(...g.tabs.map((t) => t.top)) - Math.min(...g.tabs.map((t) => t.top)) <= 1, JSON.stringify({ h: g.bar.h }));
+  check(`${tag}: one line: the bar is 40 px tall and every part sits inside it, centred on one row`, Math.abs(g.bar.h - 40) <= 0.5 && rows.every((e) => e.top >= g.bar.top - 0.5 && e.bottom <= g.bar.bottom + 0.5) && Math.max(...g.tabs.map((t) => t.top)) - Math.min(...g.tabs.map((t) => t.top)) <= 1, JSON.stringify({ h: g.bar.h }));
   check(`${tag}: nothing pushes past the bar's right edge (controls end inside it; the bar does not scroll sideways)`, g.menu.right <= g.bar.right + 0.5 && g.bar.sw <= g.bar.cw + 1, `menu right ${g.menu.right}, bar right ${g.bar.right}, scrollWidth ${g.bar.sw}/${g.bar.cw}`);
   check(`${tag}: the tabs are all fully on screen (none cut by the bar)`, g.tabs.every((t) => t.x >= g.lead.right - 0.5 && t.right <= g.pill.x + 0.5), JSON.stringify(g.tabs.map((t) => [t.t, Math.round(t.x), Math.round(t.right)])));
   check(`${tag}: the branch chip is inside the lead and never cut to nothing`, g.chip.right <= g.lead.right + 0.5 && g.chip.right - g.chip.x >= 56, `chip ${Math.round(g.chip.x)}–${Math.round(g.chip.right)}, lead right ${Math.round(g.lead.right)}`);
@@ -1003,6 +1003,16 @@ async function oneBarFiles(scheme) {
   ctx.win.destroy();
 }
 
+/** the header on screen is 40 px and every control and label in it is inside it */
+async function headerHeight(ctx, tag) {
+  const g = await ctx.js(`(() => {
+    const bar = [...document.querySelectorAll(".manta-session-header")].find((e) => e.getBoundingClientRect().height > 0), br = bar.getBoundingClientRect();
+    const parts = [...bar.querySelectorAll("button, span")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 1 && r.height > 1);
+    return { h: br.height, parts: parts.length, clipped: parts.filter((r) => r.top < br.top - 0.5 || r.bottom > br.bottom + 0.5).length };
+  })()`);
+  check(`${tag}: the header is 40 px and nothing in it is clipped`, Math.abs(g.h - 40) <= 0.5 && g.parts > 0 && g.clipped === 0, JSON.stringify(g));
+}
+
 async function oneBarOthers(scheme) {
   // Manta's own conversation: one header, the "…" menu opened: only "Summarize earlier messages now" (no Delete session), and no New conversation button in the header
   let ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmctx" });
@@ -1010,6 +1020,7 @@ async function oneBarOthers(scheme) {
   await tagConversation(ctx);
   const leadBar = await ctx.js(`document.querySelector("[data-chrome-bar]").textContent`);
   check(`${scheme} Manta's chat: Profile is in the header and there is no New conversation button`, /Profile/.test(leadBar) && !/New conversation/.test(leadBar), leadBar);
+  await headerHeight(ctx, `${scheme} Manta's chat`);
   await ctx.js(`document.querySelector("[data-chrome-bar] .manta-session-menu-trigger").click(); true`); // the visible header's (other conversations stay mounted, hidden)
   await waitFor(ctx, `document.querySelector('[role="menu"]')`, "Manta's … menu");
   await sleep(400);
@@ -1023,6 +1034,8 @@ async function oneBarOthers(scheme) {
   await tagConversation(ctx);
   let bars = await visibleBars(ctx);
   check(`${scheme} agent conversation: one header on screen (its own: there is no project bar over it)`, bars.length === 1 && /manta-session-header/.test(bars[0]), JSON.stringify(bars));
+  await headerHeight(ctx, `${scheme} agent conversation`);
+  await ctx.save(`chrome-onebar-agent-wide-${scheme}`);
   ctx.win.destroy();
   // the same at 700 px (the narrow layout): the ≡ is in that header, no thin bar above it
   ctx = await open(scheme, "work-chat", { width: 700, height: 860, hash: "&wmagents=dev" });
@@ -1036,6 +1049,7 @@ async function oneBarOthers(scheme) {
   await sleep(500);
   bars = await visibleBars(ctx);
   check(`${scheme} agent conversation, narrow: one header on screen, no thin ≡ bar above it`, bars.length === 1 && /manta-session-header/.test(bars[0]) && (await ctx.js(`!!document.querySelector(".manta-session-header [aria-label='Menu']")`)), JSON.stringify(bars));
+  await headerHeight(ctx, `${scheme} agent conversation, narrow`);
   await ctx.save(`chrome-onebar-agent-narrow-${scheme}`);
   ctx.win.destroy();
   // Sessions → a session: the session view has its own bar and the project bar is not over it
