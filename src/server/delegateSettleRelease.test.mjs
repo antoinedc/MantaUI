@@ -416,17 +416,26 @@ function hangingTransport() {
   return seen;
 }
 
-test("the transcript read the delegate engine makes through the production reader is cancelled at the limit", async () => {
+test("the transcript read the delegate engine makes through the production reader is cancelled at the limit", async (t) => {
   const seen = hangingTransport();
+  // The limit runs on a mocked clock: the production reader reads the password file before it sends, and on a loaded machine that read can
+  // outlast a real 25 ms limit, which then cancels the read before there is any request to look at.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   try {
     // the reader exactly as index.mjs wires it into the delegate engine
     const w = world(1, { deps: { readLimitMs: 25, listMessages: (sid, opts) => oc.listMessages(sid, opts) } });
-    const res = await settleV2Job(w.job(), w.deps);
-    assert.deepEqual(res, { settled: false, reason: "result-unread" });
-    const read = seen.find((c) => /message/.test(c.path));
+    const settling = settleV2Job(w.job(), w.deps);
+    const sent = () => seen.find((c) => /message/.test(c.path));
+    const end = Date.now() + 5000;
+    while (!sent() && Date.now() < end) await new Promise((r) => setImmediate(r));
+    const read = sent();
     assert.ok(read, "the transcript request went out");
-    assert.equal(read.signal?.aborted, true, "and was aborted when the limit passed, not left holding its socket");
+    t.mock.timers.tick(24);
+    assert.equal(read.signal?.aborted, false, "still open just before the limit");
+    t.mock.timers.tick(1);
+    assert.equal(read.signal.aborted, true, "and was aborted when the limit passed, not left holding its socket");
     assert.ok(read.abortedAt != null);
+    assert.deepEqual(await settling, { settled: false, reason: "result-unread" });
   } finally {
     _setOcTransport(null);
   }
