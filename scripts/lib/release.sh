@@ -776,12 +776,12 @@ should_skip_self_update() {
 ensure_kill_policy_text() {
   local text="$1" line
   # Already carries a KillMode line (whatever its value) -> leave byte-for-byte.
-  if printf '%s\n' "$text" | grep -q '^KillMode='; then
+  if grep -q '^KillMode=' <<<"$text"; then
     printf '%s' "$text"
     return 0
   fi
   # No [Service] section -> nothing safe to anchor the insert on.
-  if ! printf '%s\n' "$text" | grep -q '^\[Service\]'; then
+  if ! grep -q '^\[Service\]' <<<"$text"; then
     printf '%s' "$text"
     return 0
   fi
@@ -862,7 +862,7 @@ ensure_stop_timeout_text() {
     printf '%s' "$text" | sed -E "s/^TimeoutStopSec=.*\$/TimeoutStopSec=${min}/"
     return 0
   fi
-  if ! printf '%s\n' "$text" | grep -q '^\[Service\]'; then
+  if ! grep -q '^\[Service\]' <<<"$text"; then
     printf '%s' "$text"
     return 0
   fi
@@ -1208,7 +1208,7 @@ write_claude_cli_version_file() {
 #   * no [Service] section -> echo unchanged (nothing safe to anchor on)
 ensure_cli_version_text() {
   local text="$1" version="$2" existing
-  if ! printf '%s\n' "$text" | grep -q '^\[Service\]'; then
+  if ! grep -q '^\[Service\]' <<<"$text"; then
     printf '%s' "$text"
     return 0
   fi
