@@ -2532,7 +2532,7 @@ export function buildHandlers({
     // runtime; { degraded:true } when the search itself fails.
     // preload: ipcRenderer.invoke(IPC.opencodeSearchMessages, { query, scope, primarySessionId })
     "opencode:search-messages": (input) =>
-      searchMessages(input ?? {}, { listProjects: projectsFromSyncState(syncState), lane: "user" }),
+      searchMessages(input ?? {}, { listProjects: projectsFromSyncState(syncState) }),
 
     // BET-1219: read-only spend/latency ledger over opencode's SQLite
     // (modelLedger.mjs). Args { sinceMs } — filters assistant rows to

@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { runDbTask, closeDbWorkers, _setWorkerFactory, _setOffloadMode, _stats } from "./dbOffload.mjs";
 import { _resetDbHandle } from "./opencodeDb.mjs";
 import { WINDOW_TOKEN } from "./dbTasks.mjs";
-import { searchMessages } from "./messageSearch.mjs";
+import { buildHandlers } from "./rpc.mjs";
 
 const IDS = Array.from({ length: 60 }, (_, i) => `ses_${i}`);
 
@@ -201,13 +201,27 @@ test("an unknown lane is refused", async () =>
     await assert.rejects(runDbTask("sessionsById", { ids: [] }, { lane: "usr" }), (e) => e.code === "task_failed");
   }));
 
-test("the app's text search asks for the lane its caller names", async () =>
+test("a person's read answers while several app searches are still running and queued", async () =>
   withDb(async () => {
-    const lanes = [];
-    const runDbTask = async (_task, _args, opts) => (lanes.push(opts?.lane), { rows: [], complete: true });
-    await searchMessages({ query: "x", sessionIds: ["ses_0"] }, { runDbTask, lane: "user" });
-    await searchMessages({ query: "x", sessionIds: ["ses_0"] }, { runDbTask }); // box_read's search: names none
-    assert.deepEqual(lanes, ["user", undefined]);
+    const made = fakeWorkers();
+    const syncState = { everSucceeded: () => true, snapshot: () => ({ projects: [{ tmuxSession: "p", windows: [{ index: 0, name: "w", opencodeSessionId: "ses_0" }] }] }) };
+    const search = buildHandlers({ syncState })["opencode:search-messages"];
+    let ended = 0;
+    const searches = Array.from({ length: 5 }, () => search({ query: "needle", scope: "all" }).finally(() => ended++));
+    const jobs = () => made.flatMap((w) => w.jobs);
+    for (let i = 0; i < 400 && jobs().length + _stats().queued < searches.length; i++) await new Promise((r) => setTimeout(r, 5)); // every search asked
+    assert.equal(jobs().length, 2, "two searches running");
+    assert.equal(_stats().queued, 3, "three queued");
+
+    const read = userRead(1_000);
+    for (let i = 0; i < 400 && !jobs().some((j) => j.task === "sessionsById"); i++) await new Promise((r) => setTimeout(r, 5));
+    made.find((w) => w.jobs.at(-1)?.task === "sessionsById")?.answer();
+    assert.equal((await read).r, "ok");
+    assert.equal(ended, 0, "no search had finished");
+
+    await closeDbWorkers();
+    made.forEach((w) => w.emit("exit", 1)); // releases the searches that were running
+    await Promise.all(searches);
   }));
 
 // The wiring lives in index.mjs and rpc.mjs, which can't be imported without booting the server.
@@ -218,5 +232,7 @@ test("the reads a person waits on are wired to the user lane", () => {
     assert.match(line(source("./index.mjs"), key), /lane: "user"/, key);
   }
   assert.match(line(source("./topics/wiring.mjs"), "const history ="), /lane: "user"/);
-  assert.match(line(source("./rpc.mjs"), "searchMessages(input"), /lane: "user"/);
+  const search = line(source("./rpc.mjs"), "searchMessages(input");
+  assert.match(search, /searchMessages\(/);
+  assert.doesNotMatch(search, /lane/, "text search takes seconds: never the user lane");
 });

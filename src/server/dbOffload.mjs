@@ -16,6 +16,8 @@
 // reads a person is waiting on: they never queue behind a background history
 // scan, and their limit runs from the call, queue time included. "background"
 // (the default) is everything else; its limit starts when a job gets a worker.
+// Text search is background even though a person waits on it: it can take
+// seconds, and one starts at every typing pause.
 // The caller names the lane at the read; workers are never borrowed between lanes.
 // Tasks also carry their own cooperative `budgetMs`, so the normal path is a
 // partial-but-prompt answer; the timeout here is only the backstop.
