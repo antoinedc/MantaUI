@@ -6473,3 +6473,20 @@ test("B2 a leftover folder that is no checkout any more keeps its record as it i
   await reconcileV2Jobs(w.deps);
   assert.deepEqual([w.shellReads, w.calls.rmWorktree, w.job(id).cleanupReason], [[], [], "dirty"]);
 });
+
+test("B2 a kept task with a person's window is not put to git again at every pass", async () => {
+  const { w, id } = await keptDirty();
+  w.fail.dirty = false;
+  w.windows.push({ index: 40, opencodeSessionId: w.job(id).childSessionID });
+  w.deps.getWindowOption = async (_s, i) => (i === 40 ? "user" : "job");
+  const run = w.deps.gitRun;
+  let asked = 0;
+  w.deps.gitRun = async (args) => {
+    if (args.includes("status")) asked++;
+    return run(args);
+  };
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(asked, 1);
+});

@@ -4748,7 +4748,7 @@ async function reclaimEndedTasks(deps) {
               return;
             }
             // a window a person opened keeps today's handling: the hourly sweep
-            if (await personsWindow(live, deps)) return;
+            if (await personsWindow(live, deps)) return void cleanupRetryAt.set(live.id, clockOf(deps) + CLEANUP_RETRY_MS);
           }
           await finishV2CleanupLocked(live, deps, { retry: true });
         });
