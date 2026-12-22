@@ -3,6 +3,10 @@
 // and the active-session reconciler. Every opencode / tmux / git call is a fake over one in-memory world.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   createDelegateEngine,
   continueJob,
@@ -23,6 +27,9 @@ import {
   MAX_RUNNING_JOBS,
   CAP_ERROR,
 } from "./delegate.mjs";
+import { gitRun } from "./gitExec.mjs";
+import { jobLockReason, lockReasonOf } from "./worktreeLock.mjs";
+import { initRepo } from "./fixtures/worktreeRepo.mjs";
 import { withInternalMarker, isMarkedInternal } from "./internalSessionMarker.mjs";
 import { jobStoreFakes, listProjectsFake, windowFakes, sessionReadFakes, sayAndFinish } from "./fixtures/delegateWorldFakes.mjs";
 
@@ -389,6 +396,129 @@ test("send: recovery failure ends the record `failed` (one result) without deadl
   assert.match(noBranch.job("bbbb2222").error, /branch job\/fix no longer exists/);
   assert.equal(noBranch.calls.send.length, 0);
   assert.deepEqual(noBranch.calls.del, []);
+});
+
+// ---------------------------------------------------------------------------
+// the worktree can't be put back: the refusal, the recovery and the running job's note say why (real git)
+// ---------------------------------------------------------------------------
+
+// a finished job on a real repository whose branch `job/fix` survives its missing worktree, at `<top>/<trees>/fix`
+async function realRepoWorld(t, { trees = "trees" } = {}) {
+  const top = await realpath(await mkdtemp(join(tmpdir(), "manta-restore-")));
+  t.after(() => rm(top, { recursive: true, force: true }));
+  const { repo, sh } = await initRepo(top);
+  sh("branch", "job/fix");
+  const worktree = join(top, trees, "fix");
+  const w = finishedWorld({ parentDirectory: repo, worktree, executionDirectory: worktree });
+  w.deps.gitRun = gitRun;
+  w.deps.pathExists = existsSync;
+  return { w, top, repo, sh, worktree };
+}
+
+// the continuation a restart left unsent, for `recoverContinuation`
+function leftoverRound(w) {
+  w.jobs[0] = { ...w.jobs[0], supersededBy: "bbbb2222" };
+  w.jobs.push({ ...w.jobs[0], supersededBy: undefined, id: "bbbb2222", attempt: 2, continues: "aaaa1111", status: "running", finishedAt: null, result: null, completionMessageId: null, completionDelivery: null, cleanedUp: null, launchState: "uncertain", submittedAt: null, launch: { text: "again", model: null, messageId: "msg_again", continuation: true } });
+}
+
+const runningNow = (w) => {
+  w.jobs[0] = { ...w.jobs[0], status: "running", finishedAt: null, completionDelivery: null, cleanedUp: null };
+};
+const milestones = (job) => job.jobProgress.milestones.map((m) => m.text);
+// git versions word a registered, missing worktree differently: the path is locked, or the branch is still held by the registration
+const HELD = "(is a missing but locked worktree|is already used by worktree|is already checked out)";
+
+test("restore: a branch checked out in another folder is said by that folder, not called gone", async (t) => {
+  const { w, top, sh } = await realRepoWorld(t);
+  const other = join(top, "elsewhere");
+  sh("worktree", "add", other, "job/fix");
+
+  const res = await send(w);
+  assert.deepEqual([res.status, res.error], [409, `couldn't put that job's worktree back: branch job/fix is checked out in ${other}`]);
+  assert.equal(w.jobs.length, 1, "rolled back");
+
+  leftoverRound(w);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job("bbbb2222").error, `couldn't put its worktree back: branch job/fix is checked out in ${other}`);
+});
+
+test("restore: a running job whose branch is checked out in another folder records that folder", async (t) => {
+  const { w, top, sh } = await realRepoWorld(t);
+  const other = join(top, "elsewhere");
+  sh("worktree", "add", other, "job/fix");
+  runningNow(w);
+
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job("aaaa1111").worktreeRestoreFailed, `branch job/fix is checked out in ${other}`);
+  assert.ok(milestones(w.job("aaaa1111")).some((m) => m.startsWith("Worktree is missing and could not be put back: branch job/fix is checked out in ")));
+});
+
+test("restore: somebody else's lock is kept and git's refusal is reported", async (t) => {
+  const { w, repo, sh, worktree } = await realRepoWorld(t);
+  sh("worktree", "add", "--lock", "--reason", "mine, keep", worktree, "job/fix");
+  await rm(worktree, { recursive: true });
+
+  const res = await send(w);
+  assert.equal(res.status, 409);
+  assert.match(res.error, new RegExp(`^couldn't put that job's worktree back: git exited 128: [\\s\\S]*${HELD}`));
+  assert.equal(await lockReasonOf(gitRun, repo, worktree), "mine, keep");
+
+  leftoverRound(w);
+  await reconcileV2Jobs(w.deps);
+  assert.match(w.job("bbbb2222").error, new RegExp(`^couldn't put its worktree back: git exited 128: [\\s\\S]*${HELD}`));
+});
+
+test("restore: a running job's note leads with git's fatal reason, so the 160-character limit can't cut it off", async (t) => {
+  const { w, sh, worktree } = await realRepoWorld(t, { trees: "a-long-folder-name-".repeat(8) });
+  sh("worktree", "add", "--lock", "--reason", "mine, keep", worktree, "job/fix");
+  await rm(worktree, { recursive: true });
+  runningNow(w);
+
+  await reconcileV2Jobs(w.deps);
+  assert.match(w.job("aaaa1111").worktreeRestoreFailed, /^git exited 128: /);
+  assert.ok(milestones(w.job("aaaa1111")).some((m) => m.startsWith("Worktree is missing and could not be put back: fatal: ")), milestones(w.job("aaaa1111")).join("\n"));
+});
+
+// MANTA_WORKTREE_ROOT is a symlink to a disk that is not mounted. The restore can't match git's registration (it holds the resolved
+// path), so git refuses the add. The refusal is what the caller is told: the branch is still there.
+test("restore: a symlinked worktree root on an unmounted disk reports git's refusal, not a gone branch", async (t) => {
+  const { w, top, sh, worktree } = await realRepoWorld(t, { trees: "wtroot" });
+  await mkdir(join(top, "disk", "worktrees"), { recursive: true });
+  await symlink(join(top, "disk", "worktrees"), join(top, "wtroot"));
+  sh("worktree", "add", "--lock", "--reason", jobLockReason("aaaa1111"), worktree, "job/fix");
+  await rename(join(top, "disk"), join(top, "unplugged"));
+
+  const res = await send(w);
+  assert.equal(res.status, 409);
+  assert.match(res.error, new RegExp(`^couldn't put that job's worktree back: git exited 128: [\\s\\S]*${HELD}`));
+  assert.equal(w.jobs.length, 1, "the round is undone");
+});
+
+test("restore: any other failure gives git's own reason", async (t) => {
+  const { w, top } = await realRepoWorld(t);
+  await writeFile(join(top, "trees"), "a file where the worktree's parent folder should be");
+
+  const res = await send(w);
+  assert.equal(res.status, 409);
+  assert.match(res.error, /^couldn't put that job's worktree back: git exited 128: [\s\S]*could not create leading directories/);
+});
+
+test("restore: a branch that was deleted is still said to no longer exist", async (t) => {
+  const { w, sh } = await realRepoWorld(t);
+  sh("branch", "-D", "job/fix");
+
+  const res = await send(w);
+  assert.deepEqual([res.status, res.error], [409, "that job's branch job/fix no longer exists"]);
+
+  leftoverRound(w);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job("bbbb2222").error, "its branch job/fix no longer exists");
+});
+
+test("restore: a record with no branch says nothing could be restored from", async () => {
+  const res = await send(finishedWorld({ branch: null }));
+  assert.equal(res.status, 409);
+  assert.equal(res.error, "couldn't put that job's worktree back: its branch or repository is not available");
 });
 
 // ---------------------------------------------------------------------------
