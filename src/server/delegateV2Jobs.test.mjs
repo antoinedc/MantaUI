@@ -6139,3 +6139,74 @@ test("question right after a restart: a parent that can't be read leaves the que
   }
   await closeTq(w);
 });
+
+// ---- the folder of an ended job whose command still runs (tracker #275) ----
+
+const runningWorld = async () => {
+  const shells = [];
+  const t = await endedWorld(() => shells);
+  t.w.deps.pathExists = () => true;
+  shells.push(shell({ sessionID: t.w.job(t.id).childSessionID }));
+  // (the settle itself, awaited to its cleanup; the settle pass leaves the cleanup running behind it)
+  const end = () => settleV2Job(t.w.job(t.id), t.w.deps);
+  return { ...t, shells, end };
+};
+
+test("#275 a command still running when the job ends keeps its worktree and window: the result is delivered, nothing is removed", async () => {
+  const { w, id, end } = await runningWorld();
+  await end();
+  assert.equal(w.job(id).status, "done");
+  assert.equal(w.calls.synth.length, 1);
+  assert.deepEqual(w.calls.rmWorktree, []);
+  assert.deepEqual(w.calls.kill, []);
+  assert.equal(w.job(id).cleanedUp, false);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, [], "still running: still kept");
+});
+
+test("#275 the worktree goes once the commands have ended and the session has finished replying to them", async () => {
+  const { w, id, child, shells, end } = await runningWorld();
+  await end();
+  shells.length = 0;
+  w.active.add(child); // the turn OpenCode starts when the command exits
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, [], "the woken turn works in that folder");
+  w.active.delete(child);
+  w.inboxes.set(child, [{ id: "msg_shell_done", type: "synthetic" }]); // the command's end, not yet taken up
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.calls.rmWorktree, []);
+  w.inboxes.set(child, []);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1);
+  assert.equal(w.calls.kill.length, 1);
+  assert.equal(w.job(id).cleanedUp, true);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1, "once");
+});
+
+test("#275 the list can't be read when the job ends: the worktree is kept until it can", async () => {
+  const { w, id, shells, end } = await runningWorld();
+  shells.length = 0;
+  const read = w.deps.listRunningShells;
+  w.deps.listRunningShells = async () => {
+    throw new Error("opencode shell list 500");
+  };
+  await end();
+  assert.equal(w.job(id).status, "done");
+  assert.deepEqual(w.calls.rmWorktree, []);
+  w.deps.listRunningShells = read;
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1);
+  assert.equal(w.job(id).cleanedUp, true);
+});
+
+test("#275 uncommitted work found once the commands have ended keeps the worktree as any dirty one, and it is not retried", async () => {
+  const { w, id, shells, end } = await runningWorld();
+  await end();
+  shells.length = 0;
+  w.fail.dirty = true;
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.calls.rmWorktree.length, 1);
+  assert.equal(w.job(id).cleanedUp, false);
+});

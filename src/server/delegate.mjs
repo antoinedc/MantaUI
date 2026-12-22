@@ -4129,21 +4129,39 @@ function segmentEvidence(live, next, deps, nowMs, { settledBy = null, idleAt = n
 }
 
 /**
- * The commands the job's session had started and OpenCode still lists as running, read when the job ends. The list is per folder, so it is read
- * for the folder the job ran in (its worktree) and filtered to the job's own session. `undefined`: nothing to say (nothing running, or no reader);
+ * The commands the job's session started that OpenCode lists as running. The list is per folder, so it is read for the folder the job ran in
+ * (its worktree) and filtered to the job's own session. `null`: nothing can be read (no reader, no session, no folder). Throws on a failed read.
+ */
+async function listJobShells(job, deps) {
+  if (typeof deps.listRunningShells !== "function" || !job.childSessionID) return null;
+  const dirs = [...new Set([job.executionDirectory, job.worktree].filter((d) => typeof d === "string" && d !== ""))];
+  if (dirs.length === 0 && typeof job.parentDirectory === "string" && job.parentDirectory) dirs.push(job.parentDirectory);
+  if (dirs.length === 0) return null;
+  const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+  return shells.filter((x) => x?.status === "running" && x.sessionID === job.childSessionID);
+}
+
+/** May a command of this job still be using its worktree? A list that can't be read counts as yes: the folder is not removed blind. */
+async function jobCommandsMayRun(job, deps) {
+  try {
+    return ((await listJobShells(job, deps))?.length ?? 0) > 0;
+  } catch (e) {
+    console.warn(`[delegate] couldn't tell whether commands of ${job.id} still run; keeping its worktree:`, e?.message ?? e);
+    return true;
+  }
+}
+
+/**
+ * The commands the job's session had started and OpenCode still lists as running, read when the job ends. `undefined`: nothing to say (nothing running, or no reader);
  * `{ checked: false }`: the read failed, so the result says it could not be checked. Never throws.
  */
 async function readCommandsAtEnd(job, deps) {
-  if (typeof deps.listRunningShells !== "function" || !job.childSessionID) return undefined;
-  const dirs = [...new Set([job.executionDirectory, job.worktree].filter((d) => typeof d === "string" && d !== ""))];
-  if (dirs.length === 0 && typeof job.parentDirectory === "string" && job.parentDirectory) dirs.push(job.parentDirectory);
-  if (dirs.length === 0) return undefined;
   try {
-    const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+    const ours = await listJobShells(job, deps);
+    if (!ours) return undefined;
     // a command line can carry a secret the agent typed (a header, a token): each of this session's commands goes through the box's secret
     // scanner BEFORE it is cut to its first line, then through the shared pattern pass for credential forms the scanner has no rule for;
     // with no scanner, or one that can't run, the command is withheld rather than shown
-    const ours = shells.filter((x) => x?.status === "running" && x.sessionID === job.childSessionID);
     const scanned = await Promise.all(
       ours.map(async (x) => {
         try {
@@ -4555,6 +4573,12 @@ async function finishV2CleanupLocked(job, deps) {
     await patchJob(job.id, { cleanedUp: true }, deps);
     return;
   }
+  // A command the job started may still be working in the worktree (and have to clean up after itself): the folder and window stay until it
+  // has ended (reclaimEndedCommandWorktrees).
+  if (await jobCommandsMayRun(job, deps)) {
+    await patchJob(job.id, { cleanedUp: false, cleanupReason: COMMANDS_RUNNING }, deps);
+    return;
+  }
   let outcome = { cleanedUp: false, reason: "cleanup-failed" };
   try {
     outcome = await cleanupTerminalJobLocked(job, deps);
@@ -4562,6 +4586,34 @@ async function finishV2CleanupLocked(job, deps) {
     console.warn(`[delegate] cleanup failed for ${job.id}:`, e?.message ?? e);
   }
   await patchJob(job.id, outcome.cleanedUp ? { cleanedUp: true } : { cleanedUp: false, cleanupReason: outcome.reason }, deps);
+}
+
+const COMMANDS_RUNNING = "commands-running";
+
+/**
+ * Every settle pass: finish the cleanup of an ended job whose worktree was kept for a running command, once the command has ended and the turn
+ * OpenCode starts to report it is over too. Anything unreadable leaves it for the next pass. Never throws.
+ */
+async function reclaimEndedCommandWorktrees(deps) {
+  const waiting = (j) => isTerminal(j) && j.cleanupReason === COMMANDS_RUNNING && j.cleanedUp === false && !j.supersededBy;
+  try {
+    const held = ((await peekJobs(deps)) ?? []).filter(waiting);
+    await settlePool(held, async (job) => {
+      try {
+        await withSessionResources(job.childSessionID, async () => {
+          const live = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id);
+          if (!live || !waiting(live)) return;
+          if ((await deps.listActiveIds()).includes(live.childSessionID)) return;
+          if ((((await deps.listInbox?.(live.childSessionID)) ?? []).length) > 0) return;
+          await finishV2CleanupLocked(live, deps);
+        });
+      } catch (e) {
+        console.warn(`[delegate] cleaning up after the commands of ${job.id} failed:`, e?.message ?? e);
+      }
+    });
+  } catch (e) {
+    console.warn("[delegate] reading the jobs waiting for their commands failed:", e?.message ?? e);
+  }
 }
 
 // ---- N7: the one result posted to the parent ------------------------------
@@ -5507,6 +5559,7 @@ export async function reconcileV2Jobs(deps = {}) {
   await reconcileJobsOnBoot(deps);
   await reconcileWorktreeLocks(deps);
   if (typeof deps.listActiveIds !== "function") return 0;
+  await reclaimEndedCommandWorktrees(deps);
   // (a paused job has no run to re-check: it is parked until someone resumes it)
   const targets = (await peekJobs(deps)).filter((j) => j.status === "running" && j.childSessionID);
   await settlePool(targets, async (job) => {
