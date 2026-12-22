@@ -5,6 +5,7 @@
 // Index notes (the plan test `artifactPlans.test.mjs` holds them):
 //  - `artifact_ready` is partial: it holds only the rows Ready counts, so a Ready read never walks the history.
 //  - `artifact_project` / `artifact_time` order by (created_at DESC, id DESC) so a keyset page is an index range, never a sort.
+//  - `artifact_open_pulls` is partial: only the unseen automatic PR links, which the pass that keeps Ready in step with the `merge` setting reads.
 //  - `artifact_chips` serves the chip counts (project, kind, time) over live rows only.
 //  - `item_link_ref` and `dispatch_session` are reverse lookups the producing-session binding needs; both are plain additive indexes.
 
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS artifact (
   created_at INTEGER NOT NULL, expires_at INTEGER,
   seen_at INTEGER, dismissed_at INTEGER, superseded_by TEXT);
 CREATE INDEX IF NOT EXISTS artifact_ready ON artifact(project_slug, created_at DESC, id DESC) WHERE for_user=1 AND seen_at IS NULL AND dismissed_at IS NULL AND superseded_by IS NULL;
+CREATE INDEX IF NOT EXISTS artifact_open_pulls ON artifact(created_at DESC) WHERE source='pull-request' AND seen_at IS NULL AND dismissed_at IS NULL AND superseded_by IS NULL;
 CREATE INDEX IF NOT EXISTS artifact_project ON artifact(project_slug, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS artifact_time ON artifact(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS artifact_chips ON artifact(project_slug, kind, created_at) WHERE superseded_by IS NULL;
