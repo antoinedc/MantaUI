@@ -61,7 +61,19 @@ final class SearchTests: XCTestCase {
         let state = SearchQueryState(primarySessionId: nil)
         let json = try requestJSON(state.request(for: SearchTicket(seq: 1, query: "needle")))
         XCTAssertNil(json["primarySessionId"])
-        XCTAssertEqual(Set(json.keys), ["query", "scope"])
+        XCTAssertEqual(Set(json.keys), ["query", "scope", "screenId"])
+    }
+
+    func test_request_namesItsScreen_sameAcrossSearches_distinctPerScreen() throws {
+        var first = SearchQueryState(primarySessionId: nil)
+        let other = SearchQueryState(primarySessionId: nil)
+        let t1 = try XCTUnwrap(first.queryChanged("needle"))
+        let id1 = first.request(for: t1).screenId
+        let t2 = try XCTUnwrap(first.queryChanged("needles"))
+        XCTAssertFalse(id1.isEmpty)
+        XCTAssertEqual(first.request(for: t2).screenId, id1)
+        XCTAssertNotEqual(other.request(for: t1).screenId, id1)
+        XCTAssertEqual(try requestJSON(first.request(for: t2))["screenId"] as? String, id1)
     }
 
     func test_request_neverSendsSessionIds() throws {

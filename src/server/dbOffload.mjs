@@ -164,12 +164,14 @@ function pump(lane) {
 /**
  * Run `task` (a key of TASKS) with `args` against the CURRENT opencode.db.
  * Resolves the task's result; rejects with DbOffloadError (code: "no_db" |
- * "busy" | "timeout" | "worker_failed" | "task_failed" | "closed"). Callers
- * degrade on any rejection — never throw it to a client.
+ * "busy" | "timeout" | "worker_failed" | "task_failed" | "closed" |
+ * "superseded"). Callers degrade on any rejection — never throw it to a client.
  * `lane`: "user" for a short read a person is waiting on (own workers,
  * `timeoutMs` counted from this call), else "background".
+ * `replaceKey`: this job makes any job with the same key that is still QUEUED
+ * pointless; those are rejected "superseded" (a running one can't be stopped).
  */
-export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "background" } = {}) {
+export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "background", replaceKey } = {}) {
   const askedAt = Date.now();
   if (typeof TASKS[task] !== "function") throw new DbOffloadError("task_failed", `unknown db task: ${task}`);
   const lane = Object.hasOwn(lanes, laneName) ? lanes[laneName] : null;
@@ -184,7 +186,14 @@ export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "
   if (lane.abandoned >= MAX_ABANDONED) throw new DbOffloadError("busy", "too many abandoned db workers; refusing new jobs");
   const budget = Number.isFinite(args.budgetMs) ? args.budgetMs : 15_000;
   return new Promise((resolve, reject) => {
-    const job = { id: nextId++, task, path, args, resolve, reject, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
+    const job = { id: nextId++, task, path, args, resolve, reject, replaceKey, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
+    if (replaceKey) {
+      for (const old of lane.queue.filter((j) => j.replaceKey === replaceKey)) {
+        lane.queue.splice(lane.queue.indexOf(old), 1);
+        clearTimeout(old.timer);
+        old.reject(new DbOffloadError("superseded", `db task ${old.task} replaced by a newer one`));
+      }
+    }
     if (lane === lanes.user) {
       job.deadlineAt = askedAt + job.timeoutMs;
       arm(lane, job, Math.max(0, job.deadlineAt - Date.now()));

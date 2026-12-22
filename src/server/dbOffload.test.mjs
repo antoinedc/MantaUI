@@ -224,6 +224,39 @@ test("a person's read answers while several app searches are still running and q
     await Promise.all(searches);
   }));
 
+test("a newer search from a screen drops that screen's queued searches, and no one else's", async () =>
+  withDb(async () => {
+    const made = fakeWorkers();
+    const syncState = { everSucceeded: () => true, snapshot: () => ({ projects: [{ tmuxSession: "p", windows: [{ index: 0, name: "w", opencodeSessionId: "ses_0" }] }] }) };
+    const search = buildHandlers({ syncState })["opencode:search-messages"];
+    const jobs = () => made.flatMap((w) => w.jobs);
+    const answers = new Map();
+    const ask = async (query, screenId) => {
+      const before = jobs().length + _stats().queued;
+      const done = search({ query, scope: "all", screenId }).then((r) => answers.set(query, r));
+      // wait until it is running, queued, or has replaced a queued one
+      for (let i = 0; i < 40 && jobs().length + _stats().queued === before; i++) await new Promise((r) => setTimeout(r, 5));
+      return done;
+    };
+    const all = [];
+    for (const [query, screen] of [["a1", "A"], ["a2", "A"], ["a3", "A"], ["b1", "B"], ["old1", undefined], ["old2", undefined], ["a4", "A"]]) {
+      all.push(ask(query, screen));
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    // a1, a2 are running; a3 was still queued when a4 arrived.
+    assert.deepEqual([...answers.keys()], ["a3"]);
+    assert.deepEqual(answers.get("a3"), { supported: true, hits: [], groups: [], degraded: true });
+    assert.equal(_stats().queued, 4, "b1, old1, old2, a4 still waiting");
+
+    // Every remaining search gets to run.
+    for (let i = 0; i < 400 && answers.size < 7; i++) {
+      for (const w of made) if (w.jobs.length) w.emit("message", { id: w.jobs.at(-1).id, ok: true, result: { rows: [], complete: true } });
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await Promise.all(all);
+    assert.deepEqual(jobs().map((j) => j.args.pattern).sort(), ["%a1%", "%a2%", "%a4%", "%b1%", "%old1%", "%old2%"], "a3 never reached a worker");
+  }));
+
 // The wiring lives in index.mjs and rpc.mjs, which can't be imported without booting the server.
 test("the reads a person waits on are wired to the user lane", () => {
   const source = (file) => readFileSync(new URL(file, import.meta.url), "utf8");

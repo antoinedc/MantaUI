@@ -1721,9 +1721,11 @@ export interface Api {
   // search (needs the Node 24 runtime / opencode.db). `degraded:true` = the
   // search itself failed (show a failure, not "no matches"). `truncated:true` =
   // the search hit its time budget on a very large history and covers only the
-  // newest matches.
+  // newest matches. `screenId` identifies the search screen: the box drops its
+  // still-queued searches when a newer one arrives.
   opencodeSearchMessages(input: {
     query: string;
+    screenId?: string;
     scope?: "all";
     primarySessionId?: string;
     sessionIds?: string[];

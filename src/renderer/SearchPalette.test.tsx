@@ -87,8 +87,24 @@ describe("SearchPalette", () => {
     render();
     await type("  needle ");
     expect(search).toHaveBeenCalledTimes(1);
-    expect(search).toHaveBeenCalledWith({ query: "needle", scope: "all", primarySessionId: "cur" });
+    expect(search).toHaveBeenCalledWith({ query: "needle", scope: "all", primarySessionId: "cur", screenId: expect.any(String) });
     expect(Object.keys(search.mock.calls[0][0] as object)).not.toContain("sessionIds");
+  });
+
+  it("names itself the same way on every search, and differently from another palette", async () => {
+    search.mockResolvedValue({ supported: true, hits: [], groups: [] });
+    const ids = () => search.mock.calls.map((c) => (c[0] as { screenId?: string }).screenId);
+    render();
+    await type("needle");
+    await type("needles");
+    h!.unmount();
+    render();
+    await type("needle");
+    const [first, second, other] = ids();
+    expect(first).toBeTruthy();
+    expect(second).toBe(first);
+    expect(other).toBeTruthy();
+    expect(other).not.toBe(first);
   });
 
   it("sends nothing below two characters", async () => {
