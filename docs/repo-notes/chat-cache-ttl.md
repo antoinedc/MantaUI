@@ -22,7 +22,14 @@ every session exactly as described below. While nothing is chosen the lifetime d
 
 - **conversation** = no parent session and not marked `metadata.manta.internal` (and not a housekeeping agent) → **1 hour**. A chat, Manta-led or not, an
   agent's own conversation, the CTO conversation.
-- **everything else** (background jobs, subagents, routine runs, one-shots, trials) → OpenCode's own 5 minutes, request bodies untouched.
+- **everything else** (background jobs, subagents, routine runs, one-shots, trials) → OpenCode's own 5 minutes, request bodies untouched, **until the session
+  has paused**: once two of its request starts (per session and request kind) are more than 5 minutes apart, that request and every later one carry **1 hour**
+  (spec `docs/superpowers/specs/2026-12-20-job-cache-1h-after-first-pause.md`: a job waiting on a long command came back to a cold cache and rewrote its whole prefix, 45 % of
+  cache writes). The plugin stamps EVERY Anthropic request's start in a module-level, LRU-bounded (2,000) history (`createRequestHistory` in `cachePolicy.ts`), before and whatever the
+  decision is, so a plugin reload (a config edit re-runs setup) keeps a switched session on 1 hour; only a process restart forgets it (the next pause switches it again). A
+  stored choice and conversations are untouched; an unknown session or setting stays null. The box's copy follows: `streamInterp.mjs` marks a session paused at a step start more than 5
+  minutes after the previous one, `opencode:cache` reads the gap from the transcript's assistant message times (`isPauseGap` / `sessionHasPaused` in `cacheTtlPolicy.mjs`).
+  Check it with `scripts/audit/tokens/runtime-report.mjs` section 8 (pause rewrites per 1,000 requests, weighted cost per request, sessions switched). Keep the 5-minute constant in step in `cachePolicy.ts` and `cacheTtlPolicy.mjs`.
 
 How it is applied: the `manta-claude-max` plugin (`createExchange({ cacheTtlFor })`) asks `cacheTtlFor(sessionID)` on every Anthropic request.
 `createCacheTtlPolicy` returns `"1h"` only when the stored setting is "never chosen" (read from `<state home>/.manta/config.json`, mtime-cached) AND the

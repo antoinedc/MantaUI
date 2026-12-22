@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 import { dispatch, buildHandlers } from "./rpc.mjs";
 
-function rig({ stored = {}, live = "5m", sessions = {} } = {}) {
+function rig({ stored = {}, live = "5m", sessions = {}, steps = null } = {}) {
   const updates = [];
   const synced = [];
   const labels = [];
@@ -18,7 +18,7 @@ function rig({ stored = {}, live = "5m", sessions = {} } = {}) {
       configUpdate: async (p) => (updates.push(p), (config = { ...config, ...p })),
     },
     oc: {
-      listMessages: async () => [
+      listMessages: async () => steps ?? [
         { info: { role: "assistant", time: { completed: 1_000 }, tokens: { input: 1, cache: { read: 6_000, write: 0 } }, providerID: "a", modelID: "m" } },
       ],
       readSession: async (id) => (sessions[id] ? { state: "found", session: sessions[id] } : { state: "missing" }),
@@ -94,4 +94,26 @@ test("opencode:cache: an explicit choice applies to every session; an unreadable
   assert.equal(await stale(hour, "job"), 1_000 + 60 * MIN);
   const unknown = rig({ sessions });
   assert.equal(await stale(unknown, "gone"), 1_000 + 5 * MIN);
+});
+
+test("opencode:cache, never chosen: a job whose transcript shows a gap of more than 5 minutes between two steps predicts 1h; a conversation / a choice are unchanged", async () => {
+  const step = (created, completed) => ({
+    info: { role: "assistant", time: { created, completed }, tokens: { input: 1, cache: { read: 6_000, write: 0 } }, providerID: "a", modelID: "m" },
+  });
+  const sessions = { chat: { id: "chat" }, job: { id: "job", parentID: "chat" } };
+  const paused = [step(0, 1_000), step(11 * MIN, 11 * MIN + 1_000)];
+  const quick = [step(0, 1_000), step(4 * MIN, 4 * MIN + 1_000)];
+
+  const never = rig({ sessions, steps: paused });
+  assert.equal(await stale(never, "job"), 11 * MIN + 1_000 + 60 * MIN, "a paused job reads 1 hour");
+  assert.equal(await stale(never, "chat"), 11 * MIN + 1_000 + 60 * MIN);
+
+  const fast = rig({ sessions, steps: quick });
+  assert.equal(await stale(fast, "job"), 4 * MIN + 1_000 + 5 * MIN, "a job that never paused reads 5 minutes");
+
+  const chosen = rig({ stored: { cacheTtl: "5m" }, sessions, steps: paused });
+  assert.equal(await stale(chosen, "job"), 11 * MIN + 1_000 + 5 * MIN, "an explicit 5m wins");
+
+  const unknown = rig({ sessions, steps: paused });
+  assert.equal(await stale(unknown, "gone"), 11 * MIN + 1_000 + 5 * MIN, "a session that can't be read stays 5 minutes");
 });

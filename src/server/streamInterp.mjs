@@ -33,7 +33,7 @@
 // from the per-step `session.step.ended` tokens instead (the size of the last
 // request, which is what the context bar means).
 
-import { effectiveCacheTtl } from "../shared/cacheTtlPolicy.mjs";
+import { effectiveCacheTtl, isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import {
   classifyFinish,
   describeTruncation,
@@ -165,6 +165,8 @@ function newSessionState() {
     questions: [],             // QuestionLike[]
     permissions: [],           // PermissionLike[] (pending permission requests)
     lastCompleted: null,
+    lastStepStart: null,       // epoch ms of the latest step start (one step = one model request); the cache lifetime's pause rule
+    paused: false,             // two step starts were more than 5 minutes apart: a background session then carries the 1h cache
     cachedTokens: 0,
     running: false,
     runningSince: null,        // epoch ms when the running turn started (idle->busy edge)
@@ -269,7 +271,7 @@ export function createStreamInterpreter({
   /** The TTL label this session's requests carry: the user's choice, else 1h for a conversation, 5m otherwise / not known yet. */
   function cacheTtlFor(sid) {
     const kind = cacheTtlLabel ? null : knownConversation(sid);
-    return effectiveCacheTtl({ chosen: cacheTtlLabel, conversation: kind });
+    return effectiveCacheTtl({ chosen: cacheTtlLabel, conversation: kind, paused: sessions.get(sid)?.paused === true });
   }
   function knownConversation(sid) {
     if (childParent.has(sid)) return false; // learned from `session.created {parentID}`
@@ -999,6 +1001,12 @@ export function createStreamInterpreter({
         return;
       }
       case "session.step.started": {
+        const startedAt = typeof evt.created === "number" ? evt.created : now();
+        if (isPauseGap(st.lastStepStart, startedAt)) {
+          st.paused = true;
+          emitCache(sid, st); // the prediction may now read 1h (deduped: nothing is sent when it did not change)
+        }
+        st.lastStepStart = startedAt;
         clearRetry(sid, st);
         if (d.model?.providerID && d.model?.id) st.model = { providerID: d.model.providerID, modelID: d.model.id };
         if (st.runningType === "retry") st.runningType = "busy";

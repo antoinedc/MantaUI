@@ -28,7 +28,7 @@ import { isInteractiveCall, runInteractive } from "./ocLane.mjs";
 import { runAsOcSource, BACKGROUND_RPC_CAP } from "./ocSource.mjs";
 import { transcribeAudio } from "../shared/groq.mjs";
 import { expandTilde } from "../shared/paths.mjs";
-import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl } from "../shared/cacheTtlPolicy.mjs";
+import { conversationKindOf, effectiveCacheTtl, explicitCacheTtl, sessionHasPaused } from "../shared/cacheTtlPolicy.mjs";
 import {
   selectLatestTokenUsage,
   selectLastAssistantCompletion,
@@ -1745,7 +1745,8 @@ export function buildHandlers({
       if (lastCompleted == null) return null;
       const found = selectLatestTokenUsage(messages);
       // The TTL this session's requests ask for: the user's choice, else 1 hour for a conversation and 5 minutes for
-      // background work (src/shared/cacheTtlPolicy.mjs). Not known (the setting or the session can't be read) → 5m.
+      // background work, which reads 1 hour once its transcript shows a gap of more than 5 minutes between two steps
+      // (src/shared/cacheTtlPolicy.mjs). Not known (the setting or the session can't be read) → 5m.
       let chosen = null;
       try {
         chosen = explicitCacheTtl(await local.configGet());
@@ -1756,7 +1757,7 @@ export function buildHandlers({
       return computeStaleCache({
         lastCompleted,
         now: Date.now(),
-        ttlMs: selectCacheTtlMs(effectiveCacheTtl({ chosen, conversation })),
+        ttlMs: selectCacheTtlMs(effectiveCacheTtl({ chosen, conversation, paused: sessionHasPaused(messages) })),
         cachedTokens: (found?.tokens?.cache?.read ?? 0) + (found?.tokens?.cache?.write ?? 0),
         running: streamInterp?.getState(sessionId)?.running === true,
       });
