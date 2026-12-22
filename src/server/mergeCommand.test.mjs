@@ -40,3 +40,19 @@ test("text that only mentions it, the help page and turning auto-merge off are n
     "gh pr view 7",
   ]) assert.equal(mergeCommandCli(command), null, command);
 });
+
+test("a merge command inside a case arm and after then, do, if, else and ! is found", () => {
+  for (const command of [
+    "case $x in a) gh pr merge 7 ;; esac",
+    "case $x in a|b) gh pr merge 7;; esac",
+    "case $x in *) echo no;; merge ) gh pr merge 7;; esac",
+    "case $x in\n  a) echo;;\n  b) gh pr merge 7;;\nesac",
+    "if green; then gh pr merge 7; fi",
+    "for n in 1 2; do gh pr merge $n; done",
+    "if gh pr merge 7; then echo ok; fi",
+    "if x; then y; else gh pr merge 7; fi",
+    "! gh pr merge 7",
+    "if ! GH_TOKEN=x gh pr merge 7; then echo failed; fi",
+  ]) assert.equal(mergeCommandCli(command), "gh", command);
+  for (const command of ["echo then gh pr merge", "grep 'a) gh pr merge' f", "case $x in a) echo gh pr merge ;; esac", "echo a) gh pr merge"]) assert.equal(mergeCommandCli(command), null, command);
+});
