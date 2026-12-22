@@ -1089,7 +1089,7 @@ test("a job's own questions keep their delivery through the task and carry owner
 test("settle: the asker gets the pinned `settled` message instead of an answer; the question is `settled`, listed nowhere, and answering it says Manta already settled it", async () => {
   const r = await rig({ jobs: [] });
   const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
-  const res = await r.tq.settle(id, { option: "Yes, close all three", kind: "close-item", level: "tracker", why: "the work shipped" });
+  const res = await r.tq.settle(id, [{ index: 0, option: "Yes, close all three", kind: "close-item", level: "tracker", why: "the work shipped" }]);
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.equal(r.sess.sent.length, 1);
   assert.equal(r.sess.sent[0].origin, "settled", "Manta's words, never recorded as the user's own (a lead turn answering it has the lead's tracker rights)");
@@ -1108,9 +1108,72 @@ test("settle: a refused delivery leaves the question open for the user", async (
   const r = await rig({ jobs: [] });
   const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
   r.sess.failSend = new Error("down");
-  assert.equal((await r.tq.settle(id, { option: "Yes", kind: "merge", level: "auto", why: "x" })).ok, false);
+  assert.equal((await r.tq.settle(id, [{ index: 0, option: "Yes", kind: "merge", level: "auto", why: "x" }])).ok, false);
   assert.equal((await r.stored())[0].state, "open");
   assert.equal((await r.tq.listOpen({})).length, 1);
+  await r.cleanup();
+});
+
+// a card of three questions (spec 2026-12-22 brief 2): each is checked on its own, the settled ones leave the card
+const CARD = (id = "frm_1") => CHATFORM({ id, fields: ["Send the evidence?", "Which wording?", "Delete the old copy?"].map((q, i) => ({ key: `q${i}`, title: q, description: q, type: "string", custom: true, options: [{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }] })) });
+const decided = (index, option = "Yes") => ({ index, option, kind: "send_external", level: "tell", why: "a send" });
+const textsOf = (q) => q.questions.map((x) => x.question);
+
+test("settle, part of a card: the asker gets ONE message naming what was settled, those questions leave the card, and the rest stay the user's as a card they can answer", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CARD(), chatCtx());
+  const res = await r.tq.settle(id, [decided(0), decided(2)]);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(r.sess.sent.length, 1);
+  assert.equal(r.sess.sent[0].origin, "settled");
+  assert.equal(r.sess.sent[0].text, [
+    "Your settings let you do this without asking:",
+    "“Send the evidence?” → go with “Yes” (send_external: done, and the user is told afterwards).",
+    "“Delete the old copy?” → go with “Yes” (send_external: done, and the user is told afterwards).",
+    "Then tell the user in one line. The rest of that card still waits for the user's answer.",
+  ].join("\n"));
+  const open = await r.tq.listOpen({});
+  assert.deepEqual(open.map(textsOf), [["Which wording?"]]);
+  // a card that changed is a new card to every screen: nothing picked on the old one can land on another question
+  assert.notEqual(open[0].id, id);
+  const gone = (await r.stored()).find((q) => q.id === id);
+  assert.deepEqual([gone.state, textsOf(gone)], ["settled", ["Send the evidence?", "Delete the old copy?"]]);
+  assert.equal((await r.answered(id, [["a"], ["b"], ["c"]])).ok, false);
+  assert.equal((await r.answered(open[0].id, [["Yes"]])).ok, true);
+  assert.equal(r.sess.sent[1].text, 'Answer from the user to your question "Which wording?": Yes');
+  await r.cleanup();
+});
+
+test("settle, every question of a card: one message, and the card is settled", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CARD(), chatCtx());
+  await r.tq.settle(id, [decided(0), decided(1), decided(2)]);
+  assert.equal(r.sess.sent.length, 1);
+  assert.doesNotMatch(r.sess.sent[0].text, /still waits/);
+  assert.equal((await r.tq.listOpen({})).length, 0);
+  assert.deepEqual((await r.stored()).map((q) => [q.id, q.state]), [[id, "settled"]]);
+  await r.cleanup();
+});
+
+test("settle, part of a card: a refused delivery leaves the whole card as it was; and the same card asked again while the rest is open adds no second card", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CARD(), chatCtx());
+  r.sess.failSend = new Error("down");
+  assert.equal((await r.tq.settle(id, [decided(0)])).ok, false);
+  assert.deepEqual((await r.tq.listOpen({})).map((q) => [q.id, q.questions.length]), [[id, 3]]);
+  r.sess.failSend = null;
+  await r.tq.settle(id, [decided(0)]);
+  await r.tq.captureSession(CARD("frm_2"), chatCtx());
+  assert.deepEqual((await r.tq.listOpen({})).map(textsOf), [["Which wording?", "Delete the old copy?"]]);
+  await r.cleanup();
+});
+
+test("settle: a task whose round is just ending can't be told now, so the question stays the user's", async () => {
+  const r = await rig();
+  r.out.deliverResult = { delivery: "continue-pending" };
+  const { id } = await r.capture();
+  assert.equal((await r.tq.settle(id, [decided(0)])).ok, false);
+  assert.deepEqual((await r.tq.listOpen({})).map((q) => q.id), [id]);
   await r.cleanup();
 });
 
@@ -1508,7 +1571,7 @@ test("a question Manta settled and one that lapsed are settled too; one whose an
   assert.equal(settledOf(sent.id), false, "the answer wasn't delivered: the question is open again");
   r.out.deliverResult = { delivery: "steer" };
   const manta = await r.capture(FORMN(2));
-  await r.tq.settle(manta.id, { option: "Add to @conversion-cro", kind: "edit_code", level: "auto", why: "allowed" });
+  await r.tq.settle(manta.id, [{ index: 0, option: "Add to @conversion-cro", kind: "edit_code", level: "auto", why: "allowed" }]);
   assert.equal(settledOf(manta.id), true, "settled by Manta");
 });
 

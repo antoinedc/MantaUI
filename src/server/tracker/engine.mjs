@@ -101,8 +101,8 @@ function askExtra(ask) {
   let more = {};
   if (ask?.act !== undefined) {
     const a = ask.act;
-    if (!a || typeof a !== "object" || !ACT_KINDS.includes(a.kind) || (a.regression !== undefined && typeof a.regression !== "boolean")) fail("INVALID", `act is {kind, regression?}; kind is one of ${ACT_KINDS.join(", ")}`);
-    more = { act: { kind: a.kind, ...(a.regression ? { regression: true } : {}) } };
+    if (!a || typeof a !== "object" || !ACT_KINDS.includes(a.kind) || (a.regression !== undefined && typeof a.regression !== "boolean") || (a.otherProject !== undefined && typeof a.otherProject !== "boolean")) fail("INVALID", `act is {kind, regression?, otherProject?}; kind is one of ${ACT_KINDS.join(", ")}`);
+    more = { act: { kind: a.kind, ...(a.regression ? { regression: true } : {}), ...(a.otherProject ? { otherProject: true } : {}) } };
   }
   if (ask?.options === undefined && ask?.recommended === undefined) return more;
   if (ask.options === undefined) fail("INVALID", "recommended must be one of options");

@@ -3466,7 +3466,7 @@ settleCapturedRef.current = createCapturedSettler({
   policy: autonomyPolicy,
   rulesFor: projectRulesFor,
   askModel: (prompt) => trackerAsk(prompt, { kind: "settle" }),
-  settle: (id, decision) => taskQuestions.settle(id, decision),
+  settle: (id, decisions) => taskQuestions.settle(id, decisions),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 runItemSink = createRunBinder({

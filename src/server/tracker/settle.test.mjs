@@ -11,7 +11,7 @@ const TELL_SPEND = effectivePolicy({ mode: "autonomous", overrides: { spend: "te
 const BALANCED = effectivePolicy({ mode: "balanced" }); // merge, deploy, … ask
 const never = async () => { throw new Error("no model call was expected"); };
 const reply = (...entries) => async () => ({ ok: true, text: JSON.stringify(entries) });
-const entry = (over = {}) => ({ id: 1, option: "Close it", kind: "close-item", regression: false, userOnly: false, product: false, projectForbids: false, why: "the fix shipped", ...over });
+const entry = (over = {}) => ({ id: 1, option: "Close it", kind: "close-item", regression: false, userOnly: false, product: false, projectForbids: false, otherProject: false, why: "the fix shipped", ...over });
 const Q = (over = {}) => ({ reason: "scope", text: "The CLI fix is published as 2.4.0, so can this item be closed?", options: ["Close it", "Keep it open"], recommended: "Close it", project: "p", ...over });
 
 test("AC-8: an ask whose act is tracker bookkeeping (close-item) settles from the table alone — no model call — under every autonomy level", async () => {
@@ -261,4 +261,46 @@ test("AC-10: a question with no act whose action the project's rules forbid (the
   assert.match(forbidden.why, /project's own rules/);
   const [allowed] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: reply(entry({ option: "Cut it", kind: "deploy", projectForbids: false })), rules: { p: "Agents may release." } });
   assert.deepEqual([allowed.settle, allowed.kind, allowed.level], [true, "deploy", "tell"]);
+});
+
+test("work in another project is never approved, whatever the settings: the asker says so (no model call), tracker bookkeeping included", async () => {
+  for (const kind of ["handoff", "merge", "wait", "close-item"]) {
+    const [d] = await checkQuestions({ questions: [Q({ act: { kind, otherProject: true } })], policy: AUTONOMOUS, askModel: never, rules: { p: "" } });
+    assert.equal(d.settle, false, kind);
+    assert.match(d.why, /another project/, kind);
+  }
+});
+
+test("work in another project: the model's word vetoes it, for an unplaced question and for one the asker placed", async () => {
+  const q = { reason: "scope", text: "Should Manta move this item to the Manta project so a build there can apply the tested fix?", options: ["Move it and apply", "Leave it here"], recommended: "Move it and apply", project: "leasebot" };
+  const askModel = reply(entry({ option: "Move it and apply", kind: "handoff", otherProject: true }));
+  for (const question of [q, { ...q, act: { kind: "handoff" } }]) {
+    const [d] = await checkQuestions({ questions: [question], policy: AUTONOMOUS, askModel, rules: { leasebot: "" } });
+    assert.equal(d.settle, false);
+    assert.match(d.why, /another project/);
+  }
+  const [own] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: reply(entry({ option: "Move it and apply", kind: "handoff" })), rules: { leasebot: "" } });
+  assert.equal(own.settle, true, "the same answer inside the project is the user's setting's to give");
+});
+
+test("the model is asked whether the answer means work in another project, and a reply that leaves it out settles nothing", async () => {
+  let seen = "";
+  const { otherProject: _left, ...without } = entry({ option: "Merge it", kind: "merge" });
+  const [d] = await checkQuestions({ questions: [Q({ options: ["Merge it", "Hold"], recommended: "Merge it" })], policy: AUTONOMOUS, askModel: async (p) => { seen = p; return { ok: true, text: JSON.stringify([without]) }; }, rules: { p: "" } });
+  assert.match(seen, /"otherProject"/);
+  assert.equal(d.settle, false);
+});
+
+test("a question asked with others on one card goes with them as context, and stays the user's unless the model says its answer doesn't depend on them", async () => {
+  const q = Q({ options: ["Wait", "Now"], recommended: "Wait", onSameCard: [{ question: "Ship the new banner?", options: ["Yes", "No"] }] });
+  let seen = "";
+  const ask = (over) => async (p) => { seen = p; return { ok: true, text: JSON.stringify([entry({ option: "Wait", kind: "wait", ...over })]) }; };
+  const [alone] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: ask({ dependsOnAnother: false }) });
+  assert.equal(alone.settle, true);
+  assert.match(seen, /Ship the new banner\?/, "a recommendation to wait is still read by the model when the card holds more, with the others in front of it");
+  for (const over of [{ dependsOnAnother: true }, {}]) {
+    const [d] = await checkQuestions({ questions: [q], policy: AUTONOMOUS, askModel: ask(over) });
+    assert.equal(d.settle, false, JSON.stringify(over));
+    assert.match(d.why, /depends on another/);
+  }
 });

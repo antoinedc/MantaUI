@@ -31,7 +31,7 @@ import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { displayTitle } from "./jobTitle.mjs";
-import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
+import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER, settledCardText, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
 export const QUESTIONS_FILE = ".questions.json";
 /** Questions one session (one task, one chat, one subagent) may have waiting at the same time; the next one takes the old path (a job ends "needs a decision"; a chat leaves the form pending, and Needs you lists it). */
@@ -76,7 +76,7 @@ const errorText = (e) => String(e?.message ?? e);
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
-const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, ...q }) => structuredClone(q);
+const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, askedAs, ...q }) => structuredClone(q);
 
 // a question the engine still owes something for: waiting for the user, being delivered, or answered but not yet sent
 const isLive = (q) => q.state === "open" || !!q.delivering || q.delivery === "continue-pending";
@@ -447,7 +447,8 @@ export function createTaskQuestions({
       fieldCount: fields,
       pendingReply: reply,
     };
-    const sameQuestion = (q) => q.state === "open" && q.sessionID === rec.sessionID && oneLine(q.questions?.[0]?.question) === oneLine(decision.questions[0].question);
+    // (`askedAs`: the first question of the card as it was asked, kept when some of its questions have left it)
+    const sameQuestion = (q) => q.state === "open" && q.sessionID === rec.sessionID && oneLine(q.askedAs ?? q.questions?.[0]?.question) === oneLine(decision.questions[0].question);
 
     let stored;
     try {
@@ -724,13 +725,15 @@ export function createTaskQuestions({
   // ---------------------------------------------------------------------------------------------------------------------
 
   /**
-   * Manta settled this open question under the user's settings: the asker gets the pinned "settled" message in place of an answer, then the
-   * record turns `settled` (no Needs you card). A refused delivery leaves the question open, untouched, for the user.
+   * Manta settled questions of this open card under the user's settings: the asker gets ONE "settled" message in place of an answer. Every question
+   * settled: the record turns `settled` (no Needs you card). Some: they leave the card (kept on this record, `settled`) and the others stay the
+   * user's on a record with a NEW id, so a screen draws a fresh card and nothing picked on the old one can land on another question. A message that
+   * can't be delivered now leaves the card open, untouched, for the user.
    * @param {string} id
-   * @param {{ option: string, kind: string, level: "auto" | "tell" | "tracker", why: string }} decision
+   * @param {Array<{ index: number, option: string, kind: string, level: "auto" | "tell" | "tracker", why: string }>} decisions  `index`: the question's place on the card
    * @returns {Promise<{ok: true, question: object} | {ok: false, error: string}>}
    */
-  async function settle(id, { option, kind, level, why }) {
+  async function settle(id, decisions) {
     let claim;
     try {
       claim = await mutate((list) => {
@@ -744,19 +747,31 @@ export function createTaskQuestions({
       return { ok: false, error: errorText(e) };
     }
     if (claim.refusal) return { ok: false, error: claim.refusal };
-    const text = settledText({ kind, level, option });
-    const sent = await deliver(claim.target, { text, parentText: `Your subagent “${oneLine(claim.target.owner?.title)}” asked a question. ${text}`, messageID: claim.messageID, origin: "settled" });
+    const card = claim.target.questions;
+    const text = card.length === 1 ? settledText(decisions[0]) : settledCardText(card, decisions);
+    let sent = await deliver(claim.target, { text, parentText: `Your subagent “${oneLine(claim.target.owner?.title)}” asked a question. ${text}`, messageID: claim.messageID, origin: "settled" });
+    // (a task whose round is just ending takes nothing now, and only the user's answers are sent after it: the question stays theirs)
+    if (!sent.failed && sent.delivery === "continue-pending") sent = { failed: true, error: "The task's round is just ending" };
     let recorded;
+    let remaining = null;
     try {
       recorded = await mutate((list) => {
         const q = list.find((x) => x.id === id);
         if (!q || q.delivering?.messageID !== claim.messageID) return { write: false, result: null };
         q.delivering = null;
         if (!sent.failed) {
+          const taken = new Set(decisions.map((d) => d.index));
+          const rest = q.questions.filter((_, i) => !taken.has(i));
+          if (rest.length > 0) {
+            remaining = { ...structuredClone(q), id: mintQuestionId(), questions: rest, error: null, askedAs: q.askedAs ?? q.questions[0].question };
+            list.push(remaining);
+            q.questions = q.questions.filter((_, i) => taken.has(i));
+          }
+          const [{ kind, level, why }] = decisions;
           q.state = "settled";
           q.answeredAt = now();
           q.delivery = sent.delivery;
-          q.settled = { by: "manta", choice: option, kind, level, why: cut(oneLine(why), 200), at: now() };
+          q.settled = { by: "manta", choice: decisions.map((d) => d.option).join("; "), kind, level, why: cut(oneLine(why), 200), at: now() };
         } else q.error = null; // still the user's: nothing to show
         return { write: true, result: wire(q) };
       });
@@ -764,6 +779,10 @@ export function createTaskQuestions({
       return { ok: false, error: sent.failed ? sent.error : `Settled and sent, but couldn't be recorded: ${errorText(e)}` };
     }
     if (recorded) hint(recorded);
+    if (recorded && remaining) {
+      context?.raiseQuestion(remaining);
+      hint(remaining);
+    }
     return sent.failed ? { ok: false, error: sent.error } : { ok: true, question: recorded };
   }
 

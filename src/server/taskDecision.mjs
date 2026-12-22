@@ -127,6 +127,16 @@ export function settledText({ kind, level, option }) {
   return `Your settings let you do this without asking (${kind}: ${LEVEL_WORDS[level] ?? level}). Go with “${echo(option)}”, then tell the user in one line.`;
 }
 
+/**
+ * The ONE message for the settled questions of a card that holds several (brief 2, 2026-12-22): each is named with its answer, and when the card
+ * holds more the asker is told those still wait. `decisions`: `[{index, option, kind, level}]`, `index` the question's place on the card. Pure.
+ */
+export function settledCardText(questions, decisions) {
+  const lines = decisions.map((d) => `“${echo(questions[d.index]?.question)}” → go with “${echo(d.option)}” (${d.kind}: ${LEVEL_WORDS[d.level] ?? d.level}).`);
+  const rest = decisions.length < questions.length ? " The rest of that card still waits for the user's answer." : "";
+  return ["Your settings let you do this without asking:", ...lines, `Then tell the user in one line.${rest}`].join("\n");
+}
+
 /** The message sent to a running task when the user dismisses its question. Pure. */
 export function dismissText(question) {
   return `The user dismissed your question "${echo(question?.question)}". Decide yourself, or say what is left undecided.`;

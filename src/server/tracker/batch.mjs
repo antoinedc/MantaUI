@@ -41,17 +41,18 @@ const ask = {
     reason: { enum: MODEL_ASK_REASONS }, text: { type: "string", minLength: 1, maxLength: 300 },
     options: { type: "array", minItems: 2, maxItems: 4, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: 80 } },
     recommended: { type: "string", minLength: 1, maxLength: 80 },
-    act: { type: "object", additionalProperties: false, required: ["kind"], properties: { kind: { enum: ACT_KINDS }, regression: { type: "boolean" } } },
+    act: { type: "object", additionalProperties: false, required: ["kind"], properties: { kind: { enum: ACT_KINDS }, regression: { type: "boolean" }, otherProject: { type: "boolean" } } },
   },
 };
 /** The one rule of an ask the schema can't state: a recommendation is one of the options. A sentence, or null when the ask is fine. */
 export const askRefused = (a) => (a && a.recommended !== undefined && !(Array.isArray(a.options) && a.options.includes(a.recommended)) ? "recommended must be one of options" : null);
 // The settle check's one call (spec 2026-12-15 §5.4): per question, what the answer would do and whether it is the user's to give. The box's table decides from these fields.
 const settleEntry = {
-  type: "object", additionalProperties: false, required: ["id", "option", "kind", "regression", "userOnly", "product", "projectForbids", "why"],
+  type: "object", additionalProperties: false, required: ["id", "option", "kind", "regression", "userOnly", "product", "projectForbids", "otherProject", "why"],
   properties: {
     id: { type: "integer", minimum: 1 }, option: { type: ["string", "null"], maxLength: 200 }, kind: { enum: ACT_KINDS },
-    regression: { type: "boolean" }, userOnly: { type: "boolean" }, product: { type: "boolean" }, projectForbids: { type: "boolean" },
+    regression: { type: "boolean" }, userOnly: { type: "boolean" }, product: { type: "boolean" }, projectForbids: { type: "boolean" }, otherProject: { type: "boolean" },
+    dependsOnAnother: { type: "boolean" }, // asked only of a question that shares its card with others
     why: { type: "string", minLength: 1, maxLength: 200 },
   },
 };
@@ -172,7 +173,7 @@ export function renderLimits(policy) {
 }
 
 /** What an ask's text must be, and the optional pick: told to the sorter and the chaser (the user answers it on a card, with no chat to explain it). */
-const ASK_RULE = 'An ask\'s text is ONE plain question sentence the user can answer on its own, with no jargon. When the answer is a pick between alternatives, add options (2 to 4 short answers) and, if you have a view, recommended (exactly one of the options); otherwise leave both out. Also say what going with your recommendation DOES, in act: {"kind": ...} where kind is one of the settings\' actions above (merge, deploy, publish, send_external, delete_data, spend, settings, agent_change, edit_code, handoff), "close-item" (closes this item), "wait" (changes nothing), "split" (splits it into new items), "product" (adds or changes something users see, or changes what the item promises) or "user-only" (only the user can do or know it); add "regression": true when it makes something that works today stop working.';
+const ASK_RULE = 'An ask\'s text is ONE plain question sentence the user can answer on its own, with no jargon. When the answer is a pick between alternatives, add options (2 to 4 short answers) and, if you have a view, recommended (exactly one of the options); otherwise leave both out. Also say what going with your recommendation DOES, in act: {"kind": ...} where kind is one of the settings\' actions above (merge, deploy, publish, send_external, delete_data, spend, settings, agent_change, edit_code, handoff), "close-item" (closes this item), "wait" (changes nothing), "split" (splits it into new items), "product" (adds or changes something users see, or changes what the item promises) or "user-only" (only the user can do or know it); add "regression": true when it makes something that works today stop working, and "otherProject": true when it means work in a project other than the item\'s own.';
 const oneLine = (text, max) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const itemBlock = (i) => ({
   item: i.number, title: oneLine(i.title, 120), why: oneLine(i.why, 300), filedBy: i.filerKind,

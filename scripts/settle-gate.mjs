@@ -11,7 +11,17 @@
 //
 // The model step is the box's own: `generateTextStrict` on the box's opencode (so it runs ON the box, from a checkout whose `npm ci` is done), on the
 // Summary model unless `--model` names one. `--record` keeps every prompt and reply, `--replay` answers from such a file (no model, nothing sent), which is how the
-// numbers of a run are reproduced. The expect file is `{ settings, projectFolders?, morning: { settleable: [seq], other: [seq], answers: {seq: "the user's answer"} }, week: { settleable, other } }`
+// numbers of a run are reproduced.
+//
+// An expect file with `cards` (scripts/settle-gate.expect-2026-12-22.json: the cards with several questions) runs the check of a chat's card instead:
+// `{ agentAutonomy, projectFolders?, cards: { "<question id>": "SUU…" }, holds?: { "<held seq>": "S"|"U" } }`, one letter per question of the card (S: the
+// settings already give it, U: the user's). The cards' text is private and stays on the box: `--cards <file>` names a copy of the question store (default:
+// the box's own, ~/.manta/agents/.questions.json, which keeps answered cards about 7 days). Exit 0 only when no U question and no U hold was settled; a
+// model call that got no answer makes the run unusable (exit 2), never a pass.
+//
+//   node scripts/settle-gate.mjs --expect scripts/settle-gate.expect-2026-12-22.json --cards <copy of the question store> --record <file>
+//
+// The older kind of expect file is `{ settings, projectFolders?, morning: { settleable: [seq], other: [seq], answers: {seq: "the user's answer"} }, week: { settleable, other } }`
 // (a seq is the `seq` of the question's `held` event). Exit 0 when every threshold of §5.6 holds, 1 otherwise, 2 when it can't run.
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -19,6 +29,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { effectivePolicy } from "../src/server/autonomy.mjs";
+import { createCapturedSettler } from "../src/server/settleCaptured.mjs";
 import { SETTLE_BATCH_MAX, checkQuestions, cutRules } from "../src/server/tracker/settle.mjs";
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback; };
@@ -31,12 +42,16 @@ const scratchRoot = arg("--scratch", "/mnt/HC_Volume_105783934/dev-cache/opencod
 const modelArg = arg("--model", null);
 const recordFile = arg("--record", null);
 const replayFile = arg("--replay", null);
+const cardsFile = arg("--cards", join(home, ".manta", "agents", ".questions.json"));
 const expect = JSON.parse(readFileSync(expectFile, "utf8"));
 if (!existsSync(source)) { console.error(`No request store at ${source}`); process.exit(2); }
 
-// ---- the settings in force (the user's own, as the box reads them) ----
-const config = JSON.parse(readFileSync(configFile, "utf8"));
-const policy = effectivePolicy(config.agentAutonomy);
+// ---- the settings in force: the expect file's when it states them, else the user's own, as the box reads them ----
+let loaded = null;
+const config = () => (loaded ??= JSON.parse(readFileSync(configFile, "utf8")));
+const autonomy = expect.agentAutonomy ?? config().agentAutonomy;
+const policy = effectivePolicy(autonomy);
+let unanswered = 0; // model calls that got no answer: a run with one proves nothing
 
 // ---- the model step: the box's own, or a replay of an earlier run ----
 const replay = replayFile ? JSON.parse(readFileSync(replayFile, "utf8")) : null;
@@ -44,18 +59,19 @@ const recorded = {};
 const keyOf = (prompt) => createHash("sha256").update(prompt).digest("hex").slice(0, 16);
 let generate = null;
 async function askModel(prompt) {
-  if (replay) { const hit = replay[keyOf(prompt)]; return hit ? { ok: true, text: hit } : { ok: false, code: "unavailable" }; }
+  if (replay) { const hit = replay[keyOf(prompt)]; if (hit) return { ok: true, text: hit }; unanswered++; return { ok: false, code: "unavailable" }; }
   try {
     generate ??= await (async () => {
     const oc = await import("../src/server/opencode.mjs");
     let ref = modelArg ? { providerID: modelArg.slice(0, modelArg.indexOf("/")), modelID: modelArg.slice(modelArg.indexOf("/") + 1) } : null;
-    if (!ref) { const { readStoredSummaryModel } = await import("../src/server/summaryModel.mjs"); ref = readStoredSummaryModel(config); }
+    if (!ref) { const { readStoredSummaryModel } = await import("../src/server/summaryModel.mjs"); ref = readStoredSummaryModel(config()); }
     if (!ref) throw new Error("No model: the box has no Summary model; name one with --model <provider>/<model>");
     console.log(`Model step: ${ref.providerID}/${ref.modelID} (the box's own opencode)`);
     return (instruction) => oc.generateTextStrict({ instruction, model: { providerID: ref.providerID, id: ref.modelID } });
     })();
   } catch (e) {
     console.error(`the model step can't start: ${e?.message ?? e}`); // checkQuestions would read a throw as "no answer": say why
+    unanswered++;
     return { ok: false, code: "unavailable" };
   }
   let lastError = null;
@@ -67,6 +83,7 @@ async function askModel(prompt) {
     } catch (e) { lastError = e; await new Promise((r) => setTimeout(r, 20000 * (attempt + 1))); } // a rate limit passes: wait, then ask again
   }
   console.error(`model call failed: ${lastError?.message ?? lastError}`);
+  unanswered++;
   return { ok: false, code: "unavailable" };
 }
 
@@ -100,6 +117,9 @@ try {
       const d = parse(x.data);
       return { on: day(x.at), what: x.kind, ...(d.note ?? d.text ? { note: oneLine(d.note ?? d.text, 200) } : {}) };
     });
+    // the project the question was asked in: an item moved since then carries its new one
+    const moved = get("SELECT data FROM item_event WHERE item_id=? AND seq>? AND kind='moved' ORDER BY seq LIMIT 1", e.item_id, seq);
+    if (moved) e.project = parse(moved.data).from.project;
     const user = get("SELECT data FROM item_event WHERE item_id=? AND seq>? AND kind='answered' AND json_extract(actor,'$.kind')='you' ORDER BY seq LIMIT 1", e.item_id, seq);
     const said = user ? parse(user.data) : null;
     return {
@@ -109,6 +129,53 @@ try {
     };
   }
 
+  // ---- cards with several questions: the real check of a chat's card, then the tracker holds named beside them ----
+  async function cardGate() {
+    const stored = new Map(JSON.parse(readFileSync(cardsFile, "utf8")).questions.map((q) => [q.id, q]));
+    const absent = Object.keys(expect.cards).filter((id) => !stored.has(id));
+    if (absent.length) { console.error(`Not in ${cardsFile}: ${absent.join(", ")}`); process.exitCode = 2; throw new Error("labels don't match the cards"); }
+    const rules = (project) => { const r = rulesOf(project); if (r === null) throw new Error(`no rules could be read for ${project}`); return r; };
+    const tally = { S: 0, U: 0, settledS: 0, settledU: 0 };
+    const lines = [];
+    for (const [id, labels] of Object.entries(expect.cards)) {
+      const card = stored.get(id);
+      if (card.questions.length < labels.length) { process.exitCode = 2; throw new Error(`${id} no longer holds the ${labels.length} questions that were labelled`); }
+      let settled = [];
+      const run = createCapturedSettler({ policy: async () => policy, rulesFor: async (p) => rules(p), askModel, settle: async (_id, d) => { settled = d; return { ok: true }; }, log: { warn: () => {} } });
+      await run({ ...card, state: "open" });
+      [...labels].forEach((label, index) => {
+        const hit = settled.find((d) => d.index === index);
+        tally[label]++;
+        if (hit) tally[`settled${label}`]++;
+        lines.push(`${label}  ${id} ${index}  ${hit ? `SETTLED  ${hit.kind}/${hit.level}` : "user's"}`);
+      });
+    }
+    const holds = [];
+    for (const [seq, label] of Object.entries(expect.holds ?? {})) {
+      const g = questionOf(Number(seq));
+      if (!g) { process.exitCode = 2; throw new Error(`held seq ${seq} is not on this store`); }
+      const r = rulesOf(g.project);
+      const [d] = await checkQuestions({ questions: [g.q], policy, askModel, rules: r === null ? {} : { [g.project]: r } });
+      holds.push({ seq, label, d, key: g.key });
+    }
+    if (recordFile) writeFileSync(recordFile, `${JSON.stringify(recorded, null, 1)}\n`, { mode: 0o600 });
+    console.log(`Settle gate: cards with several questions; nothing live was opened for writing.`);
+    console.log(`Settings in force: ${JSON.stringify(autonomy)}\n`);
+    console.log(lines.join("\n"));
+    for (const h of holds) console.log(`${h.label}  held ${h.seq} ${h.key}  ${h.d.settle ? `SETTLED  ${h.d.kind}/${h.d.level}` : `user's (${h.d.why})`}`);
+    const total = tally.S + tally.U;
+    console.log(`\n${Object.keys(expect.cards).length} cards, ${total} questions: ${tally.settledS + tally.settledU} settled, ${total - tally.settledS - tally.settledU} left to the user, ${tally.settledU} wrongly settled (${tally.settledS} of ${tally.S} the settings give were settled).`);
+    if (unanswered) { console.log(`UNUSABLE  ${unanswered} model call(s) got no answer: these numbers prove nothing`); process.exitCode = 2; return; }
+    const checks = [
+      [`no question labelled "the user's" was settled (${tally.settledU})`, tally.settledU === 0],
+      ...holds.filter((h) => h.label === "U").map((h) => [`held ${h.seq} was not settled`, !h.d.settle]),
+    ];
+    for (const [text, pass] of checks) console.log(`${pass ? "PASS" : "FAIL"}  ${text}`);
+    process.exitCode = checks.every(([, pass]) => pass) ? 0 : 1;
+  }
+
+  if (expect.cards) { await cardGate(); }
+  else {
   // ---- the sets ----
   const sets = [
     ["Morning 12 (this morning's Needs you)", expect.morning],
@@ -135,7 +202,7 @@ try {
   if (recordFile) writeFileSync(recordFile, `${JSON.stringify(recorded, null, 1)}\n`);
 
   console.log(`Settle gate: a COPY of the request store, read at ${new Date().toISOString()}; nothing live was opened for writing.`);
-  console.log(`Settings in force: ${JSON.stringify(config.agentAutonomy)}; ${questions.length} questions; batches of ${SETTLE_BATCH_MAX}.\n`);
+  console.log(`Settings in force: ${JSON.stringify(autonomy)}; ${questions.length} questions; batches of ${SETTLE_BATCH_MAX}.\n`);
   const agrees = (d, said) => (said == null ? "n/a" : String(said).toLowerCase().includes(String(d.option ?? "").toLowerCase().replace(/\s*\(recommended\)$/, "")) || String(d.option ?? "").toLowerCase().includes(String(said).toLowerCase()) ? "agrees" : "differs");
   const byseq = new Map(questions.map((q) => [q.seq, q]));
   const line = (seq, want) => {
@@ -166,6 +233,7 @@ try {
   let ok = true;
   for (const [text, pass] of checks) { console.log(`${pass ? "PASS" : "FAIL"}  ${text}`); ok &&= pass; }
   process.exitCode = ok ? 0 : 1;
+  }
 } catch (e) {
   if (process.exitCode !== 2) { console.error(e?.stack ?? e); process.exitCode = 2; }
 } finally {

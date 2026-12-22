@@ -3799,7 +3799,7 @@ const sorterCall = { kind: "sorter", id: "s", project: P };
 const chaserCall = { kind: "chaser", id: "c", project: P };
 const AUTONOMOUS_POLICY = effectivePolicy({ mode: "autonomous", overrides: { spend: "tell" } });
 const BALANCED_POLICY = effectivePolicy({ mode: "balanced" });
-const settleReply = (over = {}) => ({ ok: true, text: JSON.stringify([{ id: 1, option: "Close it", kind: "close-item", regression: false, userOnly: false, product: false, projectForbids: false, why: "the fix shipped", ...over }]) });
+const settleReply = (over = {}) => ({ ok: true, text: JSON.stringify([{ id: 1, option: "Close it", kind: "close-item", regression: false, userOnly: false, product: false, projectForbids: false, otherProject: false, why: "the fix shipped", ...over }]) });
 const CLOSE_ASK = { reason: "scope", text: "The CLI fix is published as ethernal-cli 2.4.0, so can this item be closed?", options: ["Close it", "Keep it open"], recommended: "Close it", act: { kind: "close-item" } };
 const settleWorld = (t, extra = {}) => world(t, { settleChecks: true, autonomyPolicy: async () => AUTONOMOUS_POLICY, ...extra });
 const notesOf = (w) => w.engine.takeNotes(P);
@@ -3926,6 +3926,7 @@ test("AC-10: a regression, a product call, a user-only thing, no clear answer, a
     ["user-only", { reason: "user-visible", text: "Does the reel play on your phone?", options: ["Yes", "No"], act: { kind: "user-only" } }, null],
     ["no clear answer", { reason: "scope", text: "Merge it now or later?", options: ["Now", "Later"], act: { kind: "merge" } }, null],
     ["project forbids", { reason: "user-visible", text: "Cut the release?", options: ["Cut it", "Wait"], recommended: "Cut it", act: { kind: "deploy" } }, () => settleReply({ option: "Cut it", kind: "deploy", projectForbids: true })],
+    ["another project (the asker says so)", { reason: "scope", text: "Move it to the other project and apply the fix there?", options: ["Move it", "Leave it"], recommended: "Move it", act: { kind: "handoff", otherProject: true } }, () => settleReply({ option: "Move it", kind: "handoff" })],
     ["model refuses (no act)", { reason: "scope", text: "Close it?" }, () => ({ ok: false, code: "unavailable" })],
     ["model gives nonsense (no act)", { reason: "scope", text: "Close it?" }, () => ({ ok: true, text: "sure, why not" })],
   ];

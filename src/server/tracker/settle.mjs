@@ -9,6 +9,8 @@
 //   5 no regression         table (`act.regression`)             6 the project allows it          the model reads the project's written rules (outside actions only)
 //   7 a clear answer exists table (recommended / unique / wait)  8 not a routing choice           table (`reason`)
 //   9 not answered recently the caller's check (the tracker's re-ask guard), passed in as `answeredBefore`
+// Two more vetoes: work in another project (`otherProject`, from the asker or the model) is never approved here; and a question that shares its card
+// with others (`onSameCard`) is settled only when the model says its answer doesn't depend on any of them.
 // Anything unclear is the user's: every refusal, failure or invalid model answer returns `settle: false`.
 
 import { ACTION_KINDS, SERVER_KINDS, decide } from "../autonomy.mjs";
@@ -59,6 +61,7 @@ function optionOf(q) {
 export function judge({ act, option, policy }) {
   const kind = act?.kind;
   if (!ACT_KINDS.includes(kind)) return user("it isn't clear what the answer would do");
+  if (act.otherProject === true) return user("it means work in another project");
   if (kind === "product") return user("it adds or changes something users see, or what the item promises");
   if (kind === "user-only") return user("only you can do or know it");
   if (kind === "split") return user(SPLIT_UNSUPPORTED);
@@ -80,7 +83,8 @@ export function judge({ act, option, policy }) {
 export function screen(q, { policy = null, answeredBefore = false } = {}) {
   if (!q || ROUTING.includes(q.reason)) return { outcome: "user", why: "a routing choice stays yours" };
   if (answeredBefore) return { outcome: "user", why: "you answered this question in the last 7 days" };
-  if (!q.act && isPureWait(q.recommended) && !ACCEPTS_FAILURE.test(q.recommended)) q = { ...q, act: { kind: "wait" } }; // the asker's own words say it, and say nothing more
+  // the asker's own words say it, and say nothing more (a question that shares its card is read by the model all the same: it may depend on another)
+  if (!q.act && !q.onSameCard?.length && isPureWait(q.recommended) && !ACCEPTS_FAILURE.test(q.recommended)) q = { ...q, act: { kind: "wait" } };
   if (!q.act) return { outcome: "model" };
   const j = judge({ act: q.act, option: optionOf(q), policy });
   return j.settle ? { outcome: "settle", ...j } : { outcome: "user", why: j.why };
@@ -103,7 +107,7 @@ export function judgeModelAnswer(q, out, { policy = null } = {}) {
   // A hold the box wrote about its own bookkeeping (stuck, a step that came back, no next step) has no answer of its own: waiting or closing the item on a model's
   // reading would only hide it. It is settled only by an action the item's own facts name and the settings allow (a delete, a merge, …), never by bookkeeping.
   if (MANTA_HOLD_REASONS.includes(q.reason) && TRACKER_KINDS.includes(kind)) return user("a bookkeeping hold has no answer of its own");
-  const j = judge({ act: { kind, regression: out.regression === true }, option, policy });
+  const j = judge({ act: { kind, regression: out.regression === true, otherProject: out.otherProject === true }, option, policy });
   if (!j.settle) return j;
   if (j.outside && out.projectForbids) return user("the project's own rules forbid agents from doing it");
   return j;
@@ -139,6 +143,8 @@ export function buildSettlePrompt({ questions, policy, rules = {} }) {
     '3. "option": the answer to give. When the question has options it MUST be one of them exactly, and the recommended one when there is a recommendation. When it has no options it asks for a go-ahead: give a short answer such as "Merge it" or "Approve". Give null only when the question asks you to choose between different things and nothing in it says which.',
     '4. "projectForbids": true only when the project\'s written rules above forbid agents from taking exactly THIS action (for example: the rules say an agent never releases, deploys or pushes a tag, and the action is a release or deploy). A rule about one action does not forbid another: merging a pull request is not a release. false when no rules were given or none covers this action.',
     '5. "userOnly": true when kind is user-only.  "product": true when kind is product.  "why": one short line.',
+    '6. "otherProject": true when going with the answer means work in, a change to, or a move into a project other than the one the question names as its "project": moving an item there, handing work to it, or building, merging or deploying its code. A question that names another app, product or repository that you can\'t tell is part of this project is true as well. false when everything happens in the question\'s own project.',
+    'A question with "onTheSameCard" was put to the user together with those other questions: they are context only, answer this one alone, and also give "dependsOnAnother": true when its answer depends on the answer to any of them (it only makes sense, or would change, depending on what is chosen there), false when it stands on its own.',
     'A question the asker already placed has an "askersReading": for it, still answer every field; the box uses "projectForbids" and your reading of the facts.',
     'A question whose askedAs is stuck, label-repeat, no-next-label or no-handler is the box\'s own bookkeeping (an item that stopped moving), not a question: answer it only when the item\'s recent events name a concrete action (for example a delete or a merge) the user would be asked to approve; otherwise give option null.',
     "",
@@ -151,12 +157,13 @@ export function buildSettlePrompt({ questions, policy, rules = {} }) {
         question: oneLine(q.text, 600),
         ...(q.options?.length ? { options: q.options } : {}),
         ...(q.recommended ? { recommended: q.recommended } : {}),
+        ...(q.onSameCard?.length ? { onTheSameCard: q.onSameCard.map((o) => ({ question: oneLine(o.question, 300), ...(o.options?.length ? { options: o.options } : {}) })) } : {}),
         ...(q.act ? { askersReading: q.act } : {}),
         ...(q.item ? { item: { title: oneLine(q.item.title, 120), why: oneLine(q.item.why, 300), ...(q.item.events?.length ? { recently: q.item.events.slice(-6).map(eventLine) } : {}) } } : {}),
       })),
     ),
     "",
-    'Reply with ONLY a JSON array, no other text, one entry per question: [{"id": 1, "option": "Close it", "kind": "close-item", "regression": false, "userOnly": false, "product": false, "projectForbids": false, "why": "one short line"}].',
+    'Reply with ONLY a JSON array, no other text, one entry per question: [{"id": 1, "option": "Close it", "kind": "close-item", "regression": false, "userOnly": false, "product": false, "projectForbids": false, "otherProject": false, "why": "one short line"}].',
   ].join("\n");
 }
 
@@ -185,7 +192,8 @@ export async function checkQuestions({ questions, policy, askModel, rules = {} }
   }
   const rulesKnown = (q) => typeof q.project === "string" && q.project !== "" && typeof rules[q.project] === "string";
   const withRules = (q, r) => (r.settle && r.outside && !rulesKnown(q) ? user("the project's written rules couldn't be established, so an action outside the tracker stays yours") : r);
-  return questions.map((q, i) => withRules(q, resultOf(q, i)));
+  const standsAlone = (q, i, r) => (r.settle && q.onSameCard?.length && decided.get(i)?.out?.dependsOnAnother !== false ? user("its answer depends on another question of the same card, or nothing says it doesn't") : r);
+  return questions.map((q, i) => standsAlone(q, i, withRules(q, resultOf(q, i))));
   function resultOf(q, i) {
     const s = out[i];
     if (s.outcome === "user") return user(s.why);
@@ -196,6 +204,7 @@ export async function checkQuestions({ questions, policy, askModel, rules = {} }
       if (!s.outside) return { ...s, why: "" }; // tracker bookkeeping the asker described: the table alone
       // the asker placed it: only the project's rules (line 6) come from the model
       if (!m) return user("the model step gave no usable answer");
+      if (m.otherProject) return user("it means work in another project");
       return m.projectForbids ? user("the project's own rules forbid agents from doing it") : { ...s, why: oneLine(m.why, 200) };
     }
     const j = judgeModelAnswer(q, m, { policy });
