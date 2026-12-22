@@ -433,10 +433,15 @@ test("with answers kept (recheck > 0): an item with two versions is not closed o
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, { extra: { trackerLandedRecheckMs: 60_000 } }));
 
-/** The git processes `fn` starts from this process (what the box pays for on its main thread), by their first words after `-C <dir>`. */
+/** The git processes `fn` starts from this process (what the box pays for on its main thread), by their first words after the leading `-c <setting>` and `-C <dir>`. */
 async function gitSpawnsDuring(fn) {
   const seen = [];
-  const onSpawn = ({ process: child }) => queueMicrotask(() => { if (child.spawnfile === "git") seen.push(child.spawnargs.slice(child.spawnargs[1] === "-C" ? 3 : 1).join(" ")); });
+  const onSpawn = ({ process: child }) => queueMicrotask(() => {
+    if (child.spawnfile !== "git") return;
+    let at = 1;
+    while (child.spawnargs[at] === "-c" || child.spawnargs[at] === "-C") at += 2;
+    seen.push(child.spawnargs.slice(at).join(" "));
+  });
   subscribe("child_process", onSpawn);
   try { await fn(); } finally { unsubscribe("child_process", onSpawn); }
   return seen;
