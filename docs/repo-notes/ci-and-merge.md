@@ -21,7 +21,7 @@ retention short (e.g. 7d, not 90d) and prune old releases, because the
 artifacts — and Actions **cache** is 10 GB/repo. Minutes themselves aren't a
 budget.
 
-**Freestyle VM checks run on CI's toolchain.** `scripts/fs-run-prepare.sh` (sourced by `fs-run.sh` before the job) installs the Node major from `.nvmrc`, runs `npm ci` and installs Pillow, as CI does; the `ci.yml` `setup-node` steps read the same `.nvmrc`. Change the Node major in `.nvmrc` only (the box's vendored Node pin is separate, in `scripts/release/pack.mjs`).
+**Freestyle VM checks run on CI's toolchain, from a prepared snapshot.** `~/.local/bin/fs-run.sh mantaui <worktree> '<cmd>' dev-manta-base`: the command is the check itself. Don't install Node or run `npm ci` in it. `scripts/fs-run-prepare.sh` (sourced by `fs-run.sh` before the job) takes the Node major from `.nvmrc` (the `ci.yml` `setup-node` steps read the same file) and moves the snapshot's `node_modules` into the checkout, installing only the difference when `package.json` or `package-lock.json` differ. The snapshot also has git, tmux, xvfb with Electron's libraries (`node_modules/electron/dist/electron`) and the pinned `opencode`. Refresh it with `scripts/fs-snapshot.sh build`, then `promote`, when the lockfile, `.nvmrc` or `scripts/opencode-v2/version.mjs` changes; a stale snapshot only makes runs slower. Change the Node major in `.nvmrc` only (the box's vendored Node pin is separate, in `scripts/release/pack.mjs`).
 
 Everything lives in `.github/workflows/ci.yml` as **two** jobs:
 

@@ -4,14 +4,19 @@
 #   - Node: the major in .nvmrc (the single pin; CI's setup-node steps read the same file). The image's own Node is used only when
 #     it already has that major; otherwise the latest v<major>.x linux tarball is downloaded from nodejs.org, checked against that
 #     release's SHASUMS256.txt, unpacked outside the checkout and put first on PATH.
-#   - `npm ci` exactly as CI runs it (skipped when the checkout already has node_modules).
+#   - Packages (skipped when the checkout already has node_modules): the prepared snapshot's (scripts/fs-snapshot.sh, in
+#     /opt/mantaui-deps) are moved into the checkout. Same package.json and package-lock.json as the snapshot: nothing is
+#     installed. Otherwise the lockfile is checked against package.json (as `npm ci` would) and only the difference is installed.
+#     Without prepared packages for this Node major: `npm ci`, as CI runs it.
 #   - Pillow: `npm test` runs scripts/build-og-image.py, which imports PIL (CI installs it too).
 # Prints `[fs-prepare] node vX npm vY`. Returns 1 (the runner then does not run the job) on any failure or if the final Node major
 # differs from .nvmrc. Sourced, so no `set` options and no `exit`.
-# Test overrides: FSPREP_NODE_DIST (default https://nodejs.org/dist), FSPREP_NODE_DIR (default /opt/fs-node).
+# Test overrides: FSPREP_NODE_DIST (default https://nodejs.org/dist), FSPREP_NODE_DIR (default /opt/fs-node),
+# FSPREP_DEPS_DIR (default /opt/mantaui-deps).
 
 fs_run_prepare() {
   local dist="${FSPREP_NODE_DIST:-https://nodejs.org/dist}" dir="${FSPREP_NODE_DIR:-/opt/fs-node}"
+  local deps="${FSPREP_DEPS_DIR:-/opt/mantaui-deps}"
   local want have arch tmp sums line sha file
 
   want="$(tr -d '[:space:]' < .nvmrc 2>/dev/null | sed -E 's/^v//; s/\..*$//')"
@@ -53,6 +58,15 @@ fs_run_prepare() {
 
   if [ -e node_modules ]; then
     echo "[fs-prepare] node_modules already in the checkout; leaving it" >&2
+  elif [ -d "$deps/node_modules" ] && [ "$(cat "$deps/node-major" 2>/dev/null)" = "$want" ]; then
+    mv "$deps/node_modules" node_modules || { echo "[fs-prepare] could not move the snapshot's node_modules in" >&2; return 1; }
+    if cmp -s package.json "$deps/package.json" && cmp -s package-lock.json "$deps/package-lock.json"; then
+      echo "[fs-prepare] packages from the snapshot; nothing to install"
+    else
+      echo "[fs-prepare] the snapshot's packages are for other manifests: installing the difference (refresh: scripts/fs-snapshot.sh)"
+      npm ci --dry-run --ignore-scripts >/dev/null || { echo "[fs-prepare] package-lock.json does not match package.json" >&2; return 1; }
+      npm install --no-save --no-audit --no-fund || { echo "[fs-prepare] npm install failed" >&2; return 1; }
+    fi
   else
     npm ci || { echo "[fs-prepare] npm ci failed" >&2; return 1; }
   fi

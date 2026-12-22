@@ -22,6 +22,18 @@ function script(path, body) {
   chmodSync(path, 0o755);
 }
 
+// The snapshot's prepared packages (scripts/fs-snapshot.sh): the manifests they were installed from, their Node major, node_modules.
+function snapshotDeps(sb, { major = "24", lock = "lock-a\n", pkg = "pkg-a\n" } = {}) {
+  const deps = join(sb.dir, "deps");
+  mkdirSync(join(deps, "node_modules", "left-pad"), { recursive: true });
+  writeFileSync(join(deps, "node-major"), `${major}\n`);
+  writeFileSync(join(deps, "package-lock.json"), lock);
+  writeFileSync(join(deps, "package.json"), pkg);
+  writeFileSync(join(sb.work, "package-lock.json"), "lock-a\n");
+  writeFileSync(join(sb.work, "package.json"), "pkg-a\n");
+  return { FSPREP_DEPS_DIR: deps };
+}
+
 // A sandbox: a checkout dir (.nvmrc, optional node_modules), a fake-bin dir, a log of npm/pip calls, and a fake dist.
 function sandbox({ imageMajor, nvmrc = "24\n", nodeModules = false, pillow = true }) {
   const dir = mkdtempSync(join(tmpdir(), "fsprep-"));
@@ -59,6 +71,7 @@ function runHook(sb, extraEnv = {}) {
     env: {
       PATH: `${sb.bin}:/usr/bin:/bin`,
       FSPREP_NODE_DIR: join(sb.dir, "node-install"),
+      FSPREP_DEPS_DIR: join(sb.dir, "no-deps"),
       FSPREP_NODE_DIST: `file://${join(sb.dir, "no-such-dist")}`,
       ...extraEnv,
     },
@@ -121,6 +134,50 @@ test("Pillow is installed only when PIL is missing; an existing node_modules is 
   try {
     assert.doesNotMatch(runHook(sb2).calls, /pip install/);
   } finally { rmSync(sb2.dir, { recursive: true, force: true }); }
+});
+
+test("snapshot packages for the same manifests: moved into the checkout, nothing is installed", () => {
+  const sb = sandbox({ imageMajor: 24 });
+  try {
+    const r = runHook(sb, snapshotDeps(sb));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.calls, "");
+    assert.equal(existsSync(join(sb.work, "node_modules", "left-pad")), true);
+  } finally { rmSync(sb.dir, { recursive: true, force: true }); }
+});
+
+for (const [what, stale] of [["package-lock.json", { lock: "lock-old\n" }], ["package.json", { pkg: "pkg-old\n" }]]) {
+  test(`snapshot packages for another ${what}: checked against the lockfile, then only the difference is installed`, () => {
+    const sb = sandbox({ imageMajor: 24 });
+    try {
+      const r = runHook(sb, snapshotDeps(sb, stale));
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.calls, "npm ci --dry-run --ignore-scripts\nnpm install --no-save --no-audit --no-fund\n");
+      assert.equal(existsSync(join(sb.work, "node_modules", "left-pad")), true);
+    } finally { rmSync(sb.dir, { recursive: true, force: true }); }
+  });
+}
+
+for (const [what, failing] of [["a lockfile out of sync with package.json", "ci"], ["a failing install of the difference", "install"]]) {
+  test(`${what} stops the run`, () => {
+    const sb = sandbox({ imageMajor: 24 });
+    script(join(sb.bin, "npm"), `#!/bin/sh\n[ "$1" = ${failing} ] && exit 1\nexit 0\n`);
+    try {
+      const r = runHook(sb, snapshotDeps(sb, { lock: "lock-old\n" }));
+      assert.notEqual(r.status, 0);
+      assert.doesNotMatch(r.stdout, /\[fs-prepare\] node v/);
+    } finally { rmSync(sb.dir, { recursive: true, force: true }); }
+  });
+}
+
+test("snapshot packages built for another Node major are not reused", () => {
+  const sb = sandbox({ imageMajor: 24 });
+  try {
+    const r = runHook(sb, snapshotDeps(sb, { major: "22" }));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.calls.trim(), "npm ci");
+    assert.equal(existsSync(join(sb.work, "node_modules")), false);
+  } finally { rmSync(sb.dir, { recursive: true, force: true }); }
 });
 
 test("a missing .nvmrc fails loudly", () => {
