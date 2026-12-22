@@ -11,30 +11,13 @@
 //
 // SAFETY: sandbox only (sandbox.mjs: own port, random password, own HOME/XDG). The live opencode and manta-server are never contacted.
 
-import { createServer } from "node:http";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { ensureBinary } from "./fetch-binary.mjs";
-import { startSandbox } from "./sandbox.mjs";
+import { createCheck, sandboxClient } from "./probe-kit.mjs";
+import { sleep, startLedBox, startShellSandbox } from "./shell-kit.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${String(detail).slice(0, 900)}` : ""}`);
-};
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const { results, check } = createCheck();
 
-const led = new Set();
-const box = createServer((req, res) => {
-  const url = new URL(req.url, "http://box");
-  const body = url.pathname === "/api/agents/tool-set" ? { keep: led.has(url.searchParams.get("sessionID")) ? ["lead"] : [] } : { text: "", ok: true };
-  res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify(body));
-});
-await new Promise((r) => box.listen(0, "127.0.0.1", r));
+const { led, box } = await startLedBox();
 
 let CALL = null; // the input of the one shell call of the session under test
 let SEEN = []; // every model request: { at, text } of its whole message history
@@ -48,22 +31,10 @@ const mock = await startMockAnthropic({
   },
 });
 const oc = await import("../../src/server/opencode.mjs");
-const binary = await ensureBinary({ log: (m) => console.log(`[binary] ${m}`) });
-const sb = await startSandbox({
-  binary,
-  config: { provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, permission: { shell: "allow", external_directory: "allow" }, agent: {} },
-  plugins: [{ src: PLUGIN_DIR, name: "manta" }],
-  env: { ANTHROPIC_API_KEY: "mock", MANTA_SERVER_URL: `http://127.0.0.1:${box.address().port}`, MANTA_BOX_TOKEN: "ab34".repeat(8) },
-});
+const { sb, connect } = await startShellSandbox({ mock, box });
 try {
-  process.env.MANTA_OPENCODE_PASSWORD = sb.password;
-  oc._setApiBase(sb.url);
-  const api = async (method, path, body) => {
-    const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${text.slice(0, 200)}`);
-    return text ? JSON.parse(text) : undefined;
-  };
+  connect(oc);
+  const { api } = sandboxClient(sb);
   const until = async (test, ms) => {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) {
       const hit = SEEN.find(test);
