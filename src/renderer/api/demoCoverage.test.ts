@@ -186,6 +186,7 @@ export const DEMO_UNIMPLEMENTED = [
   "onRunningSet",
   "onScreenshotDetected",
   "onServerUpdateAvailable",
+  "onServerUpdateFailed",
   "onServerUpdateProgress",
   "onSyncDelta",
   "onTaskQuestion",
