@@ -69,6 +69,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stageOpencodeBinary } from "./stage-opencode.mjs";
 import { OPENCODE_V2_VERSION } from "../opencode-v2/version.mjs";
+import { checkGlibcFloor } from "./glibc-floor.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..");
@@ -462,6 +463,10 @@ async function main() {
   //    RELEASE.json/tar so the box gets a tarball whose node_modules is already
   //    self-consistent (no `npm ci` step on the box).
   await runPrebuiltDeps(stageDir);
+  if (args.arch !== "darwin-arm64") {
+    const n = await checkGlibcFloor(join(stageDir, "node_modules"), args.arch).catch((e) => die(String(e?.message ?? e)));
+    ok(`glibc floor: ${n} native binding(s) load on the oldest supported Linux.`);
+  }
 
   // 5. RELEASE.json — also documents the runtime + arch so the box can report
   //    exactly what it's running. Not used by install.sh (which uses the
