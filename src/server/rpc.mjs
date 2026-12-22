@@ -36,6 +36,7 @@ import {
   computeStaleCache,
 } from "../shared/streamInterpretation.mjs";
 import { buildContextPayload } from "./sessionContext.mjs";
+import { readRecentOrAll } from "./recentMessages.mjs";
 import { forgeCredentialSecondary, updateTargetsView } from "./settingsViews.mjs";
 import { previewClose, closeSession } from "./sessionClose.mjs";
 import { materializeSession, promoteViewWindows } from "./sessionMaterialize.mjs";
@@ -1035,7 +1036,7 @@ export function buildHandlers({
 
   // The context payload measured from the persisted transcript against the session's selected model (WS11 D2).
   async function measureContext(sessionId) {
-    const messages = await oc.listMessages(sessionId, { slim: true });
+    const messages = await readRecentOrAll(oc, sessionId, selectLatestTokenUsage);
     const found = selectLatestTokenUsage(messages);
     if (!found) return null;
     const lastUsed = found.providerID && found.modelID ? { providerID: found.providerID, modelID: found.modelID } : null;
@@ -1740,10 +1741,6 @@ export function buildHandlers({
     // assistant turn has completed. Mirrors opencode:context.
     "opencode:cache": async (sessionId) => {
       if (typeof sessionId !== "string" || !sessionId) return null;
-      const messages = await oc.listMessages(sessionId, { slim: true });
-      const lastCompleted = selectLastAssistantCompletion(messages);
-      if (lastCompleted == null) return null;
-      const found = selectLatestTokenUsage(messages);
       // The TTL this session's requests ask for: the user's choice, else 1 hour for a conversation and 5 minutes for
       // background work, which reads 1 hour once its transcript shows a gap of more than 5 minutes between two steps
       // (src/shared/cacheTtlPolicy.mjs). Not known (the setting or the session can't be read) → 5m.
@@ -1754,6 +1751,13 @@ export function buildHandlers({
         /* non-fatal: read as never chosen */
       }
       const conversation = chosen ? null : await conversationKindOf((id) => oc.readSession(id), sessionId);
+      // Only background work nobody chose a TTL for needs to know it EVER paused: with no pause among the newest messages, all are read.
+      const needsPause = chosen === null && conversation === false;
+      const messages = await readRecentOrAll(oc, sessionId, (m) =>
+        selectLastAssistantCompletion(m) != null && selectLatestTokenUsage(m) != null && (!needsPause || sessionHasPaused(m)));
+      const lastCompleted = selectLastAssistantCompletion(messages);
+      if (lastCompleted == null) return null;
+      const found = selectLatestTokenUsage(messages);
       return computeStaleCache({
         lastCompleted,
         now: Date.now(),

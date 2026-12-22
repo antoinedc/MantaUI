@@ -8,6 +8,7 @@ import { readJobsStrict } from "./jobStore.mjs";
 import { extractEditedFiles, extractLastReply, extractTestRun, extractTodos, extractUserRequests, lastUserMessageAt } from "./text.mjs";
 import { normalizeMode } from "./policy.mjs";
 import { selectLatestTokenUsage } from "../../shared/streamInterpretation.mjs";
+import { readRecentOrAll } from "../recentMessages.mjs";
 import { parseGitStatus } from "../peers.mjs";
 
 /**
@@ -118,7 +119,7 @@ export function createProductionHandoff(p) {
     onLinksChanged: () => p.onLinksChanged?.(),
     gather: {
       measureContext: async (sid) => {
-        const found = selectLatestTokenUsage(await oc.listMessages(sid, { slim: true }));
+        const found = selectLatestTokenUsage(await readRecentOrAll(oc, sid, selectLatestTokenUsage));
         if (!found) return null;
         const t = found.tokens;
         return { tokens: (t.input ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0), providerID: found.providerID, modelID: found.modelID };
