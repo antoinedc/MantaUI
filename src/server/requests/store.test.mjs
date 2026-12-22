@@ -740,3 +740,33 @@ test("a store created now has the tracker's tables and no safety copy to make", 
   check.close();
   assert.deepEqual(readdirSync(join(w.path, "..")).filter((n) => n.includes(".pre-v")), []);
 });
+
+test("the light read for attribution equals the request list's own fields, order and 20-request limit", (t) => {
+  const w = world(t), s = w.store;
+  assert.deepEqual(s.attributionList("lead"), { rows: [], partial: false }, "a conversation that isn't tracked has none");
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const span = (text) => ({ start: 0, end: text.length, quote: text });
+  const say = (id, text, intent) => {
+    w.now++; // newest change first: each request gets its own time
+    s.reserveHuman({ sessionId: "lead", messageId: id, text, createdAt: 1_000 });
+    s.delivered({ sessionId: "lead", messageId: id, origin: "user" });
+    return s.classify({ sessionId: "lead", messageId: id, intents: [{ span: span(text), ...intent }] })[0];
+  };
+  // The old mapping, from the public reads it was made of.
+  const old = () => {
+    const view = s.readList({ sessionId: "lead", limit: 20 });
+    return { rows: view.requests.map((r) => ({ request: r.request, requestRevision: r.requestRevision, objective: r.objective, sourceSpans: s.sourceSpans(r.request, r.requestRevision), sourceCreatedAt: r.source.createdAt })), partial: Boolean(view.nextCursor) };
+  };
+  const first = human(s, "m-0", "Request 0");
+  for (let i = 1; i < 20; i++) w.now++, human(s, `m-${i}`, `Request ${i}`);
+  say("revise", "Now with totals", { kind: "revise", title: "Totals", requestId: first.ref.requestId });
+  const [unsure] = [say("unsure", "Make it blue", { kind: "uncertain" })];
+  say("clarify", "The first one", { kind: "revise", title: "Blue", requestId: first.ref.requestId, resolvesIntakeId: unsure.intakeId });
+  assert.equal(s.attributionList("lead").partial, false);
+  assert.deepEqual(s.attributionList("lead"), old());
+  for (let i = 20; i < 23; i++) w.now++, human(s, `m-${i}`, `Request ${i}`);
+  const light = s.attributionList("lead");
+  assert.equal(light.rows.length, 20);
+  assert.equal(light.partial, true);
+  assert.deepEqual(light, old());
+});
