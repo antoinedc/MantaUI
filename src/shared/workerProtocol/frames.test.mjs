@@ -1,0 +1,222 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { CLOSE, FRAME_TYPES, FrameTooLarge, MAX_FRAME_BYTES, decode, draft, encode, stamp, validate } from "./index.mjs";
+
+const load = (n) => JSON.parse(readFileSync(new URL(`./fixtures/${n}`, import.meta.url), "utf8"));
+const valid = load("frames.valid.json");
+const responses = load("rpc-responses.valid.json");
+const clone = (x) => structuredClone(x);
+
+// Every row of Appendix A's table.
+const APPENDIX_A = [
+  "hello", "welcome", "refuse", "ping", "pong", "claim", "offer", "accept", "decline", "start", "withdraw",
+  "job.state", "job.progress", "job.usage", "job.result", "job.cancel", "job.limits",
+  "conv.open", "conv.prompt", "conv.abort", "conv.answer", "conv.status", "conv.part", "conv.ask",
+  "watch", "unwatch", "conv.delta", "exec", "fs.read", "fs.list", "fs.grep",
+  "pty.open", "pty.in", "pty.resize", "pty.close", "pty.out", "pty.attach", "worker.idle", "prepare", "revoke",
+];
+
+test("the table has exactly the frame types of Appendix A, with the documented flags", () => {
+  assert.deepEqual(Object.keys(FRAME_TYPES).sort(), [...APPENDIX_A].sort());
+  const durable = Object.entries(FRAME_TYPES).filter(([, t]) => t.durable).map(([k]) => k).sort();
+  assert.deepEqual(durable, ["accept", "conv.ask", "conv.part", "conv.status", "decline", "job.progress", "job.result", "job.state", "job.usage", "worker.idle"]);
+  const ephemeral = Object.entries(FRAME_TYPES).filter(([, t]) => t.ephemeral).map(([k]) => k).sort();
+  assert.deepEqual(ephemeral, ["conv.delta", "pty.out"]);
+  const rpc = Object.entries(FRAME_TYPES).filter(([, t]) => t.rpc).map(([k]) => k).sort();
+  assert.deepEqual(rpc, ["exec", "fs.grep", "fs.list", "fs.read", "prepare", "pty.attach", "pty.open"]);
+  assert.equal(FRAME_TYPES.hello.dir, "W2C");
+  assert.equal(FRAME_TYPES.welcome.dir, "C2W");
+  assert.equal(FRAME_TYPES.ping.dir, "both");
+  for (const t of Object.values(FRAME_TYPES).filter((x) => x.durable)) assert.equal(t.dir, "W2C");
+});
+
+test("one valid fixture per type; decode(encode(f)) deep-equals f", () => {
+  assert.deepEqual(Object.keys(valid).sort(), [...APPENDIX_A].sort());
+  for (const [type, f] of Object.entries(valid)) {
+    assert.equal(f.type, type);
+    const r = decode(encode(f), { requireAck: true });
+    assert.equal(r.ok, true, `${type}: ${JSON.stringify(r)}`);
+    assert.deepEqual(r.frame, f, type);
+  }
+});
+
+test("every required field missing → close 4400 (one case per field per type)", () => {
+  let cases = 0;
+  for (const [type, spec] of Object.entries(FRAME_TYPES)) {
+    for (const field of spec.required) {
+      const f = clone(valid[type]);
+      delete f.body[field];
+      const r = decode(JSON.stringify(f));
+      assert.equal(r.ok, false, `${type}.${field} should be required`);
+      assert.equal(r.close, CLOSE.badFrame);
+      assert.match(r.error, new RegExp(field));
+      cases++;
+    }
+  }
+  assert.ok(cases > 100, `only ${cases} cases`);
+});
+
+test("optional fields may be absent", () => {
+  for (const [type, spec] of Object.entries(FRAME_TYPES)) {
+    for (const field of spec.optional) {
+      const f = clone(valid[type]);
+      delete f.body[field];
+      assert.equal(decode(JSON.stringify(f)).ok, true, `${type}.${field}`);
+    }
+  }
+});
+
+test("a null in a required field counts as missing, except where null is meaningful", () => {
+  const f = clone(valid["job.state"]);
+  f.body.state = null;
+  assert.equal(validate(f).ok, false);
+  const r = clone(valid["job.result"]);
+  r.body.git = { branch: null, baseSha: null, headSha: null, pushed: false, commits: 0 }; // attempt that never produced a branch
+  assert.equal(validate(r).ok, true);
+  delete r.body.git.pushed;
+  assert.equal(validate(r).ok, false);
+});
+
+test("nested required fields are checked", () => {
+  const h = clone(valid.hello);
+  delete h.body.capacity.slots;
+  assert.equal(validate(h).ok, false);
+  const o = clone(valid.offer);
+  delete o.body.params.limits.ceilingMs;
+  assert.equal(validate(o).ok, false);
+  const o2 = clone(valid.offer);
+  delete o2.body.params.session.prompt.messageId;
+  assert.equal(validate(o2).ok, false);
+  const t = clone(valid["job.usage"]);
+  delete t.body.tokens.cacheWrite;
+  assert.equal(validate(t).ok, false);
+});
+
+test("envelope: v, type, id, body, seq on D-frames, ack when required", () => {
+  const f = valid["job.state"];
+  for (const [mut, label] of [
+    [(x) => delete x.v, "v"],
+    [(x) => (x.v = 2), "v=2"],
+    [(x) => delete x.type, "type"],
+    [(x) => delete x.id, "id"],
+    [(x) => (x.id = "not-a-ulid"), "id format"],
+    [(x) => delete x.body, "body"],
+    [(x) => (x.body = []), "body array"],
+    [(x) => delete x.seq, "seq on a D-frame"],
+    [(x) => (x.seq = 0), "seq 0"],
+    [(x) => (x.seq = 1.5), "seq fraction"],
+  ]) {
+    const g = clone(f);
+    mut(g);
+    const r = validate(g);
+    assert.equal(r.ok, false, label);
+    assert.equal(r.close, CLOSE.badFrame, label);
+  }
+  // seq is ignored on frames that are not D-frames; ack is required only when asked for.
+  const claim = clone(valid.claim);
+  claim.seq = 99;
+  assert.equal(validate(claim).ok, true);
+  const start = clone(valid.start);
+  delete start.ack;
+  assert.equal(validate(start).ok, true);
+  assert.equal(validate(start, { requireAck: true }).ok, false);
+  assert.equal(validate(clone(valid.claim), { requireAck: true }).ok, true, "W→C frames never need ack");
+});
+
+test("unknown type is reported as unknown, not an error; unknown body fields are kept", () => {
+  const u = decode(JSON.stringify({ v: 1, type: "future.thing", id: valid.claim.id, body: { x: 1 } }));
+  assert.deepEqual(u, { ok: true, unknown: true, type: "future.thing" });
+  const f = clone(valid["conv.status"]);
+  f.body.extraField = { a: 1 };
+  const r = decode(JSON.stringify(f));
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.frame.body.extraField, { a: 1 });
+});
+
+test("all kinds and both credModes are valid here; refusing them is the gateway's job", () => {
+  for (const kind of ["local", "byo", "freestyle-home", "freestyle-task"]) {
+    for (const credMode of ["local", "edge"]) {
+      const h = clone(valid.hello);
+      h.body.kind = kind;
+      h.body.credMode = credMode;
+      assert.equal(validate(h).ok, true, `${kind}/${credMode}`);
+    }
+  }
+  const h = clone(valid.hello);
+  h.body.kind = "cloud";
+  assert.equal(validate(h).ok, false);
+  const o = clone(valid.offer);
+  o.body.params.credMode = "edge";
+  assert.equal(validate(o).ok, true);
+});
+
+test("enum and limit checks", () => {
+  const cases = [
+    ["job.result", (b) => (b.outcome = "exploded")],
+    ["job.state", (b) => (b.state = "queued")],
+    ["welcome", (b) => (b.reconcile[0].action = "restart")],
+    ["refuse", (b) => (b.reason = "because")],
+    ["conv.ask", (b) => (b.kind = "poll")],
+    ["exec", (b) => (b.timeoutMs = 120001)],
+    ["exec", (b) => (b.maxOutput = 65537)],
+    ["job.cancel", (b) => (b.mode = "kill")],
+    ["offer", (b) => (b.epoch = 0)],
+  ];
+  for (const [type, mut] of cases) {
+    const f = clone(valid[type]);
+    mut(f.body);
+    assert.equal(validate(f).ok, false, type);
+  }
+});
+
+test("RPC responses carry `re` and a documented result, or an error", () => {
+  for (const [type, f] of Object.entries(responses)) {
+    assert.equal(FRAME_TYPES[type].rpc, true);
+    assert.ok(f.re, type);
+    assert.equal(decode(encode(f)).ok, true, type);
+    for (const field of FRAME_TYPES[type].response.required) {
+      const g = clone(f);
+      delete g.body[field];
+      assert.equal(validate(g).ok, false, `${type} response needs ${field}`);
+    }
+    const err = clone(f);
+    err.body = { error: "path escapes the workdir" };
+    assert.equal(validate(err).ok, true, `${type} error response`);
+  }
+  const killed = clone(responses.exec);
+  killed.body.exitCode = null; // killed by a signal
+  assert.equal(validate(killed).ok, true);
+});
+
+test("size limit: encode throws FrameTooLarge over 1 MiB; decode refuses it with 4400", () => {
+  const big = clone(valid["conv.delta"]);
+  big.body.text = "x".repeat(MAX_FRAME_BYTES);
+  assert.throws(() => encode(big), FrameTooLarge);
+  const r = decode(JSON.stringify(big));
+  assert.equal(r.ok, false);
+  assert.equal(r.close, 4400);
+  const edge = clone(valid["conv.delta"]);
+  const overhead = Buffer.byteLength(JSON.stringify(edge)) - edge.body.text.length;
+  edge.body.text = "y".repeat(MAX_FRAME_BYTES - overhead);
+  assert.equal(Buffer.byteLength(encode(edge)), MAX_FRAME_BYTES);
+  assert.equal(decode(encode(edge)).ok, true);
+});
+
+test("garbage: not JSON, not an object, not text", () => {
+  for (const t of ["", "{", "null", "[]", "42", '"s"']) {
+    const r = decode(t);
+    assert.equal(r.ok, false, t);
+    assert.equal(r.close, 4400);
+  }
+  assert.equal(decode(undefined).ok, false);
+});
+
+test("draft + stamp build frames that validate", () => {
+  const d = draft("accept", { jobId: "j", attempt: 1, epoch: 1 });
+  assert.equal(validate(d, { draft: true }).ok, true);
+  assert.equal(validate(d).ok, false, "a draft has no id yet");
+  const f = stamp(d, { id: valid.claim.id, seq: 7 });
+  assert.equal(validate(f).ok, true);
+  assert.deepEqual(Object.keys(f), ["v", "type", "id", "seq", "body"]);
+});
