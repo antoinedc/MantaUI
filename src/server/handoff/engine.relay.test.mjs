@@ -172,14 +172,20 @@ test("cancel is not proof: the item was listed, then delivered before the cancel
   assert.equal(w.engine._state.relays[synthPosts(w, NEW)[0].id].suppressed, "interrupted");
 });
 
-test("cancel is not proof: absent afterwards without a cancelled event or a delivery is 'unknown' — nothing is interrupted, the relay is not reposted, a later detection settles it", async () => {
+/** The retired session is running on the queued result, and cancelling it proves nothing. */
+async function unprovenCancel() {
   const w = world();
   w.inbox.set(OLD, [{ id: INBOX, type: "synthetic" }]);
   w.active.add(OLD);
-  w.timelines.set(OLD, [idle()]); // the result is not in the timeline: not delivered (yet)
+  w.timelines.set(OLD, [idle()]);
   w.onCancel = async () => {}; // a 204 that proves nothing
   w.engine.observeRaw(enqueued(OLD));
   await settle();
+  return w;
+}
+
+test("cancel is not proof: absent afterwards without a cancelled event or a delivery is 'unknown' — nothing is interrupted, the relay is not reposted, a later detection settles it", async () => {
+  const w = await unprovenCancel(); // the result is not in the timeline: not delivered (yet)
   const id = synthPosts(w, NEW)[0].id;
   assert.deepEqual(w.interrupted, []);
   assert.deepEqual(w.engine._state.relays[id], { ...w.engine._state.relays[id], admitted: true, suppressed: null }, "admitted, suppression still open");
@@ -359,6 +365,12 @@ function fencedWorld() {
   return { w, release: release.open, reached: reached.p };
 }
 
+/** The backstop asking about ses_p after its result was relayed: says so, and posts no second copy. */
+async function assertAlreadyRelayed(w, message) {
+  assert.deepEqual(await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD }), { relayed: true, reason: "already" });
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1, message);
+}
+
 test("a result that lands on the predecessor during the fence — and whose job settles before the commit — reaches the successor exactly once, after the commit", async () => {
   const { w, release, reached } = fencedWorld();
   const r = await readyRecord(w);
@@ -388,8 +400,7 @@ test("a result that lands on the predecessor during the fence — and whose job 
   assert.equal(w.engine._state.arrivals.ses_p, undefined, "the recorded arrival is consumed");
   // the backstop later: still exactly once
   w.timelines.set("ses_p", [idle(), result()]);
-  assert.deepEqual(await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD }), { relayed: true, reason: "already" });
-  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
+  await assertAlreadyRelayed(w);
 });
 
 test("a rolled-back handoff drops what arrived during its fence: the predecessor stays live and already has it", async () => {
@@ -452,8 +463,7 @@ test("the enqueue event was MISSED: the child settles during the fence, the back
   assert.equal(out.state, "committed");
   assert.equal(synthPosts(w, out.successorId).length, 1, "the successor received it");
   assert.equal(synthPosts(w, out.successorId)[0].args.metadata.relayedMessageId, INBOX);
-  assert.deepEqual(await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD }), { relayed: true, reason: "already" });
-  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1, "exactly once");
+  await assertAlreadyRelayed(w, "exactly once");
 });
 
 test("the fenced backstop: a rolled-back handoff drops what it recorded; nothing for a child with no result", async () => {
@@ -546,13 +556,7 @@ test("uncertain held-message retries share the rule: reads that fail never autho
 // ---- the retry driver --------------------------------------------------------------------------------------
 
 test("cancel unknown: a later maintenance pass confirms and suppresses with zero POSTs, after the backoff", async () => {
-  const w = world();
-  w.inbox.set(OLD, [{ id: INBOX, type: "synthetic" }]);
-  w.active.add(OLD);
-  w.timelines.set(OLD, [idle()]);
-  w.onCancel = async () => {}; // proves nothing
-  w.engine.observeRaw(enqueued(OLD));
-  await settle();
+  const w = await unprovenCancel();
   const id = Object.keys(w.engine._state.relays)[0];
   assert.equal(w.engine._state.relays[id].suppressed, null);
   assert.ok(w.engine._state.relays[id].nextAt > w.clock, "backed off");
