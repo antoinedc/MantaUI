@@ -5,20 +5,22 @@
 // ever came back for them, and nothing pruned the git metadata of worktree folders deleted by other means: sibling worktrees of a few projects
 // held ~13 GB and grew by more than 1 GB a week on a nearly full disk.
 //
-// WHICH WORKTREES. Only the ones a job record names, and only when the job finished more than 14 days ago (`finishedAt`, written by the
-// engine when the job reached done / failed / stopped: not a file time, which a `git checkout` or a copy moves). A record that is still
-// unfinished, finished recently, was superseded by a later round, has its result still to be delivered, or whose worktree another record that
-// is not that old also uses, keeps its worktree. A session Manta only observes (`origin: "observed"`) never loses one: its worktree may be a
-// checkout somebody works in. A worktree with no record is never touched: nothing says it is a job's.
+// WHICH WORKTREES. Only the ones a job record names, when the job is not cleaned up (kept, or it ended with no cleanup outcome: the server
+// stopped first). The age is `finishedAt`, written by the engine when the job reached done / failed / stopped: not a file time, which a
+// `git checkout` or a copy moves. A record that is still unfinished, was superseded by a later round, has its result still to be delivered, or
+// whose worktree a newer record also uses, keeps its worktree. A session Manta only observes (`origin: "observed"`) never loses one: its
+// worktree may be a checkout somebody works in. A worktree with no record is never touched: nothing says it is a job's.
+//
+// TWO AGES. After 24 hours (the safe pass) only a clean, unlocked worktree goes, and one that isn't is left whole, window included. After 14
+// days uncommitted changes go too. At either age (and at the task's end) a HEAD that no branch, remote branch or tag holds keeps the worktree.
 //
 // WHAT IT DOES TO ONE. Under the engine's lock for that job's session (`reclaimStaleWorktree`, delegate.mjs) it closes the job's own window
 // (only one stamped as the job's: a window a person opened stays), checks that nothing live holds the folder, removes the worktree with
-// `git worktree remove` and marks the record `cleanedUp: true`, so retention prunes it next. The BRANCH is never touched: every commit survives.
-// A 14-day-old worktree with uncommitted changes is removed too (that is the point: those were the ones kept forever), and counted in the log.
-// A worktree folder that is missing is only treated as already removed when its parent folder exists; a missing parent too is a data volume
-// that did not mount, so the record stays (`parent-missing`) and the next run looks again. Nor is one missing directly in MANTA_WORKTREE_ROOT
-// (`missing-under-root`, tracker #231): when that volume did not mount, the root can still be there (the mount point itself, or recreated by a
-// new job's `git worktree add`), so the folder's absence says nothing.
+// `git worktree remove` and marks the record `cleanedUp: true`, so retention prunes it next; when it keeps one, the reason goes on the record.
+// The BRANCH is never touched: every commit survives. A worktree folder that is missing is only treated as already removed when its parent
+// folder exists; a missing parent too is a data volume that did not mount, so the record stays (`parent-missing`) and the next run looks
+// again. Nor is one missing directly in MANTA_WORKTREE_ROOT (`missing-under-root`, tracker #231): when that volume did not mount, the root can
+// still be there (the mount point itself, or recreated by a new job's `git worktree add`), so the folder's absence says nothing.
 //
 // WHAT IT NEVER REMOVES. A folder that is not a linked worktree of a git repository (git itself must list it, and it must not be the repo's own
 // checkout); one that is not named `<repo>-…` directly beside that repository or in MANTA_WORKTREE_ROOT (where `gitAddWorktree` makes them); a symlink; `/`, the home folder,
@@ -38,11 +40,15 @@ import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
+import { headIsReferenced } from "./gitState.mjs";
+import { canonicalPath, parseWorktreeLocks } from "./worktreeLock.mjs";
 import { isWorktreeDirtyError } from "../shared/worktree.mjs";
 import { scanHeldPaths } from "./tempFolderGc.mjs";
 import { startPoller } from "./startPoller.mjs";
 
 export const WORKTREE_GC_MAX_AGE_MS = 14 * 24 * 3600 * 1000;
+/** A clean worktree goes this long after its task ended: sessions get follow-ups minutes to hours after that. */
+export const WORKTREE_GC_SAFE_AGE_MS = 24 * 3600 * 1000;
 export const WORKTREE_GC_INTERVAL_MS = 60 * 60 * 1000;
 export const WORKTREE_GC_BOOT_DELAY_MS = 2 * 60 * 1000;
 export const WORKTREE_GC_PRUNE_INTERVAL_MS = 7 * 24 * 3600 * 1000;
@@ -77,7 +83,7 @@ async function readWorktreeRoot(env, realpathFn) {
 }
 
 /**
- * The job records whose worktree may go: finished more than `maxAgeMs` ago, kept (`cleanedUp: false`), not superseded, not observed-only, result
+ * The job records whose worktree may go: finished more than `maxAgeMs` ago, not cleaned up (kept, or no outcome), not superseded, not observed-only, result
  * delivered, and no other record that is not itself that old uses the same worktree folder or session. One record per folder, oldest first.
  */
 export function staleWorktreeJobs(jobs, nowMs, maxAgeMs = WORKTREE_GC_MAX_AGE_MS) {
@@ -94,7 +100,7 @@ export function staleWorktreeJobs(jobs, nowMs, maxAgeMs = WORKTREE_GC_MAX_AGE_MS
   const out = [];
   const seen = new Set();
   for (const j of list) {
-    if (!old(j) || j.cleanedUp !== false || j.supersededBy || j.origin === "observed") continue;
+    if (!old(j) || j.cleanedUp === true || j.supersededBy || j.origin === "observed") continue;
     if (j.completionDelivery === "pending" || j.completionDelivery === "deferred") continue;
     if (typeof j.worktree !== "string" || !isAbsolute(j.worktree)) continue;
     if (neededFolders.has(j.worktree) || neededSessions.has(j.childSessionID) || seen.has(j.worktree)) continue;
@@ -121,6 +127,7 @@ export async function sweepStaleWorktrees({
   git,
   now = Date.now,
   maxAgeMs = WORKTREE_GC_MAX_AGE_MS,
+  safeAgeMs = WORKTREE_GC_SAFE_AGE_MS,
   maxRunMs = WORKTREE_GC_MAX_RUN_MS,
   maxRemovals = WORKTREE_GC_MAX_REMOVALS,
   held = scanHeldPaths,
@@ -133,16 +140,26 @@ export async function sweepStaleWorktrees({
   const f = { lstat, realpath, stat, ...fs };
   const startedAt = now();
   const deadline = startedAt + maxRunMs;
-  const res = { skippedRun: null, removed: 0, removedDirty: 0, skipped: {}, considered: 0, line: "" };
+  const res = { skippedRun: null, removed: 0, removedDirty: 0, removedSafe: 0, skipped: {}, considered: 0, line: "" };
   const skip = (reason) => void (res.skipped[reason] = (res.skipped[reason] ?? 0) + 1);
+  const notCleaned = new Map(); // job id → the reason its record gives for keeping the worktree (null: no cleanup outcome)
   let firstError = null;
 
   const finish = () => {
     const parts = Object.entries(res.skipped).map(([k, v]) => `${k}=${v}`);
     const skippedTotal = Object.values(res.skipped).reduce((a, b) => a + b, 0);
+    const byReason = {};
+    let noOutcome = 0;
+    for (const reason of notCleaned.values()) {
+      if (reason === null) noOutcome++;
+      else byReason[reason] = (byReason[reason] ?? 0) + 1;
+    }
+    const keptParts = Object.entries(byReason).map(([k, v]) => `${k}=${v}`);
+    const keptTotal = Object.values(byReason).reduce((a, b) => a + b, 0);
+    const records = `${res.removedSafe} removed by the safe pass, kept ${keptTotal}${keptParts.length ? ` (${keptParts.join(", ")})` : ""}, ${noOutcome} with no cleanup outcome`;
     const body = res.skippedRun
       ? `run skipped: ${res.skippedRun}`
-      : `removed ${res.removed} worktrees (${res.removedDirty} with uncommitted changes), skipped ${skippedTotal}${parts.length ? ` (${parts.join(", ")})` : ""}, ${res.considered} older than ${dayCount(maxAgeMs)} days`;
+      : `removed ${res.removed} worktrees (${res.removedDirty} with uncommitted changes), skipped ${skippedTotal}${parts.length ? ` (${parts.join(", ")})` : ""}, ${res.considered} older than ${dayCount(maxAgeMs)} days, ${records}`;
     res.line = `[worktree-gc] ${body}, ${now() - startedAt} ms${firstError ? ` [first error: ${firstError}]` : ""}`;
     try {
       log(res.line);
@@ -154,12 +171,18 @@ export async function sweepStaleWorktrees({
 
   let candidates;
   try {
-    candidates = staleWorktreeJobs((await loadJobs()) ?? [], startedAt, maxAgeMs);
+    const jobs = (await loadJobs()) ?? [];
+    for (const j of jobs) {
+      if (!isTerminal(j) || !j.worktree || j.supersededBy || j.cleanedUp === true) continue;
+      notCleaned.set(j.id, j.cleanedUp === false ? (j.cleanupReason ?? "kept") : (j.cleanupReason ?? null));
+    }
+    // Every record old enough for the safe pass; those past `maxAgeMs` are among them.
+    candidates = staleWorktreeJobs(jobs, startedAt, safeAgeMs);
+    res.considered = staleWorktreeJobs(jobs, startedAt, maxAgeMs).length;
   } catch (e) {
     res.skippedRun = `could not read the job records (${e?.message ?? e})`;
     return finish();
   }
-  res.considered = candidates.length;
   if (candidates.length === 0) return finish();
   let areas;
   let projects;
@@ -184,7 +207,8 @@ export async function sweepStaleWorktrees({
       skip("budget");
       continue;
     }
-    const ctx = { real: null, main: null, gone: false, dirty: false };
+    // `force`: past `maxAgeMs`, uncommitted changes go too. Before that only a clean worktree is removed, and nothing is touched otherwise.
+    const ctx = { real: null, main: null, gone: false, dirty: false, force: false };
 
     // Everything that can be decided before the window is closed.
     const guard = async () => {
@@ -210,8 +234,10 @@ export async function sweepStaleWorktrees({
       if (protectedPaths.some((p) => isAtOrInside(p, ctx.real))) return "protected";
       if (area.some((a) => isAtOrInside(a, ctx.real))) return "active-area";
       let list;
+      let listed;
       try {
-        list = parseWorktrees((await git(["-C", ctx.real, "worktree", "list", "--porcelain"])).stdout ?? "");
+        listed = (await git(["-C", ctx.real, "worktree", "list", "--porcelain"])).stdout ?? "";
+        list = parseWorktrees(listed);
       } catch {
         return "not-a-worktree";
       }
@@ -220,6 +246,12 @@ export async function sweepStaleWorktrees({
       const parent = dirname(ctx.real);
       if ((parent !== dirname(main) && parent !== worktreeRoot) || !basename(ctx.real).startsWith(`${basename(main)}-`)) return "outside-root";
       ctx.main = main;
+      if (!(await headIsReferenced((a) => git(["-C", ctx.real, ...a])))) return "unreferenced-commits";
+      if (!ctx.force) {
+        if (parseWorktreeLocks(listed).has(canonicalPath(ctx.real))) return "locked";
+        const status = await git(["--no-optional-locks", "-C", ctx.real, "status", "--porcelain", "--untracked-files=normal"]);
+        if (String(status.stdout ?? "").trim()) return "dirty";
+      }
       return null;
     };
 
@@ -238,7 +270,7 @@ export async function sweepStaleWorktrees({
       try {
         await rm(false);
       } catch (e) {
-        if (!isWorktreeDirtyError(e?.message)) throw e;
+        if (!ctx.force || !isWorktreeDirtyError(e?.message)) throw e;
         ctx.dirty = true;
         await rm(true);
       }
@@ -246,7 +278,10 @@ export async function sweepStaleWorktrees({
 
     try {
       const r = await engine.reclaimStaleWorktree(job.id, {
-        isStale: (live, j) => staleWorktreeJobs(live, now(), maxAgeMs).some((s) => s.id === j.id),
+        isStale: (live, j) => {
+          ctx.force = staleWorktreeJobs(live, now(), maxAgeMs).some((s) => s.id === j.id);
+          return staleWorktreeJobs(live, now(), safeAgeMs).some((s) => s.id === j.id);
+        },
         guard,
         afterClose,
         remove,
@@ -254,9 +289,16 @@ export async function sweepStaleWorktrees({
       if (r?.reclaimed) {
         res.removed++;
         if (ctx.dirty) res.removedDirty++;
-      } else skip(r?.reason ?? "error");
+        if (!ctx.force) res.removedSafe++;
+        notCleaned.delete(job.id);
+      } else {
+        const reason = r?.reason ?? "error";
+        skip(reason);
+        if (reason !== "changed") notCleaned.set(job.id, reason);
+      }
     } catch (e) {
       skip("error");
+      notCleaned.set(job.id, "remove-failed");
       firstError ??= `${job.worktree}: ${e?.message ?? e}`;
     }
   }

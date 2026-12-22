@@ -20,6 +20,7 @@ import { statePath, expandTilde } from "../shared/paths.mjs";
 import { deriveWorktree, isWorktreeDirtyError } from "../shared/worktree.mjs";
 import { resolveJobBase, serialised } from "./jobBase.mjs";
 import { unlockMantaWorktree } from "./worktreeLock.mjs";
+import { headIsReferenced } from "./gitState.mjs";
 import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { detectForge, repoKey } from "../shared/forge.mjs";
 import { runLoginShell } from "./launchers.mjs";
@@ -376,6 +377,7 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
 
 // gitRemoveWorktree({ path, force }) → { removed, reason? }
 // preload: ipcRenderer.invoke(IPC.gitRemoveWorktree, { path, force }) → args[0] = { path, force }
+// `keepUnreferenced` (the background-job engine's cleanup at a task's end): refuse, as "unreferenced-commits", when no branch or tag holds HEAD.
 // Safe-first remove; on git's "dirty checkout" refusal, return
 // { removed:false, reason:"dirty" } so the renderer can confirm before
 // retrying with --force. Any OTHER error rethrows so the renderer can show
@@ -384,9 +386,10 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
 //
 // `unlockManta` (set only by the background-job engine, for a run that has ended): lift Manta's own lock ("manta job <id> running")
 // before removing. Any other lock, and every caller that does not set it (the renderer, a person), meets git's refusal.
-export async function gitRemoveWorktree({ path: wtPath, force }, { git = gitRun, unlockManta = false } = {}) {
+export async function gitRemoveWorktree({ path: wtPath, force, keepUnreferenced = false }, { git = gitRun, unlockManta = false } = {}) {
   if (!wtPath || !wtPath.trim()) throw new Error("path is required");
   if (unlockManta) await unlockMantaWorktree(git, wtPath, wtPath);
+  if (keepUnreferenced && !(await headIsReferenced((a) => git(["-C", wtPath, ...a])))) return { removed: false, reason: "unreferenced-commits" };
   // Resolve branch BEFORE removal: after `worktree remove` the worktree
   // directory is gone and `git -C <wt>` would fail. Best-effort branch
   // delete — a non-clean branch with `-d` will refuse, and that's fine
