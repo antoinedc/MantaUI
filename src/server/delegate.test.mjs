@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { jobEvidenceStart } from "./jobRetention.mjs";
 import assert from "node:assert/strict";
 import {
   buildJobPrompt,
@@ -461,6 +462,24 @@ test("sweep does not prune a terminal dirty-kept job (cleanedUp false)", async (
   const ids = h.jobs.map((j) => j.id);
   assert.ok(ids.includes("dirty"), "dirty-kept record is retained so its window stays a job");
   assert.ok(!ids.includes("clean"), "cleaned-up record is pruned normally");
+});
+
+test("retention: records that can't be pruned don't use up the cap, so a task that just finished stays (its session may still close its tracker label)", async () => {
+  const now = 1_700_000_000_000;
+  const jobs = [];
+  for (let i = 0; i < 50; i++) jobs.push(terminalJob({ worktree: `/tmp/wt-${i}`, windowIndex: null, cleanedUp: false, id: `kept-${i}`, childSessionID: `ses_k${i}`, status: "done", finishedAt: now - 3 * 24 * 60 * 60_000 + i }));
+  jobs.push(terminalJob({ worktree: null, windowIndex: null, cleanedUp: true, id: "handler", childSessionID: "ses_h", status: "done", finishedAt: now - 18 * 60_000 }));
+  const h = harness(jobs, now);
+  await sweepDelegateJobs(h.deps);
+  assert.ok(h.jobs.some((j) => j.id === "handler"), "the handler's record is still there");
+  assert.equal(h.jobs.length, 51, "and nothing kept was dropped");
+});
+
+test("retention: a long-kept record doesn't stretch how far back the records vouch: the cap's cut among the others still counts", () => {
+  const now = 1_700_000_000_000;
+  const jobs = [{ id: "kept", status: "done", finishedAt: now - 3 * 24 * 60 * 60_000, cleanedUp: false }];
+  for (let i = 0; i < 50; i++) jobs.push({ id: `j${i}`, status: "done", finishedAt: now - 1000 + i, cleanedUp: true });
+  assert.equal(jobEvidenceStart(jobs, now), now - 1000);
 });
 
 // A chain of rounds of one session as the store keeps it: `prefix-0 … prefix-(n-1)` superseded one by the next, and the live round last.

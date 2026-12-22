@@ -100,7 +100,7 @@ import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
-import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS } from "./jobRetention.mjs";
+import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
@@ -2717,22 +2717,17 @@ function applyRetention(jobs, nowMs) {
   // cleanup path; undefined (old records) prunes as before. A record whose
   // result has not been posted to its parent yet is never pruned either.
   // A superseded record's resources belong to its successor: `cleanedUp:false` never keeps it.
-  const keeps = (j) => (j.cleanedUp === false && !j.supersededBy) || j.completionDelivery === "pending" || j.completionDelivery === "deferred";
   const isTerm = isTerminal;
   const pruned = new Set();
   for (const j of jobs) {
-    if (isTerm(j) && j.finishedAt != null && j.finishedAt < cutoff && !keeps(j)) pruned.add(j.id);
+    if (isTerm(j) && j.finishedAt != null && j.finishedAt < cutoff && !keptRecord(j)) pruned.add(j.id);
   }
   let out = jobs.filter((j) => !pruned.has(j.id));
-  const terminal = out.filter((j) => isTerm(j) && !j.supersededBy);
+  // Records that can't be pruned don't use up the cap: once 50 of them piled up, every task was dropped as soon as it finished.
+  const terminal = out.filter((j) => isTerm(j) && !j.supersededBy && !keptRecord(j));
   if (terminal.length > MAX_TERMINAL_JOBS) {
     const sorted = [...terminal].sort((a, b) => (a.finishedAt ?? 0) - (b.finishedAt ?? 0));
-    const dropped = new Set(
-      sorted
-        .filter((j) => !keeps(j))
-        .slice(0, Math.max(0, terminal.length - MAX_TERMINAL_JOBS))
-        .map((j) => j.id),
-    );
+    const dropped = new Set(sorted.slice(0, terminal.length - MAX_TERMINAL_JOBS).map((j) => j.id));
     for (const id of dropped) pruned.add(id);
     out = out.filter((j) => !dropped.has(j.id));
   }
@@ -2745,7 +2740,7 @@ function applyRetention(jobs, nowMs) {
   for (let changed = true; changed; ) {
     changed = false;
     for (const j of supersededRecords) {
-      if (pruned.has(j.id) || keeps(j) || remaining.has(j.supersededBy)) continue;
+      if (pruned.has(j.id) || keptRecord(j) || remaining.has(j.supersededBy)) continue;
       pruned.add(j.id);
       remaining.delete(j.id);
       changed = true;
@@ -2763,7 +2758,7 @@ function applyRetention(jobs, nowMs) {
     const newest = (a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || (b.attempt ?? 1) - (a.attempt ?? 1);
     // the one whose successor is not itself superseded is the live round's predecessor; failing that, the newest
     const keeper = [...list].sort(newest).find((j) => !superseded.has(j.supersededBy)) ?? [...list].sort(newest)[0];
-    for (const j of list) if (j !== keeper && !keeps(j)) pruned.add(j.id);
+    for (const j of list) if (j !== keeper && !keptRecord(j)) pruned.add(j.id);
   }
   out = out.filter((j) => !pruned.has(j.id));
   // slim what is left (a superseded record only when its successor has confirmed its launch: until then a rollback restores it whole)
