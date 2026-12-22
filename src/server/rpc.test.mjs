@@ -1463,7 +1463,7 @@ test("opencode:context derives a breakdown from a billed assistant message", asy
   };
   const handlers = buildHandlers({ ...deps, contextLimitFor: () => 400_000 });
   const res = await handlers["opencode:context"]("ses_idle");
-  assert.deepEqual(listCalls, [{ slim: true }]);
+  assert.deepEqual(listCalls, [{ limit: 50, slim: true }]); // a short conversation: the newest page is all of it
   assert.deepEqual(res, { ...computeContextBreakdown(tokens, 400_000), limit: 400_000, model: { providerID: "anthropic", modelID: "claude-sonnet-4-6" }, basis: "last-used" });
   assert.equal(res.hasLimit, true);
 });
