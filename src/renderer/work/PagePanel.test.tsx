@@ -14,7 +14,7 @@ import { SIDEBAR_HIDDEN_KEY } from "../explorer/layout";
 import { NARROW_QUERY } from "../shell/WmNarrow";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
-import { installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, TASK, type N } from "./pagePanelTestKit";
+import { boxMocks, installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, TASK, type N } from "./pagePanelTestKit";
 
 const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
 vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));

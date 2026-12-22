@@ -15,7 +15,7 @@ import { resetDraftsForTest } from "./pageDraftStore";
 import { getPageNotes, putNote, resetNotesForTest, type PageNote } from "./pageNotesStore";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
-import { installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
+import { boxMocks, installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
 
 const voiceCalls = vi.hoisted(() => ({ args: [] as Array<Record<string, unknown>> }));
 vi.mock("../hooks/useLiteVoice", async (importOriginal) => {
