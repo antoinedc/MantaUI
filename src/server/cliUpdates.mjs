@@ -234,7 +234,7 @@ export function runUpgrade(argv, { spawn = nodeSpawn, env, timeoutMs = 10 * 60 *
  * upgrade command. Returns `{ ok }` and NEVER rejects: any throw is caught and
  * returned as `{ ok:false, error }`.
  *
- * @param {string} cliId - a CLI_CATALOG id (opencode / claude / codex / kimi).
+ * @param {string} cliId - a CLI_CATALOG id.
  * @param {object} [deps]
  * @param {() => Promise<Array<object>>} [deps.detect] - the cached detector's
  *   detect(). Defaults to a fresh createCliDetector().detect.

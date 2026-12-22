@@ -382,7 +382,7 @@ else
     fi
 
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/manta-update.XXXXXX")"
-    trap 'rm -rf "$WORK"' EXIT
+    trap 'rm -rf "$WORK"; rm -f "$UPDATE_PID_FILE"' EXIT
 
     log "self-update: downloading $host/releases/$TARBALL_FILE"
     curl -fsSL "$host/releases/$TARBALL_FILE" -o "$WORK/manta.tar.gz" \

@@ -285,6 +285,14 @@ function packagedBox() {
 }
 
 describe("packaged box", () => {
+  test("the self-update.pid file also goes after a download-and-swap update", () => {
+    const b = packagedBox();
+    const r = b.run();
+    assert.equal(r.code, 0, r.log);
+    assert.equal(b.marker(), "NEW");
+    assert.equal(existsSync(join(b.sb.state, ".manta", "self-update.pid")), false);
+  });
+
   test("an update records the release it replaces (read from the OLD RELEASE.json, i.e. before the swap)", () => {
     const b = packagedBox();
     const r = b.run();

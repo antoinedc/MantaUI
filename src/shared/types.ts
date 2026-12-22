@@ -1151,7 +1151,7 @@ export type ServerUpdateCheck = {
 };
 
 // Identity of one line in the unified update list (BET-1096). `desktop` and
-// `server` are always present; the four CLIs (opencode / claude / codex / kimi)
+// `server` are always present; the box CLIs (Claude Code; opencode on older boxes)
 // arrive from the box. `available` means an update exists AND we can apply it;
 // `ok:false` means we could not determine the state — NEVER render that as
 // "up to date". `manual` (no safe upgrade command, or a dev build with no
@@ -2054,7 +2054,7 @@ export const IPC = {
   serverUpdateCheck: "server:update-check",           // () → ServerUpdateCheck
 
   // ---- single-CLI update (BET-1162, server half; consumed by BET-1159) ----
-  // Upgrade exactly ONE installed box CLI (opencode / claude / codex / kimi) by
+  // Upgrade exactly ONE installed box CLI by
   // catalog id, reusing the cached CLI detector + the shared runUpgrade spawn.
   // Returns {ok, before?, after?, changed?, error?} — never rejects. This is
   // the per-row action behind BET-1159 (renderer per-row split).
