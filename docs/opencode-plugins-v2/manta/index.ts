@@ -10,6 +10,7 @@ import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { recordPluginLoad } from "./lib/loadProbe.ts";
 import { createDefaultLead } from "./lib/lead.ts";
+import { createDefaultMergeGuard } from "./lib/mergeGuard.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { registerShellEnvStrip } from "./lib/shellEnv.ts";
 import { createShellWait } from "./lib/shellWait.ts";
@@ -94,6 +95,17 @@ export default Plugin.define({
         });
       }
     });
+
+    // A raw forge merge command in a chat the lead leads is refused with the `git_merge` tool's name (lib/mergeGuard.ts). Registered after
+    // the tools, so the refusal never comes without the tool. Fail-open: with no hook the command runs as before.
+    try {
+      if (typeof ctx?.tool?.hook === "function") {
+        const mergeGuard = createDefaultMergeGuard();
+        await ctx.tool.hook("execute.before", (event: any) => mergeGuard.beforeExecute(event));
+      }
+    } catch (e) {
+      console.log(`[manta] merge_guard_error ${String((e as any)?.message ?? e)}: merge commands run unchecked`);
+    }
 
     // System-prompt additions, ONE `context` hook composing both appenders in a fixed order: the lead brief (Agents
     // Phase 2: Manta leads a chat the box says is led) first, then the shared-knowledge briefing (spec
