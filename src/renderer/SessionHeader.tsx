@@ -243,7 +243,7 @@ export function SessionHeader({
   // buttons' strip (Windows). When a right-hand panel is shown it is that
   // panel's header that does (the Explorer's top bar), so this one gives the
   // strip back. An Explorer with no owning window is not rendered.
-  // Under a project's page this header is not a bar of its own: its title, branch and controls are drawn into the project's one bar (work/wmBarSlots.tsx). While that bar has not mounted its slots, or
+  // Under a project's page this header is not a bar of its own: its branch and controls are drawn into the project's one bar (work/wmBarSlots.tsx). While that bar has not mounted its slots, or
   // while the File explorer tab shows (the Explorer's own pieces are in the bar then), it draws nothing.
   const barHost = useWmBarHost();
   const barSlots = useWmBarSlots("conversation");
@@ -262,8 +262,9 @@ export function SessionHeader({
     claimMenu(true);
     return () => claimMenu(false);
   }, [claimMenu]);
+  // The lead's conversation (Manta's, the one with `onNew`) is the only one there is: its crumb is the name alone. A specialist's keeps the conversation's name, there can be several to tell apart.
   const crumb = agentConversation
-    ? breadcrumb?.window && breadcrumb.window !== agentConversation.name
+    ? !agentConversation.onNew && breadcrumb?.window && breadcrumb.window !== agentConversation.name
       ? `${agentConversation.name} / ${breadcrumb.window}`
       : agentConversation.name
     : breadcrumb
@@ -422,27 +423,14 @@ export function SessionHeader({
     hiddenStatusItems ?? [],
   );
 
-  // The name of WHERE YOU ARE, in the project's bar: the session's title (the project is already in the breadcrumb before it, and the box's tmux workspace is internal). Cut with an ellipsis, the whole text in the tooltip.
-  const barTitle = breadcrumb?.window || (agentConversation ? agentConversation.name : null);
-
+  // In the project's bar the project is the whole name of where you are (the breadcrumb before these slots says it): no conversation title. Under its own header it is the crumb.
   const crumbPart = routineChrome ? (
     <>
       {routineChrome.crumb}
       {routineChrome.tag}
     </>
-  ) : inBar ? (
-    barTitle && (
-      <>
-        <span className="wm-bar-sep" aria-hidden="true">
-          /
-        </span>
-        <span className="wm-bar-title" title={barTitle}>
-          {barTitle}
-        </span>
-      </>
-    )
   ) : (
-    crumb && (
+    !inBar && crumb && (
       <MarqueeLabel className="text-label text-text-faint shrink-0 max-w-[200px]" title={crumb}>
         {crumb}
       </MarqueeLabel>
