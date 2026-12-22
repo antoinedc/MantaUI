@@ -3,10 +3,13 @@
 
 /** A finished task's record is dropped this long after it finished. */
 export const TERMINAL_RETENTION_MS = 7 * 24 * 60 * 60_000;
-/** … and the oldest finished records are dropped beyond this many (superseded rounds do not count). */
+/** … and the oldest finished records are dropped beyond this many (superseded rounds and records that can't be pruned do not count). */
 export const MAX_TERMINAL_JOBS = 50;
 
 const isFinished = (j) => j?.status === "done" || j?.status === "failed" || j?.status === "stopped";
+
+/** A record retention never drops: its window / worktree was kept, or its result still has to reach its parent. */
+export const keptRecord = (j) => (j.cleanedUp === false && !j.supersededBy) || j.completionDelivery === "pending" || j.completionDelivery === "deferred";
 
 /**
  * The moment from which the task records in `jobs` are COMPLETE: a task that began at or after it, in a conversation that existed then, is still in
@@ -15,7 +18,7 @@ const isFinished = (j) => j?.status === "done" || j?.status === "failed" || j?.s
  */
 export function jobEvidenceStart(jobs, nowMs) {
   let start = nowMs - TERMINAL_RETENTION_MS;
-  const finished = (Array.isArray(jobs) ? jobs : []).filter((j) => isFinished(j) && !j.supersededBy && Number.isFinite(j.finishedAt));
+  const finished = (Array.isArray(jobs) ? jobs : []).filter((j) => isFinished(j) && !j.supersededBy && !keptRecord(j) && Number.isFinite(j.finishedAt));
   if (finished.length >= MAX_TERMINAL_JOBS) start = Math.max(start, Math.min(...finished.map((j) => j.finishedAt)));
   return start;
 }
