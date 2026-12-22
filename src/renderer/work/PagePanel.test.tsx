@@ -19,8 +19,6 @@ import { installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, t
 const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
 vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
 
-beforeAll(() => installPageShims());
-
 const versions = (n = 3) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
 const got = (n: N, over: Partial<ArtifactGet> = {}, latest: N = 3): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
@@ -41,6 +39,7 @@ const pendingSend = () => {
 };
 
 describe("the page panel", () => {
+  beforeAll(() => installPageShims());
   let h: Harness | null = null;
   let api: ReturnType<typeof installMockApi>["api"];
   let latestN: N = 3;

@@ -69,8 +69,7 @@ describe("pinned feedback in the page panel", () => {
     closeArtifactPage();
     (window as unknown as { __mantaPreload: unknown }).__mantaPreload = null;
     vi.restoreAllMocks();
-    HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) { popoverShown.push(this); });
-    HTMLElement.prototype.hidePopover = vi.fn();
+    installPageShims((el) => popoverShown.push(el));
   });
 
   const mountPanel = async (overrides: Record<string, unknown> = {}) => {
