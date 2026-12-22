@@ -49,6 +49,10 @@ if [ "$OS" = Darwin ]; then
 else
   ! id box >/dev/null 2>&1 || die "user 'box' exists: this is not a throwaway machine"
   block_gateway >>/etc/hosts || die "could not block the production gateway"
+  # GitHub's runner image puts XDG_CONFIG_HOME=/home/runner/.config in /etc/environment, which the box user's sessions
+  # and services read too: opencode then tries to write the runner's config and never starts.
+  unset XDG_CONFIG_HOME
+  sed -i '/^XDG_CONFIG_HOME=/d' /etc/environment || die "could not remove XDG_CONFIG_HOME from /etc/environment"
   apt-get update -qq >/dev/null && apt-get install -y -qq tmux git curl python3 dbus-user-session sudo >/dev/null || die "apt-get failed"
   # A stub tailscale selects the ingress path that needs no DNS or certificate.
   ip addr add 100.64.0.5/32 dev lo
