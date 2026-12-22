@@ -49,6 +49,15 @@ test("only the store of a deleted folder goes: live, missing-parent and loaded o
   assert.match(res.line, /^\[snapshot-gc\] removed 1 undo stores, .* freed, kept 3 \(/);
 });
 
+test("a parent that is no longer a folder counts as missing", async (t) => {
+  const b = box(t);
+  writeFileSync(join(b.root, "file"), "");
+  const s = b.store(join(b.root, "file", "task"));
+  const res = await b.sweep();
+  assert.equal(existsSync(s), true);
+  assert.deepEqual(res.kept, { "parent-missing": 1 });
+});
+
 test("a folder a running task or a busy session uses keeps its store", async (t) => {
   const b = box(t);
   const s = b.store(join(b.projects, "queued-continuation"));
@@ -63,6 +72,9 @@ test("a loaded folder reached through a symlinked path still counts as loaded", 
   const s = b.store(join(b.projects, "gone"));
   await b.sweep({ loadedDirs: async () => [join(b.root, "link", "gone")] });
   assert.equal(existsSync(s), true);
+  const viaLink = b.store(join(b.root, "link", "gone-2"));
+  await b.sweep({ loadedDirs: async () => [join(b.projects, "gone-2")] });
+  assert.equal(existsSync(viaLink), true);
 });
 
 test("a store touched in the last 24 h stays (a continued task keeps its undo for a day)", async (t) => {
@@ -113,6 +125,7 @@ test("the data folder's symlink is followed, none below it", async (t) => {
   await b.sweep({ snapshotDir: linked });
   assert.equal(existsSync(s), false);
   assert.equal(existsSync(outside), true);
+  assert.equal(existsSync(join(b.snapshotDir, "project-id", "linked-store")), true);
 });
 
 test("a folder on a configured disk that isn't mounted keeps its store, even with its parent there", async (t) => {
