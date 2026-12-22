@@ -4133,22 +4133,6 @@ function segmentEvidence(live, next, deps, nowMs, { settledBy = null, idleAt = n
   };
 }
 
-// A command line can carry a secret the agent typed (a header, a token): each goes through the box's secret scanner BEFORE it is cut to its
-// first line (`runningCommandsOf` then runs the shared pattern pass for credential forms the scanner has no rule for); with no scanner, or one
-// that can't run, the command is withheld rather than shown.
-async function scannedCommands(shells, deps) {
-  return Promise.all(
-    shells.map(async (x) => {
-      try {
-        const out = typeof deps.redactText === "function" ? await deps.redactText(String(x.command ?? "")) : null;
-        return { ...x, command: typeof out === "string" && out ? out : COMMAND_WITHHELD };
-      } catch {
-        return { ...x, command: COMMAND_WITHHELD };
-      }
-    }),
-  );
-}
-
 /**
  * The commands the job's session had started and OpenCode still lists as running, read when the job ends. The list is per folder, so it is read
  * for the folder the job ran in (its worktree) and filtered to the job's own session. `undefined`: nothing to say (nothing running, or no reader);
@@ -4161,8 +4145,21 @@ async function readCommandsAtEnd(job, deps) {
   if (dirs.length === 0) return undefined;
   try {
     const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+    // a command line can carry a secret the agent typed (a header, a token): each of this session's commands goes through the box's secret
+    // scanner BEFORE it is cut to its first line, then through the shared pattern pass for credential forms the scanner has no rule for;
+    // with no scanner, or one that can't run, the command is withheld rather than shown
     const ours = shells.filter((x) => x?.status === "running" && x.sessionID === job.childSessionID);
-    const running = runningCommandsOf(await scannedCommands(ours, deps), job.childSessionID);
+    const scanned = await Promise.all(
+      ours.map(async (x) => {
+        try {
+          const out = typeof deps.redactText === "function" ? await deps.redactText(String(x.command ?? "")) : null;
+          return { ...x, command: typeof out === "string" && out ? out : COMMAND_WITHHELD };
+        } catch {
+          return { ...x, command: COMMAND_WITHHELD };
+        }
+      }),
+    );
+    const running = runningCommandsOf(scanned, job.childSessionID);
     return running.length > 0 ? { checked: true, running } : undefined;
   } catch (e) {
     console.warn(`[delegate] couldn't read the commands still running for ${job.id}:`, e?.message ?? e);
@@ -4496,7 +4493,9 @@ async function readCutCommands(job, deps) {
     ]);
     const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])]);
     const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sid }));
-    const lines = runningCommandsOf(await scannedCommands(shells, deps), sid).map((c) => c.command);
+    // redacted and cut to a line exactly as the commands still running at a job's end are
+    const listed = await readCommandsAtEnd(job, { ...deps, listRunningShells: async () => shells });
+    const lines = (listed?.running ?? []).map((c) => c.command);
     return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
   } catch (e) {
     console.warn(`[delegate] couldn't read which commands of ${job.id} were killed:`, e?.message ?? e);
