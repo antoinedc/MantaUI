@@ -1,0 +1,131 @@
+##### run 1 (memory; its chat check had a harness bug: it misread the reply wrapper)
+80:const NODE_VERSION = "26.15.1";
+pack exit 0
+✓ manifest written: /work/dist/manta-1.5.0-linux-x64.txt
+▸ Done: /work/dist/manta-1.5.0-linux-x64.tar.gz
+▸ Manifest: /work/dist/manta-1.5.0-linux-x64.txt
+▸ Upload both to <release-host>/releases/ — install.sh fetches the manifest first.
+version=1.5.0
+git_sha=0000000000000000000000000000000000000026
+file_linux_x64=manta-1.5.0-linux-x64.tar.gz
+sha256_linux_x64=9d76c4fb21c64f892819cfa34facb7029a4966726941b0ce18ef370620e2ad5e
+total 213500
+-rw-r--r-- 1 root root 218617134 Dec 22 06:40 manta-1.5.0-linux-x64.tar.gz
+-rw-r--r-- 1 root root       189 Dec 22 06:40 manta-latest.txt
+install 1.5.0 exit 0
+Re-run this installer any time to upgrade in place (your box identity is preserved).
+Run 'manta pair' to mint a fresh pairing code (if 'manta' isn't found, open a new
+shell so ~/.local/bin is on PATH, or run: "/home/box/.local/share/manta/runtime/node/bin/node" "/home/box/.local/share/manta/scripts/manta-pair.mjs").
+paired: token length 32
+[before] running binary: v24.19.0 (/home/box/.local/share/manta/runtime/node/bin/node); on disk: v24.19.0; release a8ff89eb1c46d21a8780ff1f71445c1543cc6b77; server active, opencode active
+[before] terminal FAIL: "{\"type\":\"error\",\"error\":\"pty_unavailable\",\"message\":\"Failed to load native module: pty.node, checked: build/Release, build/Debug, prebuilds/linux-x64: Error: Cannot find module './prebuilds/linux-x64//pty.node'\\nRequire stack:\\n- /home/box/.local/share/manta/node_modules/node-pty/lib/utils.js\\n- /home/box/.local/share/manta/node_modules/node-pty/lib/index.js\\n- /home/box/.local/share/manta/src/server/pty.mjs\"}"
+[before] file:///tmp/client.mjs:24
+[before]   if (!s.sessionId) throw new Error("no session " + JSON.stringify(s));
+[before]                           ^
+[before] 
+[before] Error: no session {"result":{"ok":true,"sessionId":"ses_d6383d66bffetcMyL26WG88iG3"}}
+[before]     at file:///tmp/client.mjs:24:27
+[before]     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+[before] 
+[before] Node.js v24.19.0
+[before] server MB: rss=451 anon=389 uptime_s=5
+[before] server MB: rss=452 anon=389 uptime_s=60
+[before] server MB: rss=185 anon=123 uptime_s=150
+[before] server MB: rss=450 anon=388 uptime_s=5
+[before] server MB: rss=451 anon=389 uptime_s=60
+[before] server MB: rss=183 anon=121 uptime_s=150
+{"result":{"ok":true}}
+update finished after 71 s
+✓ self-update: replaced release payload (1.5.0 → 1.5.0, commit 0000000000000000000000000000000000000026)
+! self-update: server did not become healthy at http://127.0.0.1:8787/auth/status after 40s
+✗ server did not become healthy after the update — re-run install.sh to restore a matching prebuilt tree
+[after] running binary: v26.15.1 (/home/box/.local/share/manta/runtime/node/bin/node); on disk: v26.15.1; release 0000000000000000000000000000000000000026; server active, opencode active
+tmux session survived the update
+same box id; the old pairing token is used below
+[after] terminal OK: shell ran a command and saw the resize to 40x120
+[after] file:///tmp/client.mjs:24
+[after]   if (!s.sessionId) throw new Error("no session " + JSON.stringify(s));
+[after]                           ^
+[after] 
+[after] Error: no session {"result":{"ok":true,"sessionId":"ses_d637dd3e9ffeAP0u3XQS5uWZHQ"}}
+[after]     at file:///tmp/client.mjs:24:27
+[after]     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+[after] 
+[after] Node.js v26.15.1
+[after] server MB: rss=461 anon=395 uptime_s=5
+[after] server MB: rss=194 anon=127 uptime_s=60
+[after] server MB: rss=195 anon=129 uptime_s=150
+[after] server MB: rss=476 anon=411 uptime_s=5
+[after] server MB: rss=198 anon=131 uptime_s=60
+[after] server MB: rss=200 anon=134 uptime_s=150
+[after-restart] terminal OK: shell ran a command and saw the resize to 40x120
+[after-restart] file:///tmp/client.mjs:24
+[after-restart]   if (!s.sessionId) throw new Error("no session " + JSON.stringify(s));
+[after-restart]                           ^
+[after-restart] 
+[after-restart] Error: no session {"result":{"ok":true,"sessionId":"ses_d63792575ffeZM4lX8sFmUk60R"}}
+[after-restart]     at file:///tmp/client.mjs:24:27
+[after-restart]     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+[after-restart] 
+[after-restart] Node.js v26.15.1
+stop 53 ms, answers after 1255 ms; stop 114 ms, answers after 1642 ms; stop 146 ms, answers after 1474 ms; stop 118 ms, answers after 1416 ms; stop 81 ms, answers after 1029 ms; stop 85 ms, answers after 1146 ms; stop 86 ms, answers after 1125 ms; stop 74 ms, answers after 1132 ms; stop 78 ms, answers after 1130 ms; stop 92 ms, answers after 1254 ms; 
+journal: lines=390 stop-timeouts=0 deprecations= crashes=0
+rollback exit 1
+! self-update: server did not become healthy at http://127.0.0.1:8787/auth/status after 40s
+✗ server did not become healthy after the update — re-run install.sh to restore a matching prebuilt tree
+[rollback] running binary: v24.19.0 (/home/box/.local/share/manta/runtime/node/bin/node); on disk: v24.19.0; release a8ff89eb1c46d21a8780ff1f71445c1543cc6b77; server active, opencode active
+[rollback] terminal FAIL: "{\"type\":\"error\",\"error\":\"pty_unavailable\",\"message\":\"Failed to load native module: pty.node, checked: build/Release, build/Debug, prebuilds/linux-x64: Error: Cannot find module './prebuilds/linux-x64//pty.node'\\nRequire stack:\\n- /home/box/.local/share/manta/node_modules/node-pty/lib/utils.js\\n- /home/box/.local/share/manta/node_modules/node-pty/lib/index.js\\n- /home/box/.local/share/manta/src/server/pty.mjs\"}"
+[rollback] file:///tmp/client.mjs:24
+[rollback]   if (!s.sessionId) throw new Error("no session " + JSON.stringify(s));
+[rollback]                           ^
+[rollback] 
+[rollback] Error: no session {"result":{"ok":true,"sessionId":"ses_d6375fddbffe9QM8TKVN5bMFCX"}}
+[rollback]     at file:///tmp/client.mjs:24:27
+[rollback]     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+[rollback] 
+[rollback] Node.js v24.19.0
+DONE
+
+##### run 2 (QUICK=1, chat check fixed)
+80:const NODE_VERSION = "26.15.1";
+pack exit 0
+✓ manifest written: /work/dist/manta-1.5.0-linux-x64.txt
+▸ Done: /work/dist/manta-1.5.0-linux-x64.tar.gz
+▸ Manifest: /work/dist/manta-1.5.0-linux-x64.txt
+▸ Upload both to <release-host>/releases/ — install.sh fetches the manifest first.
+version=1.5.0
+git_sha=0000000000000000000000000000000000000026
+file_linux_x64=manta-1.5.0-linux-x64.tar.gz
+sha256_linux_x64=5849cc2760a20876c64bf0ba3704688b58306429a2fc51baffc7c7299aec4676
+total 213500
+-rw-r--r-- 1 root root 218618293 Dec 22 07:00 manta-1.5.0-linux-x64.tar.gz
+-rw-r--r-- 1 root root       189 Dec 22 07:00 manta-latest.txt
+install 1.5.0 exit 0
+Re-run this installer any time to upgrade in place (your box identity is preserved).
+Run 'manta pair' to mint a fresh pairing code (if 'manta' isn't found, open a new
+shell so ~/.local/bin is on PATH, or run: "/home/box/.local/share/manta/runtime/node/bin/node" "/home/box/.local/share/manta/scripts/manta-pair.mjs").
+paired: token length 32
+[before] running binary: v24.19.0 (/home/box/.local/share/manta/runtime/node/bin/node); on disk: v24.19.0; release a8ff89eb1c46d21a8780ff1f71445c1543cc6b77; server active, opencode active
+[before] terminal FAIL: "{\"type\":\"error\",\"error\":\"pty_unavailable\",\"message\":\"Failed to load native module: pty.node, checked: build/Release, build/Debug, prebuilds/linux-x64: Error: Cannot find module './prebuilds/linux-x64//pty.node'\\nRequire stack:\\n- /home/box/.local/share/manta/node_modules/node-pty/lib/utils.js\\n- /home/box/.local/share/manta/node_modules/node-pty/lib/index.js\\n- /home/box/.local/share/manta/src/server/pty.mjs\"}"
+[before] chat OK: answered in 761 ms
+{"ok":true}
+update finished after 68 s
+✓ self-update: replaced release payload (1.5.0 → 1.5.0, commit 0000000000000000000000000000000000000026)
+! self-update: server did not become healthy at http://127.0.0.1:8787/auth/status after 40s
+✗ server did not become healthy after the update — re-run install.sh to restore a matching prebuilt tree
+[after] running binary: v26.15.1 (/home/box/.local/share/manta/runtime/node/bin/node); on disk: v26.15.1; release 0000000000000000000000000000000000000026; server active, opencode active
+tmux session survived the update
+same box id; the old pairing token is used below
+[after] terminal OK: shell ran a command and saw the resize to 40x120
+[after] chat OK: answered in 680 ms
+[after-restart] terminal OK: shell ran a command and saw the resize to 40x120
+[after-restart] chat OK: answered in 631 ms
+stop 55 ms, answers after 1140 ms; stop 88 ms, answers after 1014 ms; stop 74 ms, answers after 991 ms; stop 80 ms, answers after 963 ms; stop 73 ms, answers after 994 ms; stop 88 ms, answers after 939 ms; stop 83 ms, answers after 1178 ms; stop 76 ms, answers after 1020 ms; stop 109 ms, answers after 1003 ms; stop 110 ms, answers after 1030 ms; 
+journal: lines=306 stop-timeouts=0 deprecations= crashes=0
+rollback exit 1
+! self-update: server did not become healthy at http://127.0.0.1:8787/auth/status after 40s
+✗ server did not become healthy after the update — re-run install.sh to restore a matching prebuilt tree
+[rollback] running binary: v24.19.0 (/home/box/.local/share/manta/runtime/node/bin/node); on disk: v24.19.0; release a8ff89eb1c46d21a8780ff1f71445c1543cc6b77; server active, opencode active
+[rollback] terminal FAIL: "{\"type\":\"error\",\"error\":\"pty_unavailable\",\"message\":\"Failed to load native module: pty.node, checked: build/Release, build/Debug, prebuilds/linux-x64: Error: Cannot find module './prebuilds/linux-x64//pty.node'\\nRequire stack:\\n- /home/box/.local/share/manta/node_modules/node-pty/lib/utils.js\\n- /home/box/.local/share/manta/node_modules/node-pty/lib/index.js\\n- /home/box/.local/share/manta/src/server/pty.mjs\"}"
+[rollback] chat OK: answered in 742 ms
+DONE

@@ -13,7 +13,7 @@
 // every path into it, so the process SIGKILLs itself, after the flush: nothing is
 // joined. SIGKILL rather than SIGTERM because systemd counts a SIGTERM death as
 // clean, and `Restart=on-failure` would then no longer restart after a plain
-// `kill`. Once every Node we ship has the fix, `process.exit` can come back.
+// `kill`. The Node we ship now has the fix, but `process.exit` can come back only when no supported box runs an older Node.
 //
 // `target.drain` (optional, drain.mjs) runs FIRST: stop accepting, let the requests in flight finish, close the sockets.
 // It bounds itself (its own deadline) and only ever runs on these two signals, so a crash never waits on it.

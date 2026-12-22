@@ -20,7 +20,7 @@
 // box does NOT run `npm ci` after extraction:
 //
 //   manta-<version>/
-//     runtime/node/                  vendored Node 24.19.0 (.tar.gz prebuilt by
+//     runtime/node/                  vendored Node, NODE_VERSION (.tar.gz prebuilt by
 //                                    nodejs.org — same Node binary + npm the
 //                                    box will use, so node-pty's native ABI
 //                                    matches the runtime that runs it). On Linux
@@ -80,7 +80,8 @@ const REPO_ROOT = resolve(__dirname, "..", "..");
 // Pin the vendored Node version. Bump deliberately, not from `nvm ls`. The
 // runtime is built once on the pack box and shipped as-is — the box never
 // touches a package manager.
-const NODE_VERSION = "24.19.0";
+// Never go back to a Node without the process.exit() deadlock fix (nodejs/node#66171): no 24.x release has it.
+const NODE_VERSION = "26.15.1";
 const NODE_SHA_FILE = "SHASUMS256.txt";
 const NODE_SHA_URL = `https://nodejs.org/dist/v${NODE_VERSION}/${NODE_SHA_FILE}`;
 
@@ -259,7 +260,7 @@ async function ensureNodeRuntime(cacheDir, stageDir, nodeTarball) {
   await verifyTarballSha256(cachedTar, readFileSync(cachedSha, "utf-8"), nodeTarball);
 
   // Extract into <stage>/runtime/node, stripping the leading `node-v.../`.
-  // After this, <stage>/runtime/node/bin/{node,npm,corepack,...} exist.
+  // After this, <stage>/runtime/node/bin/{node,npm,npx} exist.
   const runtimeDir = join(stageDir, "runtime", "node");
   await mkdir(runtimeDir, { recursive: true });
   log(`Extracting vendored Node into ${runtimeDir}…`);
@@ -295,7 +296,7 @@ async function runPrebuiltDeps(stageDir) {
     stdio: "inherit",
     // PATH-prefix the vendored node bin so any npm subprocesses (e.g. node-gyp
     // for node-pty) find the matching ABI. Without this, on a pack box where
-    // /usr/bin/node is a different major than the vendored 24.19.0, the
+    // /usr/bin/node is a different major than the vendored one, the
     // binding compiles against the system ABI and refuses to load.
     env: {
       ...process.env,
@@ -457,7 +458,7 @@ async function main() {
   const oc = await stageOpencodeBinary(stageDir, args.arch).catch((e) => die(String(e?.message ?? e)));
   ok(`opencode ${oc.version} (${oc.platform}) sha256 ${oc.sha256.slice(0, 12)}…`);
 
-  // 3. Vendored Node 24.19.0 — downloaded + sha256-verified + extracted under
+  // 3. Vendored Node (NODE_VERSION) — downloaded + sha256-verified + extracted under
   //    stage/runtime/node. Tarball is cached under .cache/ so re-packs skip the
   //    network round-trip. This is the runtime the box will use.
   await ensureNodeRuntime(cacheDir, stageDir, NODE_TARBALL);
