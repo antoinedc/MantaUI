@@ -186,6 +186,10 @@ ones nothing uses; the module header has the rule. What to keep in mind when cha
 - **The add-ons keep what they remember about a chat once per opencode process** (`globalThis`, bounded), never in module or setup
   variables: OpenCode loads them afresh at every folder boot, and a chat that goes on after an unload must send the same bytes
   (`scripts/opencode-v2/location-unload-addons.e2e.mjs`, about 6 min; `addon-memory.test.mjs`).
-- `[location-unload] unloaded N: …` names the folders of a pass.
+- **But the box's answered brief and tool list are per add-on copy, on purpose**: a new copy (config reload, unload) asks again, so a changed
+  team list or rule reaches an open chat. Unchanged answer = same bytes; no answer = the last one.
+- **OpenCode 2.0.30 ends a compaction with `session.compaction.ended`** (there is no `session.compacted` on its stream). Every loaded folder's
+  copy hears it: what is shared is cleared, and the briefing reset sent, by the first one only.
+- `[location-unload] unloaded N: …` names the folders of a pass; one given up after 2 s has its own line (`givenUp=` on the gauge line).
 - The `[latency] gauge` line carries `loaded=` (at the last pass), `unloaded=` and `reloaded=` (in that minute).
 
