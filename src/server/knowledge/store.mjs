@@ -276,6 +276,32 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
       const out = await tryRun(["log", "-1", "--format=%H", "--", rel]);
       return out && out.trim() ? out.trim() : null;
     },
+    /**
+     * `lastCommitFor` for many pages in one git call (a pass over a project's pages used to start one process per page):
+     * `Map<path, sha | null>` in the order asked. One walk of the history; `-z` keeps non-ASCII names unquoted, `--no-renames` lists a moved page's old name as touched (as a per-page log does).
+     */
+    async lastCommitsFor(rels) {
+      const wanted = [...new Set(rels)];
+      for (const rel of wanted) inside(rel);
+      const found = new Map(wanted.map((rel) => [rel, null]));
+      if (wanted.length === 0) return found;
+      const out = await tryRun(["log", "-z", "--no-renames", "--format=%x01%H", "--name-only", "--", ...wanted]);
+      let sha = null;
+      let open = found.size;
+      for (const token of String(out ?? "").split("\0")) {
+        if (token.startsWith("\x01")) {
+          sha = token.slice(1).trim();
+          continue;
+        }
+        const name = token.replace(/^\n+/, "");
+        if (sha && found.get(name) === null) {
+          found.set(name, sha);
+          open--;
+        }
+        if (open === 0) break;
+      }
+      return found;
+    },
     async dirty() {
       return dirtyPaths();
     },
@@ -464,6 +490,7 @@ export function createKnowledgeStore({ dir, git, scan, now = Date.now, log = con
     read: (rel) => tx.read(rel),
     exists: (rel) => tx.exists(rel),
     lastCommitFor: (rel) => tx.lastCommitFor(rel),
+    lastCommitsFor: (rels) => tx.lastCommitsFor(rels),
     commit: (spec) => withLock((t) => t.commit(spec)),
     commitDirtyAsUser: () => withLock((t) => t.commitDirtyAsUser()),
     revert: (sha, opts) => withLock((t) => t.revert(sha, opts)),

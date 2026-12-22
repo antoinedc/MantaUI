@@ -51,6 +51,8 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
     used: {},
     branches: {}, // branch → "landed" | "unknown" (anything else: unmerged)
     branchCalls: [],
+    tips: {}, // branch → the string its tips read as (anything else: git can't say)
+    tipCalls: [],
     scan: (text) => !text.includes("hunter2secret"),
   };
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
@@ -62,6 +64,7 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
         if (w.branchGate) await w.branchGate;
         return w.branchState ? w.branchState(i) : (w.branches[i.branch] ?? "unmerged");
       },
+      branchTips: async (i) => (w.tipCalls.push(i), w.tips[i.branch] ?? null),
       oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session: { id: "ses", directory: "/repo/site" } }) },
       delegate: {
         startJob: async (i) => (w.startJobs.push(i), w.startResult),
@@ -957,6 +960,29 @@ test("branch verdicts: unmerged is asked again only after minutes (and the old a
   }
 });
 
+test("branch verdicts: an unmerged branch whose tips have not moved costs one git call per recheck; a moved tip runs the full check", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [job({ id: "m", filesChanged: 2, branch: "b/m", ...endedAt(0) })];
+    f.w.tips = { "b/m": "tips-1" };
+    const settle = async (at) => { f.w.clock = T0 + at; const v = await inProject(f); await f.engine.branchChecksIdle(); return v; };
+    await settle(0);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 1], "the first answer is a full check");
+    assert.deepEqual(await settle(6 * 60_000), { m: "no" });
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 2], "five minutes on, same tips: the tips are read, the full check is not run");
+    await settle(7 * 60_000);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 2], "the recheck clock restarted at the tip read");
+    f.w.tips = { "b/m": "tips-2" }; // a commit on the branch, or a new tip of the default branch
+    f.w.branches = { "b/m": "landed" };
+    await settle(12 * 60_000);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [2, 3], "a moved tip: the full check runs");
+    assert.deepEqual(await inProject(f), { m: "yes" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("branch verdicts: at most two git checks run at a time, however many branches a page asks about", async () => {
   const f = await fixture();
   try {
@@ -1320,6 +1346,38 @@ test("opening a task's session counts as looking at it: every round of the task 
     assert.deepEqual(told.at(-1), ["z"], "marked Done: settled too");
   } finally {
     await f.cleanup();
+  }
+});
+
+test("branch state: a squash check git didn't answer (too slow) is unknown, never unmerged (#60)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { chmod } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "branch-slow-"));
+  const bin = await mkdtemp(join(tmpdir(), "branch-slow-bin-"));
+  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe" });
+  const realGit = execFileSync("which", ["git"]).toString().trim();
+  const oldPath = process.env.PATH;
+  try {
+    git("init", "-q", "-b", "main");
+    await writeFile(join(dir, "a.txt"), "1");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    git("checkout", "-qb", "feat/work");
+    await writeFile(join(dir, "b.txt"), "2");
+    git("add", ".");
+    git("commit", "-qm", "two");
+    git("checkout", "-q", "main");
+    const { defaultBranchState } = await import("./agents.mjs");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/work" }), "unmerged", "git answers: not landed");
+    // a git that hangs on `cherry` (the last step of the squash check): the call times out and gives no answer
+    await writeFile(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = cherry ] && exec sleep 30; done\nexec ${realGit} "$@"\n`);
+    await chmod(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${oldPath}`;
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/work" }), "unknown", "no answer from git is not a \"no\"");
+  } finally {
+    process.env.PATH = oldPath;
+    await rm(dir, { recursive: true, force: true });
+    await rm(bin, { recursive: true, force: true });
   }
 });
 

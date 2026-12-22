@@ -78,7 +78,7 @@ plus garbage the 4 GB heap limit lets pile up, not a leak. The main thread is ~6
 three big JSON stores parsed over and over (`delegate-jobs.json` ~25×/min at 7 MB, `routines.json` ~9×/min at 3.6 MB — counted by
 `scripts/opencode-v2/session-churn.mjs --idle-seconds N` with `CHURN_TRACE_READS=<file>`, which also names the call sites). The
 journal now carries one `[mem]` line a minute (`memoryGauge.mjs`: heap used / limit, native memory, contexts, event-loop delay) — read
-that before guessing. Two things that DO retain per session were fixed: an ended tool no longer keeps its input in the stream
+that before guessing. The line also says `spawns=<n>/min top=<program subcommand>:<n>,…` (child processes started, top three; never arguments): at ~0.8 GB RSS each spawn costs ~12 ms of the main thread, so a new timer-driven caller shows up there the day it ships (#60; git verdicts are kept against commit tips, not timers: `trackerLanded`, `branchVerdict` in `agents.mjs`). Two things that DO retain per session were fixed: an ended tool no longer keeps its input in the stream
 interpreter (`releaseEndedTool`), and the internal-session ids are bounded (below).
 
 **What the box's main thread spent its time on, and what it does now (2026-12-03 profile: 100% busy, p90 of a trivial request 1.3–3.5 s).** Four things, all fixed:
