@@ -1578,6 +1578,7 @@ const delegateEngine = createDelegateEngine({
   // every run of a project has an item (spec 2026-12-18-work-modes-backend §1.3): bound when its record is made, settled when it ends and by the 60 s sweep
   bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
   workSweep: (records) => runItemSink?.sweep(records),
+  dropRun: (jobId) => runItemSink?.dropRun(jobId),
   afterJobEnded: async (job) => {
     bus.publish({ kind: "agentFleet", payload: {} });
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
