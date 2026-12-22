@@ -5606,7 +5606,8 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
 
 // A `git worktree add` for a worktree a finished run's cleanup removed, or one removed behind a running job's back (its branch
 // survives). It is for a run that starts or is in progress, so the worktree comes back LOCKED. A removed directory keeps its locked
-// registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and the registration pruned first.
+// registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and that one registration removed
+// first. Never `git worktree prune` here: it forgets every worktree whose folder is missing, including ones on a volume that is not mounted.
 async function restoreWorktree(job, deps) {
   const dir = job.parentDirectory;
   if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false };
@@ -5617,9 +5618,9 @@ async function restoreWorktree(job, deps) {
       console.warn(`[delegate] reading the lock of the missing worktree of ${job.id} failed (the add below says if it matters):`, e?.message ?? e);
     }
     try {
-      await deps.gitRun(["-C", dir, "worktree", "prune"]);
+      await deps.gitRun(["-C", dir, "worktree", "remove", job.worktree]);
     } catch {
-      /* best-effort: a stale registration would make the add refuse */
+      /* git refuses when the path isn't registered; if a registration is left in the way, the add below fails and says so */
     }
     await deps.gitRun(["-C", dir, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), job.worktree, job.branch]);
     return { ok: true };

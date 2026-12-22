@@ -1,5 +1,5 @@
 // The lock a running background job's worktree carries (worktreeLock.mjs; issue #78: a chat cleanup removed a running job's worktree).
-// The world models git's worktree registry in memory: add (with --lock), list --porcelain, lock, unlock, prune, remove. The real-git
+// The world models git's worktree registry in memory: add (with --lock), list --porcelain, lock, unlock, remove. The real-git
 // behaviour (that a locked worktree refuses `remove --force`) is in worktreeLock.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -71,8 +71,11 @@ function world({ worktreeRoot = "/wt" } = {}) {
         registry.get(sub[1]).locked = null;
         return { stdout: "" };
       }
-      if (args.includes("worktree") && sub[0] === "prune") {
-        for (const [p, w] of registry) if (!onDisk.has(p) && w.locked === null) registry.delete(p);
+      if (args.includes("worktree") && sub[0] === "remove") {
+        const w = registry.get(sub[1]);
+        if (!w) throw new Error(`git exited 128: fatal: '${sub[1]}' is not a working tree`);
+        if (w.locked !== null) throw new Error("git exited 128: fatal: cannot remove a locked working tree");
+        registry.delete(sub[1]);
         return { stdout: "" };
       }
       if (args.includes("worktree") && sub[0] === "add") {
