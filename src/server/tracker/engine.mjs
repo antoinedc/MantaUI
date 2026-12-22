@@ -767,8 +767,8 @@ export function createTrackerEngine({
     return { id, number, title, why };
   }
 
-  /** The project is one of the box's registered projects (`projectChoices`); refuses with the sentence to use otherwise. */
   const unknownProject = (id) => `No project with the id "${oneLine(id, 60)}" on this box. Call agent_projects for the ids`;
+  /** The project is one of the box's registered projects (`projectChoices`); refuses with the sentence to use otherwise. */
   async function knownProject(project) {
     let known;
     try { known = await projectChoices(); } catch (e) { log.warn?.(`[tracker] couldn't read the project list: ${e?.message ?? e}`); fail("UNAVAILABLE", "The tracker couldn't read the box's project list. Try again in a moment", 503); }
