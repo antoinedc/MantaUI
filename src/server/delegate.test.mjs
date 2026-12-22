@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import {
   buildJobPrompt,
   buildCompletionText,
+  buildResultSynthetic,
+  noteUserAsked,
   deriveName,
   resolveOwner,
   resolveForgeOwner,
@@ -183,6 +185,32 @@ test("buildCompletionText appends the Architect's outcome lines after the result
   const stopped = buildCompletionText({ name: "t", status: "stopped", error: "stopped by user", architectOutcome: ["Outcome: a", "Outcome: b"] });
   assert.ok(stopped.endsWith("Error: stopped by user\n\nOutcome: a\nOutcome: b"));
   assert.equal(buildCompletionText({ name: "t", status: "done", result: "x", architectOutcome: [] }), buildCompletionText({ name: "t", status: "done", result: "x" }));
+});
+
+// spec 2026-12-18-pinned-go-model-at-limit-ask FR-009 / US-7: the result of a task the user is being asked about says so, and the lead doesn't switch it
+const ASKED_LINE = "The user is asked whether to run it on another model; don't relaunch it on another model yourself.";
+
+test("buildCompletionText: a failed task the user is being asked about ends with the US-7 sentence; any other task's text is unchanged", () => {
+  const failed = { name: "plan", status: "failed", error: "OpenCode Go usage limit reached (weekly)" };
+  const asked = buildCompletionText({ ...failed, userAsked: true });
+  assert.ok(asked.endsWith(`Error: OpenCode Go usage limit reached (weekly)\n\n${ASKED_LINE}`), asked);
+  assert.equal(buildCompletionText(failed).includes("The user is asked"), false);
+  assert.equal(buildCompletionText({ name: "plan", status: "done", result: "ok", userAsked: true }).includes("The user is asked"), false, "only a task that stopped is asked about");
+});
+
+test("buildResultSynthetic: a routine run's findings card for a task the user is being asked about carries the same sentence", () => {
+  const card = { text: "- The run stopped on Go's limit\n\nReport: Digest · run #1", description: "Routine Digest found: stopped", itemKeys: ["k"] };
+  const job = { id: "job_1", name: "digest", status: "failed", error: "x", routine: { routineId: "r", runId: "run" }, completionMessageId: "msg_1", userAsked: true };
+  assert.equal(buildResultSynthetic(job, card).text, `${card.text}\n\n${ASKED_LINE}`);
+  assert.equal(buildResultSynthetic({ ...job, userAsked: undefined }, card).text, card.text, "a task nobody is asked about keeps the card as it is");
+});
+
+test("noteUserAsked marks the task's record so its result says the user is asked; an unknown task is a no-op", async () => {
+  const jobs = [{ id: "job_1", name: "plan", status: "failed" }];
+  const deps = { load: async () => jobs, save: async (next) => void jobs.splice(0, jobs.length, ...next) };
+  await noteUserAsked("job_1", deps);
+  assert.equal(jobs[0].userAsked, true);
+  assert.equal(await noteUserAsked("job_9", deps), false);
 });
 
 test("buildCompletionText failed replaces result with Error", () => {

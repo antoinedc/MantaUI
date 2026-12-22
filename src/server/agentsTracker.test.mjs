@@ -1256,3 +1256,16 @@ test("AC-B4: a tracker launch runs on the model the agent is pinned to and no ot
   await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_other" } });
   assert.equal(f.world.started[1].model, "openai/gpt-6.2-sol", "the pin, exactly");
 }));
+
+test("#99: a tracker launch the user chose a model for runs on that model, for this launch only; the agent's own pin is not written and the next launch uses it", () => run(async (f) => {
+  const file = join(f.root, "dev", "agent.md");
+  const text = await readFile(file, "utf8");
+  await writeFile(file, text.replace(/^---\n/, "---\nmodel: opencode-go/gpt-6-luna\n"));
+  const spec = { handler: "dev", project: RONDA, label: { id: "lbl_1", name: "L1" }, number: 7, title: "Fix the table", prompt: "p", ids: PREMINT, trackerSessionId: "ses_tracker", tracker: { itemId: "itm_7", labelId: "lbl_1", label: "L1", round: 1, dispatchId: "dsp_7", project: RONDA } };
+  await f.host.launch({ ...spec, model: "anthropic/claude-sonnet-5-5" });
+  assert.equal(f.world.started[0].model, "anthropic/claude-sonnet-5-5", "the chosen model, not the pin");
+  assert.equal(await f.host.modelOf("dev"), "opencode-go/gpt-6-luna", "the agent's own model setting is as it was");
+  assert.equal(await readFile(file, "utf8"), text.replace(/^---\n/, "---\nmodel: opencode-go/gpt-6-luna\n"));
+  await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_next" } });
+  assert.equal(f.world.started[1].model, "opencode-go/gpt-6-luna", "the next launch is on the pin again");
+}));

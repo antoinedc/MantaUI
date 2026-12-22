@@ -78,3 +78,12 @@ test("an outside action on a captured question stays open when the project's rul
   const close = rig({ rulesFor: async () => { throw new Error("disk error"); } });
   assert.equal((await close.run(QUESTION({ project: "" }))).settled, true, "closing is tracker bookkeeping: no rules needed");
 });
+
+test("a question the box wrote for the user (OpenCode Go at its limit) is never settled, whatever the settings and the model say: the model is not even asked", async () => {
+  let asked = 0;
+  const r = rig({ askModel: async (p) => { asked++; return reply()(p); } });
+  const out = await r.run(QUESTION({ by: "box", action: { kind: "switch-model" } }));
+  assert.equal(out.settled, false);
+  assert.deepEqual(r.settled, []);
+  assert.equal(asked, 0);
+});

@@ -108,7 +108,7 @@ import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
 import { createContextModelResolver } from "./sessionContext.mjs";
-import { loadModelPrefs } from "./modelPrefs.mjs";
+import { loadModelPrefs, setModelPrefs } from "./modelPrefs.mjs";
 import { createCommandCorrelator, createOriginStore } from "./commandOrigins.mjs";
 import { createLifecycleAdapter, isQuestionForm } from "../shared/opencodeV2.mjs";
 import { handlePermissionAsk, createAutoAnswerLedger } from "./permissionAskPump.mjs";
@@ -251,7 +251,10 @@ import { createScopeResolver } from "./requests/scope.mjs";
 import { upsertStopped, markStoppedRan, bumpStoppedAttempts, listStopped, removeStopped, loadStoppedState } from "./stoppedStore.mjs";
 import { createStoppedReconciler } from "./stoppedReconcile.mjs";
 import { createUsageStopEngine } from "./usageStopEnroll.mjs";
-import { createProviderLimits } from "./providerLimits.mjs";
+import { createProviderLimits, formatResetTime } from "./providerLimits.mjs";
+import { createGoPinAsk, GO_PROVIDER } from "./goPinAsk.mjs";
+import { createGoPinWork, endedJobAsker } from "./goPinWork.mjs";
+import { createConversationAsker, createChatWork } from "./goPinChat.mjs";
 import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
 import { createSupervisorStore } from "./chatSupervisorStore.mjs";
@@ -1237,6 +1240,7 @@ const providerLimits = createProviderLimits({
     return snap ? { windows: snap.windows, fetchedAt: snap.fetchedAt } : null;
   },
 });
+const goPinChatRef = { current: null }; // set once the question store exists (goPinAsk below): a conversation on a hand-picked Go model that stopped on Go's limit is asked about
 const usageStopEngine = createUsageStopEngine({
   limits: providerLimits,
   // a refusal on a task's very first call has no step event to name its model: the task's own record does
@@ -1247,7 +1251,11 @@ const usageStopEngine = createUsageStopEngine({
     return cut > 0 ? { providerID: model.slice(0, cut), modelID: model.slice(cut + 1) } : null;
   },
   seatOf: (sessionId) => seatAssigner.sessionAssignment(sessionId)?.assignment?.seatId ?? null,
-  upsert: (input) => upsertStopped(input, { publish: (evt) => bus.publish(evt) }),
+  upsert: async (input) => {
+    await upsertStopped(input, { publish: (evt) => bus.publish(evt) });
+    // never throws: a failed question leaves the conversation stopped as it always was
+    if (goPinChatRef.current) await goPinChatRef.current.onStopped(input);
+  },
   recheckAtLimit: (adapterId) => recheckAdapterAtLimit(adapterId),
   // Multi-account: a turn that hit a rate/usage limit forces a fresh usage poll
   // and re-places the conversation on a seat with room (seatLimitSignal.mjs).
@@ -1521,6 +1529,7 @@ const backgroundBudget = createBackgroundBudget({
 // Assigned once the agents engine exists (it is built much further down); until then a no-op.
 let architectJobEndedSink = null;
 let agentLearningSink = null; // set once the agents engine exists (Architect v2 §5.1)
+const goPinEndedRef = { current: null }; // set once the question store and the tracker exist (goPinAsk below)
 let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
 let runItemSink = null; // set once the work-item tracker exists: binds every run of a project to its item (src/server/work/runItem.mjs)
 let questionContext = null; // set once the request store exists (work modes W5b, work/contextKeys.mjs): the raise and settle sites of the questions' context text
@@ -1583,6 +1592,8 @@ const delegateEngine = createDelegateEngine({
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
     withQuestionContext((c) => c.raiseReview(job)); // a task that ended on a decision for the user: its context text is queued (guarded: never throws)
     await routinesEngine.settleFromJob(job);
+    // a task that stopped on OpenCode Go's limit while on a model somebody picked by hand: the user is asked whether to run it on another (never switched unasked)
+    if (goPinEndedRef.current) await goPinEndedRef.current(job);
     // Architect v2 §5.1: a finished agent task is read for the user's corrections 30 minutes from now (never blocks, never throws)
     if (agentLearningSink) await Promise.resolve(agentLearningSink(job)).catch((e) => console.warn("[agent-learning] noting a finished task failed:", e?.message ?? e));
     // a task the tracker's dispatcher started: its end is recorded on the item (and a launch that threw is settled at the next sweep if this fails)
@@ -1741,7 +1752,13 @@ const taskQuestions = createTaskQuestions({
   afterCapture: (question, form) => settleCapturedRef.current?.(question, form),
   // the context text of a question (work modes W5b): queued when one is stored open, settled when it leaves the user's list
   context: { raiseQuestion: (q) => withQuestionContext((c) => c.raiseQuestion(q)), settleQuestion: (q) => withQuestionContext((c) => c.settleQuestion(q)) },
+  // a question the box wrote itself (a hand-picked OpenCode Go model at its limit, src/server/goPinAsk.mjs): the box carries out the answer, and lapses it when it is moot
+  boxAction: {
+    carryOut: async (q, answer) => (goPinAskRef.current ? goPinAskRef.current.carryOut(q, answer) : { ok: false, error: "The box is still starting; try again in a moment." }),
+    stale: async (q) => (goPinAskRef.current ? goPinAskRef.current.stale(q) : null),
+  },
 });
+const goPinAskRef = { current: null };
 const settleCapturedRef = { current: null };
 delegateEngine.setTaskQuestions(taskQuestions);
 // WS02 (SF-4): the box's reading of background-job records for the chat screen.
@@ -3443,6 +3460,13 @@ const trackerEngine = createTrackerEngine({
   isInfrastructureEnd: (job) => retryableEnd(job) || job?.error === LOST_RUN_MESSAGE, // a failed end a retry may help (tracker/engine.mjs), plus a run the box lost
   // a plan at its limit with a known reset time is waited for, never launched into (and the project's lead chat is told once); no model is ever swapped
   limitOfJob: (job) => providerLimits.limitOfJob(job),
+  // a row parked on OpenCode Go's limit whose handler's own model is the Go model: the user is asked (never switched unasked)
+  askPinnedLimit: async ({ work, handler, limit, project, number, title, parentSessionId }) => {
+    const model = await trackerHost.modelOf(handler);
+    if (!model) return { asked: false, why: "the handler has no model of its own" };
+    if (!goPinAskRef.current) return { asked: false, why: "not started yet" };
+    return goPinAskRef.current.ask({ work, model, handPicked: true, limit, who: `@${handler}`, agentSlug: handler, agentName: handler, taskTitle: `#${number} ${title}`, project, owner: { kind: "tracker", project }, parentSessionID: parentSessionId });
+  },
   limitForHandler: async (slug, { provider } = {}) => {
     const model = await trackerHost.modelOf(slug);
     const limit = model ? providerLimits.limitOfModel(model) : provider ? providerLimits.limitOf(provider) : { limited: false };
@@ -3476,6 +3500,62 @@ settleCapturedRef.current = createCapturedSettler({
   askModel: (prompt) => trackerAsk(prompt, { kind: "settle" }),
   settle: (id, decision) => taskQuestions.settle(id, decision),
 });
+// OpenCode Go's limit and work on a hand-picked Go model (spec 2026-12-18-pinned-go-model-at-limit-ask): one question per stopped piece of work, carried out by the box
+{
+  const modelNames = {}; // "provider/model" → the name a person reads, filled by every read of the usable models
+  const nameOf = (key) => modelNames[key] ?? String(key).slice(String(key).indexOf("/") + 1);
+  const work = createGoPinWork({
+    loadRecords: () => delegateEngine.loadRecordsStrict(),
+    rootOf: (job) => delegateEngine.rootJobOf(job),
+    continueJob: (id, input) => delegateEngine.continueJob(id, input),
+    rows: { launchOn: (id, model) => trackerEngine.launchOn(id, model), limitWorkState: (id) => trackerEngine.limitWorkState(id) },
+  });
+  const chatWork = createChatWork({
+    exists: (sid) => oc.sessionExists(sid),
+    stoppedRecord: async (sid) => loadStoppedState().records.find((r) => r?.conversation === sid) ?? null,
+    deliver: (args) => promptDelivery.deliver(args),
+    clearStopped: (sid) => markStoppedRan({ conversation: sid }, { publish: (evt) => bus.publish(evt) }),
+    setModel: (sid, selection) => setModelPrefs({ sessionId: sid, selection }, { publish: (evt) => bus.publish(evt) }),
+    log: console,
+  });
+  const goPinAsk = createGoPinAsk({
+    questions: taskQuestions,
+    limitOfModel: (model) => providerLimits.limitOfModel(model),
+    suggest: async () => {
+      const { keys, names } = await delegateEngine.suggestAlternativeModels({ excludeProvider: GO_PROVIDER });
+      Object.assign(modelNames, names);
+      return keys;
+    },
+    nameOf,
+    resolveModel: (text) => delegateEngine.resolveRoutableModel(text),
+    switchers: { ...work.switchers, chat: chatWork.switch },
+    workState: (w) => (w.kind === "chat" ? chatWork.workState(w.id) : work.workState(w)),
+    formatTime: (ms) => formatResetTime(ms),
+    log: console,
+  });
+  goPinAskRef.current = goPinAsk;
+  goPinChatRef.current = createConversationAsker({
+    ask: (w) => goPinAsk.ask(w),
+    limitOfModel: (model) => providerLimits.limitOfModel(model),
+    pickedModelOf: async (sid) => {
+      const rec = loadModelPrefs().sessions?.[sid];
+      return rec?.providerID && rec?.modelID ? `${rec.providerID}/${rec.modelID}` : null;
+    },
+    agentModelOf: async (slug) => (await agentsEngine.list()).find((a) => a?.slug === slug)?.model ?? null,
+    contextOf: (sid) => captureChatQuestion.contextOf(sid),
+    ownsSession: async (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
+    log: console,
+  });
+  goPinEndedRef.current = endedJobAsker({
+    ask: (w) => goPinAsk.ask(w),
+    limitOfJob: (job) => providerLimits.limitOfJob(job),
+    projectOf: async (job) => (await knowledgeEngine.registry?.identify(job.parentDirectory))?.slug ?? null,
+    rootOf: (job) => delegateEngine.rootJobOf(job),
+    titleOf: (job) => jobDisplayTitle(job),
+    noteAsked: (jobId) => delegateEngine.noteUserAsked(jobId),
+    log: console,
+  });
+}
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 runItemSink = createRunBinder({
   seam: trackerEngine.workSeam,
