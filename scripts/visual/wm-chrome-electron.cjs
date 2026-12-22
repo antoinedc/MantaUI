@@ -11,7 +11,7 @@
 //   - the drag regions (computed `-webkit-app-region`) of the top bars and the update row, and that their buttons, tabs and inputs opt out;
 //   - the traffic-light clearance: with the sidebar hidden and the inset the macOS build sets, the menu button and the title start to its right;
 //   - every update state (available, in progress, failed, must update): tone, no border, contrast, the "!" mark, no dismiss on must, the row above the top bar;
-//   - the lead's chat (Manta, "your chat") and an agent's conversation (Dev), under the update row of the box's tools ("2 updates available · Claude Code, Codex"), light and dark: one wash (the sidebar and
+//   - the lead's chat (Manta, "your chat") and an agent's conversation (Dev), under the update row of the box's tools ("Claude Code has an update available"), light and dark: one wash (the sidebar and
 //     the conversation meet with no step, and nothing in the main area paints a fill of its own), a bare header, the update row, which paints nothing, on the same wash, and the transcript dissolving under the
 //     header with nothing readable behind it (and nothing under the fade at the top);
 //   - the views a conversation has before its transcript ("Connecting to session…", "Couldn't load session") and the new-session draft, and every page: no fill of their own over the wash and no hard edge at the
@@ -876,10 +876,10 @@ async function conversationChecks(ctx, scheme, name, shot) {
 
 async function conversations(scheme) {
   const ctx = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmtools", keepBars: true });
-  // the box's tools have updates: the same row as the box's own, over the conversation
+  // a box tool has an update: the same row as the box's own, over the conversation
   const row = await inspectUpdateRow(ctx, scheme, "accent", "tool updates");
-  check(`${scheme} tool updates: the row reads "2 updates available · Claude Code, Codex" with "Update all"`, row != null && /^2 updates available · Claude Code, Codex$/.test(row.text) && row.dismiss, row && row.text);
-  check(`${scheme} tool updates: its action is "Update all"`, (await ctx.js(`document.querySelector(".wm-ubar-btn")?.textContent`)) === "Update all");
+  check(`${scheme} tool updates: the row reads "Claude Code has an update available" with "Update"`, row != null && /^Claude Code has an update available$/.test(row.text) && row.dismiss, row && row.text);
+  check(`${scheme} tool updates: its action is "Update"`, (await ctx.js(`document.querySelector(".wm-ubar-btn")?.textContent`)) === "Update");
   // the lead's chat, from the rail's Manta row
   await ctx.clickText("nav.wm-side button", "^Manta");
   await tagConversation(ctx);
@@ -965,7 +965,7 @@ async function oneBarConversation(scheme, width) {
   check(`${tag}: a native click on "…" reaches the page (the drag region does not swallow it)`, clicked.length === 1 && /Session actions/.test(clicked[0].label), JSON.stringify(clicked));
   await waitFor(ctx, `document.querySelector('[role="menu"]')`, "the … menu");
   const items = await ctx.js(`[...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((e) => e.textContent.replace("✓", "").trim())`);
-  // the demo box has two AI-CLI launchers (Claude Code, Codex) between Terminal and Fork session: every item the menu had is there, in order
+  // the demo box has one AI-CLI launcher (Claude Code) between Terminal and Fork session: every item the menu had is there, in order
   const want = ["Chat", "Terminal", "Fork session", "Compact context", "Clear session", "Delete session"];
   check(`${tag}: the "…" menu opened with every item (${want.join(", ")}; the box's launchers among them)`, JSON.stringify(items.filter((i) => want.includes(i))) === JSON.stringify(want), JSON.stringify(items));
   await ctx.save(`chrome-onebar-menu-${width}-${scheme}`);

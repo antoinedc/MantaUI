@@ -56,11 +56,12 @@ describe("listAvailableLaunchers", () => {
     assert.deepEqual(out, []);
   });
 
-  it("returns exactly the present-launchers in registry order when only some bins resolve (BET-310: claude+codex present, kimi absent)", async () => {
-    const out = await listAvailableLaunchers({
-      binExists: async (bin) => bin === "claude" || bin === "codex",
-    });
-    assert.deepEqual(out.map((l) => l.id), ["claude", "codex"]);
+  it("offers only Claude Code, even on a box that still has the codex and kimi binaries", async () => {
+    const out = await listAvailableLaunchers({ binExists: async () => true });
+    assert.deepEqual(out.map((l) => l.id), ["claude"]);
+    // a saved session or setting that still names one resolves to nothing: the spawn falls back to a plain shell
+    assert.equal(findLauncher("codex"), null);
+    assert.equal(findLauncher("kimi"), null);
   });
 
   it("returns each launcher's flag schema without the server-only `arg` field", async () => {

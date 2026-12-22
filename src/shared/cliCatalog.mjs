@@ -5,11 +5,9 @@
 // `scripts/self-update.sh` (stage 2) — read THIS table and nothing else. Do
 // not duplicate any of it anywhere.
 //
-// Security note on the upgrade commands: the two `["sh","-c", …]` pipelines
-// are CONSTANTS from this table. They are verified against each vendor's
-// current docs and are NEVER built from any input. `resolveUpgradeCommand`
-// may return an entry's `upgrade` verbatim, but nothing ever interpolates
-// into these pipelines.
+// Security note on the upgrade commands: they are CONSTANTS from this table,
+// NEVER built from any input. `resolveUpgradeCommand` may return an entry's
+// `upgrade` verbatim.
 //
 // The ONLY place install-method branching lives is `resolveUpgradeCommand`
 // below — every other module reads this file's data and this function's
@@ -24,28 +22,6 @@ export const CLI_CATALOG = [
     npmPackage: "@anthropic-ai/claude-code",
     upgrade: ["claude", "update"],
     manualUrl: "https://docs.claude.com/en/docs/claude-code/setup",
-    disruption: "none",
-  },
-
-  {
-    id: "codex",
-    label: "Codex",
-    bin: "codex",
-    latest: { kind: "npm", pkg: "@openai/codex" },
-    npmPackage: "@openai/codex",
-    upgrade: ["sh", "-c", "curl -fsSL https://chatgpt.com/codex/install.sh | sh"],
-    manualUrl: "https://developers.openai.com/codex",
-    disruption: "none",
-  },
-
-  {
-    id: "kimi",
-    label: "Kimi Code",
-    bin: "kimi",
-    latest: { kind: "npm", pkg: "@moonshot-ai/kimi-code" },
-    npmPackage: "@moonshot-ai/kimi-code",
-    upgrade: ["sh", "-c", "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"],
-    manualUrl: "https://moonshotai.github.io/kimi-code/en/guides/getting-started",
     disruption: "none",
   },
 ];

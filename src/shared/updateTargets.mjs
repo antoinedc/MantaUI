@@ -44,7 +44,7 @@ const SERVER_FIXED = { label: "Manta Server", disruption: "reconnect" };
  * routing (App.tsx) to decide which update path a single target takes. The
  * only source of truth for "CLI" is the id — never the label or disruption.
  * `desktop` and `server` are the two non-CLI targets; anything else in the
- * UpdateTargetId union (opencode / claude / codex / kimi) is a CLI.
+ * UpdateTargetId union is a CLI.
  *
  * @param {object} t an UpdateTarget
  * @returns {boolean} true iff `t` is a per-CLI update target
@@ -350,6 +350,7 @@ export function desktopUpdateBusy({
  * Rules, in this exact order — the ordering IS the semantics:
  *  - `!t.ok`       → error, "Couldn't check"
  *  - `t.manual`    → muted, "Update manually"
+ *  - `t.auto`      → ok, "Updates automatically" (a newer version the box installs by itself)
  *  - `t.available` → action, "Update available"
  *  - else          → ok, "Up to date"
  *
@@ -362,6 +363,7 @@ export function desktopUpdateBusy({
 export function describeUpdateTarget(t) {
   if (!t.ok) return { tone: "error", text: "Couldn't check" };
   if (t.manual) return { tone: "muted", text: "Update manually" };
+  if (t.auto) return { tone: "ok", text: "Updates automatically" };
   if (t.available) return { tone: "action", text: "Update available" };
   return { tone: "ok", text: "Up to date" };
 }
