@@ -10,10 +10,10 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sandboxStateHome } from "./testSandbox.mjs";
+import { sandboxStateHome, sweepStaleSandboxes } from "./testSandbox.mjs";
 
 const HOME_VAR = "MANTA_STATE_HOME";
 const OWNER_VAR = "MANTA_STATE_HOME_OWNER";
@@ -91,4 +91,47 @@ test("empty-string home is treated as unset; empty owner as no marker", () => {
   withEnv("/tmp/external-empty-owner", "", () => {
     assert.equal(sandboxStateHome(), "/tmp/external-empty-owner");
   });
+});
+
+// Retention: sandboxes are kept for a day so a failing run can be inspected, then swept by the next run.
+test("sweep removes manta-test-home dirs older than the retention and keeps recent ones and other entries", () => {
+  const root = mkdtempSync(join(tmpdir(), "sweep-root-"));
+  try {
+    const DAY = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const age = (path, ms) => utimesSync(path, new Date(now - ms), new Date(now - ms));
+    const mk = (name, ms, file) => {
+      const p = join(root, name);
+      mkdirSync(p);
+      if (file) writeFileSync(join(p, file), "x");
+      age(p, ms);
+      return p;
+    };
+    const old = mk("manta-test-home-old", 2 * DAY, "auth.json");
+    const fresh = mk("manta-test-home-fresh", DAY / 2);
+    const other = mk("not-a-sandbox", 5 * DAY);
+    const oldFile = join(root, "manta-test-home-afile");
+    writeFileSync(oldFile, "x");
+    age(oldFile, 5 * DAY);
+    // A stale symlink named like a sandbox must be left alone — its target is not ours to delete.
+    const target = mk("symlink-target", 5 * DAY, "keep.txt");
+    const link = join(root, "manta-test-home-link");
+    symlinkSync(target, link);
+
+    const removed = sweepStaleSandboxes({ root, maxAgeMs: DAY, now });
+
+    assert.deepEqual(removed, [old]);
+    assert.equal(existsSync(old), false);
+    assert.ok(existsSync(fresh));
+    assert.ok(existsSync(other));
+    assert.ok(existsSync(oldFile));
+    assert.ok(existsSync(link));
+    assert.ok(existsSync(join(target, "keep.txt")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("sweep of a missing root is a no-op", () => {
+  assert.deepEqual(sweepStaleSandboxes({ root: join(tmpdir(), "does-not-exist-sweep-root") }), []);
 });

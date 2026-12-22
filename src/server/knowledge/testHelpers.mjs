@@ -25,7 +25,8 @@ export function execGitRunner(defaultCwd) {
   };
 }
 
-export const tmpDir = (prefix = "knowledge-test-") => mkdtemp(join(tmpdir(), prefix));
+// Under the test sandbox (scripts/testSandbox.mjs) when there is one, so these dirs are swept with it instead of piling up in /tmp.
+export const tmpDir = (prefix = "knowledge-test-") => mkdtemp(join(process.env.MANTA_STATE_HOME || tmpdir(), prefix));
 
 export async function memState() {
   return openState({ path: ":memory:" });

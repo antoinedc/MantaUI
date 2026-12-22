@@ -23,6 +23,9 @@ if (!source) {
 }
 
 const dir = mkdtempSync(join(tmpdir(), "manta-tracker-gate-"));
+// The copy is ~100 MB: remove it however the process ends (normal end, a throw, process.exit, Ctrl-C / kill). Only SIGKILL can leave it behind.
+process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) process.on(signal, () => process.exit(code));
 process.env.MANTA_STATE_HOME = dir; // before any server module loads: nothing here may touch the box's own state
 const path = join(dir, "state.sqlite");
 copyFileSync(source, path); // the file only: a copy taken with `.backup` has no WAL of its own
@@ -68,7 +71,6 @@ for (const [sql, s] of [...spent].sort((a, b) => b[1].ms - a[1].ms).slice(0, 8))
 }
 engine.stop();
 store.close();
-rmSync(dir, { recursive: true, force: true });
 const worst = Math.max(...passes);
 process.stdout.write(`slowest pass ${Math.round(worst)} ms (limit ${maxPassMs} ms): ${worst <= maxPassMs ? "OK" : "TOO SLOW"}\n`);
 process.exit(worst <= maxPassMs ? 0 : 1);

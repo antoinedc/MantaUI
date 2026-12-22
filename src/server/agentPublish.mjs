@@ -16,7 +16,7 @@
 // Every git command goes through the injected `git` runner (hardened: gitExec.mjs), and none runs with the agent's repository as its
 // working directory except the reads that name the session's folder.
 //
-// createAgentPublisher(deps) → { publish({ sessionID, title?, body? }), fetch({ sessionID }) }
+// createAgentPublisher(deps) → { publish({ sessionID, title?, body? }), fetch({ sessionID }), repositoryAt(directory) }
 //   deps: git(args, { timeoutMs?, env? }) → { stdout }, copiesDir, store { read() → state, write(state) },
 //         sessionDirectory(sessionID) → dir | null (the folder the branch is read from; the agent can write it),
 //         projectDirectory?(sessionID) → dir | null (the project Manta knows the session belongs to: a job's launching folder; default: the session's folder),
@@ -133,7 +133,10 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
   async function resolve(sessionID) {
     const dir = typeof sessionID === "string" && sessionID ? await sessionDirectory(sessionID) : null;
     if (!dir) return { refusal: fail("not_a_git_project") };
-    const projectDir = (await projectDirectory(sessionID)) || dir;
+    return resolveFolders(dir, (await projectDirectory(sessionID)) || dir);
+  }
+
+  async function resolveFolders(dir, projectDir) {
     const commonOf = async (d) => realpath(await out(["-C", d, "rev-parse", "--path-format=absolute", "--git-common-dir"]));
     let commonDir;
     let projectKey;
@@ -306,7 +309,21 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
     return { result: { ok: true, copyPath: ctx.copy, updated } };
   }
 
+  /**
+   * The pinned repository of the project in `directory`, for a merge through Manta (agentMerge.mjs): the same remote rules and the
+   * same pin as a publish (a remote that now points elsewhere is refused). `{ ok: true, remoteUrl }` or `{ ok: false, error }`.
+   */
+  async function repositoryAt(directory) {
+    const ctx = typeof directory === "string" && directory ? await resolveFolders(directory, directory) : { refusal: fail("not_a_git_project") };
+    if (ctx.refusal) return { ok: false, error: ctx.refusal.error };
+    return serial(ctx.key, async () => {
+      const refusal = await checkRemote(ctx);
+      return refusal ? { ok: false, error: refusal.error } : { ok: true, remoteUrl: ctx.remoteUrl };
+    });
+  }
+
   return {
+    repositoryAt,
     publish: ({ sessionID, title, body }) => run("publish", sessionID, () => publishLocked({ sessionID, title, body })),
     fetch: ({ sessionID }) => run("fetch", sessionID, () => fetchRemote({ sessionID })),
   };
