@@ -3495,6 +3495,7 @@ const agentMerger = createAgentMerger({
   },
   reach: (sid) => agentsEngine.mergeReach(sid),
   projectFolder: (project) => agentsEngine.mergeProjectFolder(project),
+  projectRepositories: () => agentsEngine.mergeProjectRepositories(),
   repository: (directory) => agentPublisher.repositoryAt(directory),
   policy: autonomyPolicy,
   forge: { gate: forgeMergeGate, merge: forgeMergeAt, reachable: forgeReachable, signedIn: forgeSignedIn },

@@ -166,6 +166,42 @@ test("GitHub: the gate says when the pull request last changed", async () => {
   assert.equal((await read(gh({ pull: { ...PULL, updated_at: "2026-12-22T10:00:00Z" } }))).updatedAt, "2026-12-22T10:00:00Z");
 });
 
+// review 2026-12-22, finding 3: GitHub says "blocked" for a rule that is no check; the gate names what the branch asks for
+const BLOCKED = { ...PULL, mergeable_state: "blocked" };
+const reviewRule = { type: "pull_request", parameters: { required_approving_review_count: 1, require_code_owner_review: true, require_last_push_approval: false, required_review_thread_resolution: true } };
+const protectionUrl = `${GH}/branches/main/protection`;
+
+test("GitHub: 'blocked' names the branch's other rules; anything else has none", async () => {
+  assert.equal((await read(gh())).otherRule, null);
+  const rules = [reviewRule, { type: "code_scanning", parameters: {} }, { type: "required_deployments", parameters: {} }, { type: "required_status_checks", parameters: { required_status_checks: [] } }, { type: "deletion" }];
+  const gate = await read(gh({ pull: BLOCKED, branch: { protected: true }, rules }));
+  assert.equal(gate.otherRule, "an approving review, a code owner's review, resolved review threads, code scanning results, a deployment");
+});
+
+test("GitHub: with classic protection the rule is read from it, and said to be unnamed when this sign-in can't", async () => {
+  const branch = protectedClassic([]);
+  const named = await read(gh({ pull: BLOCKED, branch, more: { [protectionUrl]: { required_pull_request_reviews: { required_approving_review_count: 2, require_code_owner_reviews: false }, required_signatures: { enabled: true } } } }));
+  assert.equal(named.otherRule, "an approving review, signed commits");
+  for (const error of [forbidden(), new GithubRequestError(404, "u")]) {
+    const hidden = await read(gh({ pull: BLOCKED, branch, more: { [protectionUrl]: error } }));
+    assert.equal(hidden.otherRule, "a rule GitHub doesn't name to this sign-in");
+  }
+  await assert.rejects(read(gh({ pull: BLOCKED, branch, more: { [protectionUrl]: new GithubRequestError(500, "u") } })));
+});
+
+test("GitHub: 'blocked' is read again after the checks, so a check that finished in between isn't taken for another rule", async () => {
+  const later = async (second) => {
+    let n = 0;
+    const w = gh({ more: {} });
+    const request = async (url, opts) => (url === `${GH}/pulls/7` ? { data: n++ === 0 ? BLOCKED : second, stale: false } : w.request(url, opts));
+    return (await createGithubAdapter(request).getMergeGate(REPO, 7)).data;
+  };
+  assert.equal((await later(PULL)).otherRule, null);
+  const unknown = await later({ ...PULL, mergeable: null, mergeable_state: "unknown" });
+  assert.equal(unknown.otherRule, null);
+  assert.equal(unknown.pr.mergeable, null);
+});
+
 const GL = "https://gitlab.com/api/v4/projects/acme%2Fwidget";
 const MR = { iid: 7, title: "Add a", web_url: "https://gitlab.com/acme/widget/-/merge_requests/7", state: "opened", draft: false, sha: "abc", source_branch: "f", target_branch: "main", detailed_merge_status: "mergeable", head_pipeline: { sha: "abc", status: "success" } };
 const glStatusUrl = `${GL}/repository/commits/abc/statuses?per_page=100&page=1`;

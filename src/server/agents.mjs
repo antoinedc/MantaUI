@@ -9642,6 +9642,13 @@ export function createAgentsEngine({
     return { kind: "project", project: (await registry.identify(directory))?.slug ?? null, directory, viaSubagent };
   }
 
+  /** The repositories (`host/owner/repo`) of the registered projects with a folder on this box: what `git_merge` can reach. */
+  async function mergeProjectRepositories() {
+    const all = (await registry?.list?.()) ?? [];
+    const each = await Promise.all(all.map(async (p) => ((await usableFolder(p)) ? [p.canonicalId, ...(p.aliases ?? [])] : [])));
+    return each.flat().filter((id) => typeof id === "string");
+  }
+
   /**
    * Needs you's "Open conversation" for a question Manta holds: the most recently active chat Manta leads (in the project, when it is known),
    * else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one), or, for an item nobody
@@ -10081,6 +10088,7 @@ export function createAgentsEngine({
     supervisedChat,
     mergeReach,
     mergeProjectFolder: chatProject,
+    mergeProjectRepositories,
     checkup,
     checkupHighlights,
   };

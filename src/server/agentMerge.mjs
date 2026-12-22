@@ -6,10 +6,12 @@
 //     on the user's yes; Never refuses.
 //   - a required check that is pending, failed or not reported is never "passed", and nothing here can skip one. A branch that
 //     requires none (a private repository on a free plan can't) goes by the checks reported on that exact commit: one still running
-//     is pending, one failed refuses, all passed merges. None reported is pending for 2 minutes after the pull request last
-//     changed (a push changes it), so checks that haven't appeared yet don't slip through; after that it merges, saying none ran.
+//     is pending, one failed refuses, all passed merges. Nothing merges there until 2 minutes after the pull request last changed
+//     (a push changes it), whatever has reported, so checks that haven't appeared yet don't slip through.
+//   - a branch rule that is no check (a review, a code scan, …) and isn't met refuses, naming it: Manta never merges with the
+//     rights of an owner who could go past it.
 //   - the repository is the pinned one of a project on this box (agentPublish.mjs), never one the model names: a project chat merges
-//     in its own; Manta's own conversation names a project by its id.
+//     in its own and can name no other, also when its project can't be told; Manta's own conversation names a project by its id.
 //   - the merge is SHA-checked: the commit asked for (or approved), or nothing.
 // It changes FR-017 of the agent-isolation spec (#73): any pull request of the chat's own repository, not only ones Manta opened.
 // A request that can't be done at the call (waiting for checks, or for the user) is kept in a small file, finished by `tick` (also
@@ -19,7 +21,8 @@
 
 import { createHash } from "node:crypto";
 import { createMutex } from "./jsonStore.mjs";
-import { decide, mergeCommandCli } from "./autonomy.mjs";
+import { decide } from "./autonomy.mjs";
+import { mergeCommands } from "./mergeCommand.mjs";
 import { normalizeRemote } from "./knowledge/identity.mjs";
 
 const WAIT_LIMIT_MS = 6 * 3_600_000; // "when checks pass" gives up after this
@@ -51,8 +54,9 @@ function byReported({ reported = [], updatedAt }, now) {
   const open = reported.filter((c) => c.state !== "passed");
   if (open.length) return { verdict: "wait", why: `${NO_REQUIRED}, and checks on this commit haven't passed: ${list(open)}` };
   // no time to go by counts as just pushed
-  if (!reported.length && !(now - Date.parse(updatedAt) >= NO_CHECK_WAIT_MS)) {
-    return { verdict: "wait", why: `${NO_REQUIRED}, and no check has been reported on this commit yet (the pull request changed less than 2 minutes ago)` };
+  if (!(now - Date.parse(updatedAt) >= NO_CHECK_WAIT_MS)) {
+    const seen = reported.length ? "more checks may still be reported on this commit" : "no check has been reported on this commit yet";
+    return { verdict: "wait", why: `${NO_REQUIRED}, and ${seen} (the pull request changed less than 2 minutes ago)` };
   }
   return null;
 }
@@ -68,7 +72,7 @@ function basisOf({ required, reported = [], partial }) {
 
 /** How the pull request stands for merging the commit `sha`: merged | ready | wait (why) | fail (why). Pure. */
 function assess(gate, sha, now) {
-  const { pr, required, blocked, partial } = gate;
+  const { pr, required, blocked, otherRule, partial } = gate;
   if (pr.state === "merged") return { verdict: "merged" };
   if (pr.state === "closed") return { verdict: "fail", why: "it is closed" };
   if (!pr.headSha.toLowerCase().startsWith(sha.toLowerCase())) return { verdict: "fail", why: `its head moved to ${pr.headSha.slice(0, 7)}; check the new commit, then ask again with it` };
@@ -82,6 +86,8 @@ function assess(gate, sha, now) {
   if (onCommit) return partial ? { ...onCommit, why: `${onCommit.why}. ${PARTIAL.slice(0, -1)}` } : onCommit;
   if (pr.mergeable === null) return { verdict: "wait", why: "the forge is still working out whether it can be merged" };
   if (pr.mergeable === false) return { verdict: "fail", why: pr.mergeBlockedReason ?? "the forge says it can't be merged (conflicts?)" };
+  // only once the checks have passed: until then the forge's "blocked" may be about them
+  if (otherRule) return { verdict: "fail", why: `another rule of ${pr.baseRef} isn't met (the branch asks for ${otherRule}); Manta doesn't go past it, so the user has to merge it on GitHub` };
   return { verdict: "ready" };
 }
 
@@ -94,10 +100,11 @@ function assess(gate, sha, now) {
  * @param {() => Promise<object>} deps.policy  the user's CURRENT autonomy policy; throws when it can't be read
  * @param {{ gate(target, number), merge(target, input), reachable(target), signedIn(host) }} deps.forge
  * @param {{ raise(card): Promise<{ ok: boolean, id?: string, error?: string }>, withdraw(id: string, why: string): Promise<void> }} deps.questions
+ * @param {() => Promise<string[]>} deps.projectRepositories  the repositories (`host/owner/repo`) of the projects on this box
  * @param {(sessionID: string, text: string, messageID: string) => Promise<void>} deps.post  one message into the chat (the same id when
  *   it is tried again); throws (`status` 404: the chat is gone)
  */
-export function createAgentMerger({ store, reach, projectFolder, repository, policy, forge, questions, post, schedule = (fn) => setImmediate(fn), now = Date.now, log = console }) {
+export function createAgentMerger({ store, reach, projectFolder, projectRepositories, repository, policy, forge, questions, post, schedule = (fn) => setImmediate(fn), now = Date.now, log = console }) {
   const storeLock = createMutex();
   const locks = new Map(); // one thing at a time per pull request
   const serial = (key, fn) => {
@@ -215,18 +222,19 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
   /** The folder whose repository this chat may merge in, or a refusal. */
   async function folderFor(chat, project) {
     const named = typeof project === "string" && project ? project : null;
-    if (chat.kind === "project" && chat.project) {
+    // only Manta's own conversation may reach past its folder: a project that can't be told names none
+    if (chat.kind !== "manta") {
       if (named && named !== chat.project) {
-        return { refusal: refuse("other_project", `This chat works on ${chat.project} only, so nothing was merged in ${named}. The user can ask in Manta's own conversation or in a ${named} chat.`) };
+        const own = chat.project ? `This chat works on ${chat.project} only` : "Manta couldn't tell which project this chat works on, so it can only merge in its own folder's repository";
+        return { refusal: refuse("other_project", `${own}, so nothing was merged in ${named}. The user can ask in Manta's own conversation or in a ${named} chat.`) };
       }
-      return { folder: chat.directory, project: chat.project };
+      return { folder: chat.directory, project: chat.project ?? null };
     }
     if (named) {
       const found = await projectFolder(named);
       return found.folder ? { folder: found.folder, project: named } : { refusal: refuse("unknown_project", found.error ?? `There is no project "${named}".`) };
     }
-    if (chat.kind === "manta") return { refusal: refuse("project_required", "Name the project whose pull request this is: project = its id (agent_projects lists them).") };
-    return { folder: chat.directory, project: null };
+    return { refusal: refuse("project_required", "Name the project whose pull request this is: project = its id (agent_projects lists them).") };
   }
 
   async function request({ sessionID, number, commit, whenChecksPass = false, project, method = "merge" }) {
@@ -381,7 +389,8 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
     if (state.verdict === "fail") return finish(current, notMerged(current, state.why));
     if (lvl === null || state.verdict === "wait") {
       const why = lvl === null ? "the autonomy settings couldn't be read" : state.why;
-      if (expired || !current.whenChecksPass) return finish(current, notMerged(current, expired ? `after 6 hours, ${why}` : why));
+      // what is kept here was asked to wait for the checks, or has the user's yes: neither is dropped before the 6 hours
+      if (expired) return finish(current, notMerged(current, `after 6 hours, ${why}`));
       return;
     }
     if (lvl === "ask" && !current.approved) {
@@ -419,17 +428,23 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
   /**
    * The sentence a shell command in this session is refused with, or null to let it run. Only a forge merge command, only in a chat
    * Manta leads (or its subagent), and only when git_merge can do that merge there: no chat is left without a way to merge. What
-   * can't be told lets the command run, as before this existed.
+   * can't be told lets the command run, as before this existed. In Manta's own conversation a command that names a repository of
+   * no project on this box runs too: the tool can't reach that one.
    */
   async function commandRefusal(sessionID, command) {
-    const cli = mergeCommandCli(command);
-    if (!cli) return null;
+    const commands = mergeCommands(command);
+    if (!commands.length) return null;
     try {
       const chat = await reach(sessionID);
       if (chat.kind === "none") return null;
       if ((await level()) === "never") return NEVER;
       const sub = chat.viaSubagent ? " You can't from here: report back that the pull request is ready, and the chat that started you merges it." : "";
       if (chat.kind === "manta") {
+        const known = commands.some((c) => c.repos.length) ? await projectRepositories() : [];
+        const elsewhere = (named) => named !== null && !known.some((id) => `/${id.toLowerCase()}`.endsWith(`/${named}`));
+        const reachable = commands.find((c) => !c.repos.length || !c.repos.every(elsewhere));
+        if (!reachable) return null;
+        const { cli } = reachable;
         if (!(await forge.signedIn(cli === "gh" ? "github.com" : "gitlab.com"))) return null;
         return `Not run: merge with the git_merge tool instead (project, number, commit, whenChecksPass). It follows the user's merge setting and waits for the checks.${sub}`;
       }

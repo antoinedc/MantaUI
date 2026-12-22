@@ -20,6 +20,7 @@ import {
   SELF_REPORT_HEADING,
 } from "../shared/autonomyShared.mjs";
 import { TASK_KINDS, projectSection } from "./projectActions.mjs";
+import { mergeCommands } from "./mergeCommand.mjs";
 
 export { LEVELS, ACTION_KINDS, SERVER_KINDS, BINARY_KINDS, MODES, MODE_NAMES, DEFAULT_MODE, KIND_LABELS, KIND_TITLES, LEVEL_TITLES, MODE_TITLES };
 
@@ -400,12 +401,9 @@ function matchBash(pattern, command, segments) {
   return re.test(command.trim()) || segments.some((s) => re.test(s));
 }
 
-/** Which forge CLI's merge command a shell command holds (any part of a compound one): "gh", "glab", or null. */
+/** Which forge CLI's merge command a shell command holds (mergeCommand.mjs: quoted text and heredocs aren't commands): "gh", "glab", or null. */
 export function mergeCommandCli(command) {
-  const text = typeof command === "string" ? command : "";
-  const segments = commandSegments(text);
-  const hit = MERGE_PATTERNS.find(([pattern]) => matchBash(pattern, text, segments));
-  return hit ? hit[1].split(" ")[0] : null;
+  return mergeCommands(command)[0]?.cli ?? null;
 }
 
 // Does a command (or one of its parts) end on a deny from the secrets-folder rules? The same rules, evaluated the way

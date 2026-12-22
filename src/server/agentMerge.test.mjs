@@ -14,12 +14,14 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
   const w = {
     level,
     reach: { kind, project: kind === "project" ? project : null, directory: "/p/widget", viaSubagent: false },
+    projectRepos: ["github.com/acme/widget", "github.com/acme/other"],
     pr: { number: 7, title: "Add a", url: "https://github.com/acme/widget/pull/7", state: "open", draft: false, headSha: SHA, baseRef: "main", mergeable: true, mergeBlockedReason: null },
     required: [],
     reported: [],
     partial: false,
     updatedAt: new Date(0).toISOString(),
     blocked: null,
+    otherRule: null,
     merged: [],
     cards: [],
     withdrawn: [],
@@ -36,12 +38,13 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
     reach: async () => w.reach,
     projectFolder: async (slug) => (slug === "other-2" ? { folder: "/p/other" } : slug === project ? { folder: "/p/widget" } : { error: `There is no project "${slug}".` }),
     repository: async (dir) => w.repos[dir] ?? { ok: false, error: "no_remote" },
+    projectRepositories: async () => w.projectRepos,
     policy: async () => {
       if (w.level === "unreadable") throw new Error("config is broken");
       return { merge: w.level };
     },
     forge: {
-      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), reported: w.reported?.map((r) => ({ ...r })), partial: w.partial, updatedAt: w.updatedAt, blocked: w.blocked } })),
+      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), reported: w.reported?.map((r) => ({ ...r })), partial: w.partial, updatedAt: w.updatedAt, blocked: w.blocked, otherRule: w.otherRule } })),
       merge: async (target, input) => {
         if (w.mergeAnswer.ok) {
           w.merged.push({ target, ...input });
@@ -474,4 +477,131 @@ test("with required checks, only they decide, and the answer says so", async () 
   const r = await w.call();
   assert.equal(r.status, "merged");
   assert.match(r.message, /required checks had passed/);
+});
+
+// ---- review 2026-12-22 (owner review of git merge), findings 1 to 4 and 6 -------------------------------------------------
+
+test("Ask: a yes given while the forge is still working out whether it can be merged is kept, also without whenChecksPass, for up to 6 hours", async () => {
+  const w = world({ level: "ask" });
+  await w.call();
+  w.pr.mergeable = null;
+  await w.answer("Merge");
+  await w.flush();
+  await w.tick();
+  assert.equal(w.merged.length, 0);
+  assert.equal(w.posts.length, 0);
+  w.pr.mergeable = true;
+  await w.tick();
+  assert.equal(w.merged.length, 1);
+  assert.equal(w.posts.length, 1);
+  assert.match(w.posts[0].text, /Merged/);
+
+  const late = world({ level: "ask" });
+  await late.call();
+  late.pr.mergeable = null;
+  await late.answer("Merge");
+  late.time += 6 * 3_600_000 + 1;
+  await late.tick();
+  assert.equal(late.merged.length, 0);
+  assert.match(late.posts[0].text, /after 6 hours/);
+});
+
+test("Ask: after the yes, a red check, a moved commit and a closed pull request still end it", async () => {
+  for (const [change, said] of [
+    [(w) => (w.required = [{ name: "ci", state: "failed" }]), /ci \(failed\)/],
+    [(w) => (w.pr.headSha = NEW_SHA), /head moved/],
+    [(w) => (w.pr.state = "closed"), /closed/],
+  ]) {
+    const w = world({ level: "ask" });
+    await w.call();
+    w.pr.mergeable = null;
+    change(w);
+    await w.answer("Merge");
+    await w.tick();
+    assert.equal(w.merged.length, 0);
+    assert.match(w.posts.at(-1).text, said);
+  }
+});
+
+test("a project chat whose own project can't be told names no project; it still merges in its own folder's repository", async () => {
+  const w = world();
+  w.reach = { ...w.reach, project: null };
+  for (const project of ["other-2", "widget-1"]) {
+    const r = await w.call({ project });
+    assert.equal(r.ok, false, project);
+    assert.equal(r.error, "other_project");
+  }
+  assert.equal(w.merged.length, 0);
+  assert.equal((await w.call()).status, "merged");
+  assert.deepEqual(w.merged.map((m) => m.target), [REMOTE]);
+});
+
+test("another branch rule unmet: refused and named, nothing merged, also when it shows after a wait or a yes", async () => {
+  const w = world();
+  w.otherRule = "a code owner's review";
+  const r = await w.call();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /a code owner's review.*merge it on GitHub/);
+
+  w.required = [{ name: "ci", state: "pending" }];
+  assert.equal((await w.call({ whenChecksPass: true })).status, "waiting", "while a check runs, the rule can't be told apart from it");
+  await w.flush();
+  w.required = [{ name: "ci", state: "passed" }];
+  await w.tick();
+  assert.match(w.posts.at(-1).text, /has not merged.*a code owner's review/);
+
+  const asked = world({ level: "ask" });
+  await asked.call();
+  asked.otherRule = "code scanning results";
+  await asked.answer("Merge");
+  await asked.tick();
+  assert.match(asked.posts.at(-1).text, /code scanning results/);
+  assert.equal(w.merged.length + asked.merged.length, 0);
+});
+
+test("nothing required, a check already passed: nothing merges until 2 minutes after the last change; a failed one refuses at once", async () => {
+  const w = world();
+  w.reported = [check("cla", "passed")];
+  w.updatedAt = new Date(w.time - 5000).toISOString();
+  const early = await w.call();
+  assert.equal(early.error, "checks_pending");
+  assert.match(early.message, /less than 2 minutes ago/);
+  await w.call({ whenChecksPass: true });
+  await w.flush();
+  assert.equal(w.merged.length, 0);
+  w.time += 115_000;
+  await w.tick();
+  assert.equal(w.merged.length, 1);
+  assert.match(w.posts.at(-1).text, /all passed: cla/);
+
+  const red = world();
+  red.reported = [check("cla", "failed")];
+  red.updatedAt = new Date(red.time).toISOString();
+  assert.equal((await red.call({ whenChecksPass: true })).error, "blocked");
+});
+
+test("Manta's own conversation: a merge command naming a repository that is no project on this box runs", async () => {
+  const w = world({ kind: "manta" });
+  const refused = async (command) => (await w.engine.commandRefusal("ses_manta", command)) !== null;
+  for (const command of [
+    "gh pr merge 7 --repo acme/elsewhere",
+    "gh pr merge 7 -R acme/elsewhere --squash",
+    "gh pr merge 7 --repo=github.com/acme/elsewhere",
+    "gh pr merge https://github.com/acme/elsewhere/pull/7",
+    "cd /x && gh pr merge 7 -Racme/elsewhere",
+    "glab mr merge 7 -R https://gitlab.com/acme/group/elsewhere",
+  ]) assert.equal(await refused(command), false, command);
+  for (const command of [
+    "gh pr merge 7",
+    "gh pr merge 7 --repo acme/widget",
+    "gh pr merge 7 -R ACME/Widget",
+    "gh pr merge https://github.com/acme/other/pull/7",
+    "gh pr merge 7 -R git@github.com:acme/widget.git",
+    'gh pr merge 7 --repo "$REPO"',
+    "gh pr merge 7 --body 'see https://github.com/acme/elsewhere/pull/1'",
+    "gh pr merge 7 --body https://github.com/acme/elsewhere/pull/1",
+    "gh pr merge 7 -R acme/elsewhere && gh pr merge 8",
+  ]) assert.equal(await refused(command), true, command);
+  w.reach = { kind: "project", project: "widget-1", directory: "/p/widget", viaSubagent: false };
+  assert.equal(await refused("gh pr merge 7 --repo acme/elsewhere"), true, "a project chat's command is judged as before");
 });

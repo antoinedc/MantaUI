@@ -202,6 +202,30 @@ function checksUnreadable(permission) {
   return Object.assign(new Error(`Manta can't read this commit's checks with this GitHub sign-in: it needs ${permission}.`), { kind: "checks_unreadable" });
 }
 
+// The rules of a branch that can hold a merge back and are no status check, in words. `rules`: the ruleset rules.
+function otherRules(rules) {
+  return rules.flatMap((r) => {
+    const p = r?.parameters ?? {};
+    if (r?.type === "pull_request") {
+      return pullRequestRules(p.required_approving_review_count, p.require_code_owner_review, p.require_last_push_approval, p.required_review_thread_resolution);
+    }
+    const known = { code_scanning: "code scanning results", code_quality: "code quality results", required_deployments: "a deployment", required_signatures: "signed commits", required_linear_history: "a linear history" };
+    return known[r?.type] ?? [];
+  });
+}
+const pullRequestRules = (approvals, codeOwner, lastPush, threads) =>
+  [approvals > 0 && "an approving review", codeOwner && "a code owner's review", lastPush && "approval of the last push", threads && "resolved review threads"].filter(Boolean);
+// The same from classic branch protection (GET …/branches/{branch}/protection).
+function classicRules(p) {
+  const reviews = p?.required_pull_request_reviews;
+  return [
+    ...pullRequestRules(reviews?.required_approving_review_count, reviews?.require_code_owner_reviews, reviews?.require_last_push_approval, p?.required_conversation_resolution?.enabled),
+    ...(p?.required_signatures?.enabled ? ["signed commits"] : []),
+    ...(p?.required_linear_history?.enabled ? ["a linear history"] : []),
+    ...(p?.lock_branch?.enabled ? ["an unlocked branch"] : []),
+  ];
+}
+
 // Does this workflow run on `event` only when a pull request is closed?
 function onlyOnClose(text, event) {
   try {
@@ -504,7 +528,8 @@ export function createGithubAdapter(request, requestWrite, requestText = request
      * Check runs can't be read by a fine-grained token (GitHub offers it no "Checks" permission). Then the reported checks are the
      * GitHub Actions runs and commit statuses, and `partial` says that another app's check isn't seen.
      * @returns {Promise<{ data: { pr: object, required: Array<{ name: string, state: "passed"|"pending"|"failed"|"missing" }>,
-     *   reported?: Array<{ name: string, state: "passed"|"pending"|"failed" }>, partial?: boolean, updatedAt: string, blocked: string|null }, stale: false }>}
+     *   reported?: Array<{ name: string, state: "passed"|"pending"|"failed" }>, partial?: boolean, updatedAt: string, blocked: string|null,
+     *   otherRule: string|null }, stale: false }>}  `otherRule`: the forge says "blocked": what the branch asks for besides checks
      */
     async getMergeGate(repo, number) {
       const root = `${apiBase}${issuePath(repo)}`;
@@ -631,6 +656,24 @@ export function createGithubAdapter(request, requestWrite, requestText = request
       const open = pr.state !== "merged" && pr.state !== "closed";
       const commit = wanted.size === 0 && open ? await reportedOn(pr) : {};
 
+      // "blocked" is read again now the checks are read: one that finished in between must not pass for another rule. The forge
+      // doesn't say which rule it is, so every rule of the branch that could be is named.
+      let otherRule = null;
+      if (open && raw.mergeable_state === "blocked") {
+        const after = await fresh(`${root}/pulls/${number}`);
+        if (after.mergeable_state === "blocked") {
+          let named = otherRules(rules);
+          if (!named.length && branch?.protected) {
+            try {
+              named = classicRules(await fresh(`${root}/branches/${base}/protection`));
+            } catch (e) {
+              if (e?.status !== 403 && e?.status !== 404) throw e; // only an admin's sign-in may read it
+            }
+          }
+          otherRule = [...new Set(named)].join(", ") || "a rule GitHub doesn't name to this sign-in";
+        } else if (after.mergeable === null) pr.mergeable = null;
+      }
+
       const has = (type) => rules.some((r) => r?.type === type);
       const blocked = has("merge_queue")
         ? `${pr.baseRef} merges through a merge queue, which Manta can't use; merge it on GitHub`
@@ -639,7 +682,7 @@ export function createGithubAdapter(request, requestWrite, requestText = request
           : raw.mergeable_state === "behind"
             ? `the branch must be up to date with ${pr.baseRef} first: update it, then try again`
             : null;
-      return { data: { pr, required, ...commit, updatedAt: raw.updated_at, blocked }, stale: false };
+      return { data: { pr, required, ...commit, updatedAt: raw.updated_at, blocked, otherRule }, stale: false };
     },
 
     /**

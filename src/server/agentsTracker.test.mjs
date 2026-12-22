@@ -1268,3 +1268,12 @@ test("mergeReach: the chat's kind and folder; a subagent reaches its chat; a spe
   assert.deepEqual(await f.engine.mergeReach("ses_spec"), { kind: "none" });
   assert.deepEqual(await f.engine.mergeReach("ses_job"), { kind: "none" });
 }));
+
+test("mergeProjectRepositories: the repositories of the projects with a folder on this box", () => run(async (f) => {
+  const ronda = f.world.projects.get(RONDA);
+  f.world.projects.set(RONDA, { ...ronda, canonicalId: "github.com/acme/ronda", aliases: ["path:abc", "github.com/acme/ronda-old"] });
+  f.world.projects.set("gone-9", { slug: "gone-9", canonicalId: "github.com/acme/gone", aliases: [], paths: [join(f.root, "nowhere")] });
+  const repos = await f.engine.mergeProjectRepositories();
+  assert.ok(["github.com/acme/ronda", "github.com/acme/ronda-old"].every((r) => repos.includes(r)), JSON.stringify(repos));
+  assert.ok(!repos.includes("github.com/acme/gone"));
+}));
