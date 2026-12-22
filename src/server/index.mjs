@@ -1810,7 +1810,7 @@ const sessionStatus = createSessionStatus({
     if (!topicsEngineRef.current || !knowledgeEngine.registry) return undefined;
     return (await projectForFirstSend(await knowledgeEngine.registry.lookup(folder), topicContainers))?.slug ?? null; // a workspace root is no project
   },
-  sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000 })).results,
+  sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000, lane: "user" })).results,
   // A routine run the person has written in is a regular chat: the engine's own founder test over the run's messages, read in the db worker.
   routineRunPerson: createRoutineRunPersonReader({
     personTest: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.core.personTest() : null), // null = not built yet
@@ -3101,9 +3101,9 @@ const agentsEngine = createAgentsEngine({
   // A job's session is led only once the job has ended; a live job's is answered from the delegate's in-memory index
   jobSessionState: (sid, opts) => delegateEngine.jobSessionState(sid, opts),
   // the chat windows' session records, all in one read of opencode's own database (a worker thread, a 5 s budget) instead of one opencode request per window
-  readSessionRecords: (ids, opts) => knowledgeRunDbTask("sessionsById", { ids, withTitle: opts?.title === true }, { timeoutMs: 5_000 }),
+  readSessionRecords: (ids, opts) => knowledgeRunDbTask("sessionsById", { ids, withTitle: opts?.title === true }, { timeoutMs: 5_000, lane: "user" }),
   // the agents' conversation lists: every agent home's sessions in one read of the same database (the HTTP listing, one per agent, is the fallback)
-  readSessionsInDirectories: async (dirs, opts) => (await knowledgeRunDbTask("sessionsInDirectories", { dirs, topLevelOnly: opts?.topLevelOnly === true }, { timeoutMs: 5_000 })).sessions,
+  readSessionsInDirectories: async (dirs, opts) => (await knowledgeRunDbTask("sessionsInDirectories", { dirs, topLevelOnly: opts?.topLevelOnly === true }, { timeoutMs: 5_000, lane: "user" })).sessions,
   // the open questions and permission requests, from the event stream (reconciled with opencode once a minute and at every (re)connect)
   pendingAsks,
   configGet: () => local.configGet(), // the box trust setting for a handoff is read here, never from the request

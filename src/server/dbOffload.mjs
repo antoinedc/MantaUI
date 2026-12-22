@@ -11,6 +11,12 @@
 //   • at most MAX_WORKERS live workers + a cap on abandoned ones, so a stuck
 //     query can't turn into unbounded threads (new jobs then fail fast with
 //     "busy" and the caller degrades).
+// Two LANES, each with its own workers, queue and abandoned count (design:
+// docs/reviews/2026-12-22-fix-design-db-read-lane.md). "user" is for the short
+// reads a person is waiting on: they never queue behind a background history
+// scan, and their limit runs from the call, queue time included. "background"
+// (the default) is everything else; its limit starts when a job gets a worker.
+// The caller names the lane at the read; workers are never borrowed between lanes.
 // Tasks also carry their own cooperative `budgetMs`, so the normal path is a
 // partial-but-prompt answer; the timeout here is only the backstop.
 //
@@ -36,9 +42,9 @@ const GRACE_MS = 10_000; // on top of a task's own budget
 let mode = process.env.MANTA_DB_OFFLOAD === "inline" ? "inline" : "worker";
 let workerFactory = () => new Worker(new URL("./dbWorker.mjs", import.meta.url));
 let nextId = 1;
-const pool = []; // { worker, busy: job|null }
-const queue = []; // pending jobs
-let abandoned = 0;
+const newLane = () => ({ pool: [] /* { worker, busy: job|null } */, queue: [] /* pending jobs */, abandoned: 0 });
+const lanes = { user: newLane(), background: newLane() };
+const allLanes = Object.values(lanes);
 
 export function _setOffloadMode(m) {
   mode = m === "inline" ? "inline" : "worker";
@@ -48,78 +54,107 @@ export function _setWorkerFactory(f) {
   workerFactory = f ?? (() => new Worker(new URL("./dbWorker.mjs", import.meta.url)));
 }
 export function _stats() {
-  return { workers: pool.length, queued: queue.length, abandoned };
+  const total = (of) => allLanes.reduce((n, lane) => n + of(lane), 0);
+  return { workers: total((l) => l.pool.length), queued: total((l) => l.queue.length), abandoned: total((l) => l.abandoned) };
 }
 /** Test/shutdown: drop every worker. */
 export async function _shutdownOffload() {
-  const all = pool.splice(0);
-  queue.splice(0).forEach((j) => j.reject(new DbOffloadError("closed", "offload shut down")));
+  const all = allLanes.flatMap((lane) => lane.pool.splice(0));
+  for (const lane of allLanes) {
+    for (const job of lane.queue.splice(0)) {
+      clearTimeout(job.timer);
+      job.reject(new DbOffloadError("closed", "offload shut down"));
+    }
+  }
   await Promise.all(all.map((s) => s.worker.terminate().catch(() => {})));
 }
 /** The same, for the history-file rebuild: a worker's own handle must not outlive the file it opened (historyShrink.mjs). */
 export const closeDbWorkers = _shutdownOffload;
 
-function spawn() {
+function spawn(lane) {
   const worker = workerFactory();
   const slot = { worker, busy: null };
   worker.on("message", (m) => {
     const job = slot.busy;
     if (!job || m?.id !== job.id) return; // a late answer from an abandoned job
-    finish(slot, job);
+    finish(lane, slot, job);
     if (m.ok) job.resolve(m.result);
     else job.reject(new DbOffloadError("task_failed", m.error?.message ?? "db task failed"));
   });
   const onDead = (err) => {
-    const i = pool.indexOf(slot);
-    if (i >= 0) pool.splice(i, 1);
+    const i = lane.pool.indexOf(slot);
+    if (i >= 0) lane.pool.splice(i, 1);
     const job = slot.busy;
     if (job) {
-      finish(slot, job);
+      finish(lane, slot, job);
       job.reject(new DbOffloadError("worker_failed", `db worker exited: ${err?.message ?? "exit"}`));
     }
-    pump();
+    pump(lane);
   };
   worker.on("error", onDead);
   worker.on("exit", () => {
-    if (slot.abandoned) abandoned = Math.max(0, abandoned - 1);
+    if (slot.abandoned) lane.abandoned = Math.max(0, lane.abandoned - 1);
     onDead();
   });
   // After the listeners: adding a 'message' listener re-refs the port, and an idle
   // db worker must never keep the process (a test run, a clean shutdown) alive.
   worker.unref?.();
-  pool.push(slot);
+  lane.pool.push(slot);
   return slot;
 }
 
-function finish(slot, job) {
+function finish(lane, slot, job) {
   clearTimeout(job.timer);
   if (slot.busy === job) {
     slot.busy = null;
     slot.worker.unref?.(); // idle workers never keep the process alive
   }
-  pump();
+  pump(lane);
 }
 
-function pump() {
-  while (queue.length) {
-    let slot = pool.find((s) => !s.busy && !s.abandoned);
-    if (!slot && pool.filter((s) => !s.abandoned).length < MAX_WORKERS) slot = spawn();
+const timeoutError = (job) => new DbOffloadError("timeout", `db task ${job.task} exceeded ${job.timeoutMs} ms`);
+
+// The job's time is up: still queued, it just leaves the queue (no worker is stopped for it); running, its worker is abandoned.
+function expire(lane, job) {
+  const queued = lane.queue.indexOf(job);
+  if (queued >= 0) {
+    lane.queue.splice(queued, 1);
+    job.reject(timeoutError(job));
+    return;
+  }
+  const slot = lane.pool.find((s) => s.busy === job);
+  if (!slot) return;
+  // Abandon: the caller is released NOW; the thread is replaced.
+  slot.abandoned = true;
+  lane.abandoned++;
+  slot.busy = null;
+  lane.pool.splice(lane.pool.indexOf(slot), 1);
+  slot.worker.terminate().catch(() => {});
+  job.reject(timeoutError(job));
+  pump(lane);
+}
+
+function arm(lane, job, ms) {
+  job.timer = setTimeout(() => expire(lane, job), ms);
+  job.timer.unref?.();
+}
+
+function pump(lane) {
+  while (lane.queue.length) {
+    // A deadline can pass before its timer gets to run (a busy main thread): don't start such a job just to abandon its worker.
+    if (Date.now() >= lane.queue[0].deadlineAt) {
+      const late = lane.queue.shift();
+      clearTimeout(late.timer);
+      late.reject(timeoutError(late));
+      continue;
+    }
+    let slot = lane.pool.find((s) => !s.busy && !s.abandoned);
+    if (!slot && lane.pool.filter((s) => !s.abandoned).length < MAX_WORKERS) slot = spawn(lane);
     if (!slot) return;
-    const job = queue.shift();
+    const job = lane.queue.shift();
     slot.busy = job;
     slot.worker.ref?.(); // an in-flight job keeps the process alive until it answers or times out
-    job.timer = setTimeout(() => {
-      // Abandon: the caller is released NOW; the thread is replaced.
-      slot.abandoned = true;
-      abandoned++;
-      slot.busy = null;
-      const i = pool.indexOf(slot);
-      if (i >= 0) pool.splice(i, 1);
-      slot.worker.terminate().catch(() => {});
-      job.reject(new DbOffloadError("timeout", `db task ${job.task} exceeded ${job.timeoutMs} ms`));
-      pump();
-    }, job.timeoutMs);
-    job.timer.unref?.();
+    if (!job.timer) arm(lane, job, job.timeoutMs); // background: the limit starts now
     slot.worker.postMessage({ id: job.id, task: job.task, path: job.path, args: job.args });
   }
 }
@@ -127,11 +162,16 @@ function pump() {
 /**
  * Run `task` (a key of TASKS) with `args` against the CURRENT opencode.db.
  * Resolves the task's result; rejects with DbOffloadError (code: "no_db" |
- * "busy" | "timeout" | "worker_failed" | "task_failed"). Callers degrade on any
- * rejection — never throw it to a client.
+ * "busy" | "timeout" | "worker_failed" | "task_failed" | "closed"). Callers
+ * degrade on any rejection — never throw it to a client.
+ * `lane`: "user" for a short read a person is waiting on (own workers,
+ * `timeoutMs` counted from this call), else "background".
  */
-export async function runDbTask(task, args = {}, { timeoutMs } = {}) {
+export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "background" } = {}) {
+  const askedAt = Date.now();
   if (typeof TASKS[task] !== "function") throw new DbOffloadError("task_failed", `unknown db task: ${task}`);
+  const lane = Object.hasOwn(lanes, laneName) ? lanes[laneName] : null;
+  if (!lane) throw new DbOffloadError("task_failed", `unknown db lane: ${laneName}`);
   // getDb() applies the V2-schema guard and tracks the current path; the worker
   // opens the same file by path.
   const db = await getDb();
@@ -139,11 +179,16 @@ export async function runDbTask(task, args = {}, { timeoutMs } = {}) {
   if (mode === "inline") return TASKS[task](db, args);
   const path = currentDbPath();
   if (!path) throw new DbOffloadError("no_db", "no readable opencode.db");
-  if (abandoned >= MAX_ABANDONED) throw new DbOffloadError("busy", "too many abandoned db workers; refusing new jobs");
+  if (lane.abandoned >= MAX_ABANDONED) throw new DbOffloadError("busy", "too many abandoned db workers; refusing new jobs");
   const budget = Number.isFinite(args.budgetMs) ? args.budgetMs : 15_000;
   return new Promise((resolve, reject) => {
-    queue.push({ id: nextId++, task, path, args, resolve, reject, timeoutMs: timeoutMs ?? budget + GRACE_MS, timer: null });
-    pump();
+    const job = { id: nextId++, task, path, args, resolve, reject, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
+    if (lane === lanes.user) {
+      job.deadlineAt = askedAt + job.timeoutMs;
+      arm(lane, job, Math.max(0, job.deadlineAt - Date.now()));
+    }
+    lane.queue.push(job);
+    pump(lane);
   });
 }
 

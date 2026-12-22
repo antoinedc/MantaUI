@@ -1,0 +1,206 @@
+// The two lanes of the db worker pool: a read a person waits on (`lane: "user"`) never waits behind background history scans, and its time
+// limit counts from the ask. Design: docs/reviews/2026-12-22-fix-design-db-read-lane.md.
+// Real queue, real worker threads, a synthetic V2 database, except where a worker has to be wedged on purpose (a fake one).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { runDbTask, closeDbWorkers, _setWorkerFactory, _setOffloadMode, _stats } from "./dbOffload.mjs";
+import { _resetDbHandle } from "./opencodeDb.mjs";
+import { WINDOW_TOKEN } from "./dbTasks.mjs";
+import { searchMessages } from "./messageSearch.mjs";
+
+const IDS = Array.from({ length: 60 }, (_, i) => `ses_${i}`);
+
+async function withDb(fn) {
+  const dir = mkdtempSync(join(tmpdir(), "db-lane-"));
+  const path = join(dir, "opencode.db");
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, agent TEXT, title TEXT, metadata TEXT, time_created INTEGER, time_updated INTEGER);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+    CREATE INDEX t ON session_message (time_created);
+    CREATE INDEX st ON session_message (session_id, time_created);`);
+  for (const id of IDS) db.prepare("INSERT INTO session_v2 VALUES (?,NULL,'/p',NULL,'t',NULL,1,1)").run(id);
+  for (let i = 0; i < 20; i++) db.prepare("INSERT INTO session_message VALUES (?,?,'assistant',?,?,?,'{}')").run(`m${i}`, "ses_0", i, i + 1, i + 1);
+  db.close();
+  const prev = process.env.MANTA_OPENCODE_DB;
+  process.env.MANTA_OPENCODE_DB = path;
+  _resetDbHandle();
+  _setOffloadMode("worker");
+  try {
+    return await fn();
+  } finally {
+    await closeDbWorkers();
+    _setWorkerFactory(null);
+    if (prev === undefined) delete process.env.MANTA_OPENCODE_DB;
+    else process.env.MANTA_OPENCODE_DB = prev;
+    _resetDbHandle();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ONE native call of a few seconds (20^6 rows), like a scan window over cold pages.
+const SLOW_FROM = "session_message a, session_message b, session_message c, session_message d, session_message e, session_message f";
+const backgroundScan = () =>
+  runDbTask("windowedRows", { sql: `SELECT count(*) AS n FROM ${SLOW_FROM} WHERE 1=1 ${WINDOW_TOKEN}`, col: "a.time_created", limit: 5, windowMessages: 100000 }, { timeoutMs: 120_000 });
+const userScan = () =>
+  runDbTask("windowedRows", { sql: `SELECT count(*) AS n FROM ${SLOW_FROM} WHERE 1=1 ${WINDOW_TOKEN}`, col: "a.time_created", limit: 5, windowMessages: 100000 }, { timeoutMs: 120_000, lane: "user" });
+
+const timed = async (p) => {
+  const t = performance.now();
+  const r = await p.then(
+    () => "ok",
+    (e) => e.code,
+  );
+  return { r, ms: Math.round(performance.now() - t) };
+};
+const userRead = (timeoutMs = 5_000) => timed(runDbTask("sessionsById", { ids: IDS }, { timeoutMs, lane: "user" }));
+
+// A worker that answers only when the test says so, and never announces its end when terminated (a wedged native call).
+function fakeWorkers() {
+  const made = [];
+  _setWorkerFactory(() => {
+    const w = new EventEmitter();
+    w.jobs = [];
+    w.terminated = false;
+    w.postMessage = (m) => w.jobs.push(m);
+    w.answer = () => w.emit("message", { id: w.jobs.at(-1).id, ok: true, result: {} });
+    w.terminate = async () => {
+      w.terminated = true;
+    };
+    w.ref = w.unref = () => {};
+    made.push(w);
+    return w;
+  });
+  return made;
+}
+
+test("P1: a person's short read does not wait for the background scans", async () =>
+  withDb(async () => {
+    const scans = [backgroundScan(), backgroundScan()];
+    let scanEnded = false;
+    void Promise.race(scans).then(() => (scanEnded = true));
+    const reads = await Promise.all(Array.from({ length: 13 }, () => userRead(60_000)));
+    assert.equal(scanEnded, false, "every read answered while both scans still ran");
+    assert.ok(reads.every((x) => x.r === "ok" && x.ms < 1_000), JSON.stringify(reads));
+    await Promise.all(scans);
+  }));
+
+test("P2: a person's read's time limit counts the time it waits in the queue", async () =>
+  withDb(async () => {
+    const scans = [userScan(), userScan()];
+    const a = await userRead(300);
+    assert.equal(a.r, "timeout");
+    assert.ok(a.ms >= 250 && a.ms < 1_000, `released at about the limit, took ${a.ms} ms`);
+    await Promise.all(scans);
+  }));
+
+test("a background job's limit still starts when it gets a worker", async () =>
+  withDb(async () => {
+    const made = fakeWorkers();
+    const held = [1, 2].map(() => runDbTask("sessionsById", { ids: [] }, { timeoutMs: 60_000 }));
+    const queued = runDbTask("sessionsById", { ids: [] }, { timeoutMs: 100 });
+    queued.catch(() => {});
+    await new Promise((r) => setTimeout(r, 250));
+    made[0].answer();
+    await held[0];
+    made[0].answer();
+    assert.deepEqual(await queued, {}, "waiting longer than its limit in the queue did not expire it");
+    made[1].answer();
+    await held[1];
+  }));
+
+test("with three background workers abandoned, a person's read still answers", async () =>
+  withDb(async () => {
+    const made = fakeWorkers();
+    for (let i = 0; i < 3; i++) {
+      await assert.rejects(runDbTask("sessionsById", { ids: [] }, { timeoutMs: 20 }), (e) => e.code === "timeout");
+    }
+    await assert.rejects(runDbTask("sessionsById", { ids: [] }, { timeoutMs: 20 }), (e) => e.code === "busy");
+    const read = runDbTask("sessionsById", { ids: [] }, { timeoutMs: 5_000, lane: "user" });
+    await new Promise((r) => setTimeout(r, 20));
+    made.at(-1).answer();
+    assert.deepEqual(await read, {});
+    made.forEach((w) => w.emit("exit", 1)); // the wedged calls return: the abandoned count goes back to zero
+  }));
+
+test("a person's read that expires in the queue stops no worker, and the next read answers", async () =>
+  withDb(async () => {
+    const made = fakeWorkers();
+    const read = (timeoutMs) => runDbTask("sessionsById", { ids: [] }, { timeoutMs, lane: "user" });
+    const held = [read(60_000), read(60_000)];
+    await assert.rejects(read(50), (e) => e.code === "timeout");
+    assert.equal(made.length, 2);
+    assert.ok(made.every((w) => !w.terminated), "both workers are alive");
+    assert.equal(_stats().queued, 0, "the expired job left the queue");
+    made.forEach((w) => w.answer());
+    await Promise.all(held);
+    const next = read(5_000);
+    await new Promise((r) => setTimeout(r, 20));
+    made.find((w) => w.jobs.length === 2).answer();
+    assert.deepEqual(await next, {});
+    assert.equal(made.length, 2, "answered by a worker that was already there");
+  }));
+
+test("two long knowledge scans and no endpoint scan: the conversation list still answers at once", async () =>
+  withDb(async () => {
+    const knowledgeScan = () =>
+      runDbTask(
+        "sessionSearch",
+        { scope: ["ses_0"], sql: `SELECT p.id AS part_id, p.time_created AS time_created FROM session_message p, session_message a, session_message b, session_message c, session_message d, session_message e WHERE p.session_id = ? AND p.data || a.data || b.data || c.data || d.data || e.data = ? ${WINDOW_TOKEN}`, pattern: "no match", budgetMs: 60_000 },
+        { timeoutMs: 70_000 },
+      );
+    const scans = [knowledgeScan(), knowledgeScan()];
+    let scanEnded = false;
+    void Promise.race(scans).then(() => (scanEnded = true));
+    const list = await timed(runDbTask("sessionsInDirectories", { dirs: ["/p"], topLevelOnly: true }, { timeoutMs: 5_000, lane: "user" }));
+    assert.equal(scanEnded, false, "the list answered while both scans still ran");
+    assert.equal(list.r, "ok");
+    assert.ok(list.ms < 1_000, `took ${list.ms} ms`);
+    await Promise.all(scans);
+  }));
+
+test("closeDbWorkers leaves no worker and no waiting job in either lane", async () =>
+  withDb(async () => {
+    const made = fakeWorkers();
+    const jobs = ["background", "background", "background", "user", "user", "user"].map((lane) =>
+      runDbTask("sessionsById", { ids: [] }, { timeoutMs: 60_000, lane }).catch((e) => e.code),
+    );
+    for (let i = 0; i < 400 && _stats().workers + _stats().queued < jobs.length; i++) await new Promise((r) => setTimeout(r, 5)); // every job asked
+    assert.equal(made.length, 4, "two workers per lane");
+    const closing = closeDbWorkers();
+    made.forEach((w) => w.emit("exit", 1)); // a real worker announces its end, which releases the job it was running
+    await closing;
+    assert.ok(made.every((w) => w.terminated));
+    assert.deepEqual(_stats(), { workers: 0, queued: 0, abandoned: 0 });
+    assert.deepEqual((await Promise.all(jobs)).sort(), ["closed", "closed", "worker_failed", "worker_failed", "worker_failed", "worker_failed"]);
+  }));
+
+test("an unknown lane is refused", async () =>
+  withDb(async () => {
+    await assert.rejects(runDbTask("sessionsById", { ids: [] }, { lane: "usr" }), (e) => e.code === "task_failed");
+  }));
+
+test("the app's text search asks for the lane its caller names", async () =>
+  withDb(async () => {
+    const lanes = [];
+    const runDbTask = async (_task, _args, opts) => (lanes.push(opts?.lane), { rows: [], complete: true });
+    await searchMessages({ query: "x", sessionIds: ["ses_0"] }, { runDbTask, lane: "user" });
+    await searchMessages({ query: "x", sessionIds: ["ses_0"] }, { runDbTask }); // box_read's search: names none
+    assert.deepEqual(lanes, ["user", undefined]);
+  }));
+
+// The wiring lives in index.mjs and rpc.mjs, which can't be imported without booting the server.
+test("the reads a person waits on are wired to the user lane", () => {
+  const source = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
+  const line = (text, start) => text.split("\n").find((l) => l.trim().startsWith(start)) ?? "";
+  for (const key of ["readSessionRecords:", "readSessionsInDirectories:", "sessionEmptiness: async"]) {
+    assert.match(line(source("./index.mjs"), key), /lane: "user"/, key);
+  }
+  assert.match(line(source("./topics/wiring.mjs"), "const history ="), /lane: "user"/);
+  assert.match(line(source("./rpc.mjs"), "searchMessages(input"), /lane: "user"/);
+});
