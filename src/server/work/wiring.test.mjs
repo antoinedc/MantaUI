@@ -1,7 +1,7 @@
 // The box's real composition (createArtifactWork), with the box's readers stubbed at its edge: opencode, the registry, the outbox, the page registry.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { input, openFixture } from "./artifactFixture.mjs";
+import { openFixture } from "./artifactFixture.mjs";
 import { createArtifactWork, createSessionPlacer } from "./wiring.mjs";
 
 const DAY = 86_400_000;
@@ -86,36 +86,9 @@ test("W6 the composition carries the deliver writer always, and the PR artifacts
   try {
     assert.equal(typeof workFor(fx).work.deliver, "function");
     assert.equal(workFor(fx).work.pulls, null);
-    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [] }).work;
+    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), findPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [] }).work;
     assert.equal(typeof full.pulls.onRunEnded, "function");
     assert.equal(typeof full.pulls.catchUp, "function");
-  } finally { fx.close(); }
-});
-
-test("on first boot, legacy PR rows leave Ready as seen without a forge lookup or affecting delivered links", () => {
-  const fx = openFixture();
-  try {
-    const itemId = fx.addItem();
-    const url = "https://github.com/acme/app/pull/12";
-    const legacy = ["open", "merged", "closed"].map((state) => fx.book.record(input({
-      itemId, kind: "link", source: "pull-request", payload: { url, pr: { state } },
-    })).row);
-    const delivered = fx.book.record(input({ kind: "link", source: "deliver", payload: { url } })).row;
-    assert.equal(fx.book.ready().counts.total, 4);
-
-    const { work } = workFor(fx); // No forge configured, and the old rows need not have run records.
-    assert.deepEqual(work.book.ready(), { rows: [delivered], counts: { byProject: { envie: 1 }, total: 1 } });
-    const saved = work.book.all({ projects: ["envie"] }).rows.filter((row) => row.source === "pull-request");
-    assert.equal(saved.length, legacy.length);
-    for (const before of legacy) {
-      const after = saved.find((row) => row.id === before.id);
-      assert.ok(after?.seenAt > 0);
-      assert.deepEqual(after, { ...before, ready: false, seenAt: after.seenAt });
-    }
-    assert.deepEqual(work.book.ofItem(itemId), saved);
-    const seenAgain = [];
-    const reread = workFor(fx, { onArtifactSeen: (row) => seenAgain.push(row.id) }).work.book;
-    assert.deepEqual(reread.ofItem(itemId), saved);
-    assert.deepEqual(seenAgain, []);
+    assert.equal(typeof full.pulls.settleClosed, "function");
   } finally { fx.close(); }
 });

@@ -74,18 +74,15 @@ test("a text delivery records a text artifact for the producing session's projec
   } finally { r.close(); }
 });
 
-test("a report and a deliberately delivered PR link both reach Ready by default", async () => {
+test("a report is a read artifact; a link keeps its url; both are for the user by default", async () => {
   const r = rig();
   try {
     await r.call({ kind: "report", title: "Audit", body: "# Findings\n\n- one" });
-    const url = "https://github.com/acme/app/pull/12";
-    const args = { kind: "link", title: "PR for reference", url };
-    await r.call(args, { ids: { ...IDS, callID: "call_b" }, transcript: args });
-    const { rows, counts } = r.fx.book.ready();
-    assert.equal(counts.total, 2);
+    await r.call({ kind: "link", title: "The dashboard", url: "https://example.com/d?x=1" }, { ids: { ...IDS, callID: "call_b" }, transcript: { kind: "link", title: "The dashboard", url: "https://example.com/d?x=1" } });
+    const rows = r.rows();
     const report = rows.find((x) => x.kind === "report"), link = rows.find((x) => x.kind === "link");
     assert.equal(report.action, "read"); assert.equal(report.ready, true);
-    assert.equal(link.action, "open"); assert.equal(link.url, url); assert.equal(link.ready, true);
+    assert.equal(link.action, "open"); assert.equal(link.url, "https://example.com/d?x=1"); assert.equal(link.ready, true);
   } finally { r.close(); }
 });
 

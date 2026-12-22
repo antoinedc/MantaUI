@@ -131,7 +131,7 @@ import { createDecisionWatch, createFailureScan, seenStore } from "./work/pingRe
 import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { readRunOnSeen } from "./work/routineReports.mjs";
-import { openPullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
+import { openPullFinder, pullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
 import { createContextWork } from "./work/contextWiring.mjs";
 import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
 import { registerContextReaders } from "./work/contextGatherers.mjs";
@@ -3508,8 +3508,9 @@ const artifactWork = createArtifactWork({
   },
   publish: BUS_PUBLISH_DEPS.publish,
   baseUrl: () => publicBaseUrl(), // a page's frame address (work/pageStore.mjs)
-  // PR artifacts: the forge question for a run's branch and the catch-up read of recent runs.
+  // PR artifacts: the forge question for a run's branch, and where the catch-up pass reads recent runs (the delegate engine's records, a shared snapshot)
   findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
+  findPull: pullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })), // a PR in any state: a Ready PR artifact whose PR was merged or closed leaves Ready
   endedRuns: async (a) => runItemSink.endedRuns(a), // the run table (one indexed read), not the job store
   onArtifactChange: (project) => workVersions.touch([project]), // Ready counts are part of the status reads
   // opening a routine run's report artifact reads that run (work modes P8: the Schedules page and the run's unread mark agree)
@@ -3566,6 +3567,7 @@ routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
 routinePagesSink = (a) => artifactWork.book.pagesOfRun(a);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
+startPoller(() => artifactWork.pulls.settleClosed(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts-settle", immediate: false });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
 // an artifact for the person (announced from the book's record hook above), and a failure nobody picked up 10 minutes after it (scanned every minute)
 {
