@@ -12,6 +12,7 @@ import { PLACEHOLDER_ANSWER } from "./taskDecision.mjs";
 import { createTaskQuestions, QUESTIONS_OPEN_MAX, QUESTIONS_FILE, REPLY_RETRY_MS } from "./taskQuestions.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
 import { createQuestionContext } from "./work/contextKeys.mjs";
+import { decisionEntries } from "./work/pingReads.mjs";
 
 const T0 = 1_700_000_000_000;
 const MIN = 60_000;
@@ -75,8 +76,10 @@ async function rig({ jobs = [JOB()], context = null } = {}) {
   const records = jobs.map((j) => ({ ...j }));
   const messages = new Set(); // `${session}/${messageID}` the child holds
   const pendingForms = new Set();
+  const inbox = new Map(); // session → the items waiting in its inbox
   const out = { deliverResult: { delivery: "steer" } };
   const oc = {
+    listInbox: async (sid) => inbox.get(sid) ?? [],
     replyQuestion: async (a) => {
       noMutex("replyQuestion");
       calls.reply.push(a);
@@ -118,7 +121,7 @@ async function rig({ jobs = [JOB()], context = null } = {}) {
     },
   };
   // sessions a chat's / a subagent's answer goes to: which are running, what was sent, which no longer exist
-  const sess = { busy: new Set(), sent: [], gone: new Set(), failSend: null, liveEnd: new Map() };
+  const sess = { busy: new Set(), sent: [], gone: new Set(), failSend: null, afterSend: null, liveEnd: new Map() };
   const sessions = {
     isBusy: async (sid) => {
       noMutex("isBusy");
@@ -129,6 +132,7 @@ async function rig({ jobs = [JOB()], context = null } = {}) {
       if (sess.failSend) throw sess.failSend;
       sess.sent.push(a);
       messages.add(`${a.sessionId}/${a.messageID}`);
+      await sess.afterSend?.(a);
     },
     exists: async (sid) => !sess.gone.has(sid),
     liveEnd: async (sid) => sess.liveEnd.get(sid) ?? sid,
@@ -137,7 +141,7 @@ async function rig({ jobs = [JOB()], context = null } = {}) {
   const timers = [];
   const lines = { info: [], warn: [] };
   const after = [];
-  const tq = createTaskQuestions({
+  const make = () => createTaskQuestions({
     root,
     now: () => state.now,
     publish: (p) => calls.publish.push(p),
@@ -151,9 +155,11 @@ async function rig({ jobs = [JOB()], context = null } = {}) {
     context,
     log: { info: (l) => lines.info.push(l), warn: (l) => lines.warn.push(l) },
   });
+  const tq = make();
   const file = join(root, QUESTIONS_FILE);
   return {
     tq,
+    restart: make,
     // an answer and its delivery: what `answer` settles with once the delivery that follows the response is over (a refusal has no delivery)
     answered: async (id, a) => {
       const ack = await tq.answer(id, a);
@@ -167,6 +173,7 @@ async function rig({ jobs = [JOB()], context = null } = {}) {
     records,
     messages,
     pendingForms,
+    inbox,
     timers,
     lines,
     after,
@@ -1165,6 +1172,138 @@ test("settle, part of a card: a refused delivery leaves the whole card as it was
   await r.tq.settle(id, [decided(0)]);
   await r.tq.captureSession(CARD("frm_2"), chatCtx());
   assert.deepEqual((await r.tq.listOpen({})).map(textsOf), [["Which wording?", "Delete the old copy?"]]);
+  await r.cleanup();
+});
+
+// Owner review 2026-12-22, finding 1 (and 9): the box was stopped, or couldn't record, just after the asker was told — the same split is finished
+const TASKCARD = () => ({ ...CARD(), sessionID: CHILD });
+const HANG = () => new Promise(() => {});
+const openCards = async (tq) => (await tq.listOpen({})).map(textsOf);
+const WHOLE = [["Send the evidence?", "Which wording?", "Delete the old copy?"]];
+const REST = [["Which wording?"]];
+const cardStates = async (r) => (await r.stored()).map((q) => [q.state, textsOf(q)]);
+const SPLIT = [["settled", ["Send the evidence?", "Delete the old copy?"]], ["open", ["Which wording?"]]];
+async function cutOff(kind, { lands, then }) {
+  const r = await rig(kind === "chat" ? { jobs: [] } : {});
+  const { id } = kind === "chat" ? await r.tq.captureSession(CARD(), chatCtx()) : await r.capture(TASKCARD());
+  if (kind === "chat") {
+    r.sess.afterSend = async (a) => {
+      if (!lands) r.messages.delete(`${a.sessionId}/${a.messageID}`);
+      await then(r);
+    };
+  } else {
+    r.out.deliverResult = async (a) => {
+      if (lands) r.messages.add(`${CHILD}/${a.messageID}`);
+      await then(r);
+      return { delivery: "steer" };
+    };
+  }
+  return { r, id };
+}
+
+for (const kind of ["chat", "task"]) {
+  for (const lands of [true, false]) {
+    test(`a restart while a ${kind} is being told of the settled questions: ${lands ? "the message landed, so the box finishes the same split" : "the message never landed, so the whole card stays open"}`, async () => {
+      const { r, id } = await cutOff(kind, { lands, then: HANG });
+      void r.tq.settle(id, [decided(0), decided(2)]); // (never returns: the box stops here)
+      await new Promise((res) => setTimeout(res, 30));
+      const after = r.restart();
+      r.state.now = T0 + 5 * MIN;
+      await after.sweep();
+      assert.deepEqual(await openCards(after), lands ? REST : WHOLE);
+      if (lands) assert.deepEqual(await cardStates(r), SPLIT);
+      else assert.equal((await r.stored())[0].id, id);
+      assert.deepEqual(r.state.violations, []);
+      await r.cleanup();
+    });
+  }
+
+  test(`the ${kind} was told but the outcome couldn't be saved: the next pass finishes the same split`, async () => {
+    let saved = null;
+    const { r, id } = await cutOff(kind, {
+      lands: true,
+      then: async (r) => {
+        saved = await readFile(r.file, "utf-8");
+        await writeFile(r.file, "not json"); // the store can't be used when the outcome is to be recorded
+      },
+    });
+    assert.equal((await r.tq.settle(id, [decided(0), decided(2)])).ok, false);
+    await writeFile(r.file, saved);
+    r.state.now = T0 + 5 * MIN;
+    await r.tq.sweep();
+    assert.deepEqual(await openCards(r.tq), REST);
+    assert.deepEqual(await cardStates(r), SPLIT);
+    const gone = (await r.stored())[0];
+    assert.deepEqual([gone.settled.by, gone.settled.choice], ["manta", "Yes; Yes"]);
+    await r.cleanup();
+  });
+}
+
+test("the message landed but its confirmation was lost: the settled question leaves the card at once, and nothing is sent twice", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CHATFORM(), chatCtx());
+  r.sess.afterSend = async () => {
+    throw new Error("socket hang up");
+  };
+  assert.equal((await r.tq.settle(id, [decided(0)])).ok, true);
+  assert.equal((await r.stored())[0].state, "settled");
+  assert.deepEqual(await openCards(r.tq), []);
+  assert.equal(r.sess.sent.length, 1);
+  await r.cleanup();
+});
+
+test("a lost confirmation while the session can't be read is left to the next pass, which settles it from the session", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CARD(), chatCtx());
+  r.sess.afterSend = async () => {
+    throw new Error("socket hang up");
+  };
+  r.fail.readMessage = new Error("down");
+  assert.equal((await r.tq.settle(id, [decided(0), decided(2)])).ok, false);
+  assert.equal((await r.answered(id, [["a"], ["b"], ["c"]])).ok, false, "it can't be answered while nobody knows what the asker holds");
+  r.fail.readMessage = null;
+  r.state.now = T0 + 5 * MIN;
+  await r.tq.sweep();
+  assert.deepEqual(await openCards(r.tq), REST);
+  await r.cleanup();
+});
+
+test("a message still waiting in the session's inbox when the box restarts counts as told", async () => {
+  const { r, id } = await cutOff("task", { lands: false, then: HANG });
+  void r.tq.settle(id, [decided(0), decided(2)]);
+  await new Promise((res) => setTimeout(res, 30));
+  r.inbox.set(CHILD, [{ id: r.calls.deliver[0].messageID }]);
+  const after = r.restart();
+  r.state.now = T0 + 5 * MIN;
+  await after.sweep();
+  assert.deepEqual(await openCards(after), REST);
+  await r.cleanup();
+});
+
+// finding 5: asking again after a split
+const askAgain = (r, fields, id) => r.tq.captureSession(CHATFORM({ id, fields: CARD().fields.filter((f) => fields.includes(f.title)) }), chatCtx());
+
+test("after a split, the settled question asked again alone gets its own card and is checked; a remaining one adds none", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CARD(), chatCtx());
+  await r.tq.settle(id, [decided(0)]);
+  await askAgain(r, ["Delete the old copy?"], "frm_2");
+  assert.deepEqual(await openCards(r.tq), [["Which wording?", "Delete the old copy?"]]);
+  const again = await askAgain(r, ["Send the evidence?"], "frm_3");
+  assert.deepEqual((await openCards(r.tq)).sort(), [["Send the evidence?"], ["Which wording?", "Delete the old copy?"]]);
+  assert.equal(r.after.at(-1), again.id, "the settle check runs on it");
+  await r.cleanup();
+});
+
+// finding 4: notifications know the rest of a split card as the ask they announced
+test("the rest of a split card keeps the first ask's identity for notifications, under its own card", async () => {
+  const r = await rig({ jobs: [] });
+  const { id } = await r.tq.captureSession(CARD(), chatCtx());
+  await r.tq.settle(id, [decided(0)]);
+  const [rest] = await r.tq.listOpen({});
+  const [entry] = decisionEntries({ questions: [rest] });
+  assert.deepEqual([entry.id, entry.cardKey], [`question:${id}`, `question:${rest.id}`]);
+  assert.notEqual(rest.id, id);
   await r.cleanup();
 });
 

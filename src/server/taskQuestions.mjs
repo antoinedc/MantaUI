@@ -19,6 +19,7 @@
 // then I/O outside it, then a second short read-decide-write that records the outcome.
 //
 // Nothing here marks a question answered before its delivery succeeded: a refusal leaves it `open` with `error` set.
+// Manta's own message (`settle`) stores WHICH questions it settles with its claim, so a restart, a failed save or a lost reply ends in the same split.
 //
 // DURABLE (spec 2026-12-17-unattended-work-reliability §4.D): a placeholder reply that fails (opencode's HTTP surface hiccups: "socket hang up") never
 // takes the blocking path. The question stays stored `open` with `pendingReply`, the reply is retried (2, 5, 15, 30, 60 s, then every sweep) until it
@@ -74,7 +75,10 @@ const mintMessageId = () => `msg_${randomUUID().replaceAll("-", "")}`;
 const mintQuestionId = () => `sq_${randomBytes(8).toString("hex")}`;
 const errorText = (e) => String(e?.message ?? e);
 
-// What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
+const textsOf = (questions) => questions.map((x) => oneLine(x?.question));
+
+// What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here). `askId`, on what is left of a split card, is
+// the card it was first asked as: notifications know it by that (work/pingReads.mjs).
 // eslint-disable-next-line no-unused-vars
 const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, askedAs, ...q }) => structuredClone(q);
 
@@ -101,7 +105,7 @@ const shortAnswer = (answer) =>
  * @param {() => number} [deps.now]
  * @param {(payload: {id: string, parentSessionID: string, rootJobId: string, state: string}) => void} deps.publish  a hint that a question changed
  * @param {object} deps.delegate     { rootJobOf(job), loadRecords(), deliverToTask(rootJobId, text, {messageID, steerOnly?}), addJobMilestone(rootJobId, text) — on the task's newest round }
- * @param {object} deps.oc           { replyQuestion({requestId, answers, sessionId}), readMessageStrict(sessionId, messageId), listQuestions(sessionId) }
+ * @param {object} deps.oc           { replyQuestion({requestId, answers, sessionId}), readMessageStrict(sessionId, messageId), listInbox(sessionId), listQuestions(sessionId) }
  * @param {{ isBusy(sessionID: string): Promise<boolean>, send(a: {sessionId: string, text: string, messageID?: string, delivery?: "steer", origin?: string}): Promise<void>,
  *          exists?(sessionID: string): Promise<boolean>, liveEnd?(sessionID: string): Promise<string> } | null} [deps.sessions]
  *   what a chat's or a subagent's answer needs: is a session running, send a message into one (through the handoff admission seam), does it still exist,
@@ -447,8 +451,15 @@ export function createTaskQuestions({
       fieldCount: fields,
       pendingReply: reply,
     };
-    // (`askedAs`: the first question of the card as it was asked, kept when some of its questions have left it)
-    const sameQuestion = (q) => q.state === "open" && q.sessionID === rec.sessionID && oneLine(q.askedAs ?? q.questions?.[0]?.question) === oneLine(decision.questions[0].question);
+    // A card some questions have left (`askedAs`: the questions it was asked with) is the same ask only when the card asked now is that whole card again, or
+    // holds nothing but questions still on it: a settled one asked again is a new card.
+    const asked = textsOf(decision.questions);
+    const sameAsk = (q) => {
+      if (!q.askedAs) return textsOf(q.questions ?? [])[0] === asked[0];
+      const left = textsOf(q.questions);
+      return asked.every((t) => left.includes(t)) || (asked.length === q.askedAs.length && asked.every((t, i) => t === q.askedAs[i]));
+    };
+    const sameQuestion = (q) => q.state === "open" && q.sessionID === rec.sessionID && sameAsk(q);
 
     let stored;
     try {
@@ -725,10 +736,42 @@ export function createTaskQuestions({
   // ---------------------------------------------------------------------------------------------------------------------
 
   /**
+   * The asker holds the "settled" message: the settled questions leave the open card `q` of `list` (`decisions`, by their place on it) and any others stay
+   * the user's on a card with a NEW id, so a screen draws a fresh card and nothing picked on the old one can land on another question.
+   * @returns {object | null} that new card (added to `list`), or null when every question was settled
+   */
+  function recordSettled(list, q, decisions, delivery) {
+    const taken = new Set(decisions.map((d) => d.index));
+    const rest = q.questions.filter((_, i) => !taken.has(i));
+    let remaining = null;
+    q.delivering = null;
+    if (rest.length > 0) {
+      remaining = { ...structuredClone(q), id: mintQuestionId(), questions: rest, error: null, askId: q.askId ?? q.id, askedAs: q.askedAs ?? textsOf(q.questions) };
+      list.push(remaining);
+      q.questions = q.questions.filter((_, i) => taken.has(i));
+    }
+    const [{ kind, level, why }] = decisions;
+    q.state = "settled";
+    q.answeredAt = now();
+    q.delivery = delivery;
+    q.error = null;
+    q.settled = { by: "manta", choice: decisions.map((d) => d.option).join("; "), kind, level, why: cut(oneLine(why), 200), at: now() };
+    return remaining;
+  }
+
+  /** What a recorded settlement tells: the card that changed, and the new card of what is left. */
+  function announceSettled(recorded, remaining) {
+    if (recorded) hint(recorded);
+    if (!remaining) return;
+    context?.raiseQuestion(remaining);
+    hint(remaining);
+  }
+
+  /**
    * Manta settled questions of this open card under the user's settings: the asker gets ONE "settled" message in place of an answer. Every question
-   * settled: the record turns `settled` (no Needs you card). Some: they leave the card (kept on this record, `settled`) and the others stay the
-   * user's on a record with a NEW id, so a screen draws a fresh card and nothing picked on the old one can land on another question. A message that
-   * can't be delivered now leaves the card open, untouched, for the user.
+   * settled: the record turns `settled` (no Needs you card). Some: see `recordSettled`. The claim holds the decisions, so whatever cuts this short (a
+   * restart, a store that can't be written, a lost reply) the sweep finishes the same split once it finds the message with the asker. A message that
+   * didn't get there leaves the card open, untouched, for the user.
    * @param {string} id
    * @param {Array<{ index: number, option: string, kind: string, level: "auto" | "tell" | "tracker", why: string }>} decisions  `index`: the question's place on the card
    * @returns {Promise<{ok: true, question: object} | {ok: false, error: string}>}
@@ -740,51 +783,58 @@ export function createTaskQuestions({
         const q = list.find((x) => x.id === id);
         if (!q || q.state !== "open" || q.delivering) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
         const messageID = mintMessageId();
-        q.delivering = { messageID, at: now() };
+        q.delivering = { messageID, at: now(), settle: decisions };
         return { write: true, result: { messageID, target: structuredClone(q) } };
       });
     } catch (e) {
       return { ok: false, error: errorText(e) };
     }
     if (claim.refusal) return { ok: false, error: claim.refusal };
+    // (the sweep leaves a claim this process is still working on alone)
+    const done = Promise.withResolvers();
+    inflight.set(claim.messageID, { at: now(), run: done.promise });
+    try {
+      return await sendSettled(id, decisions, claim);
+    } finally {
+      inflight.delete(claim.messageID);
+      done.resolve();
+    }
+  }
+
+  async function sendSettled(id, decisions, claim) {
     const card = claim.target.questions;
     const text = card.length === 1 ? settledText(decisions[0]) : settledCardText(card, decisions);
     let sent = await deliver(claim.target, { text, parentText: `Your subagent “${oneLine(claim.target.owner?.title)}” asked a question. ${text}`, messageID: claim.messageID, origin: "settled" });
     // (a task whose round is just ending takes nothing now, and only the user's answers are sent after it: the question stays theirs)
     if (!sent.failed && sent.delivery === "continue-pending") sent = { failed: true, error: "The task's round is just ending" };
+    else if (sent.failed) {
+      // a failed send doesn't say the message didn't arrive (the reply may be what was lost): ask the session
+      const seen = await lookFor(claim.target, claim.messageID, { settling: true });
+      if (seen.found) sent = { failed: false, delivery: seen.found };
+      else if (seen.unknown) return { ok: false, error: sent.error }; // nobody can tell yet: the claim stays, the sweep decides
+    }
     let recorded;
     let remaining = null;
     try {
       recorded = await mutate((list) => {
         const q = list.find((x) => x.id === id);
         if (!q || q.delivering?.messageID !== claim.messageID) return { write: false, result: null };
-        q.delivering = null;
-        if (!sent.failed) {
-          const taken = new Set(decisions.map((d) => d.index));
-          const rest = q.questions.filter((_, i) => !taken.has(i));
-          if (rest.length > 0) {
-            remaining = { ...structuredClone(q), id: mintQuestionId(), questions: rest, error: null, askedAs: q.askedAs ?? q.questions[0].question };
-            list.push(remaining);
-            q.questions = q.questions.filter((_, i) => taken.has(i));
-          }
-          const [{ kind, level, why }] = decisions;
-          q.state = "settled";
-          q.answeredAt = now();
-          q.delivery = sent.delivery;
-          q.settled = { by: "manta", choice: decisions.map((d) => d.option).join("; "), kind, level, why: cut(oneLine(why), 200), at: now() };
-        } else q.error = null; // still the user's: nothing to show
+        if (!sent.failed) remaining = recordSettled(list, q, decisions, sent.delivery);
+        else {
+          q.delivering = null;
+          q.error = null; // still the user's: nothing to show
+        }
         return { write: true, result: wire(q) };
       });
     } catch (e) {
       return { ok: false, error: sent.failed ? sent.error : `Settled and sent, but couldn't be recorded: ${errorText(e)}` };
     }
-    if (recorded) hint(recorded);
-    if (recorded && remaining) {
-      context?.raiseQuestion(remaining);
-      hint(remaining);
-    }
+    announceSettled(recorded, remaining);
     return sent.failed ? { ok: false, error: sent.error } : { ok: true, question: recorded };
   }
+
+  /** Is this ask (by its notification identity) off the user's list only because Manta is telling the asker what it settled? Synchronous. */
+  const isSettling = (askId) => primeSync().some((q) => q.delivering?.settle && (q.askId ?? q.id) === askId);
 
   // ---------------------------------------------------------------------------------------------------------------------
   // reads
@@ -952,6 +1002,47 @@ export function createTaskQuestions({
     return { continued: sent.delivery === "continue" || sent.delivery === "steer" };
   }
 
+  /**
+   * Does the asker hold a claimed message? `found`: "steer" | "send" when the asking session (or the parent of a subagent) holds it, else null;
+   * `unknown`: that couldn't be read. `settling` (Manta's own message): also look where it can be on its way, the session's inbox (a steer its turn
+   * hasn't taken in) and the chat a handoff moved the conversation to.
+   */
+  async function lookFor(q, messageID, { settling = false } = {}) {
+    const asker = q.childSessionID ?? q.sessionID;
+    const where = new Map([[asker, "steer"]]);
+    if (ownerKind(q) === "subagent" && q.owner?.parentSessionID) where.set(q.owner.parentSessionID, "send");
+    let unknown = false;
+    if (settling && !q.rootJobId && sessions?.liveEnd) {
+      for (const [sid, how] of [...where]) {
+        try {
+          const end = await sessions.liveEnd(sid);
+          if (end && !where.has(end)) where.set(end, how);
+        } catch {
+          unknown = true;
+        }
+      }
+    }
+    for (const [sid, how] of where) {
+      const found = ownerKind(q) === "job" ? "steer" : how;
+      // (the inbox first: an item taken in between the two reads is then found as a message)
+      if (settling && oc.listInbox) {
+        try {
+          if ((await oc.listInbox(sid)).some((item) => item?.id === messageID)) return { found, unknown: false };
+        } catch (e) {
+          if (!SESSION_GONE.test(errorText(e))) unknown = true;
+        }
+      }
+      try {
+        const read = oc.readMessageStrict ? await oc.readMessageStrict(sid, messageID) : { state: "unknown" };
+        if (read?.state === "found") return { found, unknown: false };
+        if (read?.state !== "missing") unknown = true;
+      } catch {
+        unknown = true;
+      }
+    }
+    return { found: null, unknown };
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------
   // sweep (boot and every 60 s)
   // ---------------------------------------------------------------------------------------------------------------------
@@ -959,7 +1050,8 @@ export function createTaskQuestions({
   /**
    * Settle what a crash or a lost response left behind, and retire what nothing can answer any more:
    *  - a claim (an answer being delivered) with no outcome, older than the grace: the child holds the message → answered (steer); a newer round
-   *    was created with that message id → answered (continue); neither → the claim is cleared (the question stays as it was; the user can press again);
+   *    was created with that message id → answered (continue); neither → the claim is cleared (the question stays as it was; the user can press again).
+   *    A claim of Manta's own message (`settle`) whose message is found ends in the split it was made for (`recordSettled`), not in "answered";
    *  - a capture whose reply never happened: the reply is tried again; the form is gone (answered, aborted with its turn) → the question stays open;
    *    still unanswered after 15 minutes of trying → failed (Needs you then lists the pending form itself);
    *  - an answer waiting for a finished task that isn't being deferred → sent now;
@@ -985,30 +1077,23 @@ export function createTaskQuestions({
       // this process is still delivering it: the delivery decides (a restart cut the others short: their claims are judged below)
       const live = inflight.get(messageID);
       if (live && t - live.at <= INFLIGHT_MAX_MS) continue;
+      const decisions = q.delivering.settle; // Manta's message (`settle`), not the user's answer
       let found = null;
       if (records?.some((r) => r?.launch?.messageId === messageID && r.launch?.continuation)) found = "continue";
       else {
-        // where the message may be: the asking session, and (a subagent that had ended) its parent
-        const where = [q.childSessionID ?? q.sessionID, ...(ownerKind(q) === "subagent" ? [q.owner?.parentSessionID] : [])].filter(Boolean);
-        let unknown = false;
-        for (const sid of where) {
-          try {
-            const read = oc.readMessageStrict ? await oc.readMessageStrict(sid, messageID) : { state: "unknown" };
-            if (read?.state === "found") {
-              found = ownerKind(q) === "job" || sid === where[0] ? "steer" : "send";
-              break;
-            }
-            if (read?.state !== "missing") unknown = true; // unknown proves nothing
-          } catch {
-            unknown = true;
-          }
-        }
-        if (!found && unknown) continue;
+        const seen = await lookFor(q, messageID, { settling: !!decisions });
+        if (seen.unknown) continue; // unknown proves nothing
+        found = seen.found;
       }
       try {
+        let remaining = null;
         const changed = await mutate((l) => {
           const x = l.find((y) => y.id === q.id);
           if (!x || x.delivering?.messageID !== messageID) return { write: false, result: null };
+          if (found && decisions && x.state === "open") {
+            remaining = recordSettled(l, x, decisions, found);
+            return { write: true, result: wire(x) };
+          }
           x.delivering = null;
           if (found) {
             x.state = "answered";
@@ -1023,7 +1108,7 @@ export function createTaskQuestions({
           }
           return { write: true, result: wire(x) };
         });
-        if (changed) hint(changed);
+        announceSettled(changed, remaining);
       } catch (e) {
         log.warn?.(`[task-questions] sweep: ${errorText(e)}`);
       }
@@ -1104,6 +1189,7 @@ export function createTaskQuestions({
     answer,
     idle,
     settle,
+    isSettling,
     dismiss,
     listOpen,
     openCountFor,

@@ -164,6 +164,13 @@ export function createPings({ send, viewing = () => false, requestTitle = () => 
       }
       return true;
     },
+    /** A held ask now reads differently (Manta settled part of its card): the ping still to come says and opens what is left. Nothing already sent is sent again. */
+    update({ id, text, cardKey }) {
+      for (const state of decisions.values()) {
+        const held = state.items.get(id);
+        if (held) state.items.set(id, { ...held, text: String(text ?? "").trim() || held.text, cardKey });
+      }
+    },
     /** The ask was answered, dismissed, settled or went away: it never pings (and a project with nothing held drops its timer). */
     withdraw(id) {
       for (const state of decisions.values()) {

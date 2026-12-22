@@ -3588,6 +3588,8 @@ startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY
     read: () => needsYouMemo.get(),
     decision: (d) => push.pingDecision(d),
     withdraw: (id) => push.pingWithdraw(id),
+    update: (d) => push.pingUpdate(d),
+    away: (id) => id.startsWith("question:") && taskQuestions.isSettling(id.slice("question:".length)),
     placeSession: (sessionID) => artifactWork.projectOfSession(sessionID),
     projectName: projectDisplayName,
     store: seenStore(pingHandle), // what was seen is kept, so a restart (or a read a failed source left short) can't announce the old ones again

@@ -118,3 +118,21 @@ test("an outside action on a captured question stays open when the project's rul
   const close = rig({ rulesFor: async () => { throw new Error("disk error"); } });
   assert.equal((await close.run(QUESTION({ project: "" }))).settled, true, "closing is tracker bookkeeping: no rules needed");
 });
+
+// Owner review 2026-12-22, findings 2 and 3: two rules of the box's own code for a chat's or a task's question, whatever the model says
+const ASK = (recommended, ...others) => QUESTION({ questions: [{ question: "Should the list show archived entries?", options: [recommended, ...others].map((label) => ({ label, description: "" })), multiple: false }] });
+
+test("a chat's or a task's question is never settled as `wait`: \"keep it as it is\" is the user's, whether the model calls it a wait or the words alone do", async () => {
+  const model = rig({ askModel: reply({ option: "No, keep it as it is (Recommended)", kind: "wait" }) });
+  assert.equal((await model.run(ASK("No, keep it as it is (Recommended)", "Yes, show them"))).settled, false);
+  assert.deepEqual(model.settled, []);
+  const words = rig({ askModel: reply({ option: "Wait for CI (Recommended)", kind: "wait" }) });
+  assert.equal((await words.run(ASK("Wait for CI (Recommended)", "Merge it now"))).settled, false);
+  assert.deepEqual(words.settled, []);
+});
+
+test("a question with no recommended answer stays the user's, though the model picks one of its options", async () => {
+  const r = rig({ askModel: reply({ option: "Deploy it", kind: "deploy" }), rulesFor: async () => "" });
+  assert.equal((await r.run(ASK("Deploy it", "Leave it"))).settled, false);
+  assert.deepEqual(r.settled, []);
+});

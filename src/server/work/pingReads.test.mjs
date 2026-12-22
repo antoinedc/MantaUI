@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { P, Q, statusWorld, T0 } from "./statusWorld.mjs";
 import { FAILURE_BATCH, READ_LAG_MS, SQL, createDecisionWatch, createFailureScan, decisionEntries, seenStore } from "./pingReads.mjs";
-import { FAILURE_WAIT_MS } from "./pings.mjs";
+import { DECISION_WINDOW_MS, FAILURE_WAIT_MS, createPings } from "./pings.mjs";
 import { planProblems } from "./queryPlan.mjs";
 
 const MIN = 60_000;
@@ -298,4 +298,58 @@ test("a read that fails is warned about and the next one goes on from what was k
   assert.match(warned[0], /store down/);
   await watch.check();
   assert.deepEqual(calls, ["question:sq_2"]);
+});
+
+// Owner review 2026-12-22, finding 4: Manta settles part of a card, and what is left is the same ask to the notifications
+const card = (id, texts, over = {}) => ({ ...open(id, BOOT + MIN_), questions: texts.map((question) => ({ question })), ...over });
+const WHOLE_CARD = card("sq_a", ["Send it?", "Which wording?"]);
+const REST_CARD = card("sq_b", ["Which wording?"], { askId: "sq_a" });
+
+function splitWorld({ before = [] } = {}) {
+  const sent = [];
+  const held = [];
+  let now = BOOT + 10 * MIN_;
+  const pings = createPings({ send: (p) => sent.push(p), now: () => now, setTimer: (fn, ms) => { const t = { fn, at: now + ms, unref() {} }; held.push(t); return t; }, clearTimer: (t) => { const i = held.indexOf(t); if (i >= 0) held.splice(i, 1); } });
+  const w = { sent, settling: new Set(), needs: needsOf(...before) };
+  const watch = createDecisionWatch({ read: async () => w.needs, decision: (d) => pings.decision(d), withdraw: (id) => pings.withdraw(id), update: (d) => pings.update(d), away: (id) => w.settling.has(id), projectName: () => "Envie", now: () => now, bootAt: BOOT, warn: () => {} });
+  w.read = async (...cards) => { w.needs = needsOf(...cards); now += 20_000; await watch.check(); };
+  w.windowEnds = async () => { now += DECISION_WINDOW_MS; for (const t of held.splice(0)) t.fn(); await new Promise((r) => setImmediate(r)); };
+  return w;
+}
+
+test("part of a card already announced is settled: the rest is not announced again", async () => {
+  const w = splitWorld();
+  await w.read(WHOLE_CARD);
+  w.settling.add("question:sq_a");
+  await w.read(); // (read while the asker is being told: the card is off the list)
+  w.settling.clear();
+  await w.read(REST_CARD);
+  await w.windowEnds();
+  assert.deepEqual(w.sent.map((p) => p.body), ["Send it?"]);
+});
+
+test("part of a card still waiting to be announced is settled: one notification, for what is left, opening its card", async () => {
+  const other = card("sq_0", ["Earlier one?"]);
+  const w = splitWorld();
+  await w.read(other);
+  await w.read(other, WHOLE_CARD); // (held: it follows a ping by seconds)
+  w.settling.add("question:sq_a");
+  await w.read(other);
+  w.settling.clear();
+  await w.read(other, REST_CARD);
+  await w.windowEnds();
+  assert.deepEqual(w.sent.map((p) => [p.body, p.target.key]), [["Earlier one?", "question:sq_0"], ["Which wording?", "question:sq_b"]]);
+});
+
+test("a card settled whole while still waiting to be announced pings nothing", async () => {
+  const other = card("sq_0", ["Earlier one?"]);
+  const w = splitWorld();
+  await w.read(other);
+  await w.read(other, WHOLE_CARD);
+  w.settling.add("question:sq_a");
+  await w.read(other);
+  w.settling.clear();
+  await w.read(other);
+  await w.windowEnds();
+  assert.deepEqual(w.sent.map((p) => p.body), ["Earlier one?"]);
 });

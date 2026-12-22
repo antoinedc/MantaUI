@@ -3,6 +3,8 @@
 // model call as the tracker's holds (src/server/tracker/settle.mjs) over every question of the card; the settled ones are not shown to the user, the
 // asking session gets one "settled" message in place of their answers (`taskQuestions.settle`) and the others stay on the card. Everything not settled
 // stays open for the user, whatever the reason: no setting, a refused or failed model call, an unreadable answer.
+// Two rules of this path only (a tracker's holds have their own), whatever the model says: only the card's RECOMMENDED option can be settled, so a
+// question without one is the user's; and it is never settled as `wait` ("keep it as it is", "not now"), which no setting covers.
 import { checkQuestions } from "./tracker/settle.mjs";
 
 const RECOMMENDED = /\(\s*recommended\s*\)\s*$/i;
@@ -23,9 +25,11 @@ export function createCapturedSettler({ policy, rulesFor = async () => "", askMo
     try {
       if (!question || question.state !== "open" || !Array.isArray(question.questions)) return { settled: false, why: "not an open question" };
       const card = question.questions;
-      // each question of the card is checked on its own, the others going along as context; one that allows several answers is the user's
-      const checked = card.map((q, index) => ({ q, index })).filter(({ q }) => q.multiple !== true);
-      if (!checked.length) return { settled: false, why: "several answers may be chosen" };
+      // each question of the card is checked on its own, the others going along as context; one that allows several answers, or recommends none, is the user's
+      const single = card.map((q, index) => ({ q, index, options: labels(q) })).filter(({ q }) => q.multiple !== true);
+      if (!single.length) return { settled: false, why: "several answers may be chosen" };
+      const checked = single.map((c) => ({ ...c, recommended: c.options.find((o) => RECOMMENDED.test(o)) })).filter((c) => c.recommended);
+      if (!checked.length) return { settled: false, why: "no answer is recommended" };
       let pol = null;
       try {
         pol = await policy();
@@ -45,18 +49,16 @@ export function createCapturedSettler({ policy, rulesFor = async () => "", askMo
         }
       }
       const decisions = await checkQuestions({
-        questions: checked.map(({ q, index }) => {
-          const options = labels(q);
-          const recommended = options.find((o) => RECOMMENDED.test(o));
+        questions: checked.map(({ q, index, options, recommended }) => {
           const onSameCard = card.filter((_, i) => i !== index).map((o) => ({ question: o.question, options: labels(o) }));
-          return { text: q.question, ...(options.length ? { options } : {}), ...(recommended ? { recommended } : {}), project, item: { title: question.taskName ?? "", why: "", events: [] }, ...(onSameCard.length ? { onSameCard } : {}) };
+          return { text: q.question, options, recommended, project, item: { title: question.taskName ?? "", why: "", events: [] }, ...(onSameCard.length ? { onSameCard } : {}) };
         }),
         policy: pol,
         askModel,
         rules: project && rules !== null ? { [project]: rules } : {},
       });
-      const settled = decisions.flatMap((d, i) => (d.settle ? [{ index: checked[i].index, option: d.option, kind: d.kind, level: d.level, why: d.why ?? "" }] : []));
-      if (!settled.length) return { settled: false, why: decisions[0]?.why };
+      const settled = decisions.flatMap((d, i) => (d.settle && d.kind !== "wait" ? [{ index: checked[i].index, option: d.option, kind: d.kind, level: d.level, why: d.why ?? "" }] : []));
+      if (!settled.length) return { settled: false, why: decisions[0]?.why || "keeping things as they are is yours to choose" };
       const res = await settle(question.id, settled);
       return res?.ok ? { settled: true } : { settled: false, why: res?.error };
     } catch (e) {

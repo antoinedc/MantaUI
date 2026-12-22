@@ -654,6 +654,8 @@ const _pings = createPings({
 
 /** A decision waits for the person (a Needs-you entry, or an ask in a chat). Idempotent per `id`. See `createPings`. */
 export const pingDecision = (decision) => _pings.decision(decision);
+/** A decision still to be pinged now reads differently. */
+export const pingUpdate = (decision) => _pings.update(decision);
 /** That decision is answered, dismissed or settled: it will not ping. */
 export const pingWithdraw = (id) => _pings.withdraw(id);
 /** An artifact for the person was recorded. */

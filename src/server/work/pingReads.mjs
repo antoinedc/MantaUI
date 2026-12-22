@@ -76,7 +76,8 @@ export function decisionEntries(needs) {
   const out = [];
   for (const q of needs.questions ?? []) {
     if (q?.state !== "open") continue;
-    out.push({ id: `question:${q.id}`, project: q.project ?? null, text: first(q.questions?.[0]?.question, q.taskName, "A question is waiting for you."), sessionId: q.parentSessionID || q.sessionID || null, cardKey: `question:${q.id}`, at: num(q.askedAt) });
+    // (`askId`: what is left of a card Manta settled part of is the ask that was first made, not a new one; its Home card is its own)
+    out.push({ id: `question:${q.askId ?? q.id}`, project: q.project ?? null, text: first(q.questions?.[0]?.question, q.taskName, "A question is waiting for you."), sessionId: q.parentSessionID || q.sessionID || null, cardKey: `question:${q.id}`, at: num(q.askedAt) });
   }
   for (const r of needs.reviews ?? []) {
     if (r?.endedBlocked !== true) continue;
@@ -120,13 +121,15 @@ export function seenStore(handle, now = Date.now) {
  *  - an entry with no time (a chat's question) is new when it is not among the ids already seen, once there is a record of what was seen (in memory or kept in `store`); the first ever read
  *    of all only records them. The ids seen are only ever added to (the most recent 500), so a partial read can't make them look new later.
  * A read that fails changes nothing: the point is set by the first read that works.
+ * An entry that keeps its id but opens another card (part of it was settled) is handed to `update`, which changes a ping not sent yet; one for which
+ * `away(id)` is true is off the read only for a moment and is not withdrawn.
  * `poke()` is told when the read may have moved (a hint); it reads once the burst is over.
- * @param {{ read: () => Promise<object>, decision: (d: object) => unknown, withdraw: (id: string) => unknown, placeSession?: (sessionId: string) => Promise<string|null>,
+ * @param {{ read: () => Promise<object>, decision: (d: object) => unknown, withdraw: (id: string) => unknown, update?: (d: object) => unknown, away?: (id: string) => boolean, placeSession?: (sessionId: string) => Promise<string|null>,
  *   projectName?: (slug: string) => Promise<string|null>|string|null, store?: { load: () => { ids: string[], at: number }|null, save: (s: { ids: string[], at: number }) => void },
  *   now?: () => number, bootAt?: number, setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout, debounceMs?: number, warn?: (...a: any[]) => void }} deps
  */
-export function createDecisionWatch({ read, decision, withdraw, placeSession = async () => null, projectName = () => null, store = null, now = Date.now, bootAt = now(), setTimer = setTimeout, clearTimer = clearTimeout, debounceMs = 1500, warn = console.warn }) {
-  let known = null; // ids waiting at the last read; null before the first that worked
+export function createDecisionWatch({ read, decision, withdraw, update = () => {}, away = () => false, placeSession = async () => null, projectName = () => null, store = null, now = Date.now, bootAt = now(), setTimer = setTimeout, clearTimer = clearTimeout, debounceMs = 1500, warn = console.warn }) {
+  let known = null; // id → card key, of what waited at the last read; null before the first that worked
   let seen = undefined; // { ids: Set, at } once loaded (null: nothing seen yet, ever)
   let since; // the point an entry's time is compared with, set by the first read that works
   let timer = null;
@@ -162,11 +165,18 @@ export function createDecisionWatch({ read, decision, withdraw, placeSession = a
     since ??= seen ? seen.at - READ_LAG_MS : bootAt; // (fixed for the life of the process: a read, partial or not, never moves it)
     const isNew = (e) => !(known?.has(e.id) || seen?.ids.has(e.id)) && (e.at != null ? e.at >= since : seen != null);
     const fresh = entries.filter(isNew);
-    if (known) for (const id of known) if (!ids.has(id)) withdraw(id);
+    const waiting = new Map(entries.map((e) => [e.id, e.cardKey]));
+    for (const [id, cardKey] of known ?? []) {
+      if (!ids.has(id)) {
+        if (away(id)) waiting.set(id, cardKey);
+        else withdraw(id);
+      }
+    }
+    for (const e of entries) if (known?.has(e.id) && known.get(e.id) !== e.cardKey) update({ id: e.id, text: e.text, cardKey: e.cardKey });
     // what was seen is recorded BEFORE the (slow) naming below, so a poke that overlaps can't announce the same entry twice
     const kept = [...new Set([...(seen?.ids ?? []), ...ids])].slice(-SEEN_KEEP);
     seen = { ids: new Set(kept), at: t };
-    known = ids;
+    known = waiting;
     try { store?.save({ ids: kept, at: t }); } catch (e) { warn("[pings] couldn't keep what was seen:", e?.message ?? e); }
     for (const e of fresh) {
       const slug = await projectOf(e);
