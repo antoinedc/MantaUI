@@ -63,6 +63,12 @@ test("the foundation handles other modules read (store, registry, budget, scanne
   for (const h of handles) assert.equal(off.engine[h], null, `${h} when it can't start`);
 });
 
+test("registryOpened() also resolves when the registry can't be opened", async () => {
+  const { engine } = await rig({ over: { importSqlite: async () => { throw new Error("no sqlite"); } } });
+  await engine.registryOpened();
+  assert.equal(engine.registry, null);
+});
+
 test("without node:sqlite the subsystem is off and says why; tools answer 503 disabled; briefing is empty; settings still work", async () => {
   const { engine, updates } = await rig({ over: { importSqlite: async () => { throw new Error("no sqlite"); } } });
   const s = await engine.start();
