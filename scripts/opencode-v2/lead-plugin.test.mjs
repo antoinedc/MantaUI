@@ -6,7 +6,7 @@
 //   - routine tools: the optional / nullable `agent`.
 // Pure — no network, no opencode binary.
 
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./manta-plugin-kit.mjs";
 import { serveJson } from "./serve-json.mjs";
@@ -396,7 +396,7 @@ describe("the per-reply note rides on the message being answered, never in the s
     const [a1] = await a.reply("one");
     const [b1] = await b.reply("one");
     state.topic = "";
-    lead.onEvent({ type: "session.compacted", data: { sessionID: "ses_ca" } });
+    lead.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_ca" } });
     const afterCompaction = req("ses_ca", a.raw);
     await lead.onContext(afterCompaction);
     assert.equal(noteOn(afterCompaction, 0), null, "the compacted history carries none of the old notes");
@@ -534,7 +534,7 @@ describe("R3: the blocks are decided once per reply", () => {
     let up = true;
     const { srv, lead } = leadWith(all({ "GET /api/agents/lead-brief": () => (up ? { body: { text: LEAD } } : { status: 503, body: {} }) }));
     assert.deepEqual(await run(lead, evr("ses_s", 1)), [IDENTITY.text, LEAD]);
-    lead.onEvent({ type: "session.compacted", data: { sessionID: "ses_s" } });
+    lead.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_s" } });
     up = false;
     const a = await run(lead, evr("ses_s", 2));
     const b = await run(lead, evr("ses_s", 2, 1));
@@ -710,7 +710,7 @@ describe("R3: the blocks are decided once per reply", () => {
     let up = true;
     const { srv, lead } = leadWith(all({ "GET /api/agents/lead-brief": () => (up ? { body: { text: LEAD } } : { status: 503, body: {} }) }));
     await run(lead, evr("ses_u", 1));
-    lead.onEvent({ type: "session.compacted", data: { sessionID: "ses_u" } });
+    lead.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_u" } });
     up = false;
     assert.deepEqual(await run(lead, evr("ses_u", 2)), [IDENTITY.text, LEAD]);
     assert.equal(asks(srv, "/api/agents/lead-brief"), 2, "one failed ask, no retry: the last text is reused");
@@ -856,7 +856,7 @@ describe("lead brief: fetch, cache, fail open", () => {
     assert.equal(texts(b.system).at(-1), LEAD);
   });
 
-  test("session.compacted and session.deleted forget the session; other events and other sessions do not", async () => {
+  test("session.compaction.ended and session.deleted forget the session; other events and other sessions do not", async () => {
     let text = LEAD;
     const { srv, lead } = leadWith({ "GET /api/agents/lead-brief": () => ({ body: { text } }) });
     await lead.onContext(ev("ses_a"));
@@ -866,7 +866,7 @@ describe("lead brief: fetch, cache, fail open", () => {
     await lead.onContext(ev("ses_a"));
     assert.equal(srv.calls.length, 2, "a failed compaction forgets nothing");
     text = "NEW ROSTER";
-    lead.onEvent({ type: "session.compacted", data: { sessionID: "ses_a" } });
+    lead.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_a" } });
     const a = ev("ses_a");
     await lead.onContext(a);
     assert.equal(texts(a.system).at(-1), "NEW ROSTER", "refetched after the compaction");
@@ -889,7 +889,7 @@ describe("lead brief: fetch, cache, fail open", () => {
     });
     const e = ev("ses_a");
     const pending = lead.onContext(e);
-    lead.onEvent({ type: "session.compacted", data: { sessionID: "ses_a" } });
+    lead.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_a" } });
     await pending;
     assert.equal(texts(e.system).at(-1), "v1");
     const next = ev("ses_a");
@@ -910,6 +910,10 @@ describe("lead brief: fetch, cache, fail open", () => {
 });
 
 describe("plugin entry: one composed context hook", () => {
+  // the add-on keeps its per-chat memory once per process: each test here is a fresh opencode process
+  beforeEach(() => {
+    for (const name of ["manta.lead-memory", "manta.briefing-memory", "manta.tool-scope-memory"]) delete globalThis[Symbol.for(name)];
+  });
   const routes = (over = {}) => ({
     "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }),
     "GET /api/knowledge/briefing": () => ({ body: { text: KNOWLEDGE, token: "tok1" } }),
@@ -978,7 +982,7 @@ describe("plugin entry: one composed context hook", () => {
     let text = LEAD;
     const srv = fakeServer(routes({ "GET /api/agents/lead-brief": () => ({ body: { text } }) }));
     globalThis.fetch = srv.fetchFn;
-    const ctx = pluginCtx([{ type: "session.compacted", data: { sessionID: "ses_other" } }]);
+    const ctx = pluginCtx([{ type: "session.compaction.ended", data: { sessionID: "ses_other" } }]);
     await pluginDef.setup(ctx);
     await sleep(20);
     const e = ev("ses_a");

@@ -120,10 +120,12 @@ export default Plugin.define({
         const lead = createDefaultLead();
         const codeMode = createDefaultCodeMode(codeModeTrial);
         const retiredGuard = createDefaultRetiredGuard();
-        let briefing: { onContext(event: any): Promise<void> } | null = null;
+        let briefing: { onContext(event: any): Promise<void>; settled(sessionID: unknown): Promise<void> } | null = null;
         await ctx.session.hook("context", async (event: any) => {
           // First, and not caught: a handed-off chat woken by a late result ends here, before anything is asked or added (lib/retiredGuard.ts).
           await retiredGuard.onContext(event);
+          // a compaction that just ended is heard before anything is decided, so a reply never changes instructions between two of its requests
+          await briefing?.settled(event?.sessionID);
           const [, answered] = await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => false)]);
           codeMode.onContext(event, { answered: answered === true }); // after the scoping: it needs to know whether the box answered
           await briefing?.onContext(event).catch(() => {});

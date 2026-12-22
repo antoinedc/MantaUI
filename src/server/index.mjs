@@ -104,7 +104,8 @@ import { startStatusPoller } from "./status.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
 import { createPendingAsks } from "./pendingAsks.mjs";
 import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
-import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting } from "./ocSource.mjs";
+import { createLocationUnloader, PASS_MS, UNLOAD_SOURCE } from "./locationUnload.mjs";
+import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting, currentOcSourceLabel } from "./ocSource.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -2869,6 +2870,28 @@ const stopPoolGauge = startGaugeSampler({
 });
 void stopPoolGauge;
 void stopLatencyReporter;
+
+// opencode keeps every folder it touched loaded for an hour and visits all of them on each event: unload the ones nothing uses (locationUnload.mjs).
+const locationUnloader = createLocationUnloader({
+  listLocations: () => oc.listLoadedLocations(),
+  unload: (ref) => oc.unloadLocation(ref),
+  defaultDirectory: () => oc.defaultLocationDirectory(),
+  listActiveSessionIds: () => oc.listActiveSessionIds({ strict: true }),
+  sessionFolder: async (sid) => {
+    const read = await oc.readSession(sid);
+    if (read.state === "unknown") throw new Error(`couldn't read session ${sid}`);
+    return read.state === "found" ? read.session.directory : null;
+  },
+  hasRunning: (ref) => oc.hasRunningProcess(ref),
+  hasPendingAsk: (ref) => oc.hasPendingAsk(ref),
+  sessionDirectory: (sid) => oc.cachedSessionDirectory(sid),
+  counts: latency,
+});
+// the unloader's own checks name the folders they read: those are not use
+oc.setOcFolderUseObserver((request) => {
+  if (currentOcSourceLabel() !== UNLOAD_SOURCE) return locationUnloader.noteRequest(request);
+});
+startPoller(() => locationUnloader.pass(), { intervalMs: PASS_MS, label: UNLOAD_SOURCE, immediate: false, skip: backoffWhileOcQueued(UNLOAD_SOURCE) });
 const cpuProfileDir = resolveProfileDir(process.env, await local.configGet());
 const stopBlockProfiler = startBlockProfiler({ dir: cpuProfileDir }); // also the on-demand capture: POST /api/diagnostics/cpu-profile
 
@@ -3019,7 +3042,9 @@ const topicInChat = (sessionId, topicId) => (topicsLeadRef.current ? topicsLeadR
 const pendingAsks = createPendingAsks({
   listQuestions: (sid, o) => oc.listQuestions(sid, o),
   listPermissions: (sid, o) => oc.listPermissions(sid, o),
-  sessionIds: async () => [...new Set([...Object.values(await agentsEngine.chats()), ...(await oc.listActiveSessionIds())])],
+  // Only sessions with a turn running (and those an ask is already held for): a pending question or approval holds its turn, so an idle one
+  // has none to read, and reading it would load its folder again every minute (locationUnload.mjs).
+  sessionIds: () => oc.listActiveSessionIds(),
   log: console,
 });
 const agentsEngine = createAgentsEngine({
@@ -4274,6 +4299,7 @@ foreignResume.start();
 // (every opencode request an event causes is counted under "event-pump" in `[latency] oc-req`, ocSource.mjs)
 const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump", () => {
   pendingAsks.observe(raw);
+  locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
