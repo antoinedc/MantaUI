@@ -86,6 +86,33 @@ export function runningCommandsOf(shells, sessionId) {
   return out;
 }
 
+/**
+ * The shell calls of a session's history that have no normal end: what a stop of OpenCode killed. A foreground call still "running", or ended
+ * `aborted`; a background call with no result (a result ended by a signal is not a normal end). A call that never ran is not listed.
+ * @param {object[]} assistant the session's raw assistant records
+ * @param {object[]} results its raw synthetic records and pending inbox items (where a background command's result waits)
+ * @returns {{ id: string, command: string }[]}
+ */
+export function cutShellCallsOf(assistant, results) {
+  const ended = new Set();
+  for (const r of Array.isArray(results) ? results : []) {
+    const m = r?.metadata ?? r?.payload?.metadata;
+    if (m?.source === "shell" && m.shellID && !m.signal) ended.add(m.shellID);
+  }
+  const cut = [];
+  for (const record of Array.isArray(assistant) ? assistant : []) {
+    for (const b of Array.isArray(record?.content) ? record.content : []) {
+      if (b?.type !== "tool" || b.name !== "shell") continue;
+      const st = b.state ?? {};
+      const interrupted = st.status === "running" || (st.status === "error" && st.error?.type === "aborted" && !!b.time?.ran);
+      // moved to the background (asked for, or by OpenCode): the call "completed" while the command went on
+      const backgrounded = st.status === "completed" && st.metadata?.status === "running";
+      if (interrupted || (backgrounded && !ended.has(st.metadata?.shellID))) cut.push({ id: b.id, command: String(st.input?.command ?? "") });
+    }
+  }
+  return cut;
+}
+
 const minutesText = (ms) => {
   const min = Math.floor(Math.max(0, ms) / 60_000);
   if (min < 1) return "under a minute";

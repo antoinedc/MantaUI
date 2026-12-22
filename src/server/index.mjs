@@ -3623,6 +3623,8 @@ const handedActions = createBoxHandedActions({
   delivery: requestDeliveryRegistration,
   touch: (projects) => workVersions.touch(projects),
 });
+// a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
+delegateEngine.setAutoResume((job, { cut }) => handedActions.resumeAfterRestart(job.id, cut));
 // the verdicts Resume is offered on are made here, off every screen read (the feed never reads the job store, opencode or the disk: spec work-modes-backend A9.3)
 startPoller(() => handedActions.refresh(), { intervalMs: 30_000, label: "handed-actions" });
 const workFeed = createBoxWorkFeed({

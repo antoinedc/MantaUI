@@ -39,10 +39,9 @@ test("Resume continues the failed job: a new round in the SAME session, branch a
   assert.equal(round.requestedBy, "manta", "its result comes back to the chat that handed it over");
 });
 
-test("Resume is refused, and nothing is sent, when the job's session or worktree is gone or the run never started", async () => {
+test("Resume is refused, and nothing is sent, when the job's session is gone or moved, or the run never started", async () => {
   for (const [name, change, sentence] of [
     ["session gone", (w) => w.sessions.delete(CHILD), /session is gone/],
-    ["worktree gone", (w) => w.folders.clear(), /working folder is gone/],
     ["session moved to another folder", (w) => { w.sessions.get(CHILD).directory = "/somewhere/else"; }, /session now works in another folder/],
   ]) {
     const w = world();
@@ -54,6 +53,13 @@ test("Resume is refused, and nothing is sent, when the job's session or worktree
   const never = world({ launchState: "never_started", endReason: "never-started", submittedAt: null });
   await assert.rejects(actionsOf(never).resume("fail0001"), /never started/);
   assert.equal(never.calls.send.length, 0);
+});
+
+test("a worktree that is gone is not a refusal: Resume starts the round, which puts the folder back", async () => {
+  const w = world();
+  w.folders.clear();
+  assert.deepEqual(await actionsOf(w).resume("fail0001"), { queued: false });
+  assert.equal(w.calls.send.length, 1);
 });
 
 test("a round already started is not started twice: the second Resume finds the task superseded and sends nothing more", async () => {
