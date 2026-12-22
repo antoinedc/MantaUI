@@ -3,9 +3,9 @@
 // the delegate; nothing live.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, realpath, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, rename, rm, realpath, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createAgentsEngine } from "./agents.mjs";
 import { createRequestStore } from "./requests/store.mjs";
@@ -48,7 +48,7 @@ async function fixture({ userTurns = [] } = {}) {
   await symlink(folders.ronda, folders.rondaLink);
 
   let doc = emptyRegistry();
-  const resolver = createIdentityResolver({ git: execGitRunner(), home, isBoxFolder: (d) => d.startsWith(join(home, ".manta")) });
+  const resolver = createIdentityResolver({ git: execGitRunner(), cacheMs: 0, home, isBoxFolder: (d) => d.startsWith(join(home, ".manta")) });
   const registry = createProjectRegistry({ resolver, load: async () => doc, save: async (d) => { doc = d; } });
   const RONDA_ID = (await registry.identify(folders.ronda)).slug;
   const MANTAUI_ID = (await registry.identify(folders.mantaui)).slug;
@@ -350,6 +350,95 @@ test("a task is held to the project on its job record, whatever its folder", () 
     f.world.records.push({ id: "job_t", childSessionID: task, status: "done", project: { slug: f.RONDA_ID, name: "ronda" } });
     assert.equal(await routine(f, { sessionID: task, id: "aaaaaaaa" }), refusedFor(f, "changed"));
     assert.equal(await routine(f, { sessionID: task, id: "bbbbbbbb" }), null);
+  }));
+
+// ---- the folder moved, not the chat --------------------------------------------------------------------------------------------
+
+/** A project with no git remote (a repository, or a plain folder): its identity IS its folder's real path. */
+async function localProject(f, name, { git: isRepo }) {
+  const folder = join(f.base, "work", name);
+  await mkdir(folder, { recursive: true });
+  if (isRepo) {
+    git(folder, "init", "-q", "-b", "main");
+    git(folder, "commit", "-q", "--allow-empty", "-m", "first");
+  }
+  return realpath(folder);
+}
+/** To another disk, with a link left where it was: the same folder by every path that led to it, and a new identity. */
+async function moveToAnotherDisk(f, folder) {
+  const to = join(f.base, "disk2", basename(folder));
+  await mkdir(join(f.base, "disk2"), { recursive: true });
+  await rename(folder, to);
+  await symlink(to, folder);
+  return to;
+}
+const works = async (f, sessionID, folder) => [await f.engine.delegateScopeRefusal(sessionID), await routine(f, { sessionID, directory: folder })];
+const ran = (f, sessionID) => f.sessionMap.observeOrigin({ type: "session.execution.started", data: { sessionID } });
+
+for (const [what, isRepo] of [["a repository without a remote", true], ["a plain folder", false]]) {
+  test(`${what} moved to another disk with a link left behind: its chats and their successors keep working; a real move stays refused`, () =>
+    withFixture(async (f) => {
+      const folder = await localProject(f, "handbook", { git: isRepo });
+      const chat = chatIn(f, "ses_local", folder);
+      await ran(f, chat);
+      assert.deepEqual(await works(f, chat, folder), [null, null]);
+      const to = await moveToAnotherDisk(f, folder);
+      assert.deepEqual(await works(f, chat, folder), [null, null]);
+      assert.equal(await routine(f, { sessionID: chat, directory: f.folders.mantaui }), scopeRefusal("handbook", "mantaui", "changed"));
+      // the chat that replaces it, in the old spelling of the folder or the new one
+      for (const [i, directory] of [folder, to].entries()) {
+        const next = chatIn(f, `ses_local_next${i}`, directory);
+        await f.sessionMap.inheritOrigin(chat, next, folder);
+        assert.deepEqual(await works(f, next, directory), [null, null], directory);
+      }
+      f.world.sessions[chat] = { id: chat, directory: f.folders.mantaui }; // session_move
+      assert.deepEqual(await works(f, chat, folder), [movedRefusal("handbook"), movedRefusal("handbook")]);
+    }));
+}
+
+test("a chat that started in a worktree since removed works on its moved project from the project's own folder", () =>
+  withFixture(async (f) => {
+    const folder = await localProject(f, "handbook", { git: true });
+    const worktree = join(f.base, "work", "handbook-wt");
+    git(folder, "worktree", "add", "-q", "-b", "wt", worktree);
+    const chat = chatIn(f, "ses_wt", worktree);
+    await ran(f, chat);
+    git(folder, "worktree", "remove", worktree);
+    await moveToAnotherDisk(f, folder);
+    f.world.sessions[chat] = { id: chat, directory: folder };
+    assert.deepEqual(await works(f, chat, folder), [null, null]);
+  }));
+
+// ---- records from before a folder without git was a project (#1842) ------------------------------------------------------------
+
+/** The session map's row of that time: "no project", whatever folder the chat was in. */
+async function oldNoProjectRecord(f, sessionID, directory) {
+  const box = (await f.registry.identify(f.home)).slug;
+  f.state.db.prepare("INSERT INTO session_project (session_id, slug, canonical_id, directory, source, captured, pinned_at) VALUES (?, ?, 'box', ?, 'backfill', 1, 0)").run(sessionID, box, directory);
+  return chatIn(f, sessionID, directory);
+}
+
+test("an old \"no project\" record of a plain folder gives that folder only, to the chat and to its successor", () =>
+  withFixture(async (f) => {
+    const folder = await localProject(f, "handbook", { git: false });
+    const chat = await oldNoProjectRecord(f, "ses_old", folder);
+    const next = chatIn(f, "ses_old_next", folder);
+    await f.sessionMap.inheritOrigin(chat, next, folder);
+    for (const sessionID of [chat, next]) {
+      assert.equal(await routine(f, { sessionID, directory: f.folders.mantaui }), scopeRefusal("handbook", "mantaui", "changed"), sessionID);
+      assert.deepEqual(await forge(f, sessionID, "github.com/acme/mantaui"), { status: 403, body: { error: scopeRefusal("handbook", "mantaui", "saved") }, written: 0 }, sessionID);
+      assert.deepEqual(await works(f, sessionID, folder), [null, null], sessionID);
+    }
+  }));
+
+test("an old \"no project\" record of the home folder or one of Manta's own keeps full reach", () =>
+  withFixture(async (f) => {
+    const mantas = join(f.home, ".manta", "notes");
+    await mkdir(mantas, { recursive: true });
+    for (const [i, folder] of [f.home, mantas].entries()) {
+      const chat = await oldNoProjectRecord(f, `ses_box${i}`, folder);
+      assert.equal(await routine(f, { sessionID: chat, directory: f.folders.mantaui }), null, folder);
+    }
   }));
 
 // ---- forge rules (a saved rule starts tasks in its repository) -------------------------------------------------------------------

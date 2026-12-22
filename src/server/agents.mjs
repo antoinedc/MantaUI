@@ -2760,6 +2760,20 @@ export function createAgentsEngine({
       return memoryOrigins.get(sessionID);
     });
 
+  /**
+   * Is `project` what the chat's own folder leads to today? A project with no remote IS its folder's real path, so one moved to another
+   * disk (a link left behind) counts as a new project while the chat stayed put. Asked of the folder it started in and, for such a
+   * project, of the folders recorded for it (a chat whose starting worktree is gone).
+   */
+  async function ownFolderLeadsTo(origin, project) {
+    const record = origin.slug ? await registry?.get?.(origin.slug) : null;
+    const folders = [origin.directory, ...(record?.canonicalId?.startsWith("path:") ? record.paths : [])];
+    for (const folder of folders) {
+      if ((await folderScope(folder)).project === project) return true;
+    }
+    return false;
+  }
+
   async function foundSession(sessionID) {
     const rs = await oc.readSession(sessionID);
     return rs?.state === "found" ? rs.session : null;
@@ -2786,13 +2800,18 @@ export function createAgentsEngine({
       if (recorded) return recordedScope(recorded); // a record that names none: the folder rule below
       const origin = await originOf(ownerID, owner.directory);
       if (!origin?.directory) return UNREADABLE_SCOPE;
-      // Manta's own folders and the home folder: full reach, wherever the conversation went since
-      const startedIn = isMantaFolder(origin.directory) || origin.canonicalId === BOX_ID ? FULL_SCOPE : null;
-      const started = startedIn ?? (origin.slug ? await recordedScope(origin.slug) : await folderScope(origin.directory));
+      // Manta's own folders: full reach, wherever the conversation went since. A "no project" record (home, or a folder without git before
+      // those were projects) says nothing by itself: what the folder is today decides.
+      const started = isMantaFolder(origin.directory)
+        ? FULL_SCOPE
+        : origin.slug && origin.canonicalId !== BOX_ID
+          ? await recordedScope(origin.slug)
+          : await folderScope(origin.directory);
       if (started.kind !== "project") return started;
       const current = await folderScope(session.directory);
       if (current.kind === "unreadable") return current;
       if (current.project === started.project) return started;
+      if (current.kind === "project" && (await ownFolderLeadsTo(origin, current.project))) return current;
       return { kind: "unreadable", error: movedRefusal(started.name) };
     } catch (e) {
       log.warn?.(`[agents] couldn't tell the project of session ${sessionID}: ${e?.message ?? e}`);
@@ -3779,6 +3798,9 @@ export function createAgentsEngine({
     const again = await ownChat(b.sessionID);
     if (again.error) return refuse(again.error);
     if (again.slug !== bound.slug) return refuse(OWN_CHAT_ONLY);
+    // a project's chat moved into the agent's home runs "in" it, and is still not the agent's own conversation: it started elsewhere
+    const scope = await projectScope(b.sessionID);
+    if (scope.kind !== "all") return refuse(scope.error ?? OWN_CHAT_ONLY);
     return chatLaunch(b, bound, refuse);
   }
 
