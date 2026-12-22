@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createAgentsEngine } from "./agents.mjs";
+import { createRequestStore } from "./requests/store.mjs";
+import { createTrackerEngine } from "./tracker/engine.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
 import { scopeRefusal, SCOPE_UNREADABLE, routineToolRefusal } from "./projectScope.mjs";
@@ -244,3 +246,34 @@ test("a project's task and routine run are held to their project too", () =>
     const task = chatIn(f, "ses_task", f.folders.rondaWorktree);
     for (const sessionID of [run, task]) assert.equal(await routine(f, { sessionID, id: "aaaaaaaa" }), refusedFor(f, "changed"), sessionID);
   }));
+
+// ---- the tracker, from the live tool call to the store -------------------------------------------------------------------------
+
+test("tracker_file into another project is refused from a chat, a task and a routine run; Manta's own conversation files and moves", () =>
+  withFixture(async (f) => {
+    const store = createRequestStore({ path: join(f.base, "tracker.sqlite") });
+    const tracker = createTrackerEngine({
+      requestStore: store, setup: async () => ({ labels: [], rules: [] }), capabilities: async () => [], hasSeat: async () => false, autoKick: false,
+      ensureTrackerSession: async () => "ses_tracker", launch: async () => ({ ok: false }), jobById: async () => null, ask: async () => ({ ok: false }),
+      setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn: () => {} }, projectChoices: f.engine.trackerHost.projectChoices,
+    });
+    try {
+      f.world.sessions.ses_task = { id: "ses_task", parentID: RONDA, directory: join(f.base, "gone-worktree") };
+      f.world.records.push({ id: "job_t", childSessionID: "ses_task", status: "running", agent: "agent-dev", project: { slug: f.RONDA_ID, name: "ronda" } });
+      f.world.sessions.ses_run = { id: "ses_run", directory: f.folders.ronda, metadata: { manta: { internal: true, routineId: "r1", runId: "u1" } } };
+      const file = async (sessionID, args) => tracker.file((await f.engine.trackerHost.caller("file", call(f, "tracker_file", args, sessionID, { parentID: "msg_typed" }))).caller, args);
+      const args = { title: "The send button does nothing", why: "seen while working", project: f.MANTAUI_ID };
+      for (const sessionID of [RONDA, "ses_task", "ses_run"]) {
+        await assert.rejects(file(sessionID, args), { code: "NOT_ALLOWED", message: refusedFor(f, "filed") }, sessionID);
+      }
+      assert.equal((await file("ses_task", { ...args, project: undefined })).item.project, f.RONDA_ID, "a task files in its own project");
+      const filed = await file(LEAD, args);
+      assert.equal(filed.item.project, f.MANTAUI_ID);
+      const move = { item: filed.item.id, project: f.RONDA_ID };
+      const caller = (await f.engine.trackerHost.caller("set", call(f, "tracker_set", move, LEAD, { parentID: "msg_typed" }))).caller;
+      assert.equal((await tracker.set(caller, move)).item.project, f.RONDA_ID, "and moves between projects");
+    } finally {
+      tracker.stop();
+      store.close();
+    }
+  }, { userTurns: ["msg_typed"] }));
