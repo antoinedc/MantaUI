@@ -572,6 +572,38 @@ test("BET-1360: self-heal — a build that finishes after the budget still popul
   assert.equal(healed.supported, true, "a slow build that settles after the budget is not sticky");
 });
 
+test("a rebuild past the budget answers with the last good summary, then the new one once it finishes", async () => {
+  _resetSummaryMemo();
+  let t = 1_000_000;
+  const slow = deferred();
+  let builds = 0;
+  const summary = createOptimizerSummary({
+    getDb: async () => ({}),
+    fetchRows: async () => {
+      builds += 1;
+      if (builds === 2) await slow.promise;
+      return [];
+    },
+    now: () => t,
+  });
+  const good = await summary();
+  assert.equal(good.supported, true);
+
+  t += TTL_MS + 1; // expired → rebuild, which hangs
+  const rebuildStart = t;
+  const starter = summary();
+  t = rebuildStart + BUILD_BUDGET_MS - 5; // a caller joining just before the budget runs out
+  assert.equal(await withTimeout(summary(), 2000), good, "the budget running out while waiting");
+  t = rebuildStart + BUILD_BUDGET_MS + 1;
+  assert.equal(await withTimeout(summary(), 2000), good, "asked after the budget already ran out");
+  assert.equal(builds, 2, "no second rebuild while one is in flight");
+
+  slow.resolve();
+  const fresh = await withTimeout(starter, BUILD_BUDGET_MS + 2000);
+  assert.notEqual(fresh, good);
+  assert.equal(await summary(), fresh);
+});
+
 test("BET-1360: no cross-clearing — a stale build never clears a newer in-flight slot", async () => {
   _resetSummaryMemo();
   let t = 1_000_000;
