@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.mantaui.worker.plist — LaunchAgent (per-user) for the Manta worker daemon
+  (v3 plan, U13). macOS equivalent of scripts/systemd/manta-worker.service.
+
+  Independent of com.mantaui.server: it names no dependency on it and has its own
+  KeepAlive, so a coordinator restart or update leaves the worker and its agents
+  running. KeepAlive/SuccessfulExit=false restarts it after a non-zero exit only.
+
+  Agent environment parity (plan §13.3): the EnvironmentVariables dict (PATH
+  included) comes from the CAPTURED environment of today's opencode LaunchAgent
+  (scripts/install/captured-env.schema.json), rendered by
+  scripts/install/render-worker-unit.mjs — never from a default list in this file.
+  launchd has no private /tmp and no memory limits, so a capture that asks for
+  either is refused at render time. The plist carries whatever the captured
+  variables hold (passwords included) and is written 0600.
+
+  Written by scripts/install.sh only with --with-worker; the double-at placeholders (NAME between @ pairs) are
+  substituted by the renderer.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.mantaui.worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@@NODE_BIN@@</string>
+    <string>@@MANTA_HOME@@/src/cli/manta.mjs</string>
+    <string>worker</string>
+    <string>run</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@@MANTA_HOME@@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+@@CAPTURED_ENVIRONMENT@@
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>@@AUTH_DIR@@/worker.log</string>
+  <key>StandardErrorPath</key>
+  <string>@@AUTH_DIR@@/worker.log</string>
+</dict>
+</plist>
