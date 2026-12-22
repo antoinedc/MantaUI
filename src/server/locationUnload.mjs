@@ -7,7 +7,7 @@
 // read that fails means "keep":
 //   - no session in it has a turn in flight (read again right before each unload);
 //   - no command and no terminal is running in it, and no question or approval is pending in it;
-//   - no event from it and no request of ours naming it for 10 minutes;
+//   - no event from it (opencode's own model-list announcements apart) and no request of ours naming it for 10 minutes;
 //   - it is not the server's default folder.
 // A folder that comes back within 10 minutes of our unload is left to opencode's own timer for an hour: we don't fight whoever reads it.
 //
@@ -24,6 +24,11 @@ export const UNLOAD_SOURCE = "location-unload";
 
 // The status codes that mean "this route is not there, or not for us": retrying would fail the same way.
 const REFUSED = new Set([400, 401, 403, 404, 405, 501]);
+
+// Events that say nothing about the folder. opencode refreshes its model list every 5 minutes and, when it changed, announces it in EVERY
+// loaded folder: counted as use, no folder is ever quiet for 10 minutes and nothing is ever unloaded (seen on manta-server with 2.0.30).
+// `location.shutdown` is our own unload, or opencode's timer.
+const NOT_USE = new Set(["provider.updated", "model.updated", "location.shutdown"]);
 
 const keyOf = (ref) => `${ref.directory}\0${ref.workspaceID ?? ""}`;
 const messageOf = (e) => (e instanceof Error ? e.message : String(e));
@@ -202,7 +207,7 @@ export function createLocationUnloader({
     pass,
     /** A raw event of opencode's stream. */
     noteEvent(raw) {
-      if (raw?.type === "location.shutdown") return; // our own unload, or opencode's timer
+      if (NOT_USE.has(raw?.type)) return;
       const directory = raw?.location?.directory ?? raw?.data?.location?.directory;
       if (directory) return used(directory);
       // some session events (execution start and end) carry no location

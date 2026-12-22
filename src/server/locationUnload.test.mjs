@@ -160,6 +160,17 @@ test("events and requests restart the 10 minutes; a session's events without a f
   assert.deepEqual(b.unloads.sort(), ["/w/event", "/w/quiet", "/w/request", "/w/ses"]);
 });
 
+test("opencode's model-list announcements, sent to every loaded folder every few minutes, don't count as use", async () => {
+  const b = box({ folders: ["/w/a"] });
+  await b.pass();
+  for (let minute = 1; minute <= 10; minute++) {
+    b.t += PASS_MS;
+    if (minute % 5 === 0 || minute === 9) for (const type of ["provider.updated", "model.updated"]) b.unloader.noteEvent({ type, location: { directory: "/w/a" } });
+    await b.pass();
+  }
+  assert.deepEqual(b.unloads, ["/w/a"]);
+});
+
 test("a folder loaded again within 10 minutes of our unload is left alone for an hour, and logged with its name", async () => {
   const b = box({ folders: ["/w/a"] });
   await b.quietFor(IDLE_MS);
