@@ -656,14 +656,20 @@ test("a yes for merging into one branch never merges into another, and the next 
   assert.equal(w.merged.length, 0);
 });
 
+/** A wait for a merge into feature-1, whose pull request is then retargeted to main with its checks passed. */
+async function retargetedWait(level) {
+  const w = world({ level });
+  w.pr.baseRef = "feature-1";
+  w.required = [{ name: "ci", state: "pending" }];
+  await w.call({ whenChecksPass: true });
+  w.pr.baseRef = "main";
+  w.required = [{ name: "ci", state: "passed" }];
+  return w;
+}
+
 test("a changed target branch ends a wait, on Auto and on Tell me", async () => {
   for (const level of ["auto", "tell"]) {
-    const w = world({ level });
-    w.pr.baseRef = "feature-1";
-    w.required = [{ name: "ci", state: "pending" }];
-    await w.call({ whenChecksPass: true });
-    w.pr.baseRef = "main";
-    w.required = [{ name: "ci", state: "passed" }];
+    const w = await retargetedWait(level);
     await w.tick();
     assert.equal(w.merged.length, 0, level);
     assert.match(w.posts[0].text, /target branch changed from feature-1 to main/);
@@ -672,12 +678,7 @@ test("a changed target branch ends a wait, on Auto and on Tell me", async () => 
 
 test("asked again after the target branch changed: refused, the card is taken down and the other chat is told", async () => {
   for (const level of ["ask", "auto"]) {
-    const w = world({ level });
-    w.pr.baseRef = "feature-1";
-    w.required = [{ name: "ci", state: "pending" }];
-    await w.call({ whenChecksPass: true });
-    w.pr.baseRef = "main";
-    w.required = [{ name: "ci", state: "passed" }];
+    const w = await retargetedWait(level);
     const r = await w.call({ sessionID: "ses_second" });
     assert.equal(r.ok, false, level);
     assert.match(r.message, /target branch changed from feature-1 to main/);
