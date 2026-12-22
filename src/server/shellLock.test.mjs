@@ -20,6 +20,7 @@ let unusable = null; // the launcher built on a kernel that can't apply the lock
 let why = "";
 before(async () => {
   build = await mkdtemp(join(tmpdir(), "shell-lock-build-"));
+  if (process.platform !== "linux") return void (why = "Landlock is Linux only");
   const out = join(build, "shell-lock");
   const cc = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-Werror", "-o", out, SOURCE], { encoding: "utf8" });
   if (cc.error) why = "no C compiler";
