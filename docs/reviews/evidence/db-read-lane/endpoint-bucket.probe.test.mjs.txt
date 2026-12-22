@@ -1,0 +1,27 @@
+// Probe: two endpoint summaries asked for either side of a quarter-hour mark start two full history scans, which hold both db workers.
+import test from "node:test";
+import { EventEmitter } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { endpointSummary, ROUTING_LEDGER_WINDOW_MS } from "./modelLedger.mjs";
+import { _setWorkerFactory, _stats, runDbTask } from "./dbOffload.mjs";
+import { _resetDbHandle } from "./opencodeDb.mjs";
+test("bucket", async () => {
+  const path = join(mkdtempSync("/tmp/opencode/bk-"), "o.db"); const db = new DatabaseSync(path);
+  db.exec("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, time_created INTEGER, time_updated INTEGER); CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)"); db.close();
+  process.env.MANTA_OPENCODE_DB = path; _resetDbHandle();
+  const keep = setInterval(() => {}, 50); // the module unrefs its timers
+  const started = [];
+  _setWorkerFactory(() => { const w = new EventEmitter(); w.postMessage = (m) => started.push(m.task); w.ref = w.unref = () => {}; w.terminate = async () => {}; return w; });
+  const before = Date.parse("2026-12-22T08:44:50Z") - ROUTING_LEDGER_WINDOW_MS, after = Date.parse("2026-12-22T08:45:05Z") - ROUTING_LEDGER_WINDOW_MS;
+  await endpointSummary({ sinceMs: before, callerWaitMs: 20 });
+  await endpointSummary({ sinceMs: before + 5000, callerWaitMs: 20 });
+  console.log("two asks inside one quarter hour:", started, _stats());
+  await endpointSummary({ sinceMs: after, callerWaitMs: 20 });
+  runDbTask("sessionsById", { ids: ["a"] }, { timeoutMs: 5000 }).catch(() => {});
+  await new Promise((r) => setTimeout(r, 200));
+  console.log("one more ask 15 s later, past the mark, then a user's read:", started, _stats());
+  clearInterval(keep);
+  _setWorkerFactory(null);
+});
