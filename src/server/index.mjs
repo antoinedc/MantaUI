@@ -3023,8 +3023,8 @@ const pendingAsks = createPendingAsks({
   log: console,
 });
 const agentsEngine = createAgentsEngine({
-  chatOrigin: (sessionID, directory) => knowledgeEngine.chatOrigin(sessionID, directory), // a chat's project is the one it started in
   handoffClusters,
+  chatOrigin: (sessionID, directory) => knowledgeEngine.chatOrigin(sessionID, directory), // a chat's project is the one it started in
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerHasItem: ({ item, project }) => !!trackerEngine.workSeam.itemNamed(project, item), // a launch that names an item must name one of its project (the engine is built further down)
