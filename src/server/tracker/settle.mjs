@@ -9,7 +9,7 @@
 //   5 no regression         table (`act.regression`)             6 the project allows it          the model reads the project's written rules (outside actions only)
 //   7 a clear answer exists table (recommended / unique / wait)  8 not a routing choice           table (`reason`)
 //   9 not answered recently the caller's check (the tracker's re-ask guard), passed in as `answeredBefore`
-// Two more vetoes: work in another project (`otherProject`, from the asker or the model) is never approved here; and a question that shares its card
+// Two more vetoes: work in another project (`otherProject`, from the asker or the model) is never settled here; and a question that shares its card
 // with others (`onSameCard`) is settled only when the model says its answer doesn't depend on any of them.
 // Anything unclear is the user's: every refusal, failure or invalid model answer returns `settle: false`.
 
