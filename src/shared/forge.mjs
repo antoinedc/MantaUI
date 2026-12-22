@@ -255,10 +255,9 @@ const STATE_BY_KIND = Object.freeze({
  *   - GitLab reports `state: "opened"`, not `"open"`, and also emits
  *     `"locked"`.
  *
- * Order is: a merged PR wins over everything; a draft PR wins over the
- * open/closed classification; then the per-forge `state` table maps the rest.
- * Graceful handling: merged is checked before draft so a merged-but-shown-as-
- * draft PR is still "merged".
+ * Order is: a merged PR wins over everything; then a closed one, because the
+ * forge keeps `draft: true` on a draft that was closed; then draft; then the
+ * per-forge `state` table maps the rest.
  *
  * @param {{ state: string, merged?: boolean, draft?: boolean }} raw the forge PR/MR payload fields
  * @param {ForgeKind} kind
@@ -268,10 +267,10 @@ const STATE_BY_KIND = Object.freeze({
  */
 export function normalizePrState({ state, merged, draft }, kind) {
   if (merged === true) return "merged";
-  if (draft === true) return "draft";
 
   const table = STATE_BY_KIND[kind];
   const normalized = table ? table[state] : undefined;
+  if (draft === true && normalized !== "closed") return "draft";
   if (normalized === undefined) {
     throw new Error(
       `normalizePrState: unknown ${kind} state ${JSON.stringify(state)}`,
