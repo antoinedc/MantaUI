@@ -66,6 +66,8 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
       return data;
     },
     rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
+    /** The launch records still waiting for an answer: no reply, or an unconfirmed one. The database picks them, so the long history of replied launches is never parsed. */
+    openLaunches(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? AND (json_extract(data,'$.reply') IS NULL OR json_extract(data,'$.reply.code')='START_UNKNOWN') ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
     entries(kind) { return open().prepare("SELECT id,data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => ({ id: r.id, data: JSON.parse(r.data) })); },
     /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). An operation still
      * waiting to bind has no request yet, so it could end up on any: while one exists no request can be shown to be settled. */
@@ -616,10 +618,11 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // what the lead is told at its next turn so it retries them by operation id instead of waiting for work that will never come.
   function settledNeverStarted(sessionId, sinceMs) {
     const out = [];
-    for (const rec of journal.rows("dispatch")) {
-      if (rec.input?.sessionID !== sessionId) continue;
-      const refusal = journal.get("dispatch-refusal", rec.operationId);
-      if (refusal?.settledBy !== "box" || !(refusal.at >= sinceMs)) continue;
+    // Start from the refusals: there are few, and there is a launch record for every launch ever made.
+    for (const refusal of journal.rows("dispatch-refusal")) {
+      if (refusal.settledBy !== "box" || !(refusal.at >= sinceMs)) continue;
+      const rec = journal.dispatchOfOperation(refusal.operationId);
+      if (rec?.input?.sessionID !== sessionId) continue;
       if (store.resolvePending(rec.operationId).status !== "never_started") continue;
       out.push({ operationId: rec.operationId, agent: rec.input.agent ?? null, title: rec.input.title ?? null, at: refusal.at });
     }
@@ -712,8 +715,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     async context(input) { await verifyRequestCall(listMessages, "request_context", input); return store.context({ sessionId: input.sessionID, cursor: input.cursor }); },
     async reconcile({ launch = {} } = {}) {
       const results = [];
-      for (const rec of [...journal.rows("dispatch").map((r) => ({ ...r, family: "dispatch" })), ...journal.rows("resume").map((r) => ({ ...r, family: "resume" }))]) {
-        if ((rec.reply && rec.reply.code !== "START_UNKNOWN") || owners.has(rec.operationId)) continue;
+      for (const rec of [...journal.openLaunches("dispatch").map((r) => ({ ...r, family: "dispatch" })), ...journal.openLaunches("resume").map((r) => ({ ...r, family: "resume" }))]) {
+        if (owners.has(rec.operationId)) continue;
         try {
           const op = store.resolvePending(rec.operationId);
           if (op.status === "never_started") { if (rec.family === "dispatch") await launchRecord(rec, launch[rec.tool]); continue; }
