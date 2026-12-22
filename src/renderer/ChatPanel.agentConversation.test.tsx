@@ -39,7 +39,7 @@ describe("ChatPanel — an agent's conversation", () => {
     document.body.innerHTML = "";
   });
 
-  async function open(opts: { tmux?: string; session?: string; cwd?: string; over?: Record<string, unknown> } = {}) {
+  async function open(opts: { tmux?: string; session?: string; cwd?: string; win?: string; over?: Record<string, unknown> } = {}) {
     const tmux = opts.tmux ?? "manta-agents";
     const session = opts.session ?? "ses_dev";
     const cwd = opts.cwd ?? HOME;
@@ -55,7 +55,7 @@ describe("ChatPanel — an agent's conversation", () => {
     act(() => {
       useStore.setState({ projects: [{ tmuxSession: tmux, defaultCwd: cwd, attached: false, windows: [{ index: 0, name: "Dev", active: true, paneCurrentPath: cwd, opencodeSessionId: session }] }] as never });
     });
-    h = mount(<ChatPanel sessionId={session} tmuxSession={tmux} windowIndex={0} cwd={cwd} isActive projectName={tmux} winName="Dev" />);
+    h = mount(<ChatPanel sessionId={session} tmuxSession={tmux} windowIndex={0} cwd={cwd} isActive projectName={tmux} winName={opts.win ?? "Dev"} />);
     await h.flush();
     await h.flush();
     await h.flush();
@@ -73,6 +73,23 @@ describe("ChatPanel — an agent's conversation", () => {
     await act(async () => byText("Profile")!.click());
     window.removeEventListener("manta-open-agent-profile", on);
     expect(events).toEqual([{ slug: "dev" }]);
+  });
+
+  // Manta's conversation is named from its home folder, not from the agent list: the list may still be on its way, or never arrive.
+  it.each([
+    ["is still pending", () => new Promise<never>(() => {})],
+    ["failed", () => Promise.reject(new Error("box unreachable"))],
+  ])("while the agent list %s, Manta's conversation is still headed 'Manta'; other chats keep their names", async (_, agentsList) => {
+    await open({ session: "ses_manta", cwd: MANTA_HOME, win: "Plan the week", over: { agentsList } });
+    expect(h!.container.querySelector('[title="Manta"]')).toBeTruthy();
+    expect(h!.container.textContent).not.toContain("manta-agents /");
+    expect(h!.container.textContent).not.toContain("Plan the week");
+    h!.unmount();
+    await open({ win: "Fix the build", over: { agentsList } });
+    expect(h!.container.textContent).toContain("manta-agents / Fix the build");
+    h!.unmount();
+    await open({ tmux: "proj", session: "ses_plain", cwd: "/projects/proj", win: "win", over: { agentsList } });
+    expect(h!.container.textContent).toContain("proj / win");
   });
 
   const textarea = () => h!.container.querySelector("textarea") as HTMLTextAreaElement;

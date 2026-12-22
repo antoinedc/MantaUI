@@ -79,7 +79,7 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(h!.container.textContent).not.toContain("Manta /");
   });
 
-  it("the lead's Delete and Clear confirmations still name the conversation", async () => {
+  it("the ordinary Delete confirmation names the conversation", async () => {
     mountAgent({ agentConversation: undefined, breadcrumb: { project: "proj", window: "Plan the week" } });
     await openMenu();
     await act(async () => byText("Delete session")!.click());

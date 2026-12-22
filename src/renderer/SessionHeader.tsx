@@ -126,6 +126,7 @@ export function SessionHeader({
   onEnsureShipPreview,
   routineChrome,
   agentConversation,
+  leadWindow,
 }: {
   // The conversation this header belongs to — the context popover names its
   // seat (multi-account). Absent: no seat line.
@@ -231,6 +232,8 @@ export function SessionHeader({
   // for the LEAD only (`onNew` given; its stale-cache action says "New conversation" and starts another, nothing to confirm: this one stays listed; a specialist has
   // none, consolidated work phase 1); the session menu holds only "Summarize earlier messages now" and, for a specialist, the ordinary "Delete session"
   // (with its confirmation). The lead's conversation has no New conversation button and no Delete session.
+  // Manta's own conversation, known from its folder before (or without) the agent list: names the crumb only.
+  leadWindow?: boolean;
   agentConversation?: { name: string; onOpenProfile: () => void; onNew?: () => void; earlierParts: number | null; partsProblem?: string | null; onRetryParts?: () => void };
 }) {
   const { pct, hasLimit, segments, freshInput, cacheRead, cacheWrite, totalInput } =
@@ -267,6 +270,8 @@ export function SessionHeader({
     ? !agentConversation.onNew && breadcrumb?.window && breadcrumb.window !== agentConversation.name
       ? `${agentConversation.name} / ${breadcrumb.window}`
       : agentConversation.name
+    : leadWindow
+    ? "Manta"
     : breadcrumb
     ? breadcrumb.window
       ? `${breadcrumb.project} / ${breadcrumb.window}`
