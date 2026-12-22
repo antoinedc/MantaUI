@@ -2058,6 +2058,8 @@ export function createSessionStatus(d) {
     observe,
     hydrate,
     flush,
+    /** Sessions the box believes are running a turn, from the event stream and the connect-time read (no opencode request). */
+    runningSessionIds: () => [...running],
     /** The connect snapshot: the CURRENT payload of every windowed session (a full replacement for the client). */
     snapshotFrames() {
       const out = [];

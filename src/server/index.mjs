@@ -308,6 +308,7 @@ import { cutRules } from "./tracker/settle.mjs";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 import { createChatQuestionCapture } from "./chatQuestionCapture.mjs";
 import { createAbortedQuestionKeeper, createMissedQuestionSweep } from "./chatQuestionRescue.mjs";
+import { createActiveSessionsList } from "./activeSessionsList.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
@@ -4142,9 +4143,15 @@ const captureChatQuestion = createChatQuestionCapture({
 
 // A question the box could not capture stays a pending form; if its turn dies with it, the question is still the user's (spec 2026-12-17 §4.D3).
 const abortedQuestions = createAbortedQuestionKeeper({ keep: (form) => captureChatQuestion.keepAborted(form) });
+// The running-sessions list of the two backstop sweeps (missed questions, foreign resume): a slow read gets 25 s (they have nobody waiting), and one that
+// still fails does not blind the tick (src/server/activeSessionsList.mjs).
+const backstopActiveSessions = createActiveSessionsList({
+  read: () => oc.listActiveSessionIds({ timeoutMs: 25_000 }),
+  alsoRunning: () => sessionStatus.runningSessionIds(),
+});
 // A pending question form the box never captured (a dropped `form.created`, an event stream that was down) is captured within ~2 minutes (spec 2026-12-17 §4.D2).
 const missedQuestions = createMissedQuestionSweep({
-  listSessionIds: () => oc.listActiveSessionIds(),
+  listSessionIds: backstopActiveSessions,
   listForms: (sid) => oc.listQuestionForms(sid, { strict: true }),
   isOwned: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
   isCaptured: (formID) => taskQuestions.hasForm(formID),
@@ -4217,7 +4224,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
 // serve is running (the foreign process's notice never reaches the event stream); logged only (src/server/foreignResume.mjs).
 const foreignResume = createForeignResumeWatch({
   serveUptimeMs: () => readServeUptimeMs({ supervisor: opencodeService.supervisor }),
-  listRunning: () => oc.listActiveSessionIds(),
+  listRunning: backstopActiveSessions,
   readSynthetics: (sid) => oc.listRawTimeline(sid, { type: "synthetic", maxPages: 1, limit: 20 }),
   onForeignResume: (sid) => chatSupervisor?.noteForeignResume(sid), // a wake event and an incident for the chat supervisor
   skipTick: backoffWhileOcQueued("foreign-resume"),
