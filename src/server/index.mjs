@@ -2872,7 +2872,7 @@ const locationUnloader = createLocationUnloader({
   listLocations: () => oc.listLoadedLocations(),
   unload: (ref) => oc.unloadLocation(ref),
   defaultDirectory: () => oc.defaultLocationDirectory(),
-  listActiveSessionIds: () => oc.listActiveSessionIds(),
+  listActiveSessionIds: () => oc.listActiveSessionIds({ strict: true }),
   sessionFolder: async (sid) => {
     const read = await oc.readSession(sid);
     if (read.state === "unknown") throw new Error(`couldn't read session ${sid}`);
@@ -2885,7 +2885,7 @@ const locationUnloader = createLocationUnloader({
 });
 // the unloader's own checks name the folders they read: those are not use
 oc.setOcFolderUseObserver((request) => {
-  if (currentOcSourceLabel() !== UNLOAD_SOURCE) locationUnloader.noteRequest(request);
+  if (currentOcSourceLabel() !== UNLOAD_SOURCE) return locationUnloader.noteRequest(request);
 });
 startPoller(() => locationUnloader.pass(), { intervalMs: PASS_MS, label: UNLOAD_SOURCE, immediate: false, skip: backoffWhileOcQueued(UNLOAD_SOURCE) });
 const cpuProfileDir = resolveProfileDir(process.env, await local.configGet());

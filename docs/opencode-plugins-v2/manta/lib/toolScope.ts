@@ -29,7 +29,7 @@
 //
 // A failed ask logs ONE content-free line per session per reply (no session text, no tool input): the reason, and what the request kept.
 
-import { remember } from "./briefing.ts";
+import { processWide, remember } from "./briefing.ts";
 import { replyKeyOf, userTexts } from "./replyKey.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 import { TOOL_SCOPES } from "../tools/scopes.ts";
@@ -41,6 +41,8 @@ const MAX_TRACKED = 500;
 type FetchFn = (input: string, init?: Record<string, unknown>) => Promise<{ ok: boolean; status: number; json(): Promise<any> }>;
 
 export interface ToolScopeDeps {
+  /** What is remembered per chat (the real plugin keeps ONE for the opencode process). */
+  memory?: ReturnType<typeof createToolScopeMemory>;
   fetch: FetchFn;
   base(): string;
   headers(body?: unknown): Record<string, string>;
@@ -70,17 +72,25 @@ function namesToDrop(keep: string[]): string[] {
 
 const isTimeout = (e: any): boolean => e?.name === "TimeoutError" || e?.name === "AbortError";
 
+/** What is remembered per chat (the real plugin keeps ONE for the opencode process: an unloaded folder forgets nothing). */
+export function createToolScopeMemory() {
+  return {
+    cache: new Map<string, string[]>(), // sessionID → the tool names to remove ([] = keep everything), for an answer that may be remembered
+    held: new Map<string, { key: string; drop: string[] }>(), // sessionID → the decision of the reply `key` (an "ask again" answer, or the last list after a failed ask)
+    last: new Map<string, string[]>(), // sessionID → the list last applied from an answer: what a failed ask falls back to
+    failedAt: new Map<string, number>(), // sessionID → when the last question failed (only sessions with no last list use it to skip asking)
+    loggedFor: new Map<string, string>(), // sessionID → the reply a failure line was logged for
+    forgets: 0, // bumped by every forget: an answer fetched across one is not kept (it may be stale)
+  };
+}
+
 export function createToolScope(deps: ToolScopeDeps) {
   const timeoutMs = deps.timeoutMs ?? TOOL_SCOPE_TIMEOUT_MS;
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((m: string) => console.log(m));
-  const cache = new Map<string, string[]>(); // sessionID → the tool names to remove ([] = keep everything), for an answer that may be remembered
-  const held = new Map<string, { key: string; drop: string[] }>(); // sessionID → the decision of the reply `key` (an "ask again" answer, or the last list after a failed ask)
-  const last = new Map<string, string[]>(); // sessionID → the list last applied from an answer: what a failed ask falls back to
-  const failedAt = new Map<string, number>(); // sessionID → when the last question failed (only sessions with no last list use it to skip asking)
-  const loggedFor = new Map<string, string>(); // sessionID → the reply a failure line was logged for
+  const memory = deps.memory ?? createToolScopeMemory();
+  const { cache, held, last, failedAt, loggedFor } = memory;
   const inflight = new Map<string, Promise<Asked>>();
-  let forgets = 0; // bumped by every forget: an answer fetched across one is not kept (it may be stale)
 
   async function ask(sessionID: string): Promise<Asked> {
     let res;
@@ -111,7 +121,7 @@ export function createToolScope(deps: ToolScopeDeps) {
 
   function forget(sessionID: unknown, deleted = false): void {
     if (typeof sessionID !== "string") return;
-    forgets++;
+    memory.forgets++;
     cache.delete(sessionID);
     held.delete(sessionID);
     failedAt.delete(sessionID);
@@ -173,7 +183,7 @@ export function createToolScope(deps: ToolScopeDeps) {
           const previous = last.get(sessionID);
           return previous === undefined ? false : useLast(previous); // never had an answer: keep every tool
         }
-        const forgetsBefore = forgets;
+        const forgetsBefore = memory.forgets;
         let p = inflight.get(sessionID);
         if (!p) {
           p = ask(sessionID).finally(() => {
@@ -182,7 +192,7 @@ export function createToolScope(deps: ToolScopeDeps) {
           inflight.set(sessionID, p);
         }
         const asked = await p;
-        const stillCurrent = forgets === forgetsBefore; // a compaction / deletion that landed while we were asking may have made the result stale: use it, don't keep it
+        const stillCurrent = memory.forgets === forgetsBefore; // a compaction / deletion that landed while we were asking may have made the result stale: use it, don't keep it
         if ("failed" in asked) {
           const fallback = last.get(sessionID);
           logFailure(sessionID, key, asked.failed, fallback !== undefined);
@@ -229,5 +239,6 @@ export function createDefaultToolScope() {
     fetch: (url, init) => fetch(url, init as any) as any,
     base: () => serverUrl(),
     headers: (body) => authHeaders(body),
+    memory: processWide("manta.tool-scope-memory", createToolScopeMemory),
   });
 }

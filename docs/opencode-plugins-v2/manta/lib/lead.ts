@@ -17,11 +17,11 @@
 // THE RULE: NEVER CHANGE THE BYTES OF A MESSAGE ALREADY SENT. The provider writes its cache entry at a breakpoint, and OpenCode puts the message
 // breakpoint on the newest message; an entry only matches while everything before it is unchanged. A note taken OFF a message at the next reply
 // would change history the provider has already cached, so every reply would re-write the whole conversation. So each reply's note is
-// REMEMBERED here (plugin memory only) and put back, unchanged, on its own message at every later request. It is keyed by the reply's
+// REMEMBERED here (plugin memory only, once per opencode process: an unloaded folder forgets nothing) and put back, unchanged, on its own message at every later request. It is keyed by the reply's
 // user-turn number plus a fingerprint of the answered message's own text, so an undo / edit that puts a different message at that position gets
 // no stale note. A reply whose note is identical to the last note still in the history adds none. A session's notes are forgotten when it is
 // compacted or deleted (the history is rewritten then anyway); they are bounded per session (MAX_NOTES_PER_SESSION) and by the session cap.
-// Dropping an old note, or restarting the plugin, changes an old message once: that costs ONE re-cache of the conversation, never more.
+// Dropping an old note, or restarting opencode, changes an old message once: that costs ONE re-cache of the conversation, never more.
 // A system block that appears, disappears or changes between two requests of one reply breaks the cache the same
 // way, so nothing is added at request N+1 that request N lacked.
 // A reply is told apart by how many user messages with text the conversation holds (a tool result is not one) and the fingerprint of the newest
@@ -52,7 +52,7 @@
 // reuses the session's last text byte-identical, else adds nothing, for the whole reply (never a retry in the middle of it).
 // Never throws, never delays a request beyond the timeout.
 
-import { append, remember } from "./briefing.ts";
+import { append, processWide, remember } from "./briefing.ts";
 import { BOX_NOTE_START, replyKeyOf, userTexts, type UserText } from "./replyKey.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 
@@ -93,25 +93,36 @@ export interface LeadDeps {
   work?: boolean;
   /** Ask the box for the topic line of the reply (the real plugin does; a bare lead brief does not). */
   topics?: boolean;
+  /** What is remembered per chat (the real plugin keeps ONE for the opencode process). */
+  memory?: LeadMemory;
 }
+
+// sessionID → what was decided for the reply it was decided in: the system blocks (in the order they are appended; [] = none) and the box note ("" = none)
+type Decision = { blocks: string[]; note: string };
+
+export function createLeadMemory() {
+  return {
+    cache: new Map<string, string>(), // sessionID → the brief ("" = deliberately not led)
+    // `key` = the reply: its user-turn number + a fingerprint of the message it answers (see userTexts)
+    decided: new Map<string, { key: string } & Decision>(),
+    // sessionID → (reply key → the box note that reply was decided with): put back on its message, unchanged, at every later request
+    notes: new Map<string, Map<string, string>>(),
+    // sessionID → the last text each block had ("" = the box said nothing): what a failed ask falls back to
+    lastBrief: new Map<string, string>(),
+    lastNotes: new Map<string, string>(),
+    lastWork: new Map<string, string>(),
+    lastTopics: new Map<string, string>(),
+    forgets: 0, // bumped by every forget: an answer fetched across one is not cached (it may be stale)
+  };
+}
+export type LeadMemory = ReturnType<typeof createLeadMemory>;
 
 export function createLead(deps: LeadDeps) {
   const timeoutMs = deps.timeoutMs ?? LEAD_TIMEOUT_MS;
-  const cache = new Map<string, string>(); // sessionID → the brief ("" = deliberately not led)
+  const memory = deps.memory ?? createLeadMemory();
+  const { cache, decided, notes, lastBrief, lastNotes, lastWork, lastTopics } = memory;
   const inflight = new Map<string, Promise<string | typeof FALLBACK | typeof UNCACHED | null>>();
-  // sessionID → what was decided for the reply it was decided in: the system blocks (in the order they are appended; [] = none) and the box note ("" = none)
-  type Decision = { blocks: string[]; note: string };
-  // `key` = the reply: its user-turn number + a fingerprint of the message it answers (see userTexts)
-  const decided = new Map<string, { key: string } & Decision>();
   const deciding = new Map<string, { key: string; promise: Promise<Decision> }>();
-  // sessionID → (reply key → the box note that reply was decided with): put back on its message, unchanged, at every later request
-  const notes = new Map<string, Map<string, string>>();
-  // sessionID → the last text each block had ("" = the box said nothing): what a failed ask falls back to
-  const lastBrief = new Map<string, string>();
-  const lastNotes = new Map<string, string>();
-  const lastWork = new Map<string, string>();
-  const lastTopics = new Map<string, string>();
-  let forgets = 0; // bumped by every forget: an answer fetched across one is not cached (it may be stale)
 
   async function fetchText(sessionID: string, timeout: number = timeoutMs): Promise<string | typeof FALLBACK | typeof UNCACHED | null> {
     try {
@@ -179,7 +190,7 @@ export function createLead(deps: LeadDeps) {
 
   /** Decide, for ONE reply, everything this chat carries. `keep` = the decision may be reused by the rest of the reply. */
   async function decide(sessionID: string): Promise<Decision & { keep: boolean }> {
-    const before = forgets;
+    const before = memory.forgets;
     let brief = cache.get(sessionID);
     if (brief !== undefined) {
       remember(cache, sessionID, brief, MAX_TRACKED); // most recently used
@@ -188,7 +199,7 @@ export function createLead(deps: LeadDeps) {
       // nothing to reuse and the ask failed: one more short attempt now, so a blip at the start of a chat doesn't cost the whole reply
       if (got === null && !lastBrief.has(sessionID)) got = await fetchText(sessionID, Math.min(timeoutMs, LEAD_RETRY_TIMEOUT_MS));
       // a compaction / deletion that landed while we were asking may have made this answer stale: use it, don't keep it
-      const fresh = forgets === before;
+      const fresh = memory.forgets === before;
       if (got === FALLBACK) return { blocks: [AUTONOMY_FALLBACK], note: "", keep: fresh };
       if (got === UNCACHED) {
         lastBrief.delete(sessionID);
@@ -214,7 +225,7 @@ export function createLead(deps: LeadDeps) {
     const topics = deps.topics ? await blockText(lastTopics, "/api/topics/lead/turn-context", sessionID) : "";
     if (topics) state.push(topics);
     const note = state.length > 0 ? [BOX_NOTE_START, ...state.map((t) => t.trim()), BOX_NOTE_END].join("\n\n") : "";
-    return { blocks: [brief], note, keep: forgets === before };
+    return { blocks: [brief], note, keep: memory.forgets === before };
   }
 
   /** The note of the newest earlier message that still carries one (what the history already holds); "" = none. */
@@ -271,7 +282,7 @@ export function createLead(deps: LeadDeps) {
 
   function forget(sessionID: unknown, deleted = false): void {
     if (typeof sessionID !== "string") return;
-    forgets++;
+    memory.forgets++;
     cache.delete(sessionID);
     inflight.delete(sessionID);
     decided.delete(sessionID);
@@ -306,10 +317,10 @@ export function createLead(deps: LeadDeps) {
       try {
         const sessionID = data?.sessionID;
         if (typeof sessionID !== "string" || !sessionID || cache.has(sessionID) || inflight.has(sessionID)) return;
-        const before = forgets;
+        const before = memory.forgets;
         void askBrief(sessionID).then((got) => {
           // only a non-empty answer is kept; a failed / empty / "not led yet" / fallback one leaves the first request to ask for itself
-          if (typeof got !== "string" || got === "" || forgets !== before || cache.has(sessionID)) return;
+          if (typeof got !== "string" || got === "" || memory.forgets !== before || cache.has(sessionID)) return;
           remember(cache, sessionID, got, MAX_TRACKED);
           remember(lastBrief, sessionID, got, MAX_TRACKED);
         });
@@ -337,5 +348,6 @@ export function createDefaultLead() {
     notes: true,
     work: true,
     topics: true,
+    memory: processWide("manta.lead-memory", createLeadMemory),
   });
 }

@@ -38,6 +38,7 @@ export interface BriefingDeps {
   directory(sessionID: string): string | undefined | Promise<string | undefined>;
   waitMs?: number;
   requestTimeoutMs?: number;
+  memory?: ReturnType<typeof createBriefingMemory>;
 }
 
 interface Fetched {
@@ -81,6 +82,24 @@ export function remember<V>(map: Map<string, V>, key: string, value: V, max: num
   if (map.size > max) map.delete(map.keys().next().value as string);
 }
 
+/**
+ * State kept ONCE per opencode process. OpenCode loads the add-on as a fresh module copy, and runs its setup again, at every folder boot, so
+ * anything in module or setup variables is gone once a folder is unloaded, and a chat that goes on afterwards would send other bytes than
+ * before (its history re-written into the prompt cache). Everything kept here is bounded.
+ */
+export function processWide<T>(name: string, make: () => T): T {
+  return ((globalThis as any)[Symbol.for(name)] ??= make()) as T;
+}
+
+/** What a chat's briefing was, per session: the applied text, and the starts that got none. */
+export function createBriefingMemory() {
+  return {
+    applied: new Map<string, Applied>(),
+    empty: lruSet(MAX_TRACKED), // the server deliberately answered "" — no briefing for this start
+    missed: lruSet(MAX_TRACKED), // abandoned after waitMs — no briefing for this start
+  };
+}
+
 function countAssistants(messages: unknown): number {
   if (!Array.isArray(messages)) return 0;
   let n = 0;
@@ -111,9 +130,7 @@ export function createBriefing(deps: BriefingDeps) {
   const waitMs = deps.waitMs ?? BRIEFING_WAIT_MS;
   const requestTimeoutMs = deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
 
-  const applied = new Map<string, Applied>();
-  const empty = lruSet(MAX_TRACKED); // the server deliberately answered "" — no briefing for this start
-  const missed = lruSet(MAX_TRACKED); // abandoned after waitMs — no briefing for this start
+  const { applied, empty, missed } = deps.memory ?? createBriefingMemory();
   const compacting = lruSet(MAX_TRACKED); // a compaction began and has not ended/failed yet
   const resets = new Map<string, Promise<unknown>>(); // reset POSTs still in flight, awaited before the next fetch
   let eventsLive = false; // the plugin's event stream is subscribed, so `session.compacted` will be seen
@@ -408,6 +425,7 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
     base: () => serverUrl(),
     headers: (body) => authHeaders(body),
     directory,
+    memory: processWide("manta.briefing-memory", createBriefingMemory),
     ...overrides,
   });
 

@@ -64,7 +64,10 @@ export default Plugin.define({
     const server = createPolicyClient({ fetch: (...args) => fetch(...args), base, directory });
     const prices = createPricesClient({ fetch: (...args) => fetch(...args), base });
     const trims = createTrimStore();
-    const handoffNote = createHandoffNote({ policies: server });
+    const handoffNote = createHandoffNote({
+      policies: server,
+      state: ((globalThis as any)[Symbol.for("manta.optimizer.handoff-notes")] ??= new Map()), // once per process: an unloaded folder forgets nothing
+    });
     prices.refreshIfDue(); // warm the price map before the first request
 
     await ctx.session.hook("context", (event: any) => {

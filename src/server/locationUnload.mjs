@@ -7,18 +7,27 @@
 // read that fails means "keep":
 //   - no session in it has a turn in flight (read again right before each unload);
 //   - no command and no terminal is running in it, and no question or approval is pending in it;
+//   - no write of ours whose folder isn't known is on its way;
 //   - no event from it (opencode's own model-list announcements apart) and no request of ours naming it for 10 minutes;
 //   - it is not the server's default folder.
+// A prompt must never overtake an unload: the last check and the unload go on the fast lane (ocLane.mjs), where a person's send goes, and our
+// own writes to that folder wait until the unload is over, never longer than HOLD_WRITES_MS. A write whose folder isn't known counts as every
+// folder.
+//
 // A folder that comes back within 10 minutes of our unload is left to opencode's own timer for an hour: we don't fight whoever reads it.
 //
 // What a session's unload-proof needs no rule for (same e2e): a queued inbox message and a scheduled wake-up live in opencode's database and
 // in Manta's scheduler, and a background subagent's result reaches its parent with the parent's folder unloaded.
+
+import { runInteractive } from "./ocLane.mjs";
 
 export const IDLE_MS = 10 * 60_000;
 export const PASS_MS = 60_000;
 export const RELOAD_WINDOW_MS = 10 * 60_000;
 export const HOLD_MS = 60 * 60_000;
 export const MAX_PER_PASS = 10;
+/** The longest an unload takes before it is given up, and the longest a write of ours waits for one (measured: 40-70 ms). */
+export const UNLOAD_TIMEOUT_MS = 2000;
 /** The unloader's poller label (ocSource.mjs): its own reads name folders and must not count as use. */
 export const UNLOAD_SOURCE = "location-unload";
 
@@ -67,6 +76,7 @@ export function folderNamedBy({ url, method = "GET", body }, sessionDirectory = 
  * @param {() => Promise<string>} deps.defaultDirectory  the server's default folder
  * @param {() => Promise<string[]>} deps.listActiveSessionIds  sessions with a turn in flight
  * @param {(sessionId: string) => Promise<string|null>} deps.sessionFolder  the folder a session is in NOW; null when the session is gone; throws when it can't be read
+ *   (a record without a folder counts as unreadable)
  * @param {(ref: object) => Promise<boolean>} deps.hasRunning  a command or a terminal runs in the folder
  * @param {(ref: object) => Promise<boolean>} deps.hasPendingAsk  a question or approval waits in the folder
  * @param {(sessionId: string) => string|null} [deps.sessionDirectory]  cached, never fetches
@@ -88,6 +98,7 @@ export function createLocationUnloader({
   passMs = PASS_MS,
   holdMs = HOLD_MS,
   maxPerPass = MAX_PER_PASS,
+  holdWritesMs = UNLOAD_TIMEOUT_MS,
   log = (line) => console.log(line),
 }) {
   const usedAt = new Map(); // directory → last event, request or found-in-use
@@ -96,6 +107,8 @@ export function createLocationUnloader({
   const heldUntil = new Map(); // folder key → left to opencode's own timer until
   let stopped = false;
   let failing = false;
+  let unloading = null; // { directory, over } while one of our unloads runs
+  let unnamedWrites = 0; // our writes on their way whose folder isn't known
 
   const used = (directory) => {
     if (typeof directory === "string" && directory) usedAt.set(directory, now());
@@ -120,9 +133,26 @@ export function createLocationUnloader({
     for (const sid of await listActiveSessionIds()) {
       if (!known.has(sid)) known.set(sid, await sessionFolder(sid));
       const dir = known.get(sid);
-      if (dir) busy.add(dir);
+      if (dir === null) continue;
+      if (typeof dir !== "string" || !dir) throw new Error(`session ${sid} runs a turn and names no folder`);
+      busy.add(dir);
     }
     return busy;
+  }
+
+  /** Unload one folder; until it is over (or `holdWritesMs`), our writes to it wait. */
+  async function unloadHeld(ref) {
+    let release = () => {};
+    const over = new Promise((resolve) => (release = resolve));
+    const timer = setTimeout(release, holdWritesMs);
+    unloading = { directory: ref.directory, over };
+    try {
+      await unload(ref);
+    } finally {
+      clearTimeout(timer);
+      release();
+      unloading = null;
+    }
   }
 
   async function pass() {
@@ -175,32 +205,40 @@ export function createLocationUnloader({
       return failed(e);
     }
 
-    let unloaded = 0;
+    const unloaded = [];
+    let complete = true;
     for (const ref of free) {
-      // Again, right before the unload: a turn that started, or a command it left running, since the checks above.
-      try {
-        const busy = await busyFolders(known);
-        if (busy.has(ref.directory) || (await hasRunning(ref))) {
-          used(ref.directory);
-          continue;
+      // the last check and the unload go on the fast lane: a prompt must not pass them
+      complete = await runInteractive(async () => {
+        // Again, right before the unload: a turn that started, or a command it left running, since the checks above.
+        try {
+          const busy = await busyFolders(known);
+          if (busy.has(ref.directory) || (await hasRunning(ref))) {
+            used(ref.directory);
+            return true;
+          }
+        } catch (e) {
+          failed(e);
+          return false;
         }
-      } catch (e) {
-        failed(e);
-        break;
-      }
-      if (!idle(ref)) continue; // an event or a request arrived meanwhile
-      try {
-        await unload(ref);
-      } catch (e) {
-        failed(e, { route: true });
-        break;
-      }
-      unloadedAt.set(keyOf(ref), now());
-      seenAt.delete(keyOf(ref));
-      unloaded++;
+        // an event or a request arrived meanwhile (nothing is awaited between this and the hold)
+        if (!idle(ref) || unnamedWrites > 0) return true;
+        try {
+          await unloadHeld(ref);
+        } catch (e) {
+          failed(e, { route: true });
+          return false;
+        }
+        unloadedAt.set(keyOf(ref), now());
+        seenAt.delete(keyOf(ref));
+        unloaded.push(ref.directory);
+        return true;
+      });
+      if (!complete) break;
     }
-    counts.add("unloaded", unloaded);
-    failing = false;
+    counts.add("unloaded", unloaded.length);
+    if (unloaded.length > 0) log(`[location-unload] unloaded ${unloaded.length}: ${unloaded.join(", ")}`);
+    if (complete) failing = false;
   }
 
   return {
@@ -214,9 +252,20 @@ export function createLocationUnloader({
       const sid = raw?.data?.sessionID ?? raw?.data?.form?.sessionID;
       if (sid) used(sessionDirectory(sid));
     },
-    /** A request of ours about to go to opencode. */
+    /**
+     * A request of ours about to go to opencode. A write gets back what it has to do: wait for `wait` (an unload of its folder, when there is
+     * one) before it is sent, and call `done` once opencode has answered.
+     * @returns {{ wait?: Promise<unknown>, done: () => void } | undefined}
+     */
     noteRequest(request) {
-      used(folderNamedBy(request, sessionDirectory));
+      const directory = folderNamedBy(request, sessionDirectory);
+      used(directory);
+      const method = request.method ?? "GET";
+      if (method === "GET" || method === "HEAD") return undefined;
+      const wait = unloading && (!directory || unloading.directory === directory) ? unloading.over : undefined;
+      if (directory) return { wait, done: () => {} };
+      unnamedWrites++;
+      return { wait, done: () => void unnamedWrites-- };
     },
     stopped: () => stopped,
   };

@@ -9,9 +9,11 @@
 // SAFETY: sandbox only (sandbox.mjs: own port, random password, own HOME/XDG). The live opencode (:4096) and manta-server (:8787) are never
 // contacted; an unload is only ever sent to the sandbox.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import http from "node:http";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
@@ -62,9 +64,10 @@ const decideFn = (body) => {
 
 const mock = await startMockAnthropic({ decideFn });
 let sb;
+let proxy;
 let stopPump = () => {};
 try {
-  const names = ["done", "bg", "question", "permission", "turn", "pty", "queued", "wake", "parent", "child", "agenthome", "opened", "gone", "churn", "repo"];
+  const names = ["done", "bg", "question", "permission", "turn", "pty", "queued", "wake", "parent", "child", "agenthome", "opened", "gone", "churn", "repo", "raceBg", "raceAsk"];
   sb = await startSandbox({
     binary: await ensureBinary({ log: (m) => console.log(`[binary] ${m}`) }),
     dirs: names,
@@ -72,7 +75,24 @@ try {
   });
   process.env.MANTA_OPENCODE_PASSWORD = sb.password;
   const oc = await import("../../src/server/opencode.mjs");
-  oc._setApiBase(sb.url);
+  // opencode behind a proxy that can hold a request, as a busy main pool does on the live box (`/hold` answers after 6 s)
+  const up = new URL(sb.url);
+  proxy = http.createServer((q, s) => {
+    if (q.url.startsWith("/hold")) return void setTimeout(() => s.end("{}"), 6000);
+    const r = http.request({ host: up.hostname, port: up.port, path: q.url, method: q.method, headers: q.headers }, (a) => {
+      s.writeHead(a.statusCode, a.headers);
+      a.pipe(s);
+    });
+    r.on("error", () => s.destroy());
+    q.pipe(r);
+  });
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${proxy.address().port}`;
+  oc._setApiBase(base);
+  const { runInteractive } = await import("../../src/server/ocLane.mjs");
+  /** Runs a function as called from here: not under the unloader's own source and lane. */
+  const outside = AsyncLocalStorage.snapshot();
+  let beforeUnload = null; // { directory, run }: what Manta does while the unload of that folder is on its way
   const { createLocationUnloader, IDLE_MS, UNLOAD_SOURCE } = await import("../../src/server/locationUnload.mjs");
   const { createPendingAsks } = await import("../../src/server/pendingAsks.mjs");
   const { runAsOcSource, currentOcSourceLabel } = await import("../../src/server/ocSource.mjs");
@@ -89,10 +109,11 @@ try {
     listLocations: () => oc.listLoadedLocations(),
     unload: async (ref) => {
       unloads.push(ref.directory);
+      if (ref.directory === beforeUnload?.directory) beforeUnload.run();
       await oc.unloadLocation(ref);
     },
     defaultDirectory: () => oc.defaultLocationDirectory(),
-    listActiveSessionIds: () => oc.listActiveSessionIds(),
+    listActiveSessionIds: () => oc.listActiveSessionIds({ strict: true }),
     sessionFolder: async (sid) => {
       const read = await oc.readSession(sid);
       if (read.state === "unknown") throw new Error(`couldn't read session ${sid}`);
@@ -109,7 +130,7 @@ try {
     },
   });
   oc.setOcFolderUseObserver((r) => {
-    if (currentOcSourceLabel() !== UNLOAD_SOURCE) unloader.noteRequest(r);
+    if (currentOcSourceLabel() !== UNLOAD_SOURCE) return unloader.noteRequest(r);
   });
   const events = [];
   stopPump = oc.subscribeEvents((raw) => {
@@ -284,12 +305,49 @@ try {
   await passLater();
   check("a deleted folder is unloaded and doesn't block the others", !(await isLoaded(D.gone)) && !(await isLoaded(D.repo)), logs.slice(logged).join(" | "));
 
+  // ---- a prompt of Manta's own at the very moment of an unload, with the main queue blocked: it must not overtake the unload ----
+  async function promptAtUnload(directory, text) {
+    const sid = await session(directory);
+    await prompt(sid, "hello");
+    await wait(sid);
+    await sleep(3000);
+    await pass();
+    ahead += IDLE_MS;
+    let sent;
+    beforeUnload = {
+      directory,
+      run: () => {
+        outside(() => {
+          for (let i = 0; i < 16; i++) void fetchHeld();
+        });
+        sent = outside(() => new Promise((r) => setTimeout(r, 0)).then(() => runInteractive(() => oc.sendPrompt({ sessionId: sid, text }))));
+      },
+    };
+    await pass();
+    beforeUnload = null;
+    check(`set-up: ${directory.split("/").pop()} was unloaded with a prompt on its way`, sent !== undefined && unloads.includes(directory));
+    await sent;
+    return sid;
+  }
+  const fetchHeld = () => oc._pooledOcRequest(`${base}/hold`).then((r) => r.text());
+
+  const raceBg = await promptAtUnload(D.raceBg, `BGCMD<sleep 12; echo LATE-RESULT | tee ${D.raceBg}/marker>`);
+  await sleep(20_000);
+  check("a prompt at the moment of an unload: its background command finishes", existsSync(`${D.raceBg}/marker`));
+  check("a prompt at the moment of an unload: the command's result reaches the session", /state=\\"completed\\"[^}]*LATE-RESULT/.test(await timeline(raceBg)), await timeline(raceBg));
+
+  const raceAsk = await promptAtUnload(D.raceAsk, "ASKME");
+  await sleep(8000);
+  check("a prompt at the moment of an unload: its question is still open", (await oc.listQuestions(raceAsk)).length === 1 && !/location shut down/.test(await timeline(raceAsk)), await timeline(raceAsk));
+
   const line = [];
   counts.flush((l) => line.push(l));
   console.log(`       ${line.join(" ")}`);
   check("the gauge line carries loaded, unloaded and reloaded", /loaded=\d+ reloaded=\d+ unloaded=\d+/.test(line.join(" ")));
 } finally {
   stopPump();
+  proxy?.close();
+  proxy?.closeAllConnections();
   await sb?.stop();
   await mock.close();
   // the sandbox's own terminal, if the server left it

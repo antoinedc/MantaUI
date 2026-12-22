@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createLatencyRecorder } from "./latencyStats.mjs";
+import * as oc from "./opencode.mjs";
+import { currentLane } from "./ocLane.mjs";
 import { createLocationUnloader, folderNamedBy, HOLD_MS, IDLE_MS, MAX_PER_PASS, PASS_MS } from "./locationUnload.mjs";
 
 const HOME = "/home/u";
@@ -197,7 +199,8 @@ test("a folder loaded again long after our unload is unloaded again as usual", a
   b.loaded = [{ directory: "/w/a" }];
   await b.quietFor(IDLE_MS);
   assert.deepEqual(b.unloads, ["/w/a", "/w/a"]);
-  assert.deepEqual(b.logs, []);
+  // the two unloads, and nothing about a reload or a failure
+  assert.deepEqual(b.logs, ["[location-unload] unloaded 1: /w/a", "[location-unload] unloaded 1: /w/a"]);
 });
 
 test("an agent home folder loaded only by a read is unloaded by the same rule", async () => {
@@ -276,8 +279,154 @@ test("which of our requests name a folder", () => {
 test("manta-server feeds it the events and its requests (not its own checks), and the pending-asks index reads no idle session", () => {
   const index = readFileSync(new URL("./index.mjs", import.meta.url), "utf8");
   assert.match(index, /locationUnloader\.noteEvent\(raw\)/);
-  assert.match(index, /currentOcSourceLabel\(\) !== UNLOAD_SOURCE\) locationUnloader\.noteRequest/);
+  assert.match(index, /currentOcSourceLabel\(\) !== UNLOAD_SOURCE\) return locationUnloader\.noteRequest/);
   assert.match(index, /startPoller\(\(\) => locationUnloader\.pass\(\), \{ intervalMs: PASS_MS, label: UNLOAD_SOURCE/);
   // reading an idle conversation's asks loads its folder again, every minute
   assert.match(index, /\n {2}sessionIds: \(\) => oc\.listActiveSessionIds\(\),\n/);
+});
+
+// ---- owner review: a prompt never overtakes an unload ----
+
+/** A pass caught with its unload of /w/a still running: `finish()` lets it end. */
+async function midUnload(extra = {}) {
+  let finish, fail;
+  let started;
+  const begun = new Promise((r) => (started = r));
+  const lanes = [];
+  const b = box({
+    folders: ["/w/a"],
+    deps: {
+      sessionDirectory: (sid) => (sid === "ses_a" ? "/w/a" : null),
+      hasRunning: async () => (lanes.push(currentLane()), false),
+      unload: () => {
+        lanes.push(currentLane());
+        started();
+        return new Promise((res, rej) => ((finish = res), (fail = rej)));
+      },
+      ...extra,
+    },
+  });
+  await b.pass();
+  b.t += IDLE_MS;
+  const passing = b.pass();
+  await begun;
+  return { b, lanes, passing, finish: () => finish(), fail: (e) => fail(e) };
+}
+
+const write = (b, url, body) => b.unloader.noteRequest({ url: `http://oc${url}`, method: "POST", body: body && JSON.stringify(body) });
+const settled = async (p) => {
+  let done = false;
+  void Promise.resolve(p).then(() => (done = true));
+  await new Promise((r) => setImmediate(r));
+  return done;
+};
+
+test("the last check and the unload go on the fast lane, where a prompt can't pass them", async () => {
+  const m = await midUnload();
+  m.finish();
+  await m.passing;
+  assert.deepEqual(m.lanes, ["main", "interactive", "interactive"]);
+});
+
+test("our writes to the folder, or to a folder nobody knows, wait until the unload is over; reads and other folders don't", async () => {
+  const m = await midUnload();
+  const same = write(m.b, "/api/session/ses_a/prompt", { text: "hi" });
+  const unknown = write(m.b, "/api/session/ses_nobody_knows/prompt", { text: "hi" });
+  const other = write(m.b, "/api/session", { location: { directory: "/w/b" } });
+  assert.equal(await settled(same.wait), false);
+  assert.equal(await settled(unknown.wait), false);
+  assert.equal(other.wait, undefined);
+  assert.equal(m.b.unloader.noteRequest({ url: "http://oc/api/shell?location%5Bdirectory%5D=%2Fw%2Fa" }), undefined);
+  m.finish();
+  await m.passing;
+  assert.equal(await settled(same.wait), true);
+  assert.equal(await settled(unknown.wait), true);
+  assert.equal(write(m.b, "/api/session/ses_a/prompt", {}).wait, undefined);
+});
+
+test("the wait is bounded: an unload that never answers holds a write no longer than the limit", async () => {
+  const m = await midUnload({ holdWritesMs: 20 });
+  const { wait } = write(m.b, "/api/session/ses_a/prompt", {});
+  await wait; // never resolves without the limit: the test then fails as unfinished
+  m.finish();
+  await m.passing;
+});
+
+test("a failed unload lets the waiting write go", async () => {
+  const m = await midUnload();
+  const { wait } = write(m.b, "/api/session/ses_a/prompt", {});
+  m.fail(new Error("socket hang up"));
+  await m.passing;
+  assert.equal(await settled(wait), true);
+});
+
+test("while a write whose folder nobody knows is on its way, nothing is unloaded", async () => {
+  const b = box({ folders: ["/w/a"] });
+  await b.pass();
+  b.t += IDLE_MS;
+  const use = write(b, "/api/session/ses_nobody_knows/prompt", {});
+  await b.pass();
+  assert.deepEqual(b.unloads, []);
+  use.done();
+  await b.pass();
+  assert.deepEqual(b.unloads, ["/w/a"]);
+});
+
+test("a request to opencode is sent only once its wait is over, and reports when it was answered", async () => {
+  const sent = [];
+  let release;
+  const wait = new Promise((r) => (release = r));
+  let done = 0;
+  oc._setOcTransport(async (url) => (sent.push(url), new Response(null, { status: 204 })));
+  oc.setOcFolderUseObserver(() => ({ wait, done: () => done++ }));
+  try {
+    const abort = oc.abortSession("ses_a");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(sent.length, 0);
+    release();
+    await abort;
+    assert.equal(sent.length, 1);
+    assert.equal(done, 1);
+  } finally {
+    oc.setOcFolderUseObserver(null);
+    oc._setOcTransport(null);
+  }
+});
+
+// ---- owner review: "couldn't tell who is running" is not "nobody" ----
+
+/** A pass over one idle folder, wired to opencode's answer of who is running as manta-server is. */
+async function passWithActiveAnswer(body, deps = {}) {
+  oc._setOcTransport(async () => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }));
+  try {
+    const b = box({ deps: { listActiveSessionIds: () => oc.listActiveSessionIds({ strict: true }), sessionFolder: async () => null, ...deps } });
+    await b.quietFor(IDLE_MS);
+    return b;
+  } finally {
+    oc._setOcTransport(null);
+  }
+}
+
+test("an unreadable or malformed answer of who is running unloads nothing", async () => {
+  const errorShaped = { name: "UnknownError", data: { message: "boom" } };
+  for (const body of [null, [], {}, { data: null }, { data: [] }, { data: "busy" }, errorShaped, { data: { message: "boom" } }]) {
+    const b = await passWithActiveAnswer(body);
+    assert.deepEqual(b.unloads, [], JSON.stringify(body));
+  }
+  // the real answers still count
+  assert.deepEqual((await passWithActiveAnswer({ data: {} })).unloads, ["/w/a"]);
+  assert.deepEqual((await passWithActiveAnswer({ data: { ses_1: { type: "running" } } })).unloads, ["/w/a"]);
+});
+
+test("a running session whose record names no folder unloads nothing", async () => {
+  for (const folder of [undefined, ""]) {
+    const b = await passWithActiveAnswer({ data: { ses_1: { type: "running" } } }, { sessionFolder: async () => folder });
+    assert.deepEqual(b.unloads, [], String(folder));
+  }
+});
+
+test("one line a pass names the folders unloaded", async () => {
+  const b = box({ folders: ["/w/a", "/w/b"] });
+  await b.quietFor(IDLE_MS);
+  assert.deepEqual(b.logs, ["[location-unload] unloaded 2: /w/a, /w/b"]);
 });

@@ -6,7 +6,7 @@
 //   - routine tools: the optional / nullable `agent`.
 // Pure — no network, no opencode binary.
 
-import { after, afterEach, describe, test } from "node:test";
+import { after, afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./manta-plugin-kit.mjs";
 import { serveJson } from "./serve-json.mjs";
@@ -910,6 +910,10 @@ describe("lead brief: fetch, cache, fail open", () => {
 });
 
 describe("plugin entry: one composed context hook", () => {
+  // the add-on keeps its per-chat memory once per process: each test here is a fresh opencode process
+  beforeEach(() => {
+    for (const name of ["manta.lead-memory", "manta.briefing-memory", "manta.tool-scope-memory"]) delete globalThis[Symbol.for(name)];
+  });
   const routes = (over = {}) => ({
     "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }),
     "GET /api/knowledge/briefing": () => ({ body: { text: KNOWLEDGE, token: "tok1" } }),

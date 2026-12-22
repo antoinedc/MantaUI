@@ -180,6 +180,12 @@ ones nothing uses; the module header has the rule. What to keep in mind when cha
   record, messages and inbox don't. A sweep asks only about sessions with a turn running (a pending ask holds its turn).
 - **Unloading kills what lives only in the folder**: a background command (its result never arrives), an opencode terminal, a pending
   question or approval. Anything new that opencode keeps per folder needs a check in the unloader, proven in
-  `scripts/opencode-v2/location-unload.e2e.mjs` (run it on every opencode version bump).
+  `scripts/opencode-v2/location-unload.e2e.mjs` (run it and `location-unload-addons.e2e.mjs` on every opencode version bump).
+- **A prompt must never overtake an unload**: the last check and the unload go on the fast lane, and manta-server's own writes to that
+  folder wait for it (2 s at most). The wait is in `ocFetch`: a write that goes round it isn't held.
+- **The add-ons keep what they remember about a chat once per opencode process** (`globalThis`, bounded), never in module or setup
+  variables: OpenCode loads them afresh at every folder boot, and a chat that goes on after an unload must send the same bytes
+  (`scripts/opencode-v2/location-unload-addons.e2e.mjs`, about 6 min; `addon-memory.test.mjs`).
+- `[location-unload] unloaded N: …` names the folders of a pass.
 - The `[latency] gauge` line carries `loaded=` (at the last pass), `unloaded=` and `reloaded=` (in that minute).
 
