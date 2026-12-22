@@ -435,7 +435,7 @@ test("agent job: a caller-supplied permission ruleset wins; plain jobs are uncha
 test("agent job: agentName and request reach the client through listJobs", async () => {
   const w = world();
   await start(w, { agent: "agent-scout", isolation: "none", agentName: "Scout", request: "look into X" });
-  const [row] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readProgress: async () => null });
+  const [row] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readAllProgress: async () => ({}) });
   assert.equal(row.agentName, "Scout");
   assert.equal(row.request, "look into X");
   assert.equal(row.agent, "agent-scout");
@@ -2531,7 +2531,7 @@ test("the lead's markers: isolation, requestedBy and allowPr are persisted; abse
   assert.equal(job.isolation, "worktree");
   assert.equal(job.requestedBy, "manta");
   assert.equal(job.allowPr, false);
-  const [row] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readProgress: async () => null });
+  const [row] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readAllProgress: async () => ({}) });
   assert.equal(row.requestedBy, "manta", "reaches the client like agentName");
   assert.equal(row.request, "Fix login");
 
@@ -3779,7 +3779,7 @@ test("wire: ending, continueAfter and gateFailed never leave the box", async () 
   const id = await start(w);
   Object.assign(w.jobs.find((j) => j.id === id), { ending: true, continueAfter: true, gateFailed: true });
   const one = await getJob(id, { load: w.deps.load, readProgress: async () => null });
-  const [listed] = await listJobs({}, { load: w.deps.load, readProgress: async () => null });
+  const [listed] = await listJobs({}, { load: w.deps.load, readAllProgress: async () => ({}) });
   for (const rec of [one, listed]) for (const k of ["ending", "continueAfter", "gateFailed"]) assert.equal(k in rec, false, k);
 });
 

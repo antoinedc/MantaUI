@@ -44,6 +44,7 @@ import { writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup }
 import { createFileSnapshotCache, defaultFreeze } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
+  listProgress as defaultReadAllProgress,
   clearProgress as defaultClearProgress,
 } from "./progress.mjs";
 import { startPoller } from "./startPoller.mjs";
@@ -1051,7 +1052,7 @@ const trackerAllows = (job, { specialist = false, architect = false } = {}) =>
 
 const wireResult = (res) => (res && typeof res === "object" && res.job && typeof res.job === "object" ? { ...res, job: toWireRecord(res.job) } : res);
 
-export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobsShared, readProgress = defaultReadProgress, jobViews = null } = {}) {
+export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobsShared, readAllProgress = defaultReadAllProgress, jobViews = null } = {}) {
   const jobs = await load();
   // `sessionIDs` (auto-handoff §6.3): the whole replacement chain of the asked-for session.
   const wanted = Array.isArray(sessionIDs) ? new Set(sessionIDs) : null;
@@ -1066,14 +1067,18 @@ export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobs
   // event. Null when the job has no child session yet or never reported.
   // a queued task's place in line is its place among ALL queued work on the box (oldest first), not among this session's
   const line = queuedInOrder(jobs);
-  return Promise.all(
-    scoped.map(async (j) => ({
-      ...toWireRecord(j),
-      progress: j.childSessionID && !isQueued(j) ? await readProgress(j.childSessionID) : null,
+  // (read once per list: every task's record is in the one file)
+  const reports = await readAllProgress();
+  return scoped.map((j) => {
+    // `permission` and `launch` are big and no reader of a list uses them: only the single-task answers carry them
+    const { permission: _permission, launch: _launch, ...row } = toWireRecord(j);
+    return {
+      ...row,
+      progress: j.childSessionID && !isQueued(j) ? (reports[j.childSessionID] ?? null) : null,
       ...(isQueued(j) ? queueFieldsOf(j, line) : {}),
       ...(jobViews ? { view: jobViews.viewFor(j) } : {}),
-    })),
-  );
+    };
+  });
 }
 
 /** What lists say about a queued record: its place in line and the plain words for it (`waiting`). */
