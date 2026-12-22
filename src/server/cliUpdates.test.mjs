@@ -285,8 +285,8 @@ test("detectClis: a plain vendor-managed binary reports available", async () => 
 // createCliDetector — cache + in-flight join
 // ---------------------------------------------------------------------------
 
-test("detector: two concurrent detect() calls perform ONE probe round", async () => {
-  let rootProbes = 0;
+/** Two installed CLIs, counting the probe rounds (one npm-root lookup each). */
+function probeCountingDeps() {
   const byPath = {
     "/usr/local/bin/claude": "1.0.0",
     "/home/user/.opencode/bin/opencode": "1.1.1",
@@ -297,19 +297,25 @@ test("detector: two concurrent detect() calls perform ONE probe round", async ()
     root: null,
     spawn: (bin) => fakeSpawnResult({ stdout: byPath[bin] })(),
   });
+  let probes = 0;
   deps.getNpmGlobalRoot = async () => {
-    rootProbes += 1;
+    probes += 1;
     return null;
   };
+  return { deps, rootProbes: () => probes };
+}
+
+test("detector: two concurrent detect() calls perform ONE probe round", async () => {
+  const { deps, rootProbes } = probeCountingDeps();
 
   const detector = createCliDetector(deps);
   const [a, b] = await Promise.all([detector.detect(), detector.detect()]);
   assert.deepEqual(a, b, "both callers see the SAME result (join, not stale)");
-  assert.equal(rootProbes, 1, "two concurrent callers must not double the probe work");
+  assert.equal(rootProbes(), 1, "two concurrent callers must not double the probe work");
 
   // A subsequent call within the 5-min TTL serves the cache without probing.
   await detector.detect();
-  assert.equal(rootProbes, 1, "cached result must not re-probe");
+  assert.equal(rootProbes(), 1, "cached result must not re-probe");
 });
 
 test("detector: onDetect sees each FRESH probe once (not cache hits) and a throwing observer never breaks detect()", async () => {
@@ -336,34 +342,20 @@ test("detector: invalidate() drops the cache so the next detect re-probes", asyn
   // After a successful CLI upgrade the server calls cliDetector.invalidate() so
   // the very next server:update-check reflects the new version — clearing the
   // UI's "update available" immediately instead of waiting out the 5-min TTL.
-  let rootProbes = 0;
-  const byPath = {
-    "/usr/local/bin/claude": "1.0.0",
-    "/home/user/.opencode/bin/opencode": "1.1.1",
-  };
-  const deps = detectDeps({
-    installed: Object.keys(byPath),
-    versions: byPath,
-    root: null,
-    spawn: (bin) => fakeSpawnResult({ stdout: byPath[bin] })(),
-  });
-  deps.getNpmGlobalRoot = async () => {
-    rootProbes += 1;
-    return null;
-  };
+  const { deps, rootProbes } = probeCountingDeps();
 
   const detector = createCliDetector(deps);
   await detector.detect();
-  const probesAfterFirst = rootProbes;
+  const probesAfterFirst = rootProbes();
 
   // A cached call does NOT re-probe.
   await detector.detect();
-  assert.equal(rootProbes, probesAfterFirst, "cached call must not re-probe");
+  assert.equal(rootProbes(), probesAfterFirst, "cached call must not re-probe");
 
   // invalidate() forces the next detect to run a fresh probe.
   detector.invalidate();
   await detector.detect();
-  assert.equal(rootProbes, probesAfterFirst + 1, "invalidate() must force a fresh probe");
+  assert.equal(rootProbes(), probesAfterFirst + 1, "invalidate() must force a fresh probe");
 });
 
 test("detectClis: uses a real default fetchJson when none is injected (regression)", async () => {
