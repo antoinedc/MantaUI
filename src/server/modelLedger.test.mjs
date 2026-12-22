@@ -1192,6 +1192,20 @@ test("endpointSummary never memoizes a degraded result: the next call retries", 
   });
 });
 
+/** Real database workers, each request handed to `onRequest` with the function that sends it on. */
+function interceptScans(onRequest) {
+  _setWorkerFactory(() => {
+    const real = new Worker(new URL("./dbWorker.mjs", import.meta.url));
+    return {
+      on: (...a) => real.on(...a),
+      unref: () => real.unref(),
+      ref: () => real.ref(),
+      terminate: () => real.terminate(),
+      postMessage: (m) => onRequest(() => real.postMessage(m)),
+    };
+  });
+}
+
 test("endpointSummary: stale-while-revalidate — a caller never waits past its budget, and a stale reading is served while one refresh runs", async (t) => {
   await withLedgerDb(t, async ({ addTurn }) => {
     addTurn("m1");
@@ -1200,16 +1214,7 @@ test("endpointSummary: stale-while-revalidate — a caller never waits past its 
     // which races a zero-wait caller's timer. Delaying the request makes "the scan is still running" certain.
     const SCAN_DELAY_MS = 150;
     await _shutdownOffload();
-    _setWorkerFactory(() => {
-      const real = new Worker(new URL("./dbWorker.mjs", import.meta.url));
-      return {
-        on: (...a) => real.on(...a),
-        unref: () => real.unref(),
-        ref: () => real.ref(),
-        terminate: () => real.terminate(),
-        postMessage: (m) => setTimeout(() => real.postMessage(m), SCAN_DELAY_MS),
-      };
-    });
+    interceptScans((send) => setTimeout(send, SCAN_DELAY_MS));
     t.after(async () => {
       await _shutdownOffload();
       _setWorkerFactory(null);
@@ -1247,19 +1252,10 @@ test("endpointSummary: two asks either side of a quarter-hour mark start one sca
     let scans = 0;
     let hold = false;
     const held = [];
-    _setWorkerFactory(() => {
-      const real = new Worker(new URL("./dbWorker.mjs", import.meta.url));
-      return {
-        on: (...a) => real.on(...a),
-        unref: () => real.unref(),
-        ref: () => real.ref(),
-        terminate: () => real.terminate(),
-        postMessage: (m) => {
-          scans++;
-          if (hold) held.push(() => real.postMessage(m));
-          else real.postMessage(m);
-        },
-      };
+    interceptScans((send) => {
+      scans++;
+      if (hold) held.push(send);
+      else send();
     });
     const realNow = Date.now;
     t.after(async () => {
