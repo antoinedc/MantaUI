@@ -47,9 +47,9 @@ Spec `docs/superpowers/specs/2026-12-18-work-modes-backend.md`. This folder hold
 - A task's or chat's question is first due 10 minutes after it is asked (`QUESTION_DELAY_MS`, measured: median time to an answer ~10 min, 13 of 21–44 a day settled by Manta), so one answered sooner costs no call. A job that ends or a question stored while the box is starting, before the request store exists, is kept in order (`earlyContext` in `index.mjs`) and applied the moment it does.
 - Not raised: a question the user gets back through "undo" (it has no row; its card shows the agent's own words), and a form nobody captured.
 
-## PR artifacts leave Ready when the PR is merged or closed (#206)
+## Automatic PR artifacts stay out of Ready
 
-- `pullArtifacts.mjs` `settleClosed()` (polled every 10 minutes beside `catchUp`): each Ready `pull-request` artifact is asked about by its PR number, on its run's branch and folder (`runLookup.branchOf`, the run table), in any state and fresh (`pullFinder`). Merged or closed → `book.seen` (the row leaves Ready; nothing is deleted or dismissed). At most `SETTLE_MAX` (20) per pass, the one checked longest ago first; a rate limit ends the pass; a forge failure is warned and the row stays. A row whose run has no run-table row, or whose PR the forge doesn't list, stays Ready.
+- `pullArtifacts.mjs` keeps automatic PR links in the project's Artifacts and on their items, not in Ready, its counts or its pings. On boot, `wiring.mjs` marks any legacy `pull-request` rows still in Ready as seen regardless of PR state, without asking the forge, dismissing or deleting anything. A link deliberately sent through `deliver` follows its usual Ready rules.
 
 ## Routine runs (S2)
 
@@ -69,4 +69,3 @@ Spec `docs/superpowers/specs/2026-12-18-work-modes-backend.md`. This folder hold
 - **Next is queued, waits, scheduled** (`feed.mjs`). An item with a run going (or one queued) is never also queued or waiting in Next, and the `queued` / `waits` / `launchable` facts don't count its tasks (`statusReads.mjs`). An open item with no step label is not in Next (the `open` row kind is no longer sent). The facts' `nextUp` and the sentence's "Next up" are gone. `queued` rows carry `queuedFor` (`slot`: a run that exists and has no slot; `start`: the tracker will launch its step); `wait` rows carry `scope: "project"` and `project`; the facts' waits carry `scope` (`project`, or `box` on the box's summed row).
 - **The model a run really ran on.** `item_run.model` is set at the bind when the record names one (a named model, or the one Auto routed to) and otherwise, while the run lives, by the 60 s sweep the first time the record's `model` (the child's own observed model, stamped by the activity poll) is known (`learnModel`; never rewritten once set). `item_run.auto_routed` (1: the launch named no model; 0: it did; null: older rows) becomes `auto: true` on Now rows, the activity feed's run rows and the task panel's history.
 - **Titles.** A new item's title is cut to 70 characters at a word boundary with "…" (`tracker/titleCap.mjs`, in the engine's one `insertItem`, so a filing tool, a handoff and the run binder all get it); the full title ends the `why`. The dedupe key still uses the full title. Existing titles are not rewritten.
-

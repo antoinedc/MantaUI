@@ -79,6 +79,9 @@ const MAX_KIND_LOOKUPS = 4;
 // announced when the window closes, never dropped).
 export const MESSAGE_CHANGED_COALESCE_MS = 100;
 
+/** Reads in a row that find no such shell before its tail stops. */
+const SHELL_GONE_READS = 5;
+
 // Per-tool cap for the live tool-output tail (server half, BET-745). Once a
 // single tool has streamed this many characters to the device, further output
 // is dropped for that tool and a single "...truncated" marker is emitted so an
@@ -605,10 +608,14 @@ export function createStreamInterpreter({
     let stopped = false;
     let timer = null;
     let cursor = 0;
+    let gone = 0;
     const tick = async () => {
       if (stopped) return;
       try {
         const r = await fetchShellOutput({ shellID, cursor, directory });
+        // null: opencode doesn't know the shell (a restart killed it, and no event ends it here). A few in a row, and it is not coming back.
+        gone = r === null ? gone + 1 : 0;
+        if (gone >= SHELL_GONE_READS) stopped = true;
         if (!stopped && r && typeof r.output === "string" && r.output.length > 0) {
           cursor = Number.isFinite(r.cursor) ? r.cursor : cursor + Buffer.byteLength(r.output);
           // liveness sees every new byte, whatever the display cap does with it

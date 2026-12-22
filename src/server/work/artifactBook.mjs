@@ -53,7 +53,7 @@ export const STATEMENTS = Object.freeze({
   markDismissed: "UPDATE artifact SET dismissed_at=? WHERE id=? AND dismissed_at IS NULL",
   readyCounts: `SELECT project_slug, COUNT(*) AS n FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} GROUP BY project_slug`,
   readyKeys: `SELECT project_slug, id FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
-  readyOfSource: `SELECT id, job_id, payload FROM artifact INDEXED BY artifact_ready WHERE source=? AND ${READY_SQL} LIMIT ?`,
+  readyIdsOfSource: `SELECT id FROM artifact INDEXED BY artifact_ready WHERE source=? AND ${READY_SQL} LIMIT ?`,
   rowsByIds: "SELECT * FROM artifact WHERE id IN (SELECT value FROM json_each(?))",
   ofItem: "SELECT * FROM artifact WHERE item_id=? AND superseded_by IS NULL ORDER BY created_at DESC, id DESC LIMIT ?",
   readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
@@ -69,7 +69,7 @@ export const STATEMENTS = Object.freeze({
 });
 
 /** Statements allowed to scan: one named index whose size is bounded by design (it holds only the rows Ready counts). */
-export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready", readyKeys: "artifact_ready", readyOfSource: "artifact_ready" });
+export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready", readyKeys: "artifact_ready", readyIdsOfSource: "artifact_ready" });
 
 /**
  * The list page, built from the filters in play (project, 0–4 kinds, cursor, superseded); the plan test runs every shape this can produce.
@@ -300,9 +300,9 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     return !!r && !!r.for_user && r.seen_at == null && r.dismissed_at == null && r.superseded_by == null;
   }
 
-  /** The Ready rows made by `source`, as `{ id, jobId, payload }` (at most `limit`): one walk of the partial Ready index, which holds only rows still waiting for the person. */
-  function readyOfSource(source, limit = 200) {
-    return handle.all(STATEMENTS.readyOfSource, source, Math.min(Math.max(1, limit | 0), 500)).map((r) => ({ id: r.id, jobId: r.job_id ?? null, payload: parse(r.payload) }));
+  /** One batch of legacy Ready ids by source, using the partial Ready index. */
+  function readyIdsOfSource(source) {
+    return handle.all(STATEMENTS.readyIdsOfSource, source, 200).map((r) => r.id);
   }
 
   /** The newest artifacts of one item (the task panel): one lookup by `artifact_item`, at most `limit` rows, superseded ones left out. */
@@ -455,7 +455,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, readyOfSource, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, pagesOfRun, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, readyIdsOfSource, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, pagesOfRun, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
