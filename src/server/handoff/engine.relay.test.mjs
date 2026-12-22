@@ -365,12 +365,6 @@ function fencedWorld() {
   return { w, release: release.open, reached: reached.p };
 }
 
-/** The backstop asking about ses_p after its result was relayed: says so, and posts no second copy. */
-async function assertAlreadyRelayed(w, message) {
-  assert.deepEqual(await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD }), { relayed: true, reason: "already" });
-  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1, message);
-}
-
 test("a result that lands on the predecessor during the fence — and whose job settles before the commit — reaches the successor exactly once, after the commit", async () => {
   const { w, release, reached } = fencedWorld();
   const r = await readyRecord(w);
@@ -400,15 +394,22 @@ test("a result that lands on the predecessor during the fence — and whose job 
   assert.equal(w.engine._state.arrivals.ses_p, undefined, "the recorded arrival is consumed");
   // the backstop later: still exactly once
   w.timelines.set("ses_p", [idle(), result()]);
-  await assertAlreadyRelayed(w);
+  assert.deepEqual(await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD }), { relayed: true, reason: "already" });
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
 });
 
-test("a rolled-back handoff drops what arrived during its fence: the predecessor stays live and already has it", async () => {
+/** A handoff held in its fence that will roll back: the successor refuses the first message. */
+async function rollingBackHandoff() {
   const { w, release, reached } = fencedWorld();
   const r = await readyRecord(w);
-  w.failures.send.push({ status: 400 }); // the successor refuses the first message: the start rolls back
+  w.failures.send.push({ status: 400 });
   const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
   await reached;
+  return { w, release, r, started };
+}
+
+test("a rolled-back handoff drops what arrived during its fence: the predecessor stays live and already has it", async () => {
+  const { w, release, r, started } = await rollingBackHandoff();
   w.engine.observeRaw(enqueued("ses_p"));
   await settle();
   assert.equal(w.engine._state.arrivals.ses_p.length, 1);
@@ -463,15 +464,12 @@ test("the enqueue event was MISSED: the child settles during the fence, the back
   assert.equal(out.state, "committed");
   assert.equal(synthPosts(w, out.successorId).length, 1, "the successor received it");
   assert.equal(synthPosts(w, out.successorId)[0].args.metadata.relayedMessageId, INBOX);
-  await assertAlreadyRelayed(w, "exactly once");
+  assert.deepEqual(await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD }), { relayed: true, reason: "already" });
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1, "exactly once");
 });
 
 test("the fenced backstop: a rolled-back handoff drops what it recorded; nothing for a child with no result", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  w.failures.send.push({ status: 400 });
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, r, started } = await rollingBackHandoff();
   assert.deepEqual(await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD }), { relayed: false, reason: "none" });
   w.timelines.set("ses_p", [idle(), result()]);
   await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD });
