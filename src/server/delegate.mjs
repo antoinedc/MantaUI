@@ -5389,9 +5389,11 @@ async function restoreRemovedWorktree(job, deps) {
       return;
     }
     if (!restored.ok) {
-      const why = restored.error ?? "its branch or repository is not available";
-      console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed and could not be restored: ${why}`);
-      const note = `Worktree ${live.worktree} was removed mid-run and could not be put back: ${why}`;
+      const why = restored.error;
+      console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} is missing and could not be restored: ${why}`);
+      // a milestone is cut at 160 characters: no path, and git's `fatal:` line ahead of its progress output, so the reason survives
+      const fatal = why.indexOf("fatal: ");
+      const note = `Worktree is missing and could not be put back: ${fatal < 0 ? why : why.slice(fatal)}`;
       await patchJob(live.id, (j) => ({ worktreeRestoreFailed: why, jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }), deps, { onlyIf: (j) => j.status === "running" });
       return;
     }
@@ -5635,9 +5637,10 @@ async function volumeInDoubt(worktree, deps) {
 // registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and that one registration removed
 // first. Never `git worktree prune` here: it forgets every worktree whose folder is missing, including ones on a volume that is not mounted.
 // `unmounted: true` when the folder may still exist on a disk that is not mounted: nothing is touched.
+// A failure always carries why (`restoreFailure`): callers report that, and say the branch is gone only on `branchGone`.
 async function restoreWorktree(job, deps) {
   const dir = job.parentDirectory;
-  if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false };
+  if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false, error: "its branch or repository is not available" };
   try {
     const listed = parseWorktrees((await deps.gitRun(["-C", dir, "worktree", "list", "--porcelain"]))?.stdout ?? "");
     const target = canonicalPath(job.worktree);
@@ -5661,8 +5664,26 @@ async function restoreWorktree(job, deps) {
     await deps.gitRun(["-C", dir, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), job.worktree, job.branch]);
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: String(e?.message ?? e) };
+    return restoreFailure(job, e, deps);
   }
+}
+
+// Why the add failed. `branchGone` only when git no longer lists the branch; a branch another existing folder has checked out is said by
+// that folder (git's own message may not name it); anything else is git's own reason. A registered folder that can't be reached is not
+// "another folder": behind a symlink it may be this very worktree under its resolved path.
+async function restoreFailure(job, addError, deps) {
+  const failure = { ok: false, error: String(addError?.message ?? addError) };
+  const git = async (args) => (await deps.gitRun(["-C", job.parentDirectory, ...args]))?.stdout ?? "";
+  const ref = `refs/heads/${job.branch}`;
+  try {
+    if (!(await git(["for-each-ref", "--format=%(refname)", ref])).split("\n").includes(ref)) return { ...failure, branchGone: true };
+    const target = canonicalPath(job.worktree);
+    const other = parseWorktrees(await git(["worktree", "list", "--porcelain"])).find((w) => w.branch === job.branch && canonicalPath(w.path) !== target);
+    if (other && (await pathExistsVia(deps, other.path))) return { ...failure, error: `branch ${job.branch} is checked out in ${other.path}` };
+  } catch (e) {
+    console.warn(`[delegate] looking into why the worktree of ${job.id} couldn't be put back failed (its own error is reported):`, e?.message ?? e);
+  }
+  return failure;
 }
 
 // Undo a continuation that was refused before anything ran: the new record goes, the old one is
@@ -6025,7 +6046,10 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
         const restored = await restoreWorktree(job, deps);
         if (!restored.ok) {
           await rollbackContinuation(job, deps, undo);
-          return { ok: false, status: 409, error: restored.unmounted ? restored.error : `that job's branch ${job.branch} no longer exists` };
+          let error = restored.error; // an unmounted disk: the message is complete as it is
+          if (restored.branchGone) error = `that job's branch ${job.branch} no longer exists`;
+          else if (!restored.unmounted) error = `couldn't put that job's worktree back: ${restored.error}`;
+          return { ok: false, status: 409, error };
         }
         undo.worktreeRestored = true;
       } else {
@@ -6198,7 +6222,10 @@ async function recoverContinuation(job, deps) {
       if (live.worktree && !(await pathExistsVia(deps, live.worktree))) {
         const restored = await restoreWorktree(live, deps);
         if (!restored.ok) {
-          await finishV2Job(live, "failed", restored.unmounted ? restored.error : `its branch ${live.branch} no longer exists`, deps, held);
+          let error = restored.error;
+          if (restored.branchGone) error = `its branch ${live.branch} no longer exists`;
+          else if (!restored.unmounted) error = `couldn't put its worktree back: ${restored.error}`;
+          await finishV2Job(live, "failed", error, deps, held);
           return;
         }
       } else {
