@@ -172,6 +172,14 @@ test("the environment is the caller's, not the helper's: an explicit env and the
   assert.equal(bytes(b.stdout).toString(), '"1"/tmp');
 });
 
+// The deadlock itself (nodejs/node#66171) shows in about 1 exit in 1000 under load, so what is pinned here is what makes it rare
+test("the helper runs without V8's background compilers: with them its exit can deadlock, leaving it running for good", async (t) => {
+  const { h } = await withHelper(t);
+  const argv = readFileSync(`/proc/${h.helperPid()}/cmdline`, "utf8").split("\0");
+  const flags = argv.slice(1, argv.findIndex((a) => a.endsWith("spawnHelper.mjs")));
+  assert.deepEqual(flags, ["--no-maglev", "--no-concurrent-sparkplug"]);
+});
+
 // --- execFile -------------------------------------------------------------------------------------------------------------------
 
 /** What a caller of execFile can see, as plain data, from either implementation. */
@@ -562,8 +570,7 @@ test("the server freezing for 3 s right after a call does not condemn a healthy 
     busy(3000);
     const second = await timed;
     console.log(JSON.stringify({ first, second, ran: await ran, status: h.status() }));
-    h.stop();
-    process.exit(0);
+    h.stop(); // no process.exit(): on Node < 26.15.1 it can deadlock (nodejs/node#66171)
   `);
   const r = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", script], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, timeout: 60000 });
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
@@ -716,8 +723,7 @@ test("a paused reader holds a 120 MB output back: neither the server nor the hel
     c.stdout.resume();
     await new Promise((r) => c.on("close", r));
     console.log(JSON.stringify({ ...grew, received: n }));
-    h.stop();
-    process.exit(0);
+    h.stop(); // no process.exit(): on Node < 26.15.1 it can deadlock (nodejs/node#66171)
   `).replace('import { createRequire }', 'import { execFileSync } from "node:child_process";\n    import { createRequire }');
   const r = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", script], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, timeout: 60000 });
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
@@ -742,7 +748,8 @@ test("through the server's seam: tmux.mjs's spawnRun and the knowledge git runne
     console.log(JSON.stringify({ a: a.stdout.trim(), afterTmux, git: g.trim().slice(0, 11), total: spawnHelper.status().proxied }));
     process.exit(0);
   `;
-  const { stdout } = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", script], { cwd: HERE, timeout: 20000 });
+  // this child must call process.exit() (what it imports keeps it alive), so it takes the helper's flags against the exit deadlock
+  const { stdout } = await promisify(realExecFileImport)(NODE, ["--no-maglev", "--no-concurrent-sparkplug", "--input-type=module", "-e", script], { cwd: HERE, timeout: 20000 });
   const got = JSON.parse(stdout.trim().split("\n").pop());
   if (got.skipped) return; // a runtime with libuv >= 1.53 spawns directly and needs no helper
   assert.equal(got.a, "via-tmux-helper");
