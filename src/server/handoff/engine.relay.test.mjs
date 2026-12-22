@@ -353,14 +353,14 @@ const gate = () => {
   const p = new Promise((r) => (open = r));
   return { p, open };
 };
-/** ses_p with a window; an engine whose start parks inside the fence (after the successor is created, before the commit). */
-function fencedWorld() {
+/** ses_p with a window; an engine whose start parks at `step`, inside the fence (by default after the successor is created, before the commit). */
+function fencedWorld(step = "create") {
   const w = createWorld({ mode: "off" });
   w.addSession("ses_p");
   w.addWindow("proj", 3, "work", "ses_p");
   const release = gate();
   const reached = gate();
-  w.engine = w.build({ hooks: { step: async (n) => { if (n === "create") { reached.open(); await release.p; } } } });
+  w.engine = w.build({ hooks: { step: async (n) => { if (n === step) { reached.open(); await release.p; } } } });
   w.emit = (e) => w.engine.observeRaw(e);
   return { w, release: release.open, reached: reached.p };
 }
@@ -396,8 +396,8 @@ test("a result that lands on the predecessor during the fence — and whose job 
 });
 
 /** A handoff held in its fence. */
-async function fencedHandoff(prepare = () => {}) {
-  const { w, release, reached } = fencedWorld();
+async function fencedHandoff(prepare = () => {}, step = "create") {
+  const { w, release, reached } = fencedWorld(step);
   const r = await readyRecord(w);
   prepare(w);
   const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
@@ -854,28 +854,13 @@ test("handoffInFlight: from the writer starting until the commit or the failure"
 
 // ---- the event stream drops while a handoff is starting -------------------------------------------------------
 
-/** A handoff of ses_p parked at `step`; the chat's one-chat timeline is what the box finds when its stream reconnects. */
-async function handoffParkedAt(step, prepare = () => {}) {
-  const w = createWorld({ mode: "off" });
-  w.addSession("ses_p");
-  w.addWindow("proj", 3, "work", "ses_p");
-  const release = gate();
-  const reached = gate();
-  w.engine = w.build({ hooks: { step: async (n) => { if (n === step) { reached.open(); await release.p; } } } });
-  const r = await readyRecord(w);
-  prepare(w);
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached.p;
-  return { w, release: release.open, started, r };
-}
-
 for (const [when, step, scanBeforeCommit] of [
   ["before the successor exists, and the stream is back before the commit", "create", true],
   ["before the successor exists, and the stream is back after the commit", "create", false],
   ["and the stream is back between the link and the end of the commit", "link", true],
 ]) {
   test(`a shell result nobody heard, ${when}: exactly one copy at the successor`, async () => {
-    const { w, release, started } = await handoffParkedAt(step);
+    const { w, release, started } = await fencedHandoff(undefined, step);
     const fencedAt = Object.values(w.engine._state.records)[0].internal.fencedAt ?? w.clock;
     w.timelines.set("ses_p", [idle(), lateShell("msg_before_fence", fencedAt - 100), lateShell("msg_missed", w.clock)]);
     if (scanBeforeCommit) await w.engine.relayMissedShellResults(); // the reconnect
@@ -891,7 +876,7 @@ for (const [when, step, scanBeforeCommit] of [
 }
 
 test("a shell result nobody heard during a handoff that rolls back: nothing is relayed, and the old chat runs on it", async () => {
-  const { w, release, started } = await handoffParkedAt("create", (w) => w.failures.send.push({ status: 400 }));
+  const { w, release, started } = await rollingBackHandoff();
   w.timelines.set("ses_p", [idle(), lateShell("msg_missed", w.clock)]);
   await w.engine.relayMissedShellResults();
   assert.equal(await wake(w, "ses_p", "msg_missed"), "wait");
