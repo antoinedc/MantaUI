@@ -659,6 +659,70 @@ for (const type of ["pointerdown", "keydown", "change"]) {
   });
 }
 
+// #220: a CSS-only toggle on a page sized by the viewport. The toggle's own `transitionend` and every key restart the quiet period, so the wrapper's transition, retargeted by each
+// frame resize, was claimed by nobody and the card ratcheted (Chrome: ~1250 px instead of ~500).
+test("a transition already seen to be the frame's stays the frame's when the frame is resized again soon after a toggle or a key", () => {
+  const f = heightFrame({ content: 232 });
+  f.env.now += 1000;
+  f.env.innerHeight = 232; // the app followed; the quiet document makes the wrapper's transition the frame's
+  f.frameResized();
+  const wrapper = {}, panel = {};
+  f.transition("transitionrun", wrapper);
+  f.env.content = 248;
+  f.transition("transitionend", wrapper);
+  assert.deepEqual(f.posted, [[{ height: 232 }, "*"]]);
+  /** The app follows the height last told, and the wrapper, sized by the viewport, transitions after it. */
+  const followed = (to) => {
+    f.env.innerHeight = f.posted.at(-1)[0].height;
+    f.frameResized();
+    f.transition("transitioncancel", wrapper);
+    f.transition("transitionrun", wrapper);
+    f.env.content = (f.env.content + to) / 2;
+    f.resize();
+    f.env.content = to;
+    f.resize();
+  };
+  f.env.now += 1000;
+  f.input("pointerdown"); // the person opens the panel
+  f.env.now += 20;
+  f.transition("transitionrun", panel);
+  f.env.content = 300;
+  f.resize();
+  assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"], "the panel's growth is told");
+  f.env.now += 30;
+  followed(340); // mid-toggle
+  f.env.content = 448;
+  f.transition("transitionend", panel);
+  assert.deepEqual(f.posted.at(-1), [{ height: 448 }, "*"], "and so is its end");
+  f.env.now += 30;
+  f.input("keydown"); // the person types right away
+  f.env.now += 20;
+  followed(664);
+  f.transition("transitionend", wrapper);
+  assert.deepEqual(f.posted.map(([m]) => m.height), [232, 300, 448], "the wrapper's growth is the frame's own: not told");
+});
+
+// The other side of the rule above: what the page or the person starts on that same element is still the page's.
+for (const [who, act] of [["a person's input", (f) => f.input("pointerdown")], ["a change to the document", (f) => { f.mutate(); }]]) {
+  test(`a transition ${who} starts on an element once seen as the frame's is the page's and is told to its final height`, () => {
+    const f = heightFrame({ content: 100 });
+    f.env.now += 1000;
+    f.env.innerHeight = 140;
+    f.frameResized();
+    const el = {};
+    f.transition("transitionrun", el); // the frame's own
+    f.transition("transitionend", el);
+    f.env.now += 30;
+    act(f);
+    f.transition("transitionrun", el);
+    f.env.content = 150;
+    f.resize();
+    f.env.content = 300;
+    f.transition("transitionend", el);
+    assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"]);
+  });
+}
+
 test("a chained reveal (the second panel opens on the first one's transitionend) is told to its final height", () => {
   const f = heightFrame({ content: 100 });
   f.env.innerHeight = 100;
