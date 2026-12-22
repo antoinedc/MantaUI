@@ -95,8 +95,8 @@ app.whenReady().then(async () => {
     hits.beacon.length = 0;
     const win = new BrowserWindow({ show: true, width: 1500, height: 940, webPreferences: { sandbox: false, contextIsolation: true, nodeIntegrationInSubFrames: true, preload: path.join(ROOT, "out/preload/index.mjs") } });
     const wc = win.webContents;
-    wc.on("render-process-gone", (_e, d) => process.stdout.write(`DIAG gone ${JSON.stringify(d)}\n`));
-    wc.on("did-start-navigation", (d) => { if (d.isMainFrame) process.stdout.write(`DIAG main-nav ${d.url}\n`); });
+    // a renderer that dies would otherwise hang the run until the watchdog
+    wc.on("render-process-gone", (_e, d) => { process.stdout.write(`[wm-pins-electron] FAIL  ${scheme}: the renderer died: ${JSON.stringify(d)}\n`); app.exit(1); });
     const systemOpened = [];
     const gate = createLinkGate();
     const trust = () => ({ boxOrigin: new URL(BASE).origin, appUrl: wc.getURL() });
@@ -126,15 +126,7 @@ app.whenReady().then(async () => {
     const frameOf = () => wc.mainFrame.frames.find((f) => { try { return f.url.startsWith(`${BASE}/artifact-pages/`); } catch { return false; } });
     const inFrame = async (code) => {
       for (let tries = 0; ; tries++) {
-        try { return await frameOf().executeJavaScript(code, true); } catch (e) { if (tries >= 20 || !/disposed/.test(String(e))) {
-          const probe = (n, fn) => { try { process.stdout.write(`DIAG ${n} ${JSON.stringify(fn())}\n`); } catch (x) { process.stdout.write(`DIAG ${n} threw ${x.message}\n`); } };
-          probe("crashed", () => wc.isCrashed());
-          probe("mainFrame.url", () => wc.mainFrame.url);
-          probe("frames", () => wc.mainFrame.frames.length);
-          probe("urls", () => wc.mainFrame.framesInSubtree.map((f) => { try { return f.url; } catch { return "disposed"; } }));
-          try { process.stdout.write(`DIAG dom ${await js("JSON.stringify([...document.querySelectorAll('iframe')].map(f=>f.src))")}\n`); } catch (x) { process.stdout.write(`DIAG js threw ${x.message}\n`); }
-          throw e;
-        } await sleep(200); }
+        try { return await frameOf().executeJavaScript(code, true); } catch (e) { if (tries >= 20 || !/disposed/.test(String(e))) throw e; await sleep(200); }
       }
     };
     const shot = async (name) => fs.writeFileSync(path.join(OUT, `wm-pins-${name}-${scheme}.png`), (await wc.capturePage()).toPNG());
