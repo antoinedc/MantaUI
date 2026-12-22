@@ -214,6 +214,12 @@ export function createToolScope(deps: ToolScopeDeps) {
     },
 
     forget,
+
+    /** Whether the box's last answer for this session keeps the lead's tools: a chat the lead leads. No answer yet = not known = false. */
+    isLed(sessionID: string): boolean {
+      const drop = last.get(sessionID);
+      return drop !== undefined && !TOOL_SCOPES.lead.some((n) => drop.includes(n));
+    },
   };
 }
 
