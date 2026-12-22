@@ -2907,12 +2907,14 @@ async function startQueuedJob(stub, deps) {
   // a round of an existing task (its session and branch): the rest of the continuation, for the record that waited
   if (stub.queued?.continuation) return continueJobRecord(stub.continues, { ...input, sessionID: stub.parentSessionID }, deps, { stub });
   const res = await startJob(input, deps);
-  // a request-bound launch that is now running: its operation leaves `launching` (the end of the job settles it from there)
-  if (res?.ok && stub.requestTracking?.operationId && deps.requestDelivery?.queuedStarted) {
+  // a request-bound launch that is now running: its operation leaves `launching` (the end of the job settles it from there). One that
+  // got no answer is unconfirmed instead, like a live call's: the request's own reconcile confirms or gives it back.
+  const mark = res?.uncertain ? deps.requestDelivery?.queuedUnconfirmed : deps.requestDelivery?.queuedStarted;
+  if (res?.ok && stub.requestTracking?.operationId && mark) {
     try {
-      deps.requestDelivery.queuedStarted(stub.requestTracking.operationId);
+      mark(stub.requestTracking.operationId);
     } catch (e) {
-      console.warn(`[delegate] couldn't mark the request operation of ${stub.id} started:`, e?.code ?? e?.message ?? e);
+      console.warn(`[delegate] couldn't settle the request operation of ${stub.id}:`, e?.code ?? e?.message ?? e);
     }
   }
   return res;
@@ -5249,6 +5251,7 @@ const uncertainResends = new Map(); // job id → re-sends tried by this process
 const isFirstLaunch = (j, states = ["uncertain"]) => !!j?.launch && !j.launch.continuation && !j.launch.restore && completionOwnerOf(j) === "manta" && j.status === "running" && states.includes(j.launchState);
 const clockOf = (deps) => (deps.now ?? (() => Date.now()))();
 const graceOf = (deps) => deps.uncertainGraceMs ?? UNCERTAIN_GRACE_MS;
+const launchTooOld = (job, deps) => clockOf(deps) - (job.createdAt ?? clockOf(deps)) >= (deps.uncertainResendUntilMs ?? UNCERTAIN_RESEND_UNTIL_MS);
 
 /**
  * The child holds no user message and no inbox item beyond Manta's own move, is not running, and can itself be read — each read succeeded.
@@ -5274,29 +5277,59 @@ async function liveRecord(id, deps) {
   return ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === id) ?? null;
 }
 
-/** Give back what an unconfirmed launch holds, keeping the session, window and worktree and a record that points at them. */
-async function releaseLaunch(job, message, deps) {
+/**
+ * Give back what an unconfirmed launch holds, keeping the session, window and worktree and a record that points at them. It ends like any
+ * failed task: the chat that asked gets its one result (a tracker task stays silent: the tracker starts it again itself).
+ */
+async function releaseLaunch(job, reason, deps) {
+  const operationId = job.requestTracking?.operationId;
+  const message = `${reason}; nothing was started. ${operationId ? `Retry it by its operation id (${operationId})` : "Start it again if it is still needed"}`;
   const released = await patchJob(
     job.id,
-    { status: "failed", launchState: "never_started", error: message, endReason: "never-started", finishedAt: clockOf(deps), completionDelivery: "not-needed", cleanedUp: false, cleanupReason: "kept" },
+    (live) => ({ status: "failed", launchState: "never_started", error: message, endReason: "never-started", finishedAt: clockOf(deps), completionDelivery: trackerRefOf(live) ? "not-needed" : resultDeliveryFor(live, true), cleanedUp: false, cleanupReason: "kept" }),
     deps,
     { onlyIf: (j) => isFirstLaunch(j, ["uncertain", "submitting"]) && j.submittedAt === job.submittedAt }, // the LIVE record, atomically with the write (`submitting`: a reconcile that claimed the send and was refused before it went out)
   );
   if (!released) return false;
+  abandonRequestOf(released, message, deps); // first: the request must say the result tells the chat before anything else settles it
   await unlockRunWorktree(released, deps); // its worktree is kept, but nothing runs in it
   deps.liveness?.drop(job.id);
-  abandonRequestOf(released, message, deps);
+  await notifyJobEnded(released, deps);
+  if (released.completionDelivery === "pending") await deliverJobResult(released.id, deps);
   return true;
 }
 
+/**
+ * A launch whose session was never created: the create alone is sent again, at every pass, while the launch is younger than the re-send
+ * window. The pass after the one that made the session finds it and finishes the launch (`resumeUnsentLaunch`). A definite refusal, or
+ * the window passed, releases it.
+ */
 async function settleNeverCreated(job, deps) {
-  if (clockOf(deps) - (job.createdAt ?? clockOf(deps)) < graceOf(deps)) return false;
-  const live = await liveRecord(job.id, deps);
-  if (!live || !isFirstLaunch(live) || live.submittedAt != null || inLaunch.has(live.id) || resuming.has(live.id)) return false;
-  const rs = await deps.readSession(live.childSessionID);
-  if (rs?.state !== "missing") return false; // found: the recovery finishes it; anything else proves nothing
-  console.warn(`[delegate] ${live.id}: its session was never created; the launch is released as never started (nothing was deleted)`);
-  return releaseLaunch(live, "The task's session was never created; nothing was started. Retry it by its operation id", deps);
+  if (inLaunch.has(job.id) || resuming.has(job.id)) return;
+  resuming.add(job.id); // two passes must not both send it
+  try {
+    const live = await liveRecord(job.id, deps);
+    if (!live || !isFirstLaunch(live) || live.submittedAt != null) return;
+    const rs = await deps.readSession(live.childSessionID);
+    if (rs?.state !== "missing") return; // found: the recovery finishes it; anything else proves nothing
+    if (launchTooOld(live, deps)) {
+      console.warn(`[delegate] ${live.id}: its session was never created; the launch is released as never started (nothing was deleted)`);
+      await releaseLaunch(live, "The task's session was never created", deps);
+      return;
+    }
+    if (typeof deps.createChildSession !== "function") return;
+    try {
+      await deps.createChildSession({ ...childSessionInput(live), signal: AbortSignal.timeout(READ_LIMIT_MS) }); // a hung create must not stall the pass
+    } catch (e) {
+      if (isDefiniteRefusal(e)) await releaseLaunch(live, `The task's session was refused when it was asked for again (${String(e?.message ?? e)})`, deps);
+      else logLostCreate(live, e);
+      return;
+    }
+    // stopped while the create was in flight: the session just made goes, and nothing starts
+    if (!(await launchStillWanted(live, deps))) await dropHaltedLaunch(live, deps);
+  } finally {
+    resuming.delete(job.id);
+  }
 }
 
 async function settleUnadmitted(job, deps) {
@@ -5311,11 +5344,12 @@ async function settleUnadmitted(job, deps) {
       if (tries > UNCERTAIN_RESENDS_MAX) return;
       uncertainResends.set(live.id, tries);
       // (a refusal of the re-send releases the launch inside submitCommand; an unknown answer stays unconfirmed for the next check)
-      await submitCommand(live, deps, { resend: true });
+      // (notes that couldn't be checked sent nothing: that pass is not one of the few re-sends)
+      if ((await submitCommand(live, deps, { resend: true }))?.unchecked) uncertainResends.set(live.id, tries - 1);
       return;
     }
     console.warn(`[delegate] ${live.id}: the opening prompt never reached its session; the launch is released as never started (nothing was deleted)`);
-    await releaseLaunch(live, "The task's opening prompt never reached it; nothing was started. Retry it by its operation id", deps);
+    await releaseLaunch(live, "The task's opening prompt never reached it", deps);
   } finally {
     resuming.delete(job.id);
   }
@@ -5456,7 +5490,7 @@ export async function reconcileV2Jobs(deps = {}) {
       if (completionOwnerOf(job) === "manta" && job.submittedAt == null && (job.launchState === "creating" || job.launchState === "uncertain")) {
         const rs = await deps.readSession(job.childSessionID);
         if (rs.state === "found") await resumeUnsentLaunch(job, deps);
-        // the session was never created (a lost create): after the grace the launch provably never started
+        // the session was never created (a lost create): the create is sent again
         else if (rs.state === "missing" && job.launchState === "uncertain") await settleNeverCreated(job, deps);
         return;
       }
@@ -5518,7 +5552,7 @@ async function pinKnowledgeSession(deps, job) {
   const directory = job.executionDirectory ?? job.worktree ?? job.parentDirectory;
   const required = typeof job.knowledgeProject === "string" && job.knowledgeProject !== "";
   if (typeof deps.pinKnowledgeSession !== "function" || !directory || !job.childSessionID) {
-    if (required) throw pinRefusal(job);
+    if (required) throw pinRefusal(job, { unchecked: true });
     return;
   }
   let timer;
@@ -5529,21 +5563,23 @@ async function pinKnowledgeSession(deps, job) {
         timer = setTimeout(() => reject(new Error("the knowledge pin took too long")), deps.pinTimeoutMs ?? PIN_TIMEOUT_MS); // cleared below, never left running
       }),
     ]);
-    if (required && !(mapping?.disabled === true || mapping?.slug === job.knowledgeProject)) throw pinRefusal(job);
+    // (no mapping at all: the layer couldn't say; another project's: proven wrong)
+    if (required && !(mapping?.disabled === true || mapping?.slug === job.knowledgeProject)) throw pinRefusal(job, { unchecked: !mapping?.slug });
   } catch (e) {
     if (e?.pinRefused) throw e;
     console.warn(`[delegate] knowledge pin of ${job.childSessionID} failed:`, e?.message ?? e);
-    if (required) throw pinRefusal(job);
+    if (required) throw pinRefusal(job, { unchecked: true });
   } finally {
     clearTimeout(timer);
   }
 }
 
 // A definite refusal (status 400 reads as one), so the existing undo takes the whole launch back; `pinRefused` makes it a removal
-// even when a reconcile, not the call that started it, finished the launch.
-function pinRefusal(job) {
+// even when a reconcile, not the call that started it, finished the launch. `pinUnchecked`: the notes couldn't be checked, which a
+// recovery pass tries again.
+function pinRefusal(job, { unchecked = false } = {}) {
   const name = job.project?.name || "the project";
-  return Object.assign(new Error(`Couldn't attach ${name}'s notes to the task; nothing was sent to it`), { status: 400, pinRefused: true });
+  return Object.assign(new Error(`Couldn't attach ${name}'s notes to the task; nothing was sent to it`), { status: 400, pinRefused: true, pinUnchecked: unchecked });
 }
 
 async function submitCommand(job, deps, { reconciled = false, undo = {}, resend = false } = {}) {
@@ -5577,11 +5613,24 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
       });
     }
   } catch (e) {
+    // Notes that couldn't be checked while a first launch is being recovered prove nothing: nothing was sent, so it stays unconfirmed
+    // and is tried again for as long as a lost create would be. (The first live call still refuses.)
+    if (e?.pinUnchecked && (reconciled || resend) && isFirstLaunch(job, ["submitting", "uncertain"])) {
+      console.warn(`[delegate] ${job.id}: ${String(e.message)} (couldn't check them yet)`);
+      if (resend) return { ok: true, job, uncertain: true, unchecked: true };
+      if (launchTooOld(job, deps)) {
+        await releaseLaunch(job, "The project's notes couldn't be checked for 30 minutes", deps);
+        return { ok: false, error: String(e.message) };
+      }
+      // (nothing went out: the next pass takes it up as a launch still to be finished)
+      const waiting = (await patchJob(job.id, { launchState: "uncertain", submittedAt: null }, deps, { onlyIf: (j) => !isTerminal(j) })) ?? job;
+      return { ok: true, job: waiting, uncertain: true };
+    }
     // A re-send of the same message id answered "conflict" means opencode already holds it: that is not a refusal, and nothing is rolled back
     // on it (the next check finds the message and confirms the launch).
     if (resend && isDefiniteRefusal(e) && e?.status !== 409) {
       // a refused RE-SEND: the launch is released, never rolled back — a refusal of the retry says nothing about the first send, so the session stays
-      await releaseLaunch(job, `The opening prompt was refused when it was sent again (${String(e?.message ?? e)}); nothing was started. Retry it by its operation id`, deps);
+      await releaseLaunch(job, `The opening prompt was refused when it was sent again (${String(e?.message ?? e)})`, deps);
       return { ok: false, error: String(e?.message ?? e) };
     }
     if (!resend && isDefiniteRefusal(e)) {
@@ -5602,7 +5651,7 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
         // A launch a RECONCILE was finishing (a lost create that landed) and that was refused before anything was sent (its notes couldn't be
         // attached): the launch is released, never rolled back — the sweep deletes nothing — so the record, session, window and worktree stay,
         // the slot is freed and the request's operation can be retried by its id.
-        await releaseLaunch(job, `${String(e?.message ?? e)}; nothing was started. Retry it by its operation id`, deps);
+        await releaseLaunch(job, String(e?.message ?? e), deps);
       } else {
         // A refused opening prompt admitted nothing: once the child, window, worktree and record are all taken back, the request's
         // operation never started (see `settleRefusedLaunch`).
@@ -7067,6 +7116,29 @@ async function dropHaltedLaunch(job, deps) {
   return { ok: false, error: "the job was stopped before it started" };
 }
 
+// What the create of a job's child session sends: built from the record alone, so the sweep can send the very same create again.
+function childSessionInput(job) {
+  return {
+    directory: job.parentDirectory,
+    id: job.childSessionID,
+    parentID: job.parentSessionID,
+    title: job.name,
+    // OpenCode copies the parent's metadata onto a child created without its own, so a task started under a hidden parent (the tracker's
+    // conversation, stamped `manta.internal`) would itself read as internal: the knowledge pin refuses such a session, and a launch
+    // that must be pinned to its project is then undone. A job's child is its own session, whoever its parent is.
+    // the shell-output cap trial's stamp (shellCapTrial.mjs); the plugin reads `shellCap` from here
+    metadata: { manta: { ...(job.routine ? { routineId: job.routine.routineId, runId: job.routine.runId } : {}), ...shellCapMetadataOf(job) } },
+    agent: job.agent,
+    model: job.launch.model ?? undefined,
+    // a job never waits on a person: a question it asks is answered at once with a note and kept for the user (the server captures it)
+    permission: normalizeJobRuleset(job.permission, { allowQuestion: true }),
+  };
+}
+
+function logLostCreate(job, e) {
+  console.warn(`[delegate] ${job.id}: the create of its session got no answer (${e?.code ?? e?.cause?.code ?? e?.status ?? e?.name}): ${String(e?.message ?? e)}`);
+}
+
 /**
  * Steps (b)–(c) of a delegate launch, for a job already registered (also a resume's):
  * create the child → move it into the execution directory (when that isn't where it
@@ -7085,30 +7157,22 @@ async function launchDelegate(job, deps) {
     return { ok: true, job: kept, uncertain: true };
   };
 
-  // (b) the child session — created under the parent, which places it at the parent's location
+  // (b) the child session — created under the parent, which places it at the parent's location.
+  // A create that got no answer is sent once more at once: the same id makes one session however often it is asked for.
   let created = null;
-  try {
-    created = await createChildSession({
-      directory: job.parentDirectory,
-      id: job.childSessionID,
-      parentID: job.parentSessionID,
-      title: job.name,
-      // OpenCode copies the parent's metadata onto a child created without its own, so a task started under a hidden parent (the tracker's
-      // conversation, stamped `manta.internal`) would itself read as internal: the knowledge pin refuses such a session, and a launch
-      // that must be pinned to its project is then undone. A job's child is its own session, whoever its parent is.
-      // the shell-output cap trial's stamp (shellCapTrial.mjs); the plugin reads `shellCap` from here
-      metadata: { manta: { ...(job.routine ? { routineId: job.routine.routineId, runId: job.routine.runId } : {}), ...shellCapMetadataOf(job) } },
-      agent: job.agent,
-      model: job.launch.model ?? undefined,
-      // a job never waits on a person: a question it asks is answered at once with a note and kept for the user (the server captures it)
-      permission: normalizeJobRuleset(job.permission, { allowQuestion: true }),
-    });
-  } catch (e) {
-    if (isDefiniteRefusal(e)) {
-      await abandonLaunch(job, String(e?.message ?? e), deps, { childExists: false });
-      return { ok: false, error: String(e?.message ?? e) };
+  for (let attempt = 1; created === null; attempt++) {
+    try {
+      created = (await createChildSession(childSessionInput(job))) ?? {};
+    } catch (e) {
+      if (isDefiniteRefusal(e)) {
+        await abandonLaunch(job, String(e?.message ?? e), deps, { childExists: false });
+        return { ok: false, error: String(e?.message ?? e) };
+      }
+      logLostCreate(job, e);
+      // (stopped while the create was in flight: it may have made the session)
+      if (!(await launchStillWanted(job, deps))) return dropHaltedLaunch(job, deps);
+      if (attempt === 2) return uncertain();
     }
-    return uncertain();
   }
 
   // …into the execution directory. V2 applies a move as an inbox item run by an
@@ -7223,7 +7287,7 @@ function abandonRequestOf(job, message, deps) {
   const operationId = job?.requestTracking?.operationId;
   if (!operationId || !deps?.requestDelivery) return;
   try {
-    deps.requestDelivery.abandonReservation(operationId, message);
+    deps.requestDelivery.abandonReservation(operationId, message, { resultSent: job.completionDelivery === "pending" });
   } catch (e) {
     if (e?.code !== "not_found") console.warn(`[delegate] couldn't settle the request operation of ${job.id}:`, e?.code ?? e?.message ?? e);
   }
