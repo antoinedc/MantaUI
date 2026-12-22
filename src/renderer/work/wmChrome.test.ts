@@ -289,6 +289,40 @@ describe("the conversation: the lead's chat, an agent's and a project's", () => 
   });
 });
 
+describe("the conversations' bars are 40 px, and the fade starts inside their empty lower edge", () => {
+  const conversation = parse(read("work/workConversation.css"));
+  const project = parse(read("work/wmProject.css"));
+  const transcript = ":root .manta-transcript-region > .manta-transcript";
+
+  it("the conversation header and the project bar are 40 px; the other pages' top bar stays 52 px", () => {
+    expect(decl(must(conversation, ":root .manta-session-header"), "height")).toBe("40px");
+    expect(decl(must(project, ".wm-top-project"), "height")).toBe("40px");
+    expect(decl(must(shellRules, ".wm-top"), "height")).toBe("52px");
+    // the project bar's height wins over `.wm-top`'s by order, at equal specificity
+    const index = read("index.css");
+    expect(index.indexOf("./work/wmProject.css")).toBeGreaterThan(index.indexOf("./work/wmShell.css"));
+  });
+
+  it("a transcript reaches 10 px up under the bar, and the bar is above it, so the bar's buttons and tabs keep their bottom pixels", () => {
+    expect(decl(must(chromeRules, transcript), "margin-top")).toBe("-10px");
+    expect(decl(must(chromeRules, ":root :is(.manta-session-header, .wm-top-project)"), "z-index")).toBe("1");
+    expect(read("ChatPanel.tsx")).toContain('className="manta-transcript-region relative flex-1 min-h-0 flex flex-col"');
+    // both bars are positioned, so z-index applies
+    expect(decl(must(conversation, ":root .manta-session-header"), "position")).toBe("relative");
+    expect(decl(must(project, ".wm-top-project"), "position")).toBe("relative");
+  });
+
+  it("no overlap when the connect offer or a routine's run bar sits between the bar and the transcript", () => {
+    const off = must(chromeRules, ":root .manta-chat-panel > :is(.manta-connect-offer, .manta-routines-runbar) ~ .manta-transcript-region > .manta-transcript");
+    expect(decl(off, "margin-top")).toBe("0");
+    expect(read("RoutineRunParts.tsx")).toContain('className="manta-routines-runbar ');
+  });
+
+  it("the fade above the composer and the shared fade height are unchanged", () => {
+    expect(decl(must(chromeRules, ":root"), "--wm-fade-h")).toBe("calc(var(--block-gap) + var(--sp-6) + var(--sp-2))");
+  });
+});
+
 describe("every page of the shell has its scroller", () => {
   it("a component that draws a `.wm-screen` draws a `.wm-scroll` under it (a page without one would scroll the whole screen, bar included)", () => {
     const dirs = ["work", "agents"].map((d) => resolve(process.cwd(), "src/renderer", d));

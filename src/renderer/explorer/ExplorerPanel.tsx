@@ -11,7 +11,7 @@
 //     buttons are drawn into it and the panel has none of its own.
 // State lives in explorerStore.ts; this file is chrome + keyboard wiring.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Group, Panel, Separator, useGroupRef, usePanelRef } from "react-resizable-panels";
 import { Folder, ListTree, Maximize2, Minimize2, Search, X } from "lucide-react";
@@ -85,6 +85,10 @@ function useElementWidth(ref: RefObject<HTMLElement | null>): number {
 // The slide's end is `transitionend`; this is the fallback when none fires
 // (reduced motion, a hidden window, jsdom): the --motion-base token + 50 ms.
 const SLIDE_FALLBACK_MS = Math.round(MOTION_BASE * 1000) + 50;
+
+// The split clips its two sides sideways only (not `overflow: hidden`): the conversation's transcript reaches 10 px up under the project's bar (work/wmChrome.css), past the top of the split.
+// `overflow: "visible"` first: the library's own `overflow` shorthand would otherwise stand for the axis we leave open.
+const CLIP_SIDEWAYS: CSSProperties = { overflow: "visible", overflowX: "clip", minWidth: 0 };
 
 export function ExplorerSplit({
   sessionId,
@@ -221,6 +225,7 @@ export function ExplorerSplit({
     <Group
       orientation="horizontal"
       className="manta-explorer-split min-w-0 flex-1"
+      style={CLIP_SIDEWAYS}
       groupRef={groupRef}
       elementRef={groupEl}
       data-animating={anim ? "" : undefined}
@@ -236,7 +241,7 @@ export function ExplorerSplit({
         id="transcript"
         minSize={showExplorer && expanded ? 0 : TRANSCRIPT_MIN_PX}
         maxSize={showExplorer && expanded ? 0 : "100%"}
-        style={{ overflow: "hidden" }}
+        style={CLIP_SIDEWAYS}
       >
         {children}
       </Panel>
