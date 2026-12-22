@@ -40,7 +40,6 @@
   - button "Dismiss update"
   - text: infra / Deploy new billing service feat/orders-csv-export
   - button "7%"
-  - button "Show artifacts"
   - button "Session actions"
   - text: /q3-revenue\.csv brand-guidelines\.pdf Screenshot \d+-\d+-\d+ at \d+\.\d+\.\d+\.png Screenshot \d+-\d+-\d+ at \d+\.\d+\.\d+\.png here's the RFC https:\/\/datatracker\.ietf\.org\/doc\/html\/rfc4180 — the quoting rules are what always breaks naive parsers File cohort-analysis\.csv · text\/csv File export-preview\.png · image\/png File api-docs-diff\.png · image\/png Both are up — the split view keeps the transcript readable at narrow widths:/
   - link "https://9f3b1d4c8e7a2b5d0c6e4f7a3b9d2c1e.boxes.mantaui.com/pages/artifacts-panel":

@@ -103,6 +103,7 @@ export function createKnowledgeEngine(deps = {}) {
   let c = null; // the wired context, set by init()
   let initError = null;
   let readyP = null;
+  let openedP = null; // see registryOpened()
   let poller = null;
   let curatorPoller = null;
   let repoGcPoller = null;
@@ -151,7 +152,7 @@ export function createKnowledgeEngine(deps = {}) {
     return derivedRunning;
   }
 
-  async function init() {
+  async function init(opened) {
     let state;
     try {
       state = await openState({ path: join(dir, "state.sqlite"), importSqlite: deps.importSqlite });
@@ -241,6 +242,7 @@ export function createKnowledgeEngine(deps = {}) {
       const layer = createCuratorLayer({ store, state, queue, settings, budget, changes, registry, sessionMap, briefings, rules, scanner, git, dir, deps: layerDeps, now, log, estimateTokens });
       c = { state, scanner, store, registry, resolver, changes, sessionMap, queue, budget, briefings, pageIndex, search, layer, parts };
       store.onCommit(() => void scheduleDerived());
+      opened();
       await scheduleDerived();
       await maybeNotifyUpgrade();
     } catch (e) {
@@ -268,7 +270,19 @@ export function createKnowledgeEngine(deps = {}) {
     }
   }
 
-  const ready = () => (readyP ??= init());
+  const ready = () => {
+    if (!readyP) {
+      const gate = Promise.withResolvers();
+      openedP = gate.promise;
+      readyP = init(gate.resolve).finally(gate.resolve); // `finally`: a failed opening never leaves a waiter hanging
+    }
+    return readyP;
+  };
+  /** Resolves once `registry` is usable, or opening it failed (it stays null): not waiting for the derived refresh `ready()` also does, which takes many seconds. */
+  const registryOpened = () => {
+    const done = ready();
+    return Promise.race([openedP, done]);
+  };
 
   let lastPrune = 0;
   async function maintenance() {
@@ -570,6 +584,7 @@ export function createKnowledgeEngine(deps = {}) {
     start,
     stop,
     ready,
+    registryOpened,
     status,
     observeRaw,
     observeEvent: observeRaw,

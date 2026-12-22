@@ -3,9 +3,10 @@
 // An agent's conversation inside the real <ChatPanel>: it is the ordinary chat with what doesn't apply taken away — no branch chip,
 // Explorer, fork, delete, plan mode, trust toggle or secrets button; ⏰ schedules and 🪝 webhooks only while this conversation has one
 // (so it can be cancelled) — and the MODEL PICKER kept, starting on the agent's own model and free to be changed for this conversation.
-// Whose conversation a window is comes from where it runs (the agent's home folder). A SPECIALIST's conversation has no New conversation
-// button and no /clear (consolidated work, phase 1: existing conversations stay readable, none can be started from here); the LEAD's keeps
-// both and starts a new session for the agent through its own channel (the generic /clear would drop the agent), asking nothing and refusing nothing.
+// Whose conversation a window is comes from where it runs (the agent's home folder). A SPECIALIST's conversation has no /clear
+// (consolidated work, phase 1: existing conversations stay readable, none can be started from here); the LEAD's keeps it
+// and starts a new session for the agent through its own channel (the generic /clear would drop the agent), asking nothing and refusing nothing.
+// Neither has a New conversation button, and the lead's menu has no Delete session.
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
@@ -38,7 +39,7 @@ describe("ChatPanel — an agent's conversation", () => {
     document.body.innerHTML = "";
   });
 
-  async function open(opts: { tmux?: string; session?: string; cwd?: string; over?: Record<string, unknown> } = {}) {
+  async function open(opts: { tmux?: string; session?: string; cwd?: string; win?: string; over?: Record<string, unknown> } = {}) {
     const tmux = opts.tmux ?? "manta-agents";
     const session = opts.session ?? "ses_dev";
     const cwd = opts.cwd ?? HOME;
@@ -54,7 +55,7 @@ describe("ChatPanel — an agent's conversation", () => {
     act(() => {
       useStore.setState({ projects: [{ tmuxSession: tmux, defaultCwd: cwd, attached: false, windows: [{ index: 0, name: "Dev", active: true, paneCurrentPath: cwd, opencodeSessionId: session }] }] as never });
     });
-    h = mount(<ChatPanel sessionId={session} tmuxSession={tmux} windowIndex={0} cwd={cwd} isActive projectName={tmux} winName="Dev" artifactsOpen={false} onToggleArtifacts={() => {}} />);
+    h = mount(<ChatPanel sessionId={session} tmuxSession={tmux} windowIndex={0} cwd={cwd} isActive projectName={tmux} winName={opts.win ?? "Dev"} />);
     await h.flush();
     await h.flush();
     await h.flush();
@@ -72,6 +73,23 @@ describe("ChatPanel — an agent's conversation", () => {
     await act(async () => byText("Profile")!.click());
     window.removeEventListener("manta-open-agent-profile", on);
     expect(events).toEqual([{ slug: "dev" }]);
+  });
+
+  // Manta's conversation is named from its home folder, not from the agent list: the list may still be on its way, or never arrive.
+  it.each([
+    ["is still pending", () => new Promise<never>(() => {})],
+    ["failed", () => Promise.reject(new Error("box unreachable"))],
+  ])("while the agent list %s, Manta's conversation is still headed 'Manta'; other chats keep their names", async (_, agentsList) => {
+    await open({ session: "ses_manta", cwd: MANTA_HOME, win: "Plan the week", over: { agentsList } });
+    expect(h!.container.querySelector('[title="Manta"]')).toBeTruthy();
+    expect(h!.container.textContent).not.toContain("manta-agents /");
+    expect(h!.container.textContent).not.toContain("Plan the week");
+    h!.unmount();
+    await open({ win: "Fix the build", over: { agentsList } });
+    expect(h!.container.textContent).toContain("manta-agents / Fix the build");
+    h!.unmount();
+    await open({ tmux: "proj", session: "ses_plain", cwd: "/projects/proj", win: "win", over: { agentsList } });
+    expect(h!.container.textContent).toContain("proj / win");
   });
 
   const textarea = () => h!.container.querySelector("textarea") as HTMLTextAreaElement;
@@ -115,19 +133,29 @@ describe("ChatPanel — an agent's conversation", () => {
     expect(document.body.querySelector("dialog[open]")).toBeNull();
   });
 
-  it("the lead's header keeps its New conversation button (same channel, no dialog); a failure says why in the panel; a specialist's header has none", async () => {
+  it("the lead's header has no New conversation button, and neither has a specialist's: /clear is how the lead starts one, and a failure says why in the panel", async () => {
     await open({ session: "ses_manta", cwd: MANTA_HOME });
-    await act(async () => byText("New conversation")!.click());
-    await h!.flush();
-    expect(api.calls.agentsClearChat).toEqual([[{ slug: "manta", fromSessionId: "ses_manta" }]]);
+    expect(byText("New conversation")).toBeUndefined();
     h!.unmount();
     await open({ session: "ses_manta", cwd: MANTA_HOME, over: { agentsClearChat: () => Promise.reject(new Error("OpenCode didn't start a chat for this agent")) } });
-    await act(async () => byText("New conversation")!.click());
+    await type("/clear");
+    await enter();
     await h!.flush();
     expect(h!.container.textContent).toContain("OpenCode didn't start a chat for this agent");
     h!.unmount();
     await open();
     expect(byText("New conversation")).toBeUndefined();
+  });
+
+  it("Manta's own conversation menu has no Delete session; a specialist's keeps it", async () => {
+    await open({ session: "ses_manta", cwd: MANTA_HOME });
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    expect(byText("Summarize earlier messages now")).toBeTruthy();
+    expect(byText("Delete session")).toBeUndefined();
+    h!.unmount();
+    await open();
+    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
+    expect(byText("Delete session")).toBeTruthy();
   });
 
   it("hides what doesn't apply: Explorer, plan chip, trust toggle, secrets; and schedules / webhooks while there are none", async () => {
@@ -219,18 +247,19 @@ describe("ChatPanel — an agent's conversation", () => {
     expect(api.calls.sessionsClose).toBeUndefined();
   });
 
-  it("a continued conversation's confirmation names the conversation and the number of earlier parts (singular and plural)", async () => {
-    await open({ over: { agentsConversations: () => Promise.resolve({ conversations: [CONV(["a", "b"])] }) } });
+  const askDelete = async (earlierIds: string[]) => {
+    await open({ over: { agentsConversations: () => Promise.resolve({ conversations: [CONV(earlierIds)] }) } });
     await h!.flush();
     await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
     await act(async () => byText("Delete session")!.click());
+  };
+
+  it("a continued conversation's confirmation names the conversation and the number of earlier parts (singular and plural)", async () => {
+    await askDelete(["a", "b"]);
     expect(dialogText()).toContain("Delete this conversation and its 2 earlier parts?");
     expect(dialogText()).toContain("“Dev”, its 2 earlier parts and their windows will be deleted on the server. This can't be undone.");
     h!.unmount();
-    await open({ over: { agentsConversations: () => Promise.resolve({ conversations: [CONV(["a"])] }) } });
-    await h!.flush();
-    await act(async () => h!.container.querySelector<HTMLElement>('[aria-label="Session actions"]')!.click());
-    await act(async () => byText("Delete session")!.click());
+    await askDelete(["a"]);
     expect(dialogText()).toContain("Delete this conversation and its 1 earlier part?");
   });
 

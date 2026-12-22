@@ -75,8 +75,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     } catch (e) { warn("[requests] couldn't list the projects:", e?.code ?? e?.message ?? e); return []; }
   }
   function candidateRows(sid) {
-    const view = store.readList({ sessionId: sid, limit: 20 });
-    return { rows: view.requests.map((r) => ({ request: r.request, requestRevision: r.requestRevision, objective: r.objective, sourceSpans: store.sourceSpans(r.request, r.requestRevision), sourceCreatedAt: r.source.createdAt })).sort((a, b) => a.request.requestId.localeCompare(b.request.requestId)), partial: Boolean(view.nextCursor) };
+    const { rows, partial } = store.attributionList(sid);
+    return { rows: rows.sort((a, b) => a.request.requestId.localeCompare(b.request.requestId)), partial };
   }
   async function extraction(kind, sid, sourceId, packet, apply) {
     // An intent is one logical observation per delivered human source.
@@ -123,8 +123,15 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
   // timer brings it back. Returns the IDs it deferred so the caller doesn't spin on them.
   async function attribute(sid, deferred = new Set()) {
     const isolated = async (id, run) => { try { await run(); } catch (e) { if (e instanceof RequestError && e.code === "tracking_unavailable" && /^Tracking is partial/.test(e.message)) throw e; deferred.add(id); deferred.error ??= e; } };
+    // One list for the whole pass, rebuilt only once the store has changed: a finished answer costs a revision read, not a list.
+    let listed = null;
+    const candidatesNow = () => {
+      const revision = store.revision();
+      if (listed?.revision !== revision) listed = { revision, ...candidateRows(sid) };
+      return listed;
+    };
     for (const s of store.unclassified(sid)) {
-      const candidates = candidateRows(sid);
+      const candidates = candidatesNow();
       if (candidates.partial) refuse("tracking_unavailable", "Tracking is partial — too many relevant requests", 503);
       const pendingClarifications = store.pendingClarifications(sid);
       if (pendingClarifications.length > 20) refuse("tracking_unavailable", "Tracking is partial — too many unresolved clarifications", 503);
@@ -137,7 +144,7 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       }));
     }
     for (const source of store.completed(sid).reverse()) {
-      const candidates = candidateRows(sid);
+      const candidates = candidatesNow();
       if (!candidates.rows.length) continue;
       if (candidates.partial) refuse("tracking_unavailable", "Tracking is partial — too many relevant requests", 503);
       const receipts = store.receipts(sid, [source.messageId], source.completedAt);
@@ -274,7 +281,8 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
       if (!enrollment(sessionId)) store.notePendingScope(sessionId, since, messageId);
       const started = track(sessionId, since);
       let timer;
-      const settled = await Promise.race([started, new Promise((resolve) => { timer = setTimeout(resolve, trackWaitMs, undefined); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+      // (the timer is not unref'd: it is what ends the wait when the scope never resolves, and `finally` clears it)
+      const settled = await Promise.race([started, new Promise((resolve) => { timer = setTimeout(resolve, trackWaitMs, undefined); })]).finally(() => clearTimeout(timer));
       if (settled === undefined) {
         started.then((e) => { if (e) schedule(sessionId); }, (error) => fault(sessionId, error));
         return;

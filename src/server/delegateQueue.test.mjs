@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, startQueued, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
+import { startJob, startQueued, reconcileV2Jobs, retryPendingDeliveries, continueJob, resumeJob, startSweeper, sweepDelegateJobs, deleteJob, loadJobs, saveJobs, stopJob, stopOwnedJob, createDelegateEngine, listJobs, MAX_RUNNING_JOBS, CAP_ERROR, QUEUE_MAX_WAIT_MS, TRACKER_MAX_RUNNING, queuePositionOf } from "./delegate.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -646,7 +646,7 @@ test("a budget refusal at the start leaves the record queued with waitReason bud
   assert.equal(w.job(queued.id).waitReason, "budget");
   assert.equal(w.job(queued.id).waitDetail, "the daily budget is spent");
   noLaunch(w);
-  const [row] = await listJobs({ sessionID: PARENT }, { load: async () => structuredClone(w.jobs), readProgress: async () => null });
+  const [row] = await listJobs({ sessionID: PARENT }, { load: async () => structuredClone(w.jobs), readAllProgress: async () => ({}) });
   assert.equal(row.waiting, "Waiting for the background budget");
   Object.assign(gate, { ok: true, reason: undefined });
   assert.equal(await startQueued(w.deps), 1);
@@ -722,7 +722,7 @@ test("delegate_list rows say where a queued task stands: its place among all que
   const a = (await startJob(chatInput(), w.deps)).job;
   w.state.now += 5;
   const b = (await startJob(chatInput({ parentSessionID: "ses_third", taskBrief: "B", prompt: "B", name: "b" }), w.deps)).job;
-  const rows = await listJobs({ sessionID: "ses_third" }, { load: async () => structuredClone(w.jobs), readProgress: async () => null });
+  const rows = await listJobs({ sessionID: "ses_third" }, { load: async () => structuredClone(w.jobs), readAllProgress: async () => ({}) });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].id, b.id);
   assert.equal(rows[0].queuePosition, 2);
@@ -754,7 +754,9 @@ async function trackedWorld(t) {
   const args = { agent: "dev", title: "Fix the parser", brief: "Fix the parser", source };
   const body = { ...args, sessionID: PARENT, messageID: "assistant", callID: "call" };
   const messages = [{ info: { id: "assistant", role: "assistant", agent: "build" }, parts: [{ type: "tool", tool: "agent_handoff", callID: "call", state: { status: "running", input: args, time: { start: 11 } } }] }];
-  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: () => {}, isLed: async (sid) => sid === PARENT, snapshotRoot: join(root, "snapshots"), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }) });
+  const delivery = createRequestDelivery({ store, path: join(root, "state.sqlite"), listMessages: async () => messages, warn: () => {},
+    readJobs: async () => structuredClone(w.jobs), readChild: async (sid) => w.deps.readSession(sid),
+    readPrompt: async (sid, mid) => ({ state: (await w.deps.listRawTimeline(sid)).some((m) => m.id === mid) ? "found" : "missing" }), isLed: async (sid) => sid === PARENT, snapshotRoot: join(root, "snapshots"), repositoryOf: async () => ({ slug: "pilot-1234567890", canonicalId: "path:synthetic" }) });
   t.after(() => { delivery.close(); store.close(); });
   store.classify({ sessionId: PARENT, messageId: "human", intents: [{ kind: "new", span: { start: 0, end: 14, quote: source.quote }, title: "Fix the parser" }] });
   const w = world({ running: MAX_RUNNING_JOBS, requestDelivery: delivery, extra: { gitAddWorktree: async () => ({ path: repo, branch: "job/x" }) } });
@@ -880,9 +882,12 @@ test("a routine run's task that finds the box full waits in the queue with the i
   assert.deepEqual(w.calls.create[0].metadata, { manta: { routineId: "r1", runId: "run1", shellCap: w.job(ids().jobId).shellCap, shellCapTask: ids().jobId, shellCapRound: ids().jobId } });
 });
 
+// a world whose routines engine says every run has nothing new, noting which tasks it was asked about
+const askedWorld = (asked) => world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+
 test("a run's task whose findings are all known ends withheld: nothing is posted to the chat", async () => {
   const asked = [];
-  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  const w = askedWorld(asked);
   await startJob(routineInput(), w.deps);
   await endRoutineTask(w, ids().childSessionId, "All clear.");
   assert.equal(w.job(ids().jobId).status, "done");
@@ -937,7 +942,7 @@ test("when the routines engine can't decide, the result stays pending (and is ne
 
 test("a task that is not a routine run's is never asked about, and posts its own result as before", async () => {
   const asked = [];
-  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  const w = askedWorld(asked);
   const res = await startJob(chatInput(), w.deps);
   await endRoutineTask(w, res.job.childSessionID, "I fixed it.");
   assert.deepEqual(asked, []);
@@ -947,10 +952,95 @@ test("a task that is not a routine run's is never asked about, and posts its own
 
 test("a round Manta adds to a run's finished task is an ordinary task's: it posts its own result", async () => {
   const asked = [];
-  const w = world({ extra: { routineResult: async (job) => (asked.push(job.id), { post: false }) } });
+  const w = askedWorld(asked);
   await startJob(routineInput(), w.deps);
   await endRoutineTask(w, ids().childSessionId, "First.");
   const next = await continueJob(ids().jobId, { prompt: "Also check the logs", sessionID: PARENT }, w.deps);
   assert.equal(next.ok, true, JSON.stringify(next));
   assert.equal(w.job(next.job.id).routine, undefined, "the run's own end was the card; a later round has none");
+});
+
+// ---- a queued launch whose create got no answer (fix design 2026-12-22, brief 1) ----
+
+// A handoff that waited for a slot and is now started while every create is lost.
+async function lostQueuedStart(t) {
+  const world_ = await trackedWorld(t);
+  const { w, delivery, body, launch } = world_;
+  const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  const rec = w.jobs.find((j) => j.status === "queued");
+  const create = w.deps.createChildSession;
+  w.deps.createChildSession = async () => { throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }); };
+  w.jobs.find((j) => j.status === "running").status = "done";
+  await startQueued(w.deps);
+  return { ...world_, reply, id: rec.id, create };
+}
+const sweepAt = async (w, minutes) => {
+  w.state.now = T0 + minutes * 60_000;
+  await reconcileV2Jobs(w.deps);
+};
+
+test("queued launch, create lost: the request operation is not marked started; it is once the launch is confirmed", async (t) => {
+  const { w, store, delivery, reply, id, create } = await lostQueuedStart(t);
+  assert.equal(w.job(id).launchState, "uncertain");
+  assert.equal(store.resolvePending(reply.operationId).status, "unknown", "unconfirmed, not started");
+  w.deps.createChildSession = create;
+  await sweepAt(w, 5);
+  await sweepAt(w, 5.5);
+  await delivery.reconcile({ launch: {} });
+  assert.equal(w.calls.send.length, 1);
+  assert.equal(w.job(id).launchState, "running");
+  assert.equal(store.resolvePending(reply.operationId).status, "started");
+});
+
+test("queued launch, create lost for 30 minutes: failed, the chat is told once, and the request can be retried by its operation id", async (t) => {
+  const { w, store, delivery, body, launch, reply, id, create, messages, args } = await lostQueuedStart(t);
+  await sweepAt(w, 31);
+  await sweepAt(w, 32);
+  await retryPendingDeliveries(w.deps);
+  await delivery.reconcile({ launch: {} });
+  assert.deepEqual([w.job(id).status, w.job(id).launchState], ["failed", "never_started"]);
+  assert.equal(w.calls.synth.length, 1, "told once by the result");
+  assert.ok(w.calls.synth[0].body.text.includes(reply.operationId), "with the id to retry by");
+  assert.deepEqual(delivery.settledNeverStarted(PARENT, 0), [], "not again at the next turn");
+  assert.equal(store.resolvePending(reply.operationId).status, "never_started");
+
+  w.deps.createChildSession = create;
+  const retryArgs = { ...args, resumeOperationId: reply.operationId };
+  messages[0].parts.push({ type: "tool", tool: "agent_handoff", callID: "call2", state: { status: "running", input: retryArgs, time: { start: 11 } } });
+  const retried = await delivery.dispatch({ tool: "agent_handoff", input: { ...body, callID: "call2", resumeOperationId: reply.operationId }, launch });
+  assert.equal(retried.status, "started", JSON.stringify(retried));
+  assert.equal(w.calls.send.length, 1);
+});
+
+test("a queued launch cut off by a box restart and then released can still be retried by its operation id", async (t) => {
+  const { w, store, delivery, body, launch } = await trackedWorld(t);
+  const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  w.jobs.find((j) => j.status === "running").status = "done";
+  // the process dies between the job's record and its create: nothing settles the operation, and its receipt still says "queued"
+  let died;
+  const dead = new Promise((r) => (died = r));
+  w.deps.createChildSession = () => { died(); return new Promise(() => {}); };
+  void startQueued(w.deps);
+  await dead;
+  // (the restarted process releases it: the sweep's own call, without the hung launch this process still holds)
+  delivery.abandonReservation(reply.operationId, "The task's session was never created", { resultSent: true });
+  assert.equal(store.resolvePending(reply.operationId).status, "never_started");
+  const replay = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  assert.equal(replay.launchState, "never_started", JSON.stringify(replay));
+  assert.equal(replay.ok, false);
+});
+
+test("a routine run with no worktree whose create is lost: sent again, and the run's task starts under its own ids", async () => {
+  const w = world();
+  const create = w.deps.createChildSession;
+  w.deps.createChildSession = async () => { throw new Error("fetch failed"); };
+  const res = await startJob(routineInput(), w.deps);
+  assert.equal(res.uncertain, true);
+  w.deps.createChildSession = create;
+  await sweepAt(w, 1);
+  await sweepAt(w, 1.5);
+  assert.equal(w.calls.create[0].id, ids().childSessionId);
+  assert.equal(w.calls.send.length, 1);
+  assert.equal(w.job(ids().jobId).launchState, "running");
+  assert.equal(w.calls.addWorktree.length, 0);
 });

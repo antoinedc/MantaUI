@@ -15,6 +15,8 @@ const untrackedActive = new AsyncLocalStorage();
 export const currentRequestLaunch = () => active.getStore();
 /** `{ reason }` while a launch runs untracked because no request could be attached (shown on the job). */
 export const currentUntrackedLaunch = () => untrackedActive.getStore();
+/** Runs `fn` as work of no tracked launch: a continuation of an existing task carries its own tracking, not the calling operation's. */
+export const outsideRequestLaunch = (fn) => active.exit(fn);
 export const TRACKING_FIELDS = ["source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"];
 const metadata = ["sessionID", "messageID", "callID", "directory"];
 export function canonical(value) {
@@ -48,6 +50,11 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
   }
   return {
     get(kind, id) { const row = open().prepare("SELECT data FROM request_delivery WHERE kind=? AND id=?").get(kind, id); return row ? JSON.parse(row.data) : null; },
+    /** The dispatch record an operation was reserved for (the operation's producer key is the record's key): two primary-key reads, no scan. */
+    dispatchOfOperation(operationId) {
+      const o = open().prepare("SELECT producer_key FROM operation WHERE id=?").get(operationId);
+      return o ? this.get("dispatch", o.producer_key) : null;
+    },
     operationHash(id) { return open().prepare("SELECT input_hash FROM operation WHERE id=?").get(id)?.input_hash ?? null; },
     hasUnknownLaunch(request, revision) { return !!open().prepare("SELECT 1 FROM operation WHERE request_id=? AND request_revision=? AND status='unknown' LIMIT 1").get(request.requestId, revision); },
     put(kind, id, data) {
@@ -61,6 +68,8 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
       return data;
     },
     rows(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
+    /** The launch records still waiting for an answer: no reply, or an unconfirmed one. The database picks them, so the long history of replied launches is never parsed. */
+    openLaunches(kind) { return open().prepare("SELECT data FROM request_delivery WHERE kind=? AND (json_extract(data,'$.reply') IS NULL OR json_extract(data,'$.reply.code')='START_UNKNOWN') ORDER BY rowid").all(kind).map((r) => JSON.parse(r.data)); },
     entries(kind) { return open().prepare("SELECT id,data FROM request_delivery WHERE kind=? ORDER BY rowid").all(kind).map((r) => ({ id: r.id, data: JSON.parse(r.data) })); },
     /** True when no operation of the request is still going (prepared, launching, started, unknown or waiting to bind). An operation still
      * waiting to bind has no request yet, so it could end up on any: while one exists no request can be shown to be settled. */
@@ -108,9 +117,57 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
         d.exec("COMMIT"); return rec;
       } catch (e) { d.exec("ROLLBACK"); throw e; }
     },
+    /**
+     * Request tracking for another ROUND of a finished tracked job: the same session and worktree, a new job. The session's current attempt is over, so it gives the session up (its `session_id`
+     * becomes a retired name, the one place that is unique) and a NEW operation and attempt, on the same request, take it over, `started` (the round is about to run). The new job's receipt is
+     * written by `jobPrepared` as for any launch. Returns the round's tracking, or null when the session's attempt isn't this task's, or tracking is off: the round then runs untracked.
+     * One transaction; `releaseRound` undoes it if the round never started.
+     */
+    reserveRound(old, round) {
+      const d = open(), t = old.requestTracking;
+      d.exec("BEGIN IMMEDIATE");
+      try {
+        const a = d.prepare("SELECT * FROM attempt WHERE session_id=?").get(old.childSessionID);
+        const prev = a && d.prepare("SELECT * FROM operation WHERE id=?").get(a.operation_id);
+        const r = a && d.prepare("SELECT r.revision,e.enabled FROM request r JOIN enrollment e ON e.id=r.enrollment_id WHERE r.id=?").get(a.request_id);
+        if (!prev || !r?.enabled || a.request_id !== t?.request?.requestId) { d.exec("ROLLBACK"); return null; }
+        const id = (prefix) => `${prefix}_${randomUUID()}`;
+        const operationId = id("op"), attemptId = id("att");
+        d.prepare("UPDATE attempt SET session_id=? WHERE id=?").run(`${a.session_id}~ended:${a.id}`, a.id);
+        d.prepare("INSERT INTO operation (id,producer_key,input_hash,enrollment_id,request_id,request_revision,source_span,intent,agent,status,attempt_id,child_session_id,job_id,launch_message_id,result_message_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+          .run(operationId, canonical(["job-round", round.jobId, operationId]), prev.input_hash, prev.enrollment_id, prev.request_id, r.revision, prev.source_span, prev.intent, prev.agent, "started", attemptId, old.childSessionID, round.jobId, round.launchMessageId, round.resultMessageId ?? prev.result_message_id);
+        d.prepare("INSERT INTO attempt (id,operation_id,request_id,request_revision,session_id,agent,inputs,status,started_at) VALUES (?,?,?,?,?,?,?,?,?)").run(attemptId, operationId, a.request_id, r.revision, old.childSessionID, a.agent, "[]", "started", Date.now());
+        const binding = d.prepare("SELECT data FROM request_delivery WHERE kind='session-binding' AND id=?").get(old.childSessionID)?.data ?? null; // (`jobPrepared` points it at the round; undone with it)
+        d.prepare("INSERT INTO request_delivery VALUES ('round',?,?)").run(operationId, JSON.stringify({ operationId, jobId: round.jobId, previousAttemptId: a.id, previousSession: a.session_id, retiredSession: `${a.session_id}~ended:${a.id}`, previousBinding: binding }));
+        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
+        d.exec("COMMIT");
+        return { requestTracking: { ...t, requestRevision: r.revision, operationId, attemptId, inputEvidenceIds: [] }, inputHash: prev.input_hash };
+      } catch (e) { d.exec("ROLLBACK"); throw e; }
+    },
+    /** A round whose launch never got as far as sending: its operation and attempt are removed and the session's previous attempt has it back. Idempotent. */
+    releaseRound(operationId) {
+      const d = open(), row = d.prepare("SELECT data FROM request_delivery WHERE kind='round' AND id=?").get(operationId);
+      if (!row) return false;
+      const x = JSON.parse(row.data);
+      d.exec("BEGIN IMMEDIATE");
+      try {
+        d.prepare("DELETE FROM attempt WHERE operation_id=?").run(operationId);
+        d.prepare("DELETE FROM operation WHERE id=?").run(operationId);
+        d.prepare("UPDATE attempt SET session_id=? WHERE id=? AND session_id=?").run(x.previousSession, x.previousAttemptId, x.retiredSession);
+        d.prepare("DELETE FROM request_delivery WHERE kind='job' AND id=?").run(x.jobId); // the round's receipt, if its preparation got that far
+        if (x.previousBinding) d.prepare("INSERT INTO request_delivery VALUES ('session-binding',?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data").run(x.previousSession, x.previousBinding);
+        d.prepare("DELETE FROM request_delivery WHERE kind='round' AND id=?").run(operationId);
+        d.prepare("UPDATE meta SET revision=revision+1 WHERE id=1").run();
+        d.exec("COMMIT");
+        return true;
+      } catch (e) { d.exec("ROLLBACK"); throw e; }
+    },
     close() { db?.close(); db = undefined; },
   };
 }
+
+// Whether an ended job record's failed result goes to its chat (`completionDelivery` set, and not "not-needed").
+const resultSentBy = (job) => !!job.completionDelivery && job.completionDelivery !== "not-needed";
 
 export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, moveSession, moveWait = {}, isLed = async () => false, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
   const journal = createDeliveryJournal(store, path);
@@ -183,11 +240,24 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       // `abandonLaunch`: the launch took back everything it made before any child session existed, so nothing started. `tracking` says
       // the cause was the tracking itself (not a refusal of the work), which starts the same work untracked.
       let abandoned = null;
+      // `continuesTask`: the launch is another round of an existing task, which carries its own tracking (`reserveRound`).
+      let continued = false;
       const ticket = { operation: op, inputHash: journal.operationHash(op.operationId), requestTracking: tracking(op, acceptedInput), verified: rec.verified, tool: rec.tool, input: rec.input, checkout, delivery: api,
         beginLaunch() { op = store.transitionOperation(op.operationId, "launching"); },
         abandonLaunch(info) { op = store.transitionOperation(op.operationId, "never_started"); abandoned = info; },
+        continuesTask() { continued = true; },
       };
       const res = await active.run(ticket, () => launch(rec.input));
+      if (continued) {
+        // The operation this call reserved never starts, so it is closed. The receipt says what the continuation answered: a replay reads it and starts nothing.
+        store.transitionOperation(op.operationId, "never_started");
+        const reply = res?.ok
+          ? { ...res, status: res.queued ? "queued" : "started", operationId: op.operationId }
+          : { ...res, ok: false, code: res?.code ?? "conflict", operationId: op.operationId, launchState: "never_started" };
+        journal.put("dispatch", rec.key, { ...rec, reply });
+        onChanged(op.request);
+        return reply;
+      }
       if (!res?.ok) {
         if (abandoned) {
           if (abandoned.tracking && fallback) return settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${abandoned.reason})`);
@@ -305,9 +375,10 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     const reply = await launchRecord(rec, launch, fallback);
     return reworded && reply && typeof reply === "object" ? { ...reply, resume: { usedOriginalInput: true } } : reply;
   }
-  async function dispatch({ tool, input, launch }) {
+  // `proof`: the verified-call facts of a launch the BOX makes for the person (`redispatch`), which has no running tool call to read: the original call's own proof. Never from a client.
+  async function dispatch({ tool, input, launch, proof = null }) {
     const key = keyOf(input), hash = digest({ tool, input }), call = { tool, input, launch, key, hash };
-    const fallback = (reason) => launchUntracked(call, reason);
+    const fallback = (reason) => launchUntracked(call, reason, proof ? { tool, input, verified: proof } : null);
     let prior, priorUntracked, ctx;
     try {
       prior = journal.get("dispatch", key);
@@ -326,8 +397,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     // Absent and switched off are different facts; both leave the launch untracked, neither refuses it.
     if (!ctx || !ctx.enabled) return asked ? fallback(ctx ? "tracking is off for this conversation" : "this conversation isn't tracked") : launch(input);
     if (ctx.attempt) return fallback("the caller is itself a tracked task");
-    let verified;
-    try { verified = await verifyRequestCall(listMessages, tool, input); } catch (e) { return fallback(`the calling tool couldn't be verified (${e?.message ?? "error"})`); }
+    let verified = proof;
+    if (!verified) try { verified = await verifyRequestCall(listMessages, tool, input); } catch (e) { return fallback(`the calling tool couldn't be verified (${e?.message ?? "error"})`); }
     let rec;
     try {
       let hint = { source: input.source, requestId: input.requestId };
@@ -336,7 +407,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       if (continues && readJobs) {
         try {
           const old = (await readJobs()).find((j) => j.id === continues && j.parentSessionID === input.sessionID && !["running", "paused"].includes(j.status));
-          const previous = old?.requestTracking && [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId);
+          const previous = old?.requestTracking && (journal.get("round", old.requestTracking.operationId) ?? [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === old.requestTracking.operationId));
           if (previous) {
             continuationOperationId = old.requestTracking.operationId;
             hint = { source: input.source ?? previous.acceptedInput?.source ?? previous.input?.source, requestId: input.requestId ?? old.requestTracking.request.requestId };
@@ -361,13 +432,39 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     }
     return launchRecord(rec, launch, fallback);
   }
+  // ---- starting a failed handed-off task again, for the person (`work:run-again`)
+  // The launch a failed run came from, as its conversation made it: the `agent_handoff` call's stored input (the brief as the lead wrote it) and the proof of that call. Found from the run's `job` receipt
+  // by primary keys alone. null when none is kept: the task was launched untracked (no receipt), or by another tool.
+  const RERUN_FIELDS = ["sessionID", "agent", "title", "brief", "model", "project", "base", "source", "requestId"];
+  function storedLaunchOf(jobId) {
+    const operationId = journal.get("job", jobId)?.tracking?.operationId;
+    const rec = operationId ? journal.dispatchOfOperation(operationId) : null;
+    if (!rec || rec.tool !== "agent_handoff" || !rec.verified || typeof rec.input?.brief !== "string" || typeof rec.input?.sessionID !== "string") return null;
+    // a fix round (`continueJob`) continues its task's branch: starting its words alone on a fresh branch would not be the task
+    if (rec.input.continueJob) return null;
+    return rec;
+  }
+  /** Can the box start this failed run's task again from the brief it was handed? */
+  function canRedispatch(jobId) { return storedLaunchOf(jobId) !== null; }
+  /**
+   * The same hand-off again as a NEW run: the stored brief to the same agent, project and request, naming `item`, on a fresh branch, through the ordinary tracked launch (a new operation on the request, a new job).
+   * The call has no running tool to verify, so it runs under the original call's own proof, with a call id of its own. Returns what the launch returns (`{ ok, jobId, … }` or a refusal sentence).
+   */
+  async function redispatch({ jobId, item, launch }) {
+    const rec = storedLaunchOf(jobId);
+    if (!rec) refuse("not_found", "The brief that task started from isn't kept, so the box can't start it again from here. Ask Manta in the project's conversation to run it again", 404);
+    const accepted = rec.acceptedInput ?? rec.input;
+    const input = { ...Object.fromEntries(RERUN_FIELDS.filter((k) => accepted[k] !== undefined).map((k) => [k, accepted[k]])), messageID: `msg_${randomUUID()}`, callID: `call_${randomUUID()}`, ...(item ? { item } : {}) };
+    return dispatch({ tool: "agent_handoff", input, launch, proof: rec.verified });
+  }
   function record(t, sourceKey, kind, summary, payload, at) {
     return store.recordEvidence({ ...t, sourceKey, kind, summary, payload, observedAt: at });
   }
   async function jobPrepared(job) {
     const t = job.requestTracking;
     if (!t) return;
-    const rec = [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === t.operationId);
+    // (a round of a finished task has its own row, written with its reservation: `reserveRound`)
+    const rec = journal.get("round", t.operationId) ?? [...journal.rows("dispatch"), ...journal.rows("resume")].find((r) => r.operationId === t.operationId);
     const op = rec && store.resolvePending(t.operationId);
     if (!op || op.childSessionId !== job.childSessionID || op.jobId !== job.id || op.launchMessageId !== job.launch?.messageId) refuse("NOT_BOUND", "The job doesn't match its durable request reservation", 403);
     const before = await startOf(job.executionDirectory);
@@ -437,14 +534,18 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       // Its launch was never bound (the tracked preparation stopped before a session existed): no start, no checkout and no work to
       // record, and nothing here may hold back its result. What the request holds for it is settled as never started.
       warn(`[requests] ${job.id} ended with no recorded launch; nothing to record`);
-      try { abandonReservation(job.requestTracking.operationId, "The task's launch was never completed; nothing was started"); }
-      catch (e) { warn(`[requests] couldn't settle the unstarted launch of ${job.id}:`, e?.code ?? e?.message); }
+      try {
+        // A kept record of a launch the box released names an operation a retry has since given to a newer job: it settles nothing.
+        if (store.resolvePending(job.requestTracking.operationId).jobId === job.id) abandonReservation(job.requestTracking.operationId, "The task's launch was never completed; nothing was started", { resultSent: resultSentBy(job) });
+      } catch (e) { warn(`[requests] couldn't settle the unstarted launch of ${job.id}:`, e?.code ?? e?.message); }
       return;
     }
     if (prepared.childSessionId !== job.childSessionID || prepared.tracking.attemptId !== job.requestTracking.attemptId) refuse("NOT_BOUND", "The terminal job has no verified request launch", 403);
     if (journal.get("terminal", job.id)?.complete) return;
     // A launch the box released as never started has no work to record (its operation says so): nothing may advance it to a started end.
-    if (store.resolvePending(job.requestTracking.operationId).status === "never_started") { journal.put("terminal", job.id, { at: now(), complete: true, neverStarted: true }); return; }
+    // (or one a retry has since given to a newer job: this record is the kept leftover of the released launch)
+    const owner = store.resolvePending(job.requestTracking.operationId);
+    if (owner.status === "never_started" || owner.jobId !== job.id) { journal.put("terminal", job.id, { at: now(), complete: true, neverStarted: true }); return; }
     const at = journal.get("terminal", job.id)?.at ?? now();
     journal.put("terminal", job.id, { at, complete: false });
     const t = job.requestTracking;
@@ -479,12 +580,13 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     onChanged(t.request);
   }
   // A reservation that provably never created a session (no job was ever bound to it): its operation never started. Idempotent.
-  function abandonReservation(operationId, error) {
+  function abandonReservation(operationId, error, { resultSent = false } = {}) {
     const op = store.resolvePending(operationId);
     if (!["launching", "unknown"].includes(op.status)) return op;
     const settled = store.transitionOperation(operationId, "never_started");
-    // `settledBy: "box"`: no caller was told this (its call got "couldn't confirm"), so the lead hears it from the box (`settledNeverStarted`)
-    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId, settledBy: "box", at: now() };
+    // `settledBy: "box"`: no caller was told this (its call got "couldn't confirm"), so the lead hears it from the box (`settledNeverStarted`).
+    // `"result"`: the task's failed result tells the chat, which must not hear it a second time.
+    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId, settledBy: resultSent ? "result" : "box", at: now() };
     journal.put("dispatch-refusal", operationId, refusal);
     // The receipt of the call that left this operation unconfirmed still says START_UNKNOWN: replayed, it would keep saying so, and a
     // retry by the operation's id would refuse to reopen it. It now says what is true.
@@ -492,6 +594,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       const rec = journal.rows(family).find((r) => r.operationId === operationId);
       if (rec?.reply?.code === "START_UNKNOWN") journal.put(family, rec.key, { ...rec, reply: refusal });
     }
+    replaceQueuedReceipt(operationId, () => refusal);
     return settled;
   }
   // The receipt a queued launch left (`status:"queued"`) says what is true now, wherever the operation's receipts are kept.
@@ -509,6 +612,14 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     replaceQueuedReceipt(operationId, ({ position: _place, queued: _queued, ...reply }) => ({ ...reply, status: "started" }));
     onChanged(started.request);
     return started;
+  }
+  // A queued task whose start got no answer: unconfirmed, exactly like a live call's (so `reconcile` settles it either way). Idempotent.
+  function queuedUnconfirmed(operationId) {
+    const op = store.resolvePending(operationId);
+    if (op.status !== "launching") return op;
+    const settled = store.transitionOperation(operationId, "unknown");
+    replaceQueuedReceipt(operationId, () => unknown(op));
+    return settled;
   }
   // A queued task taken away before it started (the chat stopped it, or it waited too long): never started. Unlike an abandoned launch the box does
   // not tell the lead to retry it (`settledBy` is not "box"): somebody ended it on purpose. Idempotent.
@@ -535,10 +646,11 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // what the lead is told at its next turn so it retries them by operation id instead of waiting for work that will never come.
   function settledNeverStarted(sessionId, sinceMs) {
     const out = [];
-    for (const rec of journal.rows("dispatch")) {
-      if (rec.input?.sessionID !== sessionId) continue;
-      const refusal = journal.get("dispatch-refusal", rec.operationId);
-      if (refusal?.settledBy !== "box" || !(refusal.at >= sinceMs)) continue;
+    // Start from the refusals: there are few, and there is a launch record for every launch ever made.
+    for (const refusal of journal.rows("dispatch-refusal")) {
+      if (refusal.settledBy !== "box" || !(refusal.at >= sinceMs)) continue;
+      const rec = journal.dispatchOfOperation(refusal.operationId);
+      if (rec?.input?.sessionID !== sessionId) continue;
       if (store.resolvePending(rec.operationId).status !== "never_started") continue;
       out.push({ operationId: rec.operationId, agent: rec.input.agent ?? null, title: rec.input.title ?? null, at: refusal.at });
     }
@@ -596,7 +708,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return maintaining;
   }
   const api = {
-    dispatch, journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, cancelQueued,
+    dispatch, redispatch, canRedispatch, reserveRound: (old, round) => { const r = journal.reserveRound(old, round); if (r) onChanged(r.requestTracking.request); return r; }, releaseRound: (operationId) => journal.releaseRound(operationId), journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, queuedUnconfirmed, cancelQueued,
     setOnChanged(callback) { onChanged = callback; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);
@@ -631,8 +743,8 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     async context(input) { await verifyRequestCall(listMessages, "request_context", input); return store.context({ sessionId: input.sessionID, cursor: input.cursor }); },
     async reconcile({ launch = {} } = {}) {
       const results = [];
-      for (const rec of [...journal.rows("dispatch").map((r) => ({ ...r, family: "dispatch" })), ...journal.rows("resume").map((r) => ({ ...r, family: "resume" }))]) {
-        if ((rec.reply && rec.reply.code !== "START_UNKNOWN") || owners.has(rec.operationId)) continue;
+      for (const rec of [...journal.openLaunches("dispatch").map((r) => ({ ...r, family: "dispatch" })), ...journal.openLaunches("resume").map((r) => ({ ...r, family: "resume" }))]) {
+        if (owners.has(rec.operationId)) continue;
         try {
           const op = store.resolvePending(rec.operationId);
           if (op.status === "never_started") { if (rec.family === "dispatch") await launchRecord(rec, launch[rec.tool]); continue; }
@@ -640,6 +752,14 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
           if (["pending_binding", "prepared"].includes(op.status)) { if (launch[rec.tool]) await launchRecord(rec, launch[rec.tool]); continue; }
           if (!["launching", "unknown"].includes(op.status) || !readJobs || !readPrompt || !readChild) continue;
           const jobs = await readJobs(); // strict: a failed read cannot establish absence
+          // The box released this launch itself (its sweep found the session never created or the opening prompt never admitted: the
+          // record stays, failed, `launchState: "never_started"`) but the request's operation was left unconfirmed. The record says it
+          // never started, so settle it now; reading the session and its opening message again can only repeat the same answer.
+          const released = rec.family === "dispatch" && jobs.find((j) => j.id === op.jobId && j.requestTracking?.operationId === op.operationId && j.status === "failed" && j.launchState === "never_started");
+          if (released) {
+            abandonReservation(op.operationId, "The launch was released as never started; nothing was started", { resultSent: resultSentBy(released) });
+            continue;
+          }
           const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);
           const [child, prompt] = await Promise.all([readChild(op.childSessionId), readPrompt(op.childSessionId, op.launchMessageId)]);
           // No record of the job at all and a definite 404 for its session: the launch was undone (an older build left such an operation

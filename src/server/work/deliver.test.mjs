@@ -20,8 +20,8 @@ const IDS = { sessionID: "ses_a", messageID: "msg_a", callID: "call_a" };
  * A world: a request store with one enrolled chat (`ses_a` in project "envie"), a transcript holding the running `deliver` call with whatever input
  * the test gives it, a folder for files and a folder for bodies.
  */
-function rig({ project = "envie", turn = { byPerson: false, agent: "manta", model: "anthropic/claude-sonnet-5-5" }, over = {} } = {}) {
-  const fx = openFixture({ now: () => T0 });
+function rig({ project = "envie", turn = { byPerson: false, agent: "manta", model: "anthropic/claude-sonnet-5-5" }, over = {}, researchEntry, researchUsers } = {}) {
+  const fx = openFixture({ now: () => T0, ...(researchEntry ? { researchEntry } : {}), ...(researchUsers ? { researchUsers } : {}) });
   const bodies = join(fx.dir, "bodies"); mkdirSync(bodies);
   const work = join(fx.dir, "work"); mkdirSync(work);
   if (project) fx.enroll({ session: IDS.sessionID, project });
@@ -43,6 +43,8 @@ function rig({ project = "envie", turn = { byPerson: false, agent: "manta", mode
     removeBody: async (id) => rmSync(bodyFile(id), { force: true }),
     writePage: (pageId, html) => pageStore.write(pageId, html), removePage: (pageId) => pageStore.remove(pageId),
     ...(over.readSource ? { readSource: over.readSource } : {}),
+    ...(over.isRoutineRun ? { isRoutineRun: over.isRoutineRun } : {}),
+    ...(over.researchOf ? { researchOf: over.researchOf } : {}),
     now: () => T0,
   });
   /** the model calls `deliver(args)`: the transcript holds that call (`held`: the ids it really has), and the tool posts the same arguments with the call's ids */
@@ -72,15 +74,18 @@ test("a text delivery records a text artifact for the producing session's projec
   } finally { r.close(); }
 });
 
-test("a report is a read artifact; a link keeps its url; both are for the user by default", async () => {
+test("a report and a deliberately delivered PR link both reach Ready by default", async () => {
   const r = rig();
   try {
     await r.call({ kind: "report", title: "Audit", body: "# Findings\n\n- one" });
-    await r.call({ kind: "link", title: "The dashboard", url: "https://example.com/d?x=1" }, { ids: { ...IDS, callID: "call_b" }, transcript: { kind: "link", title: "The dashboard", url: "https://example.com/d?x=1" } });
-    const rows = r.rows();
+    const url = "https://github.com/acme/app/pull/12";
+    const args = { kind: "link", title: "PR for reference", url };
+    await r.call(args, { ids: { ...IDS, callID: "call_b" }, transcript: args });
+    const { rows, counts } = r.fx.book.ready();
+    assert.equal(counts.total, 2);
     const report = rows.find((x) => x.kind === "report"), link = rows.find((x) => x.kind === "link");
     assert.equal(report.action, "read"); assert.equal(report.ready, true);
-    assert.equal(link.action, "open"); assert.equal(link.url, "https://example.com/d?x=1"); assert.equal(link.ready, true);
+    assert.equal(link.action, "open"); assert.equal(link.url, url); assert.equal(link.ready, true);
   } finally { r.close(); }
 });
 
@@ -474,4 +479,166 @@ test("the 5 MB cap is enforced while reading: a file that grows after the size w
     assert.match(out.body.error, /too large/);
     assert.deepEqual(r.pageFiles(), []);
   } finally { r.close(); }
+});
+
+// ---- HTML artifacts step 2: a page a routine run delivers belongs to the run's report ------------------------------------------------------------------------
+test("a page delivered by a routine run's own session is not a second Ready item (the routine's one Ready item is its report); the same session's other deliveries, and other sessions' pages, are for the user as before", async () => {
+  const asked = [];
+  const run = async (isRoutineRun) => {
+    const r = rig({ over: { isRoutineRun } });
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    const out = await r.call(page());
+    return { r, out };
+  };
+  const mine = await run(async (sid) => { asked.push(sid); return sid === IDS.sessionID; });
+  try {
+    assert.equal(mine.out.status, 200, JSON.stringify(mine.out.body));
+    const [row] = mine.r.rows();
+    assert.deepEqual([row.kind, row.ready], ["page", false]);
+    assert.equal(mine.r.fx.book.ready().counts.total, 0, "nothing new waits in Ready");
+    assert.equal(mine.r.fx.handle.get("SELECT for_user FROM artifact WHERE id=?", mine.out.body.id).for_user, 0);
+    assert.deepEqual(asked, [IDS.sessionID]);
+    // a text from the same session is the person's as ever: only a PAGE is the run's own
+    await mine.r.call(text(), { ids: { ...IDS, callID: "call_t" } });
+    assert.equal(mine.r.fx.book.ready().counts.total, 1);
+  } finally { mine.r.close(); }
+  const other = await run(async () => false);
+  try {
+    assert.equal(other.r.rows()[0].ready, true, "a page from an ordinary conversation is for the user, as in step 1");
+  } finally { other.r.close(); }
+});
+
+// ---- HTML artifacts step 3: a report links to the research-library entry its task saved -------------------------------------------------------------------
+const SAVED = { id: "rl_aaaaaaaaaaaa", topic: "Rendering generated HTML safely", project: null, sourceCount: 6 };
+const ENTRY = {
+  id: SAVED.id, topic: SAVED.topic, scope: "global", status: "fresh", thin: false, ageDays: 2, checkedAt: "2026-12-19", checkedBy: "tech-lead", sourceCount: 6, shelfLifeDays: 30,
+  findings: [
+    { index: 0, claim: "Claude runs each artifact in a sandboxed iframe.", url: "https://newsletter.pragmaticengineer.com/p/how-anthropic-built-artifacts", quote: "We use iFrame sandboxes with full-site process isolation", date: "2024-08-01", private: false, publisher: "The Pragmatic Engineer" },
+    { index: 1, claim: "A private note.", url: null, quote: null, date: "2026-12-19", private: true },
+    { index: 2, claim: "A javascript link must not be a link.", url: "javascript:alert(1)", quote: null, date: "2026-12-19", private: false },
+  ],
+};
+/** The library's exact read of one entry (`byId`): only the stored entry's own id answers; `gone` is a library that no longer has it; `throws` an unreadable one. */
+const library = (over = {}) => async ({ id }) => {
+  if (over.throws) throw new Error("the library file is damaged");
+  return !over.gone && id === ENTRY.id ? ENTRY : null;
+};
+const users = (names = []) => async ({ id, exceptSlug }) => (id === ENTRY.id ? names.filter((n) => n.slug !== exceptSlug).map((n) => n.name) : []);
+
+test("a report from a task that saved a research-library entry links to it: the row says how many sources, and Artifacts finds it under Reports", async () => {
+  const asked = [];
+  const r = rig({ over: { researchOf: async (a) => { asked.push(a.sessionID); return SAVED; } }, researchEntry: library(), researchUsers: users() });
+  try {
+    const out = await r.call({ kind: "report", title: "Rendering generated HTML safely in Electron", body: "# Answer\n\nUse a sandboxed iframe." });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.deepEqual(asked, [IDS.sessionID]);
+    const [row] = r.rows();
+    assert.deepEqual(row.research, { sourceCount: 6 });
+    // findable: Artifacts' Reports chip lists it, with the link, and its count is on the chip
+    const reports = r.fx.book.all({ kinds: ["report"] });
+    assert.deepEqual(reports.rows.map((x) => [x.id, x.research?.sourceCount]), [[out.body.id, 6]]);
+    assert.equal(reports.counts.byKind.report, 1);
+    // the panel's block is the entry as the library has it now
+    const got = await r.fx.book.get({ id: out.body.id });
+    assert.equal(got.research.state, "ok");
+    assert.equal(got.research.topic, "Rendering generated HTML safely");
+    assert.deepEqual([got.research.status, got.research.thin, got.research.ageDays, got.research.sourceCount, got.research.checkedBy], ["fresh", false, 2, 6, "tech-lead"]);
+    assert.deepEqual(got.research.findings.map((f) => [f.claim, f.quote, f.url]), [
+      ["Claude runs each artifact in a sandboxed iframe.", "We use iFrame sandboxes with full-site process isolation", "https://newsletter.pragmaticengineer.com/p/how-anthropic-built-artifacts"],
+      ["A javascript link must not be a link.", null, null],
+    ]);
+    assert.equal(got.research.privateFindings, 1, "a finding that rests on a private source is counted, never listed");
+    assert.ok(!JSON.stringify(got.research).includes("A private note"));
+  } finally { r.close(); }
+});
+
+test("a delivery from a task that saved nothing, a text, and a link carry no research link", async () => {
+  const r = rig({ over: { researchOf: async () => null }, researchEntry: library(), researchUsers: users() });
+  try {
+    const rep = await r.call({ kind: "report", title: "No research", body: "Plain." });
+    assert.equal(r.rows().find((x) => x.id === rep.body.id).research, undefined);
+    assert.equal((await r.fx.book.get({ id: rep.body.id })).research, undefined);
+  } finally { r.close(); }
+  let asked = 0;
+  const t = rig({ over: { researchOf: async () => { asked++; return SAVED; } }, researchEntry: library(), researchUsers: users() });
+  try {
+    const out = await t.call(text());
+    assert.equal(t.rows().find((x) => x.id === out.body.id).research, undefined, "a text to paste is not a research result");
+    assert.equal(asked, 0, "the library isn't even asked for a text");
+  } finally { t.close(); }
+});
+
+test("a page delivered by a task that saved an entry is marked the same way", async () => {
+  const r = rig({ over: { researchOf: async () => SAVED }, researchEntry: library(), researchUsers: users() });
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    const out = await r.call(page());
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.deepEqual(r.rows()[0].research, { sourceCount: 6 });
+    assert.equal((await r.fx.book.get({ id: out.body.id })).research.state, "ok");
+  } finally { r.close(); }
+});
+
+test("when the entry was replaced or deleted the panel says it is no longer in the library; when the library can't be read it says that, and the report still opens", async () => {
+  const gone = rig({ over: { researchOf: async () => SAVED }, researchEntry: library({ gone: true }), researchUsers: users() });
+  try {
+    const out = await gone.call({ kind: "report", title: "R", body: "Body text." });
+    const got = await gone.fx.book.get({ id: out.body.id });
+    assert.deepEqual(got.research, { state: "missing", topic: SAVED.topic });
+    assert.equal(got.row.id, out.body.id);
+  } finally { gone.close(); }
+  const broken = rig({ over: { researchOf: async () => SAVED }, researchEntry: library({ throws: true }), researchUsers: users() });
+  try {
+    const out = await broken.call({ kind: "report", title: "R", body: "Body text." });
+    const got = await broken.fx.book.get({ id: out.body.id });
+    assert.deepEqual(got.research, { state: "unavailable", topic: SAVED.topic });
+    assert.equal(got.row.id, out.body.id, "the read itself still answers");
+  } finally { broken.close(); }
+});
+
+test("when the box can't tell what the task saved the report is still delivered, without the link, and the failure is logged", async () => {
+  const warned = [];
+  const spy = console.warn;
+  console.warn = (...a) => warned.push(a.join(" "));
+  const r = rig({ over: { researchOf: async () => { throw new Error("the library file is damaged"); } }, researchEntry: library(), researchUsers: users() });
+  try {
+    const out = await r.call({ kind: "report", title: "R", body: "Body text." });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(r.rows()[0].research, undefined);
+    assert.ok(warned.some((w) => /research library/i.test(w) && /damaged/.test(w)), warned.join("\n"));
+  } finally { console.warn = spy; r.close(); }
+});
+
+test("the block is the stored entry's own id and nothing else: an entry saved again under the same topic (another agent's, another scope's) never takes its place, the panel says it is no longer in the library", async () => {
+  const REPLACEMENT = { ...ENTRY, id: "rl_bbbbbbbbbbbb", scope: "project", checkedBy: "dev", findings: [{ index: 0, claim: "Dev's replacement finding", url: "https://dev.example/x", quote: null, date: "2026-12-20", private: false }] };
+  const asked = [];
+  // a library that has the topic twice, under other ids (a project entry by dev, a global entry by seo), and not the stored one
+  // (its read answers an id or, like the library's old topic fallback, a topic: so a caller that fell back to the topic would be handed the replacement)
+  const entryById = async (a) => { asked.push(a); return [REPLACEMENT, { ...ENTRY, id: "rl_cccccccccccc", checkedBy: "seo" }].find((e) => e.id === a.id || e.topic === a.id) ?? null; };
+  const r = rig({ over: { researchOf: async () => ({ ...SAVED, project: "envie" }) }, researchEntry: entryById, researchUsers: users() });
+  try {
+    const out = await r.call({ kind: "report", title: "SEO report", body: "Body text." });
+    const got = await r.fx.book.get({ id: out.body.id });
+    assert.deepEqual(got.research, { state: "missing", topic: SAVED.topic });
+    assert.ok(!JSON.stringify(got).includes("Dev's replacement finding"));
+    assert.deepEqual(asked, [{ project: "envie", id: SAVED.id }], "the box asked for that id, in the project the entry was saved in, and nothing by topic");
+  } finally { r.close(); }
+});
+
+test("the block tells the agent that saved the entry apart from the agents that use it: the saver is checkedBy, usedBy never lists it; who uses it unreadable is said, not left out", async () => {
+  const names = [{ slug: "tech-lead", name: "Tech lead" }, { slug: "dev", name: "Dev" }, { slug: "reviewer", name: "Reviewer" }];
+  const r = rig({ over: { researchOf: async () => SAVED }, researchEntry: library(), researchUsers: users(names) });
+  try {
+    const out = await r.call({ kind: "report", title: "R", body: "Body text." });
+    const got = (await r.fx.book.get({ id: out.body.id })).research;
+    assert.equal(got.checkedBy, "tech-lead");
+    assert.deepEqual(got.usedBy, ["Dev", "Reviewer"]);
+    assert.equal(got.usedByError, undefined);
+  } finally { r.close(); }
+  const broken = rig({ over: { researchOf: async () => SAVED }, researchEntry: library(), researchUsers: async () => { throw new Error("the changes file is damaged"); } });
+  try {
+    const out = await broken.call({ kind: "report", title: "R", body: "Body text." });
+    const got = (await broken.fx.book.get({ id: out.body.id })).research;
+    assert.deepEqual([got.state, got.usedBy, got.usedByError, got.topic], ["ok", [], true, ENTRY.topic], "the entry still shows");
+  } finally { broken.close(); }
 });

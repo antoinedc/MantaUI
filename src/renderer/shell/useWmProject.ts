@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errText } from "../agents/agentsView";
-import { setExpanded, setRightPanel, setTreeOpen } from "../explorer/explorerStore";
+import { getExplorerSession, isEffectivelyExpanded, setExpanded, setRightPanel, setTreeOpen, useExplorerFillsContent } from "../explorer/explorerStore";
 import { useStore } from "../store";
 import { useWorkRead } from "../work/useWorkRead";
 import { endVisit } from "../work/projectVisit";
@@ -118,13 +118,30 @@ export function useWmProject({ wmView, setWmView, activeChatSessionId }: {
 
   // the Explorer tab is today's Explorer, open and expanded over the project's chat; it closes when the tab does
   const filesSession = tab === "files" ? activeChatSessionId : null;
+  const explorerFills = useExplorerFillsContent(filesSession);
+  const filled = useRef(false);
   useEffect(() => {
     if (!filesSession) return;
+    filled.current = false;
     setRightPanel(filesSession, "explorer");
     setTreeOpen(filesSession, true);
     setExpanded(filesSession, true);
-    return () => setRightPanel(filesSession, "none");
+    return () => {
+      // leaving the tab closes the Explorer; when the Explorer stopped filling the content first (Restore split, Back to transcript: it stays open beside the conversation) it is left as it is
+      const st = getExplorerSession(filesSession);
+      if (st.layout.open && isEffectivelyExpanded(st)) setRightPanel(filesSession, "none");
+    };
   }, [filesSession]);
+  // The tab IS the Explorer filling the content: once it has (the effect above opened it), closing it or going back to the transcript (the close button, ⌘E, Esc, the rail) puts the page on its
+  // Conversation tab, whose bar holds the conversation's controls. Left on `files` the transcript would show without them, and pressing the active tab would do nothing.
+  useEffect(() => {
+    if (!filesSession || !slug) return;
+    if (explorerFills) filled.current = true;
+    else if (filled.current) {
+      filled.current = false;
+      setWmView({ page: "project", slug, tab: "conversation" });
+    }
+  }, [filesSession, slug, explorerFills, setWmView]);
 
   // the page is over until it is left: what a visit holds (`projectVisit.ts`) goes with it
   useEffect(() => {

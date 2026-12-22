@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { statePath } from "../shared/paths.mjs";
 import { classifyFinish } from "../shared/streamInterpretation.mjs";
 import { patchStore, createQuarantinedJsonStore } from "./storeKit.mjs";
+import { quotaRefusalOf } from "./quotaRefusal.mjs";
 
 export const ENDPOINT_ATTEMPTS_VERSION = 1;
 export const ATTEMPT_RING_CAP = 200;
@@ -338,7 +339,16 @@ export function attemptFromAssistantError(info, nowMs = Date.now()) {
     retryable: err?.data?.isRetryable ?? null,
     finish: null,
     ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...quotaFieldFromError(err, nowMs),
   };
+}
+
+// #98: a refusal that says the plan is used up until a stated time carries
+// that instant, so the health register holds the whole account until then.
+// `{}` for every other error.
+export function quotaFieldFromError(err, nowMs) {
+  const q = quotaRefusalOf(err);
+  return q ? { quota: { resetsAt: nowMs + q.resetInMs, window: q.window } } : {};
 }
 
 // The singleton's LATE-BOUND health hook: the health engine is composed in

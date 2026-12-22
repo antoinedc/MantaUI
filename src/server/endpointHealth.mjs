@@ -15,6 +15,10 @@
 //                                   observed 401 (arming counter, §4.5a);
 //                                   an intervening success or a successful
 //                                   credential recovery resets the count
+//     exhausted      HTTP 429 whose refusal states when the plan resets (#98,
+//                    quotaRefusal.mjs) — the WHOLE account is out until that
+//                    instant (`until`), persisted; a provider read it as
+//                    `rate-limited`. A success or the manual reset lifts it
 //
 //   ENDPOINT (keyed by endpointKey = providerID/modelID) — model states:
 //     unproven       no success inside the window + failureStreak > 0 — soft
@@ -93,6 +97,7 @@ export const ENDPOINT_HEALTH_STATES = Object.freeze({
 export const ACCOUNT_HEALTH_STATES = Object.freeze({
   OUT_OF_CREDIT: "out-of-credit",
   UNAUTHORIZED: "unauthorized",
+  EXHAUSTED: "exhausted",
 });
 export const PROVIDER_HEALTH_STATE = Object.freeze({
   OK: "ok",
@@ -257,6 +262,11 @@ export function deriveProviderState({ account = null, endpointStates = [], nowMs
   }
   if (account?.state === ACCOUNT_HEALTH_STATES.UNAUTHORIZED) {
     return PROVIDER_HEALTH_STATE.UNAUTHORIZED;
+  }
+  // #98: a plan the provider said is used up until `until` reads as rate-limited
+  // (the state routing already excludes and the Accounts row already words).
+  if (account?.state === ACCOUNT_HEALTH_STATES.EXHAUSTED && typeof account.until === "number" && account.until > nowMs) {
+    return PROVIDER_HEALTH_STATE.RATE_LIMITED;
   }
   let rateLimitedUntil = null;
   for (const s of endpointStates) {
@@ -447,7 +457,10 @@ export function createEndpointHealth({
     if (published.get(providerID) === newState) return;
     published.set(providerID, newState);
     try {
-      publish({ kind: "provider-health.needs-attention", payload: { providerID, state: newState } });
+      // #108: a plan hold travels with the event so the notification can word it
+      // the way the Accounts row does (which limit, when it resets).
+      const hold = newState === PROVIDER_HEALTH_STATE.RATE_LIMITED ? holdOf(providerID) : null;
+      publish({ kind: "provider-health.needs-attention", payload: { providerID, state: newState, ...(hold ? { hold } : {}) } });
     } catch { /* never break the write path on a publish */ }
   }
 
@@ -600,6 +613,21 @@ export function createEndpointHealth({
           } else {
             accounts[providerID] = { arming401: count, lastFailureAt: at, reason };
           }
+        } else if (status === 429 && Number.isFinite(attempt.quota?.resetsAt) && attempt.quota.resetsAt > at) {
+          // #98: the refusal says the PLAN is used up until a stated instant —
+          // hold the whole account until then (persisted), not just this model
+          // for the 2-minute limit above. A harder account state (402/401) wins.
+          if (accPrev?.state !== ACCOUNT_HEALTH_STATES.OUT_OF_CREDIT && accPrev?.state !== ACCOUNT_HEALTH_STATES.UNAUTHORIZED) {
+            accounts[providerID] = {
+              state: ACCOUNT_HEALTH_STATES.EXHAUSTED,
+              since: accPrev?.state === ACCOUNT_HEALTH_STATES.EXHAUSTED && accPrev.until > at ? accPrev.since : at,
+              until: attempt.quota.resetsAt,
+              window: typeof attempt.quota.window === "string" ? attempt.quota.window : null,
+              lastFailureAt: at,
+              reason,
+              arming401: typeof accPrev?.arming401 === "number" ? accPrev.arming401 : 0,
+            };
+          }
         } else if (!accPrev) {
           delete accounts[providerID]; // nothing to add — avoid empty entries
         }
@@ -689,18 +717,36 @@ export function createEndpointHealth({
 
   /**
    * The remaining ms of the provider's longest active rate-limit deadline
-   * (never negative — null when none is active). The Accounts UI's
+   * (an exhausted account's stated reset included; never negative — null when none is active). The Accounts UI's
    * "retry in Nm" suffix reads this.
    */
   function retryIn(providerID) {
     const nowMs = now();
     let max = null;
+    const held = reg.accounts[providerID];
+    if (held?.state === ACCOUNT_HEALTH_STATES.EXHAUSTED && typeof held.until === "number") {
+      max = held.until - nowMs;
+    }
     for (const { s } of endpointStatesOf(providerID)) {
       if (s.state === ENDPOINT_HEALTH_STATES.RATE_LIMITED && typeof s.until === "number") {
         max = Math.max(max ?? 0, s.until - nowMs);
       }
     }
     return max != null && max > 0 ? max : null;
+  }
+
+  /**
+   * #108: the plan hold behind a provider's rate-limited state, `{window, resetInMs}`
+   * — the window the refusal named (null when it named none) and the time left — or
+   * null when the account is not held (no hold, a lapsed one, or a harder account
+   * state, which replaces it). The Accounts row and the notification word it.
+   */
+  function holdOf(providerID) {
+    const held = reg.accounts[providerID];
+    if (held?.state !== ACCOUNT_HEALTH_STATES.EXHAUSTED || typeof held.until !== "number") return null;
+    const resetInMs = held.until - now();
+    if (resetInMs <= 0) return null;
+    return { window: typeof held.window === "string" ? held.window : null, resetInMs };
   }
 
   // --- recovery (W8) ------------------------------------------------------
@@ -964,7 +1010,7 @@ export function createEndpointHealth({
     for (const s of Array.isArray(snapshots) ? snapshots : []) {
       if (!s || typeof s?.provider !== "string") continue;
       if (s.exhausted === true) continue; // still refusing work — no funds
-      const providerID = providerIDForAdapter(s.provider);
+      const providerID = await providerIDForAdapter(s.provider);
       if (!providerID) continue;
       const acc = reg.accounts[providerID];
       if (acc?.state === ACCOUNT_HEALTH_STATES.OUT_OF_CREDIT) {
@@ -980,7 +1026,7 @@ export function createEndpointHealth({
     if (touched) {
       await reload();
       for (const s of Array.isArray(snapshots) ? snapshots : []) {
-        const providerID = providerIDForAdapter(s?.provider);
+        const providerID = await providerIDForAdapter(s?.provider);
         if (providerID) refreshPublished(providerID);
       }
     }
@@ -1043,6 +1089,7 @@ export function createEndpointHealth({
     endpointDetail,
     all,
     retryIn,
+    holdOf,
     retry,
     resetProvider,
     probeEndpoint,

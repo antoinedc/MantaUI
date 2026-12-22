@@ -37,7 +37,6 @@
 - main:
   - text: infra / Deploy new billing service feat/orders-csv-export
   - button "7%"
-  - button "Show artifacts"
   - button "Session actions"
   - button "Read app/routes/orders.py"
   - button "Copy"

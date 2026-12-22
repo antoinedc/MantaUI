@@ -109,14 +109,14 @@ final class ProviderEndpointTests: XCTestCase {
         XCTAssertFalse(ProviderEndpointDraft.collision(slug: "late", endpoints: [endpoint("voska")], statusIds: []))
         XCTAssertTrue(ProviderEndpointDraft.collision(slug: "late", endpoints: [endpoint("voska"), endpoint("late")], statusIds: []))
         // Static subscription ids are reserved even when the status list is unavailable.
-        for id in ["anthropic", "openai", "kimi-for-coding"] {
+        for id in ["anthropic", "openai", "kimi-for-coding", "kimi-code-plan-cn", "kimi-code-plan-global"] {
             XCTAssertTrue(ProviderEndpointDraft.collision(slug: id, endpoints: [], statusIds: []), id)
         }
         XCTAssertTrue(ProviderEndpointDraft.collision(slug: "future-sub", endpoints: [], statusIds: ["future-sub"]), "any id in the status list")
         XCTAssertFalse(ProviderEndpointDraft.collision(slug: "", endpoints: fresh, statusIds: []))
         XCTAssertEqual(
             ProviderEndpointDraft.takenIds(endpoints: [endpoint("a")], statusIds: ["b"]),
-            ["a", "b", "anthropic", "openai", "kimi-for-coding"]
+            ["a", "b", "anthropic", "openai", "kimi-for-coding", "kimi-code-plan-cn", "kimi-code-plan-global"]
         )
     }
 

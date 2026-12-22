@@ -256,14 +256,21 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
     }
   };
 
-  async function recordUsed(rootJobId, items) {
+  /** `saved`: the items were SAVED by the task (not only found); that list is kept apart so a report can say which entry its task wrote. */
+  async function recordUsed(rootJobId, items, { saved = false } = {}) {
     if (!safeRoot(rootJobId) || items.length === 0) return;
     try {
       await usedLock.runExclusive(async () => {
         const doc = await readUsedFile(rootJobId);
         let ids = (doc?.ids ?? []).filter((x) => x && typeof x.id === "string");
+        let savedIds = (doc?.saved ?? []).filter((x) => x && typeof x.id === "string");
         let changed = false;
         for (const item of items) {
+          if (saved) {
+            savedIds = savedIds.filter((x) => x.id !== item.id);
+            savedIds.push({ id: item.id, topic: item.topic });
+            changed = true;
+          }
           // the same entry again moves to the end (newest), so the cap drops the oldest
           if (ids.at(-1)?.id === item.id) continue;
           ids = ids.filter((x) => x.id !== item.id);
@@ -271,7 +278,8 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
           changed = true;
         }
         if (!changed && doc) return;
-        await writeJsonAtomic(usedFile(rootJobId), `${JSON.stringify({ version: 1, updatedAt: now(), ids: ids.slice(-USED_MAX) }, null, 2)}\n`);
+        const keptSaved = savedIds.slice(-USED_MAX);
+        await writeJsonAtomic(usedFile(rootJobId), `${JSON.stringify({ version: 1, updatedAt: now(), ids: ids.slice(-USED_MAX), ...(keptSaved.length > 0 ? { saved: keptSaved } : {}) }, null, 2)}\n`);
       });
     } catch (e) {
       log.warn?.(`[research-library] couldn't record the entries a task relied on: ${e?.message ?? e}`);
@@ -282,6 +290,25 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
   async function usedBy(rootJobId) {
     if (!safeRoot(rootJobId)) return [];
     return ((await readUsedFile(rootJobId))?.ids ?? []).map((x) => ({ id: x.id, topic: x.topic }));
+  }
+
+  /**
+   * The entry a task SAVED last (not one it only found) and that is still in the library: `{ id, topic, project, sourceCount }`, `project` null for a
+   * global entry, else the project key the entry is scoped to. An entry another task replaced since is skipped for the one saved before it. null when
+   * the task saved nothing (or the root isn't a safe id). An unreadable library THROWS (never "nothing saved").
+   */
+  async function latestSaved(rootJobId) {
+    if (!safeRoot(rootJobId)) return null;
+    const savedIds = (await readUsedFile(rootJobId))?.saved ?? [];
+    if (savedIds.length === 0) return null;
+    const entries = await load();
+    const t = now();
+    for (const rec of [...savedIds].reverse()) {
+      const e = entries.find((x) => x.id === rec?.id);
+      if (!e) continue;
+      return { id: e.id, topic: e.topic, project: e.scope === "global" ? null : e.scope.project, sourceCount: wire(e, t).sourceCount };
+    }
+    return null;
   }
 
   /** Drop the records of tasks older than 30 days. Returns how many were removed. */
@@ -468,7 +495,7 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
         };
         const next = [...entries.filter((e) => e !== old), entry].sort((a, c) => c.checkedAt - a.checkedAt).slice(0, LIBRARY_MAX_ENTRIES);
         await persist(next);
-        await recordUsed(b.rootJobId, [{ id: entry.id, topic }]);
+        await recordUsed(b.rootJobId, [{ id: entry.id, topic }], { saved: true });
         return {
           ok: true,
           id: entry.id,
@@ -507,6 +534,17 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
   }
 
   /**
+   * ONE entry by its id, exactly, as the project can see it (the find wire shape), or null when the library no longer has that entry: an entry saved again
+   * under the same topic is a NEW entry with a new id, so the old id answers null, never the replacement (which may be another task's, another agent's or another scope's).
+   * An unreadable library THROWS (never "missing").
+   */
+  async function byId({ project, id }) {
+    if (typeof id !== "string" || !id) return null;
+    const hit = (await load()).find((e) => e.id === id && visibleTo(e, project));
+    return hit ? wire(hit, now()) : null;
+  }
+
+  /**
    * The profile's library line: how many entries the library holds and how many `agent` (a slug) saved. The library is box-wide, so the
    * total counts every scope. An unreadable library THROWS (never "0 entries").
    */
@@ -515,5 +553,5 @@ export function createResearchLibrary({ bind, getSource, root = statePath("resea
     return { entries: entries.length, savedByAgent: entries.filter((e) => e?.checkedBy === agent).length };
   }
 
-  return { find, save, lookup, usedBy, sweepUsed, stats, file };
+  return { find, save, lookup, byId, usedBy, latestSaved, sweepUsed, stats, file };
 }

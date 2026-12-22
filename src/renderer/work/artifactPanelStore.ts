@@ -3,10 +3,10 @@
 // a Read action opens the report with `openArtifactRead`. Nothing else is needed: the Context panel reads `artifacts:get` itself.
 
 import { useSyncExternalStore } from "react";
-import type { ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactResearch, ArtifactRow } from "../../shared/workTypes";
 
-/** What a Read action hands over: the report's words, with the row's own line (agent, model, time) under the title. */
-export type ArtifactReading = { title: string; subtitle: string; body: string };
+/** What a Read action hands over: the report's words, with the row's own line (agent, model, time) under the title, and the research-library entry its task saved (a research report). */
+export type ArtifactReading = { title: string; subtitle: string; body: string; research?: ArtifactResearch };
 
 let context: ArtifactRow | null = null;
 let reading: ArtifactReading | null = null;

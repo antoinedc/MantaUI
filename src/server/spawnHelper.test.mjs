@@ -172,6 +172,14 @@ test("the environment is the caller's, not the helper's: an explicit env and the
   assert.equal(bytes(b.stdout).toString(), '"1"/tmp');
 });
 
+// The deadlock itself (nodejs/node#66171) shows in about 1 exit in 1000 under load, so what is pinned here is what makes it rare
+test("the helper runs without V8's background compilers: with them its exit can deadlock, leaving it running for good", async (t) => {
+  const { h } = await withHelper(t);
+  const argv = readFileSync(`/proc/${h.helperPid()}/cmdline`, "utf8").split("\0");
+  const flags = argv.slice(1, argv.findIndex((a) => a.endsWith("spawnHelper.mjs")));
+  assert.deepEqual(flags, ["--no-maglev", "--no-concurrent-sparkplug"]);
+});
+
 // --- execFile -------------------------------------------------------------------------------------------------------------------
 
 /** What a caller of execFile can see, as plain data, from either implementation. */
@@ -300,7 +308,8 @@ test("helper crash mid-run: what it had started gets SIGTERM (exit signal SIGTER
   await o.done;
   assert.equal(o.signal, "SIGTERM");
   await until(() => !alive(pid), "the orphaned child to be gone");
-  assert.match(logs.join("\n"), /\[spawn-helper\] exited .*started directly/);
+  // the call's connection can close before the server has seen the helper process exit: wait for that exit to be noticed
+  await until(() => /\[spawn-helper\] exited .*started directly/.test(logs.join("\n")), "the helper's exit to be logged");
   assert.equal(h.status().state, "down");
   const during = observe(cp.spawn("echo", ["during"]));
   await during.done;
@@ -561,8 +570,7 @@ test("the server freezing for 3 s right after a call does not condemn a healthy 
     busy(3000);
     const second = await timed;
     console.log(JSON.stringify({ first, second, ran: await ran, status: h.status() }));
-    h.stop();
-    process.exit(0);
+    h.stop(); // no process.exit(): on Node < 26.15.1 it can deadlock (nodejs/node#66171)
   `);
   const r = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", script], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, timeout: 60000 });
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
@@ -574,24 +582,127 @@ test("the server freezing for 3 s right after a call does not condemn a healthy 
 });
 
 // B2 owner review round 3, R3-1: a timeout ends the call as it does when the command is direct, even when a child of the command keeps
-// the output pipe open (ssh under a hung git ls-remote)
-test("a timed-out command that left a child running ends the call within the kill grace, not when the child ends", async (t) => {
+// the output pipe open (ssh under a hung git ls-remote): at the command's exit, not at a clock
+test("a timed-out command that left a child running ends the call at the command's exit, not when the child ends", async (t) => {
   const { cp, h } = await withHelper(t);
   const t0 = Date.now();
   const r = await new Promise((res) => cp.execFile("bash", ["-c", "sleep 20 & wait"], { timeout: 500 }, (e) => res({ signal: e?.signal, killed: e?.killed, ms: Date.now() - t0 })));
   assert.deepEqual([r.signal, r.killed], ["SIGTERM", true]);
-  assert.ok(r.ms < 3000, `the call ended after ${r.ms} ms`);
+  assert.ok(r.ms < 1500, `the call ended after ${r.ms} ms`);
   assert.equal(h.status().proxied, 1);
   assert.equal(h.status().restarts, 0, "the helper is healthy: nothing was declared down");
 });
 
-// B2 owner review round 2, F2, settled at: a command slower than the grace to die is reported ended at the grace (round-2 behaviour)
-test("a command that takes longer than the kill grace to die ends the call at the grace, with the kill signal", async (t) => {
+// Item #188: a command slower than the kill grace to die is reported ended when it has really exited, with its real result
+test("a command that takes longer than the kill grace to die ends the call at its real exit: its own code, its cleanup done, its trap run once", async (t) => {
   const { cp } = await withHelper(t, { killGraceMs: 400 });
+  const work = mkdtempSync(join(tmpdir(), "spawn-helper-work-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const script = `trap 'echo x >> ${work}/traps; sleep 3; rm -f ${work}/lock; exit 1' TERM; touch ${work}/lock; sleep 8 & wait`;
   const t0 = Date.now();
-  const r = await new Promise((res) => cp.execFile("bash", ["-c", "trap 'sleep 3; exit 1' TERM; sleep 30 & wait"], { timeout: 300 }, (e) => res({ signal: e?.signal, killed: e?.killed, ms: Date.now() - t0 })));
-  assert.deepEqual([r.signal, r.killed], ["SIGTERM", true]);
-  assert.ok(r.ms >= 600 && r.ms < 2500, `ended after ${r.ms} ms: at timeout + grace, not at the end of the 3 s cleanup`);
+  const r = await new Promise((res) =>
+    cp.execFile("bash", ["-c", script], { timeout: 300 }, (e) => res({ code: e?.code, signal: e?.signal, killed: e?.killed, ms: Date.now() - t0, lock: existsSync(`${work}/lock`) })),
+  );
+  assert.deepEqual([r.code, r.signal, r.killed], [1, null, true], "the command's own exit code, not an invented signal");
+  assert.ok(r.ms >= 3000 && r.ms < 5000, `ended after ${r.ms} ms: when the 3 s cleanup ended`);
+  assert.equal(r.lock, false, "the cleanup had finished (the lock was removed) when the callback ran");
+  await sleep(1200); // the old behaviour signalled a second time after the grace
+  assert.equal(readFileSync(`${work}/traps`, "utf8"), "x\n", "the command was told to stop once");
+});
+
+test("execFile's timeout kills the command once: the look-alike does not run a second timeout clock of its own", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "spawn-helper-fake-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const killsFile = join(dir, "kills");
+  const path = join(dir, "kill-counting-helper.mjs");
+  // a stand-in helper that speaks the protocol: it starts nothing, counts the kill requests, acknowledges, and "exits" 600 ms after
+  writeFileSync(
+    path,
+    `import net from "node:net"; import { appendFileSync } from "node:fs";
+     const send = (s, type, body = "") => { const h = Buffer.alloc(5); h[0] = type; h.writeUInt32BE(Buffer.byteLength(body), 1); s.write(Buffer.concat([h, Buffer.from(body)])); };
+     net.createServer((s) => {
+       s.on("error", () => {});
+       let buf = Buffer.alloc(0);
+       s.on("data", (d) => {
+         buf = Buffer.concat([buf, d]);
+         while (buf.length >= 5 && buf.length >= 5 + buf.readUInt32BE(1)) {
+           const type = buf[0];
+           buf = buf.subarray(5 + buf.readUInt32BE(1));
+           if (type === 0x53) send(s, 0x50, JSON.stringify({ pid: process.pid }));
+           if (type === 0x4b) { appendFileSync(${JSON.stringify(killsFile)}, "k"); send(s, 0x41); setTimeout(() => { send(s, 0x59, '{"code":1,"signal":null}'); send(s, 0x58, '{"code":1,"signal":null}'); s.end(); }, 600); }
+         }
+       });
+     }).listen(process.argv[3], () => process.stdout.write("ready\\n"));
+     process.stdin.on("end", () => process.exit(0)); process.stdin.resume();`,
+  );
+  const { cp, h } = await withHelper(t, { helperPath: path, killGraceMs: 200, restartDelayMs: () => 3_600_000 });
+  await until(() => h.status().state === "ready", "the stand-in helper to be ready");
+  const r = await new Promise((res) => cp.execFile("whatever", [], { timeout: 150 }, (e) => res({ code: e?.code, killed: e?.killed, signal: e?.signal })));
+  assert.deepEqual(r, { code: 1, killed: true, signal: null }, "ended at the (stand-in) command's exit, 600 ms after the kill, not at the 200 ms grace");
+  assert.equal(readFileSync(killsFile, "utf8"), "k", "one kill request");
+});
+
+test("a `spawn` with a timeout and ignored stdio reports 'exit' at the command's real exit after a slow cleanup, once", async (t) => {
+  const { cp } = await withHelper(t, { killGraceMs: 300 });
+  const exits = [];
+  const t0 = Date.now();
+  const child = cp.spawn("bash", ["-c", "trap 'sleep 1.5; exit 4' TERM; sleep 8 & wait"], { stdio: "ignore", timeout: 200 });
+  child.on("exit", (code, signal) => exits.push({ code, signal, ms: Date.now() - t0 }));
+  await new Promise((res) => child.on("close", res));
+  await sleep(300);
+  assert.equal(exits.length, 1);
+  assert.deepEqual([exits[0].code, exits[0].signal], [4, null]);
+  assert.ok(exits[0].ms >= 1600 && exits[0].ms < 4000, `exit came after ${exits[0].ms} ms`);
+});
+
+test("a `spawn` caller still reading gets 'exit' at the command's exit and 'close' only when a child holding the pipe ends, as with Node", async (t) => {
+  const { cp } = await withHelper(t);
+  const run = (spawn) => {
+    const t0 = Date.now();
+    const at = {};
+    const child = spawn("bash", ["-c", "sleep 2 & wait"], { timeout: 300 });
+    child.stdout.on("data", () => {});
+    child.on("exit", (code, signal) => (at.exit = { code, signal, ms: Date.now() - t0 }));
+    return new Promise((res) =>
+      child.on("close", () => {
+        at.close = Date.now() - t0;
+        res(at);
+      }),
+    );
+  };
+  const want = await run(real.spawn);
+  const got = await run(cp.spawn);
+  assert.deepEqual([got.exit.code, got.exit.signal], [want.exit.code, want.exit.signal]);
+  assert.ok(got.exit.ms < 1200, `exit after ${got.exit.ms} ms`);
+  assert.ok(got.close >= 1800, `close after ${got.close} ms: the pipe was held for 2 s`);
+});
+
+test("the helper going away after the command exited, with its pipe still held: the call ends with the command's real code and nothing is signalled", async (t) => {
+  const { cp, h } = await withHelper(t, { restartDelayMs: () => 3_600_000 });
+  const child = cp.spawn("sh", ["-c", "sleep 3 & exit 3"]);
+  child.stdout.on("data", () => {});
+  const ended = new Promise((res) => child.on("close", (code, signal) => res({ code, signal })));
+  await new Promise((res) => child.on("exit", res));
+  process.kill(h.helperPid(), "SIGKILL");
+  assert.deepEqual(await ended, { code: 3, signal: null });
+});
+
+// the helper side of an abandoned call
+test("the server dying while a killed command cleans up: the cleanup is not cut short (no second SIGTERM, no SIGKILL) and the helper leaves once the command has exited", async (t) => {
+  const work = mkdtempSync(join(tmpdir(), "spawn-helper-work-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const script = `trap "sleep 2; rm -f ${work}/lock; touch ${work}/cleaned; exit 143" TERM; touch ${work}/lock; sleep 6 & wait $!`;
+  const r = await killedServer(t, `
+    cp.execFile("sh", ["-c", ${JSON.stringify(script)}], { timeout: 400 }, () => {});
+    await until(() => h.status().proxied === 1);
+    await new Promise((res) => setTimeout(res, 1000)); // the kill was sent at 400 ms: the cleanup is running
+    console.log(JSON.stringify({ helper: h.helperPid() }));
+    setInterval(() => {}, 1000);
+  `, { helperKillDelayMs: 300 });
+  assert.equal(existsSync(`${work}/lock`), true);
+  await until(() => existsSync(`${work}/cleaned`), "the cleanup to finish", 6000);
+  assert.equal(existsSync(`${work}/lock`), false, "the lock is gone: the cleanup was not cut");
+  await until(() => !alive(r.helper), "the helper to exit when the command did, though a child of it still holds the pipe", 3500);
 });
 
 // B2 owner review, finding 4: a reader that stops reading holds the command back, as a pipe does, instead of filling both processes
@@ -612,8 +723,7 @@ test("a paused reader holds a 120 MB output back: neither the server nor the hel
     c.stdout.resume();
     await new Promise((r) => c.on("close", r));
     console.log(JSON.stringify({ ...grew, received: n }));
-    h.stop();
-    process.exit(0);
+    h.stop(); // no process.exit(): on Node < 26.15.1 it can deadlock (nodejs/node#66171)
   `).replace('import { createRequire }', 'import { execFileSync } from "node:child_process";\n    import { createRequire }');
   const r = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", script], { cwd: HERE, env: { ...process.env, B2_BASE: baseDir }, timeout: 60000 });
   const got = JSON.parse(r.stdout.trim().split("\n").pop());
@@ -638,7 +748,8 @@ test("through the server's seam: tmux.mjs's spawnRun and the knowledge git runne
     console.log(JSON.stringify({ a: a.stdout.trim(), afterTmux, git: g.trim().slice(0, 11), total: spawnHelper.status().proxied }));
     process.exit(0);
   `;
-  const { stdout } = await promisify(realExecFileImport)(NODE, ["--input-type=module", "-e", script], { cwd: HERE, timeout: 20000 });
+  // this child must call process.exit() (what it imports keeps it alive), so it takes the helper's flags against the exit deadlock
+  const { stdout } = await promisify(realExecFileImport)(NODE, ["--no-maglev", "--no-concurrent-sparkplug", "--input-type=module", "-e", script], { cwd: HERE, timeout: 20000 });
   const got = JSON.parse(stdout.trim().split("\n").pop());
   if (got.skipped) return; // a runtime with libuv >= 1.53 spawns directly and needs no helper
   assert.equal(got.a, "via-tmux-helper");

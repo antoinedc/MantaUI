@@ -167,6 +167,7 @@ export function createHandoffEngine(deps = {}) {
     loadJobsStrict = loadJobs,
     // How long a cancel waits for opencode's own evidence (`inbox.cancelled` / `inbox.delivered`) before it is "unknown".
     cancelWaitMs = 1500,
+    resultReadGraceMs = 1000,
     // a replacement link was cut: the session graph must re-read its conversation nodes
     onLinksChanged = () => {},
   } = deps;
@@ -1394,6 +1395,7 @@ export function createHandoffEngine(deps = {}) {
     if (other && other !== OP_START) return "another operation is running on this conversation";
     if (state.fences[sid] && state.fences[sid].recordId !== rec.id) return "another handoff is starting on this conversation";
     state.fences[sid] = { successorId: rec.successorId, recordId: rec.id };
+    rec.internal.fencedAt = now();
     return null;
   }
 
@@ -1910,6 +1912,11 @@ export function createHandoffEngine(deps = {}) {
     return [...out];
   }
 
+  /** A handoff is replacing `sessionId` right now: its text is being written, or it is starting (the fence). A card doesn't count. */
+  function handoffInFlight(sessionId) {
+    return Boolean(state.fences[sessionId]) || recordsFor(sessionId).some((r) => (r.state === "generating" || r.state === "starting") && (r.how ?? r.internal.plan?.how) === "clear");
+  }
+
   /** The session that replaced `sessionId` (one step along its replacement link), or null. */
   function successorOf(sessionId) {
     return state.links[sessionId]?.replacedBy ?? null;
@@ -2020,9 +2027,11 @@ export function createHandoffEngine(deps = {}) {
   }
 
   // ---- a background result that lands on a retired session ------------------------------------------
-  // opencode posts a background `task` subagent's result to the session id that launched it. After a handoff that is
-  // the retired predecessor: it would wake and answer on stale context while the live successor never hears of it.
-  // The result is re-admitted at the live end and the retired session is kept from acting on its copy.
+  // opencode posts a background `task` subagent's result, and a background shell command's, to the session id that
+  // launched it. After a handoff that is the retired predecessor: it would wake and answer on stale context while the
+  // live successor never hears of it.
+  // The result is re-admitted at the live end and the retired session is kept from acting on its copy: the plugin refuses the
+  // model request that would answer it (`resultWake`), and the relay cancels or interrupts whatever got past that.
   //
   // Two things are tracked SEPARATELY and durably per relay id (`state.relays`): `admitted` (the copy is at the live end)
   // and `suppressed` (the retired session was kept from acting — null until that is settled, retried by a later detection
@@ -2031,7 +2040,9 @@ export function createHandoffEngine(deps = {}) {
   const relaying = new Map(); // relay id -> the in-flight relay
   /** Deterministic, so a retry — or the event and the backstop both seeing the result — admits once. */
   const relayMessageId = (sid, originalId) => `msg_${createHash("sha256").update(`${sid}\n${originalId}`).digest("hex").slice(0, 32)}`;
-  const isBackgroundResult = (r) => r?.type === "synthetic" && r.metadata?.source === "subagent";
+  // A background shell command's result carries a `jobID`; the person's own `!` command writes a `shell` record without one.
+  const isResultMetadata = (m) => m?.source === "subagent" || (m?.source === "shell" && typeof m.jobID === "string");
+  const isBackgroundResult = (r) => r?.type === "synthetic" && isResultMetadata(r.metadata);
 
   /**
    * Was the session's CURRENT execution started by this result? True only when the result arrived on an idle session
@@ -2170,6 +2181,9 @@ export function createHandoffEngine(deps = {}) {
 
   const RELAY_RETRY_BASE_MS = 30_000;
   const RELAY_RETRY_MAX_MS = 10 * 60_000;
+  /** relayMissedShellResults' bounds: how recent a replacement, and how recent a result, it looks at. */
+  const MISSED_HANDOFF_AGE_MS = 24 * 3600_000;
+  const MISSED_RESULT_AGE_MS = 3600_000;
   const relayBackoff = (tries) => Math.min(RELAY_RETRY_MAX_MS, RELAY_RETRY_BASE_MS * 2 ** Math.max(0, tries - 1));
   const pruneRelayState = () =>
     pruneRelays(state, now(), {
@@ -2347,7 +2361,7 @@ export function createHandoffEngine(deps = {}) {
       const inboxID = raw.data?.inboxID ?? item?.id;
       if (typeof sid !== "string" || typeof inboxID !== "string" || item?.type !== "synthetic") return;
       const p = item.payload && typeof item.payload === "object" ? item.payload : item; // V2 nests the body under `payload`
-      if (p.metadata?.source !== "subagent") return;
+      if (!isResultMetadata(p.metadata)) return;
       const rec = { id: inboxID, text: p.text, description: p.description, metadata: p.metadata };
       if (state.fences[sid]) return recordArrival(sid, rec); // its handoff is in flight: the commit relays it
       if (!successorOf(sid)) return; // a live session takes its own results
@@ -2382,6 +2396,78 @@ export function createHandoffEngine(deps = {}) {
       return { relayed: false, reason: "fenced" };
     }
     return { relayed: false, reason: "live" };
+  }
+
+  /**
+   * Asked by the plugin BEFORE the model request that answers a background result (lib/retiredGuard.ts). A retired session that
+   * this result woke must not run it (`refuse`: no model request, so nothing can be acted on; the relay takes the result to the
+   * live end). While its handoff is still starting the answer isn't known yet (`wait`: it commits, or rolls back and the session
+   * stays live). Everything else runs, including a retired session somebody else is driving.
+   *
+   * A session that is neither is answered at once. For the others the timeline read can outlast the plugin's request timeout, which
+   * it would take for an unreachable box and run the request: a read not back within `resultReadGraceMs` (or one that failed, then
+   * retried by the next ask) is answered `wait`. The read carries on, and is kept until an ask has had its answer.
+   * @returns {Promise<"run"|"refuse"|"wait">}
+   */
+  const wakeReads = new Map(); // `${sessionId}\0${messageId}` -> Promise<boolean | null>: did this result wake it; null = unreadable
+  async function resultWake({ sessionId, messageId } = {}) {
+    const verdict = () => (successorOf(sessionId) ? "refuse" : state.fences[sessionId] ? "wait" : "run");
+    const key = `${sessionId}\0${messageId}`;
+    if (verdict() === "run") {
+      wakeReads.delete(key); // a handoff that rolled back while its read was under way
+      return "run";
+    }
+    let read = wakeReads.get(key);
+    if (!read) {
+      read = oc.listRawTimeline(sessionId, { maxPages: 1 }).then(
+        // the person's own message pasting a result's text is not a result
+        (rows) => isBackgroundResult(rows.find((r) => r?.id === messageId)) && startedByResult(rows, messageId),
+        (e) => {
+          wakeReads.delete(key);
+          warn(`[handoff] reading what woke ${sessionId} failed:`, e?.message ?? e);
+          return null;
+        },
+      );
+      wakeReads.set(key, read);
+    }
+    let timer;
+    const woken = await Promise.race([read, new Promise((r) => (timer = setTimeout(r, resultReadGraceMs, null)))]);
+    clearTimeout(timer);
+    if (woken === null) return "wait";
+    const out = woken ? verdict() : "run"; // on the state after the read: the handoff may have moved
+    if (out !== "wait") wakeReads.delete(key);
+    return out;
+  }
+
+  /**
+   * A background SHELL command's result has no second path (a task's has the delegate engine's), so one posted while this box
+   * wasn't listening would be lost. Called on every connect of the event stream: chats replaced in the last day, or being replaced
+   * now, are read for shell results of the last hour that landed after their handoff fenced them. What lands on a chat still fenced
+   * is recorded as an arrival (the commit relays it, a rollback drops it). What was already relayed has its receipt.
+   */
+  async function relayMissedShellResults() {
+    if (isPaused()) return; // setPaused(false) runs it
+    const handedOff = Object.values(state.records).filter(
+      (r) =>
+        r.how === "clear" &&
+        (r.state === "starting" || (r.state === "committed" && now() - r.updatedAt <= MISSED_HANDOFF_AGE_MS)) &&
+        (state.fences[r.fromSessionId] || successorOf(r.fromSessionId)),
+    );
+    for (const r of handedOff) {
+      const from = r.fromSessionId;
+      const since = Math.max(now() - MISSED_RESULT_AGE_MS, r.internal?.fencedAt ?? r.internal?.successorCreatedAt ?? r.updatedAt);
+      try {
+        const rows = await oc.listRawTimeline(from, { type: "synthetic", maxPages: 1 });
+        for (const rec of Array.isArray(rows) ? rows : []) {
+          if (rec?.metadata?.source !== "shell" || !isBackgroundResult(rec) || !(rec.time?.created >= since)) continue;
+          // decided on the state after the read: the handoff may have committed or rolled back meanwhile
+          if (successorOf(from)) await relayResult(from, rec);
+          else if (state.fences[from]) recordArrival(from, rec);
+        }
+      } catch (e) {
+        warn(`[handoff] looking for missed shell results on ${from} failed:`, e?.message ?? e);
+      }
+    }
   }
 
   /**
@@ -2659,6 +2745,7 @@ export function createHandoffEngine(deps = {}) {
       for (const target of Object.keys(state.held)) if (state.held[target]?.length > 0 && !state.fences[target]) detach(`resume: drain ${target}`, () => drainHeld(target));
       detach("resume: repair", () => repairTaskChildLinks());
       detach("resume: maintenance", () => maintain());
+      detach("resume: missed shell results", () => relayMissedShellResults());
     }
   }
 
@@ -2747,6 +2834,8 @@ export function createHandoffEngine(deps = {}) {
     observeRaw,
     onTurnEnd,
     relayBackgroundResult,
+    relayMissedShellResults,
+    resultWake,
     repairTaskChildLinks,
     maintain,
     setPaused,
@@ -2770,6 +2859,7 @@ export function createHandoffEngine(deps = {}) {
     isSuccessor,
     chainOf,
     successorOf,
+    handoffInFlight,
     policyFor,
     summariesFor,
     // lifecycle

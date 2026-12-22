@@ -672,6 +672,64 @@ test("when the schema 4 safety copy can't be made nothing changes and the store 
   later.available();
 });
 
+/** A schema 3 store whose step to 4 fails every time (an operation pointing at an enrollment that isn't there): returns how to open it. */
+function failingStep4World(t, days) {
+  const world = schema3World(t);
+  const raw = new DatabaseSync(world.w.path);
+  raw.exec("PRAGMA foreign_keys=OFF; UPDATE operation SET enrollment_id='gone'");
+  raw.close();
+  const day = { n: 0 };
+  const openFails = () => {
+    const s = createRequestStore({ path: world.w.path, now: () => Date.parse("2026-12-07T10:00:00Z") + days[day.n] * 86_400_000 });
+    assert.throws(() => s.readList({}), { code: "tracking_unavailable" });
+    s.close();
+  };
+  const copies = () => readdirSync(join(world.w.path, "..")).filter((n) => n.includes(".pre-v4-")).sort();
+  return { ...world, openFails, copies, nextDay: () => { day.n++; } };
+}
+
+test("a schema 4 step that keeps failing reuses its one safety copy on every later open, on the same day and on later days", (t) => {
+  const { w, openFails, copies, nextDay } = failingStep4World(t, [0, 0, 1, 2]);
+  openFails();
+  assert.deepEqual(copies(), ["state.sqlite.pre-v4-2026-12-07"]);
+  openFails();
+  nextDay(); nextDay(); openFails();
+  nextDay(); openFails();
+  assert.deepEqual(copies(), ["state.sqlite.pre-v4-2026-12-07"], "no second full copy");
+  const check = new DatabaseSync(w.path, { readOnly: true });
+  assert.equal(check.prepare("PRAGMA user_version").get().user_version, 3, "the failed step left the store at 3");
+  check.close();
+});
+
+test("a failing step reuses its safety copy even when the disk now has too little room for another", (t) => {
+  const { w, openFails, copies } = failingStep4World(t, [0, 0]);
+  openFails();
+  const s = createRequestStore({ path: w.path, now: () => 1_000, copyStore: (d, path, opts) => copyStoreBeforeV3(d, path, { ...opts, freeBytes: () => 10 }) });
+  assert.throws(() => s.readList({}), (e) => e.code === "tracking_unavailable" && !/safety copy/.test(e.message), "it fails on the migration, not on the disk check");
+  s.close();
+  assert.equal(copies().length, 1);
+});
+
+test("a safety copy of an older state of the store is not reused: the store changed since, so it gets a fresh copy", (t) => {
+  const { w, openFails, copies, nextDay } = failingStep4World(t, [0, 1]);
+  openFails();
+  const raw = new DatabaseSync(w.path);
+  raw.exec("UPDATE meta SET revision=revision+1");
+  raw.close();
+  nextDay(); openFails();
+  assert.deepEqual(copies(), ["state.sqlite.pre-v4-2026-12-07", "state.sqlite.pre-v4-2026-12-08"]);
+});
+
+test("a copy of a different step is not reused for this one", (t) => {
+  const { w, openFails, copies } = failingStep4World(t, [0]);
+  // a copy made for the step to 3 (an earlier step, a different store state) sits beside the store
+  const live = new DatabaseSync(w.path);
+  copyStoreBeforeV3(live, w.path, { now: () => 1_000, tag: "pre-v3" });
+  live.close();
+  openFails();
+  assert.deepEqual(copies(), ["state.sqlite.pre-v4-2026-12-07"], "the pre-v4 copy was still made");
+});
+
 test("a store created now has the tracker's tables and no safety copy to make", (t) => {
   const w = world(t);
   w.store.available();
@@ -681,4 +739,34 @@ test("a store created now has the tracker's tables and no safety copy to make", 
   assert.ok(check.prepare("SELECT name FROM sqlite_master WHERE name='dispatch'").get());
   check.close();
   assert.deepEqual(readdirSync(join(w.path, "..")).filter((n) => n.includes(".pre-v")), []);
+});
+
+test("the light read for attribution equals the request list's own fields, order and 20-request limit", (t) => {
+  const w = world(t), s = w.store;
+  assert.deepEqual(s.attributionList("lead"), { rows: [], partial: false }, "a conversation that isn't tracked has none");
+  s.enroll({ sessionId: "lead", projectSlug: PROJECT, enabled: true });
+  const span = (text) => ({ start: 0, end: text.length, quote: text });
+  const say = (id, text, intent) => {
+    w.now++; // newest change first: each request gets its own time
+    s.reserveHuman({ sessionId: "lead", messageId: id, text, createdAt: 1_000 });
+    s.delivered({ sessionId: "lead", messageId: id, origin: "user" });
+    return s.classify({ sessionId: "lead", messageId: id, intents: [{ span: span(text), ...intent }] })[0];
+  };
+  // The old mapping, from the public reads it was made of.
+  const old = () => {
+    const view = s.readList({ sessionId: "lead", limit: 20 });
+    return { rows: view.requests.map((r) => ({ request: r.request, requestRevision: r.requestRevision, objective: r.objective, sourceSpans: s.sourceSpans(r.request, r.requestRevision), sourceCreatedAt: r.source.createdAt })), partial: Boolean(view.nextCursor) };
+  };
+  const first = human(s, "m-0", "Request 0");
+  for (let i = 1; i < 20; i++) w.now++, human(s, `m-${i}`, `Request ${i}`);
+  say("revise", "Now with totals", { kind: "revise", title: "Totals", requestId: first.ref.requestId });
+  const [unsure] = [say("unsure", "Make it blue", { kind: "uncertain" })];
+  say("clarify", "The first one", { kind: "revise", title: "Blue", requestId: first.ref.requestId, resolvesIntakeId: unsure.intakeId });
+  assert.equal(s.attributionList("lead").partial, false);
+  assert.deepEqual(s.attributionList("lead"), old());
+  for (let i = 20; i < 23; i++) w.now++, human(s, `m-${i}`, `Request ${i}`);
+  const light = s.attributionList("lead");
+  assert.equal(light.rows.length, 20);
+  assert.equal(light.partial, true);
+  assert.deepEqual(light, old());
 });

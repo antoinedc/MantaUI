@@ -74,6 +74,18 @@ verify_sha256() {
       (corrupt download or stale manifest — re-run; if it persists, report it)"
 }
 
+# require_node_starts <node-bin>
+#
+# Run a release's Node once BEFORE anything is replaced by it. A Node that cannot start on this machine (a missing
+# system library, an unsupported CPU or OS) leaves a box that can neither start, update again nor roll back, because
+# all three need that Node. The reason stays on ONE line: it is the last line of the update log, which is what the
+# user is shown.
+require_node_starts() {
+  local out rc=0
+  out="$("$1" -e 0 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || die "the new release's Node does not start on this machine: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-500) (exit $rc). Nothing was replaced."
+}
+
 # detect_install_kind <has_release_json> <has_git>
 #
 # Decide which update path a box takes: `packaged` (release tarball -> prebuilt
@@ -776,12 +788,12 @@ should_skip_self_update() {
 ensure_kill_policy_text() {
   local text="$1" line
   # Already carries a KillMode line (whatever its value) -> leave byte-for-byte.
-  if printf '%s\n' "$text" | grep -q '^KillMode='; then
+  if grep -q '^KillMode=' <<<"$text"; then
     printf '%s' "$text"
     return 0
   fi
   # No [Service] section -> nothing safe to anchor the insert on.
-  if ! printf '%s\n' "$text" | grep -q '^\[Service\]'; then
+  if ! grep -q '^\[Service\]' <<<"$text"; then
     printf '%s' "$text"
     return 0
   fi
@@ -862,7 +874,7 @@ ensure_stop_timeout_text() {
     printf '%s' "$text" | sed -E "s/^TimeoutStopSec=.*\$/TimeoutStopSec=${min}/"
     return 0
   fi
-  if ! printf '%s\n' "$text" | grep -q '^\[Service\]'; then
+  if ! grep -q '^\[Service\]' <<<"$text"; then
     printf '%s' "$text"
     return 0
   fi
@@ -1208,7 +1220,7 @@ write_claude_cli_version_file() {
 #   * no [Service] section -> echo unchanged (nothing safe to anchor on)
 ensure_cli_version_text() {
   local text="$1" version="$2" existing
-  if ! printf '%s\n' "$text" | grep -q '^\[Service\]'; then
+  if ! grep -q '^\[Service\]' <<<"$text"; then
     printf '%s' "$text"
     return 0
   fi

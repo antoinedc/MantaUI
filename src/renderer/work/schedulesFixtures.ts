@@ -81,14 +81,16 @@ const lastRunOf = (r: Row, rt: Routine, now: number): RoutineRun | null => {
 
 export type ScheduleFixture = { summary: RoutinesSummary; details: Record<string, RoutineDetail> };
 
-/** The summary the Schedules list reads, with `failedUnpicked` the mockup's 3 (the three failed daily checks), and the detail the mockup draws for its first schedule. */
+/** The summary the Schedules list reads, with `failedUnpicked` the mockup's 3 (the three failed daily checks), three unread reports, and the detail the mockup draws for its first schedule. */
 export function schedulesFixture(now = SCHEDULES_NOW): ScheduleFixture {
   const routines = ROWS.map((r) => routine({ id: r.id, name: r.name, projectName: r.project, cron: r.cron, nextRunAt: r.next(now), directory: `/home/dev/projects/${r.project.toLowerCase()}` }));
   const lastRuns: RoutinesSummary["lastRuns"] = {};
   ROWS.forEach((r, i) => (lastRuns[r.id] = lastRunOf(r, routines[i], now)));
   const failedUnpickedBy = Object.fromEntries(ROWS.filter((r) => r.kind === "fail").map((r) => [r.id, 1]));
+  // the three reports nobody has opened (the sidebar's 3): a routine's `unreadBy` is when its newest unread run ended
+  const unreadBy = Object.fromEntries(["rondapuls", "mantadisk", "rondachat"].map((id) => [id, lastRuns[id]!.endedAt!]));
   const summary: RoutinesSummary = {
-    needsYou: 0, unread: 3, failedUnpicked: Object.keys(failedUnpickedBy).length, failedUnpickedBy, concurrency: 2, routines, lastRuns, needs: [], findings: [], running: [], waiting: [], followups: [], orphaned: [],
+    needsYou: 0, unread: 3, unreadBy, failedUnpicked: Object.keys(failedUnpickedBy).length, failedUnpickedBy, concurrency: 2, routines, lastRuns, needs: [], findings: [], running: [], waiting: [], followups: [], orphaned: [],
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone, now,
   };
   const first = routines[0];

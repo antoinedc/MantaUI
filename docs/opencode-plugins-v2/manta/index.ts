@@ -10,8 +10,10 @@ import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { recordPluginLoad } from "./lib/loadProbe.ts";
 import { createDefaultLead } from "./lib/lead.ts";
+import { createDefaultRetiredGuard } from "./lib/retiredGuard.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { registerShellEnvStrip } from "./lib/shellEnv.ts";
+import { createShellWait } from "./lib/shellWait.ts";
 import { createDefaultToolScope } from "./lib/toolScope.ts";
 import { createDefaultCodeMode, trialEnabled } from "./lib/codemode.ts";
 import { createDefaultWebGuard, refuseWebTool, WEB_TOOLS } from "./lib/webGuard.ts";
@@ -100,13 +102,16 @@ export default Plugin.define({
     // The same hook scopes the tool list (docs/specs/token-optimisation.md step 1): the box says which groups of
     // tools (tools/scopes.ts) this session keeps, and the rest are removed from the request. It edits `event.tools`
     // and nothing else, so it runs beside the lead brief rather than after it; it fails open to every tool.
+    const toolScope = createDefaultToolScope(); // shared with the shell-wait hook below, which reads its answers
     try {
       if (typeof ctx?.session?.hook === "function") {
         const lead = createDefaultLead();
-        const toolScope = createDefaultToolScope();
         const codeMode = createDefaultCodeMode(codeModeTrial);
+        const retiredGuard = createDefaultRetiredGuard();
         let briefing: { onContext(event: any): Promise<void> } | null = null;
         await ctx.session.hook("context", async (event: any) => {
+          // First, and not caught: a handed-off chat woken by a late result ends here, before anything is asked or added (lib/retiredGuard.ts).
+          await retiredGuard.onContext(event);
           const [, answered] = await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => false)]);
           codeMode.onContext(event, { answered: answered === true }); // after the scoping: it needs to know whether the box answered
           await briefing?.onContext(event).catch(() => {});
@@ -123,6 +128,16 @@ export default Plugin.define({
       }
     } catch {
       /* no briefing / lead brief for this instance */
+    }
+
+    // In a chat the lead leads, a long foreground shell wait runs in the background (lib/shellWait.ts). Fail-open: with no hook the call runs as asked.
+    try {
+      if (typeof ctx?.tool?.hook === "function") {
+        const shellWait = createShellWait({ isLed: (sessionID) => toolScope.isLed(sessionID) });
+        await ctx.tool.hook("execute.before", (event: any) => shellWait.beforeExecute(event));
+      }
+    } catch {
+      /* no shell-wait rule for this instance */
     }
 
     // A very long shell result is capped as it arrives (token savings 6), for the trial's "on" arm only (lib/shellCap.ts). Optional and

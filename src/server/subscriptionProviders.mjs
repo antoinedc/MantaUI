@@ -34,6 +34,11 @@
 //           (Claude: signed in via `claude` CLI; ChatGPT: signed in via
 //           the OAuth flow itself).
 // docs      the canonical "how to use this provider with opencode" doc.
+// regions   (optional) the opencode provider ids one row stands for, when the
+//           row is not itself an opencode provider (Kimi). The row is connected
+//           when any of them is; its health and usage are read under them.
+
+import { KIMI_ROW_ID, KIMI_REGION_IDS } from "./kimiRegion.mjs";
 
 export const SUBSCRIPTION_PROVIDERS = [
   {
@@ -80,12 +85,20 @@ export const SUBSCRIPTION_PROVIDERS = [
     console: null,
     docs: "https://openai.com/chatgpt/pricing",
   },
+  // Kimi For Coding is ONE row. opencode 2.0.30 retired the single
+  // `kimi-for-coding` integration (GET /api/integration/kimi-for-coding → 404)
+  // and lists one per site, `regions` below; a key only works on the site that
+  // issued it. The user never picks: the box finds the site that accepts the
+  // pasted key (src/server/kimiRegion.mjs). So `id` is the row's stable wire id
+  // (what every deployed client already sends), NOT an opencode provider id,
+  // and `regions` are the providers the row stands for. Both report only an
+  // API-key method (plus an env var), so it takes the generic API-key path:
+  // `prefer` is empty on purpose, not an oversight.
   {
-    id: "kimi-for-coding",
+    id: KIMI_ROW_ID,
     label: "Kimi",
     plan: "Kimi For Coding",
-    // opencode reports no auth methods for this provider; it takes the generic
-    // API-key path. This empty array is correct, not an oversight.
+    regions: KIMI_REGION_IDS,
     prefer: [],
     detect: [],
     console: "https://www.kimi.com/code/console",
@@ -260,7 +273,8 @@ export function describeConnectShape(resolvedMethod, authorizeResponse, id) {
  * @property {string} plan       the plan the user is paying for
  * @property {string|null} console  where to mint a key, or null
  * @property {string} docs       canonical setup doc URL
- * @property {boolean} connected  true iff id ∈ connected
+ * @property {boolean} connected  true iff id ∈ connected (a row with `regions`: any of them)
+ * @property {string[]} [providerIDs]  only on a row that stands for several opencode providers (Kimi)
  * @property {boolean} managedExternally  true iff id ∈ externallyManaged — the
  *                             credential is owned outside Manta and a
  *                             Disconnect cannot be delivered
@@ -282,9 +296,10 @@ export function subscriptionStatuses(connected, externallyManaged = new Set()) {
     plan: p.plan,
     console: p.console,
     docs: p.docs,
-    connected: set.has(p.id),
+    connected: p.regions ? p.regions.some((r) => set.has(r)) : set.has(p.id),
     managedExternally: managed.has(p.id),
     managedBy: p.managedBy ?? null,
+    ...(p.regions ? { providerIDs: [...p.regions] } : {}),
   }));
 }
 

@@ -41,8 +41,6 @@
   - button "Learn more"
   - button "Dismiss update"
   - text: infra / Deploy new billing service feat/orders-csv-export
-  - button "Show file explorer"
-  - button "Show artifacts"
   - button "Session actions"
   - text: /submit 2\.4 to the App Store and keep an eye on the review Submitted build 2\.4 \(\d+\)\. I’ll check the review every \d+ minutes and tell you when something changes\. Contemplated for \d+[hmsp]+/
   - group: "/4 background updates · \\d+:\\d+ – \\d+:\\d+ App Store review check ×3 — latest: Apple has started the review of 2\\.4 \\(\\d+\\)\\. I’ll keep watching\\. ronda › api-refactor — Noted\\. I’ll keep Dev out of packages\\/api until about \\d+:\\d+\\./"

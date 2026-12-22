@@ -12,7 +12,7 @@ import { nowMs } from "../clock.js";
 import { statusOf } from "../../server/work/statusRule.mjs";
 import type { Api } from "../../shared/api.js";
 import type {
-  ActivityRow, ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactGet, ArtifactPage, ArtifactPageShare, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
+  ActivityRow, ArtifactFeedbackSent, FailureAction, ArtifactFeedbackTarget, ArtifactGet, ArtifactPage, ArtifactResearch, ArtifactPageShare, ArtifactRow, ArtifactsAll, ArtifactsAllInput, ArtifactsReady, NextRow, NowRow, SentenceFacts, StatusBlock, WorkActivity, WorkActivityInput,
   WorkCounts, WorkHome, WorkItem, WorkProject, WorkStatusState, ArtifactContextText, ContextBlock, ContextSource, NeedsContext,
 } from "../../shared/workTypes.js";
 import type { NeedsYou, TaskQuestion } from "../../shared/types.js";
@@ -34,6 +34,12 @@ export const WM_STATE = (typeof window !== "undefined" && new URLSearchParams(wi
  * running, waiting or finished (Quiet). Anything else is the live Envie state.
  */
 export const WM_PROJECT_STATE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmpstate")) || "";
+
+/**
+ * `?wmfailed` adds three failed Envie tasks whose failure still stands (a run that ran out of time, one that lost its login, and a task a conversation handed over that a restart cut off) with the
+ * actions the box would offer; Resume, Run again and Drop work on this module's own copy (the failure leaves, the screens refetch), exactly as they do against a box.
+ */
+export const WM_FAILED = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmfailed");
 
 const MODEL = { sonnet: "anthropic/claude-sonnet-5-5", opus: "anthropic/claude-opus-5-5", astra: "openai/gpt-6.2-astra", sol: "openai/gpt-6.2-sol" } as const;
 
@@ -75,7 +81,7 @@ const PROJECTS: ProjectSeed[] = LIVE ? LIVE_PROJECTS : MIXED_PROJECTS;
 
 // ---- artifacts ---------------------------------------------------------------------------------------------------------------------------------------------
 
-type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing"; pageId?: string; superseded?: boolean };
+type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action" | "research"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing"; pageId?: string; superseded?: boolean; /** A research report: the library entry its task saved (the row says "Research · N sources", the Read panel shows the block). */ library?: ArtifactResearch };
 const ACTION = { text: "copy", link: "open", file: "download", report: "read", page: "open" } as const;
 const ART = (a: Omit<ArtifactSeed, "source">): ArtifactSeed => ({ source: "demo", ...a });
 
@@ -84,14 +90,73 @@ const ART = (a: Omit<ArtifactSeed, "source">): ArtifactSeed => ({ source: "demo"
  * (scripts/visual/wm-pages-electron.cjs) serves the three documents at those addresses with the real page route. Not asked for: no page, and no other demo state moves.
  */
 export const WM_PAGES = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wmpages")) || "";
+/**
+ * `?wminline=<box address>`: inline HTML in the demo (HTML artifacts step 2). Two snippets at the end of the work-chat conversation (a `widget_show` call each, found by the box's own transcript view, framed from
+ * `<address>/widgets/<id>`) and a page on the newest Ronda pulse run (`&wmschedules`), framed from `<address>/artifact-pages/<id>`. The check that drives it (scripts/visual/wm-inline-electron.cjs) serves the
+ * documents at those addresses with the real routes. Not asked for: none of it, and no other demo state moves.
+ */
+export const WM_INLINE = (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wminline")) || "";
+export const DEMO_INLINE_IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64), grow: "1".repeat(64), wide: "2".repeat(64) } as const;
+/** `&wmstress`: the conversation ends with three snippets that stress the height report (viewport-relative content and content that never stops changing) instead of the two ordinary ones. */
+export const WM_INLINE_STRESS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmstress");
+/** `&wmwide`: the conversation ends with one snippet that asks for a 1000 px card (four metrics side by side). */
+export const WM_INLINE_WIDE = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmwide");
 export const DEMO_PAGE_IDS = { v1: "1".repeat(64), v2: "2".repeat(64), v3: "3".repeat(64) } as const;
 const PAGE_SEEDS: ArtifactSeed[] = WM_PAGES
   ? (["v1", "v2", "v3"] as const).map((v, i) => ART({ id: `art_p${i + 1}`, project: "envie", kind: "page", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", model: MODEL.opus,
       createdAt: [ago(26 * 60), ago(2 * 60), ago(25)][i], seen: v !== "v3", superseded: v !== "v3", pageId: DEMO_PAGE_IDS[v], size: 4_000 }))
   : [];
 
+/**
+ * `?wmroutinerows`: two unread routine reports in Ready (Ronda's daily pulse, Envie's weekly disk audit): each row leads with its routine's name and keeps the report's title as the second line.
+ * The pulse names the run the Schedules demo (`&wmschedules`) has, so its title and Read open that run's page. Not asked for: no such rows, and no other demo state moves.
+ */
+const ROUTINE_ROWS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmroutinerows");
+const ROUTINE_SEEDS: ArtifactSeed[] = ROUTINE_ROWS
+  ? [
+      { ...ART({ id: "art_rt1", project: "ronda", kind: "report", title: "Pulse Dec 20: a 3-week-old signup built 2 sites", routineId: "rondapuls", routineName: "Daily Ronda pulse", runId: "pulse53", agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(31), seen: false, body: "1 signup, 32 edits by 2 workspaces." }), source: "routine" },
+      { ...ART({ id: "art_rt2", project: "envie", kind: "report", title: "Disk audit: root 95% full, opencode-v2.db +3 GB/week, three folders worth clearing", routineId: "weeklydisk", routineName: "Weekly disk audit: what Manta should garbage-collect", runId: "disk7", agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(48), seen: false, body: "Root is 95% full." }), source: "routine" },
+    ]
+  : [];
+
+/**
+ * `?wmresearch`: a research report on Envie's Artifacts tab (HTML artifacts step 3): markdown with a table, and the research-library entry its task saved (the "Research · 6 sources" marker and the Read panel's block).
+ * Not asked for: no such report, and no other demo state moves.
+ */
+const WM_RESEARCH = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmresearch");
+const RESEARCH_SEEDS: ArtifactSeed[] = WM_RESEARCH
+  ? [ART({ id: "art_res1", project: "envie", kind: "report", title: "Rendering generated HTML safely in Electron", itemId: "itm_214", number: 214, agent: "tech-lead", agentName: "Tech lead", model: MODEL.opus, createdAt: ago(2 * 60), seen: false,
+      body: [
+        "## The question",
+        "",
+        "How should Manta show HTML that agents generate, inside the desktop app, without it being a browser?",
+        "",
+        "## Answer",
+        "",
+        "Load each page in an **iframe sandboxed with scripts only** (no same-origin), served by the box with a policy that blocks all network. This is what the app's chat widgets already do, and how Claude's and Open WebUI's artifacts isolate generated pages.",
+        "",
+        "| Option | Isolation | Works on |",
+        "| --- | --- | --- |",
+        "| `<iframe src>` with `sandbox=\"allow-scripts\"` | Opaque origin, no network | Desktop, web, iOS |",
+        "| `<iframe srcdoc>` | Inherits the app's policy | Desktop, web |",
+        "| `<webview>` | Separate process | Desktop only |",
+        "",
+        "Raw HTML in a report stays text: <script>alert(1)</script>",
+      ].join("\n"),
+      library: {
+        state: "ok", id: "rl_demo1", topic: "Rendering generated HTML safely in Electron", scope: "global", status: "fresh", thin: false, ageDays: 2, checkedAt: "2026-12-19", checkedBy: "tech-lead", sourceCount: 6, privateFindings: 1, usedBy: ["Dev", "Reviewer"],
+        findings: [
+          { claim: "Claude runs each artifact in a sandboxed iframe on its own origin, with a strict CSP.", quote: "We use iFrame sandboxes with full-site process isolation… We also use strict Content Security Policies (CSPs) to enforce limited and controlled network access.", url: "https://newsletter.pragmaticengineer.com/p/how-anthropic-built-artifacts", date: "2024-08-01", publisher: "The Pragmatic Engineer" },
+          { claim: "Open WebUI recommends blocking all outbound requests from previews.", quote: "…blocking all fetch/XMLHttpRequest/WebSocket traffic, useful when you do not want a model to be able to exfiltrate session data through a generated preview.", url: "https://docs.openwebui.com/getting-started/advanced-topics/hardening/", date: "2026-06-01", publisher: "Open WebUI docs" },
+          { claim: "Electron's guide: limit navigation and new windows for anything showing untrusted content.", quote: "If your app has no need for navigation, you can call event.preventDefault() in a will-navigate handler.", url: "https://www.electronjs.org/docs/latest/tutorial/security", date: "2026-11-02", publisher: "Electron docs" },
+          { claim: "Never combine allow-scripts with allow-same-origin.", quote: "with it on, script inside a preview is same-origin with the application and can reach your session.", url: null, date: "2026-06-01", publisher: "Open WebUI docs" },
+        ],
+      } })]
+  : [];
 const ARTIFACT_SEEDS: ArtifactSeed[] = [
+  ...RESEARCH_SEEDS,
   ...PAGE_SEEDS,
+  ...ROUTINE_SEEDS,
   ART({ id: "art_a1", project: "envie", kind: "text", title: "TestFlight “What to test” notes, build 0.9.14", preview: "What changed: Places now show “Closed” after Google's closing time…", itemId: "itm_212", number: 212, agent: "dev", agentName: "Dev", model: MODEL.sonnet, createdAt: ago(17), seen: false,
     body: "What changed:\n• Places now show “Closed” after Google's closing time, even if the website says later.\n• Menus keep words split across lines in PDFs.\n• Slow menu reads say “waiting” instead of “failed”." }),
   ART({ id: "art_a2", project: "envie", kind: "file", title: "Instagram review templates", preview: "6 PNG · 2.4 MB", size: 2_400_000, agent: "product-designer", agentName: "Product designer", model: MODEL.astra, createdAt: ago(23 * 60 + 39), seen: false }),
@@ -113,10 +178,10 @@ const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
 const isReady = (a: ArtifactSeed) => !LIVE && WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
-  const { seen: _seen, body: _body, availability: _availability, pageId: _pageId, superseded: _superseded, ...rest } = a;
+  const { seen: _seen, body: _body, availability: _availability, pageId: _pageId, superseded: _superseded, library, ...rest } = a;
   const st = readyState.get(a.id) ?? {};
   const seenAt = st.seenAt ?? (a.seen ? a.createdAt + MIN : undefined);
-  return { ...rest, projectName: nameOf(a.project), action: ACTION[a.kind], ready: isReady(a), ...(seenAt ? { seenAt } : {}), ...(st.dismissedAt ? { dismissedAt: st.dismissedAt } : {}) };
+  return { ...rest, ...(library?.state === "ok" ? { research: { sourceCount: library.sourceCount } } : {}), projectName: nameOf(a.project), action: ACTION[a.kind], ready: isReady(a), ...(seenAt ? { seenAt } : {}), ...(st.dismissedAt ? { dismissedAt: st.dismissedAt } : {}) };
 }
 const bySeed = new Map(ARTIFACT_SEEDS.map((a) => [a.id, a]));
 const newest = (rows: ArtifactSeed[]) => [...rows].sort((x, y) => y.createdAt - x.createdAt || (x.id < y.id ? 1 : -1));
@@ -168,6 +233,15 @@ const EARLIER_UNSORTED: ActivityRow[] = [
   { at: ago(660), kind: "run-ended", title: "iOS build didn't run", status: "failed", text: "The Mac was offline; it ran at 09:54 and passed" },
 ];
 const EARLIER_ROWS = EARLIER_UNSORTED.sort((a, b) => b.at - a.at);
+
+const FAILED_SEEDS = [
+  { n: 214, title: "Export the duplicate-merge numbers as CSV", reason: "time-limit", durationMs: 4 * HOUR, endedAgo: 95, model: MODEL.sonnet, actions: ["run-again", "drop"] as FailureAction[], gone: false },
+  { n: 215, title: "Re-check the opening hours of the new places", reason: "OAuth access token has been revoked.", durationMs: 11 * MIN, endedAgo: 40, model: MODEL.sonnet, actions: ["run-again", "drop"] as FailureAction[], gone: false },
+  { n: 216, title: "Add the closing-time fix to the menu reader", reason: "the run was cut off — opencode stopped before it finished", durationMs: 2 * HOUR, endedAgo: 25, model: MODEL.sonnet, actions: ["resume", "run-again", "drop"] as FailureAction[], gone: false },
+];
+const standing = () => (WM_FAILED ? FAILED_SEEDS.filter((f) => !f.gone) : []);
+const failedRows = (): ActivityRow[] => standing().map((f) => ({ at: ago(f.endedAgo), kind: "run-ended", itemId: `itm_${f.n}`, number: f.n, title: f.title, agent: "dev", agentName: "Dev", model: f.model, status: "failed", text: f.reason, durationMs: f.durationMs, actions: f.actions }));
+const earlierRows = (): ActivityRow[] => [...EARLIER_ROWS, ...failedRows()].sort((a, b) => b.at - a.at);
 
 const ITEMS: Record<number, { title: string; pill: WorkItem["header"]["pill"]; state: string; priority: string; result?: WorkItem["result"]; history: WorkItem["history"]; startedFrom?: boolean }> = {
   210: { title: "Send duplicate-merge numbers to PostHog", pill: "running", state: "active", priority: "normal", startedFrom: true, history: [
@@ -308,7 +382,7 @@ const workProject = async ({ project }: { project: string }): Promise<WorkProjec
   return {
     project: p.slug, version, status: statusBlockOf(p), facts: factsOf(p), lastLookedAt: envie ? ago(755) : null,
     earlier: envie ? { since: ago(755), counts: { shipped: 4, checks: 2, decisions: 2, failed: 1, failedThenPassed: 1 },
-      names: { kind: "shipped", items: shipped.map((r) => ({ itemId: r.itemId!, number: r.number!, title: r.title })), more: 0 }, total: EARLIER_ROWS.length } : null,
+      names: { kind: "shipped", items: shipped.map((r) => ({ itemId: r.itemId!, number: r.number!, title: r.title })), more: 0 }, total: earlierRows().length } : null,
     now: envie ? NOW_ROWS : [], next: envie ? NEXT_ROWS : [],
   };
 };
@@ -318,7 +392,7 @@ const workActivity = async (input: WorkActivityInput): Promise<WorkActivity> => 
   if (input.project !== "envie") return { rows: [], nextCursor: null };
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   const edge = input.cursor ? Number(input.cursor.split(":")[0]) : Infinity;
-  const rows = EARLIER_ROWS.filter((r) => r.at < edge && (input.after == null || r.at >= input.after) && (input.before == null || r.at < input.before));
+  const rows = earlierRows().filter((r) => r.at < edge && (input.after == null || r.at >= input.after) && (input.before == null || r.at < input.before));
   const page = rows.slice(0, limit);
   const last = page.at(-1);
   return { rows: page, nextCursor: rows.length > limit && last ? `${last.at}:${page.length}` : null };
@@ -328,6 +402,15 @@ const workItem = async ({ item, project }: { item: string | number; project?: st
   const n = itemNumber(item);
   const known = ITEMS[n];
   const nowRow = NOW_ROWS.find((r) => r.number === n) ?? null;
+  const failed = standing().find((f) => f.n === n);
+  if (failed) {
+    return {
+      item: { id: `itm_${n}`, number: n, title: failed.title, state: "active", priority: "normal" }, header: { pill: "next" }, now: null, result: null,
+      failure: { actions: failed.actions, endReason: failed.reason, durationMs: failed.durationMs, at: ago(failed.endedAgo), model: failed.model },
+      history: [{ at: ago(failed.endedAgo), kind: "run-ended", agent: "dev", agentName: "Dev", model: failed.model, status: "failed", text: failed.reason, durationMs: failed.durationMs }, { at: ago(failed.endedAgo + Math.round(failed.durationMs / MIN)), kind: "run-started", agent: "dev", agentName: "Dev", model: failed.model, text: "Build" }],
+      artifacts: [], runs: [{ jobId: `job_${n}`, sessionId: `ses_demo_${n}`, status: "failed", live: false }],
+    };
+  }
   const title = known?.title ?? nowRow?.title ?? NEXT_ROWS.find((r) => r.number === n)?.title ?? EARLIER_ROWS.find((r) => r.number === n)?.title;
   if (!title || (project && project !== "envie")) throw new Error("Task not found");
   return {
@@ -337,6 +420,19 @@ const workItem = async ({ item, project }: { item: string | number; project?: st
     runs: nowRow ? [{ jobId: nowRow.jobId!, sessionId: nowRow.sessionId, status: "running", live: true }] : [],
   };
 };
+
+/** Resume, Run again and Drop in the demo: the failure leaves (the box's rule: a newer run exists, or the item is closed), and every screen refetches. */
+const leave = (item: string | number, what: string) => {
+  const f = FAILED_SEEDS.find((x) => x.n === itemNumber(item) && !x.gone);
+  if (!f || !WM_FAILED) throw new Error(`Task ${what}`);
+  f.gone = true;
+  version += 1;
+  for (const cb of workHeard) cb({ projects: ["envie"], version });
+  return { ok: true as const };
+};
+const workRunAgain = async ({ item }: { item: string | number; project?: string }) => leave(item, "isn’t failed any more");
+const workResume = async ({ item }: { item: string | number; project?: string }) => leave(item, "isn’t failed any more");
+const workDrop = async ({ item }: { item: string | number; project?: string }) => leave(item, "isn’t failed any more");
 
 const workLooked = async ({ project, at }: { project: string; at: number }) => {
   seedOf(project);
@@ -376,7 +472,7 @@ const artifactsAll = async (input?: ArtifactsAllInput): Promise<ArtifactsAll> =>
 function pageOf(a: ArtifactSeed): ArtifactPage {
   const line = ARTIFACT_SEEDS.filter((x) => x.kind === "page" && x.title === a.title).sort((x, y) => x.createdAt - y.createdAt);
   const versions = line.map((x, i) => ({ id: x.id, version: i + 1, createdAt: x.createdAt })).reverse();
-  return { url: `${WM_PAGES}/artifact-pages/${a.pageId}`, lineage: `demo-${a.title.replace(/\W+/g, "-").toLowerCase()}`, version: versions.find((v) => v.id === a.id)?.version ?? 1, latestId: versions[0].id, versions, feedback: [{ id: "headline", ask: "Does this say what Envie does?" }] };
+  return { url: `${WM_PAGES}/artifact-pages/${a.pageId}`, lineage: `demo-${a.title.replace(/\W+/g, "-").toLowerCase()}`, version: versions.find((v) => v.id === a.id)?.version ?? 1, latestId: versions[0].id, versions, feedback: [{ id: "headline", ask: "Does this say what Envie does?" }, { id: "steps", ask: "Are these the right steps?" }] };
 }
 /** What the demo does with a page's Share and feedback: nothing leaves the page; the answers are the box's shapes. */
 const demoPageWrites: Pick<Api, "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback"> = {
@@ -400,6 +496,7 @@ const artifactsGet = async ({ id, markSeen }: { id: string; markSeen?: boolean }
   if (markSeen) readyState.set(id, { seenAt: nowMs(), ...readyState.get(id) });
   return {
     ...(a.kind === "page" ? { page: pageOf(a) } : {}),
+    ...(a.library ? { research: a.library } : {}),
     row: rowOf(a), body: a.body ?? null, availability: a.availability ?? "available", context: ARTIFACT_CONTEXTS[id] ?? null,
     ...(a.kind === "file" ? (() => { const name = a.title.replace(/[^\w.-]+/g, "-").toLowerCase() + ".zip"; return { file: { sessionId: "ses_demo_envie", name, mime: "application/zip", path: `/home/demo/.manta-outbox/ses_demo_envie/${name}` } }; })() : {}),
   };
@@ -415,8 +512,8 @@ const write = (id: string, patch: { seenAt?: number; dismissedAt?: number }) => 
   return { ok: true, row: rowOf(a) };
 };
 
-export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
-  workCounts, workHome, workProject, workActivity, workItem, workLooked, needsContext, artifactsReady, artifactsAll, artifactsGet,
+export const demoWorkApi: Pick<Api, "workCounts" | "workHome" | "workProject" | "workActivity" | "workItem" | "workRunAgain" | "workResume" | "workDrop" | "workLooked" | "needsContext" | "artifactsReady" | "artifactsAll" | "artifactsGet" | "artifactsSeen" | "artifactsDismiss" | "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback" | "onWorkChanged" | "onArtifactsChanged" | "onNeedsContext"> = {
+  workCounts, workHome, workProject, workActivity, workItem, workRunAgain, workResume, workDrop, workLooked, needsContext, artifactsReady, artifactsAll, artifactsGet,
   artifactsSeen: async ({ id }) => write(id, { seenAt: nowMs() }),
   artifactsDismiss: async ({ id }) => write(id, { dismissedAt: nowMs() }),
   ...demoPageWrites,

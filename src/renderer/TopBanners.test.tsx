@@ -109,13 +109,13 @@ describe("top-of-window bars clear the Windows caption buttons", () => {
 
 // Exactly one header per column stack reserves the Windows caption strip: the
 // one touching the window's right edge. SessionHeader gives it back while a
-// right-hand panel (Explorer / Artifacts) is that edge.
+// right-hand panel (the side Explorer) is that edge.
 describe("SessionHeader hands the caption strip to the right-hand panel", () => {
   let h: Harness | null = null;
   const SID = "ses_a";
   const headerOf = () => h!.container.querySelector<HTMLElement>(".manta-session-header")!;
   const mountHeader = (over: Parameters<typeof mountSessionHeader>[0] = {}) =>
-    mountSessionHeader({ sessionId: SID, onToggleArtifacts: () => {}, ...over });
+    mountSessionHeader({ sessionId: SID, ...over });
 
   beforeEach(() => {
     localStorage.clear();
@@ -144,18 +144,12 @@ describe("SessionHeader hands the caption strip to the right-hand panel", () => 
     expect(headerOf().className).toContain(INSET);
   });
 
-  it.each(["explorer", "artifacts"] as const)("drops it while the %s is shown, and takes it back when closed", (which) => {
+  it("drops it while the Explorer is shown, and takes it back when closed", () => {
     h = mountHeader();
-    act(() => setRightPanel(SID, which));
+    act(() => setRightPanel(SID, "explorer"));
     expect(headerOf().className).not.toContain("titlebar-inset-right");
     expect(headerOf().className).toContain("pr-3");
     act(() => setRightPanel(SID, "none"));
-    expect(headerOf().className).toContain(INSET);
-  });
-
-  it("keeps it when the host has no panel toggle (the panel can't be shown there)", () => {
-    h = mountHeader({ onToggleArtifacts: undefined });
-    act(() => setRightPanel(SID, "artifacts"));
     expect(headerOf().className).toContain(INSET);
   });
 

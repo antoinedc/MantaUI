@@ -114,8 +114,9 @@ missing around it:
   the `%PDF-` header would fix it but the transport picks the 10 MiB cap from the content type.
 - **GitHub blob addresses with a branch name containing `/`** (`blob/feature/x/path`) convert wrongly; the model can use
   the raw address instead.
-- **GitHub search is repositories only without a `GITHUB_TOKEN`** (GitHub refuses unauthenticated code search) and has
-  a 10-searches-a-minute limit. Adding a `GITHUB_TOKEN` shared secret enables the SKILL.md code search.
+- **GitHub search is repositories only without a GitHub connection** (GitHub refuses unauthenticated code search) and has
+  a 10-searches-a-minute limit. Connecting GitHub in Settings is enough to enable the SKILL.md code search (the search
+  uses the box's one forge credential lookup; Disconnect turns it off).
 - **Whole-skill adoption is deliberately not built.** If it is wanted later, it should always need the user's click and
   show every file; skills are read as evidence only today.
 - **Outcome lines are written when the task ends.** A proposal that is clicked, undone or that expires later is not

@@ -8,6 +8,10 @@
 // the seat assigner to re-decide the conversation. The conversation's NEXT
 // request then resolves to the seat it was moved to.
 //
+// Any provider with a usage meter gets the refresh (step 2), seats or not: a
+// refusal arrives before the next 10-minute reading, and the meter is what
+// holds the plan until its stated reset. Only seat providers get steps 1 and 3.
+//
 // Pure + dependency-injected; wired in index.mjs.
 
 /** At most one forced usage refresh per provider per this long. */
@@ -22,12 +26,15 @@ const SEAT_PROVIDERS = new Set(["claude", "codex"]);
  * @param {{markLimited: Function, reconsider: Function}} deps.assigner
  * @param {() => number} [deps.now]
  * @param {number} [deps.debounceMs]
+ * @param {Iterable<string>} [deps.meteredProviders]  usage-adapter ids whose meter a limit signal refreshes
+ *        (default: the seat providers). Seat steps stay seat-only whatever this holds.
  * @param {{warn?: Function}} [deps.log]
  * @returns {((signal: {sessionId: string, adapterId: string, kind?: string}) => Promise<{moved:boolean, from?: string, to?: string}|null>) & {refreshInBackground: (provider: string) => void}}
  *          `refreshInBackground(provider)` kicks the SAME debounced refresh without awaiting it
  *          (the /api/accounts/limit route must answer inside the plugin's 10 s timeout).
  */
-export function createLimitSignalHandler({ refreshUsage, assigner, now = () => Date.now(), debounceMs = LIMIT_REFRESH_DEBOUNCE_MS, log = console }) {
+export function createLimitSignalHandler({ refreshUsage, assigner, now = () => Date.now(), debounceMs = LIMIT_REFRESH_DEBOUNCE_MS, log = console, meteredProviders = SEAT_PROVIDERS }) {
+  const metered = new Set([...meteredProviders, ...SEAT_PROVIDERS]);
   /** @type {Map<string, {at: number, run: Promise<unknown>}>} */
   const refreshes = new Map();
 
@@ -43,7 +50,13 @@ export function createLimitSignalHandler({ refreshUsage, assigner, now = () => D
   }
 
   async function onLimitSignal({ sessionId, adapterId, kind } = {}) {
-    if (!SEAT_PROVIDERS.has(adapterId) || !sessionId) return null;
+    if (!metered.has(adapterId)) return null;
+    if (!SEAT_PROVIDERS.has(adapterId)) {
+      // No seats: the refreshed meter alone holds the plan (router reads it); nothing to mark or re-place.
+      await refresh(adapterId);
+      return { moved: false };
+    }
+    if (!sessionId) return null;
     try {
       // Mark first: requests arriving while the poll is in flight already avoid the seat.
       assigner.markLimited(adapterId, sessionId);
@@ -59,7 +72,7 @@ export function createLimitSignalHandler({ refreshUsage, assigner, now = () => D
 
   /** Fire-and-forget: shares the per-provider debounce and never rejects. */
   onLimitSignal.refreshInBackground = (provider) => {
-    if (SEAT_PROVIDERS.has(provider)) void refresh(provider);
+    if (metered.has(provider)) void refresh(provider);
   };
   return onLimitSignal;
 }

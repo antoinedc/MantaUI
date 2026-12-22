@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
 import { createArtifactBook } from "./artifactBook.mjs";
 
-export function openFixture({ now = () => 1_800_000_000_000, publish = () => {}, setTimer, bodyPath, removeBody, wrapHandle = (h) => h, contextOf, onSeen, onRecorded } = {}) {
+export function openFixture({ now = () => 1_800_000_000_000, publish = () => {}, setTimer, bodyPath, removeBody, wrapHandle = (h) => h, contextOf, onSeen, onRecorded, researchEntry, researchUsers } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "artifacts-"));
   const store = createRequestStore({ path: join(dir, "state.sqlite") });
   const handle = store.trackerHandle();
-  const book = createArtifactBook({ handle: wrapHandle(handle), now, publish, bodyPath, removeBody, ...(setTimer ? { setTimer } : {}), ...(contextOf ? { contextOf } : {}), ...(onSeen ? { onSeen } : {}), ...(onRecorded ? { onRecorded } : {}), warn: () => {} });
+  const book = createArtifactBook({ handle: wrapHandle(handle), now, publish, bodyPath, removeBody, ...(setTimer ? { setTimer } : {}), ...(contextOf ? { contextOf } : {}), ...(onSeen ? { onSeen } : {}), ...(onRecorded ? { onRecorded } : {}), ...(researchEntry ? { researchEntry } : {}), ...(researchUsers ? { researchUsers } : {}), warn: () => {} });
   let n = 0;
   const fx = {
     dir, store, handle, book,

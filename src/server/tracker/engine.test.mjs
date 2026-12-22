@@ -1243,6 +1243,28 @@ test("a code version from a handler's task closes the label the rule names and a
   assert.equal(events(w, other, "code-version").length, 0);
 });
 
+for (const status of ["stopped", "failed"]) {
+  test(`a ${status} task that left a commit ${status === "stopped" ? "leaves no code version: its label stays and nothing launches" : "leaves its code version, as a finished one does"}`, async (t) => {
+    const { w, id } = await itemBuilding(t);
+    await w.engine.jobEnded(endJob(w, w.launches[0], { status, worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+    await w.engine.dispatchDue();
+    const stopped = status === "stopped";
+    assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), [stopped ? "L3" : "L4"]);
+    assert.equal(events(w, id, "code-version").length, stopped ? 0 : 1);
+    assert.equal(w.launches.length, stopped ? 1 : 2);
+  });
+}
+
+test("a stopped task whose label was closed just before the stop adds and launches nothing", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  await w.engine.label(you, { item: id, remove: ["L3"], note: "n" });
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "stopped", worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.engine.item(id).labels, []);
+  assert.equal(events(w, id, "code-version").length, 0);
+  assert.equal(w.launches.length, 1);
+});
+
 test("a label nobody can take is refused for a person, and for a rule it lands with the item held", async (t) => {
   const w = world(t);
   w.seats = new Set(["h1", "h2", "h3"]); // nobody holds L4
@@ -1448,6 +1470,43 @@ test("the sorter can merge into an older item, drop with a reason, or ask the us
   assert.equal(w.engine.item(c).dropReason, "already fixed");
   assert.deepEqual([w.engine.item(d).held.reason, w.engine.item(d).held.text], ["scope", "Do you want all of it?"]);
   assert.equal(w.engine.item(a).state, "open");
+});
+
+test("the sorter can close an item as done with a reason: state done, the sorter as actor, one state-set event", async (t) => {
+  const w = world(t);
+  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, close: { reason: "shipped in v1" } }]) });
+  await w.engine.tick();
+  assert.equal(w.engine.item(a).state, "done");
+  assert.equal(events(w, a, "state-set").length, 1);
+  assert.equal(events(w, a, "state-set")[0].data, JSON.stringify({ state: "done", reason: "shipped in v1" }));
+  assert.equal(actorOfLast(w, a, "state-set").kind, "sorter");
+  assert.equal(w.engine.item(b).state, "open", "the other item is untouched");
+  assert.equal(sql(w, "SELECT sort_due_at FROM item WHERE id=?", a).sort_due_at, null);
+});
+
+test("a sorter entry with close and another choice is refused whole: one choice per item", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Alpha");
+  await sortWith(w, [{ item: 1, priority: "high", close: { reason: "shipped" } }]);
+  assert.deepEqual([w.engine.item(a).state, w.engine.item(a).priority], ["open", null]);
+  assert.match(w.warnings.join("\n"), /a sorter choice for #1 was discarded: one choice per item/);
+});
+
+test("closing an item the box had paused for the sorter ends the hold with it", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  await sortWith(w, [{ item: 1, close: { reason: "the work is finished" } }]);
+  assert.deepEqual([w.engine.item(id).state, w.engine.item(id).held], ["done", null]);
+  assert.deepEqual(waitsOf(w), []);
+});
+
+test("an entry the format refuses is logged with the first schema rule it broke", async (t) => {
+  const w = world(t);
+  await idOf(w, "Alpha");
+  await sortWith(w, [{ item: 1, state: "done" }]);
+  assert.match(w.warnings.join("\n"), /the sort batch for .*: 1 entries didn't match the format \(items #1\): #1 \/state additionalProperties/);
 });
 
 test("a dated item is hidden and wakes nothing until its date; then it is visible and due for sorting", async (t) => {
@@ -1730,7 +1789,7 @@ for (const [name, act, check] of [
   });
 }
 
-for (const [name, choice] of [["a drop", { item: 1, drop: { reason: "duplicate" } }], ["a question for the user", { item: 1, ask: { reason: "scope", text: "which part?" } }]]) {
+for (const [name, choice] of [["a drop", { item: 1, drop: { reason: "duplicate" } }], ["a close", { item: 1, close: { reason: "shipped" } }], ["a question for the user", { item: 1, ask: { reason: "scope", text: "which part?" } }]]) {
   test(`a sorter's late ${name} doesn't apply over an owner change made meanwhile`, async (t) => {
     const { w, id, answer } = await staleWorld(t);
     await w.engine.set(you, { item: id, owner: "h2" });
@@ -1886,6 +1945,25 @@ test("shipping asks the landed check with each version's branch and folder", asy
   await w.engine.tick();
   assert.deepEqual(seen.at(-1), [P, [{ commitSha: "b".repeat(40), branch: "agent/dev/x", directory: "/repo" }]]);
   assert.equal(w.engine.item(id).state, "active", "not landed: not done");
+});
+
+test("one sweep hands every item's landed check the same pass (so a repository's tip is read once); the next sweep gets a new one", async (t) => {
+  const passes = [];
+  const w = world(t, { landed: async (_project, _versions, pass) => { passes.push(pass); return false; } });
+  const ids = [await idOf(w, "First"), await idOf(w, "Second")];
+  for (const [n, id] of ids.entries()) {
+    await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+    await w.engine.dispatchDue();
+    await w.engine.jobEnded(endJob(w, w.launches[n], { worktree: `/wt/${n}`, baseSha: "a", endHead: String(n + 1).repeat(40), branch: `agent/dev/${n}`, parentDirectory: "/repo" }));
+    await w.engine.label(you, { item: id, remove: ["L4"], note: "ok" });
+  }
+  passes.length = 0;
+  await w.engine.tick();
+  assert.equal(passes.length, 2, "both items were asked");
+  assert.ok(passes[0]?.tips instanceof Map);
+  assert.equal(passes[0], passes[1], "one pass for the whole sweep");
+  await w.engine.tick();
+  assert.notEqual(passes[2], passes[0], "a new sweep reads the tips again");
 });
 
 test("seats are a project's own: the same agent can take a label in one project and not in another", async (t) => {

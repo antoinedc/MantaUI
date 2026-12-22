@@ -16,12 +16,12 @@ import { latency, startGaugeSampler, startLatencyReporter, trackHttpLatency } fr
 import { handleHeapSnapshotsAtBoot } from "./heapSnapshots.mjs";
 import { isInternalSession, internalSessionIds, noteInternalSessionDeleted, pruneInternalSessions, migrateLegacyInternalSessions } from "./internalSessions.mjs";
 import { readFile, stat, mkdir, rm } from "node:fs/promises";
-import { createWriteStream, readFileSync, realpathSync, statSync } from "node:fs";
+import { createWriteStream, readFileSync, existsSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, extname, normalize, basename } from "node:path";
 import { homedir, hostname } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { uploadRoot, statePath } from "../shared/paths.mjs";
+import { uploadRoot, statePath, agentReposRoot } from "../shared/paths.mjs";
 import { WebSocketServer } from "ws";
 import { createCounterfactualStore, validateCounterfactualReport, isLegacyReport } from "./optimizer/counterfactual.mjs";
 import { createOptimizerSummary } from "./optimizer/summary.mjs";
@@ -39,13 +39,13 @@ import { createConstraintStore, createConstraintExtractor } from "./optimizer/co
 import { createTuner, TUNE_IDLE_SWEEP_MS, GUARD_CACHE_HIT_DROP_PTS, GUARD_SUSTAIN_MS } from "./optimizer/tuner.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { parseTailnetHosts } from "./tailnet.mjs";
-import { getDb } from "./opencodeDb.mjs";
+import { getDb, lookupSessionDirectory } from "./opencodeDb.mjs";
 import {
   resolvePolicy,
   validateRepoTable,
   optimizerCacheTtlMs,
 } from "../shared/optimizerPolicy.mjs";
-import { readJsonSync, writeJsonAtomic, settleJsonWrites } from "./jsonStore.mjs";
+import { readJsonSync, writeJsonAtomic, settleJsonWrites, removeStaleTempFilesIn } from "./jsonStore.mjs";
 import * as tmux from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
 import * as oc from "./opencode.mjs";
@@ -56,6 +56,8 @@ import { createPeekHandler, createDownloadHandler } from "./peek.mjs";
 import { createFilePath } from "./filePath.mjs";
 import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
+import { createAgentPublisher } from "./agentPublish.mjs";
+import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
@@ -119,6 +121,7 @@ import { createViewWindowArmer, createViewWindowCloser } from "./sessionMaterial
 import { createSessionLinks, createSessionLinkActions } from "./sessionLinks.mjs";
 import { createQuestionsDecorator } from "./questionsDecorator.mjs";
 import { runBoundaryOf } from "./transcriptRuns.mjs";
+import { providerAttentionMessage } from "./accountsCopy.mjs";
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { startOutboxPoller, createArtifactSweep, listOutbox } from "./outbox.mjs";
 import { artifactBodyPath, createArtifactWork } from "./work/wiring.mjs";
@@ -128,14 +131,17 @@ import { createDecisionWatch, createFailureScan, seenStore } from "./work/pingRe
 import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { readRunOnSeen } from "./work/routineReports.mjs";
-import { openPullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
+import { openPullFinder, pullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
 import { createContextWork } from "./work/contextWiring.mjs";
 import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
 import { registerContextReaders } from "./work/contextGatherers.mjs";
 import { createBoxWorkFeed } from "./work/feedWiring.mjs";
+import { createBoxHandedActions } from "./work/handedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
+import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
+import { startWorktreeGc } from "./worktreeGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -145,6 +151,7 @@ import {
 } from "./voiceNotes.mjs";
 import { startServerUpdatePoller, createOpencodeUpdateForwarder } from "./serverUpdate.mjs";
 import { createCliDetector, upgradeCli } from "./cliUpdates.mjs";
+import { CLAUDE_AUTO_UPDATE_TICK_MS, createClaudeAutoUpdate } from "./claudeAutoUpdate.mjs";
 import { createClaudeCliVersionSync, startClaudeCliVersionSync } from "./claudeCliVersion.mjs";
 import { runServerSelfUpdate, restartOpencode, reloadOpencodeConfig } from "./opencodeAdmin.mjs";
 import { createBoxTimeZone, readRunningOpencodeTz, restartOpencodeService } from "./boxTimeZone.mjs";
@@ -173,11 +180,11 @@ import { createTopicsLeadRoutes } from "./topics/leadRoutes.mjs"; // topics lead
 import { createTranscriptIndex } from "./transcriptIndex.mjs";
 import { describeModel } from "../shared/modelGuide.mjs";
 import { createFolderNotice, startFolderNotice } from "./routineFolderNotice.mjs";
-import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError } from "./routines.mjs";
+import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaultStoreDeps as routinesStoreDeps, RoutineError, registryProjectName } from "./routines.mjs";
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
 import { readCodexEntry } from "./codexRefresh.mjs";
-import { startUsagePoller, recheckAdapterAtLimit, providerIDForAdapter, adapterForProviderID, listSnapshots, listSeatSnapshots, getUsageHistory } from "./usage.mjs";
+import { ADAPTERS as USAGE_ADAPTERS, startUsagePoller, recheckAdapterAtLimit, providerIDForAdapter, adapterForProviderID, listSnapshots, listSeatSnapshots, getUsageHistory } from "./usage.mjs";
 import { createAccountsService, ACCOUNT_PROVIDERS } from "./accounts.mjs";
 import { createAccountsEvents } from "./accountsEvents.mjs";
 import { createAccountsManager } from "./accountsManager.mjs";
@@ -200,7 +207,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor } from "./delegate.mjs";
+import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -217,12 +224,10 @@ import {
   pageResponseHeaders,
   isValidSubdomain,
 } from "./servePage.mjs";
-import { sandboxedHtmlHeaders } from "./htmlHeaders.mjs";
 import {
-  WIDGET_CSP,
-  isValidWidgetId,
   registerWidget,
-  readWidget,
+  forgetSession as forgetWidgetsOfSession,
+  widgetView,
   startCleanupPoller as startWidgetCleanupPoller,
 } from "./widgets.mjs";
 import { publishPlanBundle } from "./planRender.mjs";
@@ -281,6 +286,7 @@ import {
   createMediaSweep,
 } from "./media.mjs";
 import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict } from "./secrets.mjs";
+import { createExaKeySync, wireExaKeySync } from "./exaKeySync.mjs";
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
@@ -303,16 +309,19 @@ import { cutRules } from "./tracker/settle.mjs";
 import { createCapturedSettler } from "./settleCaptured.mjs";
 import { createChatQuestionCapture } from "./chatQuestionCapture.mjs";
 import { createAbortedQuestionKeeper, createMissedQuestionSweep } from "./chatQuestionRescue.mjs";
+import { createActiveSessionsList } from "./activeSessionsList.mjs";
 import { checkLearnedRule } from "./agentScriptReview.mjs";
 import { gradeRun } from "./agentTrialGrader.mjs";
 import { createCheckModelResolver } from "./checkModel.mjs";
 import { scanSymlinks as scanTrialSymlinks } from "./knowledge/trial.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { createTaskQuestions } from "./taskQuestions.mjs";
+import { createQuestionProjectOf } from "./questionProject.mjs";
 import { createResearchEngine } from "./research.mjs";
+import { createFolderOf } from "./research/sessionFolder.mjs";
 import { createResearchSources } from "./researchSources.mjs";
 import { createResearchLibrary, loadShippedResearch } from "./researchLibrary.mjs";
-import { effectivePolicy, isInsideMantaFolders } from "./autonomy.mjs";
+import { decide, effectivePolicy, isInsideMantaFolders } from "./autonomy.mjs";
 import { createProjectActions, knowledgeSeam, projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { parseMainWorktree } from "./knowledge/identity.mjs";
 import {
@@ -349,6 +358,7 @@ import { ensureCommentByTopic, pushSinkAction } from "./forge/sinks.mjs";
 import { parseRepoKey as forgeParseRepoKey } from "./forgeRules.mjs";
 import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest } from "./forge/index.mjs";
 import { resolveToken as forgeResolveToken } from "./forge/auth.mjs";
+import { moveSharedSignIn } from "./forge/signIn.mjs";
 import { detectForgeWithHosts } from "./forge/selfhost.mjs";
 import { startForgeHealthCheck, healthCheckRepoHook } from "./forge/webhook.mjs";
 import { parseRules as parseForgeRules } from "../shared/forgeRules.mjs";
@@ -374,6 +384,8 @@ import { registerWithGateway, publicBaseUrl, loadAuthFile, DEFAULT_AUTH_PATH } f
 import { readServerVersion, opencodeInfo, writeVersionResponse } from "./version.mjs";
 import { handleAuthRevoke } from "./authRevokeRoute.mjs";
 import { createUpgradeV2, createDefaultDeps as createUpgradeDeps, createUpgradeRoutes } from "./upgradeV2.mjs";
+import { createHistoryShrink } from "./historyShrink.mjs";
+import { createHistoryShrinkIo } from "./historyShrinkIo.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(__dirname, "..", "..");
@@ -643,6 +655,11 @@ const { stop: stopTempFolderGc } = startTempFolderGc({
   projectFolders: async () => (await tmux.listProjects()).flatMap((p) => [p.defaultCwd, ...(p.windows ?? []).map((w) => w.paneCurrentPath)]),
 });
 
+// Migration safety copies (tracker #199, src/server/migrationCopyGc.mjs): the request store's `state.sqlite.pre-v<N>-<date>` and the topic store's
+// `state.sqlite.pre-resort-…-<date>` are deleted once the date in the name is over 60 days old. At start and then daily; one journal line per file; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopMigrationCopyGc } = startMigrationCopyGc();
+
 // The Summary model (cold-cache handoff spec, Part A): the connected model that
 // writes handoffs after a long break, session titles and remembered instructions.
 // The reconciler picks one at boot (and after a provider change / catalogue
@@ -650,7 +667,8 @@ const { stop: stopTempFolderGc } = startTempFolderGc({
 // Connected SUBSCRIPTION providers = those the box holds a credential for.
 async function connectedSubscriptionIds() {
   const held = new Set(await oc.readAuthedProviderIds());
-  return new Set(SUBSCRIPTION_PROVIDERS.map((p) => p.id).filter((id) => held.has(id)));
+  // The ids are opencode PROVIDER ids (the models' providerID): the Kimi row stands for its region providers.
+  return new Set(SUBSCRIPTION_PROVIDERS.flatMap((p) => p.regions ?? [p.id]).filter((id) => held.has(id)));
 }
 const summaryModel = createSummaryModel({
   listModels: () => oc.listModels({}, { strict: true }),
@@ -825,6 +843,16 @@ await boxTimeZone.start();
 // that copy has finished is the retired feature's data deleted.
 await migrateLegacyInternalSessions();
 await removeLegacyCtoData();
+// Manta's own GitHub sign-in used to be the shared secret GITHUB_TOKEN, which every agent can ask for: move it into Manta's private store,
+// once (never throws; a failure keeps the shared entry and retries at the next start). Tracker #119.
+await moveSharedSignIn();
+
+// Temp files of an interrupted atomic store write (a crash, or a full disk before writeJsonAtomic cleaned up after itself) are never
+// reused; remove the ones left in the state folder, any store's, once per boot. A file under 10 minutes old is kept (a write in flight).
+{
+  const leftovers = await removeStaleTempFilesIn(statePath());
+  if (leftovers > 0) console.log(`[state] removed ${leftovers} leftover temp file(s) of interrupted store writes`);
+}
 
 // Scheduled-prompt engine: durable jobs in ~/.manta/schedule.json, fired
 // by re-submitting the stored prompt into its opencode session — the
@@ -847,6 +875,7 @@ const { stop: stopSchedulePoller } = startSchedulePoller(
 // set once the artifact record and the request store exist (work modes S2): a routine run's report as an artifact, and whether a failed run was picked up
 let routineReportSink = null;
 let routineReadSink = null;
+let routinePagesSink = null;
 let routineFailuresSink = null;
 // Routines (src/server/routines.mjs, spec docs/superpowers/specs/2026-10-30-routines-design.md):
 // server-owned scheduled work whose every run starts a fresh HEADLESS opencode session. The
@@ -895,6 +924,8 @@ const routinesEngine = createRoutinesEngine({
     if (!knowledgeEngine.registry) throw new Error("the project registry isn't ready yet");
     return agentsEngine.routineFolderOf(directory);
   },
+  // the project a routine shows under on the Routines page: the project registry's (the identity the tracker and the Work reads use), read at call time like the rest
+  projectNameOf: (directory) => registryProjectName(knowledgeEngine.registry)(directory),
   jobsOf: async (sessionId) => ((await delegateEngine.loadRecords()) ?? []).filter((j) => j.parentSessionID === sessionId),
   // the work-tracker items a run filed: its report links them (the tracker engine is built further down, read at call time)
   itemsOfRun: (runId) => trackerEngine.itemsOfRun(runId),
@@ -908,6 +939,11 @@ const routinesEngine = createRoutinesEngine({
   onRunsRead: (runs) => {
     if (!routineReadSink) throw new Error("the artifact record isn't ready yet");
     return routineReadSink(runs);
+  },
+  // HTML artifacts step 2: the pages a run delivered while it ran (the report page draws them in its card)
+  pagesOfRun: (a) => {
+    if (!routinePagesSink) throw new Error("the artifact record isn't ready yet");
+    return routinePagesSink(a);
   },
   failurePickedUp: (run) => {
     if (!routineFailuresSink) throw new Error("the work store isn't ready yet");
@@ -1098,7 +1134,7 @@ const { stop: stopAccountsFlowSweep } = startPoller(() => accountsManager.tick()
 // by the usage-stop engine's `session.error` path, the retry watch and the
 // plugin's POST /api/accounts/limit, so they share the 30 s refresh debounce.
 // `usagePollerTick` is declared just below; it is only called lazily.
-const seatLimitSignal = createLimitSignalHandler({ refreshUsage: () => usagePollerTick(), assigner: seatAssigner });
+const seatLimitSignal = createLimitSignalHandler({ refreshUsage: () => usagePollerTick(), assigner: seatAssigner, meteredProviders: USAGE_ADAPTERS.map((a) => a.id) });
 const handleAccountsRoute = createAccountsRouteHandler({
   seatAssigner,
   readJson: (req) => readJsonBody(req),
@@ -1117,8 +1153,8 @@ const { stop: stopUsagePoller, tick: usagePollerTick } = startUsagePoller(bus, {
   onSeatSignedOut: (args) => claudeSeatHealth.onSignedOut(args),
   onSeatOk: (args) => claudeSeatHealth.onSeatOk(args),
   // A Go key the usage call rejects (401 / 403) reaches the Accounts row and Auto through the account health.
-  onReading: ({ adapterId, ...reading }) => {
-    const providerID = providerIDForAdapter(adapterId);
+  onReading: async ({ adapterId, ...reading }) => {
+    const providerID = await providerIDForAdapter(adapterId);
     return providerID ? providerHealth.noteUsageRead({ providerID, ...reading }) : undefined;
   },
 });
@@ -1270,6 +1306,19 @@ const { stop: stopSeatRetrySweep } = startPoller(() => seatRetryWatch.sweep(), {
   skip: backoffWhileOcQueued("seat-retry-sweep"),
 });
 
+// Websearch quota (#211): a shared `EXA_API_KEY` secret becomes OpenCode's `exa` integration key (lifts the keyless per-IP
+// cap), checked once after boot and on every secrets change. No such secret: OpenCode is never called.
+// eslint-disable-next-line no-unused-vars
+const stopExaKeySync = wireExaKeySync({
+  sync: createExaKeySync({
+    loadSecrets: loadSecretsStrict,
+    readKey: oc.readProviderApiKey,
+    setKey: oc.setProviderApiKey,
+    removeAuth: oc.removeProviderAuth,
+  }),
+  subscribe: (fn) => bus.subscribe(fn),
+});
+
 // Provider health (W4/W5/W8, BET-1536): the TWO health registers — account
 // (providerID → out-of-credit/unauthorized) and endpoint (endpointKey →
 // unproven/degraded/dead/not-found/forbidden/rate-limit deadline) — in the ONE
@@ -1284,16 +1333,15 @@ const providerHealth = createProviderHealth({
   // wired to the renderer). Route the ONE transition event through the EXISTING
   // notification router (fireNotify — informational tier) instead of adding a
   // second delivery mechanism. The body names the provider + state in the same
-  // words as the Accounts row (shared providerStateLabel), so the two surfaces
+  // words as the Accounts row (accountsCopy: providerStateLabel / planHoldText), so the two surfaces
   // cannot disagree.
   publish: (evt) => {
     if (evt?.kind === "provider-health.needs-attention") {
-      const { providerID, state } = evt.payload ?? {};
-      const label = providerStateLabel(state);
-      if (providerID && label) {
+      const message = providerAttentionMessage(evt.payload ?? {});
+      if (message) {
         void push.fireNotify({
           title: "Provider needs attention",
-          message: `${providerID}: ${label}`,
+          message,
           urgent: false,
         });
         return;
@@ -1529,6 +1577,7 @@ const delegateEngine = createDelegateEngine({
   // every run of a project has an item (spec 2026-12-18-work-modes-backend §1.3): bound when its record is made, settled when it ends and by the 60 s sweep
   bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
   workSweep: (records) => runItemSink?.sweep(records),
+  dropRun: (jobId) => runItemSink?.dropRun(jobId),
   afterJobEnded: async (job) => {
     bus.publish({ kind: "agentFleet", payload: {} });
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
@@ -1596,6 +1645,8 @@ const delegateEngine = createDelegateEngine({
   // A run waiting on a person is never judged cut off (delegate.judgeLostRun).
   listPermissions: (sid, opts) => oc.listPermissions(sid, opts),
   listQuestions: (sid, opts) => oc.listQuestions(sid, opts),
+  // the raw forms, for a question found pending after a restart (capturing it needs its fields)
+  listQuestionForms: (sid) => oc.listQuestionForms(sid, { strict: true }),
   listChildSessions: (sid, opts) => oc.listChildSessions(sid, opts),
   // the commands a session started that are still running when its job ends (a fact on the job, never a reason to hold it)
   listRunningShells: (directory) => oc.listRunningShells({ directory }),
@@ -1663,6 +1714,8 @@ const delegateEngine = createDelegateEngine({
 streamInterp.onActivity(delegateEngine.observeActivity);
 // Agent screens §4 (src/server/taskQuestions.mjs): a specialist task's question that does not block the task. Handed to the delegate
 // engine BEFORE the first reconcile (the boot reconcile and the 60 s sweep settle what a restart left in flight).
+const { promise: knowledgeLayer, resolve: knowledgeLayerBuilt } = Promise.withResolvers(); // the knowledge layer is built later, after a few awaits
+const questionProjectOf = createQuestionProjectOf(() => knowledgeLayer);
 const taskQuestions = createTaskQuestions({
   delegate: delegateEngine,
   oc,
@@ -1670,8 +1723,8 @@ const taskQuestions = createTaskQuestions({
     bus.publish({ kind: "taskQuestion", payload });
     bus.publish({ kind: "agentFleet", payload: {} });
   },
-  // the registry project owning the task's folder, for Needs you and the Fleet grid (read at call time: the knowledge layer is built later)
-  projectOf: async (job) => (await knowledgeEngine.registry?.identify(job.parentDirectory))?.slug ?? null,
+  // the registry project owning the task's folder, for Needs you and the Fleet grid
+  projectOf: (job) => questionProjectOf(job.parentDirectory),
   // A chat's (or a subagent's) answer is a message into a session, through the same admission as every other message into a chat: a chat a handoff
   // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
   sessions: {
@@ -1765,7 +1818,7 @@ const sessionStatus = createSessionStatus({
     if (!topicsEngineRef.current || !knowledgeEngine.registry) return undefined;
     return (await projectForFirstSend(await knowledgeEngine.registry.lookup(folder), topicContainers))?.slug ?? null; // a workspace root is no project
   },
-  sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000 })).results,
+  sessionEmptiness: async (ids) => (await knowledgeRunDbTask("sessionEmptiness", { ids }, { timeoutMs: 8_000, lane: "user" })).results,
   // A routine run the person has written in is a regular chat: the engine's own founder test over the run's messages, read in the db worker.
   routineRunPerson: createRoutineRunPersonReader({
     personTest: async () => (topicsEngineRef.current ? topicsEngineRef.current.live.core.personTest() : null), // null = not built yet
@@ -1849,6 +1902,24 @@ function resumeHandoffMaintenance() {
 
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateSweeper } = delegateEngine.startSweeper();
+
+// Worktree GC (tracker #69, src/server/worktreeGc.mjs): the worktree of a finished background job that is not cleaned up yet is removed (its
+// branch never): a clean one 24 hours after the job ended, one with uncommitted changes after 14 days. One bounded sweep two minutes after boot
+// and then hourly; `git worktree prune` weekly. Never one a running task, a busy session or a live process is in, one that is not a linked
+// sibling worktree of its repository, one holding commits no branch or tag does, or one with no job record. One `[worktree-gc]` journal line per
+// run; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopWorktreeGc } = startWorktreeGc({
+  engine: delegateEngine,
+  loadJobs: loadDelegateJobsShared,
+  activeAreas: createActiveAreas({
+    loadJobs: loadDelegateJobsShared,
+    listActiveSessionIds: oc.listActiveSessionIds,
+    sessionDirectory: oc.cachedSessionDirectory,
+  }),
+  projectFolders: async () => (await tmux.listProjects()).map((p) => p.defaultCwd),
+  git: (args, opts) => gitRun(args, opts),
+});
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateActivityPoller } = delegateEngine.startActivityPoller();
 
@@ -2246,7 +2317,7 @@ async function readMeteredEndpoints({ windows = [], cacheShare = {} } = {}) {
 }
 
 // BET-1343: the memoized `optimizer:summary` read model, created ONCE at module
-// scope here (not inside buildHandlers) so the SAME 60s memo + in-flight guard
+// scope here (not inside buildHandlers) so the SAME 10 min memo + in-flight guard
 // is shared by the RPC `optimizer:summary` channel and the GET
 // /api/optimizer/policy route. Same wiring as the pre-BET-1343 internal
 // construction: getDb + the observe-mode counterfactual + the quota-window
@@ -2336,6 +2407,18 @@ const stopBackgroundBudgetUsageTick = bus.subscribe((evt) => {
 //
 // Transcript search runs in worker threads (transcriptIndex.mjs): the index sync, whose size-cap
 // eviction ends in a 20-60 s/GB FTS5 optimize, must never block this process's event loop.
+// Agents publish and fetch through Manta (agent-isolation spec, FR-015/016): the push runs here, from a Manta-owned copy of the project's
+// repository, with the box's own credentials. The allow-list (branches this route created) and the outcome counts live in one small file.
+const AGENT_PUBLISH_PATH = statePath("agent-publish.json");
+const agentPublisher = createAgentPublisher({
+  git: (args, opts) => gitRun(args, opts),
+  copiesDir: agentReposRoot(),
+  store: { read: async () => readJsonSync(AGENT_PUBLISH_PATH, null), write: (s) => writeJsonAtomic(AGENT_PUBLISH_PATH, JSON.stringify(s)) },
+  sessionDirectory: (sid) => oc.getSessionDirectory(sid),
+  projectDirectory: (sid) => delegateEngine.jobProjectDirectory(sid),
+  jobAllowsPr: (sid) => delegateEngine.jobAllowsPr(sid),
+  forge: { findOpenPullRequest: forgeFindOpenPullRequest, createPullRequest: forgeCreatePullRequest },
+});
 const knowledgeForge = createKnowledgeForgeAdapters({ forgeRepoAccess, resolveToken: forgeResolveToken });
 const knowledgeTranscripts = createTranscriptIndex({
   provenance: internalSessionIds,
@@ -2386,6 +2469,7 @@ const knowledgeEngine = createKnowledgeEngine({
         const r = await oc.readSession(sessionID);
         return r.state === "found" ? r.session : null;
       },
+      sessionState: async (sessionID) => (await oc.readSession(sessionID)).state,
       summariesFor: (sessionID) => handoffEngine.summariesFor(sessionID),
       forge: { findOpenPullRequest: forgeFindOpenPullRequest, createPullRequest: forgeCreatePullRequest, updatePullRequest: forgeUpdatePullRequest, repoAccess: forgeRepoAccess },
       resolveToken: forgeResolveToken,
@@ -2415,6 +2499,9 @@ const knowledgeEngine = createKnowledgeEngine({
   getPrices: backgroundPrices.get,
   fireNotify: (args) => push.fireNotify(args),
 });
+knowledgeLayerBuilt(knowledgeEngine);
+// The project registry for a reader that needs nothing else: `ready()` also rebuilds the page index and every briefing, tens of seconds after a restart.
+const openedRegistry = async () => { await knowledgeEngine.registryOpened(); return knowledgeEngine.registry; };
 // The index file lives inside the store's folder: start indexing only once the store has written its .gitignore.
 knowledgeEngine
   .start()
@@ -2808,16 +2895,18 @@ const researchSources = createResearchSources({
 const researchEngine = createResearchEngine({
   bind: (b, tool) => agentsEngine.bindResearcher(b, tool),
   sourceList: () => researchSources.rows(),
+  // the GitHub source's token: the box's one forge lookup (honours Disconnect), never the shared secrets directly
+  githubToken: async () => (await forgeResolveToken("github.com"))?.token ?? null,
   // Settings → Test on the web row: OpenCode's own web-search route (never the tool, which the plugin guards)
   webSearch: (req) => oc.webSearch(req),
-  // the folder of a task or chat, for the outside-query check (an unreadable session fails the check closed)
-  folderOf: async (sessionID) => {
-    if (typeof sessionID !== "string" || !sessionID) return null;
-    const rs = await oc.readSession(sessionID);
-    if (rs?.state === "missing") return null;
-    if (rs?.state !== "found") throw new Error("session unreadable");
-    return typeof rs.session?.directory === "string" ? rs.session.directory : null;
-  },
+  // the folder of a task or chat, for the outside-query check: cache → opencode's own DB → HTTP only as the fallback
+  // (src/server/research/sessionFolder.mjs), so it never waits on opencode's request queue; an unreadable session fails the check closed
+  folderOf: createFolderOf({
+    cached: (id) => oc.cachedSessionDirectory(id),
+    remember: (id, dir) => oc.rememberSessionDirectory(id, dir),
+    fromDb: (id) => lookupSessionDirectory(id),
+    readSession: (id) => oc.readSession(id),
+  }),
 });
 const researchLibrary = createResearchLibrary({
   seed: loadShippedResearch(),
@@ -3024,9 +3113,9 @@ const agentsEngine = createAgentsEngine({
   // A job's session is led only once the job has ended; a live job's is answered from the delegate's in-memory index
   jobSessionState: (sid, opts) => delegateEngine.jobSessionState(sid, opts),
   // the chat windows' session records, all in one read of opencode's own database (a worker thread, a 5 s budget) instead of one opencode request per window
-  readSessionRecords: (ids, opts) => knowledgeRunDbTask("sessionsById", { ids, withTitle: opts?.title === true }, { timeoutMs: 5_000 }),
+  readSessionRecords: (ids, opts) => knowledgeRunDbTask("sessionsById", { ids, withTitle: opts?.title === true }, { timeoutMs: 5_000, lane: "user" }),
   // the agents' conversation lists: every agent home's sessions in one read of the same database (the HTTP listing, one per agent, is the fallback)
-  readSessionsInDirectories: async (dirs, opts) => (await knowledgeRunDbTask("sessionsInDirectories", { dirs, topLevelOnly: opts?.topLevelOnly === true }, { timeoutMs: 5_000 })).sessions,
+  readSessionsInDirectories: async (dirs, opts) => (await knowledgeRunDbTask("sessionsInDirectories", { dirs, topLevelOnly: opts?.topLevelOnly === true }, { timeoutMs: 5_000, lane: "user" })).sessions,
   // the open questions and permission requests, from the event stream (reconciled with opencode once a minute and at every (re)connect)
   pendingAsks,
   configGet: () => local.configGet(), // the box trust setting for a handoff is read here, never from the request
@@ -3204,6 +3293,12 @@ startPoller(() => researchLibrary.sweepUsed(), { intervalMs: 5 * 60_000, label: 
 // Issue #1684: the live Claude Code version claim — manta-claude-max re-reads
 // this file per request, so a CLI update never needs an opencode restart.
 const claudeCliVersionSync = createClaudeCliVersionSync();
+// The box keeps Claude Code current by itself; its update row only shows after repeated failures.
+const cliDetector = createCliDetector({
+  onDetect: (targets) => void claudeCliVersionSync.record(targets.find((t) => t.id === "claude")?.current),
+});
+const claudeAutoUpdate = createClaudeAutoUpdate({ detector: cliDetector, record: claudeCliVersionSync.record });
+startPoller(() => claudeAutoUpdate.tick(), { intervalMs: CLAUDE_AUTO_UPDATE_TICK_MS, label: "claude-auto-update", immediate: false });
 const requestHint = () => fleetHint.observe({ kind: "progress.updated" });
 requestsEngine = createRequestsEngine({
   store: createRequestStore({ onCommit: requestHint }), oc, origins: promptOrigins,
@@ -3213,7 +3308,7 @@ requestsEngine = createRequestsEngine({
     conversationKind: (sid) => agentsEngine.conversationKind(sid),
     readSession: (sid) => oc.readSession(sid),
     identify: async (directory) => {
-      await knowledgeEngine.ready?.();
+      await openedRegistry();
       return knowledgeEngine.registry?.identify(directory) ?? null;
     },
   }),
@@ -3222,8 +3317,8 @@ requestsEngine = createRequestsEngine({
   generate: ({ instruction, model, signal }) => oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID }, signal }),
   // The projects an ask may concern, labelled by the same per-message attribution call (slug, name, the Fleet summary's title).
   listProjects: async () => {
-    await knowledgeEngine.ready?.();
-    const [projects, summaries] = await Promise.all([knowledgeEngine.registry?.list?.() ?? [], projectSummariesWriter?.viewAll().catch(() => ({})) ?? {}]);
+    const registry = await openedRegistry();
+    const [projects, summaries] = await Promise.all([registry?.list?.() ?? [], projectSummariesWriter?.viewAll().catch(() => ({})) ?? {}]);
     return (projects ?? []).map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug, brief: summaries?.[p.slug]?.title ?? "" }));
   },
   hint: requestHint,
@@ -3243,7 +3338,7 @@ const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBod
 // posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep carries an
 // unfinished run on. The migration is applied ONCE: after that the planner starts no run (no daily re-plan, no model spend).
 // A registered folder that holds other registered projects (`/home/dev/projects`) is a workspace root, not a project: the planner and the first-send rule share this one answer.
-const topicContainers = createContainerCheck({ list: async () => { await knowledgeEngine.ready?.(); return (await knowledgeEngine.registry?.list?.()) ?? []; } });
+const topicContainers = createContainerCheck({ list: async () => (await (await openedRegistry())?.list?.()) ?? [] });
 const topicsEngine = createTopicsEngine({
   containers: () => topicContainers.slugs(),
   projects: () => syncState.snapshot().projects ?? [],
@@ -3251,7 +3346,7 @@ const topicsEngine = createTopicsEngine({
   openDecision: async () => (agentsEngineRef.current ? agentsEngineRef.current.openDecisionTest() : (job) => isOpenDecision(job, new Set())),
   runSessionIds: () => routinesEngine.runSessionIds(),
   loadScheduleJobs: () => loadScheduleJobs(),
-  registry: { lookup: async (directory) => { await knowledgeEngine.ready?.(); return knowledgeEngine.registry?.lookup(directory) ?? null; } },
+  registry: { lookup: async (directory) => (await openedRegistry())?.lookup(directory) ?? null },
   promptOrigins,
   commandOf: (id) => commandCorrelator.originOf(id),
   handoff: { chainOf: (sid) => handoffEngine.chainOf(sid), successorOf: (sid) => handoffEngine.successorOf(sid) },
@@ -3269,13 +3364,11 @@ const topicsEngine = createTopicsEngine({
     const read = await oc.readSession(sid);
     const directory = read.state === "found" ? read.session?.directory : null;
     if (!directory) return null;
-    await knowledgeEngine.ready?.();
-    const project = await knowledgeEngine.registry?.lookup(directory);
+    const project = await (await openedRegistry())?.lookup(directory);
     return projectForFirstSend(project, topicContainers); // a workspace root never gets a project chat
   },
   projectName: async (slug) => {
-    await knowledgeEngine.ready?.();
-    const p = await knowledgeEngine.registry?.get?.(slug);
+    const p = await (await openedRegistry())?.get?.(slug);
     return p?.displayName || p?.name || null;
   },
   sessionTitle: (sid) => {
@@ -3406,8 +3499,7 @@ void trackerEngine.start().catch((e) => console.error("[tracker] boot pass faile
 startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false, skip: backoffWhileOcQueued("tracker-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD }) }); // (it launches the work the people are waiting for: like the delegate settle pass, it waits for a real queue)
 // a project's display name (a ping's title names the project in the person's words); null when the registry doesn't know it
 const projectDisplayName = async (slug) => {
-  await knowledgeEngine.ready?.();
-  const p = await knowledgeEngine.registry?.get?.(slug);
+  const p = await (await openedRegistry())?.get?.(slug);
   return p?.displayName || p?.name || null;
 };
 // the artifact record (work modes W2): written after send_file / serve_page succeed, read through the artifacts:* channels
@@ -3424,12 +3516,23 @@ const artifactWork = createArtifactWork({
   },
   publish: BUS_PUBLISH_DEPS.publish,
   baseUrl: () => publicBaseUrl(), // a page's frame address (work/pageStore.mjs)
-  // PR artifacts: the forge question for a run's branch, and where the catch-up pass reads recent runs (the delegate engine's records, a shared snapshot)
+  // PR artifacts: the forge question for a run's branch, the user's `merge` setting (whether an open PR waits on them) and the catch-up read of recent runs.
   findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
+  findPull: pullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })), // a PR in any state: a Ready PR artifact whose PR was merged or closed leaves Ready
+  mergeLevel: async () => decide("merge", await autonomyPolicy()),
   endedRuns: async (a) => runItemSink.endedRuns(a), // the run table (one indexed read), not the job store
   onArtifactChange: (project) => workVersions.touch([project]), // Ready counts are part of the status reads
   // opening a routine run's report artifact reads that run (work modes P8: the Schedules page and the run's unread mark agree)
   onArtifactSeen: readRunOnSeen((ids) => routinesEngine.markRead(ids)),
+  // a page a routine run delivers is part of that run's report: it is not a second Ready item (work/deliver.mjs)
+  isRoutineRun: (sessionID) => routinesEngine.isRunSession(sessionID),
+  // a report or page from a task that saved a research-library entry is marked as research and shows the entry in its panel (HTML artifacts step 3, work/researchLink.mjs)
+  researchOf: async ({ sessionID }) => {
+    const job = newestDelegateRecordFor((await delegateEngine.loadRecordsStrict()) ?? [], sessionID);
+    return job ? researchLibrary.latestSaved(delegateRootJobOf(job)) : null;
+  },
+  researchEntry: (a) => researchLibrary.byId(a),
+  researchUsers: (a) => agentsEngine.entryUsers(a),
   contextOf: (id) => contextWork.text.read(artifactKey(id), { settled: true }), // the panel's context text: what was written, never a model call
   // an artifact newly recorded for the person is announced once per request (work modes S3, round 9 §3): held for 5 minutes with the request's others, dropped if opened by then
   onArtifactRecorded: (recorded) => {
@@ -3444,14 +3547,12 @@ const artifactWork = createArtifactWork({
 // the project status reads (work modes W3): `work:counts`, `work:home`, `work:looked`. One snapshot of the box, kept until a write moves its version; the
 // Needs-you counts come from the read the sidebar already pays for (at most one per 15 s, pushed on its own hints), never from a new scan
 const workStatusProjects = async () => {
-  await knowledgeEngine.ready?.();
-  return ((await knowledgeEngine.registry?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug }));
+  return ((await (await openedRegistry())?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug }));
 };
 // the projects the rail, Home and the counts show: the registry's, minus the junk (a folder that is gone, a worktree of another project, nothing alive in it)
 const workRealProjects = createRealProjects({
   list: async () => {
-    await knowledgeEngine.ready?.();
-    return ((await knowledgeEngine.registry?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug, paths: p.paths ?? [] }));
+    return ((await (await openedRegistry())?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug, paths: p.paths ?? [] }));
   },
   handle: requestsEngine.store.trackerHandle(),
   workspaceFolders: async () => workspaceFoldersOf(await tmux.listProjects(), { agentsSession: AGENTS_TMUX_SESSION }),
@@ -3472,8 +3573,10 @@ startPoller(() => artifactWork.prune(), { intervalMs: 60 * 60_000, label: "artif
 pullArtifactsSink = (job) => artifactWork.pulls.onRunEnded(job);
 routineReportSink = (a) => artifactWork.routineReports.deliver(a);
 routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
+routinePagesSink = (a) => artifactWork.book.pagesOfRun(a);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
+startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts-settle" });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
 // an artifact for the person (announced from the book's record hook above), and a failure nobody picked up 10 minutes after it (scanned every minute)
 {
@@ -3509,7 +3612,21 @@ startPoller(() => contextWork.text.prune(), { intervalMs: 60 * 60_000, label: "c
 // the project feed (work modes W4): Earlier / Now / Next, the activity page and the task panel, read from the request store's indexes; the activity line,
 // the routines' next runs and the agents' configured models come from memory (cached a minute), never from the job store or routines.json per request
 try { const settled = backfillEventProjects(requestsEngine.store.trackerHandle()); if (settled) console.log(`[work] gave ${settled} recent item events their project`); } catch (e) { console.warn("[work] couldn't settle the recent item events' projects; the feed may miss some until the next boot:", e?.message ?? e); }
+// what can be done about a failed task a conversation handed over (no tracker launch row): resume its job, or start its hand-off again (work modes; the feed offers, `work:resume` / `work:run-again` act)
+const handedActions = createBoxHandedActions({
+  handle: requestsEngine.store.trackerHandle(),
+  delegate: delegateEngine,
+  readSession: (sessionId) => oc.readSession(sessionId),
+  pathExists: (path) => existsSync(path),
+  samePath: (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return a === b; } },
+  branchOf: (directory) => currentBranch(directory),
+  delivery: requestDeliveryRegistration,
+  touch: (projects) => workVersions.touch(projects),
+});
+// the verdicts Resume is offered on are made here, off every screen read (the feed never reads the job store, opencode or the disk: spec work-modes-backend A9.3)
+startPoller(() => handedActions.refresh(), { intervalMs: 30_000, label: "handed-actions" });
 const workFeed = createBoxWorkFeed({
+  handed: handedActions,
   store: requestsEngine.store,
   versions: workVersions,
   statusReads: workStatusReads,
@@ -3542,6 +3659,7 @@ rpcHandlers = buildHandlers({
   projectOfSession: (sid) => artifactWork.projectOfSession(sid),
   contextText: contextWork.text,
   workFeed,
+  workActions: { engine: trackerEngine, handle: requestsEngine.store.trackerHandle(), handed: handedActions },
   workStatus,
   readNeedsYou: () => needsYouMemo.get(),
   agentReads,
@@ -3594,7 +3712,7 @@ rpcHandlers = buildHandlers({
   counterfactualStore: optimizerCounterfactual,
   // BET-1343: the single shared memoized `optimizer:summary` read model, built
   // above so the RPC channel and the GET /api/optimizer/policy route share one
-  // 60s memo + in-flight guard (no second DB query).
+  // 10 min memo + in-flight guard (no second DB query).
   optimizerSummary,
   // BET-1369: the single shared windowed `optimizer:series` read model, built
   // above — per-range 60s memo, shared by the RPC channel (the card's selector).
@@ -3636,18 +3754,13 @@ rpcHandlers = buildHandlers({
   // a timeout + try/catch in the handler — a CLI probe can never break the
   // box-update check). 5-minute cached, in-flight-joining probe; no second
   // poller, no new channel, no second bus event kind.
-  cliDetector: createCliDetector({
-    onDetect: (targets) => void claudeCliVersionSync.record(targets.find((t) => t.id === "claude")?.current),
-  }),
-  // BET-1162: per-row single-CLI upgrade (the `server:cli-update` channel).
-  // Shares the SAME cached detector instance above (wired to the
-  // `server:update-check` probe) so a manual per-row upgrade reuses the fresh
-  // probe rather than spawning a second detector.
-  upgradeCli: async (cliId, deps) => {
-    const result = await upgradeCli(cliId, deps);
-    if (cliId === "claude" && result?.ok) void claudeCliVersionSync.record(result.after);
-    return result;
+  cliDetector: {
+    detect: async () => claudeAutoUpdate.present(await cliDetector.detect()),
+    invalidate: cliDetector.invalidate,
   },
+  // BET-1162: per-row single-CLI upgrade (the `server:cli-update` channel). A press on the Claude Code row
+  // goes through the background updater, so two upgrades never run at once.
+  upgradeCli: (cliId) => (cliId === "claude" ? claudeAutoUpdate.update() : upgradeCli(cliId)),
   // BET-834: voice-note metadata over /rpc (audio goes over REST). Oldest
   // first, filtered by session, no audio bytes.
   voiceNotes: {
@@ -4011,6 +4124,8 @@ function pumpRest(raw) {
     if (evt.type === "session.deleted") agentsEngine.conversationDeleted(evt.properties?.sessionID).catch((e) => console.warn("[agents] couldn't move the chat record off a deleted conversation:", e?.message ?? e));
     // Shared knowledge: a deleted session's capture tracking is dropped (the adapted lifecycle event is the reliable signal).
     if (evt.type === "session.deleted") knowledgeEngine.observeRaw(evt);
+    // The chat snippets (widgets) of a deleted conversation go with it: they are kept as long as the conversation exists. Logged, never thrown.
+    if (evt.type === "session.deleted") forgetWidgetsOfSession(evt.properties?.sessionID).catch((e) => console.warn("[widgets] couldn't remove the snippets of a deleted conversation:", e?.message ?? e));
     try {
       observeLifecycleEvent(evt, raw);
     } catch (e) {
@@ -4025,14 +4140,20 @@ const captureChatQuestion = createChatQuestionCapture({
   questions: { captureSession: (form, ctx) => taskQuestions.captureSession(form, ctx) },
   readSession: (id) => oc.readSession(id),
   homeOwnerOf: (directory) => agentsEngine.homeOwnerOf(directory),
-  projectOf: async (directory) => (await knowledgeEngine.registry?.identify(directory))?.slug ?? null,
+  projectOf: questionProjectOf,
 });
 
 // A question the box could not capture stays a pending form; if its turn dies with it, the question is still the user's (spec 2026-12-17 §4.D3).
 const abortedQuestions = createAbortedQuestionKeeper({ keep: (form) => captureChatQuestion.keepAborted(form) });
+// The running-sessions list of the two backstop sweeps (missed questions, foreign resume): a slow read gets 25 s (they have nobody waiting), and one that
+// still fails does not blind the tick (src/server/activeSessionsList.mjs).
+const backstopActiveSessions = createActiveSessionsList({
+  read: () => oc.listActiveSessionIds({ timeoutMs: 25_000 }),
+  alsoRunning: () => sessionStatus.runningSessionIds(),
+});
 // A pending question form the box never captured (a dropped `form.created`, an event stream that was down) is captured within ~2 minutes (spec 2026-12-17 §4.D2).
 const missedQuestions = createMissedQuestionSweep({
-  listSessionIds: () => oc.listActiveSessionIds(),
+  listSessionIds: backstopActiveSessions,
   listForms: (sid) => oc.listQuestionForms(sid, { strict: true }),
   isOwned: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
   isCaptured: (formID) => taskQuestions.hasForm(formID),
@@ -4082,6 +4203,8 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
       classifyLimit: classifyLimitSignal,
       limitOf: (adapterId, seatId, modelID) => providerLimits.limitOf(adapterId, seatId, modelID),
     }),
+    // a handed-off chat is never revived (the failed turn its plugin guard leaves behind is not an incident), and one whose handoff is in flight is left alone until it commits or fails
+    handoffOf: (sid) => (handoffEngine.successorOf(sid) ? "replaced" : handoffEngine.handoffInFlight(sid) ? "in-flight" : null),
     // a chat the user armed in the usage-stopped list is woken by the usage-resume engine at the reset
     isResumeArmed: (sid) => loadStoppedState().records.some((r) => r?.conversation === sid && r.armed === true),
     mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
@@ -4105,7 +4228,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
 // serve is running (the foreign process's notice never reaches the event stream); logged only (src/server/foreignResume.mjs).
 const foreignResume = createForeignResumeWatch({
   serveUptimeMs: () => readServeUptimeMs({ supervisor: opencodeService.supervisor }),
-  listRunning: () => oc.listActiveSessionIds(),
+  listRunning: backstopActiveSessions,
   readSynthetics: (sid) => oc.listRawTimeline(sid, { type: "synthetic", maxPages: 1, limit: 20 }),
   onForeignResume: (sid) => chatSupervisor?.noteForeignResume(sid), // a wake event and an incident for the chat supervisor
   skipTick: backoffWhileOcQueued("foreign-resume"),
@@ -4143,27 +4266,27 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
     void agentTrials.handleQuestion(raw.data.form).catch((e) => console.warn("[agent-trials] handling a test run's question failed:", e?.message ?? e));
     return;
   }
-  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && delegateEngine.ownsSession(raw.data.form.sessionID)) {
-    void delegateEngine
-      .handleQuestion(raw.data.form)
-      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
-    return;
-  }
-  // Any other session's question does not stop it either (spec 2026-12-15): it is stored, its form answered at once with a note, and the user's
-  // answer arrives later as a message. A capture that fails takes the old path: the form stays pending and is shown as before.
+  // Any other question does not stop its session either (spec 2026-12-15): a job's (its own session or one below it) is the job's; any other is
+  // stored, its form answered at once with a note, and the user's answer arrives later as a message. A capture that fails takes the old path: the
+  // form stays pending and is shown as before.
   if (raw?.type === "form.created" && isQuestionForm(raw.data?.form)) {
     const form = raw.data.form;
-    void captureChatQuestion(form)
-      .catch((e) => {
-        console.warn("[task-questions] capturing a chat's question failed (it stays pending):", e?.message ?? e);
-        return false;
-      })
-      .then((captured) => {
-        if (!captured) {
-          abortedQuestions.noteUncaptured(form); // if its turn dies with it unanswered, the question is stored then
-          pumpRest(raw); // the old path: shown as a pending question, exactly as before
-        }
-      });
+    const captureAsChat = () =>
+      captureChatQuestion(form)
+        .catch((e) => {
+          console.warn("[task-questions] capturing a chat's question failed (it stays pending):", e?.message ?? e);
+          return false;
+        })
+        .then((captured) => {
+          if (!captured) {
+            abortedQuestions.noteUncaptured(form); // if its turn dies with it unanswered, the question is stored then
+            pumpRest(raw); // the old path: shown as a pending question, exactly as before
+          }
+        });
+    void delegateEngine
+      .takeQuestion(form)
+      .then((taken) => (taken ? undefined : captureAsChat()))
+      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
     return;
   }
   pumpRest(raw);
@@ -4182,6 +4305,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
     pendingAsks.connected(); // before the reconcile: a pass that started while the stream was down can't vouch for the index
     void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
+    // Shell results posted while nothing was listening, to a chat since handed off, have no other way to the chat that continues it.
+    handoffEngine.relayMissedShellResults().catch((e) => console.warn("[handoff] missed shell results failed:", e?.message ?? e));
     void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
@@ -4502,7 +4627,7 @@ const handleRequest = async (req, res) => {
   }
 
   // ---------- Auth pairing handshake (UNAUTHENTICATED, rate-limited) ----------
-  // POST   /auth/pair            → {pairing_code, box_id, expiresAt}   (header `X-Manta-Pair: 1`, no Origin; GET → 405)
+  // POST   /auth/pair            → {pairing_code, box_id, expiresAt}   (header `X-Manta-Pair: 1`, `Authorization: Bearer <box token>`, no Origin; GET → 405, no/wrong token → 401)
   //                                Mint a one-time, ~5-min code. The desktop
   //                                shows it (and encodes box_id+code in a QR
   //                                for mobile).
@@ -4540,14 +4665,14 @@ const handleRequest = async (req, res) => {
     }
     try {
       if (path === "/auth/pair") {
-        const refusal = pairMintRefusal({ method: req.method, headers: req.headers });
+        const refusal = pairMintRefusal({ method: req.method, headers: req.headers, boxToken: boxAuth.box_token });
         if (refusal) {
           if (refusal.allow) res.setHeader("Allow", refusal.allow);
           respondJson(res, refusal.status, { error: refusal.error });
           return;
         }
-        // Minting a code is LOCAL-ONLY (the `manta pair` CLI / SSH forward).
-        // Remote-reachable minting would let anyone claim the box_token in two
+        // Minting a code is LOCAL-ONLY and needs the box token (the `manta pair` CLI, run on the box;
+        // `ssh <box> '~/.local/bin/manta pair'` from elsewhere). Remote-reachable minting would let anyone claim the box_token in two
         // requests. Loopback alone is insufficient — cloudflared proxies public
         // traffic from 127.0.0.1 — so also reject proxy-injected forwarding
         // headers. See isLocalDirectRequest in auth.mjs (reused via
@@ -4689,20 +4814,7 @@ const handleRequest = async (req, res) => {
   // `document.location`, which would hand the model's HTML the user's box
   // credentials. See src/server/widgets.mjs.
   if (req.method === "GET" && path.startsWith("/widgets/")) {
-    const id = path.slice("/widgets/".length).replace(/\/+$/, "");
-    // Sub-paths (/widgets/a/b) → 404 JSON. isValidWidgetId concurrently guards
-    // the registry key and the filesystem traversal.
-    if (!id || id.includes("/") || !isValidWidgetId(id)) {
-      respondJson(res, 404, { error: "not found" });
-      return;
-    }
-    const result = await readWidget(id);
-    if (!result.ok) {
-      respondJson(res, 404, { error: `widget "${id}" not found` });
-      return;
-    }
-    res.writeHead(200, sandboxedHtmlHeaders(WIDGET_CSP));
-    res.end(result.html);
+    await widgetView(res, path);
     return;
   }
 
@@ -5721,6 +5833,26 @@ const handleRequest = async (req, res) => {
 
   // ---------- Serve page: registered above through requestArtifacts.tools ----------
 
+  // ---------- Agents publish and fetch through Manta (agent-isolation spec §7.2) ----------
+  // POST /api/agent/publish  body {sessionID, messageID, callID, title?, body?} → {ok:true, branch, pushed, pr, note?} | {ok:false, error, message}
+  // POST /api/agent/fetch    body {sessionID, messageID, callID}                → {ok:true, copyPath, updated} | {ok:false, error, message}
+  // Called by the `git_publish` / `git_fetch` opencode tools; the calling chat is verified from its own running tool call.
+  const agentGit = matchAgentGitPath(path);
+  if (agentGit) {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await agentGitResponse(agentGit.action, await readJsonBody(req), { publisher: agentPublisher, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): git_publish / git_fetch opencode tools — relay the message to the model.
+      respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
   // ---------- Single-HTML plan publish (BET-987) ----------
   // POST /api/plan-render  body {sessionID, file}
   //                      → {ok:true, url}   (400 {ok:false, error} on failure)
@@ -6428,6 +6560,34 @@ const handleRequest = async (req, res) => {
 // MODE (see the gate right after the auth gate in handleRequest). Pausing background work = stopping
 // the three pollers that start turns / jobs on their own; resuming re-creates them.
 const upgradePausable = { schedule: stopSchedulePoller, routines: stopRoutinesPoller, sweeper: stopDelegateSweeper, activity: stopDelegateActivityPoller, reconciler: () => stopDelegateReconciler?.(), handoff: pauseHandoffMaintenance };
+// Pause / resume of the pollers that start work on their own: the upgrade stops them for its whole run, the history-file rebuild (below)
+// for the minutes opencode is down.
+const backgroundWork = {
+  pauseBackground: async () => {
+    for (const k of Object.keys(upgradePausable)) {
+      try { upgradePausable[k]?.(); } catch { /* already stopped */ }
+      upgradePausable[k] = null;
+    }
+  },
+  resumeBackground: async () => {
+    if (upgradePausable.schedule) return; // never ran a pause, or already resumed
+    upgradePausable.schedule = startSchedulePoller(
+      {
+        sendPrompt: (args) => promptDelivery.deliver(args),
+        fireNotify: (args) => push.fireNotify(args),
+        publish: (evt) => bus.publish(evt),
+      },
+      { intervalMs: 30000 },
+    ).stop;
+    upgradePausable.routines = startRoutinesPoller(routinesEngine).stop;
+    upgradePausable.sweeper = delegateEngine.startSweeper().stop;
+    upgradePausable.activity = delegateEngine.startActivityPoller().stop;
+    stopDelegateReconciler = delegateEngine.startActiveSessionReconciler().stop;
+    upgradePausable.reconciler = () => stopDelegateReconciler?.();
+    resumeHandoffMaintenance();
+    upgradePausable.handoff = pauseHandoffMaintenance;
+  },
+};
 const upgradeV2 = createUpgradeV2(
   createUpgradeDeps({
     mantaHome: PROJECT_ROOT,
@@ -6435,38 +6595,36 @@ const upgradeV2 = createUpgradeV2(
     resolveVerifyModel: () => resolveModelForClass("upgrade-verify", { configGet: () => local.configGet() }),
     publish: (evt) => bus.publish(evt),
     notify: (args) => push.fireNotify(args),
-    services: {
-      pauseBackground: async () => {
-        for (const k of Object.keys(upgradePausable)) {
-          try { upgradePausable[k]?.(); } catch { /* already stopped */ }
-          upgradePausable[k] = null;
-        }
-      },
-      resumeBackground: async () => {
-        if (upgradePausable.schedule) return; // never ran a pause, or already resumed
-        upgradePausable.schedule = startSchedulePoller(
-          {
-            sendPrompt: (args) => promptDelivery.deliver(args),
-            fireNotify: (args) => push.fireNotify(args),
-            publish: (evt) => bus.publish(evt),
-          },
-          { intervalMs: 30000 },
-        ).stop;
-        upgradePausable.routines = startRoutinesPoller(routinesEngine).stop;
-        upgradePausable.sweeper = delegateEngine.startSweeper().stop;
-        upgradePausable.activity = delegateEngine.startActivityPoller().stop;
-        stopDelegateReconciler = delegateEngine.startActiveSessionReconciler().stop;
-        upgradePausable.reconciler = () => stopDelegateReconciler?.();
-        resumeHandoffMaintenance();
-        upgradePausable.handoff = pauseHandoffMaintenance;
-      },
-    },
+    services: backgroundWork,
   }),
 );
 const upgradeRoutes = createUpgradeRoutes(upgradeV2);
 // Resume an interrupted upgrade, or start one when this release finds a V1 history DB to migrate.
 // Never blocks startup and never throws into it.
 upgradeV2.boot().catch((e) => console.warn("[upgrade] boot hook failed:", e?.message ?? e));
+
+// One-time rebuild of the conversation history file once enough of it is free space (src/server/historyShrink.mjs; spec
+// docs/superpowers/specs/2026-12-21-history-file-one-time-shrink.md). At night, with nothing running. A restart mid-rebuild is finished or
+// undone by boot() before the nightly check starts. No setting, no route: clients only see the fixed sentence while opencode is down.
+const historyShrink = createHistoryShrink({
+  ...createHistoryShrinkIo({}),
+  background: backgroundWork,
+  // why work is running right now, or null: a turn (a pending question holds its turn), a task or a prompt waiting for a busy conversation
+  busy: async () => {
+    if (upgradeV2.isUpgradeMode()) return "an upgrade is running";
+    const turns = (await oc.listActiveSessionIds()).length;
+    if (turns > 0) return `${turns} turn${turns === 1 ? "" : "s"} running`;
+    const tasks = liveJobIds(await delegateEngine.loadRecordsStrict()).size;
+    if (tasks > 0) return `${tasks} background task${tasks === 1 ? "" : "s"} running or queued`;
+    const queued = promptDelivery.queuedCount();
+    if (queued > 0) return `${queued} prompt${queued === 1 ? "" : "s"} waiting`;
+    return null;
+  },
+});
+historyShrink
+  .boot()
+  .then(() => startPoller(() => historyShrink.check(), { intervalMs: 10 * 60_000, label: "history-shrink", immediate: false }))
+  .catch((e) => console.warn("[history-shrink] start failed:", e?.message ?? e));
 
 // The stop is graceful (drain.mjs): the listeners below are registered with the drain, and every request goes through its wrapper.
 httpDrain = createDrain({ wsClients: () => wss.clients });

@@ -33,7 +33,7 @@
 // from the per-step `session.step.ended` tokens instead (the size of the last
 // request, which is what the context bar means).
 
-import { effectiveCacheTtl } from "../shared/cacheTtlPolicy.mjs";
+import { effectiveCacheTtl, isPauseGap } from "../shared/cacheTtlPolicy.mjs";
 import {
   classifyFinish,
   describeTruncation,
@@ -78,6 +78,9 @@ const MAX_KIND_LOOKUPS = 4;
 // with the trailing edge guaranteed (a change that lands inside the window is
 // announced when the window closes, never dropped).
 export const MESSAGE_CHANGED_COALESCE_MS = 100;
+
+/** Reads in a row that find no such shell before its tail stops. */
+const SHELL_GONE_READS = 5;
 
 // Per-tool cap for the live tool-output tail (server half, BET-745). Once a
 // single tool has streamed this many characters to the device, further output
@@ -165,6 +168,8 @@ function newSessionState() {
     questions: [],             // QuestionLike[]
     permissions: [],           // PermissionLike[] (pending permission requests)
     lastCompleted: null,
+    lastStepStart: null,       // epoch ms of the latest step start (one step = one model request); the cache lifetime's pause rule
+    paused: false,             // two step starts were more than 5 minutes apart: a background session then carries the 1h cache
     cachedTokens: 0,
     running: false,
     runningSince: null,        // epoch ms when the running turn started (idle->busy edge)
@@ -269,7 +274,7 @@ export function createStreamInterpreter({
   /** The TTL label this session's requests carry: the user's choice, else 1h for a conversation, 5m otherwise / not known yet. */
   function cacheTtlFor(sid) {
     const kind = cacheTtlLabel ? null : knownConversation(sid);
-    return effectiveCacheTtl({ chosen: cacheTtlLabel, conversation: kind });
+    return effectiveCacheTtl({ chosen: cacheTtlLabel, conversation: kind, paused: sessions.get(sid)?.paused === true });
   }
   function knownConversation(sid) {
     if (childParent.has(sid)) return false; // learned from `session.created {parentID}`
@@ -603,10 +608,14 @@ export function createStreamInterpreter({
     let stopped = false;
     let timer = null;
     let cursor = 0;
+    let gone = 0;
     const tick = async () => {
       if (stopped) return;
       try {
         const r = await fetchShellOutput({ shellID, cursor, directory });
+        // null: opencode doesn't know the shell (a restart killed it, and no event ends it here). A few in a row, and it is not coming back.
+        gone = r === null ? gone + 1 : 0;
+        if (gone >= SHELL_GONE_READS) stopped = true;
         if (!stopped && r && typeof r.output === "string" && r.output.length > 0) {
           cursor = Number.isFinite(r.cursor) ? r.cursor : cursor + Buffer.byteLength(r.output);
           // liveness sees every new byte, whatever the display cap does with it
@@ -999,6 +1008,12 @@ export function createStreamInterpreter({
         return;
       }
       case "session.step.started": {
+        const startedAt = typeof evt.created === "number" ? evt.created : now();
+        if (isPauseGap(st.lastStepStart, startedAt)) {
+          st.paused = true;
+          emitCache(sid, st); // the prediction may now read 1h (deduped: nothing is sent when it did not change)
+        }
+        st.lastStepStart = startedAt;
         clearRetry(sid, st);
         if (d.model?.providerID && d.model?.id) st.model = { providerID: d.model.providerID, modelID: d.model.id };
         if (st.runningType === "retry") st.runningType = "busy";

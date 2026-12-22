@@ -129,11 +129,11 @@ function setEqual(a, b) {
 // class: a one-word decoration is an extra soft token, siblings differ in the
 // size set, and different versions or vendors differ in the version / soft
 // sets — so nothing real is ever merged.
-function collapseAliases(candidates) {
+function collapseAliases(candidates, classesOf) {
   const reps = new Map();
   for (const e of candidates) {
     if (!e || typeof e.id !== "string") continue;
-    const c = classifyTokens(tokenizeModelId(e.id));
+    const c = classesOf(e);
     const sig = [
       [...c.versions].sort().join(","),
       [...c.sizes].sort().join(","),
@@ -272,7 +272,7 @@ function editDistance(a, b) {
 // Version/size anchoring keeps the normal single-shared-soft admission, since
 // the digits themselves carry identity. Without endpoint facts layer 4 may
 // only return exact when there is a single admitted candidate (no tie).
-function layer4Match(localId, list, facts) {
+function layer4Match(localId, list, facts, classesOf) {
   const local = classifyTokens(tokenizeModelId(localId));
   const anchoredByVersionOrSize = local.versions.size > 0 || local.sizes.size > 0;
   if (!anchoredByVersionOrSize && !local.dated) return { kind: "none", candidates: [] };
@@ -282,20 +282,19 @@ function layer4Match(localId, list, facts) {
   const admitted = [];
   for (const e of list) {
     if (!e || typeof e.id !== "string") continue;
-    const entry = classifyTokens(tokenizeModelId(e.id));
-    if (admittedBy(local, entry, minSharedSoft)) admitted.push(e);
+    if (admittedBy(local, classesOf(e), minSharedSoft)) admitted.push(e);
   }
   if (admitted.length === 0) return { kind: "none", candidates: [] };
 
   if (!facts) {
-    const collapsed = collapseAliases(admitted);
+    const collapsed = collapseAliases(admitted, classesOf);
     if (collapsed.length === 1) return { kind: "exact", candidates: collapsed };
     return { kind: "ambiguous", candidates: collapsed };
   }
 
   const scored = [];
   for (const e of admitted) {
-    const sc = corroborate(e, facts, rawScore(local, classifyTokens(tokenizeModelId(e.id))));
+    const sc = corroborate(e, facts, rawScore(local, classesOf(e)));
     if (sc !== null) scored.push({ e, score: sc });
   }
   if (scored.length === 0) return { kind: "none", candidates: [] };
@@ -307,7 +306,7 @@ function layer4Match(localId, list, facts) {
   // before the edit-distance tiebreak so the tie never resolves to the alias
   // on a coin flip (BET-1307).
   if (survivors.length > 1) {
-    survivors = collapseAliases(survivors.map((s) => s.e)).map((e) => ({ e, score: max }));
+    survivors = collapseAliases(survivors.map((s) => s.e), classesOf).map((e) => ({ e, score: max }));
   }
   if (survivors.length === 1) return { kind: "exact", candidates: [survivors[0].e] };
 
@@ -362,7 +361,12 @@ export function createModelIndex(entries) {
   const list = Array.isArray(entries) ? entries : [];
   const byHandle = new Map();
   const byRepo = new Map();
+  const byId = new Map(); // normalised id → the first entry carrying it
   for (const e of list) {
+    if (typeof e?.id === "string") {
+      const key = normalize(e.id);
+      if (!byId.has(key)) byId.set(key, e);
+    }
     for (const k of entryHandles(e)) {
       let bucket = byHandle.get(k);
       if (!bucket) {
@@ -381,12 +385,20 @@ export function createModelIndex(entries) {
     }
   }
 
-  function lookupOne(catalogId) {
-    const needle = normalize(catalogId);
-    for (const e of list) {
-      if (typeof e?.id === "string" && normalize(e.id) === needle) return e;
+  // Each entry's token classes, computed on first use and kept for the life of
+  // the index.
+  const classes = new Map();
+  function classesOf(entry) {
+    let c = classes.get(entry);
+    if (!c) {
+      c = classifyTokens(tokenizeModelId(entry.id));
+      classes.set(entry, c);
     }
-    return null;
+    return c;
+  }
+
+  function lookupOne(catalogId) {
+    return byId.get(normalize(catalogId)) ?? null;
   }
 
   // Layer 3: try the normalised id against the weights-repo map, dropping the
@@ -425,7 +437,7 @@ export function createModelIndex(entries) {
       // alias's undated name normalizes to the base's key), so the bucket can
       // hold both — collapse to the canonical base before choosing kind.
       const raw = byHandle.get(needle) ?? [];
-      const canonHandles = collapseAliases([...new Set(raw)]);
+      const canonHandles = collapseAliases([...new Set(raw)], classesOf);
       if (canonHandles.length === 1) {
         return { kind: "exact", candidates: canonHandles, confidence: "certain", evidence: "model name" };
       }
@@ -447,9 +459,9 @@ export function createModelIndex(entries) {
       // the honest repo-ambiguous result rather than guessing (BET-1313).
       const repo = layer3Lookup(needle);
       if (repo) {
-        const candidates = collapseAliases(repo.candidates);
+        const candidates = collapseAliases(repo.candidates, classesOf);
         if (candidates.length > 1) {
-          const structural = layer4Match(localModelId, candidates, endpointFacts);
+          const structural = layer4Match(localModelId, candidates, endpointFacts, classesOf);
           if (structural.kind === "exact") {
             return {
               kind: "exact",
@@ -471,7 +483,7 @@ export function createModelIndex(entries) {
       // Layer 4 — digit-anchored structural match, corroborated by facts.
       // Layer 4 also collapses dated aliases (see layer4Match), so a model and
       // its own dated alias resolve to one canonical entry at every layer.
-      const structural = layer4Match(localModelId, list, endpointFacts);
+      const structural = layer4Match(localModelId, list, endpointFacts, classesOf);
       if (structural.kind === "exact" || structural.kind === "ambiguous") {
         const evidence = endpointFacts
           ? "name and size match; context and modalities agree"

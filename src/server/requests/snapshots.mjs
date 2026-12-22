@@ -4,8 +4,9 @@ import { mkdir, lstat, rm, unlink } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { statePath } from "../../shared/paths.mjs";
+import { hardenGitArgs } from "../gitHardening.mjs";
 
-const run = async (args) => (await promisify(execFile)("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
+const run = async (args) => (await promisify(execFile)("git", hardenGitArgs(args), { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 })).stdout.trim();
 export const git = (directory, args) => run(["-C", directory, ...args]);
 // The same, against a repository's git directory (its objects and refs), not any one checkout of it.
 const gitIn = (repository, args) => run(["--git-dir", repository, ...args]);
@@ -86,8 +87,9 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
       if (observed.commitSha !== commitSha) throw new Error("An interrupted checkout has different output; refusing to replace it");
       return observed;
     }
-    await gitIn(repository, ["worktree", "prune"]);
-    await gitIn(repository, ["worktree", "add", "--detach", dest, commitSha]);
+    // Never `git worktree prune` here: it forgets every missing worktree of the user's repository, one on an unmounted disk included.
+    // `--force` takes over a leftover registration of `dest` only (its directory was removed behind git's back).
+    await gitIn(repository, ["worktree", "add", "--force", "--detach", dest, commitSha]);
     return cleanTree(dest);
   }
   /** Removes one temporary checkout (never anything outside `checkouts/`) and its worktree metadata. Returns false for a directory that isn't one. */
@@ -98,10 +100,8 @@ export function createSnapshots({ root = statePath("requests", "snapshots"), jou
       if ((await lstat(target)).isSymbolicLink()) await unlink(target);
       else {
         const repository = await repositoryOf(target).catch(() => null);
-        if (repository) {
-          await gitIn(repository, ["worktree", "remove", "--force", target]);
-          await gitIn(repository, ["worktree", "prune"]);
-        } else await rm(target, { recursive: true, force: true });
+        if (repository) await gitIn(repository, ["worktree", "remove", "--force", target]); // drops its registration too
+        else await rm(target, { recursive: true, force: true });
       }
     }
     for (const { id, data } of journal.entries("code-checkout")) {

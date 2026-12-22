@@ -374,6 +374,14 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       };
     },
     sourceSpans(ref, revision) { return requestSpans(selected(ref).id, revision); },
+    /** Moves with every change to what the request reads return. */
+    revision: watermark,
+    // Only what attribution uses of a conversation's request list, in readList's order and at its limit: none of Fleet's answers, attempts or work.
+    attributionList(sessionId) {
+      const e = enrollmentOf(sessionId);
+      const rows = e ? all("SELECT * FROM request WHERE enrollment_id=? ORDER BY updated_at DESC,id LIMIT 21", e.id) : [];
+      return { rows: rows.slice(0, 20).map((r) => { const x = row(r); return { request: x.request, requestRevision: x.requestRevision, objective: x.objective, sourceSpans: requestSpans(r.id, r.revision), sourceCreatedAt: x.source.createdAt }; }), partial: rows.length > 20 };
+    },
     enrollment(sessionId) { const e = enrollmentOf(sessionId); return e ? { ...e, tracking: trackingOf(e) } : null; },
     sessions({ enabledOnly = true } = {}) { return all(`SELECT s.session_id AS sessionId,e.* FROM session_scope s JOIN enrollment e ON e.id=s.enrollment_id ${enabledOnly ? "WHERE e.enabled=1" : ""} ORDER BY s.rowid`); },
     intake(messageId) { const s = get("SELECT * FROM source WHERE message_id=?", messageId); return s ? { ...s, fact: get("SELECT * FROM request_intake_fact WHERE message_id=?", messageId) ?? null } : null; },
@@ -861,8 +869,8 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
     },
     // A reservation that can no longer bind is abandoned so its launch can go ahead untracked.
     abandonPending(operationId) { return tx(() => run("UPDATE operation SET status='never_started' WHERE id=? AND status='pending_binding'", operationId)); },
-    // A launch that provably never started (it was refused before the launch boundary) is prepared again under the SAME operation,
-    // attempt and ids, on the request's latest revision. One compare-and-swap: of any number of simultaneous retries exactly one wins
+    // A launch that provably never started (it was refused before the launch boundary) is prepared again under the SAME operation and
+    // attempt (with a fresh job, session and message id: see below), on the request's latest revision. One compare-and-swap: of any number of simultaneous retries exactly one wins
     // (`true`); everything else sees an operation that is no longer never_started. `false` when it can't be tracked any more
     // (tracking is off, or no attempt was ever bound): the caller then starts the work untracked.
     reopenNeverStarted(operationId) {
@@ -872,8 +880,11 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
         const e = get("SELECT * FROM enrollment WHERE id=?", o.enrollment_id);
         const r = get("SELECT revision FROM request WHERE id=?", o.request_id);
         if (!e?.enabled || !r) return false;
-        run("UPDATE operation SET status='prepared',request_revision=? WHERE id=? AND status='never_started'", r.revision, o.id);
-        run("UPDATE attempt SET status='prepared',request_revision=? WHERE id=?", r.revision, o.attempt_id);
+        // Fresh job, session and message ids: a launch the box released keeps its record, session and worktree (it never deletes them), so the
+        // old ids already name those leftovers and a second launch under them would meet the kept record and never start.
+        run("UPDATE operation SET status='prepared',request_revision=?,child_session_id=?,job_id=?,launch_message_id=?,result_message_id=? WHERE id=? AND status='never_started'", r.revision, mint("ses"), mint("job"), mint("msg"), mint("msg"), o.id);
+        const reopened = get("SELECT child_session_id FROM operation WHERE id=?", o.id);
+        run("UPDATE attempt SET status='prepared',request_revision=?,session_id=? WHERE id=?", r.revision, reopened.child_session_id, o.attempt_id);
         return true;
       });
     },

@@ -42,9 +42,17 @@ describe("openNeedAction", () => {
     expect(activateWindow).toHaveBeenCalledWith("capo", 1);
   });
 
-  it("session: a chat with no window says so, and selects nothing", async () => {
-    installMockApi();
-    await expect(openNeedAction({ kind: "session", sessionId: "ses_gone" }, vi.fn())).rejects.toThrow(/isn’t open in a window/);
+  it("session: a chat nobody has a window for is opened again by the box, in a new window that is selected", async () => {
+    const { api } = installMockApi({ agentsOpenSessionChat: () => Promise.resolve({ tmuxSession: "leasebot", windowIndex: 5 }) });
+    useStore.setState({ projects: [project("leasebot", [{ index: 0, sid: "ses_other" }, { index: 5, sid: null }])] } as never);
+    await openNeedAction({ kind: "session", sessionId: "ses_closed" }, vi.fn());
+    expect(api.calls.agentsOpenSessionChat[0]).toEqual([{ sessionId: "ses_closed" }]);
+    expect(activateWindow).toHaveBeenCalledWith("leasebot", 5);
+  });
+
+  it("session: a chat that no longer exists throws the box's sentence (the toast), and selects nothing", async () => {
+    installMockApi({ agentsOpenSessionChat: () => Promise.reject(new Error("That conversation no longer exists, so its question is dropped")) });
+    await expect(openNeedAction({ kind: "session", sessionId: "ses_gone" }, vi.fn())).rejects.toThrow(/no longer exists, so its question is dropped/);
     expect(activateWindow).not.toHaveBeenCalled();
   });
 

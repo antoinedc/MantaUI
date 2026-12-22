@@ -1,9 +1,20 @@
 /* The work-modes Schedules list and a schedule's page (UI build plan P8, row 21). Mockup: docs/superpowers/specs/work-modes/r9/app.html `#routines` and `#schedule`. Only `wm-` classes of
-   work/SchedulesPage.tsx and work/SchedulePage.tsx (plus the sidebar's failed count), so nothing here matches until the new shell renders. The filter chips, day cards, page, card and button recipes are
+   work/SchedulesPage.tsx and work/SchedulePage.tsx , so nothing here matches until the new shell renders. The filter chips, day cards, page, card and button recipes are
    those of wmArtifacts.css, wmTeam.css and wmShell.css. */
 
-/* ---- the sidebar's count of failed runs nobody has picked up: red, beside Schedules ------------------------------------------------------------------------ */
-.wm-cnt.wm-cnt-bad { background: var(--danger-bg); color: var(--danger); }
+/* ---- the search box, the first row of the filter panel ------------------------------------------------------------------------------------------------------ */
+.wm-fsearch {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+  padding: 4px 10px;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--tx1);
+  font: 13px/1.4 var(--font-sans);
+}
+.wm-fsearch::placeholder { color: var(--tx3); }
+.wm-fsearch:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ---- the list: a row per schedule inside a card per project ---------------------------------------------------------------------------------------------- */
 .wm-sched-list { container-type: inline-size; }

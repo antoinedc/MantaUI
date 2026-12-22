@@ -34,3 +34,12 @@ export async function checkoutState(runGit) {
 
 /** Does `state` leave a folder with nothing to make a separate checkout from? */
 export const hasNothingToBranchFrom = (state) => state === NO_COMMIT || state === NO_REPOSITORY;
+
+/**
+ * Is HEAD's commit held by a branch, remote branch or tag? When it isn't, removing the worktree leaves its commits on nothing.
+ * @param {(args: string[]) => Promise<{stdout?: string}>} runGit runs git IN the worktree and rejects when git fails
+ */
+export async function headIsReferenced(runGit) {
+  const out = await runGit(["for-each-ref", "--contains", "HEAD", "--count=1", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"]);
+  return String(out?.stdout ?? "").trim() !== "";
+}

@@ -405,7 +405,7 @@ struct ForgeConnectionStatus: Decodable, Equatable, Sendable {
     var login: String?
     /// "github"
     var kind: String?
-    /// "cli" | "env" | "stored" | nil
+    /// "cli" | "env" | "signin" | "shared" | nil
     var source: String?
     /// nil = not probed.
     var valid: Bool?

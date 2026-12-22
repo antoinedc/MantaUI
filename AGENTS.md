@@ -49,6 +49,7 @@ A reference to a section "above" or "below" in a moved text means that heading o
 - `auto-rename-oneshots` — a model one-shot (title, summary, label); hidden-session rule
 - `web-push` — push, desktop presence, notification routing
 - `temp-folder-gc` — tempFolderGc.mjs, the MANTA_TEMP_GC_DIRS scratch folders
+- `worktree-gc` — worktreeGc.mjs, worktrees of finished jobs not cleaned up at their end, git worktree prune
 - `tool-schedule` — schedule.mjs, schedule_* tools, cron
 - `tool-serve-page` — servePage.mjs, serve_page, pages CSP
 - `tool-peers` — peers.mjs, peers_* tools
@@ -315,6 +316,10 @@ and add a test there. `vitest.config.ts` excludes `src/server/**`.
 `npm run test:server`. Pure logic
 only — no live tmux or opencode. Add tests for any new pure-parseable logic
 in the server modules.
+
+Run a single server test file with `npm run test:file -- <path>`, never a bare
+`node --test` / `node x.test.mjs`: a test process without the sandbox now refuses
+to resolve the state folder (`stateHome()` throws, `src/shared/paths.mjs`).
 
 **THE SUITE RUNS ON A LIVE BOX — its state dirs are sandboxed, keep them that
 way.** The tests execute as the same user, on the same machine, as a running

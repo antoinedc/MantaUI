@@ -45,8 +45,6 @@ const mountAgent = (over: Record<string, unknown> = {}) =>
     branch: "main",
     breadcrumb: { project: "manta-agents", window: "Dev" },
     agentConversation: agent,
-    artifactsOpen: false,
-    onToggleArtifacts: () => {},
     onCompact,
     onClear,
     onFork,
@@ -74,11 +72,25 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(h!.container.textContent).toContain("Dev / Fix the flaky upload test");
   });
 
-  it("has no branch chip and no file explorer; keeps the Artifacts toggle", () => {
+  it("in Manta's own conversation (the lead) the header says 'Manta' only: there is one conversation, so no title", () => {
+    mountAgent({ agentConversation: leadAgent, breadcrumb: { project: "manta-agents", window: "Plan the week" } });
+    expect(h!.container.textContent).toContain("Manta");
+    expect(h!.container.textContent).not.toContain("Plan the week");
+    expect(h!.container.textContent).not.toContain("Manta /");
+  });
+
+  it("the ordinary Delete confirmation names the conversation", async () => {
+    mountAgent({ agentConversation: undefined, breadcrumb: { project: "proj", window: "Plan the week" } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("“Plan the week”");
+  });
+
+  it("has no branch chip, no file explorer and no Artifacts toggle", () => {
     mountAgent();
     expect(h!.container.textContent).not.toContain("main");
     expect(labels()).not.toContain("Show file explorer");
-    expect(labels()).toContain("Show artifacts");
+    expect(labels()).not.toContain("Show artifacts");
   });
 
   it("keeps the context pill", () => {
@@ -94,12 +106,20 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(onOpenProfile).toHaveBeenCalledTimes(1);
   });
 
-  it("the menu holds only 'Summarize earlier messages now' and 'Delete session'", async () => {
+  it("a specialist's menu holds only 'Summarize earlier messages now' and 'Delete session'", async () => {
     mountAgent();
     await openMenu();
     const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent ?? "").trim());
     expect(items).toEqual(["Summarize earlier messages now", "Delete session"]);
     expect(document.body.textContent).not.toMatch(/Fork|Terminal|Mode|Previous sessions/);
+  });
+
+  it("the LEAD's menu (Manta's conversation) holds only 'Summarize earlier messages now': no Delete session", async () => {
+    mountAgent({ agentConversation: leadAgent });
+    await openMenu();
+    const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent ?? "").trim());
+    expect(items).toEqual(["Summarize earlier messages now"]);
+    expect(document.body.textContent).not.toMatch(/Delete session/);
   });
 
   it("Delete session asks first, naming the conversation; Cancel leaves it alone", async () => {
@@ -185,12 +205,12 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(document.body.textContent).not.toMatch(/New conversation/);
   });
 
-  it("the LEAD's conversation keeps the New conversation header button: it starts one at once, with no dialog to confirm", async () => {
+  it("the LEAD's conversation has no New conversation header button and none in its menu (its stale-cache action, below, is the one place left)", async () => {
     mountAgent({ agentConversation: leadAgent });
-    await act(async () => byText("New conversation")!.click());
-    expect(onNew).toHaveBeenCalledTimes(1);
-    expect(onClear).not.toHaveBeenCalled(); // the generic Clear path isn't used
-    expect(document.body.querySelector('[role="dialog"], dialog[open]')).toBeNull();
+    expect(byText("New conversation")).toBeUndefined();
+    expect(h!.container.textContent).toMatch(/Profile/);
+    await openMenu();
+    expect(document.body.textContent).not.toMatch(/New conversation/);
   });
 
   const stale = {

@@ -1,6 +1,6 @@
 // The rules a page's frame and note live by, as logic (HTML artifacts step 1).
 import { describe, expect, it } from "vitest";
-import { agoText, feedbackMessage, linkFromFrameMessage, pageSubtitle, sentLine, sharedText, toLine, versionLabel } from "./pageView";
+import { FRAME_MAX_HEIGHT, FRAME_MIN_HEIGHT, agoText, feedbackMessage, heightFromFrameMessage, linkFromFrameMessage, sentLine, sharedText, toLine, versionLabel } from "./pageView";
 
 describe("what a page's frame may tell the app", () => {
   it("accepts exactly { open: <http or https address> } and gives the normalised address", () => {
@@ -22,6 +22,26 @@ describe("what a page's frame may tell the app", () => {
   });
 });
 
+describe("the height a frame may claim (inline HTML, step 2)", () => {
+  it("accepts exactly { height: <finite number ≥ 0> }, rounded up", () => {
+    expect(heightFromFrameMessage({ height: 240 })).toBe(240);
+    expect(heightFromFrameMessage({ height: 240.2 })).toBe(241);
+  });
+
+  it("holds any claim between a floor and a ceiling: a huge or infinite-looking number can't make the card taller than FRAME_MAX_HEIGHT", () => {
+    expect(heightFromFrameMessage({ height: 0 })).toBe(FRAME_MIN_HEIGHT);
+    expect(heightFromFrameMessage({ height: 1e9 })).toBe(FRAME_MAX_HEIGHT);
+    expect(heightFromFrameMessage({ height: Number.MAX_VALUE })).toBe(FRAME_MAX_HEIGHT);
+    expect(heightFromFrameMessage({ height: FRAME_MAX_HEIGHT + 1 })).toBe(FRAME_MAX_HEIGHT);
+  });
+
+  it("drops everything else: other shapes, extra keys, non-numbers, NaN, Infinity, negatives", () => {
+    for (const bad of [{ height: "240" }, { height: NaN }, { height: Infinity }, { height: -1 }, { height: null }, { height: [240] }, { height: 240, open: "https://example.com" }, { h: 240 }, {}, null, undefined, 240, "240", [240]]) {
+      expect(heightFromFrameMessage(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+});
+
 describe("the words of the page panel", () => {
   const NOW = new Date(2026, 11, 20, 12, 0).getTime();
   it("says when a version was made", () => {
@@ -31,10 +51,6 @@ describe("the words of the page panel", () => {
     expect(agoText(new Date(2026, 11, 19, 8, 0).getTime(), NOW)).toBe("yesterday");
   });
 
-  it("writes the subtitle: version, when, who, which task", () => {
-    expect(pageSubtitle({ version: 3 }, { createdAt: NOW - 25 * 60_000, agentName: "Product designer", number: 212 }, NOW)).toBe("v3 · 25 min ago · from Product designer · task #212");
-    expect(pageSubtitle({ version: 1 }, { createdAt: NOW - 25 * 60_000 }, NOW)).toBe("v1 · 25 min ago");
-  });
 
   it("says where the note goes and where it went", () => {
     const task = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" } as const;

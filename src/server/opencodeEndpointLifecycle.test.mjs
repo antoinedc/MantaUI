@@ -45,7 +45,12 @@ function v2Timeline(messages) {
     ...(m.info.tokens ? { tokens: m.info.tokens, cost: m.info.cost } : {}),
     content: (m.parts ?? []).map((p) => ({ type: "text", text: p.text })),
     ...(m.info.error
-      ? { error: { type: "provider.internal", message: m.info.error.message ?? "x", status: m.info.error.data?.statusCode } }
+      ? { error: {
+          type: "provider.internal",
+          message: m.info.error.message ?? m.info.error.data?.message ?? "x",
+          status: m.info.error.data?.statusCode,
+          ...(m.info.error.data?.responseBody ? { response: { body: m.info.error.data.responseBody } } : {}),
+        } }
       : {}),
   }));
 }
@@ -304,6 +309,19 @@ test("classifyModelErrorCode buckets statuses; unclassifiable stays bare model-e
   assert.equal(classifyModelErrorCode({ data: {} }), "model-error");
   assert.equal(classifyModelErrorCode({}), "model-error");
   assert.equal(classifyModelErrorCode({ data: { statusCode: 400 } }), "model-error", "unclassifiable status");
+});
+
+test("#98: a Go quota refusal on a background run records the instant the plan resets on its attempt", async () => {
+  const { rec, store } = makeRecorder();
+  const message = "OpenCode Go usage limit reached (weekly, resets in 2d). To keep going now, turn on Use balance at https://opencode.ai/console/org_X/go?use_balance=1";
+  const t = happyTransport({ messages: [{ info: { role: "assistant", time: { created: 1 }, providerID: "opencode-go", modelID: "kimi-k3.1-pro",
+    error: { name: "ApiError", data: { message, statusCode: 429, isRetryable: true,
+      responseBody: JSON.stringify({ type: "error", error: { type: "GoUsageLimitError", message }, metadata: { limitName: "weekly" } }) } } } }] });
+  const before = Date.now();
+  await run({ transport: t, recorder: rec });
+  const a = (await store.load()).endpoints["opencode-go/kimi-k3.1-pro"].attempts[0];
+  assert.equal(a.quota.window, "weekly");
+  assert.ok(a.quota.resetsAt >= before + 2 * 24 * 3_600_000 && a.quota.resetsAt <= Date.now() + 2 * 24 * 3_600_000);
 });
 
 test("the W3 buckets are closed-set codes that survive safeSummaryCode", () => {

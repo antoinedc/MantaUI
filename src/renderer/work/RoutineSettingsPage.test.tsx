@@ -122,15 +122,15 @@ describe("the page", () => {
     expect(del.nextElementSibling).toBeNull(); // the last thing on the page
   });
 
-  it("the top bar: ← Report, then Schedules / the routine / Settings; each leads where it says", async () => {
+  it("the top bar: ← Report, then Routines / the routine / Settings; each leads where it says", async () => {
     const m = await open();
     expect(q(".wm-back")!.textContent).toBe("Report");
     await press(q(".wm-back"));
     expect(m.onBack).toHaveBeenCalledTimes(1);
     const crumbs = q('[data-testid="wm-settings-crumbs"]')!;
-    expect(crumbs.textContent).toBe("Schedules/Daily ronda pulse/Settings");
+    expect(crumbs.textContent).toBe("Routines/Daily ronda pulse/Settings");
     expect(crumbs.querySelector("b")!.getAttribute("aria-current")).toBe("page");
-    await press(button("Schedules", crumbs)!);
+    await press(button("Routines", crumbs)!);
     await press(button("Daily ronda pulse", crumbs)!);
     expect([m.onOpenSchedules.mock.calls.length, m.onOpenSchedule.mock.calls.length]).toEqual([1, 1]);
   });
@@ -606,21 +606,21 @@ describe("states", () => {
     expect((q('input[role="switch"]') as HTMLInputElement).disabled).toBe(true);
     expect((button("Delete…") as HTMLButtonElement).disabled).toBe(true);
     expect(bar()).toBeNull();
-    await press(button("Move back to Schedules"));
+    await press(button("Move back to Routines"));
     expect(m.api.calls.routinesMoveBack).toEqual([["rondapuls"]]);
     expect(m.onChanged).toHaveBeenCalled();
   });
 
   it("…and where the box can't move it back there is no Move back, and the notice doesn't promise it", async () => {
     await open({ routine: { destination: { type: "session", sessionID: "ses_1", followupId: "f", enabledBeforeMove: true } }, absent: ["routinesMoveBack"] });
-    expect(button("Move back to Schedules")).toBeUndefined();
+    expect(button("Move back to Routines")).toBeUndefined();
     expect(q(".wm-notice")!.textContent).not.toContain("Move it back");
   });
 
   it("a failed move back is said and the page stays read-only", async () => {
     await open({ routine: { destination: { type: "session", sessionID: "ses_1", followupId: "f", enabledBeforeMove: true } }, api: { routinesMoveBack: () => Promise.reject(new Error("a run is going")) } });
-    await press(button("Move back to Schedules"));
-    expect(toasts().join(" ")).toMatch(/Couldn't move it back to Schedules — a run is going/);
+    await press(button("Move back to Routines"));
+    expect(toasts().join(" ")).toMatch(/Couldn't move it back to Routines — a run is going/);
     expect(q(".wm-notice")).toBeTruthy();
   });
 

@@ -6,7 +6,7 @@
 // These tests use the REAL store (the per-process sandbox state dir), through the same default deps the box runs with.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync, existsSync, rmSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, rmSync, statSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { statePath } from "../shared/paths.mjs";
@@ -146,7 +146,8 @@ test("a crash between the two renames of a full save leaves a live file that is 
   await setJobLabel("run1", "old label", {}, {});
   const staleLive = readFileSync(LIVE, "utf-8"); // the live file of save A
   const jobs = await loadJobs();
-  jobs.find((j) => j.id === "run1").jobProgress = { ...defaultJobProgress(), label: "saved by B" };
+  const i = jobs.findIndex((j) => j.id === "run1");
+  jobs[i] = { ...jobs[i], jobProgress: { ...defaultJobProgress(), label: "saved by B" } };
   await saveJobs(jobs); // save B: main (gen B) then live (gen B)
   writeFileSync(LIVE, staleLive); // the crash: B's main landed, B's live did not
   const seen = (await loadJobs()).find((j) => j.id === "run1");
@@ -167,6 +168,43 @@ test("an unreadable live file falls back to the main store and says so (never si
     assert.equal(jobs.find((j) => j.id === "run1").jobProgress.label, "", "the main store's copy");
   } finally {
     console.warn = orig;
+  }
+  assert.ok(warns.some((w) => /delegate-jobs\.json\.live/.test(w)), warns.join("|"));
+});
+
+test("a damaged live file is warned about by the shared snapshot readers too, and they fall back to the main store", async () => {
+  await seed();
+  await setJobLabel("run1", "x", {}, {});
+  writeFileSync(LIVE, '{"gen":"g","jobs":'); // torn (a different tear from the one above: a warning is said once per cause)
+  const warns = [];
+  const orig = console.warn;
+  console.warn = (...a) => warns.push(a.join(" "));
+  try {
+    for (const read of [loadJobsShared, loadJobsStrictShared]) {
+      const jobs = await read();
+      assert.equal(jobs.length, 6);
+      assert.equal(jobs.find((j) => j.id === "run1").jobProgress.label, "", "the main store's copy");
+    }
+  } finally {
+    console.warn = orig;
+  }
+  assert.equal(warns.filter((w) => /delegate-jobs\.json\.live/.test(w)).length, 1, `said once, not on every read: ${warns.join("|")}`);
+});
+
+test("a full save whose small live write fails after the main write landed warns instead of throwing", async () => {
+  await seed();
+  rmSync(LIVE, { force: true });
+  mkdirSync(LIVE); // the live file can't be replaced: a directory is in its way
+  const warns = [];
+  const orig = console.warn;
+  console.warn = (...a) => warns.push(a.join(" "));
+  try {
+    await saveJobs([running(1, { activity: "after" }), done(1)]); // must not throw: the main store holds everything
+    assert.deepEqual(mainDoc().jobs.map((j) => j.id), ["run1", "done1"], "the main write landed");
+    assert.equal((await loadJobs()).find((j) => j.id === "run1").activity, "after", "readers see the main store's copy");
+  } finally {
+    console.warn = orig;
+    rmSync(LIVE, { recursive: true, force: true });
   }
   assert.ok(warns.some((w) => /delegate-jobs\.json\.live/.test(w)), warns.join("|"));
 });

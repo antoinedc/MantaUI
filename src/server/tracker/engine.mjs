@@ -147,7 +147,7 @@ export function createTrackerEngine({
   limitOfJob = () => null, // (job) → `{ provider, label, resetsAt }` when a failed task ended on its provider's plan limit with a known reset time (providerLimits.mjs), else null
   limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
   formatTime = (ms) => formatResetTime(ms), // (ms) → "Mon 21 Dec 23:02" in the box's time zone
-  landed = null, // (project, versions[{commitSha, branch, directory}]) → are all of them in the project's default branch (squash merges included)
+  landed = null, // (project, versions[{commitSha, branch, directory}], pass {tips: Map} shared by one sweep) → are all of them in the project's default branch (squash merges included)
   onChange = () => {},
   log = noopLog,
   autoKick = true,
@@ -1487,8 +1487,9 @@ export function createTrackerEngine({
       const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(job.status === "failed" ? { error: oneLine(job.error || job.endReason || "", 160) } : {}), ...(relaunch ? { relaunch: true, retry: tries + 1, in: RETRY_DELAYS_MS[tries] } : {}), ...(limited && open() ? { limit: limited.provider, until: limited.resetsAt } : {}) });
       // A code version is a commit the work left that its checkout didn't have when it started (the same fact the request path records):
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
-      // makes the item's code version, so a parallel handler's commit never runs another label's rule.
-      const moved = job.endHead && (job.worktree ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
+      // makes the item's code version, so a parallel handler's commit never runs another label's rule. A task the user stopped delivered nothing:
+      // its commit stays on the job record, and no rule moves the item on.
+      const moved = job.status !== "stopped" && job.endHead && (job.worktree ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
       if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round });
       const stillOpen = open();
       if (stillOpen && limited) {
@@ -1705,7 +1706,7 @@ export function createTrackerEngine({
   /** Entries that parsed but didn't match the format are dropped one by one; this makes their number visible. */
   function reportBadEntries(kind, project, parsed) {
     if (!parsed.bad.length) return;
-    log.warn?.(`[tracker] the ${kind} batch for ${project}: ${parsed.bad.length} entries didn't match the format (items ${parsed.bad.map((n) => (Number.isInteger(n) ? `#${n}` : "none")).join(", ")})`);
+    log.warn?.(`[tracker] the ${kind} batch for ${project}: ${parsed.bad.length} entries didn't match the format (items ${parsed.bad.map((n) => (Number.isInteger(n) ? `#${n}` : "none")).join(", ")}): ${parsed.rules.map((r) => `${Number.isInteger(r.item) ? `#${r.item}` : "none"} ${r.rule}`).join("; ")}`);
   }
 
   /** The user's answers to questions about this item in the last `REASK_AFTER_ANSWER_MS`, newest first: `[{ at, reason, text, answer? | dismissed? }]` (the question each one answered, and what the user said when it was said in Needs you). */
@@ -1805,7 +1806,7 @@ export function createTrackerEngine({
   }
 
   async function applySortChoice(caller, item, c, labels, owners, seats) {
-    const kinds = ["priority", "mergeInto", "drop", "ask"].filter((k) => c[k] !== undefined);
+    const kinds = ["priority", "mergeInto", "drop", "close", "ask"].filter((k) => c[k] !== undefined);
     if (kinds.length !== 1) fail("INVALID", "one choice per item");
     const into = c.mergeInto !== undefined ? get("SELECT * FROM item WHERE project_slug=? AND number=?", item.project_slug, c.mergeInto) : null;
     if (c.mergeInto !== undefined && (!into || into.id === item.id || ["done", "dropped"].includes(into.state_category))) fail("INVALID", "unknown or closed merge target");
@@ -1835,6 +1836,8 @@ export function createTrackerEngine({
       await set(caller, { item: item.id, mergeInto: into.id }, { expectSeq: item.seq });
     } else if (c.drop !== undefined) {
       await set(caller, { item: item.id, state: "dropped", reason: c.drop.reason }, { expectSeq: item.seq });
+    } else if (c.close !== undefined) {
+      await set(caller, { item: item.id, state: "done", reason: c.close.reason }, { expectSeq: item.seq });
     } else if (askedAgain(item.id, c.ask)) {
       transact(() => {
         if (lastSeq(item.id) !== item.seq) throw staleError();
@@ -1946,12 +1949,13 @@ export function createTrackerEngine({
   async function shippedSweep() {
     if (typeof landed !== "function") return 0;
     let n = 0;
+    const pass = { tips: new Map() }; // the landed check reads each repository's default-branch tip once per pass, not once per item
     for (const i of shipCandidates().map(withSeq)) {
       const seen = new Map();
       for (const r of all("SELECT data FROM item_event WHERE item_id=? AND kind='code-version' ORDER BY seq", i.id)) { const v = parse(r.data); if (v.commitSha) seen.set(v.commitSha, { commitSha: v.commitSha, branch: v.branch ?? null, directory: v.directory ?? null }); }
       const versions = [...seen.values()];
       let ok = false;
-      try { ok = (await landed(i.project_slug, versions)) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); }
+      try { ok = (await landed(i.project_slug, versions, pass)) === true; } catch (e) { log.warn?.(`[tracker] couldn't check whether #${i.number} landed: ${e?.message ?? e}`); }
       if (!ok) continue;
       const done = transact(() => {
         // the answer is about the item as it was when asked: a label added, a drop, a hold or a comment since means it is not applied
@@ -2125,6 +2129,33 @@ export function createTrackerEngine({
     if (data.by === "sorter") return "Manta settled it";
     if (data.by === "manta") return `Manta already settled it${data.why ? `: ${oneLine(data.why, 120)}` : ""}`;
     return "It is no longer open";
+  }
+
+  /**
+   * "Run again" on a failed task (the user's own click, `work:run-again`): the launch row of the failed run goes back to waiting under new ids, with a fresh retry count, exactly as an automatic
+   * retry does it, and the dispatcher launches it (so a run exists a moment later and the failure no longer stands: the work feed's rule). Refused, with a sentence for the person, when:
+   * the item is closed or waits for their answer; a run of it is queued or running, or a launch of it waits or is claimed; its newest run didn't fail; or that run was not launched by the tracker
+   * (a task a conversation handed over has no launch row and no brief the box could start again from). `caller` is the user's.
+   */
+  function rerun(caller, input = {}) {
+    const row = find(caller, input.item, { input });
+    // an id names the item whatever project the caller says: a call that names another project than the item's is for no item at all
+    if (input.project != null && row.project_slug !== input.project) fail("NOT_FOUND", `No item ${input.item} in this project`, 404);
+    return transact(() => {
+      const i = itemRow(row.id);
+      if (isClosed(i)) fail("INVALID", `#${i.number} is closed, so it can't run again`);
+      if (i.held) fail("INVALID", `#${i.number} is waiting for your answer first`);
+      if (get("SELECT 1 AS x FROM item_run WHERE item_id=? AND status IN ('queued','running')", i.id) || get("SELECT 1 AS x FROM dispatch WHERE item_id=? AND state IN ('waiting','claimed','launched')", i.id)) {
+        fail("CONFLICT", `A run of #${i.number} is already queued or running`, 409);
+      }
+      const last = get("SELECT job_id, status FROM item_run WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", i.id);
+      if (!last || last.status !== "failed") fail("INVALID", `The last run of #${i.number} didn't fail, so there is nothing to run again`);
+      const d = get("SELECT * FROM dispatch WHERE job_id=? AND state='ended' AND handler<>'manta'", last.job_id);
+      if (!d || !wantedEpisode(d)) fail("INVALID", `#${i.number} wasn't started by the tracker, so the box can't start it again from here. Ask Manta in the project's conversation to run it again`);
+      run("UPDATE dispatch SET state='waiting', attempts=0, relaunched=0, next_at=?, claimed_at=NULL, job_id=?, session_id=?, message_id=?, completion_message_id=? WHERE id=?", now(), mint("job"), mint("ses"), mint("msg"), mint("msg"), d.id);
+      event(i.id, "work-retried", actorOf(caller), { label: labelRow(d.label_id).name, round: d.round, retry: 0, by: "you", jobId: last.job_id });
+      return { ok: true };
+    });
   }
 
   /** Asks Manta again about a round of a label only it handles: the round's launch row goes back to waiting under new ids (one row per round), or one is made when the round never had it. Returns the row's id. */
@@ -2807,7 +2838,7 @@ export function createTrackerEngine({
   };
 
   return {
-    file, read, suggest, comment, label, set, duty, workSeam,
+    file, read, suggest, comment, label, set, duty, rerun, workSeam,
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,

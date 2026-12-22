@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listPermissions, listQuestions, listQuestionForms, _setOcTransport, _resetSessionDirectoryCache, _resetGoneLocations } from "./opencode.mjs";
+import { listPermissions, listQuestions, listQuestionForms, _setOcTransport, _resetSessionDirectoryCache, _resetGoneLocations, moveSession } from "./opencode.mjs";
 import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
@@ -65,6 +65,33 @@ test("when the folder exists again (a resumed job's worktree) the session is rea
   );
   assert.equal(only(calls, "GET", "/api/session/ses_back/permission").length, 3, "1 (gone) + 2 (folder back: not remembered any more)");
   rmSync(join(dir, ".."), { recursive: true, force: true });
+});
+
+test("a session moved to a new folder is read for real again, though its old folder is still gone", async () => {
+  const dir = gone();
+  const calls = await withV2(
+    { "GET /api/session/ses_moved/permission": () => notFound(dir)(), "POST /api/session/ses_moved/move": null },
+    async () => {
+      assert.deepEqual(await listPermissions("ses_moved"), []);
+      assert.deepEqual(await listPermissions("ses_moved"), []); // answered from memory: the old folder is gone
+      await moveSession("ses_moved", tmpdir());
+      await listPermissions("ses_moved"); // a real read: the session lives somewhere else now
+    },
+  );
+  assert.equal(only(calls, "GET", "/api/session/ses_moved/permission").length, 2, "1 (gone) + 1 (after the move)");
+});
+
+test("a refused move changes nothing: the session is still remembered as gone", async () => {
+  const dir = gone();
+  const calls = await withV2(
+    { "GET /api/session/ses_nomove/permission": () => notFound(dir)(), "POST /api/session/ses_nomove/move": () => new Response("refused", { status: 400 }) },
+    async () => {
+      await listPermissions("ses_nomove");
+      await assert.rejects(moveSession("ses_nomove", tmpdir()), (e) => e.status === 400);
+      await listPermissions("ses_nomove");
+    },
+  );
+  assert.equal(only(calls, "GET", "/api/session/ses_nomove/permission").length, 1);
 });
 
 test("other failures are not remembered: a 404 that is not LocationNotFound, a 500, a different session", async () => {

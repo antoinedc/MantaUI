@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import * as fsp from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { createFilePath } from "./filePath.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 
 export const FS_RESOLVE_MAX = 200;
 export const FS_LIST_MAX = 2000;
@@ -31,7 +32,7 @@ export function defaultRunGit(args, { input, timeout, maxBuffer }) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       "git",
-      args,
+      hardenGitArgs(args),
       {
         timeout,
         maxBuffer,

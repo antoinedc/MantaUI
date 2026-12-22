@@ -5,6 +5,7 @@
 import type { DelegateJob, OpencodeMessage, OpencodePart } from "../../shared/types";
 import type { ActivityRow, ArtifactRow, WorkItem } from "../../shared/workTypes";
 import { demoActiveSessionId, demoState } from "./demoFixture.js";
+import { DEMO_INLINE_IDS, WM_INLINE, WM_INLINE_STRESS, WM_INLINE_WIDE } from "./demoWork.js";
 
 // Dec 18 2026, local: the mockup's "today". The clock stamps on the step rows are local time.
 const at = (h: number, m: number): number => new Date(2026, 11, 18, h, m).getTime();
@@ -67,6 +68,48 @@ export function workChatTranscript(): OpencodeMessage[] {
     user("wc_u4", "also mac is now up", at(9, 51)),
     // the reply that delivers the notes: the artifact below was made while it was running (work/artifactMatch.ts)
     reply("wc_a4", [text("wc_a4", "Thanks. The iOS build ran on it at 09:54 and passed. The tester notes for this build are ready.")], at(9, 58) - 3_000),
+    ...inlineSnippets(),
+  ];
+}
+
+/** `?wminline=<address>`: two inline HTML snippets at the end of the conversation, as the live `widget_show` tool leaves them in a transcript (the box finds them there: `canonicalWidgetEntries`). */
+function inlineSnippets(): OpencodeMessage[] {
+  if (!WM_INLINE) return [];
+  const call = (mid: string, id: string, title: string, width: number, height: number, t: number): OpencodePart =>
+    tool(mid, "widget_show", { html: "<html></html>", title, width, height }, t, `Widget registered at ${WM_INLINE}/widgets/${id}.`);
+  if (WM_INLINE_WIDE) {
+    return [
+      user("wc_u5", "how are the four invoice numbers doing?", at(10, 4)),
+      reply("wc_a5", [call("wc_a5", DEMO_INLINE_IDS.wide, "Four invoice numbers", 1000, 240, at(10, 5))], at(10, 5)),
+    ];
+  }
+  if (WM_INLINE_STRESS) {
+    return [
+      user("wc_u5", "show me the three odd ones", at(10, 4)),
+      reply(
+        "wc_a5",
+        [
+          call("wc_a5", DEMO_INLINE_IDS.vh, "Viewport-tall body", 520, 120, at(10, 5)),
+          call("wc_a5", DEMO_INLINE_IDS.vhChild, "Viewport-tall box", 520, 120, at(10, 5) + 1000),
+          call("wc_a5", DEMO_INLINE_IDS.churn, "Never stops changing", 520, 120, at(10, 5) + 2000),
+          call("wc_a5", DEMO_INLINE_IDS.grow, "Grows by CSS", 520, 120, at(10, 5) + 3000),
+        ],
+        at(10, 5),
+      ),
+    ];
+  }
+  return [
+    user("wc_u5", "how did invoice volume move this month? and show me the long list of weekly numbers", at(10, 4)),
+    reply(
+      "wc_a5",
+      [
+        text("wc_a5", "Invoices are up 46 % since early November; last week was the best yet (71)."),
+        call("wc_a5", DEMO_INLINE_IDS.chart, "Invoices per week", 520, 200, at(10, 5)),
+        text("wc_a5", "And the whole list, which is long:"),
+        call("wc_a5", DEMO_INLINE_IDS.tall, "Weekly numbers", 520, 200, at(10, 6)),
+      ],
+      at(10, 5),
+    ),
   ];
 }
 

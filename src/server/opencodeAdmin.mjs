@@ -183,6 +183,12 @@ async function evictStaleLocations({ fetchFn, timeoutMs, dirExists, named }) {
   return evicted;
 }
 
+// While set, restartOpencode() refuses with this sentence (the history-file rebuild keeps opencode stopped on purpose).
+let restartHold = null;
+export function holdOpencodeRestarts(message) {
+  restartHold = typeof message === "string" && message ? message : null;
+}
+
 /**
  * Restart the box's opencode service via `systemctl --user restart
  * opencode-serve`. Fixed argv array passed to execFile — never a shell
@@ -195,6 +201,8 @@ async function evictStaleLocations({ fetchFn, timeoutMs, dirExists, named }) {
  * @returns {Promise<{ ok: true } | { ok: false, error: string }>}
  */
 export async function restartOpencode(exec = execFileAsync) {
+  // A restart while the history file is being rebuilt would put opencode back on the file being copied (historyShrink.mjs).
+  if (restartHold) return { ok: false, error: restartHold };
   try {
     await exec("systemctl", ["--user", "restart", "opencode-serve"]);
     // Open the grace window now: a catalogue read can land before the event-stream reconnect does.

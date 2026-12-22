@@ -10,6 +10,7 @@
 
 import { endpointStateLabel, providerStateLabel } from "../shared/providerHealthLabel.mjs";
 import { formatTokenCount } from "../shared/formatTokens.mjs";
+import { formatWait } from "../shared/formatDuration.mjs";
 
 /** The sentence for a class-1 `accounts:*` error code — never the raw code. */
 export function accountsErrorMessage(code) {
@@ -73,9 +74,41 @@ export function resignFailureMessage({ error, timedOut, expectedEmail, gotEmail,
   return accountsErrorMessage(error);
 }
 
-/** The retry-cooldown minutes for a rate-limited entry; always ≥1, null when none. */
-export function formatRetryMinutes(retryInMs) {
-  return typeof retryInMs === "number" && retryInMs > 0 ? Math.max(1, Math.ceil(retryInMs / 60_000)) : null;
+/**
+ * The label of the window a plan hold (#98) is waiting on: "Weekly", "Monthly",
+ * "5-hour", "12-hour"; "Plan" when the refusal didn't name one (or named one we
+ * have no word for).
+ */
+export function quotaWindowLabel(window) {
+  if (typeof window !== "string") return "Plan";
+  const w = window.trim().toLowerCase().replace(/-/g, " ");
+  if (w === "weekly") return "Weekly";
+  if (w === "monthly") return "Monthly";
+  const hours = /^(\d+) hours?$/.exec(w);
+  return hours ? `${hours[1]}-hour` : "Plan";
+}
+
+/**
+ * What the Accounts row and the needs-attention notification say while a plan is
+ * held until its stated reset (#98): "Weekly limit used up · resets in 2d14h".
+ * Relative time on purpose — it is worded on the box, which doesn't know the
+ * viewer's time zone.
+ */
+export function planHoldText(window, resetInMs) {
+  const wait = formatWait(resetInMs) ?? "1m";
+  return `${quotaWindowLabel(window)} limit used up · resets in ${wait}`;
+}
+
+/**
+ * The needs-attention notification body for a `provider-health.needs-attention`
+ * payload `{providerID, state, hold?}`: "<provider>: <the Accounts row's words>"
+ * (BET-1270 6d — the row and the push never disagree). Null when there is nothing
+ * to say (an ok / unknown state, or no provider).
+ */
+export function providerAttentionMessage({ providerID, state, hold } = {}) {
+  if (!providerID) return null;
+  const text = state === "rate-limited" && hold ? planHoldText(hold.window, hold.resetInMs) : providerStateLabel(state);
+  return text ? `${providerID}: ${text}` : null;
 }
 
 /** "just now" / "5m ago" / "3h ago" / "6d ago"; null for a missing time. */
@@ -107,8 +140,8 @@ export const ENDPOINT_STATE_BADNESS = Object.freeze({
 export function formatEndpointStateLine(detail, nowMs) {
   if (!detail || typeof detail.state !== "string") return "";
   const parts = [endpointStateLabel(detail.state) ?? detail.state];
-  const retryMin = formatRetryMinutes(detail.retryInMs);
-  if (retryMin != null) parts.push(`retry in ${retryMin}m`);
+  const retryWait = formatWait(detail.retryInMs);
+  if (retryWait != null) parts.push(`retry in ${retryWait}`);
   const status = detail.reason?.httpStatus;
   const errorName = detail.reason?.errorName;
   if (typeof status === "number" && Number.isFinite(status)) parts.push(`HTTP ${status}`);

@@ -1,6 +1,6 @@
 // A Ready-for-you row's words and its one action (UI build plan row 8; round 7 §3, mockup `.arow`). Pure except `perform`, which is the action itself and calls the box.
 
-import type { ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactResearch, ArtifactRow } from "../../shared/workTypes";
 import { formatBytes } from "../../shared/formatBytes.mjs";
 import { saveToDownloads } from "../downloadFeedback";
 import { nowMs } from "../clock";
@@ -27,6 +27,15 @@ export function artifactSub(row: Pick<ArtifactRow, "agent" | "agentName" | "crea
   return [who && model ? `${who} with ${model}` : who, whenText(row.createdAt, now)].filter(Boolean).join(" ");
 }
 
+/**
+ * What a row leads with, and its quieter second line. A routine's report (one that names its run: its title and Read both open that run's page) leads with the routine's name (the run's own date and time are in the row's meta line) and keeps the report's title as the
+ * second line; every other row leads with its title and has none. A routine report row the box gave no name for (an older box, a routine it no longer has) leads with the report's title, as before.
+ */
+export function rowWords(row: Pick<ArtifactRow, "source" | "title" | "routineName" | "runId" | "routineId">): { lead: string; sub: string | null } {
+  if (routineReportOf(row) && row.routineName && row.routineName !== row.title) return { lead: row.routineName, sub: row.title };
+  return { lead: row.title, sub: null };
+}
+
 const NOUN: Record<ArtifactRow["kind"], string> = { text: "The text", link: "This link", file: "This file", report: "The report", page: "The page" };
 
 /** A link or a file whose time is up: the sentence that says so, the same one its action would fail with. null for everything else (a text or report has no expiry). */
@@ -45,7 +54,7 @@ export function availabilityNote(kind: ArtifactRow["kind"], availability: "avail
 export const sizeText = (size: number | undefined): string => (size ? formatBytes(size) : "");
 
 /** What a finished action leaves: a line under the row (Copy), the text of a report to read, or a routine's report page that is open now (its run's page: the person is already there). */
-export type Performed = { note: string } | { read: { title: string; body: string } } | { opened: RoutineReportRef };
+export type Performed = { note: string } | { read: { title: string; body: string; research?: ArtifactResearch } } | { opened: RoutineReportRef };
 
 const sentence = (e: unknown) => errText(e).replace(/[.\s]+$/, "");
 
@@ -95,7 +104,7 @@ export async function perform(row: ArtifactRow): Promise<Performed> {
       }
       const got = await api.artifactsGet({ id: row.id, markSeen: true });
       if (got.availability !== "available" || typeof got.body !== "string") throw new Error("The report isn’t there any more.");
-      return { read: { title: got.row.title, body: got.body } };
+      return { read: { title: got.row.title, body: got.body, ...(got.research ? { research: got.research } : {}) } };
     }
   }
 }

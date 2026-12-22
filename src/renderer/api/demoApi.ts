@@ -36,7 +36,6 @@
 import type { Api } from "../../shared/api.js";
 import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, ServerUpdateCheck, WorktreeInfo, DirListing } from "../../shared/types.js";
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
-import { demoArtifactsList } from "./demoArtifacts.js";
 import { WM_STATE, demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
@@ -475,8 +474,15 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
   return [];
 };
 
+// `&wmload=hang|fail` (with `&wmagents`): the lead's and Dev's transcript never arrives ("Connecting to session…") or is refused ("Couldn't load session"), so the window-chrome check
+// (`scripts/visual/wm-chrome-electron.cjs`) can see the two views a conversation has before it has a transcript.
+const WM_LOAD = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("wmload") : null;
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  WM_SESSIONS && demoSessionMessages(sessionId)
+  WM_LOAD && WM_AGENT_CHAT && AGENT_CHAT_SESSIONS.has(sessionId)
+    ? WM_LOAD === "fail"
+      ? Promise.reject(new Error("demo: the transcript was refused"))
+      : new Promise<never>(() => {})
+    : WM_SESSIONS && demoSessionMessages(sessionId)
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(demoSessionMessages(sessionId)!))
     : IS_WORKCHAT
     ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(workChatTranscript()))
@@ -571,13 +577,10 @@ const launchersList = (): Promise<AvailableLauncher[]> =>
 // panel's Links tab renders live/soon/expired state pills in the demo capture.
 const servePageList = (): Promise<ServedPageMeta[]> => Promise.resolve(demoState.pages);
 
-// Outbox mailbox listing for the artifacts panel's Files tab — empty in demo
+// Outbox mailbox listing — empty in demo
 // captures (the demo has no ~/.manta-outbox), so the Proxy fallback would also
 // have resolved a no-op; keep it explicit for parity with servePageList.
 const outboxList = (): Promise<OutboxFile[]> => Promise.resolve([]);
-
-const artifactsList = ({ sessionId }: { sessionId: string }) =>
-  Promise.resolve(demoArtifactsList(DEMO_STATE, sessionId, demoState));
 
 // Folder picker listing (BET-562). Without these the Proxy fallback resolves
 // null and the picker's folder list renders a raw "Cannot read properties of
@@ -620,8 +623,10 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 // raises the blocking banner over the screen under review. The explorer rows are captured without it.
 const EXPLORER_DEMO_VERSION = "1.0.0";
 // The update rows (window chrome) are captured over a window that has no wire-contract card of its own: those three states run on an aligned 1.0.0 pair, and "version-skew" raises minClient above it.
-// `&wmtools` is the box's CLI tools having updates (Claude Code and Codex): "2 updates available · Claude Code, Codex" with "Update all", over any state.
+// `&wmtools` is a box tool having an update (Claude Code, whose background update keeps failing): "Claude Code has an update available" with "Update", over any state.
 const WM_TOOLS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmtools");
+// `&wmctx` gives every conversation a context reading (10 % of a 90 000-token window), so the meter is drawn in the header or the project's one bar (scripts/visual/wm-chrome-electron.cjs). Without it the demo has none.
+const WM_CTX = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmctx");
 const IS_UPDATE_ROW = DEMO_STATE === "update-available" || DEMO_STATE === "update-failed" || DEMO_STATE === "version-skew" || WM_TOOLS;
 const ALIGNED_DEMO_VERSION = IS_EXPLORER || IS_UPDATE_ROW;
 const getClientVersion = (): Promise<{ version: string }> =>
@@ -687,12 +692,12 @@ const onAutoUpdateError = (cb: (info: { message: string; raw: string }) => void)
 
 // A newer box release, served by the "update-available" state only (the update row and, once the person confirms, its in-progress row). Every other state keeps the Proxy fallback (null:
 // "couldn't check", which is no update).
-const demoCli = (id: "claude" | "codex", label: string, current: string, latest: string) =>
+const demoCli = (id: "claude", label: string, current: string, latest: string) =>
   ({ id, label, current, latest, available: true, ok: true, manual: false, disruption: "none" as const });
 const serverUpdateCheck = (): Promise<ServerUpdateCheck> =>
   Promise.resolve(
     WM_TOOLS
-      ? { available: false, ok: true, targets: [demoCli("claude", "Claude Code", "2.1.0", "2.1.4"), demoCli("codex", "Codex", "0.50.0", "0.52.1")] }
+      ? { available: false, ok: true, targets: [demoCli("claude", "Claude Code", "2.1.0", "2.1.4")] }
       : { available: true, version: "1.0.1", ok: true },
   );
 const serverUpdateApply = (): Promise<{ ok: boolean }> => Promise.resolve({ ok: true });
@@ -744,7 +749,7 @@ export const explicitMethods = {
   onStatusEvent,
   opencodeMessages,
   opencodeMessage,
-  opencodeContext: () => Promise.resolve(null),
+  opencodeContext: () => Promise.resolve(WM_CTX ? { freshInput: 9000, cacheRead: 0, cacheWrite: 0, totalInput: 9000, pct: 10, hasLimit: true, segments: [{ kind: "fresh" as const, pct: 10 }], limit: 90000, model: null, basis: null } : null),
   opencodeCache: () => Promise.resolve(null),
   opencodePermissions,
   opencodeQuestions,
@@ -760,7 +765,6 @@ export const explicitMethods = {
   launchersSetFlag: () => Promise.reject(new Error("Not available in the demo.")),
   servePageList,
   outboxList,
-  artifactsList,
   fsListDirs,
   fsResolvePaths,
   fsList,

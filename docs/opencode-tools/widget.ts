@@ -49,26 +49,29 @@ async function call(method: string, path: string, body?: unknown): Promise<any> 
 
 export const widget_show = tool({
   description: [
-    "Store and display an inline widget in the chat. You author a FULL, ",
+    "Show a small piece of HTML inline in the chat: a chart, a table, a quick mockup. You author a FULL, ",
     "self-contained standalone HTML document (a single <html> document with ",
     "everything it needs inline — CSS, JS, chart libraries all embedded, ",
-    "because the widget has NO network access and cannot fetch anything). ",
-    "YOU ARE DESIGNING A FIXED-SIZE SURFACE — a card, not a web page. The ",
-    "box you declare is a HARD CONSTRAINT: the host reserves exactly those ",
-    "pixels and NEVER measures your HTML or resizes to fit it. Content taller ",
-    "than the box is clipped or scrolls inside it; content shorter leaves dead ",
-    "space. Decide the box first, then design to fit it: give the document ",
-    "html,body{height:100%;overflow:hidden} and a flex column with exactly one ",
-    "region at flex:1 1 auto to absorb slack. The content height must be a ",
-    "SINGLE number — it must not change with state (reserve space with ",
-    "visibility:hidden, never display:none) nor with width (chrome must be ",
-    "nowrap with ellipsis or horizontal scroll, never wrapping). If the height ",
-    "varies, no declared box can be correct. The widget runs sandboxed in an ",
-    "opaque origin with no network (connect-src 'none') and no same-origin, so ",
-    "it can never read the user's box token or exfiltrate data — keep all ",
-    "rendering logic inside the authored HTML. A widget_show call returns ",
-    "promptly; the widget is stored on the box (default 24h TTL, or ",
-    "ttlHours:0 for no expiry).",
+    "because it has NO network access and cannot fetch anything: bake the data in). ",
+    "The card grows to fit your content's height (height is only a STARTING size, so the chat ",
+    "does not jump while it loads). Design the page to size itself (natural height, ",
+    "no html,body{height:100%} tricks, no inner scrollbar). ",
+    "Pick width from the content: one small chart or short list ≈520; several charts, ",
+    "before/after, comparison or many-column table 900-1100, side by side, fitting ~300 px ",
+    "without Show all; long text stays narrow enough to read. The real width is unknown ",
+    "(narrow window, side panel, phone), so adapt, e.g. ",
+    "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); no ",
+    "fixed px columns or page sideways scroll. Most important first. ",
+    "In the chat it is shown up to about 300 px tall; taller content is folded behind ",
+    "Show all, which expands it in place, and the person can open it large with the ",
+    "expand button. It stays with the conversation as long as the conversation exists ",
+    "(pass ttlHours only for a shorter life). It runs sandboxed in an opaque origin with ",
+    "no network (connect-src 'none') and no same-origin, so it can never read the user's ",
+    "box token or exfiltrate data. Links in it open in the browser on a click. ",
+    "Use widget_show for a quick visual that belongs in the answer; for something the ",
+    "person should keep, review or share (a mockup, a report with a chart), use the deliver ",
+    "tool with kind page. A routine that wants a chart in its report delivers it as a page ",
+    "during the run. widget_show returns promptly.",
   ].join(" "),
   args: {
     html: z
@@ -87,7 +90,7 @@ export const widget_show = tool({
       .positive()
       .optional()
       .describe(
-        "Width in px of the reserved box. A HARD constraint, not a hint — the host reserves exactly this and never measures your HTML.",
+        "Preferred card width in px in the chat (never wider than the chat column; default 520). Pass height too.",
       ),
     height: z
       .number()
@@ -95,20 +98,20 @@ export const widget_show = tool({
       .positive()
       .optional()
       .describe(
-        "Height in px of the reserved box. A HARD constraint, not a hint: content taller than this is clipped or scrolls, content shorter leaves dead space. Measure the document's real height rather than estimating it.",
+        "Starting height in px, so the chat does not jump while the snippet loads. Only a starting size: the card takes the content's own height (folded past about 300 px).",
       ),
     aspectRatio: z
       .number()
       .positive()
       .optional()
       .describe(
-        "Aspect ratio (width/height) for when exact px are unknown. Same hard-constraint semantics as width/height — the host never measures your HTML.",
+        "Starting aspect ratio (width/height) for when exact px are unknown. Only a starting size, like width/height.",
       ),
     ttlHours: z
       .number()
       .optional()
       .describe(
-        "Hours until the widget expires (default 24). Set to 0 to disable expiry.",
+        "Hours until the snippet expires. Leave it out: a snippet is kept as long as its conversation exists. 0 also means no expiry.",
       ),
   },
   async execute(args, context) {

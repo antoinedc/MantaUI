@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitAddWorktree } from "./local.mjs";
 import { describeBase, resolveJobBase, serialised } from "./jobBase.mjs";
-import { gitRun } from "./gitExec.mjs";
+import { createGitRunner, gitRun } from "./gitExec.mjs";
 
 const ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", encoding: "utf8", env: ENV }).trim();
@@ -79,6 +79,88 @@ test("a repository whose default branch is develop: the job branches from origin
     const out = await gitAddWorktree({ cwd: w.repo, name: "job-dev", fromRemote: true });
     assert.equal(git(w.repo, "rev-parse", out.branch), tip);
     assert.equal(out.base.ref, "origin/develop");
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("local default branch ahead of the remote (unpushed commits): the job starts at the local branch and the note counts the commits", async () => {
+  const w = await world();
+  try {
+    await commit(w.repo, "l1.txt", "1", "local one");
+    const localTip = await commit(w.repo, "l2.txt", "2", "local two");
+    const out = await gitAddWorktree({ cwd: w.repo, name: "job-ahead", fromRemote: true });
+    assert.equal(git(w.repo, "rev-parse", out.branch), localTip, "starts at the local main, so the unpushed commits are in the job");
+    assert.equal(out.base.source, "local-ahead");
+    assert.equal(out.base.ref, "local main");
+    assert.equal(out.base.sha, localTip);
+    assert.equal(out.base.note, "local main is 2 commits ahead of origin/main (not pushed); starting there");
+    assert.equal(describeBase(out.base), `Based on local main @ ${localTip.slice(0, 8)}. Note: local main is 2 commits ahead of origin/main (not pushed); starting there.`);
+    assert.equal(git(w.repo, "rev-parse", "main"), localTip, "the local main branch was not moved");
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("local default branch ahead, even when the checkout sits on another branch: the local default branch is what counts, never HEAD", async () => {
+  const w = await world();
+  try {
+    await commit(w.repo, "l1.txt", "1", "local one");
+    const localTip = git(w.repo, "rev-parse", "main");
+    git(w.repo, "checkout", "-b", "old-feature");
+    await commit(w.repo, "feature.txt", "f", "feature work");
+    const out = await gitAddWorktree({ cwd: w.repo, name: "job-ahead2", fromRemote: true });
+    assert.equal(git(w.repo, "rev-parse", out.branch), localTip);
+    assert.equal(out.base.note, "local main is 1 commit ahead of origin/main (not pushed); starting there");
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("a develop-default repository whose local develop is ahead starts at local develop", async () => {
+  const w = await world({ defaultBranch: "develop" });
+  try {
+    const localTip = await commit(w.repo, "l1.txt", "1", "local one");
+    const out = await gitAddWorktree({ cwd: w.repo, name: "job-dev-ahead", fromRemote: true });
+    assert.equal(git(w.repo, "rev-parse", out.branch), localTip);
+    assert.equal(out.base.ref, "local develop");
+    assert.match(out.base.note, /^local develop is 1 commit ahead of origin\/develop/);
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("local and remote default branches diverged: the job starts at the remote and the note says which local commits are left out", async () => {
+  const w = await world();
+  try {
+    await commit(w.repo, "l1.txt", "1", "local one");
+    await commit(w.repo, "l2.txt", "2", "local two");
+    const tip = await commit(w.other, "b.txt", "b", "remote moved");
+    git(w.other, "push", "origin", "main");
+    const out = await gitAddWorktree({ cwd: w.repo, name: "job-diverged", fromRemote: true });
+    assert.equal(git(w.repo, "rev-parse", out.branch), tip);
+    assert.equal(out.base.source, "remote-default");
+    assert.equal(out.base.ref, "origin/main");
+    assert.equal(out.base.note, "local main has 2 commits not on origin/main; they are not in this job's branch");
+    assert.equal(describeBase(out.base), `Based on origin/main @ ${tip.slice(0, 8)}. Note: local main has 2 commits not on origin/main; they are not in this job's branch.`);
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("local default branch behind or equal to the remote, or absent: no note, the remote start", async () => {
+  const w = await world();
+  try {
+    const tip = await commit(w.other, "b.txt", "b", "remote moved");
+    git(w.other, "push", "origin", "main");
+    const behind = await gitAddWorktree({ cwd: w.repo, name: "job-behind", fromRemote: true });
+    assert.equal(git(w.repo, "rev-parse", behind.branch), tip);
+    assert.equal(behind.base.note, undefined);
+    git(w.repo, "checkout", "-b", "elsewhere");
+    git(w.repo, "branch", "-D", "main");
+    const absent = await gitAddWorktree({ cwd: w.repo, name: "job-nolocal", fromRemote: true });
+    assert.equal(git(w.repo, "rev-parse", absent.branch), tip);
+    assert.deepEqual({ source: absent.base.source, note: absent.base.note }, { source: "remote-default", note: undefined });
   } finally {
     await w.cleanup();
   }
@@ -175,15 +257,87 @@ test("a fetch that hits a ref lock is retried once; a second failure is reported
     if (sub === "rev-parse") return { stdout: "1111111111111111111111111111111111111111\n" };
     throw new Error(`unexpected ${args.join(" ")}`);
   };
-  const ok = await resolveJobBase({ repoRoot: "/r", git: make(1) });
+  const ok = await resolveJobBase({ repoRoot: "/r", git: make(1), singleFlightMs: 0 });
   assert.equal(ok.source, "remote-default");
   assert.equal(calls.filter((a) => a.includes("fetch")).length, 2);
 
   calls.length = 0;
-  const bad = await resolveJobBase({ repoRoot: "/r", git: make(5) });
+  const bad = await resolveJobBase({ repoRoot: "/r", git: make(5), singleFlightMs: 0 });
   assert.equal(bad.source, "cached-remote");
   assert.match(bad.note, /cannot lock ref/);
   assert.equal(calls.filter((a) => a.includes("fetch")).length, 2, "one retry only");
+});
+
+// A remote that can't be reached: every fetch / ls-remote takes a while and then fails. Records every call (args and options).
+function deadRemoteGit({ symref }) {
+  const calls = [];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const git = async (args, opts) => {
+    calls.push({ args, opts });
+    const sub = args.find((a, i) => i > 1 && !a.startsWith("-"));
+    if (sub === "remote") return { stdout: "origin\n" };
+    if (sub === "symbolic-ref") {
+      if (symref) return { stdout: "refs/remotes/origin/main\n" };
+      throw new Error("git exited 1: ");
+    }
+    if (sub === "fetch" || sub === "ls-remote") {
+      await sleep(25);
+      throw new Error(`git ${sub} timed out after 30s`);
+    }
+    if (sub === "rev-parse") return { stdout: "3333333333333333333333333333333333333333\n" };
+    throw new Error(`unexpected ${args.join(" ")}`);
+  };
+  const count = (sub) => calls.filter((c) => c.args.includes(sub)).length;
+  return { git, calls, count };
+}
+
+test("a burst of launches on a repository whose remote is dead makes one fetch attempt; all get the cached-remote result", async () => {
+  const f = deadRemoteGit({ symref: true });
+  const out = await Promise.all(Array.from({ length: 10 }, () => resolveJobBase({ repoRoot: "/dead1", git: f.git })));
+  assert.equal(f.count("fetch"), 1, "one fetch for ten launches");
+  for (const o of out) {
+    assert.equal(o.source, "cached-remote");
+    assert.match(o.note, /fetching origin\/main failed \(git fetch timed out after 30s\)/);
+  }
+});
+
+test("with no local origin/HEAD the ls-remote probe is shared too: one probe for a burst", async () => {
+  const f = deadRemoteGit({ symref: false });
+  const out = await Promise.all(Array.from({ length: 10 }, () => resolveJobBase({ repoRoot: "/dead2", git: f.git })));
+  assert.equal(f.count("ls-remote"), 1, "one ls-remote for ten launches");
+  for (const o of out) assert.match(o.note, /couldn't read origin's default branch \(git ls-remote timed out after 30s\)/);
+});
+
+test("a launch that arrives just after a fetch finished reuses it; one that arrives after the window fetches again", async () => {
+  const f = deadRemoteGit({ symref: true });
+  await resolveJobBase({ repoRoot: "/dead3", git: f.git, singleFlightMs: 60 });
+  await resolveJobBase({ repoRoot: "/dead3", git: f.git, singleFlightMs: 60 });
+  assert.equal(f.count("fetch"), 1, "inside the window: shared");
+  await new Promise((r) => setTimeout(r, 90));
+  await resolveJobBase({ repoRoot: "/dead3", git: f.git, singleFlightMs: 60 });
+  assert.equal(f.count("fetch"), 2, "after the window: a fresh fetch");
+  await resolveJobBase({ repoRoot: "/dead4", git: f.git, singleFlightMs: 60 });
+  assert.equal(f.count("fetch"), 3, "another repository is never shared");
+});
+
+test("fetch and ls-remote never wait for a credential prompt (GIT_TERMINAL_PROMPT=0)", async () => {
+  const f = deadRemoteGit({ symref: false });
+  await resolveJobBase({ repoRoot: "/dead5", git: f.git });
+  const g = deadRemoteGit({ symref: true });
+  await resolveJobBase({ repoRoot: "/dead6", git: g.git });
+  const probes = [...f.calls, ...g.calls].filter((c) => c.args.includes("fetch") || c.args.includes("ls-remote"));
+  assert.equal(probes.length, 2);
+  for (const c of probes) assert.equal(c.opts?.env?.GIT_TERMINAL_PROMPT, "0", `git ${c.args.join(" ")}`);
+});
+
+test("the box's git runner passes a per-call env to git on top of its own", async () => {
+  let seen;
+  const run = createGitRunner({ execFileImpl: (cmd, args, opts, cb) => { seen = opts; cb(null, "", ""); } });
+  await run(["status"], { env: { GIT_TERMINAL_PROMPT: "0" } });
+  assert.equal(seen.env.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(seen.env.PATH, process.env.PATH, "the inherited environment is kept");
+  await run(["status"]);
+  assert.equal(seen.env.GIT_TERMINAL_PROMPT, process.env.GIT_TERMINAL_PROMPT, "without the option the env is unchanged");
 });
 
 // A fake git whose reads and writes take time, so two launches that are not serialised interleave: both read the branch list before either adds.

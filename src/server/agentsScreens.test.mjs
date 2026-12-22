@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentsEngine, pruneChangeRecords, fleetRecap, refreshDay, AgentError, CHANGE_KEEP_MS, CHANGE_MAX, AGENT_CHANGE_OFF, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { baseEngineDeps } from "./fixtures/agentEngineDeps.mjs";
+import { researchBlock } from "./work/researchLink.mjs";
 
 const REAL_TEMPLATES = fileURLToPath(new URL("./agentTemplates", import.meta.url));
 const DAY = 24 * 60 * 60 * 1000;
@@ -50,6 +51,8 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
     used: {},
     branches: {}, // branch → "landed" | "unknown" (anything else: unmerged)
     branchCalls: [],
+    tips: {}, // branch → the string its tips read as (anything else: git can't say)
+    tipCalls: [],
     scan: (text) => !text.includes("hunter2secret"),
   };
   const config = { cfg: { agent: {} }, edits: [], reloads: 0 };
@@ -61,6 +64,7 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
         if (w.branchGate) await w.branchGate;
         return w.branchState ? w.branchState(i) : (w.branches[i.branch] ?? "unmerged");
       },
+      branchTips: async (i) => (w.tipCalls.push(i), w.tips[i.branch] ?? null),
       oc: { listMessages: async () => [], readSession: async () => ({ state: "found", session: { id: "ses", directory: "/repo/site" } }) },
       delegate: {
         startJob: async (i) => (w.startJobs.push(i), w.startResult),
@@ -124,6 +128,14 @@ async function fixture({ extra = {}, level = "auto", templates = ["dev", "manta"
     cleanup: () => rm(base, { recursive: true, force: true }),
   };
 }
+
+/** Agent files in the fixture's agents folder: `[[slug, name], …]`. */
+const addAgents = async (f, agents) => {
+  for (const [slug, name] of agents) {
+    await mkdir(join(f.root, slug));
+    await writeFile(join(f.root, slug, "agent.md"), `---\nname: ${name}\ndescription: d.\nisolation: none\n---\n${name}.\n`);
+  }
+};
 
 let n = 0;
 const change = (over = {}) => ({
@@ -948,6 +960,29 @@ test("branch verdicts: unmerged is asked again only after minutes (and the old a
   }
 });
 
+test("branch verdicts: an unmerged branch whose tips have not moved costs one git call per recheck; a moved tip runs the full check", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    f.w.jobs = [job({ id: "m", filesChanged: 2, branch: "b/m", ...endedAt(0) })];
+    f.w.tips = { "b/m": "tips-1" };
+    const settle = async (at) => { f.w.clock = T0 + at; const v = await inProject(f); await f.engine.branchChecksIdle(); return v; };
+    await settle(0);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 1], "the first answer is a full check");
+    assert.deepEqual(await settle(6 * 60_000), { m: "no" });
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 2], "five minutes on, same tips: the tips are read, the full check is not run");
+    await settle(7 * 60_000);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [1, 2], "the recheck clock restarted at the tip read");
+    f.w.tips = { "b/m": "tips-2" }; // a commit on the branch, or a new tip of the default branch
+    f.w.branches = { "b/m": "landed" };
+    await settle(12 * 60_000);
+    assert.deepEqual([f.w.branchCalls.length, f.w.tipCalls.length], [2, 3], "a moved tip: the full check runs");
+    assert.deepEqual(await inProject(f), { m: "yes" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("branch verdicts: at most two git checks run at a time, however many branches a page asks about", async () => {
   const f = await fixture();
   try {
@@ -1314,6 +1349,78 @@ test("opening a task's session counts as looking at it: every round of the task 
   }
 });
 
+test("branch state: a squash check git didn't answer (too slow) is unknown, never unmerged (#60)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { chmod } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "branch-slow-"));
+  const bin = await mkdtemp(join(tmpdir(), "branch-slow-bin-"));
+  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe" });
+  const realGit = execFileSync("which", ["git"]).toString().trim();
+  const oldPath = process.env.PATH;
+  try {
+    git("init", "-q", "-b", "main");
+    await writeFile(join(dir, "a.txt"), "1");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    git("checkout", "-qb", "feat/work");
+    await writeFile(join(dir, "b.txt"), "2");
+    git("add", ".");
+    git("commit", "-qm", "two");
+    git("checkout", "-q", "main");
+    const { defaultBranchState } = await import("./agents.mjs");
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/work" }), "unmerged", "git answers: not landed");
+    // a git that hangs on `cherry` (the last step of the squash check): the call times out and gives no answer
+    await writeFile(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = cherry ] && exec sleep 30; done\nexec ${realGit} "$@"\n`);
+    await chmod(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${oldPath}`;
+    assert.equal(await defaultBranchState({ directory: dir, branch: "feat/work" }), "unknown", "no answer from git is not a \"no\"");
+  } finally {
+    process.env.PATH = oldPath;
+    await rm(dir, { recursive: true, force: true });
+    await rm(bin, { recursive: true, force: true });
+  }
+});
+
+test("branch state: every git call of the squash check is hardened (#227)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { chmod } = await import("node:fs/promises");
+  const { HARDENED_GIT_CONFIG } = await import("./gitHardening.mjs");
+  const dir = await mkdtemp(join(tmpdir(), "branch-hardened-"));
+  const bin = await mkdtemp(join(tmpdir(), "branch-hardened-bin-"));
+  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe", encoding: "utf8" }).trim();
+  const commit = async (file, msg) => {
+    await writeFile(join(dir, file), msg);
+    git("add", ".");
+    git("commit", "-qm", msg);
+  };
+  const realGit = execFileSync("which", ["git"]).toString().trim();
+  const oldPath = process.env.PATH;
+  try {
+    git("init", "-q", "-b", "main");
+    await commit("a.txt", "one");
+    git("checkout", "-qb", "feat/work");
+    await commit("b.txt", "two");
+    const tip = git("rev-parse", "HEAD");
+    git("checkout", "-q", "main");
+    git("merge", "--squash", "feat/work");
+    git("commit", "-qm", "squash");
+    const { squashLanded } = await import("./agents.mjs");
+    // a git that writes down each argv it is started with, then runs the real one
+    const log = join(bin, "argv.log");
+    await writeFile(join(bin, "git"), `#!/bin/sh\necho "$*" >> "${log}"\nexec ${realGit} "$@"\n`);
+    await chmod(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${oldPath}`;
+    assert.equal(await squashLanded(dir, tip, "main"), true);
+    const calls = (await readFile(log, "utf8")).trim().split("\n");
+    assert.equal(calls.length, 4, "merge-base, rev-parse, commit-tree, cherry");
+    for (const call of calls) assert.ok(call.startsWith(`${HARDENED_GIT_CONFIG.join(" ")} -C ${dir} `), call);
+  } finally {
+    process.env.PATH = oldPath;
+    await rm(dir, { recursive: true, force: true });
+    await rm(bin, { recursive: true, force: true });
+  }
+});
+
 test("branch state: the real check says landed (merged into HEAD, or gone), unmerged, or unknown", async () => {
   const { execFileSync } = await import("node:child_process");
   const dir = await mkdtemp(join(tmpdir(), "branch-state-"));
@@ -1479,10 +1586,7 @@ test("profile research (Research tab): each entry lists its public sources — a
       }),
       entry({ id: "rl_2", topic: "No findings sent", findings: undefined }),
     ];
-    for (const [slug, name] of [["scout", "Scout"], ["ops", "Ops"]]) {
-      await mkdir(join(f.root, slug));
-      await writeFile(join(f.root, slug, "agent.md"), `---\nname: ${name}\ndescription: d.\nisolation: none\n---\n${name}.\n`);
-    }
+    await addAgents(f, [["scout", "Scout"], ["ops", "Ops"]]);
     await f.putChanges([
       change({ id: "d1", slug: "dev", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }, { id: "rl_2", topic: "No findings sent" }] }),
       change({ id: "s1", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
@@ -1504,6 +1608,47 @@ test("profile research (Research tab): each entry lists its public sources — a
     assert.equal("sources" in bare, false);
     assert.equal("privateSources" in bare, false);
     assert.equal("usedBy" in bare, false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("entryUsers (a report's Research library block): the agents whose applied changes rest on that exact entry id, apart from the agent that saved it; never by topic, discarded changes or deleted agents", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    await addAgents(f, [["scout", "Scout"], ["ops", "Ops"], ["seo", "Seo"]]);
+    await f.putChanges([
+      change({ id: "d1", slug: "dev", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }), // the saver's own change
+      change({ id: "s1", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "s2", slug: "scout", agentName: "Scout", state: "applied", decidedAt: T0 - 2 * DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "o1", slug: "ops", agentName: "Ops", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+      change({ id: "q1", slug: "seo", agentName: "Seo", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_old", topic: "Pricing pages" }] }), // the same topic, an older entry: not this one
+      change({ id: "x1", slug: "ops", agentName: "Ops", state: "discarded", decidedAt: T0 - DAY, basis: [{ id: "rl_9", topic: "Other" }] }),
+      change({ id: "g1", slug: "gone", agentName: "Gone", state: "applied", decidedAt: T0 - DAY, basis: [{ id: "rl_1", topic: "Pricing pages" }] }),
+    ]);
+    assert.deepEqual(await f.engine.entryUsers({ id: "rl_1", exceptSlug: "dev" }), ["Ops", "Scout"], "once each, sorted; not the saver, not another entry of the same topic, not a deleted agent");
+    assert.deepEqual(await f.engine.entryUsers({ id: "rl_9", exceptSlug: null }), [], "a discarded change is not a use");
+    assert.deepEqual(await f.engine.entryUsers({ id: "", exceptSlug: null }), []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("entryUsers on a history that can't be read: it throws (never 'nobody uses it'), and the report's block then says it couldn't tell (usedByError) with the entry still shown", async () => {
+  const f = await fixture();
+  try {
+    await f.engine.init();
+    const entry = { id: "rl_1", topic: "Pricing pages", scope: "global", status: "fresh", thin: false, ageDays: 1, checkedAt: "2026-12-20", checkedBy: "dev", sourceCount: 3, findings: [] };
+    const block = () => researchBlock({ id: "rl_1", topic: "Pricing pages", sourceCount: 3 }, { entryById: async () => entry, usersOf: (a) => f.engine.entryUsers(a), warn: () => {} });
+    // no history file at all is an empty history: nobody uses it
+    assert.deepEqual((await block()).usedBy, []);
+    for (const bad of ["{ not json", JSON.stringify({ version: 2, changes: "nope" })]) {
+      await writeFile(join(f.root, ".changes.json"), bad);
+      await assert.rejects(() => f.engine.entryUsers({ id: "rl_1", exceptSlug: "dev" }));
+      const out = await block();
+      assert.deepEqual([out.state, out.usedBy, out.usedByError, out.topic], ["ok", [], true, "Pricing pages"]);
+    }
   } finally {
     await f.cleanup();
   }

@@ -1036,15 +1036,15 @@ test("retention: never prunes a record whose result is still pending, by age or 
   w.setNow(T0 + 30 * DAY);
   await sweepDelegateJobs(w.deps);
   assert.equal(w.jobs.length, 1);
-  // …and past 50 records the pending one is skipped, the oldest deliverable goes
+  // …and the pending one doesn't count toward the cap: past 50 deliverable records, the oldest deliverable goes
   const many = Array.from({ length: 52 }, (_, i) => finishedRow(i + 2, { finishedAt: T0 + 30 * DAY - 1000 + i }));
   const w2 = world({ jobs: [finishedRow(1, { completionDelivery: "pending", finishedAt: T0 }), ...many] });
   w2.fail.synth = httpErr(503);
   w2.setNow(T0 + 30 * DAY);
   await sweepDelegateJobs(w2.deps);
   assert.ok(w2.jobs.some((j) => j.id === "f0000001"), "pending survives");
-  assert.equal(w2.jobs.filter((j) => j.status === "done").length, 50);
-  assert.equal(w2.jobs.filter((j) => j.id !== "f0000001").length, 49, "the oldest deliverable rows went");
+  assert.equal(w2.jobs.filter((j) => j.status === "done").length, 51, "50 deliverable + 1 pending");
+  assert.deepEqual(["f0000002", "f0000003", "f0000004"].map((id) => w2.jobs.some((j) => j.id === id)), [false, false, true], "the two oldest deliverable rows went");
 });
 
 test("sweep closes the still-open window of a row finished before windows closed on finish, once", async () => {

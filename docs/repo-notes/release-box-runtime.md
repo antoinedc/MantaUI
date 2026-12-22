@@ -57,6 +57,20 @@ was 2.1.257 at the time.
   on the primary install path. The patcher functions are deliberately absent
   from that list: only self-update calls them, and it always sources the lib.
 
+- **The box updates Claude Code by itself** (`src/server/claudeAutoUpdate.mjs`; Claude Code is the only CLI in
+  `cliCatalog.mjs` — Codex and Kimi plans sign in through opencode, and their CLIs are neither tracked, updated nor
+  offered as terminal choices; a box's installed copies are left alone). An hourly check; at most one attempt a day,
+  only when npm has a newer version, `nice -n 19`, state in `~/.manta/claude-auto-update.json`. One upgrade at a
+  time across processes (`~/.manta/claude-upgrade.lock`, also taken by `upgrade-clis.mjs`), none while
+  `~/.manta/self-update.pid` names a live process. The lock names the updater itself, which leads its own process
+  group and is terminated, then killed, after 10 minutes even if its starter is gone. An interrupted
+  `claude update` on an npm install deletes `claude`, so a spare (`~/.manta/claude-previous`) is kept until the
+  attempt is settled and put back if nothing works (`claudeSpare.mjs`). An attempt that leaves the old version, or
+  a `claude` that was there and is now missing or broken, counts as a failed day; only a working, current version
+  clears them.
+  Until 3 of them the `server:update-check` target is `available:false, auto:true` (not in the update bar; About
+  says "Updates automatically"); then the ordinary update row returns. Homebrew installs are never touched and stay
+  `manual`.
 - **The claim is also LIVE — the service env only moves on an opencode restart,
   and a CLI-only update restarts nothing (issue #1684).** `claude update` via
   the About row, self-update's CLI step (restart plan `none`), a manual update
@@ -222,7 +236,7 @@ through the helper** (`node scripts/bench-spawn-helper.mjs 1.5 40`, run it on a 
   - Stale socket directories of dead servers are swept at the next boot; the directory is removed on `process.exit`.
 - **Fewer git runs**: the project identity resolver asks `git remote -v` once instead of `git remote` and then `git remote get-url <name>` (3 runs per folder instead of 4; same answer, insteadOf applied).
   Its cache already serves an expired answer for an hour while one lookup renews it (`staleMs`).
-- Tests: `spawnCounter.test.mjs`, `spawnHelper.test.mjs` (real helper process, real children; run them on a Node 22 Linux: Node 26 has no need of the helper), `latencyStats.test.mjs`,
+- Tests: `spawnCounter.test.mjs`, `spawnHelper.test.mjs` (real helper process, real children; run them on a Node 22 Linux: libuv 1.53 or later has no need of the helper), `latencyStats.test.mjs`,
   `knowledge/identity.test.mjs`.
 
 ### Plugin loads and opencode's growth (B3)
@@ -251,7 +265,7 @@ curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/downloads/Manta-lat
 curl -s https://mantaui.com/releases/manta-latest.txt   # version= + file_/sha256_ per arch
 curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/releases/manta-<version>-linux-x64.tar.gz
 curl -fsS https://gateway.mantaui.com/healthz    # gateway → {"ok":true}
-node /tmp/opencode/asc.mjs   # (on the box) — ASC build state for iOS (VALID = really uploaded)
+node scripts/release/asc.mjs   # (on the box) — ASC build state for iOS (VALID = really uploaded)
 ```
 For byte-parity, `sha256sum` the live file vs the repo copy (the web workflow
 already does this and fails red on drift).

@@ -1,7 +1,7 @@
 // The box's real composition (createArtifactWork), with the box's readers stubbed at its edge: opencode, the registry, the outbox, the page registry.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openFixture } from "./artifactFixture.mjs";
+import { input, openFixture } from "./artifactFixture.mjs";
 import { createArtifactWork, createSessionPlacer } from "./wiring.mjs";
 
 const DAY = 86_400_000;
@@ -86,8 +86,26 @@ test("W6 the composition carries the deliver writer always, and the PR artifacts
   try {
     assert.equal(typeof workFor(fx).work.deliver, "function");
     assert.equal(workFor(fx).work.pulls, null);
-    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [] }).work;
+    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), findPull: async () => ({ ok: true, pr: null }), mergeLevel: async () => "auto", endedRuns: async () => [] }).work;
     assert.equal(typeof full.pulls.onRunEnded, "function");
     assert.equal(typeof full.pulls.catchUp, "function");
+    assert.equal(typeof full.pulls.settleReady, "function");
   } finally { fx.close(); }
 });
+
+for (const [merge, leaves] of [["auto", true], ["ask", false]]) {
+  test(`at start with merge = ${merge}, PR rows already Ready ${leaves ? "leave Ready, not marked seen" : "stay as they are"}; delivered links are unaffected`, async () => {
+    const fx = openFixture();
+    try {
+      const itemId = fx.addItem();
+      const url = "https://github.com/acme/app/pull/12";
+      const old = fx.book.record(input({ itemId, kind: "link", source: "pull-request", payload: { url, pr: { number: 12, state: "open" } } })).row;
+      const delivered = fx.book.record(input({ kind: "link", source: "deliver", payload: { url } })).row;
+      const { work } = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), findPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [], mergeLevel: async () => merge });
+      assert.equal(work.book.ready().counts.total, 2, "composing the box touches nothing: the setting decides, in the pass");
+      await work.pulls.settleReady();
+      assert.deepEqual(work.book.ready().rows.map((r) => r.id).sort(), (leaves ? [delivered.id] : [old.id, delivered.id]).sort());
+      assert.deepEqual(work.book.ofItem(itemId), [{ ...old, ready: !leaves }], "still in Artifacts, not seen");
+    } finally { fx.close(); }
+  });
+}

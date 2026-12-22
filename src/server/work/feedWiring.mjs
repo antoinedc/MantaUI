@@ -35,12 +35,12 @@ export function createAgentModelReader(listAgents) {
 
 /**
  * @param {{ store: { trackerHandle(): object }, versions: { of: (project: string) => number }, statusReads?: object, artifacts: object, liveLine: (jobId: string) => string|null,
- *   scheduledWork: Function, projectOfDirectory: Function, listAgents: Function }} deps
+ *   scheduledWork: Function, projectOfDirectory: Function, listAgents: Function, handed?: object|null }} deps
  */
-export function createBoxWorkFeed({ store, versions, statusReads = null, artifacts, liveLine, scheduledWork, projectOfDirectory, listAgents, now = Date.now }) {
+export function createBoxWorkFeed({ store, versions, statusReads = null, artifacts, liveLine, scheduledWork, projectOfDirectory, listAgents, handed = null, now = Date.now }) {
   const handle = store.trackerHandle();
   return createWorkFeed({
-    handle, artifacts, liveLine, now,
+    handle, artifacts, liveLine, handed, now,
     versionOf: (project) => versions.of(project),
     lastLooked: createMarkReader(handle),
     statusBlock: statusReads ? createStatusBlock(statusReads) : null,

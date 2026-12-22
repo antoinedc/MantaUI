@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { TaskQuestion } from "../../shared/types";
 
-export function useTaskQuestions(sessionId: string | null): { questions: TaskQuestion[]; refresh: () => Promise<void> } {
+export function useTaskQuestions(sessionId: string | null): { questions: TaskQuestion[]; refresh: () => Promise<void>; drop: (id: string) => void } {
   const [questions, setQuestions] = useState<TaskQuestion[]>([]);
   const alive = useRef(true);
   const tickets = useRef({ issued: 0, applied: 0 });
@@ -29,6 +29,14 @@ export function useTaskQuestions(sessionId: string | null): { questions: TaskQue
       /* the list stays as it was: an older box has no such channel, and a dropped read is retried by the next hint */
     }
   }, [sessionId]);
+
+  // The box confirmed an answer for this question: take its card off the list now. A read that was already on its way
+  // (it may still list the question) is discarded, so a failed or stale refetch can't put the card back to Submit; if the
+  // delivery later fails the box lists the question again and its hint refetch shows it.
+  const drop = useCallback((id: string) => {
+    tickets.current.applied = tickets.current.issued + 1;
+    setQuestions((prev) => prev.filter((q) => q.id !== id));
+  }, []);
 
   useEffect(() => {
     // Another chat's questions must not linger while this chat's first read is on its way.
@@ -53,5 +61,5 @@ export function useTaskQuestions(sessionId: string | null): { questions: TaskQue
     return () => offs.forEach((off) => off());
   }, [sessionId, load]);
 
-  return { questions, refresh: load };
+  return { questions, refresh: load, drop };
 }

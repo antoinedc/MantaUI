@@ -1,11 +1,12 @@
-// github — GitHub's REST search: repositories (no key needed). Code search for SKILL.md files needs a shared GITHUB_TOKEN (GitHub refuses
+// github — GitHub's REST search: repositories (no key needed). Code search for SKILL.md files needs the box's GitHub connection (GitHub refuses
 // unauthenticated code search) and belongs to the Architect's `skills` source (`skillFiles`), not to everyone's repository search.
+// The token comes from the box's one forge lookup (kit.githubToken: it honours Disconnect), never from the shared secrets directly.
 // The token goes to api.github.com only and no redirect is ever followed.
 import { ResearchError, BYTE_CAP, FETCH_DEADLINE_MS } from "../transport.mjs";
 import { APPLIED, collapse, windowStart, ymd } from "./util.mjs";
 
 const GITHUB_API = "https://api.github.com/search/";
-// The shared token may see private and internal repositories; this lane is labelled outside and its answers go into a box-wide cache, so anything
+// The box's token may see private and internal repositories; this lane is labelled outside and its answers go into a box-wide cache, so anything
 // GitHub says isn't public is dropped before it is returned or cached (GitHub always sets `private` / `visibility`; only an explicit non-public is dropped).
 const isPublic = (repo) => repo?.private !== true && (repo?.visibility === undefined || repo.visibility === "public");
 const LIMIT = "GitHub's search limit was reached; wait a minute, or use the built-in websearch with site:github.com";
@@ -33,13 +34,7 @@ export function createGithub(kit) {
     }
   }
 
-  async function token() {
-    try {
-      return (await kit.resolveSecrets(["GITHUB_TOKEN"])).get("GITHUB_TOKEN") ?? null; // optional: an unreadable store just means no token
-    } catch {
-      return null;
-    }
-  }
+  const token = async () => (await kit.githubToken()) ?? null;
 
   return {
     id: "github",
@@ -59,10 +54,10 @@ export function createGithub(kit) {
         })),
       };
     },
-    /** SKILL.md files on GitHub matching `query`, for the Architect's `skills` source: `{ results, note? }`. Needs the shared GITHUB_TOKEN. */
+    /** SKILL.md files on GitHub matching `query`, for the Architect's `skills` source: `{ results, note? }`. Needs the box's GitHub connection. */
     async skillFiles(query) {
       const t = await token();
-      if (!t) return { results: [] }; // optional: without a shared GITHUB_TOKEN GitHub refuses code search, and the skills index stands alone
+      if (!t) return { results: [] }; // optional: without a GitHub connection GitHub refuses code search, and the skills index stands alone
       try {
         const files = await get("code", `q=${encodeURIComponent(`${query} filename:SKILL.md`)}&per_page=8`, t);
         return {

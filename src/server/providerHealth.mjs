@@ -37,7 +37,7 @@ export const MIN_FAILURES_TO_DEPRIORITIZE = 2;
  *   (a `provider-health.needs-attention` event fires ONCE per transition)
  * @param {(adapterId: string) => Promise<boolean>|boolean} [deps.recheckAtLimit]
  *   wire to recheckAdapterAtLimit — a cheap metadata fetch, ZERO model calls
- * @param {(adapterId: string) => string|null} [deps.providerIDForAdapter]
+ * @param {(adapterId: string) => string|null|Promise<string|null>} [deps.providerIDForAdapter]
  *   adapter id -> opencode providerID (usage.mjs)
  * @param {(providerID: string) => string|null} [deps.adapterForProvider]
  *   opencode providerID -> its usage adapter id, for the meter recheck
@@ -49,7 +49,7 @@ export const MIN_FAILURES_TO_DEPRIORITIZE = 2;
  *   the last SUCCESSFUL credential recovery, in SECONDS (§4.5a), exposed by
  *   opencode.mjs. Reserved for the recovery evidence path.
  * @param {object} [deps.engine]  test seam — a pre-built engine to delegate to
- * @returns {{ state, all, retry, retryIn, deliverSnapshots, engine }}
+ * @returns {{ state, all, retry, retryIn, holdOf, deliverSnapshots, engine }}
  */
 export function createProviderHealth({
   now = Date.now,
@@ -83,6 +83,8 @@ export function createProviderHealth({
     retry: (providerID) => health.retry(providerID),
     /** Remaining ms of the provider's longest active rate-limit deadline. */
     retryIn: (providerID) => health.retryIn(providerID),
+    /** #108: `{window, resetInMs}` while the provider's whole plan is held until its stated reset, else null. */
+    holdOf: (providerID) => health.holdOf(providerID),
     /** Recovery path #4: a supported provider's reader reporting funds. */
     deliverSnapshots: (snapshots) => health.deliverSnapshots(snapshots),
     /** A 401 / 403 (or a good reading) on a provider's usage call, as account evidence. */

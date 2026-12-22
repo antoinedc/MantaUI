@@ -221,12 +221,13 @@ export function createOutcome({ core, d, links }) {
   }
 
   /**
-   * When something last happened in a topic the sorting made: a message, work, or the topic's own start. Its `updated_at` is NOT used: the sorting stamped every
-   * topic with the moment it was applied, so going by it would hold each one open for three days after the update whatever it last did.
+   * The one quiet-close activity rule, for sorted and live topics alike: a topic stays open while work runs or something waits on the person (those are
+   * the `open` status gate in the sweep) and for three days after the person's own last message in it. Finished agent work, a linked job's time and the
+   * topic's `updated_at` do not count: `updated_at` was stamped by the sorting with the moment it was applied, and every linked job moves it too. The
+   * topic's own start is the floor for a topic that has no message of the person's.
    */
-  function lastRealActivity(s, facts) {
-    const links = facts.jobLinks.get(s.id) ?? [];
-    return Math.max(s.createdAt, facts.stats.get(s.id)?.newest ?? 0, ...links.map((l) => l.at ?? 0), ...s.work.map((w) => w.endedAt ?? 0));
+  function lastPersonActivity(s, facts) {
+    return Math.max(s.createdAt, facts.stats.get(s.id)?.newest ?? 0);
   }
 
   /**
@@ -241,7 +242,7 @@ export function createOutcome({ core, d, links }) {
     if (at <= core.now() - OLDER_AFTER_MS) live.markSeen(thread.key, NaN, [topic.id], at);
   }
 
-  /** Close the topics that went quiet (3 days: no message, no work, nothing waiting). At most 10 a pass, 50 a day. */
+  /** Close the topics that went quiet (3 days since the person's last message, with nothing running and nothing waiting). At most 10 a pass, 50 a day. */
   async function quietSweep() {
     const t = core.now();
     if (t - quietAt < QUIET_EVERY_MS) return 0;
@@ -256,7 +257,7 @@ export function createOutcome({ core, d, links }) {
         const topic = live.topic(s.id);
         if (!topic || s.status !== "open") continue;
         const sorted = topic.createdBy === "migration";
-        const lastActivity = sorted ? lastRealActivity(s, facts) : Math.max(s.updatedAt, s.createdAt, ...s.work.map((w) => w.endedAt ?? 0));
+        const lastActivity = lastPersonActivity(s, facts);
         if (t - lastActivity < QUIET_AFTER_MS) continue;
         if (sorted) {
           live.addQuiet(day);

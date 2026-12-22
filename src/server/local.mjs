@@ -10,6 +10,7 @@
 import { proposedRoot } from "./sessionNaming.mjs";
 import { run } from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -19,6 +20,7 @@ import { statePath, expandTilde } from "../shared/paths.mjs";
 import { deriveWorktree, isWorktreeDirtyError } from "../shared/worktree.mjs";
 import { resolveJobBase, serialised } from "./jobBase.mjs";
 import { unlockMantaWorktree } from "./worktreeLock.mjs";
+import { headIsReferenced } from "./gitState.mjs";
 import { slugifyProjectName, uniqueSessionName } from "../shared/projectName.mjs";
 import { detectForge, repoKey } from "../shared/forge.mjs";
 import { runLoginShell } from "./launchers.mjs";
@@ -295,7 +297,7 @@ export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
 // MANTA_WORKTREE_ROOT: an absolute directory that holds every new worktree, so a box can keep them off a small system disk
 // whatever disk each checkout lives on. Unset or blank = beside the repo (the default). A relative value is refused: it would
 // resolve against whatever directory the server happens to run in.
-function worktreeRootFromEnv(env) {
+export function worktreeRootFromEnv(env) {
   const raw = env?.MANTA_WORKTREE_ROOT;
   if (typeof raw !== "string" || !raw.trim()) return undefined;
   const root = raw.trim();
@@ -303,7 +305,33 @@ function worktreeRootFromEnv(env) {
   return resolve(root);
 }
 
-export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun, env = process.env } = {}) {
+// The branches and folders kept background-job records still name. A follow-up (`delegate_send`) restores or reuses them after the job's
+// clean-up has removed both, so no new worktree may take them while the record is kept. An unreadable job store throws.
+// (imported on demand: the job engine is far heavier than this module)
+async function jobRecords() {
+  const { loadJobsStrictShared } = await import("./delegate.mjs");
+  return loadJobsStrictShared();
+}
+
+// `branches` plus those a job of THIS repository still names (branch names are shared by all of a repository's checkouts).
+async function claimedBranches(records, repoRoot, git) {
+  const commonDir = async (dir) => ((await git(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"])).stdout ?? "").trim();
+  const here = await commonDir(repoRoot);
+  const claimed = new Set();
+  for (const { branch, parentDirectory } of records) {
+    if (!branch || claimed.has(branch)) continue;
+    let there;
+    try {
+      there = await commonDir(parentDirectory);
+    } catch {
+      there = here; // that checkout can't be read (it may be a removed worktree of this repository): keep the name reserved
+    }
+    if (there === here) claimed.add(branch);
+  }
+  return claimed;
+}
+
+export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun, env = process.env, records = jobRecords } = {}) {
   if (!cwd || !cwd.trim()) throw new Error("cwd is required");
   if (!name || !name.trim()) throw new Error("name is required");
   const root = worktreeRootFromEnv(env);
@@ -324,12 +352,15 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
     const branchSet = new Set(
       (branchesRaw ?? "").split("\n").map((b) => b.trim()).filter(Boolean),
     );
+    const kept = await records();
+    const keptFolders = new Set(kept.map((j) => j.worktree).filter(Boolean));
+    const keptBranches = await claimedBranches(kept, repoRoot, git);
     const { path, branch } = deriveWorktree({
       repoRoot,
       name,
       root,
-      dirExists: (p) => existsSync(p),
-      branchExists: (b) => branchSet.has(b),
+      dirExists: (p) => existsSync(p) || keptFolders.has(p),
+      branchExists: (b) => branchSet.has(b) || keptBranches.has(b),
     });
     try {
       const lock = typeof lockReason === "string" && lockReason ? ["--lock", "--reason", lockReason] : [];
@@ -346,6 +377,7 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
 
 // gitRemoveWorktree({ path, force }) → { removed, reason? }
 // preload: ipcRenderer.invoke(IPC.gitRemoveWorktree, { path, force }) → args[0] = { path, force }
+// `keepUnreferenced` (the background-job engine's cleanup at a task's end): refuse, as "unreferenced-commits", when no branch or tag holds HEAD.
 // Safe-first remove; on git's "dirty checkout" refusal, return
 // { removed:false, reason:"dirty" } so the renderer can confirm before
 // retrying with --force. Any OTHER error rethrows so the renderer can show
@@ -354,9 +386,10 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
 //
 // `unlockManta` (set only by the background-job engine, for a run that has ended): lift Manta's own lock ("manta job <id> running")
 // before removing. Any other lock, and every caller that does not set it (the renderer, a person), meets git's refusal.
-export async function gitRemoveWorktree({ path: wtPath, force }, { git = gitRun, unlockManta = false } = {}) {
+export async function gitRemoveWorktree({ path: wtPath, force, keepUnreferenced = false }, { git = gitRun, unlockManta = false } = {}) {
   if (!wtPath || !wtPath.trim()) throw new Error("path is required");
   if (unlockManta) await unlockMantaWorktree(git, wtPath, wtPath);
+  if (keepUnreferenced && !(await headIsReferenced((a) => git(["-C", wtPath, ...a])))) return { removed: false, reason: "unreferenced-commits" };
   // Resolve branch BEFORE removal: after `worktree remove` the worktree
   // directory is gone and `git -C <wt>` would fail. Best-effort branch
   // delete — a non-clean branch with `-d` will refuse, and that's fine
@@ -637,7 +670,7 @@ export async function gitRemoteOrigin(cwd) {
 const GIT_NET_TIMEOUT_MS = 120_000;
 
 export function spawnGitLong(
-  { cwd, args, timeoutMs = GIT_NET_TIMEOUT_MS, spawn = nodeSpawn, onProgress, signal },
+  { cwd, args, timeoutMs = GIT_NET_TIMEOUT_MS, spawn = nodeSpawn, onProgress, signal, env },
   { errorPrefix = "git" } = {},
 ) {
   return new Promise((resolve, reject) => {
@@ -646,7 +679,7 @@ export function spawnGitLong(
     let settled = false;
     let p;
     try {
-      p = spawn("git", ["-C", cwd, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+      p = spawn("git", hardenGitArgs(["-C", cwd, ...args]), { stdio: ["ignore", "pipe", "pipe"], ...(env ? { env } : {}) });
     } catch (e) {
       reject(e);
       return;
@@ -740,15 +773,15 @@ export function parseCloneProgress(line) {
 // shared 10s `run()` would kill it. `--progress` is asserted so stderr carries
 // the byte-count lines parseCloneProgress reads. `onProgress` receives a
 // `{ percent, bytes }` snapshot (the latest parseable state) as chunks arrive.
-// An optional `token` is injected as an HTTP extraheader (`git -c
-// http.extraheader`) so private-repo clones authenticate without the token
-// ever appearing in the displayed URL. The credential uses GitHub's documented
-// HTTP **Basic** scheme with the token as the password under the
-// `x-access-token` username (server-side GitHub tokens are rejected under
-// `Authorization: Bearer`). `-c` must precede the `clone` subcommand (a
-// git-global option, per `spawnGitLong`'s `["git", "-C", cwd, ...args]` shape)
-// so the credential is applied to the fetch without being persisted into the
-// newly created repo's `.git/config`. Injected `spawn`/`parse` seam for tests.
+// An optional `token` is injected as an HTTP extraheader through git's
+// environment config (GIT_CONFIG_COUNT/KEY_n/VALUE_n, the same way the
+// knowledge writer's authed git does it) so private-repo clones authenticate
+// without the token in the displayed URL, in git's command line (visible to
+// every same-user process via `ps`), or in the new repo's `.git/config`. The
+// credential uses GitHub's documented HTTP **Basic** scheme with the token as
+// the password under the `x-access-token` username (server-side GitHub tokens
+// are rejected under `Authorization: Bearer`). An ambient GIT_CONFIG_COUNT is
+// extended, not replaced. Injected `spawn`/`parse` seam for tests.
 export async function gitClone(
   { url, dest, onProgress, timeoutMs = GIT_NET_TIMEOUT_MS, signal, token } = {},
   { spawn = nodeSpawn, parse = parseCloneProgress } = {},
@@ -764,16 +797,21 @@ export async function gitClone(
           try { onProgress(progress); } catch { /* progress is best-effort */ }
         }
       : undefined;
-  const authArgs = token
-    ? [
-        "-c",
-        `http.extraheader=Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
-      ]
-    : [];
+  let env;
+  if (token) {
+    const n = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
+    env = {
+      ...process.env,
+      GIT_CONFIG_COUNT: String(n + 1),
+      [`GIT_CONFIG_KEY_${n}`]: "http.extraheader",
+      [`GIT_CONFIG_VALUE_${n}`]: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+    };
+  }
   return spawnGitLong(
     {
       cwd: "/",
-      args: [...authArgs, "clone", "--progress", url, ...(dest ? [dest] : [])],
+      args: ["clone", "--progress", url, ...(dest ? [dest] : [])],
+      env,
       onProgress: emit,
       timeoutMs,
       spawn,

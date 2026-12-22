@@ -22,7 +22,14 @@ every session exactly as described below. While nothing is chosen the lifetime d
 
 - **conversation** = no parent session and not marked `metadata.manta.internal` (and not a housekeeping agent) → **1 hour**. A chat, Manta-led or not, an
   agent's own conversation, the CTO conversation.
-- **everything else** (background jobs, subagents, routine runs, one-shots, trials) → OpenCode's own 5 minutes, request bodies untouched.
+- **everything else** (background jobs, subagents, routine runs, one-shots, trials) → OpenCode's own 5 minutes, request bodies untouched, **until the session
+  has paused**: once two of its request starts (per session and request kind) are more than 5 minutes apart, that request and every later one carry **1 hour**
+  (spec `docs/superpowers/specs/2026-12-20-job-cache-1h-after-first-pause.md`: a job waiting on a long command came back to a cold cache and rewrote its whole prefix, 45 % of
+  cache writes). The plugin stamps EVERY Anthropic request's start in a module-level, LRU-bounded (2,000) history (`createRequestHistory` in `cachePolicy.ts`), before and whatever the
+  decision is, so a plugin reload (a config edit re-runs setup) keeps a switched session on 1 hour; only a process restart forgets it (the next pause switches it again). A
+  stored choice and conversations are untouched; an unknown session or setting stays null. The box's copy follows: `streamInterp.mjs` marks a session paused at a step start more than 5
+  minutes after the previous one, `opencode:cache` reads the gap from the transcript's assistant message times (`isPauseGap` / `sessionHasPaused` in `cacheTtlPolicy.mjs`).
+  Check it with `scripts/audit/tokens/runtime-report.mjs` section 8 (pause rewrites per 1,000 requests, weighted cost per request, sessions switched). Keep the 5-minute constant in step in `cachePolicy.ts` and `cacheTtlPolicy.mjs`.
 
 How it is applied: the `manta-claude-max` plugin (`createExchange({ cacheTtlFor })`) asks `cacheTtlFor(sessionID)` on every Anthropic request.
 `createCacheTtlPolicy` returns `"1h"` only when the stored setting is "never chosen" (read from `<state home>/.manta/config.json`, mtime-cached) AND the
@@ -128,6 +135,7 @@ request and carried unchanged by the rest of the reply, whatever its fetches wou
 - `manta/lib/lead.ts` (lead brief, tracker notes, running work, the one-reply autonomy fallback): one decision per (session, reply); a failed ask
   reuses the session's last text byte-identical, else adds nothing for the whole reply (no retry in the middle of it); the next reply asks again.
   The `cache: false` rule and the brief's per-session cache are unchanged. `session.created` prefetches the brief so the first request has it; only a non-empty prefetched brief is kept (an empty one is asked again at the first request). A failed ask with no earlier brief to reuse is retried once (≤ 500 ms) within the first request of the reply, then held.
+- `manta/lib/toolScope.ts` (the tool list, the FIRST block of the cached prompt): the same reply key (`lib/replyKey.ts`, shared with `lead.ts`; nothing else is shared). An "ask again" answer holds for the reply; a failed ask reuses the session's last applied list (tracker #151). Details: `agents-handoff-and-tasks.md`.
 - `manta/lib/briefing.ts` (knowledge briefing): a failed fetch is retried once (≤ 500 ms) within the first request, then means "missed for this start" like a timeout; a compaction starts afresh.
 - When the turns can't be counted (an event with no messages) each request decides for itself, as before.
 

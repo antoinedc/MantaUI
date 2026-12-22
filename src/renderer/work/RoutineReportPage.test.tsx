@@ -261,10 +261,10 @@ describe("states", () => {
     expect(button(/transcript|Answer/)).toBeUndefined();
   });
 
-  it("loading: nothing but the way back to Schedules until the box answers", async () => {
+  it("loading: nothing but the way back to Routines until the box answers", async () => {
     await open("pulse53", { get: () => new Promise(() => {}) });
     expect(q("h1")).toBeNull();
-    expect(button("Schedules", q('[data-testid="wm-report-crumbs"]')!)).toBeTruthy();
+    expect(button("Routines", q('[data-testid="wm-report-crumbs"]')!)).toBeTruthy();
   });
 
   it("couldn't load: the box's reason, Retry asks again, and the way back stays", async () => {
@@ -274,7 +274,7 @@ describe("states", () => {
     await open("pulse53", { get });
     expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load this run’s report.");
     expect(q('[role="alert"]')!.getAttribute("title")).toBe("no such run");
-    expect(button("Schedules", q('[data-testid="wm-report-crumbs"]')!)).toBeTruthy();
+    expect(button("Routines", q('[data-testid="wm-report-crumbs"]')!)).toBeTruthy();
     fail = false;
     await press(button("Retry")!);
     await h!.flush();
@@ -301,9 +301,9 @@ describe("the top bar", () => {
     expect(q(".wm-back")).toBeNull();
   });
 
-  it("the crumbs lead to Schedules and to this schedule's own page (its runs)", async () => {
+  it("the crumbs lead to Routines and to this schedule's own page (its runs)", async () => {
     const m = await open();
-    await press(button("Schedules", q('[data-testid="wm-report-crumbs"]')!)!);
+    await press(button("Routines", q('[data-testid="wm-report-crumbs"]')!)!);
     expect(m.onOpenSchedules).toHaveBeenCalled();
     await press(button("Daily ronda pulse", q('[data-testid="wm-report-crumbs"]')!)!);
     expect(m.onOpenSchedule).toHaveBeenCalledWith("rondapuls");
@@ -547,5 +547,58 @@ describe("Sent to the … chat", () => {
   it("nothing when nothing was sent", async () => {
     await open("pulse52");
     expect(q(".wm-sent")).toBeNull();
+  });
+});
+
+describe("the run's pages in the report card (HTML artifacts step 2)", () => {
+  const FUNNEL = { id: "art_funnel", title: "Signup funnel · 14 – 20 Dec", createdAt: new Date(2026, 11, 20, 9, 2).getTime(), url: `https://box.example/artifact-pages/${"cd".repeat(32)}` };
+  const withPages = (extra: Record<string, unknown>) => () => {
+    const runs = RUNS();
+    const run = byId("pulse53");
+    const at = runs.findIndex((r) => r.id === "pulse53");
+    return Promise.resolve({ run, routine: pulseRoutine(), prevRunId: runs[at - 1]?.id ?? null, nextRunId: runs[at + 1]?.id ?? null, ...extra });
+  };
+
+  it("draws a page the run delivered inside the card, after the summary and before the report's text, with 'numbers as of <time>' in its header and no sandbox or no-network line", async () => {
+    await open("pulse53", { get: withPages({ pages: [FUNNEL] }) });
+    const card = q('[data-testid="wm-report"]')!;
+    const embed = card.querySelector<HTMLElement>("section.wm-inl")!;
+    expect(embed).not.toBeNull();
+    expect(embed.dataset.variant).toBe("report");
+    expect(embed.textContent).toContain("Signup funnel · 14 – 20 Dec");
+    expect(embed.textContent).toContain("numbers as of 9:02");
+    expect(card.textContent).not.toMatch(/sandbox|no network/i);
+    const f = embed.querySelector("iframe")!;
+    expect(f.getAttribute("src")).toBe(FUNNEL.url);
+    expect(f.getAttribute("sandbox")).toBe("allow-scripts");
+    // in the card: after the summary, before the report's markdown
+    const summary = card.querySelector(".wm-rsum")!;
+    const md = card.querySelector(".wm-rmd")!;
+    expect(summary.compareDocumentPosition(embed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(embed.compareDocumentPosition(md) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // ⤢ is there, and the report text is whole
+    expect(embed.querySelector('button[aria-label="Open over the page"]')).not.toBeNull();
+    expect(md.textContent).toContain("Dec 20");
+  });
+
+  it("with no page (a run that made none, or a box before this step) the card is exactly as it was", async () => {
+    await open("pulse53");
+    expect(q("section.wm-inl")).toBeNull();
+    expect(q(".wm-rpage-fail")).toBeNull();
+    h!.unmount();
+    h = null;
+    await open("pulse53", { get: withPages({ pages: [] }) });
+    expect(q("section.wm-inl")).toBeNull();
+  });
+
+  it("a page that can't be read, or a box with no address for pages, is said, and the report text stays complete", async () => {
+    await open("pulse53", { get: withPages({ pages: [], pagesError: "The run's pages couldn't be read." }) });
+    expect(q('.wm-rpage-fail[role="alert"]')!.textContent).toBe("The run's pages couldn't be read. The report is complete without them.");
+    expect(q(".wm-rmd")!.textContent).toContain("Dec 20");
+    h!.unmount();
+    h = null;
+    await open("pulse53", { get: withPages({ pages: [{ ...FUNNEL, url: null }] }) });
+    expect(q("iframe")).toBeNull();
+    expect(q(".wm-rpage-fail")!.textContent).toMatch(/Signup funnel.*didn’t load.*report is complete without it/);
   });
 });

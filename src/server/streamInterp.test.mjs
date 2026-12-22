@@ -371,6 +371,39 @@ test("cache staleness, never chosen: a conversation predicts 1h (re-emitted once
   assert.deepEqual(ttls(failing), [FIVE]);
 });
 
+test("cache staleness, never chosen: a background session predicts 1h once two of its step starts were more than 5 minutes apart (re-emitted at that step start)", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const MIN = 60_000;
+  const at = (created, type, data) => ({ ...ev(type, data), created });
+  const run = async ({ isConversation, readCacheTtl = async () => null, gapMin }) => {
+    const frames = [];
+    const interp = createStreamInterpreter({ publish: (e) => frames.push(e), now: () => 500_000, readCacheTtl, isConversation });
+    await flush();
+    interp.interpret(at(0, "session.step.started", { assistantMessageID: "msg_p1" }));
+    interp.interpret(at(MIN, "session.step.ended", { ...STEP, assistantMessageID: "msg_p1" }));
+    await flush();
+    const before = subs(frames, "cache").map((e) => e.payload.ttlMs);
+    interp.interpret(at(gapMin * MIN, "session.step.started", { assistantMessageID: "msg_p2" }));
+    await flush();
+    return { before, after: subs(frames, "cache").map((e) => e.payload.ttlMs) };
+  };
+  const FIVE = 5 * MIN;
+  const HOUR = 60 * MIN;
+
+  const job = await run({ isConversation: async () => false, gapMin: 11 });
+  assert.deepEqual(job.before, [FIVE]);
+  assert.deepEqual(job.after, [FIVE, HOUR], "the step that starts after the pause flips the prediction to 1h, before it ends");
+
+  const quick = await run({ isConversation: async () => false, gapMin: 5 });
+  assert.deepEqual(quick.after, [FIVE], "exactly 5 minutes between two step starts is not more than 5");
+
+  const chosen = await run({ isConversation: async () => false, readCacheTtl: async () => "5m", gapMin: 30 });
+  assert.deepEqual(chosen.after, [FIVE], "an explicit choice wins");
+
+  const unknown = await run({ isConversation: async () => { throw new Error("down"); }, gapMin: 30 });
+  assert.deepEqual(unknown.after, [FIVE], "a session whose kind is unknown stays 5m");
+});
+
 test("cache staleness: many sessions asking at once never put more than 4 session reads in flight, and every one is answered in the end", async () => {
   const flush = () => new Promise((r) => setTimeout(r, 0));
   let inFlight = 0;
@@ -494,6 +527,15 @@ test("the live tail is capped at 20k chars per tool, with one truncation marker 
   assert.ok(out[0].endsWith("… [output truncated]"));
   assert.equal(out[0].length, 20_000 + "… [output truncated]".length);
   assert.equal(subs(events, "toolEnded")[0].payload.truncated, true);
+});
+
+test("a shell opencode no longer knows is not polled for good: a few misses in a row end the tail, one miss doesn't", async () => {
+  let reads = 0;
+  const { interp, advance } = makeTimed({ fetchShellOutput: async ({ cursor }) => (++reads === 2 ? { output: "", cursor } : null) }); // miss, found, then gone (a restart killed it)
+  for (const e of called("toolu_1", "shell", {})) interp.interpret(e);
+  interp.interpret(ev("session.tool.progress", { assistantMessageID: MID, id: "toolu_1", metadata: { shellID: "sh_1" } }));
+  for (let i = 0; i < 40; i++) await advance(SHELL_POLL_MS);
+  assert.equal(reads, 7);
 });
 
 test("an interrupt stops the shell poll", async () => {

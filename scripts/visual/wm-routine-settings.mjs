@@ -29,7 +29,7 @@ import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ROOT } from "./harness.mjs";
-import { APP_READY, MOCKUP_R9, NARROW, OUT_DIR, appUrl, checksPage, main, preparePage, regionShot, reporter, withBrowser, writeHalves } from "./wmPairs.mjs";
+import { APP_READY, MOCKUP_R9, NARROW, OUT_DIR, appUrl, checksPage, main, openRoutinesList, preparePage, regionShot, reporter, withBrowser, writeHalves } from "./wmPairs.mjs";
 
 const report = reporter("wm-routine-settings");
 const { log, check } = report;
@@ -40,16 +40,10 @@ const SCREEN = '[data-screen="wm-routine-settings"]';
 const MOCKUP = process.env.SETTINGS_MOCKUP ?? "docs/superpowers/specs/work-modes/routines/settings.html";
 const HAS_MOCKUP = existsSync(join(ROOT, MOCKUP));
 
-/** Rail → Schedules → Daily Ronda pulse → Change it…: the settings page is open. */
+/** Rail → Routines → Daily Ronda pulse → Change it…: the settings page is open. */
 const openSettings = async (page) => {
   await page.waitForSelector('[data-testid="wm-project-card"]', { state: "visible", timeout: 30_000 });
-  const menu = page.locator('.wm-top [aria-label="Menu"]');
-  if (await menu.isVisible()) {
-    await menu.click();
-    await page.locator("dialog.wm-drawer[open] nav.wm-side button", { hasText: /^Schedules/ }).click();
-  } else {
-    await page.locator("nav.wm-side button", { hasText: /^Schedules/ }).click();
-  }
+  await openRoutinesList(page);
   await page.locator('[data-testid="wm-schedule-row"]', { hasText: "Daily Ronda pulse" }).click();
   await page.locator(".wm-sched-btns button", { hasText: "Change it…" }).click();
   await page.waitForSelector(`${SCREEN} h1`, { state: "visible" });
@@ -105,7 +99,7 @@ const SHOTS = [
     open: async (p) => {
       await ready(p);
       await makeDirty(p);
-      await p.locator('[data-testid="wm-settings-crumbs"] button', { hasText: "Schedules" }).click();
+      await p.locator('[data-testid="wm-settings-crumbs"] button', { hasText: "Routines" }).click();
       await p.waitForSelector("dialog[open]");
     },
     mock: "leave",
@@ -194,7 +188,7 @@ async function browserChecks(browser, baseURL, scheme) {
 
   // leaving with an edit asks, with Keep editing focused; Esc stays
   await page.locator('textarea[name="memory"]').fill("changed");
-  await page.locator('[data-testid="wm-settings-crumbs"] button', { hasText: "Schedules" }).click();
+  await page.locator('[data-testid="wm-settings-crumbs"] button', { hasText: "Routines" }).click();
   check("leaving with an unsaved edit asks first, and Keep editing has focus", await page.evaluate(() => document.activeElement?.textContent === "Keep editing"));
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector("dialog[open]"));

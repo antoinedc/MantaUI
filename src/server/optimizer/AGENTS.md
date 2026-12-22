@@ -19,7 +19,7 @@ deliberate: an optimizer that can only prove its value after you trust it never
 earns the trust.
 
 **Phase 1 surface (shipped):**
-- `optimizer:summary` (`src/server/optimizer/summary.mjs`) — a memoized (60s,
+- `optimizer:summary` (`src/server/optimizer/summary.mjs`) — a memoized (10 min,
   in-flight-guarded) read model over the opencode message ledger. Degrades to
   `{supported:false}` on a box with no Node 24 / no `opencode.db`, exactly like
   `modelLedger`.

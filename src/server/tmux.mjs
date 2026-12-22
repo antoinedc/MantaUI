@@ -1,10 +1,12 @@
 import { spawn as cpSpawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expandTilde, statePath } from "../shared/paths.mjs";
 import { atomicWrite } from "./storeUtils.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 
 const FS = "\t";
 
@@ -240,6 +242,8 @@ let runImpl = spawnRun;
 const TMUX_READ_ONLY = new Set(["list-sessions", "list-windows", "list-panes", "list-clients", "display-message", "capture-pane", "show-options", "show-window-options", "has-session"]);
 
 export function run(cmd, args) {
+  // git run through this helper (forge, peers, handoff, project reads) is hardened like the box's own git runner
+  if (cmd === "git") return runImpl(cmd, hardenGitArgs(args));
   if (cmd !== "tmux" || TMUX_READ_ONLY.has(args?.[0])) return runImpl(cmd, args);
   // Dropped when the command starts AND when it settles, success or failure: a listing made while it ran can hold the state from before it
   // (and the listing a caller takes right after, `kill-window` then `listProjects()`, must not reuse that one).
@@ -391,6 +395,32 @@ async function tmuxListOutput(args) {
   }
 }
 
+// Both queries of a project listing in ONE tmux process: spawning from this large process costs more the bigger it is
+// (~12 ms of main-thread time at 800 MB), so two spawns per listing, 30 times a minute, was a steady tax. tmux runs
+// `a ; b ; c` in one process and prints the outputs one after another; `display-message -p <sep>` between the two puts a
+// line of our own in the middle. The line is random per call (and a plain word: tmux expands `#` in a format), so a
+// session or window name cannot be mistaken for it. Same transport (`run`), same formats, same parsers as two calls.
+//
+// One failing query fails the whole process, so the fault rules of `tmuxListOutput` hold unchanged: no tmux server is
+// the swallowed empty listing, anything else throws. Every command in the chain is read-only, which is what lets `run`
+// classify the call by its first word.
+async function tmuxListingOutput(sessFmt, winFmt) {
+  const sep = `__MANTA_LIST_${randomBytes(8).toString("hex")}__`;
+  const { stdout, swallowed } = await tmuxListOutput([
+    "list-sessions", "-F", sessFmt, ";",
+    "display-message", "-p", sep, ";",
+    "list-windows", "-a", "-F", winFmt,
+  ]);
+  if (swallowed) return { sess: { stdout: "", swallowed }, wins: { stdout: "", swallowed } };
+  const marker = `${sep}\n`;
+  const at = stdout.indexOf(marker);
+  if (at < 0) throw new Error("tmux listing: the separator between the session and window lists is missing from the output");
+  return {
+    sess: { stdout: stdout.slice(0, at), swallowed: false },
+    wins: { stdout: stdout.slice(at + marker.length), swallowed: false },
+  };
+}
+
 /** Every live tmux session name (including ones Manta does not own) — the "taken" set for name allocation. */
 export async function listSessionNames() {
   const { stdout } = await tmuxListOutput(["list-sessions", "-F", "#{session_name}"]);
@@ -447,8 +477,7 @@ export async function listProjects(installHome = INSTALL_HOME) {
 async function listProjectsUncached(installHome) {
   const sessFmt = `#{session_name}${FS}#{?session_attached,1,0}${FS}#{session_path}`;
   const winFmt = `#{session_name}${FS}#{window_index}${FS}#{window_name}${FS}#{?window_active,1,0}${FS}#{pane_current_path}${FS}#{@manta-session-id}${FS}#{@manta-worktree-path}${FS}#{@manta-owner}${FS}#{@manta-view-armed}`;
-  const sess = await tmuxListOutput(["list-sessions", "-F", sessFmt]);
-  const wins = await tmuxListOutput(["list-windows", "-a", "-F", winFmt]);
+  const { sess, wins } = await tmuxListingOutput(sessFmt, winFmt);
   // BET-348: build the owned set from the cache (hydrated on first call),
   // reconcile it against the LIVE tmux session list — anything in the
   // sidecar that no longer exists gets pruned before we serve the listing,

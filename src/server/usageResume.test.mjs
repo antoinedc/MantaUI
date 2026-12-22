@@ -230,6 +230,22 @@ test("engine: recovered batch is sent staggered, on the pinned model, literal 'K
   }
 });
 
+// BET-72: Kimi is two opencode providers (one per region); "Keep going" must pin the model to the region that
+// holds the user's key, whichever it is (it used to be a fixed first region).
+test("engine: a Kimi conversation resumes on the region that holds the key, for either region", async () => {
+  for (const region of ["kimi-code-plan-global", "kimi-code-plan-cn"]) {
+    const { engine, timers, called } = harness({
+      records: [armed("a", { provider: "kimi", model: "kimi-for-coding", window: "session" })],
+      over: { providerIDForAdapter: async (a) => (a === "kimi" ? region : null) },
+    });
+    await engine.deliverSnapshots(snapshotsFor({ kimi: [win("session", 20)] }));
+    timers.fireAll();
+    await flush();
+    assert.equal(called.deliver.length, 1, region);
+    assert.deepEqual(called.deliver[0].model, { providerID: region, modelID: "kimi-for-coding" }, region);
+  }
+});
+
 test("engine: a Go conversation stopped at the cap resumes ONCE, on the same Go model, only after every Go window is back under its limit (AC7)", async () => {
   const goSnapshot = async (weekly) => ({
     provider: "opencode-go",

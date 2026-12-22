@@ -558,7 +558,7 @@ test("listOpen: follows the task's chat when the chat was replaced (a handoff re
   await r.cleanup();
 });
 
-test("hasOpen / openCountFor: open, delivering and continue-pending count; answered, dismissed and failed don't; keyed by the task's root", async () => {
+test("hasOpen: open, delivering and continue-pending count; answered, dismissed and failed don't. openCountFor (the badge) counts only what still waits for the user: an answer being sent is not one. Keyed by the task's root", async () => {
   const r = await rig();
   await r.write([
     stored({ id: "tq_1111111111111111" }),
@@ -571,7 +571,7 @@ test("hasOpen / openCountFor: open, delivering and continue-pending count; answe
   const fresh = createTaskQuestions({ root: r.root, now: () => T0, publish() {}, delegate: {}, oc: {} });
   assert.deepEqual(["job1", "r2", "r3", "r4", "r5", "r6", "nope"].map((x) => fresh.hasOpen(x)), [true, true, true, false, false, false, false], "a fresh process reads the store at once");
   assert.equal(fresh.openCountFor("job1"), 1);
-  assert.equal(fresh.openCountFor("r2"), 1, "an answer in flight still counts");
+  assert.equal(fresh.openCountFor("r2"), 0, "an answer being sent has left the user's list, so the badge doesn't count it");
   assert.equal(fresh.openCountFor("r3"), 0, "openCountFor is the number of questions waiting for the user's answer");
   assert.deepEqual(fresh.waitingFor("job1").map((q) => q.question), ["Create it?"], "waitingFor: the first question of each open card");
   assert.deepEqual(fresh.waitingFor("r3"), [], "an answered one is not waiting");
@@ -1443,9 +1443,24 @@ test("A8 sweep: a claim whose delivery this process is still running is not judg
   await lost.tq.sweep();
   const [q] = await lost.stored();
   assert.deepEqual([q.state, q.delivering, q.answer], ["open", null, null]);
-  assert.match(q.error, /wasn't delivered/, "the user sees why the question is back");
+  assert.equal(q.error, "Your answer wasn't delivered; submit it again", "the user sees why the question is back");
   assert.deepEqual((await lost.tq.listOpen({})).map((x) => x.id), [q.id]);
   await lost.cleanup();
+
+  // a delivery still running here after 10 minutes is cut off the same way: the reason must not claim a restart that never happened
+  const hung = await rig();
+  const hungHeld = holdDelivery(hung);
+  const hungAck = await hung.tq.answer((await hung.capture()).id, [["x"]]);
+  await sleep(20);
+  hung.state.now = T0 + 11 * MIN;
+  await hung.tq.sweep();
+  const [h] = await hung.stored();
+  assert.equal(h.state, "open");
+  assert.doesNotMatch(h.error, /restart/i, "no box restart is claimed for a cut-off delivery");
+  assert.equal(h.error, "Your answer wasn't delivered; submit it again");
+  hungHeld.release();
+  await hungAck.done;
+  await hung.cleanup();
 
   // a restart after the message did reach the asker: answered, no error
   const reached = await rig();

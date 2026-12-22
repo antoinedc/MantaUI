@@ -1,0 +1,115 @@
+// What a page's frame may say about pins, and what the app says to it (HTML artifacts step 4, spec §4.D). Pure.
+//
+// The frame's script (`src/server/pinScript.mjs`) runs in the PAGE's realm, so every message is a claim a page can fake: it is accepted only from this frame's own window (`PageFrame.tsx`), only in one of three
+// fixed shapes, and only when every field is what the script sends and within its bounds. Anything else is nothing (dropped without a word, as for a link or a height). A page can fake a pin for itself and nothing more:
+// the worst a made-up message does is put a pin of the page's own making in the person's notes.
+//   { pin:   { x, y, rect: { x, y, w, h }, anchor } }   a real click in Comment mode: where, the element's box, and the element
+//   { spot:  { key, x, y } }                            a marker pressed (or revealed): which mark, and where it is on screen
+//   { placed: { results: [{ key, how, x?, y? }] } }     where each mark the app sent was found in this document ("none": not placed)
+
+export type PinQuote = { exact: string; prefix: string; suffix: string };
+/** The element under a pin, as the agent and the re-anchoring need it. `id` is the agent's own `data-feedback` id when the element is (or sits in) a marked spot. */
+export type PinAnchor = { id?: string; tag: string; path: string; text: string; quote: PinQuote; ox: number; oy: number };
+export type PinRect = { x: number; y: number; w: number; h: number };
+export type FramePin = { x: number; y: number; rect: PinRect; anchor: PinAnchor };
+export type Placement = "id" | "path" | "quote" | "none";
+export type FrameMessage =
+  | { kind: "pin"; pin: FramePin }
+  | { kind: "spot"; key: string; x: number; y: number }
+  | { kind: "placed"; results: Array<{ key: string; how: Placement; x?: number; y?: number }> };
+
+export const PIN_TEXT_MAX = 120;
+export const PIN_QUOTE_MAX = 32;
+export const PIN_PATH_MAX = 400;
+export const PIN_ID_MAX = 80;
+const KEY_MAX = 100;
+const RESULTS_MAX = 200;
+const COORD_MAX = 1_000_000;
+
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+// eslint-disable-next-line no-control-regex
+const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+/** An object whose keys are exactly `required`, plus any of `optional`. */
+const shaped = (v: unknown, required: string[], optional: string[] = []): v is Record<string, unknown> => {
+  if (!isObject(v)) return false;
+  const keys = Object.keys(v);
+  return required.every((k) => keys.includes(k)) && keys.every((k) => required.includes(k) || optional.includes(k));
+};
+const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= COORD_MAX;
+const unit = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
+/** A string of at most `max` characters with no control character (a real page has none in what the script reads; a made-up one is dropped). */
+const plain = (v: unknown, max: number, min = 0): v is string => typeof v === "string" && v.length >= min && v.length <= max && !CONTROL.test(v);
+
+const rectOf = (v: unknown): PinRect | null => (shaped(v, ["x", "y", "w", "h"]) && num(v.x) && num(v.y) && num(v.w) && v.w >= 0 && num(v.h) && v.h >= 0 ? { x: v.x, y: v.y, w: v.w, h: v.h } : null);
+
+function anchorOf(v: unknown): PinAnchor | null {
+  if (!shaped(v, ["tag", "path", "text", "quote", "ox", "oy"], ["id"])) return null;
+  const q = v.quote;
+  if (!shaped(q, ["exact", "prefix", "suffix"]) || !plain(q.exact, PIN_QUOTE_MAX) || !plain(q.prefix, PIN_QUOTE_MAX) || !plain(q.suffix, PIN_QUOTE_MAX)) return null;
+  if (typeof v.tag !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(v.tag)) return null;
+  if (!plain(v.path, PIN_PATH_MAX) || typeof v.text !== "string" || v.text.length > PIN_TEXT_MAX || !unit(v.ox) || !unit(v.oy)) return null;
+  if ("id" in v && !plain(v.id, PIN_ID_MAX, 1)) return null;
+  const anchor: PinAnchor = { tag: v.tag, path: v.path, text: v.text.replace(CONTROLS, " "), quote: { exact: q.exact, prefix: q.prefix, suffix: q.suffix }, ox: v.ox, oy: v.oy };
+  if (typeof v.id === "string") anchor.id = v.id;
+  return anchor;
+}
+
+/** The message a page's frame sent about pins, or null (anything that is not exactly one of the three shapes, within bounds). */
+export function pinMessageFromFrame(data: unknown): FrameMessage | null {
+  if (!isObject(data)) return null;
+  const keys = Object.keys(data);
+  if (keys.length !== 1) return null;
+  if (keys[0] === "pin") {
+    const p = data.pin;
+    if (!shaped(p, ["x", "y", "rect", "anchor"]) || !num(p.x) || !num(p.y)) return null;
+    const rect = rectOf(p.rect);
+    const anchor = anchorOf(p.anchor);
+    return rect && anchor ? { kind: "pin", pin: { x: p.x, y: p.y, rect, anchor } } : null;
+  }
+  if (keys[0] === "spot") {
+    const s = data.spot;
+    return shaped(s, ["key", "x", "y"]) && plain(s.key, KEY_MAX, 1) && num(s.x) && num(s.y) ? { kind: "spot", key: s.key, x: s.x, y: s.y } : null;
+  }
+  if (keys[0] === "placed") {
+    const r = isObject(data.placed) && shaped(data.placed, ["results"]) ? data.placed.results : null;
+    if (!Array.isArray(r) || r.length > RESULTS_MAX) return null;
+    const results: Array<{ key: string; how: Placement; x?: number; y?: number }> = [];
+    for (const item of r) {
+      if (!shaped(item, ["key", "how"], ["x", "y"]) || !plain(item.key, KEY_MAX, 1)) return null;
+      const how = item.how;
+      if (how !== "id" && how !== "path" && how !== "quote" && how !== "none") return null;
+      if (how === "none") {
+        if ("x" in item || "y" in item) return null;
+        results.push({ key: item.key, how });
+      } else {
+        if (!num(item.x) || !num(item.y)) return null;
+        results.push({ key: item.key, how, x: item.x, y: item.y });
+      }
+    }
+    return { kind: "placed", results };
+  }
+  return null;
+}
+
+// ---- what the app tells the frame ----------------------------------------------------------------------------------------------------------------------------------
+export type MarkState = "ask" | "draft" | "sent" | "resolved";
+/** One spot to find and draw. `fresh`: made on the version on screen (its path is still good). `label` names the button for a screen reader. */
+export type FrameMark = { key: string; n: number; state: MarkState; fresh: boolean; label: string; anchor: { id: string; path: string; ox: number; oy: number; quote: PinQuote | null } };
+export type FramePinsMessage = { mantaPins: { mode: boolean; marks: FrameMark[]; reveal?: { key: string; seq: number } } };
+
+// ---- room at the page's end ----------------------------------------------------------------------------------------------------------------------------------------
+// The composer floats over the foot of the page, and a sandboxed document can't be styled from the app: the box's script (`src/server/pageEndScript.mjs`) leaves that much room at the page's end.
+//   { mantaEndSpace: { px } }   app → page: how much room
+//   { endSpace: px }            page → app: it is there (a box without the script never says it)
+export const END_SPACE_MAX = 1000;
+export type FrameEndSpaceMessage = { mantaEndSpace: { px: number } };
+
+/** The page's answer, or null for anything that is not exactly it, within bounds. */
+export function endSpaceFromFrame(data: unknown): number | null {
+  if (!shaped(data, ["endSpace"])) return null;
+  const px = data.endSpace;
+  return typeof px === "number" && Number.isInteger(px) && px >= 0 && px <= END_SPACE_MAX ? px : null;
+}

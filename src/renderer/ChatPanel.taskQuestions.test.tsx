@@ -139,7 +139,7 @@ describe("ChatPanel — task questions", () => {
     expect(sendErrorText()).toBe("");
   });
 
-  it("A1 Submit reads Sending… with both buttons disabled while the box has not answered and until the list no longer holds the question; a second press makes no second call", async () => {
+  it("A1 Submit reads Sending… with both buttons disabled while the box has not answered; the card leaves when the box confirms (before the refetch lands, never back to Submit); a second press makes no second call", async () => {
     let ack!: (v: TaskQuestion) => void;
     let refetch: Promise<TaskQuestion[]> | null = null;
     await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((r) => (ack = r)), agentsQuestions: () => refetch ?? Promise.resolve(list) });
@@ -149,16 +149,56 @@ describe("ChatPanel — task questions", () => {
     await click(byText("Sending…"));
     expect(api.calls.agentsQuestionAnswer).toHaveLength(1);
     // the box has taken the answer in (it lists the question no more; delivering it goes on after its response), but the new list is still on its way:
-    // the card must not flash back to a pressable "Submit" in between
+    // the card is gone at the confirmation and must not flash back to a pressable "Submit" in between
     let landed!: (v: TaskQuestion[]) => void;
     refetch = new Promise<TaskQuestion[]>((r) => (landed = r));
     await act(async () => ack(tq("tq_1", { delivering: { messageID: "msg_1", at: 1 } })));
-    expect(byText("Sending…")!.disabled).toBe(true);
+    expect(h!.text()).not.toContain("Which pages first?");
     expect(byText("Submit")).toBeUndefined();
     await act(async () => landed([]));
     await h!.flush();
     expect(h!.text()).not.toContain("Which pages first?");
     expect(sendErrorText()).toBe("");
+  });
+
+  it("once the box confirms the answer the card is gone for good: a failed refetch never puts it back to Submit; if the delivery later fails the box's hint brings it back with the reason", async () => {
+    let readOk = true;
+    await open({
+      agentsQuestionAnswer: () => Promise.resolve(tq("tq_1", { delivering: { messageID: "msg_1", at: 1 } })),
+      agentsQuestions: () => (readOk ? Promise.resolve(list) : Promise.reject(new Error("Failed to fetch"))),
+    });
+    readOk = false; // the box took the answer in, but the list can't be read just now
+    await click(byText("Submit"));
+    await h!.flush();
+    expect(h!.text()).not.toContain("Which pages first?");
+    expect(byText("Submit")).toBeUndefined();
+    expect(sendErrorText()).toBe("");
+    // the delivery then failed: the box lists the question again with the reason, and the hint refetch shows it
+    readOk = true;
+    list = [tq("tq_1", { error: "This task is paused; resume it first, then answer." })];
+    await act(async () => hint!({ id: "tq_1", parentSessionID: SID, rootJobId: "job1", state: "open" }));
+    await h!.flush();
+    expect(h!.text()).toContain("Which pages first?");
+    expect(byText("Submit")).toBeTruthy();
+  });
+
+  it("a list read that was already on its way when the box confirmed the answer (and still lists the question) never brings the card back", async () => {
+    let held: Promise<TaskQuestion[]> | null = null;
+    let release!: (v: TaskQuestion[]) => void;
+    let ack!: (v: TaskQuestion) => void;
+    await open({ agentsQuestionAnswer: () => new Promise<TaskQuestion>((r) => (ack = r)), agentsQuestions: () => held ?? Promise.resolve(list) });
+    await click(byText("Submit"));
+    // a hint starts a read before the box has confirmed; it will list the question as the box saw it then
+    held = new Promise<TaskQuestion[]>((r) => (release = r));
+    await act(async () => hint!({ id: "tq_1", parentSessionID: SID, rootJobId: "job1", state: "open" }));
+    held = Promise.reject(new Error("Failed to fetch")); // the refetch after the confirmation fails, so only the drop stands between the stale read and the card
+    await act(async () => ack(tq("tq_1", { delivering: { messageID: "msg_1", at: 1 } })));
+    await h!.flush();
+    expect(h!.text()).not.toContain("Which pages first?");
+    await act(async () => release([tq("tq_1")])); // the stale read lands last
+    await h!.flush();
+    expect(h!.text()).not.toContain("Which pages first?");
+    expect(byText("Submit")).toBeUndefined();
   });
 
   it("A1 a refused answer leaves the card pressable again (Submit, not Sending…) with the reason on the send-error line", async () => {

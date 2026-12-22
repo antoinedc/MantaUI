@@ -134,6 +134,10 @@ function hasV2Schema(handle) {
 // any failure — with the CAUSE recorded for getDbOpenFailure().
 export async function getDb() {
   _openFailure = null;
+  if (suspended) {
+    _openFailure = { reason: "source_unavailable", detail: "the history file is being compacted" };
+    return null;
+  }
   const path = resolveDbPath();
   if (dbHandle && dbHandle.isOpen !== false) {
     if (path === dbHandlePath) return dbHandle;
@@ -194,6 +198,26 @@ export async function getDb() {
     dbHandle = null;
     return null;
   }
+}
+
+// MAINTENANCE (historyShrink.mjs): while the history file is rebuilt and swapped, no Manta reader may hold it — an open handle would stay on
+// the OLD file (stale history, and its space never freed) and a connection left open stops opencode's last close from removing the WAL. While
+// suspended, getDb() hands out nothing (every reader already degrades on null), and the shared handle is closed.
+let suspended = false;
+export function suspendDb() {
+  suspended = true;
+  if (dbHandle) {
+    try {
+      dbHandle.close();
+    } catch {
+      /* already closed */
+    }
+  }
+  dbHandle = null;
+  dbHandlePath = null;
+}
+export function resumeDb() {
+  suspended = false;
 }
 
 // The path the live shared handle is open against (null when none). Worker
@@ -369,5 +393,26 @@ export async function lookupProjectIdByDirectory(directory) {
     return id && ids.includes(id) ? id : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * The folder of one session, read locally: a single primary-key read of `session_v2` (no HTTP round trip to opencode, which can queue for
+ * minutes on a loaded box). `found` carries the directory; `missing` = no such row (not proof the session doesn't exist: a session created
+ * a moment ago may not be visible yet); `unavailable` = no readable DB or the query failed. Never throws, never opens the file writable.
+ * @param {string} sessionId
+ * @returns {Promise<{ state: "found", directory: string } | { state: "missing" } | { state: "unavailable" }>}
+ */
+export async function lookupSessionDirectory(sessionId) {
+  if (typeof sessionId !== "string" || sessionId.length === 0) return { state: "missing" };
+  try {
+    const db = await getDb();
+    if (!db) return { state: "unavailable" };
+    const row = db.prepare("SELECT directory FROM session_v2 WHERE id = ?").get(sessionId);
+    if (!row) return { state: "missing" };
+    return typeof row.directory === "string" && row.directory.length > 0 ? { state: "found", directory: row.directory } : { state: "missing" };
+  } catch (e) {
+    console.warn("[opencodeDb] session directory lookup failed:", e?.message ?? e);
+    return { state: "unavailable" };
   }
 }

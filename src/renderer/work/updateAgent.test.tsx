@@ -81,7 +81,7 @@ describe("A7.1 in the real chat panel", () => {
   // what App does: the store's seed goes to the panel of its own session
   function AsApp() {
     const seedPrompt = useStore((s) => s.seedPrompt);
-    return <ChatPanel sessionId="ses_manta" tmuxSession="manta-agents" windowIndex={2} cwd="/x" isActive projectName="manta-agents" winName="Manta" artifactsOpen={false} onToggleArtifacts={() => {}} seedPrompt={seedPrompt?.sid === "ses_manta" ? seedPrompt : undefined} />;
+    return <ChatPanel sessionId="ses_manta" tmuxSession="manta-agents" windowIndex={2} cwd="/x" isActive projectName="manta-agents" winName="Manta" seedPrompt={seedPrompt?.sid === "ses_manta" ? seedPrompt : undefined} />;
   }
 
   async function openWithDraft(draft: string, words = updatePrompt("dev")) {

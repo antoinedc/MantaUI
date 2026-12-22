@@ -9,7 +9,7 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -77,6 +77,62 @@ function run(sb, mantaHome, args = [], extraEnv = {}) {
 const prevFile = (sb) => join(sb.state, ".manta", "previous-release.json");
 const prev = (sb) => JSON.parse(readFileSync(prevFile(sb), "utf8"));
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { encoding: "utf8" }).trim();
+
+// ------------------------------------------------------------------ the background CLI update waits
+
+test("a running server update is visible as self-update.pid, and the file goes when it ends", () => {
+  const b = gitBox();
+  const seen = join(b.sb.root, "seen-pid");
+  writeFileSync(join(b.mantaHome, "scripts", "upgrade-clis.mjs"), `import { readFileSync, writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(seen)}, readFileSync(${JSON.stringify(join(b.sb.state, ".manta", "self-update.pid"))}, "utf8"));`);
+  const r = run(b.sb, b.mantaHome);
+  assert.match(readFileSync(seen, "utf8"), /^\d+\n$/, r.log);
+  assert.equal(existsSync(join(b.sb.state, ".manta", "self-update.pid")), false);
+});
+
+// ------------------------------------------------------------------ health check
+
+// A stand-in box server in its OWN process (run() is synchronous, so an in-process one could never
+// answer). Like the real one it refuses every request without a token with a 401.
+async function signInProtectedServer() {
+  const child = spawn(process.execPath, ["-e", `
+    const s = require("node:http").createServer((q, r) => { r.statusCode = 401; r.end(); });
+    s.listen(0, "127.0.0.1", () => console.log(s.address().port));
+  `], { stdio: ["ignore", "pipe", "inherit"] });
+  const port = await new Promise((resolve, reject) => {
+    child.stdout.once("data", (d) => resolve(String(d).trim()));
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`stand-in server exited ${code}`)));
+  });
+  return { port, stop: () => child.kill() };
+}
+
+describe("health check after the restart", () => {
+  // MANTA_HEALTH_URL="" makes the script build its own default URL from MANTA_PORT.
+  const onPort = (port) => ({ MANTA_HEALTH_URL: "", MANTA_PORT: port });
+
+  test("a server that answers 401 without a token is up: the update succeeds", async () => {
+    const server = await signInProtectedServer();
+    try {
+      const b = gitBox();
+      const r = run(b.sb, b.mantaHome, [], onPort(server.port));
+      assert.equal(r.code, 0, r.log);
+      assert.match(r.log, /server healthy at .*\/auth\/status \(attempt 1\)/);
+      assert.match(r.log, /self-update: complete/);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a server that never answers fails the update loudly", async () => {
+    const server = await signInProtectedServer();
+    server.stop(); // frees the port: the connection is now refused
+    const b = gitBox();
+    const r = run(b.sb, b.mantaHome, [], onPort(server.port));
+    assert.notEqual(r.code, 0, r.log);
+    assert.match(r.log, /server did not become healthy/);
+    assert.doesNotMatch(r.log, /self-update: complete/);
+  });
+});
 
 // ------------------------------------------------------------------ git box
 
@@ -170,17 +226,22 @@ describe("git box", () => {
 
 // -------------------------------------------------------------- packaged box
 
-function release(host, { version, sha, marker, manifestSha = sha }) {
+// `node`: the body of the release's vendored runtime/node/bin/node (a shell script); unset = the release ships no runtime.
+function release(host, { version, sha, marker, manifestSha = sha, node }) {
   const stage = join(host, "stage", `manta-${version}`);
   mkdirSync(join(stage, "src", "server"), { recursive: true });
   mkdirSync(join(stage, "node_modules"), { recursive: true });
   writeFileSync(join(stage, "src", "server", "index.mjs"), `// ${marker}`);
   writeFileSync(join(stage, "node_modules", "x"), "");
   writeFileSync(join(stage, "marker.txt"), marker);
-  writeFileSync(
-    join(stage, "RELEASE.json"),
-    JSON.stringify({ name: "manta", version, git_sha: sha, includes: ["src", "node_modules", "marker.txt"] }),
-  );
+  const includes = ["src", "node_modules", "marker.txt"];
+  if (node) {
+    const bin = join(stage, "runtime", "node", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "node"), `#!/bin/sh\n${node}\n`, { mode: 0o755 });
+    includes.push("runtime");
+  }
+  writeFileSync(join(stage, "RELEASE.json"), JSON.stringify({ name: "manta", version, git_sha: sha, includes }));
   const rel = join(host, "releases");
   mkdirSync(rel, { recursive: true });
   const tgz = `manta-${version}-${ARCH_KEY.replace("_", "-")}.tar.gz`;
@@ -193,6 +254,10 @@ function release(host, { version, sha, marker, manifestSha = sha }) {
 
 const SHA_OLD = "a".repeat(40);
 const SHA_NEW = "b".repeat(40);
+
+function publishLatest(host, opts) {
+  writeFileSync(join(host, "releases", "manta-latest.txt"), release(host, opts));
+}
 
 function packagedBox() {
   const sb = sandbox();
@@ -220,6 +285,14 @@ function packagedBox() {
 }
 
 describe("packaged box", () => {
+  test("the self-update.pid file also goes after a download-and-swap update", () => {
+    const b = packagedBox();
+    const r = b.run();
+    assert.equal(r.code, 0, r.log);
+    assert.equal(b.marker(), "NEW");
+    assert.equal(existsSync(join(b.sb.state, ".manta", "self-update.pid")), false);
+  });
+
   test("an update records the release it replaces (read from the OLD RELEASE.json, i.e. before the swap)", () => {
     const b = packagedBox();
     const r = b.run();
@@ -291,5 +364,65 @@ describe("packaged box", () => {
     assert.equal(r.code, 0, r.log);
     assert.match(r.log, /already at 0\.9\.0/);
     assert.equal(existsSync(prevFile(b.sb)), false, "nothing replaced, nothing recorded");
+  });
+});
+
+// ------------------------------------------------- the new release's Node must start before the swap
+
+describe("packaged box: the new release's Node", () => {
+  test("one that cannot start leaves the old release in place and ends on the loader's own error", () => {
+    const b = packagedBox();
+    publishLatest(b.host, {
+      version: "1.1.0",
+      sha: "d".repeat(40),
+      marker: "BROKEN",
+      node: "echo 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file' >&2\nexit 127",
+    });
+    const r = b.run();
+    assert.notEqual(r.code, 0, r.log);
+    // the caller shows the log's LAST line to the user, so the cause has to be on it
+    const last = r.log.trim().split("\n").at(-1);
+    assert.match(last, /Node .*does not start.*libatomic\.so\.1.*exit 127/);
+    assert.equal(b.marker(), "OLD");
+    assert.equal(b.installed().git_sha, SHA_OLD);
+    assert.equal(spawnSync(join(b.mantaHome, "runtime", "node", "bin", "node"), ["-e", "0"]).status, 0, "old runtime still runs");
+    assert.equal(existsSync(join(b.mantaHome, "runtime.new")), false, "the trial copy is removed");
+    assert.equal(existsSync(prevFile(b.sb)), false, "nothing replaced, nothing recorded");
+    assert.doesNotMatch(existsSync(b.sb.calls) ? readFileSync(b.sb.calls, "utf8") : "", /restart/);
+  });
+
+  test("a multi-line error from it is shown whole, on that last line", () => {
+    const b = packagedBox();
+    const errors = [
+      "node: /lib/x86_64-linux-gnu/libm.so.6: version `GLIBC_2.38' not found (required by node)",
+      "node: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by node)",
+    ];
+    publishLatest(b.host, {
+      version: "1.1.0",
+      sha: "d".repeat(40),
+      marker: "BROKEN",
+      node: `cat >&2 <<'EOF'\n${errors.join("\n")}\nEOF\nexit 1`,
+    });
+    const r = b.run();
+    assert.notEqual(r.code, 0, r.log);
+    const last = r.log.trim().split("\n").at(-1);
+    assert.ok(last.includes(`does not start on this machine: ${errors.join(" ")} (exit 1). Nothing was replaced.`), r.log);
+    assert.equal(b.marker(), "OLD");
+  });
+
+  test("one that starts is tried inside the install folder (not the maybe-noexec temp dir), then installed", () => {
+    const b = packagedBox();
+    const ran = join(b.sb.root, "node-ran.log");
+    publishLatest(b.host, {
+      version: "1.1.0",
+      sha: "d".repeat(40),
+      marker: "GOOD",
+      node: `echo "$0" >> '${ran}'\nexec '${process.execPath}' "$@"`,
+    });
+    const r = b.run();
+    assert.equal(r.code, 0, r.log);
+    assert.equal(b.marker(), "GOOD");
+    assert.equal(readFileSync(ran, "utf8").split("\n")[0], join(b.mantaHome, "runtime.new", "node", "bin", "node"));
+    assert.equal(existsSync(join(b.mantaHome, "runtime.new")), false);
   });
 });

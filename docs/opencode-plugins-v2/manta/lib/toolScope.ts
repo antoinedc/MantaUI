@@ -6,14 +6,31 @@
 //
 //   context hook → cached answer for the session? apply it.
 //                  else GET /api/agents/tool-set?sessionID= (timeout 1.5 s), cache it and apply it.
-//   `cache: false` in the answer (a live job's session is led once the job ends) → apply it, cache NOTHING: the next request asks again.
+//   `cache: false` in the answer (a live job's session is led once the job ends) → apply it and hold it for the rest of THIS REPLY, cache
+//   nothing across replies: the next reply asks again (docs/audits/2026-12-20-fix-design-tool-set-cache-switches.md).
 //
-// FAIL OPEN. A 503 (the box couldn't read a fact), any other status, a transport error, a timeout, a body without a keep list: the request
-// keeps EVERY tool, exactly as before this existed. A failure is remembered for a few seconds so a down box doesn't add its timeout to every
-// request. Never throws, never delays a request beyond the timeout, never touches a tool that isn't in a scoped group.
-// session.compacted / session.deleted → forget, so the next request asks again.
+// THE TOOL LIST IS THE FIRST BLOCK OF THE CACHED PROMPT (tools → system → messages): any change of it makes the provider write the whole
+// conversation again. So the box being slow or down must never change it:
+//   - STICKY. The plugin remembers, per session, the list it last applied from an answer. A failed ask (a timeout, a 503, a transport error, a bad
+//     body) reuses that list, and the hook still says "answered": the request carries the box's decision, unchanged. Only a session that has never
+//     had an answer in this plugin process falls back to EVERY tool, and applies its first answer when one comes (one change, early, while the
+//     prompt is small). A stale list is safe: every scoped tool is refused by the box outside its own kind of conversation, so an extra tool is a
+//     refusal, never a wrong action; a missing one lasts until the next reply asks again.
+//   - ONCE PER REPLY. A reply is a user message with text and every model request that answers it (lib/replyKey.ts, the key lib/lead.ts uses). An
+//     answer the box marks "ask again" — and a failed ask that fell back to the last list — is the decision of the whole reply: a routine run
+//     or a job is ONE reply of hundreds of requests and asks once, not once per request. When the event has no user text to count, each request
+//     decides for itself, as before.
+//
+// A session that has never had an answer FAILS OPEN: a 503 (the box couldn't read a fact), any other status, a transport error, a timeout, a body
+// without a keep list: the request keeps EVERY tool, exactly as before this existed. A failure is remembered for a few seconds so a down box
+// doesn't add its timeout to every request. Never throws, never delays a request beyond the timeout, never touches a tool that isn't in a scoped group.
+// session.compacted → forget the answer and the reply's decision (the next request asks again; the last list stays for a failed ask);
+// session.deleted → forget everything, the last list too.
+//
+// A failed ask logs ONE content-free line per session per reply (no session text, no tool input): the reason, and what the request kept.
 
 import { remember } from "./briefing.ts";
+import { replyKeyOf, userTexts } from "./replyKey.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 import { TOOL_SCOPES } from "../tools/scopes.ts";
 
@@ -29,13 +46,18 @@ export interface ToolScopeDeps {
   headers(body?: unknown): Record<string, string>;
   timeoutMs?: number;
   now?: () => number;
+  /** Where the one-line failure reasons go (the plugin's console). */
+  log?: (message: string) => void;
 }
 
-/** What the box said: the tool names to remove, and whether the answer may be remembered. `null`: no usable answer (keep every tool). */
+/** What the box said: the tool names to remove, and whether the answer may be remembered. */
 interface Answer {
   drop: string[];
   cache: boolean;
 }
+
+/** What an ask came to: an answer, or why there is none ("timeout", "status 503", "transport", "bad body"). */
+type Asked = { answer: Answer } | { failed: string };
 
 const SCOPED_NAMES = Object.values(TOOL_SCOPES).flat();
 
@@ -46,48 +68,76 @@ function namesToDrop(keep: string[]): string[] {
   return out;
 }
 
+const isTimeout = (e: any): boolean => e?.name === "TimeoutError" || e?.name === "AbortError";
+
 export function createToolScope(deps: ToolScopeDeps) {
   const timeoutMs = deps.timeoutMs ?? TOOL_SCOPE_TIMEOUT_MS;
   const now = deps.now ?? Date.now;
-  const cache = new Map<string, string[]>(); // sessionID → the tool names to remove ([] = keep everything)
-  const failedAt = new Map<string, number>(); // sessionID → when the last question failed
-  const inflight = new Map<string, Promise<Answer | null>>();
-  let forgets = 0; // bumped by every forget: an answer fetched across one is not cached (it may be stale)
+  const log = deps.log ?? ((m: string) => console.log(m));
+  const cache = new Map<string, string[]>(); // sessionID → the tool names to remove ([] = keep everything), for an answer that may be remembered
+  const held = new Map<string, { key: string; drop: string[] }>(); // sessionID → the decision of the reply `key` (an "ask again" answer, or the last list after a failed ask)
+  const last = new Map<string, string[]>(); // sessionID → the list last applied from an answer: what a failed ask falls back to
+  const failedAt = new Map<string, number>(); // sessionID → when the last question failed (only sessions with no last list use it to skip asking)
+  const loggedFor = new Map<string, string>(); // sessionID → the reply a failure line was logged for
+  const inflight = new Map<string, Promise<Asked>>();
+  let forgets = 0; // bumped by every forget: an answer fetched across one is not kept (it may be stale)
 
-  async function ask(sessionID: string): Promise<Answer | null> {
+  async function ask(sessionID: string): Promise<Asked> {
+    let res;
     try {
-      const res = await deps.fetch(`${deps.base()}/api/agents/tool-set?${new URLSearchParams({ sessionID })}`, {
+      res = await deps.fetch(`${deps.base()}/api/agents/tool-set?${new URLSearchParams({ sessionID })}`, {
         method: "GET",
         headers: deps.headers(),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!res.ok) return null;
-      const json = await res.json();
-      const keep = json?.keep;
-      if (!Array.isArray(keep) || !keep.every((g: unknown) => typeof g === "string")) return null;
-      return { drop: namesToDrop(keep), cache: json.cache !== false };
-    } catch {
-      return null;
+    } catch (e) {
+      return { failed: isTimeout(e) ? "timeout" : "transport" };
     }
+    if (!res.ok) return { failed: `status ${res.status}` };
+    let json;
+    try {
+      json = await res.json();
+    } catch (e) {
+      return { failed: isTimeout(e) ? "timeout" : "bad body" };
+    }
+    const keep = json?.keep;
+    if (!Array.isArray(keep) || !keep.every((g: unknown) => typeof g === "string")) return { failed: "bad body" };
+    return { answer: { drop: namesToDrop(keep), cache: json.cache !== false } };
   }
 
   function remove(tools: Record<string, unknown>, names: string[]): void {
     for (const n of names) delete tools[n];
   }
 
-  function forget(sessionID: unknown): void {
+  function forget(sessionID: unknown, deleted = false): void {
     if (typeof sessionID !== "string") return;
     forgets++;
     cache.delete(sessionID);
+    held.delete(sessionID);
     failedAt.delete(sessionID);
     inflight.delete(sessionID);
+    if (deleted) {
+      last.delete(sessionID);
+      loggedFor.delete(sessionID);
+    }
+  }
+
+  function logFailure(sessionID: string, key: string | null, reason: string, usedLast: boolean): void {
+    if (key !== null && loggedFor.get(sessionID) === key) return; // once per session per reply
+    if (key !== null) remember(loggedFor, sessionID, key, MAX_TRACKED);
+    try {
+      log(`[manta] tool-set ask failed: ${reason} (kept: ${usedLast ? "last" : "all"})`);
+    } catch {
+      /* a logger that throws must not break a request */
+    }
   }
 
   return {
     /**
-     * The `context` hook. Mutates `event.tools`; never throws. Resolves `true` when the box's answer for the session was applied (a cached
-     * one included), `false` when nothing was applied because no answer could be had (the request keeps every tool: lib/codemode.ts then
-     * keeps every tool direct too) or the request has no scoped tool to ask about.
+     * The `context` hook. Mutates `event.tools`; never throws. Resolves `true` when the request carries the box's decision for the session (a
+     * fresh answer, a cached or held one, or the last list after a failed ask), `false` when nothing was applied because the session has never
+     * had an answer and none could be had (the request keeps every tool: lib/codemode.ts then keeps every tool direct too) or the request has
+     * no scoped tool to ask about.
      */
     async onContext(event: any): Promise<boolean> {
       try {
@@ -97,15 +147,33 @@ export function createToolScope(deps: ToolScopeDeps) {
         if (typeof sessionID !== "string" || !sessionID || !tools || typeof tools !== "object" || Array.isArray(tools)) return false;
         // none of the scoped tools is in this request (a task whose rules already removed them, a tool-less one-shot): nothing to remove, so don't ask the box
         if (!SCOPED_NAMES.some((n) => n in tools)) return false;
+        const texts = userTexts(event?.messages);
+        const key = texts && texts.length > 0 ? replyKeyOf(texts) : null; // null: replies can't be told apart, every request decides for itself
         const kept = cache.get(sessionID);
         if (kept !== undefined) {
           remember(cache, sessionID, kept, MAX_TRACKED); // most recently used
+          remember(last, sessionID, kept, MAX_TRACKED);
           remove(tools, kept);
           return true;
         }
+        const decided = held.get(sessionID);
+        if (key !== null && decided?.key === key) {
+          remove(tools, decided.drop);
+          return true;
+        }
+        /** The last list stands in for the answer: this request and (when replies can be told apart) the rest of the reply carry it. */
+        const useLast = (drop: string[]): true => {
+          if (key !== null) remember(held, sessionID, { key, drop }, MAX_TRACKED);
+          remove(tools, drop);
+          return true;
+        };
         const failed = failedAt.get(sessionID);
-        if (failed !== undefined && now() < failed + TOOL_SCOPE_FAIL_TTL_MS) return false; // asked and failed a moment ago: keep every tool
-        const before = forgets;
+        if (failed !== undefined && now() < failed + TOOL_SCOPE_FAIL_TTL_MS) {
+          // asked and failed a moment ago: no new question
+          const previous = last.get(sessionID);
+          return previous === undefined ? false : useLast(previous); // never had an answer: keep every tool
+        }
+        const forgetsBefore = forgets;
         let p = inflight.get(sessionID);
         if (!p) {
           p = ask(sessionID).finally(() => {
@@ -113,14 +181,24 @@ export function createToolScope(deps: ToolScopeDeps) {
           });
           inflight.set(sessionID, p);
         }
-        const answer = await p;
-        if (!answer) {
-          if (forgets === before) remember(failedAt, sessionID, now(), MAX_TRACKED);
-          return false;
+        const asked = await p;
+        const stillCurrent = forgets === forgetsBefore; // a compaction / deletion that landed while we were asking may have made the result stale: use it, don't keep it
+        if ("failed" in asked) {
+          const fallback = last.get(sessionID);
+          logFailure(sessionID, key, asked.failed, fallback !== undefined);
+          if (stillCurrent) remember(failedAt, sessionID, now(), MAX_TRACKED);
+          if (fallback === undefined) return false; // never had an answer: keep every tool
+          if (stillCurrent) return useLast(fallback);
+          remove(tools, fallback);
+          return true;
         }
+        const { answer } = asked;
         failedAt.delete(sessionID);
-        // a compaction / deletion that landed while we were asking may have made this answer stale: use it, don't keep it
-        if (answer.cache && forgets === before) remember(cache, sessionID, answer.drop, MAX_TRACKED);
+        if (stillCurrent) {
+          remember(last, sessionID, answer.drop, MAX_TRACKED);
+          if (answer.cache) remember(cache, sessionID, answer.drop, MAX_TRACKED);
+          else if (key !== null) remember(held, sessionID, { key, drop: answer.drop }, MAX_TRACKED);
+        }
         remove(tools, answer.drop);
         return true;
       } catch {
@@ -131,10 +209,17 @@ export function createToolScope(deps: ToolScopeDeps) {
 
     /** One event of the plugin's event stream. */
     onEvent(ev: any): void {
-      if (ev?.type === "session.compacted" || ev?.type === "session.deleted") forget(ev?.data?.sessionID);
+      if (ev?.type === "session.compacted") forget(ev?.data?.sessionID);
+      else if (ev?.type === "session.deleted") forget(ev?.data?.sessionID, true);
     },
 
     forget,
+
+    /** Whether the box's last answer for this session keeps the lead's tools: a chat the lead leads. No answer yet = not known = false. */
+    isLed(sessionID: string): boolean {
+      const drop = last.get(sessionID);
+      return drop !== undefined && !TOOL_SCOPES.lead.some((n) => drop.includes(n));
+    },
   };
 }
 

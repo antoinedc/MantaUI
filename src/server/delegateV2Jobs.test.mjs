@@ -38,11 +38,12 @@ import {
   buildReadOnlyAgentRuleset,
   buildArchitectRuleset,
   withResearchToolAllows,
+  withGitToolAllows,
   listJobs,
   MAX_RUNNING_JOBS,
   CAP_ERROR,
 } from "./delegate.mjs";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { createAgentsEngine, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA as RONDA_PROJECT } from "./fixtures/agentProjectFixture.mjs";
 import { tmpdir } from "node:os";
@@ -434,7 +435,7 @@ test("agent job: a caller-supplied permission ruleset wins; plain jobs are uncha
 test("agent job: agentName and request reach the client through listJobs", async () => {
   const w = world();
   await start(w, { agent: "agent-scout", isolation: "none", agentName: "Scout", request: "look into X" });
-  const [row] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readProgress: async () => null });
+  const [row] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readAllProgress: async () => ({}) });
   assert.equal(row.agentName, "Scout");
   assert.equal(row.request, "look into X");
   assert.equal(row.agent, "agent-scout");
@@ -1637,6 +1638,53 @@ test("C2 a pause flagged through the module's own pauseJob (the engine's default
   assert.deepEqual(results(w), { records: 0 });
 });
 
+// The box's own store (no injected load / save): every look-up hands out the shared, frozen records (deep-frozen under the test
+// runners), so an edit in place anywhere on these paths throws.
+test("on the real store: queue start, pause at the next step, stop and continue work, and another writer's change is seen", async () => {
+  const { loadJobs, saveJobs } = await import("./delegate.mjs");
+  await saveJobs([]);
+  const w = world();
+  delete w.deps.load;
+  delete w.deps.save;
+  const engine = createDelegateEngine(w.deps);
+  const record = async (id) => (await loadJobs()).find((j) => j.id === id);
+  const launch = async (i) => {
+    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    return res;
+  };
+  const ids = [];
+  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const queued = await launch(MAX_RUNNING_JOBS);
+  assert.equal(queued.queued, true);
+
+  // pause at the next step: the slot it frees is the queue's
+  const child = (await record(ids[0])).childSessionID;
+  assert.equal((await engine.pauseJob(ids[0])).ok, true);
+  await engine.observeEvent(toolDone(child));
+  w.finish(child, "interrupted", T0 + 2);
+  await engine.observeRaw(raw("session.execution.interrupted", child));
+  assert.equal((await record(ids[0])).status, "paused");
+  await engine.startQueued();
+  assert.equal((await record(queued.job.id)).status, "running");
+
+  assert.equal((await engine.stopJob(ids[1])).ok, true);
+  assert.equal((await record(ids[1])).status, "stopped");
+
+  const done = await record(ids[2]);
+  w.say(done.childSessionID, "all done");
+  w.finish(done.childSessionID, "succeeded", T0 + 3);
+  await engine.observeRaw(raw("session.execution.succeeded", done.childSessionID));
+  assert.equal((await record(ids[2])).status, "done");
+  const next = await engine.continueJob(ids[2], { prompt: "next round", sessionID: PARENT });
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.equal((await record(next.job.id)).status, "running");
+  assert.equal((await record(ids[2])).supersededBy, next.job.id);
+
+  await saveJobs((await loadJobs()).map((j) => (j.id === ids[3] ? { ...j, name: "renamed elsewhere" } : j)));
+  assert.equal((await engine.getJob(ids[3])).name, "renamed elsewhere");
+});
+
 // ---- pre-C2 records, settled once at boot -----------------------------------
 
 const legacyRecord = (extra = {}) => ({
@@ -1996,7 +2044,7 @@ test("stopOwnedJob: the starter stops its running job — child interrupted, rec
   assert.equal(w.job(id).error, "stopped by user");
   assert.equal(await runningJobCount(w.deps), 0, "the background slot is free again");
   oneResult(w, id, "cancelled");
-  assert.deepEqual(w.calls.rmWorktree, [{ path: WT, force: false }], "removal is asked for without force, and refused for uncommitted work");
+  assert.deepEqual(w.calls.rmWorktree, [{ path: WT, force: false, keepUnreferenced: true }], "removal is asked for without force, and refused for uncommitted work");
   assert.equal(w.calls.kill.length, 0, "the window stays with the kept worktree");
   assert.equal(w.job(id).worktree, WT);
 });
@@ -2304,6 +2352,18 @@ test("the final file count is the number of UNIQUE changed paths (base diff + un
   assert.equal(w2.job(id2).jobProgress.files.changed, null, "unknown, never 0 by mistake");
 });
 
+test("a file count whose git read never answers ends at its time budget as unknown, with nothing else keeping the process alive", async () => {
+  // The budget's timer must itself keep the event loop alive: if it is unref'd, a read that never settles lets the loop drain
+  // and the test runner cancels this test ("event loop has already resolved") instead of the sweep carrying on.
+  const w = liveWorld();
+  const id = await start(w);
+  // (only the file count's diff never answers: the sweep's other git reads, e.g. the worktree-lock listing, have no budget of their own)
+  w.deps.gitRun = (args) => (args.includes("diff") ? new Promise(() => {}) : Promise.resolve({ stdout: "" }));
+  w.state.now = T0 + 2 * MIN;
+  await sweepDelegateJobs(w.deps);
+  assert.equal(w.job(id).jobProgress.files.changed, null, "unknown, never 0 by mistake");
+});
+
 test("the A5 backstop queue: a rejection that failed is retried by the next sweep (after reconstruction) and dropped on success, not-found or lost ownership", async () => {
   const w = liveWorld();
   const id = await start(w);
@@ -2341,7 +2401,7 @@ test("reconstruction rejects the asks it finds pending in the job's sessions (pe
   const child = w.job(id).childSessionID;
   w.deps.liveness.resetAll(w.jobs);
   w.deps.listPermissions = async () => [{ id: "per_9" }];
-  w.deps.listQuestions = async () => [{ id: "frm_9" }];
+  w.deps.listQuestionForms = async (sessionID) => [{ id: "frm_9", sessionID, metadata: { kind: "question" }, fields: [] }];
   const rejected = [];
   w.deps.rejectPermission = async (a) => rejected.push(["permission", a.requestId, a.sessionId]);
   w.deps.rejectQuestion = async (a) => rejected.push(["question", a.requestId, a.sessionId]);
@@ -2358,7 +2418,7 @@ test("reconstruction leaves a background slash-command job's pending asks alone 
   const child = w.job(id).childSessionID;
   w.deps.liveness.resetAll(w.jobs);
   w.deps.listPermissions = async (sid) => [{ id: `per_${sid}` }];
-  w.deps.listQuestions = async () => [];
+  w.deps.listQuestionForms = async () => [];
   const rejected = [];
   w.deps.rejectPermission = async (a) => rejected.push(a.sessionId);
   w.deps.rejectQuestion = async () => {};
@@ -2471,7 +2531,7 @@ test("the lead's markers: isolation, requestedBy and allowPr are persisted; abse
   assert.equal(job.isolation, "worktree");
   assert.equal(job.requestedBy, "manta");
   assert.equal(job.allowPr, false);
-  const [row] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readProgress: async () => null });
+  const [row] = await listJobs({ sessionID: PARENT }, { load: w.deps.load, readAllProgress: async () => ({}) });
   assert.equal(row.requestedBy, "manta", "reaches the client like agentName");
   assert.equal(row.request, "Fix login");
 
@@ -2510,6 +2570,9 @@ test("buildJobPrompt: allowPr:false replaces the pull-request sentence (a worktr
   assert.doesNotMatch(no, /draft pull/);
   assert.match(no, /Do not open pull requests; the lead and the user decide what ships\./);
   assert.match(no, /never merge, never force-push|Never merge, never force-push/);
+  // either way the branch is published through Manta; only the one with the right says a pull request opens
+  assert.match(yes, /use the git_publish tool: Manta pushes the branch and opens the draft pull request/);
+  assert.match(no, /To publish the branch \(no pull request\), use the git_publish tool/);
   assert.equal(buildJobPrompt({ ...base, allowPr: true }), yes);
 });
 
@@ -2652,11 +2715,12 @@ test("autonomy: a caller-supplied (approval-resolved) base is kept and the denie
   const w = specialistWorld();
   const caller = [{ permission: "*", pattern: "**", action: "deny" }, { permission: "bash", pattern: "**", action: "allow" }];
   const id = await start(w, autonomyInput(w, { permission: caller }));
-  // research and the library ride along, right under the leading deny (they are not a file or shell permission)
-  const withResearch = withResearchToolAllows(caller);
+  // research, the library and (a worktree job) git_publish / git_fetch ride along, right under the leading deny (they are not a file or shell permission)
+  const withResearch = withGitToolAllows(withResearchToolAllows(caller));
   assert.deepEqual(withResearch.slice(0, 1), caller.slice(0, 1));
   assert.deepEqual(withResearch.slice(-1), caller.slice(-1));
-  assert.equal(withResearch.length, caller.length + 6);
+  assert.equal(withResearch.length, caller.length + 6 + 2);
+  for (const t of ["git_publish", "git_fetch"]) assert.ok(ruleAt(w.job(id).permission, t, "*", "allow") > 0, `${t} under an approval-edited grant list`);
   assert.deepEqual(w.job(id).basePermission, withResearch);
   assert.deepEqual(w.job(id).permission, [...withResearch, ...jobRules(BAL, { home: HOME, agentDir: `${HOME}/.manta/agents/dev`, sessionID: w.job(id).childSessionID }), ...TRACKER_SPECIALIST_ALLOWS]);
   const plain = world();
@@ -3378,6 +3442,21 @@ test("research tools: a launched specialist job — read-only, worktree, or with
   assert.equal(hasQuestionDeny(rules), false, "a specialist's task may ask: no question deny");
 });
 
+test("#73 review F1: a worktree job may call git_publish and git_fetch (the job prompt tells it to); a read-only job may not", async () => {
+  const GIT_TOOLS = ["git_publish", "git_fetch"];
+  const wt = buildWorktreeAgentRuleset({ home: "/h" });
+  for (const t of GIT_TOOLS) assert.ok(ruleAt(wt, t, "*", "allow") > 0, `${t} sits under the catch-all deny`);
+  const ro = buildReadOnlyAgentRuleset({ home: "/h" });
+  for (const t of GIT_TOOLS) assert.equal(ro.some((r) => r.permission === t && r.action === "allow"), false, `${t} stays off a read-only job`);
+  // a launched worktree job (specialist and plain) carries them in its final ruleset
+  const specialist = specialistWorld();
+  const sid = await start(specialist, autonomyInput(specialist));
+  for (const t of GIT_TOOLS) assert.ok(ruleAt(specialist.job(sid).permission, t, "*", "allow") > 0, `specialist ${t}`);
+  const plain = world();
+  const pid = await start(plain, { isolation: "worktree" });
+  for (const t of GIT_TOOLS) assert.ok(ruleAt(plain.job(pid).permission, t, "*", "allow") > 0, `plain ${t}`);
+});
+
 test("research tools: the Architect's ruleset also allows the library tools, and still denies bash, edit and webfetch last", () => {
   const rules = buildArchitectRuleset({ policy: BAL, agentDir: ARCH_DIR, home: HOME, sessionID: "ses_child1" });
   assert.ok(hasResearch(rules));
@@ -3700,7 +3779,7 @@ test("wire: ending, continueAfter and gateFailed never leave the box", async () 
   const id = await start(w);
   Object.assign(w.jobs.find((j) => j.id === id), { ending: true, continueAfter: true, gateFailed: true });
   const one = await getJob(id, { load: w.deps.load, readProgress: async () => null });
-  const [listed] = await listJobs({}, { load: w.deps.load, readProgress: async () => null });
+  const [listed] = await listJobs({}, { load: w.deps.load, readAllProgress: async () => ({}) });
   for (const rec of [one, listed]) for (const k of ["ending", "continueAfter", "gateFailed"]) assert.equal(k in rec, false, k);
 });
 
@@ -3826,6 +3905,7 @@ test("deliverToTask steerOnly (a dismissal): steers a busy task, and for anythin
 // ---------------------------------------------------------------------------
 const OC_FAKE = (w) => ({
   replyQuestion: async (a) => {
+    await w.replyGate;
     if (w.fail.reply) throw w.fail.reply;
     w.calls.replied.push(a);
   },
@@ -3884,6 +3964,63 @@ test("question (non-blocking): the question is captured and answered with the pl
   assert.equal(j.status, "running");
   assert.equal(w.tq.hasOpen(id), true);
   assert.ok(j.jobProgress.milestones.some((m) => /^Asked you: Create @pricing-copy as its own agent\?/.test(m.text)), JSON.stringify(j.jobProgress.milestones));
+  await closeTq(w);
+});
+
+// a restart: the live picture is gone, and the sweep rebuilds it from reads (the form is still pending in opencode)
+const restartWithPending = (w, forms) => {
+  w.deps.liveness.resetAll(w.jobs);
+  w.deps.listQuestionForms = async (sid) => forms.filter((f) => f.sessionID === sid);
+  w.state.now += MIN;
+  return sweepDelegateJobs(w.deps);
+};
+
+test("question after a restart: a question still pending in a job's session is stored for the user, not rejected", async () => {
+  const { w, id, child } = await tqTask();
+  await restartWithPending(w, [FORM(child)]);
+  assert.deepEqual((await w.tq.listOpen()).map((q) => [q.jobId, q.sessionID]), [[id, child]]);
+  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.deepEqual(w.calls.rejected, []);
+  assert.deepEqual(w.calls.abort, []);
+  await closeTq(w);
+});
+
+test("question after a restart: a question being stored at that moment is left alone — not rejected, not stored twice", async () => {
+  const { w, child } = await tqTask();
+  let release;
+  w.replyGate = new Promise((resolve) => (release = resolve));
+  const storing = w.engine.handleQuestion(FORM(child));
+  while (!(await w.tq.hasForm("frm_1"))) await new Promise((resolve) => setImmediate(resolve));
+  await restartWithPending(w, [FORM(child)]);
+  assert.deepEqual(w.calls.rejected, []);
+  release();
+  assert.deepEqual(await storing, { captured: true });
+  assert.equal((await w.tq.listOpen()).length, 1);
+  assert.equal(w.calls.replied.length, 1);
+  await closeTq(w);
+});
+
+test("question after a restart: pending forms that can't be read leave the job to the next sweep; a session that is gone has none", async () => {
+  const { w, id, child } = await tqTask();
+  w.deps.liveness.resetAll(w.jobs);
+  w.deps.listQuestionForms = async () => {
+    throw new Error("opencode is starting");
+  };
+  w.state.now += MIN;
+  await sweepDelegateJobs(w.deps);
+  assert.equal(w.deps.liveness.get(id).reconstructedAt, null);
+  w.deps.listQuestionForms = async () => [FORM(child)];
+  w.state.now += MIN;
+  await sweepDelegateJobs(w.deps);
+  assert.equal((await w.tq.listOpen()).length, 1);
+
+  w.deps.liveness.resetAll(w.jobs);
+  w.deps.listQuestionForms = async () => {
+    throw Object.assign(new Error("not found"), { sessionGone: true });
+  };
+  w.state.now += MIN;
+  await sweepDelegateJobs(w.deps);
+  assert.notEqual(w.deps.liveness.get(id).reconstructedAt, null);
   await closeTq(w);
 });
 
@@ -4570,10 +4707,10 @@ test("AC-5.3 the pin is awaited for every delegate job, but without a knowledgeP
   assert.deepEqual(order, ["pin", "prompt"], "awaited: a slow pin can no longer lose the race");
 });
 
-test("AC-7.8 a restart between the record and the pin: the reconcile runs the same awaited pin; a failure RELEASES the launch — nothing is deleted, the slot is freed, the request can retry", async () => {
+test("AC-7.8 a restart between the record and the pin: the reconcile runs the same awaited pin; notes that can't be checked for 30 minutes RELEASE the launch — nothing is deleted, the slot is freed, the request can retry", async () => {
   const w = world();
   const abandoned = [];
-  w.deps.requestDelivery = { abandonReservation: (operationId, message) => abandoned.push({ operationId, message }), afterJobEnded: async () => {} };
+  w.deps.requestDelivery = { abandonReservation: (operationId, message, opts) => abandoned.push({ operationId, message, opts }), afterJobEnded: async () => {} };
   w.fail.create = netErr();
   await startJob(chatTask(), w.deps);
   const job = w.jobs[0];
@@ -4582,8 +4719,11 @@ test("AC-7.8 a restart between the record and the pin: the reconcile runs the sa
   w.sessions.set(job.childSessionID, { id: job.childSessionID, parentID: PARENT, directory: REPO });
   w.deps.pinKnowledgeSession = async () => { throw new Error("knowledge exploded"); };
   await reconcileV2Jobs(w.deps);
+  assert.deepEqual([w.job(job.id).status, abandoned.length], ["running", 0], "not a refusal yet: it is tried again");
+  at(w, 31);
+  await reconcileV2Jobs(w.deps);
   assert.equal(w.calls.send.length, 0, "nothing was sent to the task");
-  assert.equal(w.records.size, 0, "and no result message");
+  assert.equal(w.records.size, 1, "the chat gets the failed result");
   assert.deepEqual(w.calls.rmWorktree.concat(w.calls.del, w.calls.kill), [], "no worktree removed, no session deleted, no window closed");
   assert.ok(w.sessions.has(job.childSessionID));
   const kept = w.job(job.id);
@@ -5185,7 +5325,7 @@ test("tracker launch, composed: an approval given after the work stopped being w
 
 const operationsOf = (w, id) => {
   const abandoned = [];
-  w.deps.requestDelivery = { abandonReservation: (operationId, message) => abandoned.push({ operationId, message }), afterJobEnded: async () => {} };
+  w.deps.requestDelivery = { abandonReservation: (operationId, message, opts) => abandoned.push({ operationId, message, opts }), afterJobEnded: async () => {} };
   w.job(id).requestTracking = { operationId: "op_unconfirmed" };
   return abandoned;
 };
@@ -5203,26 +5343,290 @@ const assertReleasedKeepingEverything = (w, id) => {
 };
 const moveRanBeforeTheSend = (w, id) => { w.sessions.get(w.job(id).childSessionID).time = { idle: T0 - 1000 }; };
 
-test("settle: a lost create is RELEASED as never started after the grace — slot and request operation given back, nothing deleted", async () => {
+test("settle: a create that stays lost is sent again at each sweep, then released after 30 minutes — slot and request operation given back, the chat told once, nothing deleted", async () => {
   const w = world();
   w.fail.create = netErr();
   const res = await startJob(input(), w.deps);
   assert.equal(res.uncertain, true);
   const abandoned = operationsOf(w, res.job.id);
-  at(w, 2);
+  at(w, 29);
   await reconcileV2Jobs(w.deps);
-  assert.equal(w.jobs.length, 1, "inside the grace nothing is decided");
+  assert.equal(w.job(res.job.id).status, "running", "inside the window nothing is given up");
   assert.deepEqual(abandoned, []);
-  at(w, 4);
+  at(w, 31);
   await reconcileV2Jobs(w.deps);
   assertReleasedKeepingEverything(w, res.job.id);
   assert.equal(w.jobs.filter(countsTowardCap).length, 0, "the record no longer holds a running slot");
   assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
-  assert.match(abandoned[0].message, /never created|nothing was started/);
-  assert.equal(w.calls.create.length, 1, "never a second create");
+  assert.equal(abandoned[0].opts.resultSent, true, "the result tells the chat, so the next-turn notice doesn't");
+  assert.match(abandoned[0].message, /never created; nothing was started\. Retry it by its operation id \(op_unconfirmed\)/);
   await reconcileV2Jobs(w.deps);
+  await retryPendingDeliveries(w.deps);
   assert.equal(abandoned.length, 1, "settled once");
+  assert.equal(w.calls.synth.length, 1, "the chat is told once");
+  assert.equal(w.calls.synth[0].sid, PARENT);
+  assert.match(w.calls.synth[0].body.text, /failed[^]*never created/);
+  assert.equal(w.job(res.job.id).completionDelivery, "delivered");
 });
+
+// ---- a launch that got no answer is sent again (fix design 2026-12-22, brief 1) ----
+
+// `createChildSession` answering per `plan`, one entry per call: "lost" (no session, no answer), "lost-response" (the session IS
+// created, the answer is lost), an Error to throw, else it works.
+function scriptCreates(w, plan) {
+  const real = w.deps.createChildSession;
+  w.deps.createChildSession = async (i) => {
+    const step = plan.shift();
+    if (step instanceof Error) { w.calls.create.push(i); throw step; }
+    if (step === "lost") { w.calls.create.push(i); throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }); }
+    const out = await real(i);
+    if (step === "lost-response") throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    return out;
+  };
+}
+const children = (w) => [...w.sessions.values()].filter((s) => s.parentID === PARENT);
+const sweepAt = async (w, ...minutes) => {
+  for (const m of minutes) { at(w, m); await reconcileV2Jobs(w.deps); }
+};
+const ranOnce = (w, id) => {
+  assert.equal(children(w).length, 1, "one session");
+  assert.equal(w.calls.send.length, 1, "one prompt");
+  assert.deepEqual([w.job(id).status, w.job(id).launchState], ["running", "running"]);
+  assert.deepEqual(w.calls.create.map((c) => c.id), w.calls.create.map(() => w.job(id).childSessionID), "never a new id");
+};
+
+test("lost create: sent once more at once, with the same input — one session, one prompt, the task runs; the error code is logged", async (t) => {
+  const warned = [];
+  t.mock.method(console, "warn", (...a) => void warned.push(a.join(" ")));
+  const w = world();
+  scriptCreates(w, ["lost"]);
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.ok, true);
+  assert.equal(res.uncertain, undefined);
+  assert.equal(w.calls.create.length, 2);
+  assert.deepEqual(w.calls.create[1], w.calls.create[0]);
+  ranOnce(w, res.job.id);
+  assert.ok(warned.some((l) => l.includes("ECONNRESET")), warned.join("\n"));
+});
+
+test("lost create: lost for 5 minutes, then answered — the next pass after it finishes the launch, with no 3 minute wait", async () => {
+  const w = world();
+  scriptCreates(w, ["lost", "lost", "lost", "lost"]);
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.uncertain, true);
+  await sweepAt(w, 0, 2);
+  assert.equal(w.calls.create.length, 4, "sent again at each sweep, the first one included");
+  assert.equal(w.calls.send.length + w.calls.window.length + w.calls.move.length, 0, "only the create is sent again");
+  await sweepAt(w, 5);
+  assert.equal(w.calls.send.length, 0, "the pass that created the session does nothing else");
+  await sweepAt(w, 5, 6);
+  ranOnce(w, res.job.id);
+  assert.equal(w.calls.synth.length, 0, "nothing to tell the chat");
+});
+
+test("lost create: the session was created and only the answers were lost — one session, one prompt, the task runs", async () => {
+  const once = world();
+  scriptCreates(once, ["lost-response"]);
+  ranOnce(once, (await startJob(input(), once.deps)).job.id);
+
+  const both = world();
+  scriptCreates(both, ["lost-response", "lost-response"]);
+  const res = await startJob(input(), both.deps);
+  assert.equal(res.uncertain, true);
+  await sweepAt(both, 1, 2);
+  assert.equal(both.calls.create.length, 2, "found: nothing to create again");
+  ranOnce(both, res.job.id);
+});
+
+test("lost create: OpenCode down for 5 minutes, then up — the task starts", async () => {
+  const w = world();
+  const refused = () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+  const { createChildSession, readSession } = w.deps;
+  const down = async () => { throw refused(); };
+  w.deps.createChildSession = down;
+  w.deps.readSession = down;
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.uncertain, true);
+  await sweepAt(w, 1, 4);
+  assert.equal(w.job(res.job.id).status, "running");
+  Object.assign(w.deps, { createChildSession, readSession });
+  await sweepAt(w, 5, 5.5);
+  ranOnce(w, res.job.id);
+});
+
+test("lost create: a definite refusal of the create sent again releases the launch and tells the chat", async () => {
+  const w = world();
+  scriptCreates(w, ["lost", "lost", httpErr(400, "bad agent")]);
+  const res = await startJob(input(), w.deps);
+  await sweepAt(w, 1);
+  assertReleasedKeepingEverything(w, res.job.id);
+  assert.match(w.job(res.job.id).error, /bad agent/);
+  assert.equal(w.calls.synth.length, 1);
+});
+
+test("lost create: a tracker task released as never started stays silent", async () => {
+  const w = world();
+  w.fail.create = netErr();
+  const res = await startJob(input({ tracker: TRACKER_REF }), w.deps);
+  await sweepAt(w, 31);
+  await retryPendingDeliveries(w.deps);
+  assert.equal(w.job(res.job.id).status, "failed");
+  assert.equal(w.job(res.job.id).completionDelivery, "not-needed");
+  assert.equal(w.calls.synth.length, 0);
+});
+
+test("lost create: stopped while the create was in flight — no second create, the session just made is deleted, nothing runs", async () => {
+  for (const step of ["lost-response", undefined]) {
+    const w = world();
+    scriptCreates(w, [step]);
+    const scripted = w.deps.createChildSession;
+    w.deps.createChildSession = async (i) => {
+      assert.equal((await stopJob(w.jobs[0].id, w.deps)).ok, true);
+      return scripted(i);
+    };
+    const res = await startJob(input(), w.deps);
+    assert.equal(res.ok, false);
+    assert.equal(w.calls.create.length, 1);
+    assert.equal(children(w).length, 0);
+    assert.equal(w.calls.send.length + w.calls.window.length, 0);
+    assert.equal(w.jobs[0].status, "stopped");
+  }
+});
+
+test("lost create: stopped while a sweep's create was in flight — the session just made is deleted, nothing runs", async () => {
+  const w = world();
+  scriptCreates(w, ["lost", "lost"]);
+  const res = await startJob(input(), w.deps);
+  const scripted = w.deps.createChildSession;
+  w.deps.createChildSession = async (i) => {
+    assert.equal((await stopJob(res.job.id, w.deps)).ok, true);
+    return scripted(i);
+  };
+  await sweepAt(w, 1, 2, 3);
+  assert.equal(children(w).length, 0);
+  assert.equal(w.calls.send.length + w.calls.window.length, 0);
+  assert.equal(w.job(res.job.id).status, "stopped");
+});
+
+// ---- a task the user stopped never runs (owner review of brief 1, finding 1) ----
+
+const refused = () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+
+for (const [what, plan, sessions] of [["the create never arrived", ["lost", "lost"], 0], ["the create landed and only its answer was lost", ["lost-response", "lost-response"], 1]]) {
+  test(`stop with OpenCode down before any prompt was sent (${what}): recorded at once, and nothing runs once it is back`, async () => {
+    const w = world();
+    scriptCreates(w, plan);
+    const id = (await startJob(input(), w.deps)).job.id;
+    const abort = w.deps.abortSession;
+    w.deps.abortSession = async () => { throw refused(); };
+    assert.deepEqual(await stopJob(id, w.deps), { ok: true });
+    w.deps.abortSession = abort;
+    await sweepAt(w, 1, 4, 5);
+    assert.equal(w.job(id).status, "stopped");
+    assert.equal(w.calls.send.length, 0, "no prompt");
+    assert.equal(children(w).length, sessions);
+    oneResult(w, id, "cancelled");
+  });
+}
+
+test("stop with OpenCode down once a prompt may have been sent: still refused", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  assert.equal(w.job(id).launchState, "uncertain");
+  w.deps.abortSession = async () => { throw refused(); };
+  const res = await stopJob(id, w.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /still running/);
+  assert.equal(w.job(id).status, "running");
+});
+
+// a lost create that landed, then a recovery pass that is waiting for the project's notes, about to send the opening prompt
+async function waitingForNotes() {
+  const w = world();
+  scriptCreates(w, ["lost-response", "lost-response"]);
+  const id = (await startJob(input(), w.deps)).job.id;
+  let asked;
+  const waiting = new Promise((r) => (asked = r));
+  let attach;
+  w.deps.pinKnowledgeSession = () => new Promise((r) => { attach = () => r({ slug: "widget" }); asked(); });
+  const pass = reconcileV2Jobs(w.deps);
+  await waiting;
+  return { w, id, attach, pass };
+}
+
+test("stop while a recovery pass attaches the notes: the stopped task gets no prompt", async () => {
+  const { w, id, attach, pass } = await waitingForNotes();
+  assert.deepEqual(await stopJob(id, w.deps), { ok: true });
+  attach();
+  await pass;
+  assert.equal(w.calls.send.length, 0, "no prompt");
+  assert.equal(w.job(id).status, "stopped");
+});
+
+test("stop still interrupting when the notes are attached: the prompt waits for the stop, and is not sent", async () => {
+  const { w, id, attach, pass } = await waitingForNotes();
+  let interrupted;
+  w.deps.abortSession = () => new Promise((r) => (interrupted = r));
+  const stop = stopJob(id, w.deps);
+  while (!interrupted) await new Promise((r) => setImmediate(r));
+  attach();
+  await new Promise((r) => setTimeout(r, 20));
+  interrupted();
+  assert.deepEqual(await stop, { ok: true });
+  await pass;
+  assert.equal(w.calls.send.length, 0, "no prompt");
+});
+
+// a record as a box restart leaves it, in the middle of a launch that asked for its project's notes
+async function cutOffMidLaunch(w, { sent }) {
+  const job = (await startJob(input({ knowledgeProject: "widget" }), { ...w.deps, pinKnowledgeSession: async () => ({ slug: "widget" }) })).job;
+  w.timelines.delete(job.childSessionID);
+  w.active.delete(job.childSessionID);
+  w.calls.send.length = 0;
+  Object.assign(w.job(job.id), sent ? { launchState: "submitting" } : { launchState: "creating", submittedAt: null });
+  w.sessions.get(job.childSessionID).time = { idle: T0 - 1000 };
+  return job.id;
+}
+
+for (const sent of [false, true]) {
+  test(`box restart mid-launch (${sent ? "about to send" : "creating"}) with notes not ready: the launch waits and starts once they can be checked`, async () => {
+    const w = world();
+    const id = await cutOffMidLaunch(w, { sent });
+    const answers = [async () => { throw new Error("couldn't check whether shared knowledge is on"); }, () => new Promise(() => {}), async () => null];
+    w.deps.pinTimeoutMs = 5;
+    let pins = 0;
+    w.deps.pinKnowledgeSession = () => (answers[pins++] ?? (async () => ({ slug: "widget" })))();
+    await sweepAt(w, 4, 5, 6);
+    assert.deepEqual([w.job(id).status, w.job(id).launchState], ["running", "uncertain"]);
+    assert.equal(w.calls.send.length, 0, "nothing is sent without the notes");
+    assert.deepEqual(w.calls.del, []);
+    await sweepAt(w, 7);
+    assert.equal(w.calls.send.length, 1);
+    assert.deepEqual([w.job(id).status, w.job(id).launchState], ["running", "running"]);
+  });
+
+  test(`box restart mid-launch (${sent ? "about to send" : "creating"}): notes still unchecked after 30 minutes release it`, async () => {
+    const w = world();
+    const id = await cutOffMidLaunch(w, { sent });
+    w.deps.pinKnowledgeSession = async () => { throw new Error("not ready"); };
+    await sweepAt(w, 4, 5, 6, 7, 8, 9, 10, 20, 29);
+    assert.equal(w.job(id).status, "running", "retried for the whole window, not a few times");
+    await sweepAt(w, 31);
+    assertReleasedKeepingEverything(w, id);
+    assert.equal(w.calls.synth.length, 1);
+  });
+
+  test(`box restart mid-launch (${sent ? "about to send" : "creating"}): a proven wrong project is still a refusal`, async () => {
+    const w = world();
+    const id = await cutOffMidLaunch(w, { sent });
+    w.deps.pinKnowledgeSession = async () => ({ slug: "another" });
+    await sweepAt(w, 4);
+    assertReleasedKeepingEverything(w, id);
+    assert.match(w.job(id).error, /notes/);
+    assert.equal(w.calls.send.length, 0);
+  });
+}
 
 test("settle: a create that landed late is not taken back — the existing recovery finishes the launch", async () => {
   const w = world();
@@ -5690,4 +6094,48 @@ test("A1.1 run item: with the real binder every launch path makes exactly one ro
   await stopJob(round.id, w.deps);
   assert.deepEqual(rows(), { [first]: ["filed", "done"], [round.id]: ["continues", "stopped"] });
   assert.equal(rw.events(w.job(round.id).item.id, "work-ended").length, 2);
+});
+
+// A restart: the live index of running jobs starts from the job store, so it knows each job's own session and nothing below it until the first sweep.
+const restarted = (w) => {
+  const engine = createDelegateEngine({ ...w.deps, taskQuestions: w.tq });
+  return engine;
+};
+
+test("question right after a restart: a subagent below a job's subagent is still the job's — stored with the job link, the milestone written", async () => {
+  const { w, id, child } = await tqTask();
+  w.sessions.set("ses_kid", { id: "ses_kid", parentID: child, title: "Check the roster", time: {} });
+  w.sessions.set("ses_grandkid", { id: "ses_grandkid", parentID: "ses_kid", title: "Read the library", time: {} });
+  const engine = restarted(w);
+  assert.equal(await engine.takeQuestion(FORM("ses_grandkid")), true);
+  const [q] = await w.tq.listOpen({});
+  assert.deepEqual([q.owner.kind, q.jobId, q.rootJobId, q.sessionID], ["subagent", id, id, "ses_grandkid"]);
+  assert.ok(w.job(id).jobProgress.milestones.some((m) => m.text.startsWith("Asked you:")));
+  assert.equal(engine.ownsSession("ses_grandkid"), true, "and its later asks are known to be the job's");
+  await closeTq(w);
+});
+
+test("question right after a restart: a chat's subagent is not a job's — left to the chat path, nothing stored or replied", async () => {
+  const { w } = await tqTask();
+  w.sessions.set("ses_chatkid", { id: "ses_chatkid", parentID: PARENT, time: {} });
+  const engine = restarted(w);
+  assert.equal(await engine.takeQuestion(FORM("ses_chatkid")), false);
+  assert.deepEqual(await w.tq.listOpen({}), []);
+  assert.deepEqual(w.calls.replied, []);
+  await closeTq(w);
+});
+
+test("index.mjs asks the delegate engine to take a question form before the chat path (production wiring)", async () => {
+  const src = await readFile(new URL("./index.mjs", import.meta.url), "utf8");
+  assert.match(src, /delegateEngine\s*\.takeQuestion\(form\)/);
+  assert.doesNotMatch(src, /delegateEngine\.handleQuestion\(/);
+});
+
+test("question right after a restart: a parent that can't be read leaves the question to the chat path (stored there, never dropped)", async () => {
+  const { w } = await tqTask();
+  for (const readSession of [async () => { throw netErr(); }, async () => ({ state: "unknown" })]) {
+    const engine = createDelegateEngine({ ...w.deps, taskQuestions: w.tq, readSession });
+    assert.equal(await engine.takeQuestion(FORM("ses_kid")), false);
+  }
+  await closeTq(w);
 });

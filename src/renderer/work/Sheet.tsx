@@ -7,7 +7,8 @@
 //
 // `onClose` is called when the PERSON closes it (Esc, outside, ×). Closing it by setting `open` to false calls nothing.
 
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { holdSidebarAway } from "../explorer/explorerStore";
 import { ExpandButton, useExpandedKind, useMainBox } from "./expandPanel";
 
 const EXIT_MS = 300;
@@ -98,7 +99,7 @@ export function useModalDialog(open: boolean, onClose: () => void, children: Rea
   return { ref, content: open || mounted ? (open ? children : kept.current) : null };
 }
 
-export function Sheet({ open, onClose, title, header, subtitle, children, testId, wide = false }: {
+export function Sheet({ open, onClose, title, header, subtitle, children, testId, wide = false, locked = false, toolbar, tucksSidebar = false }: {
   open: boolean;
   onClose: () => void;
   title: ReactNode;
@@ -110,29 +111,52 @@ export function Sheet({ open, onClose, title, header, subtitle, children, testId
   testId?: string;
   /** A panel that is not text: it opens expanded (until the person collapses it, which is then remembered for the session) and is not held to the reading measure; its body lays itself out in the panel's column. */
   wide?: boolean;
+  /** Always expanded over the main area, with no Expand / Collapse button: only × (inline HTML opened with ⤢ is never shown in the small side panel). Implies `wide`. */
+  locked?: boolean;
+  /** A one-row head: the title (cut to fit), then the slot this is given for the panel's own controls, then Expand / Collapse and ×. No `header` or `subtitle`. */
+  toolbar?: (slot: HTMLElement | null) => void;
+  /** Expanded, this panel hides the app's sidebar for the room, and gives it back (`holdSidebarAway`). Off in the narrow layout, which has none. */
+  tucksSidebar?: boolean;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const titleId = useId();
   const { ref, content } = useModalDialog(open, onClose, children, () => headingRef.current?.focus());
   // Expanded: the panel takes the whole main area (`expandPanel.tsx`), remembered for the session per kind of panel (`testId`: the task panel, the job panel, the Read panel …).
-  const [expanded, setExpanded] = useExpandedKind(testId ?? "sheet", wide);
+  const [rememberedExpanded, setExpanded] = useExpandedKind(testId ?? "sheet", wide || locked);
+  const expanded = locked || rememberedExpanded;
   const box = useMainBox(expanded, open);
+  const tuck = tucksSidebar && open && expanded;
+  useLayoutEffect(() => (tuck ? holdSidebarAway() : undefined), [tuck]);
+  const tools = (
+    <div className="wm-sheet-tools">
+      {!locked && <ExpandButton expanded={expanded} onToggle={() => setExpanded(!expanded)} />}
+      <button type="button" className="wm-sheet-x" aria-label="Close" onClick={() => ref.current?.close()}>
+        ×
+      </button>
+    </div>
+  );
+  const heading = (
+    <h1 id={titleId} ref={headingRef} tabIndex={-1} className="wm-sheet-title">
+      {title}
+    </h1>
+  );
 
   return (
-    <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} data-expanded={expanded ? "" : undefined} data-wide={wide ? "" : undefined} style={box ? { width: box.width } : undefined} className="wm-sheet" {...({ closedby: "any" } as object)}>
-      <div className="wm-sheet-head">
-        <div className="wm-sheet-tools">
-          <ExpandButton expanded={expanded} onToggle={() => setExpanded(!expanded)} />
-          <button type="button" className="wm-sheet-x" aria-label="Close" onClick={() => ref.current?.close()}>
-            ×
-          </button>
+    <dialog ref={ref} aria-labelledby={titleId} data-testid={testId} data-expanded={expanded ? "" : undefined} data-wide={wide || locked ? "" : undefined} style={box ? { width: box.width } : undefined} className="wm-sheet" {...({ closedby: "any" } as object)}>
+      {toolbar ? (
+        <div className="wm-sheet-head" data-row="">
+          {heading}
+          <div className="wm-sheet-bar" ref={toolbar} />
+          {tools}
         </div>
-        {header}
-        <h1 id={titleId} ref={headingRef} tabIndex={-1} className="wm-sheet-title">
-          {title}
-        </h1>
-        {subtitle ? <div className="wm-sheet-sub">{subtitle}</div> : null}
-      </div>
+      ) : (
+        <div className="wm-sheet-head">
+          {tools}
+          {header}
+          {heading}
+          {subtitle ? <div className="wm-sheet-sub">{subtitle}</div> : null}
+        </div>
+      )}
       {content}
     </dialog>
   );

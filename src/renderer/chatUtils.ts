@@ -17,6 +17,7 @@ import { isBackgroundResultMessage } from "./backgroundRun";
 // testable in isolation (no DOM/network, just the compare).
 import { isClientTooOld } from "../shared/versionCompare.mjs";
 import { formatTokens } from "../shared/formatTokens.mjs";
+import { formatTimerDuration, formatResetDistance } from "../shared/formatDuration.mjs";
 // BET-1139: the deprecated-model predicate lives in the shared node-safe
 // module (the ONE place the literal "deprecated" is compared) and is imported
 // here so renderer consumers call `isDeprecated` rather than re-comparing.
@@ -359,29 +360,6 @@ export function describeSavedFile(
   return { dir, name };
 }
 
-// Decode a `data:<mime>;base64,<payload>` (or url-encoded) URI into its MIME
-// type and raw bytes. Used by the artifacts panel so a self-contained inline
-// image (href is a data URI, not a box path) can be downloaded/attached
-// without a network round-trip. Returns null for anything that isn't a data
-// URI. `atob` / `TextEncoder` are global in the browser and Node 16+.
-export function decodeDataUri(dataUri: string): { mime: string; data: Uint8Array } | null {
-  if (!dataUri.startsWith("data:")) return null;
-  const comma = dataUri.indexOf(",");
-  if (comma < 0) return null;
-  const meta = dataUri.slice(5, comma);
-  const mime = /^[^;]+/.exec(meta)?.[0] ?? "application/octet-stream";
-  const payload = dataUri.slice(comma + 1);
-  let data: Uint8Array;
-  if (meta.includes(";base64")) {
-    const bin = atob(payload);
-    data = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) data[i] = bin.charCodeAt(i);
-  } else {
-    data = new TextEncoder().encode(decodeURIComponent(payload));
-  }
-  return { mime, data };
-}
-
 // Compact wall-clock duration (no spaces): "59s", "1m44s", "2h3m4s".
 // Used by the turn footer (`✻ 1m44s · 12.4k`) and the live running row so
 // the two read identically.
@@ -396,23 +374,12 @@ export function formatDuration(ms: number): string {
   return `${s}s`;
 }
 
-// Canonical compact timer format shared across the app (and mirrored 1:1 by the
-// iOS `SessionTimerFormat.compact`): "2h57m" / "57m" / "2h" / "45s". No spaces,
-// h/m/s abbreviations; seconds shown only under a minute; hours drop the
-// minutes when they're zero. Use THIS for any elapsed/distance timer (reset
-// distances, idle text, running rows) instead of hand-rolling another shape.
-// This is the compact *timer* ladder — see `formatDuration` above for the
-// seconds-precise task/turn form ("1m44s", "2h3m4s"), which is a distinct thing.
-export function formatTimerDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "0s";
-  const totalSec = Math.round(ms / 1000);
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  if (h > 0) return m > 0 ? `${h}h${m}m` : `${h}h`;
-  if (m > 0) return `${m}m`;
-  return `${s}s`;
-}
+// Canonical compact timer format ("2h57m" / "57m" / "2h" / "45s"), shared with
+// the box and mirrored 1:1 by the iOS `SessionTimerFormat.compact`. Use THIS for
+// any elapsed/distance timer (reset distances, idle text, running rows) instead
+// of hand-rolling another shape. See `formatDuration` above for the
+// seconds-precise task/turn form ("1m44s", "2h3m4s"), a distinct thing.
+export { formatTimerDuration };
 
 // Wall-clock time for the subtle per-message timestamp gutter. Renders a
 // 24-hour "HH:MM" from an epoch-ms value. Returns "" for null/undefined or
@@ -1740,9 +1707,18 @@ export function authProviderSeatId(providerID: string | null | undefined): SeatP
   return undefined;
 }
 
-/** A banner provider that signs in with an API key and has no seat panel (Kimi, OpenCode Go). */
+/**
+ * A provider that signs in with an API key and has no seat panel (Kimi, OpenCode Go). Kimi is one Accounts row
+ * (`kimi-for-coding`, the row's wire id) but a session error names the region's own provider id
+ * (`kimi-code-plan-global` / `kimi-code-plan-cn`), so all three count.
+ */
 export function isKeyOnlyAuthProvider(providerID: string | null | undefined): boolean {
-  return providerID === "kimi-for-coding" || providerID === "opencode-go";
+  return (
+    providerID === "kimi-for-coding" ||
+    providerID === "kimi-code-plan-cn" ||
+    providerID === "kimi-code-plan-global" ||
+    providerID === "opencode-go"
+  );
 }
 
 // ===== Background-job completion turn suppression (BET-418 §C) =====
@@ -2531,7 +2507,7 @@ export function workingIndicatorLabel({
 // rendered. Same pre-mount-bridge pattern as __mantaScrollQuestionSession.
 // `query` is the trimmed search term; when present ChatPanel also highlights
 // the matched text in the destination row (BET-806). Absent ⇒ flash only, as
-// with the artifacts-panel jump.
+// with the ⌘F in-conversation jump.
 export type PendingMessageScroll = {
   sessionId: string;
   messageId: string;
@@ -2758,18 +2734,9 @@ function isSameLocalDay(a: number, b: number): boolean {
     && x.getDate() === y.getDate();
 }
 
-/** The relative "how far away" distance, floored to at most two units:
- *  "45m" / "2h10m" / "2d4h". Reuses `formatTimerDuration` for the sub-day
- *  ladder so h/m timers read identically everywhere. Pure arithmetic — no
- *  locale involvement. */
-export function formatResetDistance(deltaMs: number): string {
-  if (!Number.isFinite(deltaMs) || deltaMs <= 0) return "now";
-  if (deltaMs < 60_000) return "under a minute";
-  if (deltaMs < 86_400_000) return formatTimerDuration(deltaMs);
-  const d = Math.floor(deltaMs / 86_400_000);
-  const hh = Math.floor((deltaMs % 86_400_000) / 3_600_000);
-  return hh === 0 ? `${d}d` : `${d}d${hh}h`;
-}
+/** The relative "how far away" distance ("45m" / "2h10m" / "2d4h"). The ladder lives in
+ *  src/shared/formatDuration.mjs so the box words the same waits the same way. */
+export { formatResetDistance };
 
 /** The absolute anchor: "09:00" (same local day), "Thu 09:00" (<7 days), or
  *  "Thu, 21 Aug, 09:00" otherwise — locale-dependent via Intl. Returns ""
@@ -3369,7 +3336,7 @@ export function needsSecondAccountNote(
 // mounted) and the set of session ids that still exist in some project
 // window, return the ids that should be unmounted. A visited session that no
 // longer exists anywhere is a zombie — its panel leaks its transcript, SSE
-// filters, intervals and a store.chatMessages copy. The active session is
+// filters and intervals. The active session is
 // never pruned even if it momentarily isn't in a project window.
 export function pruneVisitedSessions(
   visited: Set<string>,
@@ -3403,7 +3370,7 @@ export type StatusItem = {
 // The two container breakpoints the spec mandates (BET-782 §3). The width
 // passed in here is the header element's own measured width, taken by a
 // ResizeObserver in SessionHeader.tsx — NOT the viewport, which measures
-// the wrong thing when the sidebar / artifacts panel resize the pane.
+// the wrong thing when the sidebar resizes the pane.
 const STATUS_CUT_560 = 560;
 const STATUS_CUT_420 = 420;
 // The overflow cut refuses to auto-hide anything at ≥ 80 (artifacts / menu are
@@ -4030,6 +3997,29 @@ export function applyWidgetEvent(
   return prev ?? { state: "pending", meta: baseWidgetMeta() };
 }
 
+/** A snippet the box found in the transcript (`message.view.widgets`) as the card's entry: what makes a snippet survive a reload. */
+export function viewWidgetToEntry(v: import("../shared/types").WidgetViewEntry): WidgetEntry {
+  return {
+    state: "ready",
+    meta: { id: v.id, url: v.url, title: v.title, width: v.width, height: v.height, aspectRatio: v.aspectRatio },
+  };
+}
+
+/**
+ * The snippets a message draws: the ones the box found in the transcript (`view.widgets`, in call order) plus the live entry (this session's `widget` event) when it is not one of them. A message can hold
+ * several snippets but the live store keeps one entry per message, so the live entry never stands in for the others; where both name the same widget (`meta.id`) the box's entry is the one drawn (one card, not two).
+ * A live entry with no id yet (pending) is drawn as it is.
+ */
+export function widgetsToDraw(
+  live: WidgetEntry | null | undefined,
+  canonical: readonly import("../shared/types").WidgetViewEntry[] | undefined,
+): readonly WidgetEntry[] {
+  const fromBox = (canonical ?? []).map(viewWidgetToEntry);
+  if (!live) return fromBox;
+  const id = live.meta.id;
+  return id != null && fromBox.some((e) => e.meta.id === id) ? fromBox : [...fromBox, live];
+}
+
 /** The one-switch widget dispatcher (mirrors dispatchMedia). The App-level
  *  `onWidget` listener hands it the raw payload; it routes to the matching
  *  handler so call sites never switch on `action` themselves. */
@@ -4257,13 +4247,4 @@ export function uncertainChatSendCopy(error: unknown): string | null {
   return ["AbortError", "TimeoutError"].includes(e?.name ?? "") || /failed to fetch|fetch failed|networkerror|network request failed|couldn't confirm this was sent/i.test(message)
     ? "Couldn't confirm this was sent — check pending messages"
     : null;
-}
-
-// Short expiry label for a hosted-page state pill: "23h" / "2h" for live/soon
-// pages (whole hours, floor at 1 so a fresh page never reads "0h"), "" for an
-// expired or unexpiring artifact (the pill is omitted entirely then).
-export function expiryLabel(expiresAt: number | null | undefined, now: number): string {
-  if (expiresAt == null || !Number.isFinite(expiresAt) || expiresAt <= now) return "";
-  const hours = Math.floor((expiresAt - now) / 3_600_000);
-  return `${Math.max(1, hours)}h`;
 }

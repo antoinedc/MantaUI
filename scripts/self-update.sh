@@ -94,6 +94,12 @@ if [ -n "$TO_SHA" ]; then
 fi
 PREV_RELEASE_FILE="$STATE_HOME/.manta/previous-release.json"
 
+# While this file names a live process, the server leaves Claude Code alone (its background update,
+# src/server/claudeAutoUpdate.mjs): no upgrade runs during a server update.
+UPDATE_PID_FILE="$STATE_HOME/.manta/self-update.pid"
+echo "$$" > "$UPDATE_PID_FILE"
+trap 'rm -f "$UPDATE_PID_FILE"' EXIT
+
 # --- Shared release helpers (arch + manifest + checksum + guidance sync) ------
 # Single copy lives at scripts/lib/release.sh (ships in the release tarball);
 # install.sh and self-update.sh both source it so they never drift.
@@ -177,7 +183,7 @@ if [ -n "${HOME:-}" ] && [ -x "$NODE_CMD" ] && [ -f "$MANTA_HOME/scripts/list-cl
 fi
 
 # --- Upgrade every installed AI CLI (BET-1097) --------------------------------
-# opencode, claude, codex, kimi are installed once (deliberately UNPINNED) and
+# opencode and claude are installed once (deliberately UNPINNED) and
 # otherwise frozen at install time, so every box drifts from whatever it was
 # installed with. The whole upgrade loop lives in node (scripts/upgrade-clis.mjs,
 # reusing the stage-1 catalog + detector — the ONE place that knows how to find
@@ -376,7 +382,7 @@ else
     fi
 
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/manta-update.XXXXXX")"
-    trap 'rm -rf "$WORK"' EXIT
+    trap 'rm -rf "$WORK"; rm -f "$UPDATE_PID_FILE"' EXIT
 
     log "self-update: downloading $host/releases/$TARBALL_FILE"
     curl -fsSL "$host/releases/$TARBALL_FILE" -o "$WORK/manta.tar.gz" \
@@ -396,6 +402,19 @@ else
       || die "self-update: bad tarball — missing src/server/index.mjs"
     [ -f "$WORK/pkg/RELEASE.json" ] \
       || die "self-update: bad tarball — missing RELEASE.json"
+
+    # Try the incoming Node before it replaces the working one. From a copy beside the old runtime, not from $WORK:
+    # the temp dir may be mounted noexec, which would read as a Node that cannot start.
+    if [ -d "$WORK/pkg/runtime" ]; then
+      require_free_space "$WORK/pkg/runtime" "$MANTA_HOME"
+      rm -rf "$MANTA_HOME/runtime.new"
+      cp -R "$WORK/pkg/runtime" "$MANTA_HOME/runtime.new" || die "self-update: could not copy the new runtime to try it"
+      # A subshell so the trial copy is removed on failure too.
+      node_starts=1
+      (require_node_starts "$MANTA_HOME/runtime.new/node/bin/node") || node_starts=0
+      rm -rf "$MANTA_HOME/runtime.new"
+      [ "$node_starts" = "1" ] || exit 1
+    fi
 
     # Replace ONLY the paths the incoming release owns (`includes` in its
     # RELEASE.json — read from the INCOMING release, not the installed one, so a
@@ -581,12 +600,15 @@ restart_server() {
 # LOUD failure (die with guidance), not a rollback: rolling the payload back in
 # place fights a self-replacing updater's two-hop hazard, so auto-restore is
 # deliberately out of scope here (see the header's "Two-hop note").
+#
+# ANY HTTP answer counts as up (no curl -f), as in the installer's waitForHealth:
+# /auth/status is sign-in protected, so a running server answers 401 here.
 wait_server_healthy() {
   local url="${MANTA_HEALTH_URL:-http://127.0.0.1:${MANTA_PORT:-8787}/auth/status}"
   local attempts="${SELF_UPDATE_HEALTH_ATTEMPTS:-40}"
   local i=1
   while [ "$i" -le "$attempts" ]; do
-    if curl -fsS --max-time 3 "$url" >/dev/null 2>&1; then
+    if curl -sS --max-time 3 "$url" >/dev/null 2>&1; then
       ok "self-update: server healthy at $url (attempt $i)"
       return 0
     fi

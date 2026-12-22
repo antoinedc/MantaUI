@@ -81,6 +81,34 @@ test("validate refuses a snapshot whose ref was removed or moved", async (t) => 
   await assert.rejects(w.snapshots.validate(snapshot), /no longer/);
 });
 
+test("preparing and releasing a checkout never forgets another worktree whose disk is unmounted", async (t) => {
+  const w = await world(t);
+  const disk = join(w.root, "disk"), kept = join(disk, "kept-job");
+  await mkdir(disk);
+  await git(w.repo, ["worktree", "add", "-q", "-b", "job/kept", kept]);
+  const snapshot = await w.snapshots.capture({ directory: w.repo, key: "C1" });
+  const registered = await w.worktrees();
+  await rename(disk, join(w.root, "unplugged"));
+  const checkout = await w.snapshots.prepare({ operation: { operationId: "op1" }, revision: { id: "ev1", payload: snapshot } });
+  assert.equal((await w.worktrees()).includes(registered[1]), true, "kept after preparing a checkout");
+  await w.snapshots.releaseDirectory(checkout.directory);
+  assert.deepEqual(await w.worktrees(), registered, "kept after releasing it; the checkout's own record is gone");
+  await rename(join(w.root, "unplugged"), disk);
+  assert.equal(await git(kept, ["branch", "--show-current"]), "job/kept", "the worktree works again once the disk is back");
+});
+
+test("a checkout deleted behind git's back is prepared again", async (t) => {
+  const w = await world(t);
+  const snapshot = await w.snapshots.capture({ directory: w.repo, key: "C1" });
+  const request = { operation: { operationId: "op1" }, revision: { id: "ev1", payload: snapshot } };
+  const first = await w.snapshots.prepare(request);
+  await rm(first.directory, { recursive: true, force: true });
+  const again = await w.snapshots.prepare(request);
+  assert.equal(again.directory, first.directory);
+  assert.equal(await readFile(join(again.directory, "index.html"), "utf8"), "original");
+  assert.equal((await w.worktrees()).length, 2);
+});
+
 test("releaseDirectory removes the temporary checkout and its worktree record, and refuses any other directory", async (t) => {
   const w = await world(t);
   const snapshot = await w.snapshots.capture({ directory: w.repo, key: "C1" });

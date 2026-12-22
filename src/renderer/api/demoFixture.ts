@@ -78,7 +78,8 @@ export const demoAppConfig: AppConfig = {
     { tmuxSession: "marketing", defaultCwd: "/home/dev/projects/marketing-site" },
     { tmuxSession: "infra", defaultCwd: "/home/dev/projects/infra" },
   ],
-  serverUrl: SERVER_URL,
+  // `?wminline=<address>`: the app is "paired" with the check's server, as a snippet is framed from the paired address (`pageView.frameAddress`)
+  serverUrl: (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wminline")) || SERVER_URL,
   boxId: BOX_ID,
   boxToken: BOX_TOKEN,
   // Critical: leave false so the demo renders the actual permission card.
@@ -96,7 +97,8 @@ export const demoAppConfig: AppConfig = {
   skillRegistryUrls: ["https://example.com/manta-skills-extra.json"],
   cacheTtl: "1h",
   launcherFlags: {},
-  groqApiKey: "",
+  // `&wmvoice`: voice is on (a key is set), so the mic of a composer and of a page's note popover is drawn; nothing is sent anywhere (the demo has no recorder to speak into)
+  groqApiKey: typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmvoice") ? "demo-key" : "",
   voiceTranscriptionModel: "",
   shareAnalytics: false,
   pluginsEnabled: false,
@@ -667,7 +669,7 @@ export const demoMessages: OpencodeMessage[] = [
   },
 ];
 
-// Hosted pages the artifacts panel's Links tab renders. sessionID matches the
+// Hosted pages the demo's serve-page list returns. sessionID matches the
 // active demo session so deriveArtifacts includes them. Expiry anchors to the
 // capture's real "now" (evaluated at module load) — NOT DEMO_T0 — because the
 // panel computes pageState(expiresAt, Date.now()) against the LIVE clock, and a
@@ -891,10 +893,8 @@ export const demoModels: OpencodeModel[] = [
 ];
 
 // AI-CLI TUI launchers the box reports (src/server/launcherRegistry.mjs,
-// filtered to the renderer-visible fields). TWO entries on purpose: `claude`
-// has a flag so it renders in Settings' "CLI launch options" card, `codex`
-// has none so it is filtered out of that card while still appearing in the
-// session menu — one fixture exercising both branches of the filter.
+// filtered to the renderer-visible fields). `claude` has a flag, so it renders
+// in Settings' "CLI launch options" card and in the session menu.
 export const demoLaunchers: AvailableLauncher[] = [
   {
     id: "claude",
@@ -908,7 +908,6 @@ export const demoLaunchers: AvailableLauncher[] = [
       },
     ],
   },
-  { id: "codex", label: "Codex", flags: [] },
 ];
 
 // =============================================================================

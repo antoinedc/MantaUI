@@ -5,11 +5,12 @@
 //   Open <agent>'s session   only when a run of the task has a session: the same action as "Open session" on a run card (the box opens or re-creates the window, which is selected)
 //   Show where it started    only when the task came from a message: opens that conversation (the Conversation tab of the project)
 //
-// Nothing else is drawn (round 4 §3: no run log, no "move to another task"). A read that fails is one calm line with Retry; a slow one shows the loader inside the panel.
+// A failure that still stands adds its reason and Run again / Reconnect / Drop (`FailureActions`). Nothing else is drawn (round 4 §3: no run log, no "move to another task"). A read that fails is one calm line with Retry; a slow one shows the loader inside the panel.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { errText } from "../agents/agentsView";
 import { useOpenTask } from "../agents/useOpenTask";
+import { failureReason } from "../../shared/workWords.mjs";
 import { nowMs } from "../clock";
 import { useModelCatalog } from "../modelCatalog";
 import { useStore } from "../store";
@@ -17,6 +18,7 @@ import { ReadState } from "./ReadState";
 import { Sheet } from "./Sheet";
 import { Pill } from "./StatusPill";
 import { OpenSessionButton, PanelRows } from "./PanelParts";
+import { FailureActions } from "./FailureActions";
 import { RunResult } from "./runDetail";
 import { catalogueOf } from "./projectView";
 import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading, withRunModel } from "./taskPanelView";
@@ -103,6 +105,12 @@ export function WorkTaskPanel({ onShowWhere }: {
               </div>
             ))}
           </dl>
+          {data.failure && (
+            <div className="wm-panel-fail" data-testid="wm-panel-failure">
+              <p className="wm-panel-fail-line">{failureReason(data.failure.endReason, { durationMs: data.failure.durationMs ?? null }) ?? "Didn’t finish"}</p>
+              <FailureActions project={ref?.project} item={data.item.id} number={data.item.number} title={data.item.title} actions={data.failure.actions} endReason={data.failure.endReason} model={data.failure.model} beforeReconnect={closeWorkItem} />
+            </div>
+          )}
           {focus && <RunResult run={focus} heading="This run" />}
           <div className="wm-sb">
             <h2>History</h2>

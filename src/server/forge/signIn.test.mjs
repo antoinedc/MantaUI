@@ -1,0 +1,179 @@
+// signIn.test.mjs — Manta's own GitHub sign-in store and the one-time move out of shared secrets
+// (docs/superpowers/specs/2026-12-19-github-signin-out-of-shared-secrets.md, FR-001 / FR-004, US-1 / US-2 / US-4).
+// Every case uses its own temp file: the suite runs on a live box and never touches the real store.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, writeFile, stat, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readGithubSignIn, saveGithubSignIn, deleteGithubSignIn, sharedMoveDone, moveSharedSignIn } from "./signIn.mjs";
+
+async function scratch() {
+  const dir = await mkdtemp(join(tmpdir(), "signin-test-"));
+  return { path: join(dir, "forge-signin.json"), cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
+const quiet = () => {
+  const lines = [];
+  return { lines, info: (m) => lines.push(["info", m]), warn: (m) => lines.push(["warn", m]) };
+};
+
+const shared = (value, over = {}) => ({ id: "s1", key: "GITHUB_TOKEN", value, scope: "shared", sessionID: null, project: null, ...over });
+
+// The next start after a failed move: it completes and deletes the shared entry.
+async function assertRetryMoves(path) {
+  const removed = [];
+  const retry = await moveSharedSignIn({ path, loadSecrets: () => [shared("gho_old")], removeSecret: async (id) => (removed.push(id), { ok: true }), log: quiet() });
+  assert.deepEqual(retry, { status: "moved" });
+  assert.deepEqual(removed, ["s1"]);
+}
+
+test("a saved sign-in reads back, in an owner-only file; none yet reads null", async () => {
+  const s = await scratch();
+  try {
+    assert.equal(await readGithubSignIn({ path: s.path }), null);
+    await saveGithubSignIn("gho_new", { path: s.path });
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_new");
+    assert.equal((await stat(s.path)).mode & 0o777, 0o600);
+    await saveGithubSignIn("gho_newer", { path: s.path });
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_newer", "a new sign-in replaces the old one");
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("deleting the sign-in removes the token and keeps the move marker", async () => {
+  const s = await scratch();
+  try {
+    assert.equal(await deleteGithubSignIn({ path: s.path }), false, "nothing to delete");
+    await saveGithubSignIn("gho_new", { path: s.path });
+    await moveSharedSignIn({ path: s.path, loadSecrets: () => [], log: quiet() });
+    assert.equal(await deleteGithubSignIn({ path: s.path }), true);
+    assert.equal(await readGithubSignIn({ path: s.path }), null);
+    assert.equal(await sharedMoveDone({ path: s.path }), true, "a Disconnect never makes the move run again");
+    assert.ok(!(await readFile(s.path, "utf-8")).includes("gho_new"));
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("an unreadable store throws instead of reading as 'no sign-in', and never quotes the file", async () => {
+  const s = await scratch();
+  try {
+    await writeFile(s.path, '{"github":{"token":"gho_secretvalue" oops');
+    await assert.rejects(readGithubSignIn({ path: s.path }), (e) => !/gho_secretvalue/.test(e.message) && /valid JSON/.test(e.message));
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("US-2: a shared gho_ GITHUB_TOKEN moves into the store, the shared entry is deleted, the move is recorded", async () => {
+  const s = await scratch();
+  const log = quiet();
+  const removed = [];
+  try {
+    const r = await moveSharedSignIn({
+      path: s.path,
+      loadSecrets: () => [shared("gho_old"), { id: "s2", key: "OTHER", value: "v", scope: "shared" }],
+      removeSecret: async (id) => (removed.push(id), { ok: true, deleted: true }),
+      log,
+    });
+    assert.deepEqual(r, { status: "moved" });
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_old");
+    assert.deepEqual(removed, ["s1"], "only the GITHUB_TOKEN entry is deleted");
+    assert.equal(await sharedMoveDone({ path: s.path }), true);
+    assert.equal(log.lines.length, 1);
+    assert.ok(!JSON.stringify(log.lines).includes("gho_old"), "the log never holds the value");
+    // restarting changes nothing: it doesn't even read the secrets
+    const again = await moveSharedSignIn({ path: s.path, loadSecrets: () => assert.fail("must not read secrets again"), removeSecret: () => assert.fail("must not delete again"), log });
+    assert.deepEqual(again, { status: "already-done" });
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("US-3: a shared GITHUB_TOKEN that isn't gho_ is left alone (and the move is recorded)", async () => {
+  for (const value of ["ghp_hand_made", "github_pat_abc"]) {
+    const s = await scratch();
+    try {
+      const r = await moveSharedSignIn({ path: s.path, loadSecrets: () => [shared(value)], removeSecret: () => assert.fail("must not delete"), log: quiet() });
+      assert.deepEqual(r, { status: "left-alone" });
+      assert.equal(await readGithubSignIn({ path: s.path }), null);
+      assert.equal(await sharedMoveDone({ path: s.path }), true);
+    } finally {
+      await s.cleanup();
+    }
+  }
+});
+
+test("only a SHARED GITHUB_TOKEN counts: a project- or session-scoped one is not moved", async () => {
+  const s = await scratch();
+  try {
+    const r = await moveSharedSignIn({
+      path: s.path,
+      loadSecrets: () => [shared("gho_x", { scope: "project", project: "p" }), shared("gho_y", { id: "s3", scope: "session", sessionID: "ses_1" })],
+      removeSecret: () => assert.fail("must not delete"),
+      log: quiet(),
+    });
+    assert.deepEqual(r, { status: "left-alone" });
+    assert.equal(await readGithubSignIn({ path: s.path }), null);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("US-4: a failed write keeps the shared entry, warns once naming the step (never the value), and the next start retries", async () => {
+  const s = await scratch();
+  const log = quiet();
+  try {
+    const r = await moveSharedSignIn({ path: s.path, loadSecrets: () => [shared("gho_old")], save: async () => { throw new Error("ENOSPC: no space left on device"); }, removeSecret: () => assert.fail("the shared entry must not be deleted before the store holds the token"), log });
+    assert.deepEqual(r, { status: "failed", step: "writing the sign-in to Manta's own store" });
+    assert.equal(log.lines.length, 1);
+    assert.equal(log.lines[0][0], "warn");
+    assert.match(log.lines[0][1], /writing the sign-in to Manta's own store/);
+    assert.ok(!log.lines[0][1].includes("gho_old"));
+    // the next start, with a writable store, completes
+    await assertRetryMoves(s.path);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("US-4: a failed delete keeps the sign-in stored, leaves the move undone, and the retry only deletes", async () => {
+  const s = await scratch();
+  const log = quiet();
+  try {
+    const r = await moveSharedSignIn({ path: s.path, loadSecrets: () => [shared("gho_old")], removeSecret: async () => { throw new Error("EACCES"); }, log });
+    assert.deepEqual(r, { status: "failed", step: "deleting the shared GITHUB_TOKEN" });
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_old", "the store holds it before the shared entry goes");
+    assert.equal(await sharedMoveDone({ path: s.path }), false);
+    await assertRetryMoves(s.path);
+    assert.equal(await sharedMoveDone({ path: s.path }), true);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("a sign-in already in the store wins over the shared one it is replacing", async () => {
+  const s = await scratch();
+  try {
+    await saveGithubSignIn("gho_current", { path: s.path });
+    const r = await moveSharedSignIn({ path: s.path, loadSecrets: () => [shared("gho_stale")], removeSecret: async () => ({ ok: true }), log: quiet() });
+    assert.deepEqual(r, { status: "moved" });
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_current");
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("an unreadable secrets store fails the move (retry next start) instead of counting as 'nothing to move'", async () => {
+  const s = await scratch();
+  try {
+    const r = await moveSharedSignIn({ path: s.path, loadSecrets: () => { throw new Error("unreadable"); }, log: quiet() });
+    assert.deepEqual(r, { status: "failed", step: "reading the shared secrets" });
+    assert.equal(await sharedMoveDone({ path: s.path }), false);
+  } finally {
+    await s.cleanup();
+  }
+});

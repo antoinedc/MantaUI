@@ -6,7 +6,11 @@
 // WAI-ARIA tabs pattern for page navigation, even if it is intended to be presented as a tabbed interface". So they are buttons in a labelled `<nav>`, the one being shown marked with
 // `aria-current="page"` (and, besides the colour, by its raised pill; in forced colours by an underline). That also needs no tab panel around the chat and the Explorer, which are not this
 // file's. Under 760 px the breadcrumb collapses to the project and the buttons scroll sideways.
+//
+// ONE bar on the Conversation and File explorer tabs (`wmBarSlots.tsx`): the chat's header and the Explorer's draw their pieces into the two slots here (`leadRef`: after the project's name, the chat's
+// branch or the Explorer's folder; `controlsRef`: after the tabs, the meter, the toggles and the "…" menu), so no second bar sits under this one.
 
+import type { Ref } from "react";
 import { WmNavButton } from "../shell/WmNarrow";
 import type { ProjectTab } from "../shell/wmView";
 
@@ -27,7 +31,7 @@ const drawn = (id: ProjectTab): boolean => {
   return true;
 };
 
-export function ProjectTopBar({ name, tab, busy = null, onTab, onOpenMenu, menuOpen = false }: {
+export function ProjectTopBar({ name, tab, busy = null, onTab, onOpenMenu, menuOpen = false, leadRef, controlsRef }: {
   name: string;
   tab: ProjectTab;
   /** The tab being opened (Conversation and File explorer open the window first). */
@@ -36,15 +40,22 @@ export function ProjectTopBar({ name, tab, busy = null, onTab, onOpenMenu, menuO
   /** The narrow layout's ≡ (the sidebar is behind it). */
   onOpenMenu?: () => void;
   menuOpen?: boolean;
+  /** The slot after the project's name, for the branch of the conversation (or the Explorer's folder) under this bar. */
+  leadRef?: Ref<HTMLSpanElement>;
+  /** The slot after the tabs, for the controls of that conversation (or Explorer). */
+  controlsRef?: Ref<HTMLSpanElement>;
 }) {
   return (
     <div className="wm-top wm-top-project" data-testid="wm-project-bar">
       <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
-      <span className="wm-crumb">Projects</span>
-      <span className="wm-crumb" aria-hidden="true">
-        /
-      </span>
-      <b>{name}</b>
+      <div className="wm-top-lead">
+        <span className="wm-crumb">Projects</span>
+        <span className="wm-crumb" aria-hidden="true">
+          /
+        </span>
+        <b>{name}</b>
+        <span ref={leadRef} className="wm-bar-slot" data-testid="wm-bar-lead" />
+      </div>
       <nav className="wm-seg" aria-label="Project view">
         {TABS.filter((t) => drawn(t.id)).map((t) => (
           <button key={t.id} type="button" aria-current={tab === t.id ? "page" : undefined} aria-busy={busy === t.id || undefined} disabled={busy != null && busy !== t.id} onClick={() => onTab(t.id)}>
@@ -52,6 +63,7 @@ export function ProjectTopBar({ name, tab, busy = null, onTab, onOpenMenu, menuO
           </button>
         ))}
       </nav>
+      <span ref={controlsRef} className="wm-bar-slot" data-testid="wm-bar-controls" />
     </div>
   );
 }
