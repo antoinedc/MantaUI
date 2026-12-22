@@ -22,8 +22,8 @@ vi.mock("../hooks/useLiteVoice", async (importOriginal) => {
   const real = await importOriginal<typeof import("../hooks/useLiteVoice")>();
   return { useLiteVoice: (args: Parameters<typeof real.useLiteVoice>[0]) => (voiceCalls.args.push(args as unknown as Record<string, unknown>), real.useLiteVoice(args)) };
 });
-const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
-vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
+const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()) }));
+vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project }));
 
 let popoverShown: HTMLElement[] = [];
 beforeAll(() => installPageShims((el) => popoverShown.push(el)));
@@ -59,7 +59,6 @@ describe("pinned feedback in the page panel", () => {
     feedback = SPOTS;
     heard.clear();
     tell.project.mockClear();
-    tell.session.mockClear();
     voiceCalls.args.length = 0;
     popoverShown = [];
   });
