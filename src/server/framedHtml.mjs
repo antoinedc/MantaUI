@@ -7,8 +7,10 @@
 //     when the document is not in a frame (the phone's own web view loads a widget as its top document: it never listens, and a link there is already inert).
 //
 // A PAGE (never a widget) also gets PIN_SCRIPT (`pinScript.mjs`, HTML artifacts step 4: pinned feedback), as the first thing in <head> so that its listeners are first in line when Comment mode stops a click.
-// The three are in the page's own realm, so what they say proves nothing about a person or about the real height: the app treats it as a request and bounds it.
+// And the end-space script (`pageEndScript.mjs`): room at the end of the page for the composer that floats over it.
+// These are all in the page's own realm, so what they say proves nothing about a person or about the real height: the app treats it as a request and bounds it.
 
+import { PAGE_END_SCRIPT } from "./pageEndScript.mjs";
 import { PIN_SCRIPT } from "./pinScript.mjs";
 
 /** A click on a link (or a middle click) is handed to the app as `{ open: <absolute url> }`; a `#fragment` link stays the page's own. */
@@ -175,5 +177,5 @@ export function withEarlyScript(html, script) {
   return script + text;
 }
 
-/** The document as the app's frame gets it for a PAGE: the link and height scripts before `</body>`, the pin script at the top of <head>. */
-export const withPageScripts = (html) => withEarlyScript(withScripts(html, FRAME_SCRIPTS), PIN_SCRIPT);
+/** The document as the app's frame gets it for a PAGE: the link, height and end-space scripts before `</body>`, the pin script at the top of <head>. */
+export const withPageScripts = (html) => withEarlyScript(withScripts(html, FRAME_SCRIPTS + PAGE_END_SCRIPT), PIN_SCRIPT);

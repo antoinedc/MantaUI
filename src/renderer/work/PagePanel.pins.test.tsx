@@ -7,47 +7,33 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import type { ArtifactFeedbackTarget, ArtifactGet, ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactGet, ArtifactRow } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { useStore } from "../store";
 import { resetExpandedPanels } from "./expandPanel";
-import { installDialogShim } from "./dialogShim";
-import { art } from "./homeFixtures";
 import { resetDraftsForTest } from "./pageDraftStore";
 import { getPageNotes, putNote, resetNotesForTest, type PageNote } from "./pageNotesStore";
-import { closeArtifactPage, openArtifactPage } from "./pagePanelStore";
+import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
+import { boxMocks, installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
 
-const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
-vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
 const voiceCalls = vi.hoisted(() => ({ args: [] as Array<Record<string, unknown>> }));
 vi.mock("../hooks/useLiteVoice", async (importOriginal) => {
   const real = await importOriginal<typeof import("../hooks/useLiteVoice")>();
   return { useLiteVoice: (args: Parameters<typeof real.useLiteVoice>[0]) => (voiceCalls.args.push(args as unknown as Record<string, unknown>), real.useLiteVoice(args)) };
 });
+const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()) }));
+vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project }));
 
 let popoverShown: HTMLElement[] = [];
-beforeAll(() => {
-  installDialogShim();
-  // the browser's popover, as far as the panel uses it
-  Object.defineProperty(HTMLElement.prototype, "popover", { configurable: true, get: () => null, set: () => {} });
-  HTMLElement.prototype.hidePopover = vi.fn();
-  HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) { popoverShown.push(this); });
-});
+beforeAll(() => installPageShims((el) => popoverShown.push(el)));
 
-const NOW = Date.now();
-type N = 1 | 2 | 3 | 4;
-const rowOf = (n: N, over: Partial<ArtifactRow> = {}): ArtifactRow =>
-  art({ id: `art_p${n}`, kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", createdAt: NOW - [20 * 60, 120, 25, 2][n - 1] * 60_000, ready: false, ...over });
-const URLS = { 1: "https://box.test/artifact-pages/" + "1".repeat(64), 2: "https://box.test/artifact-pages/" + "2".repeat(64), 3: "https://box.test/artifact-pages/" + "3".repeat(64), 4: "https://box.test/artifact-pages/" + "4".repeat(64) } as const;
 const SPOTS = [{ id: "headline", ask: "Does this headline say what Envie does?" }, { id: "steps", ask: "Are these the right five steps?" }, { id: "cta" }];
 const versions = (n: number) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
 const got = (n: N, latest: N = 3, feedback = SPOTS): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
   page: { url: URLS[n], lineage: "lin_onboarding", version: n, latestId: `art_p${latest}`, versions: versions(latest), feedback },
 });
-const TASK: ArtifactFeedbackTarget = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
-const SENT = { ok: true, delivery: "continue", agent: "product-designer", agentName: "Product designer", number: 212 };
 
 const anchor = (over: Record<string, unknown> = {}) => ({ tag: "h1", path: "html > body:nth-of-type(1) > h1:nth-of-type(1)", text: "Get paid faster with Envie", quote: { exact: "Get paid faster with Envie", prefix: "", suffix: "" }, ox: 0.5, oy: 0.5, ...over });
 const pinMsg = (a: Record<string, unknown> = {}, at = { x: 120, y: 80 }) => ({ pin: { ...at, rect: { x: 10, y: 20, w: 300, h: 40 }, anchor: anchor(a) } });
@@ -73,7 +59,6 @@ describe("pinned feedback in the page panel", () => {
     feedback = SPOTS;
     heard.clear();
     tell.project.mockClear();
-    tell.session.mockClear();
     voiceCalls.args.length = 0;
     popoverShown = [];
   });
@@ -83,29 +68,19 @@ describe("pinned feedback in the page panel", () => {
     closeArtifactPage();
     (window as unknown as { __mantaPreload: unknown }).__mantaPreload = null;
     vi.restoreAllMocks();
-    HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) { popoverShown.push(this); });
-    HTMLElement.prototype.hidePopover = vi.fn();
+    installPageShims((el) => popoverShown.push(el));
   });
 
   const mountPanel = async (overrides: Record<string, unknown> = {}) => {
     ({ api } = installMockApi({
       artifactsGet: ({ id }: { id: string }) => Promise.resolve(got(Number(id.slice(-1)) as N, latestN, feedback)),
-      onArtifactsChanged: (cb: (p: { project: string }) => void) => { heard.add(cb); return () => void heard.delete(cb); },
-      artifactsFeedbackTarget: () => Promise.resolve(TASK),
-      artifactsSendFeedback: () => Promise.resolve(SENT),
-      artifactsSharePage: () => Promise.resolve({ ok: true, url: "https://box.test/pages/share-0123", expiresAt: NOW + 7 * 86_400_000 }),
+      ...boxMocks(heard),
       ...overrides,
     }));
     h = mount(<PagePanel />);
     await h.flush();
   };
-  const show = async (row: ArtifactRow = rowOf(3)) => {
-    await act(async () => void openArtifactPage(row));
-    await h!.flush();
-    await h!.flush();
-  };
-  const dialog = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="wm-artifact-page"]')!;
-  const frame = () => dialog().querySelector<HTMLIFrameElement>("iframe")!;
+  const show = opener(() => h!.flush());
   const flush = async () => {
     await h!.flush();
     await h!.flush();
@@ -125,16 +100,7 @@ describe("pinned feedback in the page panel", () => {
     await act(async () => void window.dispatchEvent(new MessageEvent("message", { data, source })));
     await flush();
   };
-  const press = async (el: Element | null | undefined) => {
-    await act(async () => void (el as HTMLElement).click());
-    await flush();
-  };
-  const type = async (el: HTMLTextAreaElement, value: string) =>
-    act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  const byText = (scope: ParentNode, re: RegExp, sel = "button") => [...scope.querySelectorAll<HTMLElement>(sel)].find((b) => re.test(b.textContent ?? ""));
+  const press = presser(flush);
   const comment = () => byText(dialog().querySelector(".wm-pbar")!, /^Comment$/)!;
   /** the note popover's recorder (the page's own composer has one too: only this one turned its shortcuts off) */
   const editorVoice = () => voiceCalls.args.filter((a) => a.keybinds === false).at(-1)!;
@@ -184,9 +150,10 @@ describe("pinned feedback in the page panel", () => {
       await press(comment());
       expect(comment().getAttribute("aria-pressed")).toBe("true");
       expect(notesBtn()).toBeTruthy();
-      // the page is the frame under the bar: nothing sits beside it
-      expect(dialog().querySelector(".wm-pview")!.parentElement).toBe(dialog().querySelector(".wm-pagecol"));
-      expect([...dialog().querySelector(".wm-pagecol")!.children].map((c) => c.className.split(" ")[0])).toEqual(["wm-pbar", "wm-pview", "wm-phint", "wm-pcomposer"]);
+      // the page is the frame under the head, with the hint and the composer floating over its foot: nothing sits beside it
+      expect(dialog().querySelector(".wm-pbar")!.closest(".wm-sheet-head")).not.toBeNull();
+      expect([...dialog().querySelector(".wm-pagecol")!.children].map((c) => c.className.split(" ")[0])).toEqual(["wm-pview"]);
+      expect([...dialog().querySelector(".wm-pfloat")!.children].map((c) => c.className.split(" ")[0])).toEqual(["wm-phint", "wm-pcard"]);
       await press(comment());
       expect(comment().getAttribute("aria-pressed")).toBe("false");
       expect(dialog().querySelector(".wm-phint")).toBeNull();
@@ -784,6 +751,82 @@ describe("pinned feedback in the page panel", () => {
       expect(dialog().querySelector('.wm-phint[role="alert"]')!.textContent).toBe("This page didn’t answer, so it can’t take pins.");
       await fromFrame({ placed: { results: [] } });
       expect(dialog().querySelector('.wm-phint[role="alert"]')).toBeNull();
+    });
+  });
+
+  describe("removing a pin", () => {
+    const rm = (scope: ParentNode, n: number) => scope.querySelector<HTMLButtonElement>(`button[aria-label="Remove note ${n}"]`)!;
+    const numbers = () => getPageNotes("lin_onboarding").map((x) => x.n);
+
+    it("a draft goes from its row: marker, row and counts update at once, the others keep their numbers, and its spot shows as asked again", async () => {
+      await commenting();
+      await addNote(headlinePin(), "Too generic.");
+      await addNote(freePin(), "Less prominent.");
+      expect(sendBtn().getAttribute("aria-label")).toBe("Send 2 notes");
+      expect(rm(notesList(), 1).textContent).toBe("Remove");
+      expect(rm(notesList(), 1).title).toBe("Remove this note");
+      await press(rm(notesList(), 1));
+      expect(numbers()).toEqual([4]);
+      expect(notesBtn().textContent).toBe("Notes1");
+      expect(sendBtn().getAttribute("aria-label")).toBe("Send 1 note");
+      expect(lastPins().marks.map((m) => [m.key, m.n, m.state])).toEqual([["ask:headline", 1, "ask"], ["ask:steps", 2, "ask"], ["ask:cta", 3, "ask"], ["note:4", 4, "draft"]]);
+      expect(byText(notesList(), /Waiting for your note · headline/)).toBeTruthy();
+    });
+
+    it("from the popover at its spot: the popover closes and the note is gone", async () => {
+      await commenting();
+      await addNote(freePin(), "Less prominent.");
+      await fromFrame({ spot: { key: "note:4", x: 60, y: 70 } });
+      await press(rm(editor()!, 4));
+      expect(editor()).toBeNull();
+      expect(numbers()).toEqual([]);
+    });
+
+    it("a note being written and not yet added has nothing to remove", async () => {
+      await commenting();
+      await fromFrame(freePin());
+      expect(editor()!.querySelector('button[aria-label^="Remove"]')).toBeNull();
+    });
+
+    it("a SENT note says the agent keeps it, goes from this view only, and its number is never given to another note", async () => {
+      await commenting();
+      await addNote(headlinePin(), "Too generic.");
+      await addNote(freePin(), "Less prominent.");
+      await press(sendBtn());
+      expect(rm(notesList(), 4).title).toBe("Removes it from this view only: the agent already has it");
+      await fromFrame({ spot: { key: "note:1", x: 60, y: 70 } });
+      expect(rm(editor()!, 1).title).toBe("Removes it from this view only: the agent already has it");
+      await press(rm(editor()!, 1));
+      await press(rm(notesList(), 4));
+      expect(numbers()).toEqual([]);
+      expect(api.calls.artifactsSendFeedback).toHaveLength(1);
+      // the headline is asked again, under a number the agent hasn't had; the other spots keep theirs
+      expect(lastPins().marks.map((m) => [m.key, m.n])).toEqual([["ask:headline", 5], ["ask:steps", 2], ["ask:cta", 3]]);
+      await addNote(headlinePin(), "Again.");
+      await addNote(freePin(), "Another.");
+      expect(numbers()).toEqual([5, 6]);
+    });
+
+    it("removed while the send is in flight, a note does not come back", async () => {
+      const finish = await commentingWithSendInFlight();
+      await addNote(freePin(), "Less prominent.");
+      await addNote(headlinePin(), "Too generic.");
+      await press(sendBtn());
+      await press(rm(notesList(), 4));
+      await finish();
+      expect(numbers()).toEqual([1]);
+      expect(getPageNotes("lin_onboarding")[0].sent).toEqual({ version: 3 });
+      await addNote(freePin(), "A new one.");
+      expect(numbers(), "4 went out: it is not given again").toEqual([1, 5]);
+    });
+
+    it("an earlier note has the button too", async () => {
+      putNote("lin_onboarding", note(1, { version: 2, sent: { version: 2 } }));
+      await commenting();
+      expect(headings()).toContain("Earlier notes");
+      await press(rm(notesList(), 1));
+      expect(headings()).not.toContain("Earlier notes");
+      expect(numbers()).toEqual([]);
     });
   });
 

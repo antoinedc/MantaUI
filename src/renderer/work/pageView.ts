@@ -1,7 +1,7 @@
 // A page artifact as words and rules (HTML artifacts step 1, spec docs/superpowers/specs/2026-12-20-html-artifacts-proposal.md §2, §4.A, §4.D). Pure: what the frame may tell the app, what the page bar
 // and the band say, and how the person's note is framed for the agent.
 
-import type { ArtifactFeedbackSent, ArtifactFeedbackTarget, ArtifactPage } from "../../shared/workTypes";
+import type { ArtifactFeedbackSent, ArtifactFeedbackTarget } from "../../shared/workTypes";
 
 /** The one message a page's frame may send: `{ open: <address> }`. Anything else, or an address that is not http(s), is nothing (dropped, never an error: a page can send what it likes). */
 export function linkFromFrameMessage(data: unknown): string | null {
@@ -64,12 +64,6 @@ export function agoText(at: number, now: number): string {
   if (min < 24 * 60) return `${Math.round(min / 60)} h ago`;
   const days = new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0);
   return days <= 24 * 3_600_000 ? "yesterday" : day.format(at);
-}
-
-/** The panel's line under the title: "v3 · 25 min ago · from Product designer · task #212". */
-export function pageSubtitle(page: Pick<ArtifactPage, "version">, row: { createdAt: number; agentName?: string; agent?: string; number?: number }, now: number): string {
-  const who = row.agentName || row.agent;
-  return [versionLabel(page.version), agoText(row.createdAt, now), who ? `from ${who}` : "", row.number != null ? `task #${row.number}` : ""].filter(Boolean).join(" · ");
 }
 
 /** The Share popover's outcome line: "Link copied. Anyone with it can open this copy of v3 until 27 Dec, 10:15 AM. Later versions don't change it." */
