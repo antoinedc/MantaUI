@@ -23,7 +23,9 @@
 //     runtime/node/                  vendored Node 24.19.0 (.tar.gz prebuilt by
 //                                    nodejs.org — same Node binary + npm the
 //                                    box will use, so node-pty's native ABI
-//                                    matches the runtime that runs it)
+//                                    matches the runtime that runs it). On Linux
+//                                    it carries its own libatomic in lib/
+//                                    (bundle-libatomic.mjs; needs patchelf here)
 //     src/, scripts/,                 the allowlisted box surface
 //     package.json, package-lock.json
 //     node_modules/                  prebuilt production deps (--omit=dev),
@@ -68,6 +70,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stageOpencodeBinary } from "./stage-opencode.mjs";
+import { bundleLibatomic } from "./bundle-libatomic.mjs";
 import { OPENCODE_V2_VERSION } from "../opencode-v2/version.mjs";
 import { checkGlibcFloor } from "./glibc-floor.mjs";
 
@@ -458,6 +461,11 @@ async function main() {
   //    stage/runtime/node. Tarball is cached under .cache/ so re-packs skip the
   //    network round-trip. This is the runtime the box will use.
   await ensureNodeRuntime(cacheDir, stageDir, NODE_TARBALL);
+  // Linux only (macOS Node doesn't use it). Before the deps step, so node-pty is probed with the binary that ships.
+  if (args.arch !== "darwin-arm64") {
+    bundleLibatomic(join(stageDir, "runtime", "node"));
+    ok("libatomic bundled into the vendored Node.");
+  }
 
   // 4. Prebuilt production deps via the vendored npm/node. Runs BEFORE
   //    RELEASE.json/tar so the box gets a tarball whose node_modules is already

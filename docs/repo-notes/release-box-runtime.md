@@ -222,7 +222,7 @@ through the helper** (`node scripts/bench-spawn-helper.mjs 1.5 40`, run it on a 
   - Stale socket directories of dead servers are swept at the next boot; the directory is removed on `process.exit`.
 - **Fewer git runs**: the project identity resolver asks `git remote -v` once instead of `git remote` and then `git remote get-url <name>` (3 runs per folder instead of 4; same answer, insteadOf applied).
   Its cache already serves an expired answer for an hour while one lookup renews it (`staleMs`).
-- Tests: `spawnCounter.test.mjs`, `spawnHelper.test.mjs` (real helper process, real children; run them on a Node 22 Linux: Node 26 has no need of the helper), `latencyStats.test.mjs`,
+- Tests: `spawnCounter.test.mjs`, `spawnHelper.test.mjs` (real helper process, real children; run them on a Node 22 Linux: libuv 1.53 or later has no need of the helper), `latencyStats.test.mjs`,
   `knowledge/identity.test.mjs`.
 
 ### Plugin loads and opencode's growth (B3)
