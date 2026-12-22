@@ -679,3 +679,95 @@ test("the retry driver closes an entry whose link was cut: an admitted copy stay
   assert.equal(w.engine._state.relays.msg_admitted.suppressed, "left");
   assert.equal(w.posts.length, 0);
 });
+
+// ---- a background shell command's result (a long wait moved to the background) travels the same path ------------
+
+const SHELL_META = { source: "shell", shellID: "sh_1", jobID: "sh_1", state: "completed", exit: 0 };
+const shellText = '<shell id="sh_1" state="completed" command="deploy">\nfailed\n</shell>';
+const shellResult = (id = INBOX) => ({ id, type: "synthetic", time: { created: 100 }, text: shellText, description: "deploy", metadata: SHELL_META });
+const shellEnqueued = (sid, { inboxID = INBOX, metadata = SHELL_META } = {}) => ({
+  type: "session.inbox.enqueued",
+  data: { sessionID: sid, inboxID, item: { type: "synthetic", payload: { text: shellText, description: "deploy", metadata }, delivery: "steer" } },
+});
+
+test("a shell command that finishes after the handoff reaches the successor exactly once, and the retired session's wake is interrupted", async () => {
+  const w = world();
+  w.active.add(OLD);
+  w.timelines.set(OLD, [idle(), shellResult()]);
+  w.engine.observeRaw(shellEnqueued(OLD));
+  await settle();
+  const posts = synthPosts(w, NEW);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].text, shellText);
+  assert.equal(posts[0].args.resume, true);
+  assert.deepEqual(posts[0].args.metadata, { ...SHELL_META, relayedFrom: OLD, relayedMessageId: INBOX });
+  assert.deepEqual(w.interrupted, [OLD]);
+  const reborn = w.build(); // a restart, then the same event again
+  reborn.observeRaw(shellEnqueued(OLD));
+  await settle();
+  assert.equal(synthPosts(w, NEW).length, 1);
+});
+
+test("a shell result and a subagent result that joined the same wake: still that wake, interrupted", async () => {
+  const w = world();
+  w.active.add(OLD);
+  w.timelines.set(OLD, [idle(), shellResult("msg_shell"), result()]);
+  w.engine.observeRaw(enqueued(OLD));
+  await settle();
+  assert.deepEqual(w.interrupted, [OLD]);
+});
+
+test("the person's own `!` command (a shell record with no jobID) is not forwarded", async () => {
+  const w = world();
+  w.engine.observeRaw(shellEnqueued(OLD, { metadata: { source: "shell", shellID: "sh_2", state: "completed" } }));
+  w.engine.observeRaw(shellEnqueued(OLD, { inboxID: "msg_0002", metadata: { source: "shell", state: "error" } }));
+  await settle();
+  assert.equal(w.posts.length, 0);
+});
+
+test("a shell command that finished before the handoff is not repeated in the successor", async () => {
+  const { w, release } = fencedWorld();
+  w.timelines.set("ses_p", [idle(), shellResult()]);
+  w.engine.observeRaw(shellEnqueued("ses_p"));
+  await settle();
+  const r = await readyRecord(w);
+  release();
+  const out = await w.engine.start(r.id, { how: "clear", disposition: "send" });
+  await w.engine.maintain();
+  await settle();
+  assert.equal(out.state, "committed");
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 0);
+});
+
+test("a shell command that finishes during the handoff reaches the successor exactly once, after the commit", async () => {
+  const { w, release, reached } = fencedWorld();
+  const r = await readyRecord(w);
+  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
+  await reached;
+  w.engine.observeRaw(shellEnqueued("ses_p"));
+  await settle();
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 0, "held for the commit");
+  assert.equal(JSON.parse(w.disk.json).arrivals.ses_p[0].id, INBOX, "and it survives a restart");
+  release();
+  const out = await started;
+  await settle();
+  w.engine.observeRaw(shellEnqueued("ses_p"));
+  await settle();
+  assert.equal(synthPosts(w, out.successorId).length, 1);
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
+});
+
+test("after two handoffs in a row the shell result reaches the latest chat only", async () => {
+  const w = createWorld({ mode: "off" });
+  w.addSession("ses_p");
+  w.addWindow("proj", 3, "work", "ses_p");
+  w.engine = w.build();
+  const hand = async (sessionId) => w.engine.start((await readyRecord(w, { sessionId })).id, { how: "clear", disposition: "send" });
+  const first = await hand("ses_p");
+  const second = await hand(first.successorId);
+  assert.equal(second.state, "committed");
+  w.engine.observeRaw(shellEnqueued("ses_p"));
+  await settle();
+  assert.equal(synthPosts(w, second.successorId).length, 1);
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
+});
