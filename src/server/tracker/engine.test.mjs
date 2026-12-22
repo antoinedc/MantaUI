@@ -1295,6 +1295,28 @@ test("a code version from a handler's task closes the label the rule names and a
   assert.equal(events(w, other, "code-version").length, 0);
 });
 
+for (const status of ["stopped", "failed"]) {
+  test(`a ${status} task that left a commit ${status === "stopped" ? "leaves no code version: its label stays and nothing launches" : "leaves its code version, as a finished one does"}`, async (t) => {
+    const { w, id } = await itemBuilding(t);
+    await w.engine.jobEnded(endJob(w, w.launches[0], { status, worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+    await w.engine.dispatchDue();
+    const stopped = status === "stopped";
+    assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), [stopped ? "L3" : "L4"]);
+    assert.equal(events(w, id, "code-version").length, stopped ? 0 : 1);
+    assert.equal(w.launches.length, stopped ? 1 : 2);
+  });
+}
+
+test("a stopped task whose label was closed just before the stop adds and launches nothing", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  await w.engine.label(you, { item: id, remove: ["L3"], note: "n" });
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "stopped", worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.engine.item(id).labels, []);
+  assert.equal(events(w, id, "code-version").length, 0);
+  assert.equal(w.launches.length, 1);
+});
+
 test("a label nobody can take is refused for a person, and for a rule it lands with the item held", async (t) => {
   const w = world(t);
   w.seats = new Set(["h1", "h2", "h3"]); // nobody holds L4
