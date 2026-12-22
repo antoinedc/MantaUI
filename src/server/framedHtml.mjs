@@ -30,12 +30,15 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     a style written) is the page's own and is told as before. A person's input (a pointer press, a key, a changed control) voids the claim and restarts the 250 ms quiet period like a change does: a CSS-only toggle (`input:checked + .panel`, `:focus`)
 //     starts its transition without touching a node or an attribute, and the input is the only sign of it. Unlike a change it does not mark the document as changed: an input alone moves nothing, so a page sized to the viewport
 //     (a `100vh` wrapper with the default body margin) must not be told one step of growth for every key.
+//   - The quiet period alone lets a ratchet back in: a toggle's own `transitionend`, and every key, restart it, and the frame's retargeted transition is then claimed by nobody. So an (element, property) once claimed
+//     is remembered, and is claimed again when it starts within 250 ms of a height-only resize of the frame that came after the last input, quiet or not. A change to the document (a mutation) forgets them all.
+//     A remembered one that starts unclaimed with no resize in the last 250 ms was not started by the frame (a panel sized in `vh`, opened again): it is forgotten.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
 const HEIGHT_SOURCE = `
 (function () {
   if (parent === window) return;
   var d = document.documentElement, last = -1, lastW = -1, meas = -1, measH = -1, dirty = true, waiting = 0;
-  var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false;
+  var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false, known = [], sizedAt = 0, inputAt = 0;
   function px(v) { v = parseFloat(v); return v > 0 ? v : 0; }
   function content() {
     var b = document.body;
@@ -76,25 +79,35 @@ const HEIGHT_SOURCE = `
     setTimeout(go, 100);
   }
   function seen() { turnAt = 0; seenAt = Date.now(); wake(true); }
-  function input() { turnAt = 0; seenAt = Date.now(); }
+  function input() { turnAt = 0; seenAt = inputAt = Date.now(); }
   function resized() { wake(false); }
   function frameResized() {
     var only = window.innerWidth === rw && window.innerHeight !== rh;
     turnAt = only && Date.now() - seenAt > 250 ? Date.now() : 0;
+    if (only) sizedAt = Date.now();
     rw = window.innerWidth;
     rh = window.innerHeight;
     resized();
   }
   function started(e) {
-    if (!turnAt || Date.now() - turnAt > 250 || !e.target) return;
-    if (find(e) < 0) claims.push({ el: e.target, p: e.propertyName });
+    if (!e.target) return;
+    var quiet = turnAt && Date.now() - turnAt <= 250;
+    var again = Date.now() - sizedAt <= 250 && sizedAt > inputAt && find(known, e) >= 0;
+    if (!quiet && !again) {
+      var k = find(known, e);
+      if (k >= 0 && Date.now() - sizedAt > 250) known.splice(k, 1);
+      return;
+    }
+    var c = { el: e.target, p: e.propertyName };
+    if (find(known, e) < 0) known.push(c);
+    if (find(claims, e) < 0) claims.push(c);
   }
-  function find(e) {
-    for (var i = 0; i < claims.length; i++) if (claims[i].el === e.target && claims[i].p === e.propertyName) return i;
+  function find(list, e) {
+    for (var i = 0; i < list.length; i++) if (list[i].el === e.target && list[i].p === e.propertyName) return i;
     return -1;
   }
   function ended(e) {
-    var i = find(e);
+    var i = find(claims, e);
     if (i < 0) return false;
     claims.splice(i, 1);
     settling = true;
@@ -107,7 +120,7 @@ const HEIGHT_SOURCE = `
     ro.observe(d);
     if (document.body) ro.observe(document.body);
   }
-  if (window.MutationObserver) new MutationObserver(seen).observe(d, { childList: true, subtree: true, attributes: true, characterData: true });
+  if (window.MutationObserver) new MutationObserver(function () { known = []; seen(); }).observe(d, { childList: true, subtree: true, attributes: true, characterData: true });
   window.addEventListener("load", seen);
   window.addEventListener("resize", frameResized);
   document.addEventListener("load", seen, true);
