@@ -1,0 +1,69 @@
+# Server update check — a server release tested as an update, before it is tagged (#251).
+#
+# Packs this checkout the way server-tarball-deploy.yml does, installs the PUBLISHED release, updates it to the pack
+# with the box's own update action, and uses it (scripts/smoke/box-update.sh). The other checks only ever run a release
+# on the machine that built it. Publishes nothing and never reaches the production gateway. Not a required check.
+
+name: Server update check
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      # What the pack runs.
+      - "scripts/release/pack.mjs"
+      - "scripts/release/bundle-libatomic.mjs"
+      - "scripts/release/glibc-floor.mjs"
+      - "scripts/release/check-bare-node.sh"
+      # This check itself.
+      - ".github/workflows/server-update-check.yml"
+      - "scripts/smoke/box-update*"
+      - ".github/workflows/server-tarball-deploy.yml"
+      - "scripts/self-update.sh"
+      - "scripts/lib/release.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: update the published release (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+          - { arch: darwin-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # System node only runs pack.mjs and the fake model; the box uses the Node the pack vendors.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # pack.mjs uses it to make the vendored Node load its own libatomic.
+      - name: Install patchelf
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y patchelf
+
+      - name: Pack ${{ matrix.arch }}
+        run: node scripts/release/pack.mjs --arch ${{ matrix.arch }}
+
+      # The runner has libatomic (and more), so the update below cannot tell whether a stock box can start the pack (#240).
+      - name: Check the packed Node starts on stock distros
+        if: runner.os == 'Linux'
+        run: bash scripts/release/check-bare-node.sh dist/manta-*.tar.gz
+
+      - name: Update the published release to this pack (Linux)
+        if: runner.os == 'Linux'
+        run: sudo env "PATH=$PATH" bash scripts/smoke/box-update.sh dist
+
+      - name: Update the published release to this pack (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          command -v tmux >/dev/null 2>&1 || brew install tmux
+          bash scripts/smoke/box-update.sh dist

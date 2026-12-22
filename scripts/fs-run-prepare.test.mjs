@@ -198,5 +198,5 @@ test("every setup-node step in ci.yml reads the Node version from .nvmrc", () =>
     assert.match(withBlock, /node-version-file: \.nvmrc/);
     assert.doesNotMatch(withBlock, /^\s*node-version:/m);
   }
-  assert.match(readFileSync(join(ROOT, ".nvmrc"), "utf8"), /^24\s*$/);
+  assert.match(readFileSync(join(ROOT, ".nvmrc"), "utf8"), /^26\s*$/);
 });
