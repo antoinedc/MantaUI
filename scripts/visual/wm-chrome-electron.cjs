@@ -5,7 +5,8 @@
 //
 // What it proves (declarations alone, `src/renderer/work/wmChrome.test.ts`, cannot):
 //   - the sidebar's scrollbar: no thumb drawn at rest (the pixels of its gutter are smooth), a thumb on hover and with keyboard focus, and the edge fades follow the scroll;
-//   - at the top of a page there is no glass under the bar (every layer at opacity 0, the heading is drawn at full ink); scrolled, the glass is there and the page runs under the bar;
+//   - at the top of a page nothing sits under the fade (the heading is drawn at full ink, the fade's size is 0);
+//   - scrolled, nothing of the page shows behind the top bar: the bar's pixels and the 8 px under it equal the same pixels with the page hidden; the page is fully back 64 px below the bar;
 //   - the drag regions (computed `-webkit-app-region`) of the top bars and the update row, and that their buttons, tabs and inputs opt out;
 //   - the traffic-light clearance: with the sidebar hidden and the inset the macOS build sets, the menu button and the title start to its right;
 //   - every update state (available, in progress, failed, must update): tone, no border, contrast, the "!" mark, no dismiss on must, the row above the top bar;
@@ -17,11 +18,6 @@
 //   - ONE bar (`oneBar`): a project's Conversation tab with a long title and a branch, at 1440 and 1024 px, and its File explorer tab: a single bar (no second header under it), every former control in it and in
 //     order, the title cut first, the meter's number gone at 1024, nothing wrapping, a NATIVE click (xdotool, frameless window) on "…" opens its menu and on a menu item works, the empty part of the bar
 //     still drags (the press never reaches the page), nothing of the transcript behind the bar when scrolled; and the same count for an agent's conversation and the Sessions → session view. Needs `xdotool`.
-//   - the GLASS bars (approved mockup B2; `glassBars`, CHROME_ONLY=glass, needs xdotool and a window manager: openbox): on a long conversation of code, tables and charts (`&wmglass`), the seven layers per bar with B2's
-//     blurs, bands and tint; no glass at the top of a page or a conversation and at the end of a conversation, fading in over the first 40 px, fully there mid-scroll; the blur growing progressively toward the bar
-//     and the composer, measured as the detail the content keeps; the bar's text (breadcrumb, project name, title, tabs, meter) at 4.5:1 over busy content on rendered pixels; no line at either edge; the
-//     composer's text crisp on its solid box; native clicks on "…", the meter, the tabs and the File explorer's toggle; a real window drag from the bar's empty part; Virtuoso's stick-to-bottom with the
-//     composer growing, and the last message fully above the composer at the end. Screenshots `chrome-chat-{top,scrolled,bottom}-<scheme>-glass*`.
 //   - light and dark. Screenshots: Home and a project page, top and scrolled, light and dark, with "update available" and "must update", and the other states; the conversations (`chrome-lead-*`, `chrome-agent-*`).
 // Exits 1 on a failed check.
 
@@ -76,7 +72,7 @@ async function open(scheme, state, { width = 1120, height = 700, hash = "", keep
   // frameless, at the screen's origin: a content point is a screen point, and the drag regions work as on macOS and Windows (the one-bar check clicks with xdotool)
   const win = new BrowserWindow({ show: true, width, height, useContentSize: true, ...(frameless ? { frame: false, x: 0, y: 0 } : {}), webPreferences: { sandbox: false, contextIsolation: true } });
   const wc = win.webContents;
-  const js = (code) => wc.executeJavaScript(code).catch((e) => { throw new Error(`${e && e.message} (in: ${String(code).replace(/\s+/g, " ").slice(0, 200)})`); });
+  const js = (code) => wc.executeJavaScript(code);
   // every window starts as a first launch: the app remembers a project's last tab, the sidebar's visibility and more in localStorage, which the windows of one run would otherwise share
   await wc.session.clearStorageData({ storages: ["localstorage"] });
   await win.loadFile(path.join(__dirname, "../../out/renderer/index.html"), { search: `demo&desktop${state ? `&state=${state}` : ""}${hash}` });
@@ -178,107 +174,65 @@ async function openHome(ctx) {
 }
 
 // ---- checks ------------------------------------------------------------------------------------------------------------------------------------------------------
-/** A reader at the end of a conversation is followed to its tail (Virtuoso): a real wheel turn up lets go of it, so a later scroll to the top stays there */
-async function scrollUpByHand(ctx, scrollSel) {
-  const c = await ctx.rect(scrollSel);
-  for (let i = 0; i < 3; i++) { ctx.wc.sendInputEvent({ type: "mouseWheel", x: Math.round(c.x + c.width / 2), y: Math.round(c.y + c.height / 2), deltaX: 0, deltaY: 120, canScroll: true }); await sleep(80); }
-  // and the same as an event on the scroller (the page's own wheel listener is what lets go of the tail), for a pointer that is not over it
-  await ctx.js(`document.querySelector(${JSON.stringify(scrollSel)}).dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }))`);
-  await sleep(300);
-}
-
-// ---- the glass (approved mockup B2) --------------------------------------------------------------------------------------------------------------------------------
-/** the opacity of each layer of the glass at an edge of the box that holds a scroller (a page's `.wm-screen`, a conversation's `.manta-chat-panel`): [] when the box has none */
-const glassOpacity = (ctx, scrollSel, edge) => ctx.js(`(() => {
-  const s = document.querySelector(${JSON.stringify(scrollSel)});
-  const box = s && s.closest(".wm-screen, .manta-chat-panel");
-  const g = box && box.querySelector(':scope > .wm-glass[data-edge="${edge}"]');
-  return g ? [...g.children].filter((e) => getComputedStyle(e).display !== "none").map((e) => Number(getComputedStyle(e).opacity)) : [];
-})()`);
-/** the glass drawn or not: every layer is hidden, so the same pixels are the page without it */
-const glassOff = (ctx, off) => ctx.js(`(() => { let st = document.getElementById("chrome-glass-off"); if (${off}) { if (!st) { st = document.createElement("style"); st.id = "chrome-glass-off"; st.textContent = ".wm-glass { display: none !important; }"; document.head.append(st); } } else st?.remove(); })()`);
-/** every glass layer kept but drawn at opacity 0: the same layers, none of their effect. A render that differs from this one by nothing has no glass in it (the text is drawn the same way, which it is not against the layers removed). */
-const glassClear = (ctx, on) => ctx.js(`(() => { let st = document.getElementById("chrome-glass-clear"); if (${on}) { if (!st) { st = document.createElement("style"); st.id = "chrome-glass-clear"; st.textContent = ".wm-gl { opacity: 0 !important; animation: none !important; }"; document.head.append(st); } } else st?.remove(); })()`);
-/** CHROME_GLASS_LITE=1 runs the glass sections with the lighter fallback (`wm-glass-lite` on the window root): three blurs and the tint are drawn, four layers */
-const GLASS_LITE = !!process.env.CHROME_GLASS_LITE;
-const liteOn = (ctx) => (GLASS_LITE ? ctx.js(`document.querySelector(".wm-window").classList.add("wm-glass-lite")`) : Promise.resolve());
-const allIn = (a, lo, hi) => a.length === (GLASS_LITE ? 4 : 7) && a.every((o) => o >= lo && o <= hi);
-
-/**
- * A page or a conversation under glass: at the top nothing is under the bar, so the glass is not there (every layer at 0, and the bar's pixels equal the same pixels with the glass hidden); a few pixels in it
- * has started to fade in; scrolled it is fully there (every layer at 1) and the pixels differ from the page without it; in a conversation, the composer's glass is there above the end and gone at the end.
- * `scroll` is the scroller's selector; `bar` the bar's.
- */
-async function glassFade(ctx, scheme, name, page, tag) {
+/** at the top of a page nothing is under the fade; scrolled, nothing shows behind the bar and the page is back 64 px below it */
+async function pageFade(ctx, scheme, name, page, tag) {
   const p = PAGES[page];
   const info = await ctx.js(`(() => { const s = document.querySelector(${JSON.stringify(p.scroll)}); return { sh: s.scrollHeight, ch: s.clientHeight }; })()`);
   check(`${scheme} ${name}: the page scrolls (it is taller than its window)`, info.sh > info.ch + 100, `${info.sh} px in ${info.ch} px`);
-  const target = Math.min(430, Math.floor((info.sh - info.ch) / 2)); // mid-scroll: not within 40 px of either end, where a glass is fading
-  const chat = page === "chat";
-  const bar = () => ctx.rect(p.bar);
-  const bandOf = async () => { const b = await bar(); return { x: Math.floor(b.x), y: Math.floor(b.y), width: Math.floor(b.width) - 14, height: Math.ceil(b.height) + 60 }; };
-  const sameAsOff = async () => {
-    const region = await bandOf();
-    const diff = (a, b) => { let d = 0; for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) d = Math.max(d, maxDiff(a.at(x, y), b.at(x, y))); return d; };
-    const on = await ctx.shot(region);
-    await glassClear(ctx, true);
-    await sleep(150);
-    const off = await ctx.shot(region);
-    await glassClear(ctx, false);
-    await sleep(150);
-    const on2 = await ctx.shot(region);
-    // the page itself must hold still between the renders (a transcript still settling would differ from itself)
-    return diff(on, on2) > 12 ? 999 : Math.min(diff(on, off), diff(on2, off));
-  };
-  const diffAtTop = [];
+  const target = Math.min(430, info.sh - info.ch);
 
-  // ---- top: no glass, and the heading at full ink
-  if (chat) await scrollUpByHand(ctx, p.scroll);
+  // ---- top
   await ctx.scrollTo(p.scroll, 0);
-  const t0 = await glassOpacity(ctx, p.scroll, "top");
-  check(`${scheme} ${name}: at the top there is no glass under the bar (every one of the seven layers is at opacity 0)`, allIn(t0, 0, 0.001), JSON.stringify(t0));
-  check(`${scheme} ${name}: at the top the bar's pixels and the 60 px under it are the page's own (the same as with every layer at opacity 0, to within 12 levels)`, (diffAtTop[0] = await sameAsOff()) <= 12, `largest pixel difference: ${diffAtTop[0]} of 255 (text antialiasing; the glass would be 50 or more)`);
+  const tf0 = await ctx.js(`getComputedStyle(document.querySelector(${JSON.stringify(p.scroll)})).getPropertyValue("--wm-tf").trim()`);
+  check(`${scheme} ${name}: at the top the fade has no size (--wm-tf is 0)`, parseFloat(tf0) === 0, tf0);
   if (p.heading) {
     const h = await ctx.rect(p.heading);
     const hs = await ctx.shot({ x: Math.floor(h.x), y: Math.floor(h.y), width: Math.ceil(Math.min(h.width, 220)), height: Math.ceil(h.height) });
     let best = null;
     for (let y = 0; y < hs.h; y++) for (let x = 0; x < hs.w; x++) { const d = maxDiff(hs.at(x, y), ink(scheme)); if (best == null || d < best) best = d; }
-    check(`${scheme} ${name}: at the top the heading is drawn at full ink (nothing is over it)`, best != null && best <= 12, `closest glyph pixel is ${best} off the ink`);
-  }
-  if (chat) {
-    const b0 = await glassOpacity(ctx, p.scroll, "bottom");
-    check(`${scheme} ${name}: at the top of a long conversation there is glass under the composer (content is under it)`, allIn(b0, 0.999, 1), JSON.stringify(b0));
+    check(`${scheme} ${name}: at the top the heading is drawn at full ink (nothing fades it)`, best != null && best <= 12, `closest glyph pixel is ${best} off the ink`);
   }
   await ctx.save(`chrome-${page}-top-${scheme}-${tag}`);
 
-  // ---- a few pixels in: on its way (the fade-in is over the first 40 px of content under the bar)
-  await ctx.scrollTo(p.scroll, 20);
-  const t20 = await glassOpacity(ctx, p.scroll, "top");
-  check(`${scheme} ${name}: 20 px in the glass is fading in (about half: every layer between 0.3 and 0.7)`, allIn(t20, 0.3, 0.7), JSON.stringify(t20));
-
-  // ---- mid: the glass is there, and it is in the pixels
+  // ---- scrolled
   await ctx.scrollTo(p.scroll, target);
-  const t1 = await glassOpacity(ctx, p.scroll, "top");
-  check(`${scheme} ${name}: scrolled, the glass is fully there (every layer at opacity 1)`, allIn(t1, 0.999, 1), JSON.stringify(t1));
-  const bb = await bar();
+  const tf1 = await ctx.js(`getComputedStyle(document.querySelector(${JSON.stringify(p.scroll)})).getPropertyValue("--wm-tf").trim()`);
+  check(`${scheme} ${name}: scrolled, the fade has its full size (--wm-tf is 56px)`, parseFloat(tf1) === 56, tf1);
+  const bar = await ctx.rect(p.bar);
   const sc = await ctx.rect(p.scroll);
-  check(`${scheme} ${name}: the scroller runs under the bar (it starts at the bar's top edge)`, Math.abs(sc.y - bb.y) <= 0.5, `bar top ${bb.y}, scroller top ${sc.y}`);
-  const d1 = await sameAsOff();
-  check(`${scheme} ${name}: scrolled, the glass changes the pixels under and below the bar (it is drawn: they differ from the page without it)`, d1 > 6, `largest pixel difference from the page without the glass: ${d1}`);
+  check(`${scheme} ${name}: the page starts at the bar's bottom edge (nothing is laid under the bar)`, Math.abs(sc.y - bar.bottom) <= 0.5, `bar bottom ${bar.bottom}, page top ${sc.y}`);
+  const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bar.height) + 8 };
+  const withPage = await ctx.shot(region);
   await ctx.save(`chrome-${page}-scrolled-${scheme}-${tag}`);
-  if (chat) {
-    const b1 = await glassOpacity(ctx, p.scroll, "bottom");
-    check(`${scheme} ${name}: scrolled, the composer's glass is fully there too`, allIn(b1, 0.999, 1), JSON.stringify(b1));
-  }
+  await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = "hidden"`);
+  await sleep(150);
+  const without = await ctx.shot(region);
+  let behind = 0;
+  for (let y = 0; y < withPage.h; y++) for (let x = 0; x < withPage.w; x++) behind = Math.max(behind, maxDiff(withPage.at(x, y), without.at(x, y)));
+  check(`${scheme} ${name}: scrolled, nothing of the page shows behind the breadcrumb and tabs, nor in the 8 px past the bar`, behind <= 1, `largest pixel difference from the page hidden: ${behind}`);
+  await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = ""`);
+  await sleep(250); // the page has to be painted again before it is sampled
 
-  // ---- the end: no glass under the composer (a conversation); the top glass stays
-  if (chat) {
-    await ctx.scrollTo(p.scroll, 99999);
-    const t2 = await glassOpacity(ctx, p.scroll, "top");
-    const b2 = await glassOpacity(ctx, p.scroll, "bottom");
-    check(`${scheme} ${name}: at the end the glass under the composer is gone (every layer at 0), the top glass is still there`, allIn(b2, 0, 0.001) && allIn(t2, 0.999, 1), JSON.stringify({ top: t2, bottom: b2 }));
-    await ctx.save(`chrome-${page}-bottom-${scheme}-${tag}`);
-  }
+  // 64 px below the bar the page is fully back: the same ink as under a mask that is opaque everywhere. (Not "no mask": a masked layer draws its text in greyscale and an unmasked one with subpixel fringes, so
+  // the control is an opaque mask, which draws the same way and differs only where the real mask is not yet opaque.)
+  const sc0 = JSON.stringify(p.scroll);
+  const below = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 66, width: Math.floor(bar.width) - 14, height: 120 };
+  const masked = await ctx.shot(below);
+  await ctx.js(`document.querySelector(${sc0}).style.setProperty("mask", "linear-gradient(#000, #000)")`);
+  await sleep(250);
+  const opaque = await ctx.shot(below);
+  const gap = lumaDiff(masked, opaque);
+  if (gap.max > 1) { fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-masked.png`), masked.png()); fs.writeFileSync(path.join(OUT, `stuck-below-${scheme}-${page}-opaque.png`), opaque.png()); }
+  check(`${scheme} ${name}: 66 px below the bar the page is fully visible (the same pixels as under an opaque mask)`, gap.max <= 1, `largest 8x8 block luminance difference ${gap.max.toFixed(2)}, mean ${gap.mean.toFixed(3)}`);
+  // and inside the band it is partly there (the dissolve is a fade, not a cut)
+  const band = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 20, width: Math.floor(bar.width) - 14, height: 30 };
+  const opaqueBand = await ctx.shot(band);
+  await ctx.js(`document.querySelector(${sc0}).style.removeProperty("mask")`);
+  await sleep(250);
+  const maskedBand = await ctx.shot(band);
+  let faded = 0;
+  for (let y = 0; y < maskedBand.h; y++) for (let x = 0; x < maskedBand.w; x++) faded = Math.max(faded, maxDiff(maskedBand.at(x, y), opaqueBand.at(x, y)));
+  check(`${scheme} ${name}: 20–50 px below the bar the page is on its way back (the fade is there)`, faded > 3, `largest pixel difference from an opaque mask: ${faded}`);
   await ctx.scrollTo(p.scroll, 0);
 }
 
@@ -294,77 +248,49 @@ const CONTRAST_GROUPS = {
   ],
   project: [
     ["grey sidebar labels", "nav.wm-side .wm-grp, nav.wm-side .wm-nav-note"],
+    ["breadcrumb", '[data-testid="wm-project-bar"] .wm-crumb'],
     ["body text", '[data-screen="wm-project"] .wm-sec h2'],
   ],
-  // the breadcrumb is measured where it exists: a window wide enough for the project bar to be 900 px or more (below that it is hidden on purpose: `projectCrumb`)
-  projectWide: [["breadcrumb", '[data-testid="wm-project-bar"] .wm-crumb']],
   chat: [["grey sidebar labels", "nav.wm-side .wm-grp, nav.wm-side .wm-nav-note"]],
 };
-/**
- * The worst contrast of the text of every element matching `sel`, on the rendered pixels: the text is made transparent, the window is captured, and every pixel under a line of it is compared with its own
- * colour. Only text fully inside the window counts. Returns { worst: { r, text, x, y } | null, boxes: n }; `shot` names a screenshot of the window as it was captured (the text hidden).
- */
-async function measureInk(ctx, sel, shot = null) {
-  const boxes = await ctx.js(`(() => {
-    const out = [];
-    const vw = innerWidth, vh = innerHeight;
-    for (const e of document.querySelectorAll(${JSON.stringify(sel)})) {
-      const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
-      const color = getComputedStyle(e).color;
-      for (let n = w.nextNode(); n; n = w.nextNode()) {
-        if (!n.textContent.trim()) continue;
-        const r = document.createRange();
-        r.selectNodeContents(n);
-        for (const q of r.getClientRects()) if (q.width > 2 && q.height > 2 && q.left >= 0 && q.top >= 0 && q.right <= vw && q.bottom <= vh) out.push({ x: Math.floor(q.left), y: Math.floor(q.top), w: Math.ceil(q.width), h: Math.ceil(q.height), color: getComputedStyle(n.parentElement).color || color, text: n.textContent.trim().slice(0, 24) });
-      }
-      e.setAttribute("data-chrome-ink", "1");
-    }
-    const st = document.createElement("style");
-    st.id = "chrome-ink-off";
-    st.textContent = '[data-chrome-ink], [data-chrome-ink] * { color: transparent !important; -webkit-text-fill-color: transparent !important; }';
-    document.head.append(st);
-    return out;
-  })()`);
-  await sleep(250);
-  const size = await ctx.js(`({ w: innerWidth, h: innerHeight })`);
-  const bg = await ctx.shot({ x: 0, y: 0, width: size.w, height: size.h });
-  if (shot) await ctx.save(shot);
-  await ctx.js(`document.getElementById("chrome-ink-off")?.remove(); document.querySelectorAll("[data-chrome-ink]").forEach((e) => e.removeAttribute("data-chrome-ink"))`);
-  let worst = null;
-  for (const b of boxes) {
-    const fg = parseColor(b.color);
-    for (let y = b.y; y < b.y + b.h && y < bg.h; y++) for (let x = b.x; x < b.x + b.w && x < bg.w; x++) {
-      const r = ratio(fg, bg.at(x, y));
-      if (worst == null || r < worst.r) worst = { r, text: b.text, x, y };
-    }
-  }
-  return { worst, boxes: boxes.length };
-}
-
 async function washContrast(ctx, scheme, name, page) {
   for (const [label, sel] of CONTRAST_GROUPS[page]) {
-    const { worst, boxes } = await measureInk(ctx, sel, `chrome-contrast-${page}-${scheme}`);
-    check(`${scheme} ${name}: ${label}: the worst background pixel under the text is 4.5:1 or more (rendered pixels)`, worst != null && worst.r >= 4.5, worst ? `${worst.r.toFixed(2)}:1 worst of ${boxes} text boxes, at "${worst.text}" (${worst.x}, ${worst.y})` : "no text box on screen");
+    const boxes = await ctx.js(`(() => {
+      const out = [];
+      const vw = innerWidth, vh = innerHeight;
+      for (const e of document.querySelectorAll(${JSON.stringify(sel)})) {
+        const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+        const color = getComputedStyle(e).color;
+        for (let n = w.nextNode(); n; n = w.nextNode()) {
+          if (!n.textContent.trim()) continue;
+          const r = document.createRange();
+          r.selectNodeContents(n);
+          for (const q of r.getClientRects()) if (q.width > 2 && q.height > 2 && q.left >= 0 && q.top >= 0 && q.right <= vw && q.bottom <= vh) out.push({ x: Math.floor(q.left), y: Math.floor(q.top), w: Math.ceil(q.width), h: Math.ceil(q.height), color, text: n.textContent.trim().slice(0, 24) });
+        }
+        e.setAttribute("data-chrome-ink", "1");
+      }
+      const st = document.createElement("style");
+      st.id = "chrome-ink-off";
+      st.textContent = '[data-chrome-ink], [data-chrome-ink] * { color: transparent !important; -webkit-text-fill-color: transparent !important; }';
+      document.head.append(st);
+      return out;
+    })()`);
+    await sleep(250);
+    const size = await ctx.js(`({ w: innerWidth, h: innerHeight })`);
+    const bg = await ctx.shot({ x: 0, y: 0, width: size.w, height: size.h });
+    await ctx.save(`chrome-contrast-${page}-${scheme}`);
+    await ctx.js(`document.getElementById("chrome-ink-off")?.remove(); document.querySelectorAll("[data-chrome-ink]").forEach((e) => e.removeAttribute("data-chrome-ink"))`);
+    let worst = null;
+    for (const b of boxes) {
+      const fg = parseColor(b.color);
+      for (let y = b.y; y < b.y + b.h && y < bg.h; y++) for (let x = b.x; x < b.x + b.w && x < bg.w; x++) {
+        const r = ratio(fg, bg.at(x, y));
+        if (worst == null || r < worst.r) worst = { r, text: b.text, x, y };
+      }
+    }
+    check(`${scheme} ${name}: ${label}: the worst background pixel under the text is 4.5:1 or more (rendered pixels)`, worst != null && worst.r >= 4.5, worst ? `${worst.r.toFixed(2)}:1 worst of ${boxes.length} text boxes, at "${worst.text}" (${worst.x}, ${worst.y})` : "no text box on screen");
     process.stdout.write(`[wm-chrome] CONTRAST ${scheme} ${page} ${label}: ${worst ? worst.r.toFixed(2) : "n/a"}\n`);
   }
-}
-
-/**
- * The project bar's breadcrumb ("Projects /") is hidden under 900 px of bar on purpose (wmProject.css, `@container wm-bar`): a 1120 px window's bar is 864 px, so it is asserted hidden there and measured, as
- * rendered pixels, at 1440 px (a 1184 px bar), where it is drawn. (The check used to measure it in the 1120 px window, where it has no text box.)
- */
-async function projectCrumb(scheme) {
-  let ctx = await open(scheme, "", { width: 1120, height: 700 });
-  await openProject(ctx);
-  const narrow = await ctx.js(`(() => { const bar = document.querySelector('[data-testid="wm-project-bar"]'); return { bar: bar.getBoundingClientRect().width, display: getComputedStyle(bar.querySelector(".wm-crumb")).display }; })()`);
-  check(`${scheme} 1120 px: the project bar is under 900 px wide and its breadcrumb is hidden on purpose`, narrow.bar < 900 && narrow.display === "none", JSON.stringify(narrow));
-  ctx.win.destroy();
-  ctx = await open(scheme, "", { width: 1440, height: 860 });
-  await openProject(ctx);
-  const wide = await ctx.js(`(() => { const bar = document.querySelector('[data-testid="wm-project-bar"]'); return { bar: bar.getBoundingClientRect().width, display: getComputedStyle(bar.querySelector(".wm-crumb")).display }; })()`);
-  check(`${scheme} 1440 px: the project bar is 900 px or wider and its breadcrumb is drawn`, wide.bar >= 900 && wide.display !== "none", JSON.stringify(wide));
-  await washContrast(ctx, scheme, "project page at 1440 px", "projectWide");
-  ctx.win.destroy();
 }
 
 async function scrollTopOfPage(ctx, page) {
@@ -394,6 +320,14 @@ async function dragRegions(ctx, scheme) {
   await openProject(ctx);
   check(`${scheme}: the project top bar is a drag region`, (await region('[data-testid="wm-project-bar"]')) === "drag");
   check(`${scheme}: the project's tabs opt out`, (await region('[data-testid="wm-project-bar"] .wm-seg')) === "no-drag" && (await region('[data-testid="wm-project-bar"] .wm-seg button')) === "no-drag");
+  // the empty part of the bar: the point left of the tabs is the bar itself (drag), the tabs' point is a control (no-drag)
+  const hit = await ctx.js(`(() => {
+    const bar = document.querySelector('[data-testid="wm-project-bar"]'), seg = bar.querySelector('.wm-seg'), r = bar.getBoundingClientRect(), s = seg.getBoundingClientRect();
+    const empty = document.elementFromPoint((r.left + s.left) / 2 + 40, r.top + r.height / 2);
+    const tab = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2);
+    return { empty: getComputedStyle(empty).getPropertyValue("-webkit-app-region"), emptyIsBar: empty === bar, tab: getComputedStyle(tab).getPropertyValue("-webkit-app-region") };
+  })()`);
+  check(`${scheme}: the empty part of the project bar is draggable and a tab is not`, hit.emptyIsBar && hit.empty === "drag" && hit.tab === "no-drag", JSON.stringify(hit));
   await openHome(ctx);
 }
 
@@ -551,9 +485,9 @@ async function updateRow(scheme, state, tone, label) {
   if (!row) { ctx.win.destroy(); return; }
   // screenshots: Home and the project page, top and scrolled
   await openHome(ctx);
-  await glassFade(ctx, scheme, label, "home", state || "none");
+  await pageFade(ctx, scheme, label, "home", state || "none");
   await openProject(ctx);
-  await glassFade(ctx, scheme, label, "project", state || "none");
+  await pageFade(ctx, scheme, label, "project", state || "none");
   if (state === "update-available") {
     // pressing Update, then confirming, shows the in-progress row: a progress bar and no buttons
     await ctx.clickText(".wm-ubar button", "^Update");
@@ -591,7 +525,7 @@ const FIND_SCROLLER = `(() => {
 async function pageProbe(ctx, scheme, name, spec) {
   const tag = `${scheme} ${name}`;
   await ctx.js(`window.__chromeScroller = ${FIND_SCROLLER}; window.__chromeScroller ? (window.__chromeScroller.setAttribute("data-chrome-scroller", "1"), true) : false`);
-  const sc = await ctx.js(`(() => { const e = document.querySelector('[data-chrome-scroller="1"]'); if (!e) return null; const r = e.getBoundingClientRect(); return { cls: e.className.toString().slice(0, 60), tag: e.tagName, sh: e.scrollHeight, ch: e.clientHeight, top: r.top, bottom: r.bottom, wm: e.classList.contains("wm-scroll"), glass: !!e.closest(".wm-screen, .manta-chat-panel") }; })()`);
+  const sc = await ctx.js(`(() => { const e = document.querySelector('[data-chrome-scroller="1"]'); if (!e) return null; const r = e.getBoundingClientRect(); return { cls: e.className.toString().slice(0, 60), tag: e.tagName, sh: e.scrollHeight, ch: e.clientHeight, top: r.top, bottom: r.bottom, wm: e.classList.contains("wm-scroll") }; })()`);
   const bar = await ctx.rect(spec.bar);
   check(`${tag}: the page has a top bar`, bar != null, spec.bar);
   if (bar == null) return;
@@ -620,20 +554,18 @@ async function pageProbe(ctx, scheme, name, spec) {
   const target = Math.min(300, max);
   const bottomOf = (r) => r.bottom;
   if (max >= 40) {
-    // scrolled: the page runs under the bar (it starts at the bar's top edge) and the glass is over it: every layer drawn, and the pixels under the bar are not the page's own
+    // scrolled: nothing of the page behind the bar (and, where the page has the fade, the 8 px past it)
     await ctx.scrollTo('[data-chrome-scroller="1"]', target);
-    const lay = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), g = s.closest(".wm-screen, .manta-chat-panel")?.querySelector(':scope > .wm-glass[data-edge="top"]'); return { top: s.getBoundingClientRect().top, layers: g ? [...g.children].map((e) => Number(getComputedStyle(e).opacity)) : [] }; })()`);
-    check(`${tag}: scrolled ${target} px, ${sc.glass ? "the page runs under the bar (the scroller starts at the bar's top edge) and the glass is drawn over it" : "this page's panel is not a scroller under the bar (the File explorer keeps its bar above it): no glass"}`, sc.glass ? Math.abs(lay.top - bar.y) <= 0.5 && allIn(lay.layers, 0.999, 1) : lay.layers.length === 0 && lay.top >= bar.bottom - 0.5, JSON.stringify({ barTop: bar.y, scrollerTop: lay.top, layers: lay.layers }));
-    const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bottomOf(bar) - bar.y) + 60 };
-    const withGlass = await ctx.shot(region);
-    await glassOff(ctx, true);
+    const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bottomOf(bar) - bar.y) + (sc.wm ? 8 : 0) };
+    const withPage = await ctx.shot(region);
+    await ctx.js(`document.querySelector('[data-chrome-scroller="1"]').style.visibility = "hidden"`);
     await sleep(200);
     const without = await ctx.shot(region);
-    await glassOff(ctx, false);
+    await ctx.js(`document.querySelector('[data-chrome-scroller="1"]').style.visibility = ""`);
     await sleep(200);
-    let differs = 0;
-    for (let y = 0; y < withGlass.h; y++) for (let x = 0; x < withGlass.w; x++) differs = Math.max(differs, maxDiff(withGlass.at(x, y), without.at(x, y)));
-    if (sc.glass) check(`${tag}: scrolled ${target} px, the bar's pixels and the 60 px under it are the glass's (they differ from the page without it)`, differs > 4, `largest pixel difference from the page without the glass: ${differs}`);
+    let behind = 0;
+    for (let y = 0; y < withPage.h; y++) for (let x = 0; x < withPage.w; x++) behind = Math.max(behind, maxDiff(withPage.at(x, y), without.at(x, y)));
+    check(`${tag}: scrolled ${target} px, nothing of the page shows behind the bar`, behind <= 1, `largest pixel difference from the page hidden: ${behind}`);
     await ctx.save(`chrome-page-${name.replace(/\W+/g, "-")}-${scheme}`);
   } else {
     check(`${tag}: the page scrolls only ${max} px in the demo (too little to scroll under the bar)`, true, "");
@@ -665,10 +597,11 @@ async function pageProbe(ctx, scheme, name, spec) {
       ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Tab" });
       ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
       await sleep(500);
-      const got = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'), sr = s.getBoundingClientRect(), r = t.getBoundingClientRect(); return { focused: document.activeElement === t, top: Math.round(r.top - sr.top), bottom: Math.round(sr.bottom - r.bottom), atEnd: s.scrollTop + s.clientHeight >= s.scrollHeight - 1, atStart: s.scrollTop <= 0 }; })()`);
-      // a focused control is scrolled to 24 px below the bar's bottom edge (the scroller's scroll-padding: the bar's height + 24 px, measured from the scroller's top, which is the bar's top), not under the glass
-      const need = sc.glass ? Math.round(bar.height) + 23 : 0;
-      check(`${tag}: Tab to "${pick.label}" (it was ${Math.round(before)} px below the scroller's top) scrolls it into view${sc.glass ? ` below the bar (at least ${need} px from the scroller's top, or the page cannot scroll further)` : ""}`, got.focused && (got.top >= need || got.atEnd || got.atStart) && got.bottom >= -1, JSON.stringify(got));
+      const got = await ctx.js(`(() => { const s = document.querySelector('[data-chrome-scroller="1"]'), t = document.querySelector('[data-chrome-focus-target="1"]'), sr = s.getBoundingClientRect(), r = t.getBoundingClientRect(); return { focused: document.activeElement === t, top: Math.round(r.top - sr.top), bottom: Math.round(sr.bottom - r.bottom) }; })()`);
+      // a page with the fade (`.wm-scroll`) keeps a focused control 64 px below the bar's bottom edge, where the page is fully back; the conversation's transcript has no fade (it starts at the bar's
+      // bottom edge and is cut there), so a control only has to be inside it
+      const need = sc.wm ? 63 : 0;
+      check(`${tag}: Tab to "${pick.label}" (it was ${Math.round(before)} px below the bar${sc.wm ? ", in the fade" : ""}) scrolls it into view${sc.wm ? " below the fade" : " (this page has no fade: inside its scroller)"}`, got.focused && got.top >= need && got.bottom >= -1, JSON.stringify(got));
       await ctx.js(`document.querySelector('[data-chrome-focus-target="1"]')?.removeAttribute("data-chrome-focus-target")`);
     }
   }
@@ -796,7 +729,7 @@ async function mainFills(ctx, tag, minHeight = 30, ignore = null) {
     const label = (e) => e.tagName.toLowerCase() + "." + String(e.className).split(/\\s+/).filter(Boolean).slice(0, 3).join(".");
     for (const e of main.querySelectorAll("*")) {
       const r = e.getBoundingClientRect();
-      if (r.width < mr.width * 0.9 || r.height < minH || e.closest(".wm-ubar") || e.closest(".wm-glass") || ${JSON.stringify(ignore)} && e.matches(${JSON.stringify(ignore)})) continue;
+      if (r.width < mr.width * 0.9 || r.height < minH || e.closest(".wm-ubar") || ${JSON.stringify(ignore)} && e.matches(${JSON.stringify(ignore)})) continue;
       const cs = getComputedStyle(e);
       if (!/^(rgba\\(0, 0, 0, 0\\)|transparent)$/.test(cs.backgroundColor) || cs.backgroundImage !== "none" || cs.backdropFilter !== "none") out.push(label(e) + " " + cs.backgroundColor + " " + cs.backgroundImage.slice(0, 30) + " " + cs.backdropFilter);
     }
@@ -901,18 +834,15 @@ async function conversationChecks(ctx, scheme, name, shot) {
   await sidebarEdge(ctx, tag, { far: true });
 
   const ub = await ctx.rect(".wm-ubar");
-  await glassClear(ctx, true); // the row's own edge: the glass under a header has its own top edge (B2's mockup draws it too), which is not the row's
-  await sleep(200);
   // the update row fades into the wash: where its tint is gone (near its right end, left of the buttons) the pixels above and below its bottom edge are the same
   if (ub) {
     const a = await ctx.shot({ x: Math.floor(ub.right) - 220, y: Math.floor(ub.bottom) - 4, width: 40, height: 8 });
     const above = lstar(a.at(20, 1)), below = lstar(a.at(20, 6));
     check(`${tag}: the update row ends in no edge (lightness 3 px above and below its bottom edge, where its tint has faded, left of its buttons)`, Math.abs(above - below) <= 0.35, `L* ${above.toFixed(2)} | ${below.toFixed(2)}`);
   }
-  await glassClear(ctx, false);
 
   // the transcript dissolves under the header like a page; the composer stays put
-  await glassFade(ctx, scheme, name, "chat", shot);
+  await pageFade(ctx, scheme, name, "chat", shot);
 }
 
 async function conversations(scheme) {
@@ -954,28 +884,6 @@ async function nativeClickAt(ctx, x, y) {
   xdo("click", "1");
   await sleep(400);
   return ctx.js(`window.__downs.splice(0)`);
-}
-
-/**
- * The empty part of a bar drags the window: a NATIVE press (xdotool; the window is frameless at 0,0) in the top 3 px of the bar, above the tabs, is taken for the window manager and never reaches the page. One
- * probe for the project bar's drag check (`projectBarDrag`) and for the one-bar check, so they cannot drift apart. Run it LAST in a window: a press taken for a drag leaves the next native click unanswered (on main too: the one-bar check's meter and Explorer clicks, which came after it, failed there) (the drag check used to ask `elementFromPoint` for the bar itself, which the flexing lead covers).
- */
-async function nativeEmptyBarProbe(ctx, tag, barSel) {
-  const g = await ctx.js(`(() => { const bar = document.querySelector(${JSON.stringify(barSel)}), b = bar.getBoundingClientRect(), tabs = [...bar.querySelectorAll("nav button")].map((e) => e.getBoundingClientRect()); return { top: b.top, x: tabs.length ? (tabs[0].left + tabs[tabs.length - 1].right) / 2 : (b.left + b.right) / 2 }; })()`);
-  const down = await nativeClickAt(ctx, g.x, g.top + 3);
-  check(`${tag}: the window still drags from the empty part of the bar (a press in its top 3 px, above the tabs, never reaches the page)`, down.length === 0, JSON.stringify(down));
-  return down;
-}
-
-/** The project bar's drag, natively: the empty part is taken for the window, a tab's press is the page's. (Needs xdotool.) */
-async function projectBarDrag(scheme) {
-  const ctx = await open(scheme, "", { width: 1440, height: 860, frameless: true });
-  await openProject(ctx);
-  const tab = await ctx.js(`(() => { const b = [...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((e) => /Artifacts/.test(e.textContent)).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
-  const press = await nativeClickAt(ctx, tab.x, tab.y);
-  check(`${scheme} project bar: a native press on a tab reaches the page (a control is no-drag)`, press.length === 1 && /Artifacts/.test(press[0].label), JSON.stringify(press));
-  await nativeEmptyBarProbe(ctx, `${scheme} project bar`, PROJECT_BAR);
-  ctx.win.destroy();
 }
 
 async function oneBarConversation(scheme, width) {
@@ -1044,7 +952,10 @@ async function oneBarConversation(scheme, width) {
   const itemClick = await nativeClickAt(ctx, mi.x + mi.width / 2, mi.y + mi.height / 2);
   check(`${tag}: a native click on a menu item reaches it and closes the menu`, itemClick.length === 1 && /Chat/.test(itemClick[0].label) && (await ctx.js(`!document.querySelector('[role="menu"]')`)), JSON.stringify(itemClick));
 
-  // ---- a press on the meter reaches the page (the empty part of the bar, which drags, is probed last: see nativeEmptyBarProbe)
+  // ---- the empty part of the bar drags: a press there never reaches the page; a press on a tab does
+  const tabs = g.tabs;
+  const emptyDown = await nativeClickAt(ctx, (tabs[0].x + tabs[4].right) / 2, g.bar.top + 3);
+  check(`${tag}: the window still drags from the empty part of the bar (a press in its top 3 px, above the tabs, never reaches the page)`, emptyDown.length === 0, JSON.stringify(emptyDown));
   const ctxPress = await nativeClickAt(ctx, (g.pill.x + g.pill.right) / 2, (g.pill.top + g.pill.bottom) / 2);
   check(`${tag}: a native click on the context meter opens its popover`, ctxPress.length === 1 && (await ctx.js(`!!document.querySelector('.manta-ctx-popover, [aria-label="Context usage"]')`)), JSON.stringify(ctxPress));
   await ctx.js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
@@ -1070,11 +981,10 @@ async function oneBarConversation(scheme, width) {
   // put the layout back for the checks below: ⌘E closes the Explorer again
   await cmdE();
   await sleep(600);
-  await nativeEmptyBarProbe(ctx, tag, PROJECT_BAR);
 
   // ---- transcript under the bar: it starts at the bar's bottom edge, nothing behind the bar when scrolled, nothing under the fade at the top
   await ctx.js(`(() => { const t = [...document.querySelectorAll(".manta-transcript")].find((e) => e.getBoundingClientRect().height > 0); document.querySelectorAll("[data-chrome-bar], [data-chrome-scroll]").forEach((e) => { e.removeAttribute("data-chrome-bar"); e.removeAttribute("data-chrome-scroll"); }); document.querySelector('[data-testid="wm-project-bar"]').setAttribute("data-chrome-bar", "1"); t.setAttribute("data-chrome-scroll", "1"); })()`);
-  await glassFade(ctx, scheme, `one bar ${width}px conversation`, "chat", `onebar-${width}`);
+  await pageFade(ctx, scheme, `one bar ${width}px conversation`, "chat", `onebar-${width}`);
   ctx.win.destroy();
 }
 
@@ -1139,366 +1049,6 @@ async function oneBarOthers(scheme) {
   ctx.win.destroy();
 }
 
-// ---- the glass bars on a long conversation (approved mockup B2) --------------------------------------------------------------------------------------------------------
-// The project's Conversation with `&wmglass`: 36 turns of code, a table and a bar chart, so something busy is under both bars at most scroll positions.
-const GLASS_BAR = PROJECT_BAR;
-const GLASS_SCROLL = "[data-chrome-scroll]";
-const lumaAt = (s, x, y) => { const p = s.at(x, y); return (p[0] + p[1] + p[2]) / 3; };
-/** the mean horizontal luminance gradient of a rect of a shot: how much detail (text, rules, edges) it has; blur takes it away */
-const detail = (s, x0, y0, x1, y1) => {
-  let sum = 0, n = 0;
-  for (let y = Math.max(0, y0); y < Math.min(s.h, y1); y++) for (let x = Math.max(0, x0); x + 1 < Math.min(s.w, x1); x++) { sum += Math.abs(lumaAt(s, x + 1, y) - lumaAt(s, x, y)); n++; }
-  return n ? sum / n : 0;
-};
-const barInkOff = (ctx, off) => ctx.js(`(() => { let st = document.getElementById("chrome-barink-off"); if (${off}) { if (!st) { st = document.createElement("style"); st.id = "chrome-barink-off"; st.textContent = '[data-testid="wm-project-bar"] > *, .wm-chat-dock > * { visibility: hidden !important; }'; document.head.append(st); } } else st?.remove(); })()`);
-
-async function openGlassConversation(scheme, { width = 1440, frameless = true, solid = false } = {}) {
-  const ctx = await open(scheme, "work-chat", { width, height: 860, frameless, hash: `&wmagents&wmctx&wmglass${solid ? "=solid" : ""}` });
-  await projectTab(ctx, "Conversation");
-  await waitFor(ctx, `document.querySelector("textarea") && document.querySelector('[data-testid="wm-bar-lead"] .wm-bar-title') && [...document.querySelectorAll(".manta-transcript")].some((e) => e.getBoundingClientRect().height > 0 && e.scrollHeight > e.clientHeight + 1000)`, "the long conversation");
-  await sleep(800);
-  await ctx.js(`(() => {
-    document.querySelectorAll("[data-chrome-bar], [data-chrome-scroll]").forEach((e) => { e.removeAttribute("data-chrome-bar"); e.removeAttribute("data-chrome-scroll"); });
-    const t = [...document.querySelectorAll(".manta-transcript")].find((e) => e.getBoundingClientRect().height > 0);
-    t.setAttribute("data-chrome-scroll", "1");
-    document.querySelector('[data-testid="wm-project-bar"]').setAttribute("data-chrome-bar", "1");
-  })()`);
-  await liteOn(ctx);
-  await sleep(200);
-  return ctx;
-}
-
-/** B2's layers, in the computed style: six blurs in the table's order, each masked to its band, the tint at 38 % (light) or 42 % (dark), and no line, shadow or border on either bar */
-async function glassStructure(ctx, scheme) {
-  const g = await ctx.js(`(() => {
-    const panel = document.querySelector("[data-chrome-scroll]").closest(".manta-chat-panel");
-    const out = {};
-    for (const edge of ["top", "bottom"]) {
-      const glass = panel.querySelector(':scope > .wm-glass[data-edge="' + edge + '"]');
-      const gs = getComputedStyle(glass), e = glass.getBoundingClientRect().height - 56;
-      out[edge] = { n: glass.children.length, e, height: glass.getBoundingClientRect().height, pointer: gs.pointerEvents, bg: gs.backgroundColor, bf: gs.backdropFilter, op: gs.opacity,
-        layers: [...glass.children].map((l) => { const cs = getComputedStyle(l); return { disp: cs.display, bf: cs.backdropFilter, mask: cs.maskImage, bg: cs.backgroundColor, bs: cs.boxShadow, border: cs.borderTopWidth + " " + cs.borderBottomWidth, before: getComputedStyle(l, "::before").content, after: getComputedStyle(l, "::after").content }; }) };
-    }
-    const bar = document.querySelector('[data-testid="wm-project-bar"]'), bs = getComputedStyle(bar), dock = panel.querySelector(".wm-chat-dock"), ds = getComputedStyle(dock);
-    out.bar = { shadow: bs.boxShadow, border: bs.borderBottomWidth, height: bar.getBoundingClientRect().height };
-    out.dock = { shadow: ds.boxShadow, border: ds.borderTopWidth, bg: ds.backgroundColor, height: dock.getBoundingClientRect().height };
-    return out;
-  })()`);
-  const B2 = [["blur(0.5px)", 28, 56], ["blur(1px)", 14, 40], ["blur(2px)", 4, 26], ["blur(4px)", -4, 14], ["blur(8px)", -12, 4], ["blur(16px) saturate(1.7)", -20, -2]];
-  // the lighter fallback draws 1, 4 and 16 px only (null: the layer is not drawn)
-  const LITE = [null, ["blur(1px)", 10, 44], null, ["blur(4px)", -6, 18], null, ["blur(16px) saturate(1.7)", -20, -2]];
-  for (const edge of ["top", "bottom"]) {
-    const e = g[edge];
-    check(`${scheme} glass ${edge}: seven layers, the glass is the ${edge === "top" ? "bar's" : "composer's"} height plus 56 px (${e.height} px for ${e.e} px), it takes no press, and it has no filter, fill or opacity of its own`, e.n === 7 && Math.abs(e.height - (e.e + 56)) <= 0.5 && e.pointer === "none" && e.bf === "none" && parseColor(e.bg)[3] === 0 && e.op === "1", JSON.stringify({ n: e.n, e: e.e, height: e.height }));
-    const bad = [];
-    (GLASS_LITE ? LITE : B2).forEach((want, i) => {
-      const l = e.layers[i];
-      if (want == null) { if (l.disp !== "none") bad.push(`layer ${i + 1}: drawn (${l.bf}), the lighter fallback does not draw it`); return; }
-      const [blur, solid, gone] = want;
-      const nums = [...l.mask.matchAll(/(-?[\d.]+)px/g)].map((m) => parseFloat(m[1])).slice(-2);
-      if (l.bf !== blur) bad.push(`layer ${i + 1}: ${l.bf} (want ${blur})`);
-      if (nums.length !== 2 || Math.abs(nums[0] - (e.e + solid)) > 0.6 || Math.abs(nums[1] - (e.e + gone)) > 0.6) bad.push(`layer ${i + 1}: band ${nums} (want ${e.e + solid}, ${e.e + gone})`);
-    });
-    check(`${scheme} glass ${edge}: the six blur layers are 0.5, 1, 2, 4, 8 and 16 px (+ saturate 1.7) with B2's bands (solid until / gone at: +28/+56, +14/+40, +4/+26, −4/+14, −12/+4, −20/−2 px from the edge)`, bad.length === 0, bad.join("; "));
-    const tint = parseColor(e.layers[6].bg);
-    check(`${scheme} glass ${edge}: the tint is ${scheme === "dark" ? "42" : "38"} % of the page's wash colour`, Math.abs(tint[3] - (scheme === "dark" ? 0.42 : 0.38)) < 0.005, e.layers[6].bg);
-    check(`${scheme} glass ${edge}: no edge highlight: no shadow, border or pseudo-element on any layer`, e.layers.every((l) => l.bs === "none" && l.border === "0px 0px" && (l.before === "none" || l.before === "normal") && (l.after === "none" || l.after === "normal")), JSON.stringify(e.layers.map((l) => [l.bs, l.border])));
-  }
-  check(`${scheme} glass: the bar has no line under it (no border, no shadow) and the dock none over it; the dock paints nothing of its own`, g.bar.shadow === "none" && g.bar.border === "0px" && g.dock.shadow === "none" && g.dock.border === "0px" && parseColor(g.dock.bg)[3] === 0, JSON.stringify({ bar: g.bar, dock: g.dock }));
-}
-
-/**
- * Blur grows toward the bar, progressively (content is sharp a few pixels out, softens as it nears the glass, fully frosted under the bar): at a scroll position, the detail (mean luminance gradient) of
- * bands at growing distance from the edge, with the glass on over the same band with it off. The bar's own children (and the composer's) are hidden so only the glass over the content is measured.
- * `edge` is "top" (the bar) or "bottom" (the composer's dock).
- */
-async function progressiveBlur(ctx, scheme, edge) {
-  const sel = edge === "top" ? GLASS_BAR : ".wm-chat-dock";
-  const box = await ctx.rect(sel);
-  const composer = edge === "bottom" ? await ctx.rect(".wm-composer-box") : null;
-  // bottom: measure on the transcript to the left of the composer's box (the box is solid, nothing is under it)
-  const x0 = Math.floor(box.x) + 24, x1 = edge === "top" ? Math.floor(box.right) - 24 : Math.floor(composer.x) - 16;
-  const ys = (a, b) => (edge === "top" ? [Math.floor(box.bottom) + a, Math.floor(box.bottom) + b] : [Math.floor(box.y) - b, Math.floor(box.y) - a]);
-  const bands = [["under the bar", edge === "top" ? [Math.floor(box.y) + 6, Math.floor(box.bottom) - 6] : [Math.floor(box.y) + 6, Math.floor(box.bottom) - 6]], ["2–12 px out", ys(2, 12)], ["14–26 px out", ys(14, 26)], ["28–44 px out", ys(28, 44)], ["64–90 px out", ys(64, 90)]];
-  const region = { x: 0, y: Math.max(0, Math.floor(box.y) - 100), width: Math.floor(box.right), height: Math.min(860 - Math.max(0, Math.floor(box.y) - 100), Math.ceil(box.height) + 200) };
-  const ratios = [];
-  const range = await ctx.js(`(() => { const s = document.querySelector(${JSON.stringify(GLASS_SCROLL)}); return s.scrollHeight - s.clientHeight; })()`);
-  let used = 0;
-  for (const at of [1500, 2300, 3100, 3900, 4700, 5500, 6300, 7100, Math.round(range * 0.5)]) {
-    await ctx.scrollTo(GLASS_SCROLL, Math.min(at, range - 200));
-    await barInkOff(ctx, true);
-    await sleep(150);
-    const on = await ctx.shot(region);
-    await glassOff(ctx, true);
-    await sleep(150);
-    const off = await ctx.shot(region);
-    await glassOff(ctx, false);
-    await barInkOff(ctx, false);
-    const rel = (b) => [x0, b[0] - region.y, x1, b[1] - region.y];
-    const d = bands.map(([, b]) => [detail(on, ...rel(b)), detail(off, ...rel(b))]);
-    // only a position with something in every band to blur (text, a table, the chart) says anything
-    if (d.every(([, o]) => o > 0.5)) { ratios.push(d.map(([a, o]) => a / o)); used++; }
-  }
-  check(`${scheme} glass ${edge}: ${used} scroll positions put busy content (code, a table, the chart) under and around the ${edge === "top" ? "bar" : "composer"}`, used >= 3, `${used} of 9`);
-  if (used < 3) return;
-  const mean = bands.map((_, i) => ratios.reduce((n, r) => n + r[i], 0) / ratios.length);
-  process.stdout.write(`[wm-chrome] BLUR ${scheme} ${edge}: remaining detail with the glass on, by distance from the edge: ${bands.map(([n], i) => `${n} ${mean[i].toFixed(2)}`).join(", ")}\n`);
-  const [under, ...out] = mean;
-  check(`${scheme} glass ${edge}: under the ${edge === "top" ? "bar" : "composer"} the content is frosted (it keeps half its detail or less)`, under <= 0.5, `${under.toFixed(2)}`);
-  check(`${scheme} glass ${edge}: the blur falls off progressively outward (the detail kept grows, band by band, with no jump)`, out.every((v, i) => v >= (i === 0 ? under : out[i - 1]) - 0.04), mean.map((v) => v.toFixed(2)).join(" < "));
-  check(`${scheme} glass ${edge}: 64 px out the content is sharp again (95 % of its detail or more)`, out[out.length - 1] >= 0.95, `${out[out.length - 1].toFixed(2)}`);
-}
-
-/**
- * The bar's text over busy content, on the rendered pixels (the labels are made transparent, the window captured, every pixel under a label's text compared with its colour): the worst over twelve scroll
- * positions that put the code, the table and the chart under the bar, per group. Each must be 4.5:1 or more.
- */
-async function barContrast(ctx, scheme, assert = true) {
-  const groups = [["breadcrumb (Projects, /)", ".wm-crumb"], ["separator before the title", ".wm-bar-sep"], ["project name", ".wm-top-lead > b"], ["title", ".wm-bar-title"], ["tabs", ".wm-seg button"], ["meter", ".manta-ctx-pill"]];
-  const range = await ctx.js(`(() => { const s = document.querySelector(${JSON.stringify(GLASS_SCROLL)}); return s.scrollHeight - s.clientHeight; })()`);
-  const worst = Object.fromEntries(groups.map(([n]) => [n, null]));
-  for (let i = 0; i < 12; i++) {
-    await ctx.scrollTo(GLASS_SCROLL, Math.round(300 + i * ((range - 900) / 11)));
-    for (const [name, sel] of groups) {
-      const { worst: w, boxes } = await measureInk(ctx, `${GLASS_BAR} ${sel}`, i === 0 && name === "title" ? `chrome-glass-contrast-${scheme}` : null);
-      if (boxes === 0) { worst[name] = { r: 0, text: "no text box" }; continue; }
-      if (w && (worst[name] == null || w.r < worst[name].r)) worst[name] = { r: w.r, text: w.text, at: i };
-    }
-  }
-  for (const [name] of groups) {
-    const w = worst[name];
-    if (assert) check(`${scheme} glass: the bar's ${name} reads at 4.5:1 or more over busy content (worst pixel of 12 scroll positions, rendered)`, w != null && w.r >= 4.5, w ? `${w.r.toFixed(2)}:1 at "${w.text}", position ${w.at}` : "no text");
-    process.stdout.write(`[wm-chrome] GLASS CONTRAST ${assert ? "" : "(solid-ink bars, not asserted) "}${scheme} ${name}: ${w ? w.r.toFixed(2) : "n/a"}\n`);
-  }
-}
-
-/** a line at the bar's bottom edge or the composer's top would be a step in the row means that the content does not have: with the content hidden, only the glass over the wash is drawn, and it is smooth */
-async function noEdgeLine(ctx, scheme) {
-  await ctx.scrollTo(GLASS_SCROLL, 2400);
-  await ctx.js(`document.querySelector(${JSON.stringify(GLASS_SCROLL)}).style.visibility = "hidden"`);
-  await barInkOff(ctx, true);
-  await sleep(250);
-  const rowSteps = async (edge) => {
-    const b = await ctx.rect(edge === "top" ? GLASS_BAR : ".wm-chat-dock");
-    const y0 = Math.floor(edge === "top" ? b.bottom : b.y) - 8, x0 = 400, w = 400;
-    const s = await ctx.shot({ x: x0, y: y0, width: w, height: 16 });
-    const mean = (y) => { let n = 0; for (let x = 0; x < w; x++) n += lumaAt(s, x, y); return n / w; };
-    let max = 0;
-    for (let y = 1; y < 16; y++) max = Math.max(max, Math.abs(mean(y) - mean(y - 1)));
-    return max;
-  };
-  const top = await rowSteps("top"), bottom = await rowSteps("bottom");
-  await barInkOff(ctx, false);
-  await ctx.js(`document.querySelector(${JSON.stringify(GLASS_SCROLL)}).style.visibility = ""`);
-  check(`${scheme} glass: no line at the bar's bottom edge or the composer's top edge (over the wash the glass is smooth: the largest step between neighbouring rows, 8 px each side of the edge, is ${top.toFixed(2)} and ${bottom.toFixed(2)} levels, 2 or less; a smooth wash-and-tint gradient steps by 1.2–1.6 levels per row: a line is several levels)`, top <= 2 && bottom <= 2, `${top.toFixed(2)}, ${bottom.toFixed(2)}`);
-}
-
-/** The composer's text sits on its solid box: the box is opaque, its pixels are the same with the glass hidden, and the typed text reaches near full ink against the fill (it is crisp, not blurred) */
-async function composerCrisp(ctx, scheme) {
-  await ctx.scrollTo(GLASS_SCROLL, 2400);
-  await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); document.execCommand("insertText", false, "Check the reader timeouts and the retry budget before Friday"); })()`);
-  await ctx.js(`(() => { const st = document.createElement("style"); st.id = "chrome-no-caret"; st.textContent = "textarea { caret-color: transparent !important; }"; document.head.append(st); })()`);
-  await sleep(300);
-  const box = await ctx.rect(".wm-composer-box");
-  const fill = await ctx.js(`getComputedStyle(document.querySelector(".wm-composer-box")).backgroundColor`);
-  // the box's inside: its rounded corners and its shadow are outside the fill
-  const region = { x: Math.floor(box.x) + 16, y: Math.floor(box.y) + 16, width: Math.ceil(box.width) - 32, height: Math.ceil(box.height) - 32 };
-  const on = await ctx.shot(region);
-  await glassClear(ctx, true);
-  await sleep(200);
-  const off = await ctx.shot(region);
-  await glassClear(ctx, false);
-  let d = 0;
-  for (let y = 0; y < on.h; y++) for (let x = 0; x < on.w; x++) d = Math.max(d, maxDiff(on.at(x, y), off.at(x, y)));
-  const fg = parseColor(fill).slice(0, 3);
-  const ta = await ctx.rect(".wm-chat-dock textarea");
-  let peak = 0;
-  for (let y = Math.max(0, Math.floor(ta.y) - region.y); y < Math.min(on.h, Math.ceil(ta.bottom) - region.y); y++) for (let x = Math.max(0, Math.floor(ta.x) - region.x); x < Math.min(on.w, Math.floor(ta.x) - region.x + 420); x++) peak = Math.max(peak, ratio(fg, on.at(x, y)));
-  await ctx.js(`document.getElementById("chrome-no-caret")?.remove()`);
-  check(`${scheme} glass: the composer box keeps its solid fill (alpha 1) and its pixels are the same with every glass layer at opacity 0 (to within 12 levels at glyph edges)`, parseColor(fill)[3] === 1 && d <= 12, `fill ${fill}, largest pixel difference ${d} of 255 (glyph-edge antialiasing: a blur would be 50 or more)`);
-  check(`${scheme} glass: the composer's text is crisp on its solid box (its darkest glyph pixels are ${peak.toFixed(1)}:1 against the fill: 7:1 or more, not a blurred smear)`, peak >= 7, peak.toFixed(2));
-  await ctx.save(`chrome-glass-composer-${scheme}`);
-}
-
-/** Virtuoso still sticks to the bottom, and the last message is fully visible above the composer at the end (the composer overlays the transcript: its height is the Footer's padding) */
-async function stickToBottom(ctx, scheme) {
-  const geo = () => ctx.js(`(() => {
-    const s = document.querySelector(${JSON.stringify(GLASS_SCROLL)}), sr = s.getBoundingClientRect(), dock = document.querySelector(".wm-chat-dock").getBoundingClientRect();
-    const rows = [...s.querySelectorAll("[data-index]")].map((e) => ({ i: Number(e.getAttribute("data-index")), r: e.getBoundingClientRect() })).sort((a, b) => b.i - a.i);
-    const last = rows[0];
-    return { gap: s.scrollHeight - s.clientHeight - s.scrollTop, top: s.scrollTop, dockTop: dock.top, dockH: dock.height, lastBottom: last ? last.r.bottom : null, lastTop: last ? last.r.top : null, lastIndex: last ? last.i : null, scrollerBottom: sr.bottom };
-  })()`);
-  await ctx.scrollTo(GLASS_SCROLL, 99999);
-  await sleep(600);
-  let g = await geo();
-  check(`${scheme} glass: at the end the last message is fully visible above the composer (its bottom ${g.lastBottom && g.lastBottom.toFixed(0)} is above the composer's top ${g.dockTop.toFixed(0)})`, g.lastBottom != null && g.lastBottom <= g.dockTop + 0.5, JSON.stringify(g));
-  check(`${scheme} glass: scrolled to the end, the scroller is at its end (within 2 px)`, g.gap <= 2, `${g.gap}`);
-  const h0 = g.dockH;
-  // the composer grows with its text: its height is the transcript's bottom padding, so a reader at the end stays at the end
-  await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); t.select(); document.execCommand("insertText", false, ${JSON.stringify(Array.from({ length: 7 }, (_, i) => `line ${i + 1} of a long message`).join("\n"))}); })()`);
-  await sleep(900);
-  g = await geo();
-  check(`${scheme} glass: the composer grew with its text (${h0.toFixed(0)} → ${g.dockH.toFixed(0)} px), and a reader at the end stayed at the end with the last message above it (stick-to-bottom)`, g.dockH > h0 + 40 && g.gap <= 3 && g.lastBottom <= g.dockTop + 0.5, JSON.stringify(g));
-  await ctx.save(`chrome-glass-grown-${scheme}`);
-  // a reader who scrolled up is not pulled back down by it
-  const c = await ctx.rect(GLASS_SCROLL);
-  for (let i = 0; i < 6; i++) { ctx.wc.sendInputEvent({ type: "mouseWheel", x: Math.round(c.x + c.width / 2), y: Math.round(c.y + c.height / 2), deltaX: 0, deltaY: 120, canScroll: true }); await sleep(60); }
-  await sleep(500);
-  const up = await geo();
-  await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); t.select(); document.execCommand("insertText", false, ${JSON.stringify(Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join("\n"))}); })()`);
-  await sleep(900);
-  const after = await geo();
-  check(`${scheme} glass: scrolled up (${up.gap.toFixed(0)} px from the end), the composer growing again does not pull the reader down`, up.gap > 200 && Math.abs(after.top - up.top) <= 3, JSON.stringify({ before: up.top, after: after.top }));
-  // Jump to latest sits above the composer and takes the reader to the end, the last message above the composer
-  const jump = await ctx.js(`(() => { const b = document.querySelector('[data-chrome-scroll]').closest(".manta-chat-panel").querySelector(".manta-jump-latest"), r = b.getBoundingClientRect(); return { shown: b.getAttribute("data-shown"), bottom: r.bottom, x: r.left + r.width / 2, y: r.top + r.height / 2, dockTop: document.querySelector(".wm-chat-dock").getBoundingClientRect().top }; })()`);
-  check(`${scheme} glass: the Jump to latest button is shown, above the composer (its bottom ${jump.bottom.toFixed(0)} is above the composer's top ${jump.dockTop.toFixed(0)})`, jump.shown === "true" && jump.bottom <= jump.dockTop, JSON.stringify(jump));
-  const down = await nativeClickAt(ctx, jump.x, jump.y);
-  await sleep(700);
-  g = await geo();
-  check(`${scheme} glass: a native click on Jump to latest takes the reader to the end, the last message above the composer`, down.length === 1 && g.gap <= 3 && g.lastBottom <= g.dockTop + 0.5, JSON.stringify({ down, g }));
-  await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); t.select(); document.execCommand("delete"); })()`);
-  await sleep(500);
-}
-
-/** Native clicks (xdotool) on the bar's controls with content scrolled under the glass: "…", the meter, a tab, and the File explorer tab's toggles; then a press and a drag from the bar's empty part */
-async function glassClicks(ctx, scheme) {
-  const tag = `${scheme} glass`;
-  await ctx.scrollTo(GLASS_SCROLL, 3000);
-  const centre = (sel) => ctx.rect(sel).then((r) => [r.x + r.width / 2, r.y + r.height / 2]);
-  const menu = await centre(`${GLASS_BAR} .manta-session-menu-trigger`);
-  const m = await nativeClickAt(ctx, ...menu);
-  check(`${tag}: a native click on "…" opens its menu with the content scrolled under the glass`, m.length === 1 && /Session actions/.test(m[0].label) && (await ctx.js(`!!document.querySelector('[role="menu"]')`)), JSON.stringify(m));
-  await ctx.js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
-  await sleep(300);
-  const pill = await centre(`${GLASS_BAR} .manta-ctx-pill`);
-  const c = await nativeClickAt(ctx, ...pill);
-  check(`${tag}: a native click on the context meter opens its popover`, c.length === 1 && (await ctx.js(`!!document.querySelector('.manta-ctx-popover, [aria-label="Context usage"]')`)), JSON.stringify(c));
-  await ctx.js(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
-  await sleep(300);
-  // (the press in the bar's empty part is glassDrag's, last: under a window manager it starts a window move, which takes the next click)
-  // a tab is a toggle between the project's views: Artifacts and back
-  const artifacts = await ctx.js(`(() => { const b = [...document.querySelectorAll('${GLASS_BAR} nav button')].find((e) => /^Artifacts$/.test(e.textContent)).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
-  const tabDown = await nativeClickAt(ctx, ...artifacts);
-  await sleep(900);
-  const under = await ctx.js(`(() => { const e = document.elementFromPoint(${artifacts[0]}, ${artifacts[1]}); return e ? e.tagName + "." + String(e.className).slice(0, 40) : null; })()`);
-  check(`${tag}: a native click on the Artifacts tab opens it`, await ctx.js(`!!document.querySelector('[data-screen="wm-artifacts-project"]')`), JSON.stringify({ tabDown, at: artifacts, under }));
-  const conv = await ctx.js(`(() => { const b = [...document.querySelectorAll('${GLASS_BAR} nav button')].find((e) => /^Conversation$/.test(e.textContent)).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
-  await nativeClickAt(ctx, ...conv);
-  await waitFor(ctx, `[...document.querySelectorAll(".manta-transcript")].some((e) => e.getBoundingClientRect().height > 0)`, "the Conversation tab after a native click");
-  // File explorer: the tree toggle, quick open, restore and close are controls in the bar
-  const files = await ctx.js(`(() => { const b = [...document.querySelectorAll('${GLASS_BAR} nav button')].find((e) => /^File explorer$/.test(e.textContent)).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
-  await nativeClickAt(ctx, ...files);
-  await waitFor(ctx, `document.querySelector('[data-testid="wm-bar-controls"] button[aria-label*="file tree"]')`, "the File explorer's tree toggle");
-  const label0 = await ctx.js(`document.querySelector('[data-testid="wm-bar-controls"] button[aria-label*="file tree"]').getAttribute("aria-label")`);
-  const toggle = await centre('[data-testid="wm-bar-controls"] button[aria-label*="file tree"]');
-  const t = await nativeClickAt(ctx, ...toggle);
-  await sleep(400);
-  const label1 = await ctx.js(`document.querySelector('[data-testid="wm-bar-controls"] button[aria-label*="file tree"]').getAttribute("aria-label")`);
-  check(`${tag}: a native click on the File explorer's tree toggle reaches it (its label changes: "${label0}" → "${label1}")`, t.length === 1 && label0 !== label1, JSON.stringify({ t, label0, label1 }));
-  const conv2 = await ctx.js(`(() => { const b = [...document.querySelectorAll('${GLASS_BAR} nav button')].find((e) => /^Conversation$/.test(e.textContent)).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
-  await nativeClickAt(ctx, ...conv2);
-  await waitFor(ctx, `[...document.querySelectorAll(".manta-transcript")].some((e) => e.getBoundingClientRect().height > 0)`, "the Conversation tab again");
-  await sleep(500);
-}
-
-/** A real window drag from the bar's empty part: with a window manager under X (the run starts one) the press is taken for a move and the window follows the pointer */
-async function glassDrag(ctx, scheme) {
-  const g = await ctx.js(`(() => { const bar = document.querySelector(${JSON.stringify(GLASS_BAR)}), b = bar.getBoundingClientRect(), tabs = [...bar.querySelectorAll("nav button")].map((e) => e.getBoundingClientRect()); return { top: b.top, x: (tabs[0].left + tabs[tabs.length - 1].right) / 2 }; })()`);
-  const before = ctx.win.getPosition();
-  await ctx.js(`window.__downs = []`);
-  xdo("mousemove", String(Math.round(g.x)), String(Math.round(g.top + 3)));
-  await sleep(200);
-  xdo("mousedown", "1");
-  await sleep(200);
-  for (let i = 1; i <= 8; i++) { xdo("mousemove", String(Math.round(g.x) + 12 * i), String(Math.round(g.top + 3) + 6 * i)); await sleep(60); }
-  xdo("mouseup", "1");
-  await sleep(500);
-  const after = ctx.win.getPosition();
-  check(`${scheme} glass: the press in the bar's empty part never reached the page`, (await ctx.js(`window.__downs.length`)) === 0);
-  // the pointer went 96 px right and 48 down; under openbox the window followed in y and stayed at x 0 (the screen's edge): any move of 30 px or more is the window manager taking the press for a drag
-  check(`${scheme} glass: dragging from the bar's empty part moves the window (it was at ${before} and is at ${after}; the pointer went 96 px right and 48 down)`, Math.hypot(after[0] - before[0], after[1] - before[1]) >= 30, JSON.stringify({ before, after }));
-  ctx.win.setPosition(0, 0);
-  await sleep(300);
-}
-
-/**
- * Jump-to-message must not land behind the composer. The transcript runs under the header and the composer, so Virtuoso's "centre" is the middle of the whole panel; ChatPanel moves it to the middle of what is
- * visible (work/visibleArea.ts). Here, in a 440 px window with a composer taller than half of it, the real ⌘F search (its box's answer stubbed to one hit) jumps to a short message far above: the message must
- * be fully visible, between the bar and the composer, and about centred in that space.
- */
-async function jumpBehindComposer(scheme) {
-  const ctx = await openGlassConversation(scheme);
-  ctx.win.setContentSize(1440, 440); // the composer stops growing at 223 px: half of this
-  await sleep(900);
-  await ctx.js(`(() => { window.api.opencodeSearchMessages = async (args) => ({ supported: true, truncated: false, groups: [{ sessionId: args.primarySessionId, isCurrent: true, workspace: null, name: null, label: "This conversation", hits: [{ sessionId: args.primarySessionId, messageId: "wg_u28", role: "user", pre: "", match: "round 29", post: ": show the reader's retry code, the weekly table and the chart", timeCreated: null }] }] }); })()`);
-  // a composer taller than half the viewport
-  for (let n = 0; n < 40; n++) {
-    const h = await ctx.js(`(() => { const t = document.querySelector(".wm-chat-dock textarea"); t.focus(); document.execCommand("insertText", false, "a line of a long message\\n"); return document.querySelector(".wm-chat-dock").getBoundingClientRect().height; })()`);
-    await sleep(60);
-    if (h > 290) break;
-  }
-  await sleep(600);
-  const before = await ctx.js(`({ vh: innerHeight, dock: document.querySelector(".wm-chat-dock").getBoundingClientRect().height })`);
-  check(`${scheme} jump: the composer is taller than half the viewport (${before.dock.toFixed(0)} px of ${before.vh})`, before.dock > before.vh / 2, JSON.stringify(before));
-  await ctx.scrollTo(GLASS_SCROLL, 99999);
-  await sleep(500);
-  // the real ⌘F: the palette, the query, Enter
-  ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "F", modifiers: ["control"] });
-  ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "F", modifiers: ["control"] });
-  await waitFor(ctx, `document.querySelector(".manta-palette-overlay input")`, "the search palette");
-  await ctx.js(`(() => { const i = document.querySelector(".manta-palette-overlay input"); i.focus(); document.execCommand("insertText", false, "round 29"); })()`);
-  await waitFor(ctx, `[...document.querySelectorAll(".manta-palette-overlay [role='option'], .manta-palette-overlay button")].some((e) => /round 29/.test(e.textContent || ""))`, "the search hit");
-  ctx.wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
-  ctx.wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
-  // the smooth scroll across the conversation takes a while: wait until the scroller has held still for 800 ms
-  await ctx.js(`new Promise((ok) => { const s = document.querySelector("[data-chrome-scroll]"); let last = s.scrollTop, still = 0; const t = setInterval(() => { if (Math.abs(s.scrollTop - last) < 1) still += 100; else still = 0; last = s.scrollTop; if (still >= 800) { clearInterval(t); ok(); } }, 100); setTimeout(() => { clearInterval(t); ok(); }, 25000); })`);
-  const g = await ctx.js(`(() => {
-    const row = document.querySelector('[data-message-id="wg_u28"]');
-    const bar = document.querySelector('[data-testid="wm-project-bar"]').getBoundingClientRect(), dock = document.querySelector(".wm-chat-dock").getBoundingClientRect();
-    if (!row) return { missing: true, ids: [...document.querySelectorAll("[data-message-id]")].map((e) => e.getAttribute("data-message-id")).slice(0, 6), scrollTop: document.querySelector("[data-chrome-scroll]").scrollTop, palette: !!document.querySelector(".manta-palette-overlay") };
-    const r = row.getBoundingClientRect();
-    return { top: r.top, bottom: r.bottom, barBottom: bar.bottom, dockTop: dock.top, centreError: (r.top + r.bottom) / 2 - (bar.bottom + dock.top) / 2 };
-  })()`);
-  check(`${scheme} jump: the searched message is fully visible, between the bar and the composer, after the jump (top ${g && g.top != null ? g.top.toFixed(0) : "-"}, bottom ${g && g.bottom != null ? g.bottom.toFixed(0) : "-"}; visible area ${g && g.barBottom != null ? g.barBottom.toFixed(0) : "-"}–${g && g.dockTop != null ? g.dockTop.toFixed(0) : "-"})`, g != null && !g.missing && g.top >= g.barBottom - 0.5 && g.bottom <= g.dockTop + 0.5, JSON.stringify(g));
-  check(`${scheme} jump: it is about centred in the visible area (within 24 px)`, g != null && !g.missing && Math.abs(g.centreError) <= 24, g && !g.missing ? g.centreError.toFixed(1) : "no row");
-  await ctx.save(`chrome-glass-jump-${scheme}`);
-  ctx.win.destroy();
-}
-
-async function glassBars(scheme) {
-  const ctx = await openGlassConversation(scheme);
-  await ctx.save(`chrome-glass-open-${scheme}`);
-  await glassStructure(ctx, scheme);
-  await glassFade(ctx, scheme, "project Conversation", "chat", "glass");
-  await progressiveBlur(ctx, scheme, "top");
-  await progressiveBlur(ctx, scheme, "bottom");
-  await noEdgeLine(ctx, scheme);
-  await barContrast(ctx, scheme);
-  await composerCrisp(ctx, scheme);
-  await stickToBottom(ctx, scheme);
-  await glassClicks(ctx, scheme);
-  await glassDrag(ctx, scheme);
-  ctx.win.destroy();
-
-  await jumpBehindComposer(scheme);
-
-  // the worst case, for the record: the chart's bars solid ink (█) under the bar
-  const solid = await openGlassConversation(scheme, { solid: true });
-  await barContrast(solid, scheme, false);
-  solid.win.destroy();
-
-  // the other bars: an agent's conversation and the lead's own header (the header is in the conversation's flow, over its transcript)
-  const lead = await open(scheme, "work-chat", { width: 1440, height: 860, hash: "&wmagents&wmctx&wmglass" });
-  await lead.clickText("nav.wm-side button", "^Manta");
-  await tagConversation(lead);
-  await liteOn(lead);
-  await sleep(200);
-  const p = await lead.js(`(() => { const t = document.querySelector("[data-chrome-scroll]"), box = t.closest(".manta-chat-panel"), h = document.querySelector("[data-chrome-bar]"); return { scrollerTop: t.getBoundingClientRect().top, boxTop: box.getBoundingClientRect().top, headerTop: h.getBoundingClientRect().top, headerH: h.getBoundingClientRect().height, wmh: box.style.getPropertyValue("--wm-top-h"), header: h.closest(".wm-chat-top") != null }; })()`);
-  check(`${scheme} glass, lead's chat: its own header is the conversation's top and the transcript starts at the panel's top edge, under it (${p.wmh} of the bar)`, p.header && Math.abs(p.scrollerTop - p.boxTop) <= 0.5 && Math.abs(p.headerTop - p.boxTop) <= 0.5 && parseFloat(p.wmh) >= 52, JSON.stringify(p));
-  await glassFade(lead, scheme, "lead chat", "chat", "glass-lead");
-  lead.win.destroy();
-}
-
 async function oneBar(scheme) {
   await oneBarConversation(scheme, 1440);
   await oneBarConversation(scheme, 1024);
@@ -1515,10 +1065,6 @@ app.whenReady().then(async () => {
       if (process.env.CHROME_ONLY === "waiting") { await waitingViews(scheme); continue; }
       // CHROME_ONLY=onebar: just the one-bar checks (needs xdotool)
       if (process.env.CHROME_ONLY === "onebar") { await oneBar(scheme); continue; }
-      // CHROME_ONLY=glass: just the glass bars on the long conversation (needs xdotool; a window manager, openbox, for the drag)
-      if (process.env.CHROME_ONLY === "glass") { await glassBars(scheme); continue; }
-      // CHROME_ONLY=jump: just the jump-to-message check (the composer taller than half the window)
-      if (process.env.CHROME_ONLY === "jump") { await jumpBehindComposer(scheme); continue; }
       const ctx = await open(scheme, "");
       const ua = await ctx.js(`navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]`);
       process.stdout.write(`[wm-chrome] ${scheme}: Electron ${process.versions.electron}, Chromium ${ua}\n`);
@@ -1556,15 +1102,13 @@ app.whenReady().then(async () => {
       await washContrast(ctx, scheme, "Home", "home");
       await dragRegions(ctx, scheme);
       await trafficLights(ctx, scheme);
-      await glassFade(ctx, scheme, "no update", "home", "none");
+      await pageFade(ctx, scheme, "no update", "home", "none");
       await openProject(ctx);
       await scrollTopOfPage(ctx, "project");
       await washContrast(ctx, scheme, "project page", "project");
       await washViews(ctx, scheme, "project page");
-      await glassFade(ctx, scheme, "no update", "project", "none");
+      await pageFade(ctx, scheme, "no update", "project", "none");
       ctx.win.destroy();
-      await projectCrumb(scheme);
-      await projectBarDrag(scheme);
 
       await sidebarScrollbar(scheme);
       await updateRow(scheme, "update-available", "accent", "update available");
@@ -1575,7 +1119,6 @@ app.whenReady().then(async () => {
       await conversations(scheme);
       await waitingViews(scheme);
       await oneBar(scheme);
-      await glassBars(scheme);
     }
   } catch (e) {
     failed += 1;

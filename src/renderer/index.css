@@ -19,7 +19,6 @@
 @import "./work/wmRoutineReport.css";
 @import "./work/wmRoutineSettings.css";
 @import "./work/workConversation.css";
-@import "./work/wmGlass.css";
 
 @tailwind base;
 @tailwind components;
