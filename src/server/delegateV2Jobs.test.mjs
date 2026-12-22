@@ -1997,7 +1997,7 @@ test("stopOwnedJob: the starter stops its running job — child interrupted, rec
   assert.equal(w.job(id).error, "stopped by user");
   assert.equal(await runningJobCount(w.deps), 0, "the background slot is free again");
   oneResult(w, id, "cancelled");
-  assert.deepEqual(w.calls.rmWorktree, [{ path: WT, force: false }], "removal is asked for without force, and refused for uncommitted work");
+  assert.deepEqual(w.calls.rmWorktree, [{ path: WT, force: false, keepUnreferenced: true }], "removal is asked for without force, and refused for uncommitted work");
   assert.equal(w.calls.kill.length, 0, "the window stays with the kept worktree");
   assert.equal(w.job(id).worktree, WT);
 });
