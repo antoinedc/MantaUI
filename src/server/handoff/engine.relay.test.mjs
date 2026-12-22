@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createWorld, readyRecord, settle } from "./testWorld.mjs";
+import { createWorld, readyRecord, settle, standardWorld as standard } from "./testWorld.mjs";
 
 const OLD = "ses_old";
 const NEW = "ses_new";
@@ -366,10 +366,7 @@ function fencedWorld() {
 }
 
 test("a result that lands on the predecessor during the fence — and whose job settles before the commit — reaches the successor exactly once, after the commit", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, started } = await fencedHandoff();
   assert.ok(w.engine._state.fences.ses_p, "the fence is up");
 
   w.engine.observeRaw(enqueued("ses_p"));
@@ -398,15 +395,17 @@ test("a result that lands on the predecessor during the fence — and whose job 
   assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
 });
 
-/** A handoff held in its fence that will roll back: the successor refuses the first message. */
-async function rollingBackHandoff() {
+/** A handoff held in its fence. */
+async function fencedHandoff(prepare = () => {}) {
   const { w, release, reached } = fencedWorld();
   const r = await readyRecord(w);
-  w.failures.send.push({ status: 400 });
+  prepare(w);
   const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
   await reached;
   return { w, release, r, started };
 }
+/** A handoff held in its fence that will roll back: the successor refuses the first message. */
+const rollingBackHandoff = () => fencedHandoff((w) => w.failures.send.push({ status: 400 }));
 
 test("a rolled-back handoff drops what arrived during its fence: the predecessor stays live and already has it", async () => {
   const { w, release, r, started } = await rollingBackHandoff();
@@ -445,10 +444,7 @@ test("boot recovery: an arrival whose link now exists is relayed; one whose hand
 // ---- the backstop during a fence (a missed enqueue event) -------------------------------------------------
 
 test("the enqueue event was MISSED: the child settles during the fence, the backstop records the result, the commit relays it exactly once", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, started } = await fencedHandoff();
   // no observeRaw at all: opencode's stream missed the enqueue. The result sits in the predecessor's timeline.
   w.timelines.set("ses_p", [idle(), result()]);
   assert.equal(w.engine._state.arrivals.ses_p, undefined);
@@ -742,10 +738,7 @@ test("a shell command that finished before the handoff is not repeated in the su
 });
 
 test("a shell command that finishes during the handoff reaches the successor exactly once, after the commit", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, started } = await fencedHandoff();
   w.engine.observeRaw(shellEnqueued("ses_p"));
   await settle();
   assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 0, "held for the commit");
@@ -791,10 +784,7 @@ test("resultWake: the request answering a result that woke a retired session is 
 });
 
 test("resultWake: during a handoff's fence the answer is `wait`; once committed `refuse`", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, started } = await fencedHandoff();
   w.timelines.set("ses_p", [idle(), result()]);
   assert.equal(await wake(w, "ses_p"), "wait");
   release();
