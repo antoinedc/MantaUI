@@ -35,7 +35,7 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //   - The quiet period alone lets a ratchet back in: a toggle's own `transitionend`, and every key, restart it, and the frame's retargeted transition is then claimed by nobody. So an (element, property) once claimed
 //     is remembered, and is claimed again when it starts within 250 ms of a height-only resize of the frame that came after the last input or document change, quiet or not. An attribute set on the element or on a node around it
 //     that starts a transition of that property (`.open .panel`: still pending when the change is observed, before any frame resize can answer it) forgets it, as that transition is the page's; one that starts none
-//     (`body.open .panel` leaves a viewport-tall wrapper alone) does not, and nor does any other change (a button's script opening or inserting a panel) does not. A remembered one that starts unclaimed, with no resize in the
+//     (`body.open .panel` leaves a viewport-tall wrapper alone) does not, and nor does any other change (a button's script opening or inserting a panel). A remembered one that starts unclaimed, with no resize in the
 //     last 250 ms or none since the last input or change, was not started by the frame (a panel sized in `vh`, opened again, possibly after a loading line): it is forgotten.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
 const HEIGHT_SOURCE = `
