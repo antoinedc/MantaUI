@@ -103,6 +103,8 @@ test("hardenGitArgs adds --no-ext-diff --no-textconv right after diff, log and s
     const out = hardenGitArgs(["-C", "/r", sub, "-1"]).slice(HARDENED_GIT_CONFIG.length);
     assert.deepEqual(out, ["-C", "/r", sub, "--no-ext-diff", "--no-textconv", "-1"], sub);
   }
+  // blame runs textconv by default and knows no --no-ext-diff
+  assert.deepEqual(hardenGitArgs(["-C", "/r", "blame", "--", "f"]).slice(HARDENED_GIT_CONFIG.length), ["-C", "/r", "blame", "--no-textconv", "--", "f"]);
   assert.deepEqual(hardenGitArgs(["status"]).slice(HARDENED_GIT_CONFIG.length), ["status"]);
   // a value that merely looks like a subcommand is not one: `-C diff status`
   assert.deepEqual(hardenGitArgs(["-C", "diff", "status"]).slice(HARDENED_GIT_CONFIG.length), ["-C", "diff", "status"]);

@@ -11,6 +11,7 @@
 // environment counts as explicit. So the child gets a whitelist of the ambient variables git
 // needs (never the box user's GIT_SSH_COMMAND/EDITOR/…), plus ours, and only OUR `GIT_*` names are
 // allow-listed.
+import { hardenGitArgs } from "../gitHardening.mjs";
 import { withSpawnSource } from "../spawnCounter.mjs";
 
 const AMBIENT_RE = /^(PATH|HOME|USER|LOGNAME|LANG|LC_[A-Z_]+|TMPDIR|TEMP|TMP|SYSTEMROOT|XDG_[A-Z_]+|SSH_AUTH_SOCK|HTTPS?_PROXY|NO_PROXY)$/i;
@@ -42,10 +43,12 @@ export function createGitRunner({ simpleGitFactory, defaultCwd } = {}) {
       // `allowUnsafeConfigEnvCount`: the repository writer hands the forge credential to ONE command through
       // GIT_CONFIG_COUNT/KEY_n/VALUE_n (never argv, where /proc shows it). Ambient GIT_* variables never reach the child
       // (see AMBIENT_RE), so only a caller that sets them explicitly can use this.
-      const git = simpleGit({ baseDir: cwd, timeout: { block: BLOCK_TIMEOUT_MS }, allowEnvironment, unsafe: { allowUnsafeConfigEnvCount: true } }).env(full);
+      // `allowUnsafeFsMonitor` / `allowUnsafeHooksPath`: simple-git refuses any `-c` naming those settings, including the
+      // ones hardenGitArgs passes to switch them off.
+      const git = simpleGit({ baseDir: cwd, timeout: { block: BLOCK_TIMEOUT_MS }, allowEnvironment, unsafe: { allowUnsafeConfigEnvCount: true, allowUnsafeFsMonitor: true, allowUnsafeHooksPath: true } }).env(full);
       try {
         // simple-git starts git from inside node_modules, where the stack names no src/ frame: the spawn counter (B2a) reads this label
-        return await withSpawnSource(`knowledge/gitRunner.mjs git ${subcommandOf(args)}`, () => git.raw(args));
+        return await withSpawnSource(`knowledge/gitRunner.mjs git ${subcommandOf(args)}`, () => git.raw(hardenGitArgs(args)));
       } catch (e) {
         const err = new Error(String(e?.message ?? e));
         err.stderr = String(e?.message ?? e);
