@@ -3,6 +3,14 @@
 // behaviour (that a locked worktree refuses `remove --force`) is in worktreeLock.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gitAddWorktree, gitRemoveWorktree } from "./local.mjs";
+import { gitRun } from "./gitExec.mjs";
+import { lockReasonOf } from "./worktreeLock.mjs";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, buildCompletionText } from "./delegate.mjs";
 
@@ -18,7 +26,7 @@ function world({ worktreeRoot = "/wt" } = {}) {
   const state = { now: T0, nextWindow: 5, dirty: false, lockFails: false, branchGone: false, removeFails: false };
   // git's worktree registry: path → { branch, locked: reason | null }, and which of those directories exist on disk
   const registry = new Map();
-  const onDisk = new Set();
+  const onDisk = new Set([worktreeRoot]);
   const porcelain = () =>
     [`worktree ${REPO}\nHEAD aaa\nbranch refs/heads/main`, ...[...registry].map(([p, w]) => `worktree ${p}\nHEAD bbb\nbranch refs/heads/${w.branch}${w.locked === null ? "" : w.locked === "" ? "\nlocked" : `\nlocked ${w.locked}`}`)].join("\n\n") + "\n";
 
@@ -358,4 +366,135 @@ test("reconcile: a job in a folder with no worktree, and a session Manta only ob
   );
   await reconcileV2Jobs(w.deps);
   assert.equal(w.calls.git.some((a) => a.includes("lock") || a.includes("add") || a.includes("unlock")), false);
+});
+
+// ---- a worktree whose disk is not mounted (tracker #242): real git, a real folder moved away ----
+
+// `<top>/repo` with its job worktrees under MANTA_WORKTREE_ROOT = `<top>/<root>`, on the "volume" `<top>/vol`.
+async function withVolume(root, fn) {
+  const top = await realpath(await mkdtemp(join(tmpdir(), "manta-unmounted-")));
+  try {
+    const repo = join(top, "repo");
+    await mkdir(repo);
+    const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", encoding: "utf8" });
+    sh("init", "-b", "main");
+    await writeFile(join(repo, "a.txt"), "a");
+    sh("add", ".");
+    sh("commit", "-m", "init");
+    const env = { MANTA_WORKTREE_ROOT: join(top, root) };
+    const w = world();
+    Object.assign(w.deps, {
+      env,
+      gitRun,
+      pathExists: existsSync,
+      gitAddWorktree: (input) => gitAddWorktree(input, { env }),
+      gitRemoveWorktree: (input) => gitRemoveWorktree(input, { unlockManta: true }),
+    });
+    const vol = join(top, "vol");
+    // unmounting leaves the empty mount point when the worktree root is the volume itself
+    const unmount = async () => {
+      await rename(vol, `${vol}.away`);
+      if (root === "vol") await mkdir(vol);
+    };
+    const mount = async () => {
+      await rm(vol, { recursive: true, force: true });
+      await rename(`${vol}.away`, vol);
+    };
+    const startJobHere = (extra) => start(w, { parentDirectory: repo, ...extra });
+    await fn({ w, repo, sh, unmount, mount, start: startJobHere });
+  } finally {
+    await rm(top, { recursive: true, force: true });
+  }
+}
+
+// a finished job whose worktree was kept because it holds uncommitted work
+async function keptJob({ w, start: startHere }, extra = {}) {
+  const job = await startHere(extra);
+  await writeFile(join(job.worktree, "uncommitted.txt"), "not committed yet");
+  await finishOk(w, job);
+  assert.equal(w.job(job.id).cleanedUp, false);
+  return job;
+}
+
+const nextRound = (w, job) => continueJob(job.id, { prompt: "next round", sessionID: PARENT }, w.deps);
+const registered = (sh, path) => sh("worktree", "list", "--porcelain").includes(`worktree ${path}\n`);
+
+for (const [how, root] of [["the mount point is still there", "vol"], ["the parent folder is gone too, MANTA_WORKTREE_ROOT since unset", "vol/worktrees"]]) {
+  test(`unmounted worktree disk, ${how}: a new round is refused with the reason and nothing is recreated; it runs on the uncommitted work once mounted`, async () => {
+    await withVolume(root, async (v) => {
+      const { w, repo, sh, unmount, mount } = v;
+      const job = await keptJob(v);
+      await unmount();
+      // (only the mount-point case has the setting to go by: without it, the missing parent is what says the disk is away)
+      if (root !== "vol") w.deps.env = {};
+      const res = await nextRound(w, job);
+      assert.equal(res.ok, false);
+      assert.equal(res.status, 409);
+      assert.match(res.error, /disk may not be mounted/);
+      assert.ok(res.error.includes(`git -C ${repo} worktree remove --force --force ${job.worktree}`), res.error);
+      assert.equal(existsSync(job.worktree), false, "nothing was checked out on the mount point");
+      assert.equal(registered(sh, job.worktree), true, "git still knows the worktree");
+      assert.equal(w.jobs.length, 1, "the refused round left no record");
+      assert.equal(w.job(job.id).supersededBy, undefined);
+
+      await mount();
+      const again = await nextRound(w, job);
+      assert.equal(again.ok, true, JSON.stringify(again));
+      assert.equal(await readFile(join(job.worktree, "uncommitted.txt"), "utf8"), "not committed yet");
+    });
+  });
+}
+
+test("unmounted worktree disk: a running job's worktree is not recreated; the job says so once, and is fine again once mounted", async () => {
+  await withVolume("vol", async ({ w, repo, unmount, mount, start: startHere }) => {
+    const job = await startHere();
+    await writeFile(join(job.worktree, "uncommitted.txt"), "not committed yet");
+    await unmount();
+    await warned(async () => {
+      await reconcileV2Jobs(w.deps);
+      await reconcileV2Jobs(w.deps);
+    });
+    assert.equal(existsSync(job.worktree), false, "nothing was checked out on the mount point");
+    const away = w.job(job.id);
+    assert.equal(away.status, "running");
+    assert.equal(away.worktreeRestoreFailed, undefined, "not a permanent failure");
+    assert.equal(away.worktreeRestoredAt, undefined);
+    const notes = away.jobProgress.milestones.filter((m) => /disk may not be mounted/.test(m.text));
+    assert.equal(notes.length, 1, JSON.stringify(away.jobProgress.milestones));
+    assert.equal(await lockReasonOf(gitRun, repo, job.worktree), MANTA(job.id));
+
+    await mount();
+    await reconcileV2Jobs(w.deps);
+    assert.equal(await readFile(join(job.worktree, "uncommitted.txt"), "utf8"), "not committed yet");
+  });
+});
+
+test("unmounted worktree disk: a round cut off before it was sent ends failed with the reason, and nothing is recreated", async () => {
+  await withVolume("vol", async (v) => {
+    const { w, sh, unmount } = v;
+    const job = await keptJob(v);
+    // what a restart leaves: the successor record written, nothing restored or sent yet
+    const next = { ...w.job(job.id), id: "next0001", continues: job.id, attempt: 2, status: "running", finishedAt: null, completionDelivery: null, completionMessageId: null, cleanedUp: null, launchState: "uncertain", submittedAt: null, windowIndex: null, launch: { text: "again", model: null, messageId: "msg_again", continuation: true } };
+    w.jobs[0] = { ...w.jobs[0], supersededBy: next.id };
+    w.jobs.push(next);
+    await unmount();
+    await warned(() => reconcileV2Jobs(w.deps));
+    assert.equal(w.job(next.id).status, "failed");
+    assert.match(w.job(next.id).error, /disk may not be mounted/);
+    assert.equal(existsSync(job.worktree), false);
+    assert.equal(registered(sh, job.worktree), true);
+  });
+});
+
+test("a worktree its cleanup removed is still put back under MANTA_WORKTREE_ROOT for a new round", async () => {
+  await withVolume("vol", async ({ w, start: startHere }) => {
+    const job = await startHere();
+    // (a commit, so its cleanup keeps the branch)
+    execFileSync("git", ["-C", job.worktree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "work"]);
+    await finishOk(w, job);
+    assert.equal(existsSync(job.worktree), false);
+    const res = await nextRound(w, job);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(existsSync(job.worktree), true);
+  });
 });

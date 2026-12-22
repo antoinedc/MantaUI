@@ -136,8 +136,9 @@ test("parseWorktreeLocks reads locked entries with and without a reason", () => 
   assert.deepEqual([...out.entries()], [["/wt/a", "manta job j1 running"], ["/wt/b", ""]]);
 });
 
-for (const [what, parts] of [["its folder", ["repo-task"]], ["its folder and the folders above it", ["gone", "deeper", "repo-task"]]]) {
-  test(`putting a job's worktree back after ${what} disappeared forgets no other missing worktree (an unmounted volume)`, async () => {
+// (with the folders above it gone too, its disk may not be mounted: it is not put back, tracker #242)
+for (const [what, parts, back] of [["its folder", ["repo-task"], true], ["its folder and the folders above it", ["gone", "deeper", "repo-task"], false]]) {
+  test(`${back ? "putting" : "not putting"} a job's worktree back after ${what} disappeared forgets no other missing worktree (an unmounted volume)`, async () => {
     await withRepo(async ({ repo, sh }) => {
       const path = join(repo, "..", ...parts);
       sh("worktree", "add", "-q", "--lock", "--reason", jobLockReason("job_r"), "-b", "job/r", path);
@@ -149,7 +150,8 @@ for (const [what, parts] of [["its folder", ["repo-task"]], ["its folder and the
 
       await reconcileV2Jobs({ load: async () => jobs, save: async (next) => { jobs = next; }, gitRun });
 
-      assert.equal(existsSync(path), true, "the job's worktree is back");
+      assert.equal(existsSync(path), back);
+      assert.ok(sh("worktree", "list", "--porcelain").includes(`/${parts.join("/")}\n`), "the job's own registration is there");
       assert.equal(await lockReasonOf(gitRun, repo, path), "manta job job_r running");
       assert.match(sh("worktree", "list", "--porcelain").toString(), /\/volume\/away\n/, "the other registration is still there");
     });
