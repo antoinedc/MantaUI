@@ -44,7 +44,7 @@ export const TEMP_GC_DIRS_ENV = "MANTA_TEMP_GC_DIRS";
 
 const gb = 1024 ** 3;
 const mb = 1024 ** 2;
-const humanBytes = (n) => (n >= gb ? `${(n / gb).toFixed(1)} GB` : `${(n / mb).toFixed(1)} MB`);
+export const humanBytes = (n) => (n >= gb ? `${(n / gb).toFixed(1)} GB` : `${(n / mb).toFixed(1)} MB`);
 const isGone = (e) => e?.code === "ENOENT" || e?.code === "ENOTDIR";
 const yieldToLoop = () => new Promise((r) => setImmediate(r));
 

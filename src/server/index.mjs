@@ -144,6 +144,7 @@ import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, scanHeldPaths, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import { startWorktreeGc } from "./worktreeGc.mjs";
+import { startSnapshotGc } from "./snapshotGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -155,7 +156,7 @@ import { startServerUpdatePoller, createOpencodeUpdateForwarder } from "./server
 import { createCliDetector, upgradeCli } from "./cliUpdates.mjs";
 import { CLAUDE_AUTO_UPDATE_TICK_MS, createClaudeAutoUpdate } from "./claudeAutoUpdate.mjs";
 import { createClaudeCliVersionSync, startClaudeCliVersionSync } from "./claudeCliVersion.mjs";
-import { runServerSelfUpdate, restartOpencode, reloadOpencodeConfig } from "./opencodeAdmin.mjs";
+import { runServerSelfUpdate, restartOpencode, reloadOpencodeConfig, listLoadedLocationDirs } from "./opencodeAdmin.mjs";
 import { createBoxTimeZone, readRunningOpencodeTz, restartOpencodeService } from "./boxTimeZone.mjs";
 import { createOpencodeService } from "./upgradeV2Service.mjs";
 // `loadJobs` backs the tool-scan schedules surface (toolsGetSurfaces, W10/
@@ -1928,6 +1929,20 @@ const { stop: stopWorktreeGc } = startWorktreeGc({
   git: (args, opts) => gitRun(args, opts),
   // (a folder whose record is gone is only looked for when the records can really be read)
   loadJobsStrict: loadDelegateJobsStrictShared,
+});
+
+// Undo-copy GC (brief B1, src/server/snapshotGc.mjs): OpenCode's undo store of a folder that no longer exists is removed once it has been idle for
+// 24 h, unless OpenCode has the folder loaded, a task or busy session uses it, or its disk may not be mounted. A few minutes after boot, then
+// hourly; one `[snapshot-gc]` journal line per run; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopSnapshotGc } = startSnapshotGc({
+  git: (args) => gitRun(args),
+  loadedDirs: listLoadedLocationDirs,
+  activeAreas: createActiveAreas({
+    loadJobs: loadDelegateJobsShared,
+    listActiveSessionIds: oc.listActiveSessionIds,
+    sessionDirectory: oc.cachedSessionDirectory,
+  }),
 });
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateActivityPoller } = delegateEngine.startActivityPoller();
