@@ -1,0 +1,14 @@
+294 bins of 2 s, main thread 57.4% of a core, R2 0.62
+base 31.9%
+task file full read      73.7/min x 167.8 ms = 20.6% of a core
+task file rewrite        6.3/min x 75.6 ms = 0.8% of a core
+task live file write     13.5/min x 49.8 ms = 1.1% of a core
+progress file read       2328.0/min x 0.6 ms = 2.4% of a core
+routines read            5.9/min x 60.6 ms = 0.6% of a core
+449 bins of 2 s, main thread 55.2% of a core, R2 0.59
+base 33.5%
+task file full read      61.5/min x 182.3 ms = 18.7% of a core
+task file rewrite        3.3/min x -127.1 ms = -0.7% of a core
+task live file write     11.8/min x 47.4 ms = 0.9% of a core
+progress file read       1007.8/min x 1.0 ms = 1.7% of a core
+routines read            5.1/min x 132.0 ms = 1.1% of a core
