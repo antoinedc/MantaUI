@@ -7,10 +7,10 @@
 /* The conversation paints nothing: the window's wash (`.wm-window`, wmChrome.css) shows behind it, as behind every other page. A fill here (it had `light-dark(#E9EEF5, #0B0F15)`, and this file is
    imported after wmChrome.css, so on equal specificity it won over `background: none`) is a second surface beside the sidebar, with a hard edge. Pinned by wmChrome.test.ts. */
 
-/* ---- session header: the 52px bar. It paints nothing, as every top bar of the window (wmChrome.css): no fill, no blur, no hairline; the transcript dissolves under it (`.manta-transcript`) ----- */
+/* ---- session header: the 40px bar. It paints nothing, as every top bar of the window (wmChrome.css): no fill, no blur, no hairline; the transcript dissolves under it (`.manta-transcript`) ----- */
 :root .manta-session-header {
   position: relative;
-  height: 52px;
+  height: 40px;
   border-bottom-width: 0;
   font-size: 13px;
 }

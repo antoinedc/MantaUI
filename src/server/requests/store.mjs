@@ -374,6 +374,14 @@ export function createRequestStore({ path = statePath("requests", "state.sqlite"
       };
     },
     sourceSpans(ref, revision) { return requestSpans(selected(ref).id, revision); },
+    /** Moves with every change to what the request reads return. */
+    revision: watermark,
+    // Only what attribution uses of a conversation's request list, in readList's order and at its limit: none of Fleet's answers, attempts or work.
+    attributionList(sessionId) {
+      const e = enrollmentOf(sessionId);
+      const rows = e ? all("SELECT * FROM request WHERE enrollment_id=? ORDER BY updated_at DESC,id LIMIT 21", e.id) : [];
+      return { rows: rows.slice(0, 20).map((r) => { const x = row(r); return { request: x.request, requestRevision: x.requestRevision, objective: x.objective, sourceSpans: requestSpans(r.id, r.revision), sourceCreatedAt: x.source.createdAt }; }), partial: rows.length > 20 };
+    },
     enrollment(sessionId) { const e = enrollmentOf(sessionId); return e ? { ...e, tracking: trackingOf(e) } : null; },
     sessions({ enabledOnly = true } = {}) { return all(`SELECT s.session_id AS sessionId,e.* FROM session_scope s JOIN enrollment e ON e.id=s.enrollment_id ${enabledOnly ? "WHERE e.enabled=1" : ""} ORDER BY s.rowid`); },
     intake(messageId) { const s = get("SELECT * FROM source WHERE message_id=?", messageId); return s ? { ...s, fact: get("SELECT * FROM request_intake_fact WHERE message_id=?", messageId) ?? null } : null; },

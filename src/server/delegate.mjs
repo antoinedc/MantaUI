@@ -35,7 +35,7 @@ import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { resolve as resolvePath } from "node:path";
+import { dirname, resolve as resolvePath } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
@@ -99,6 +99,7 @@ import {
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
+import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
@@ -177,7 +178,7 @@ const PROGRESS_FLUSH_MS = 60_000;
 const PAUSE_KEEP_MS = 7 * 24 * 60 * 60_000;
 // Terminal jobs are retained this long, OR until 50 records, whichever bites
 // first (jobRetention.mjs: the check-up reads the same numbers). The window + worktree are NEVER removed by the sweeper — only by an
-// explicit delete, or, for a dirty worktree kept past 14 days, by the worktree GC (worktreeGc.mjs, `reclaimStaleWorktree`).
+// explicit delete, or, for one not cleaned up at the task's end, later by the worktree GC (worktreeGc.mjs, `reclaimStaleWorktree`).
 // Every continued round of a session is a new record and the one before it is `superseded`: only the live round's direct predecessor is
 // kept (the pair is what a rollback and the `continues` link need), and only while its successor is still in the store (applyRetention).
 // Activity-summary poller cadence (updates `activity` for running jobs only).
@@ -2352,8 +2353,10 @@ async function readEndHead(job, deps) {
 // no worktree) do we kill the window — killing the window first would leave a
 // dirty worktree behind with no window to recognise it as a job (the leak).
 //
+// A worktree whose HEAD no branch or tag holds is kept the same way: removing it would lose those commits.
+//
 // Returns { cleanedUp: true } when the window + worktree were removed, or
-// { cleanedUp: false, reason: "dirty" } when the dirty worktree kept both.
+// { cleanedUp: false, reason } when both were kept (the reason goes on the record; worktreeGc.mjs looks again later).
 // Pure-ish: all I/O is injected; exported for unit tests.
 // ---------------------------------------------------------------------------
 export async function cleanupTerminalJob(job, deps = {}) {
@@ -2371,11 +2374,11 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
   const { gitRemoveWorktree } = deps;
   if (job?.worktree && gitRemoveWorktree) {
     try {
-      const res = await gitRemoveWorktree({ path: job.worktree, force: false });
-      if (res && res.removed === false && res.reason === "dirty") {
+      const res = await gitRemoveWorktree({ path: job.worktree, force: false, keepUnreferenced: true });
+      if (res && res.removed === false) {
         // Keep both the worktree AND the window; the record stays so the
         // window remains recognisable as a job.
-        return { cleanedUp: false, reason: "dirty" };
+        return { cleanedUp: false, reason: res.reason };
       }
     } catch (e) {
       console.warn(`[delegate] cleanup gitRemoveWorktree failed for ${job?.id}:`, e?.message ?? e);
@@ -2408,11 +2411,11 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
 }
 
 /**
- * Worktree GC (tracker #69, worktreeGc.mjs): give back the worktree a finished job kept because it was dirty, once the job is long past.
+ * Worktree GC (tracker #69, worktreeGc.mjs): give back the worktree of a finished job that is not cleaned up yet (kept, or no cleanup outcome).
  * The decisions are the caller's (`isStale(records, job)`, `guard(job)` before the window is touched, `afterClose(job)` after it, `remove(job)`);
  * this holds the session's resource lock, so a resume or a delete of the same session can't run meanwhile, decides on the LIVE record, closes the
  * job's own window (never one a person opened: the owner stamp decides) and marks the record cleaned up so retention can prune it.
- * `guard` / `afterClose` answer null to go on, or the reason not to. The branch is never touched.
+ * `guard` / `afterClose` answer null to go on, or the reason not to; that reason (or "remove-failed") goes on the record. The branch is never touched.
  * @returns {Promise<{reclaimed: boolean, reason?: string}>}
  */
 export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afterClose, remove } = {}) {
@@ -2421,18 +2424,28 @@ export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afte
   return withSessionResources(peek.childSessionID, async () => {
     const jobs = (await peekJobs(deps)) ?? [];
     let job = jobs.find((j) => j.id === id);
-    if (!job || job.childSessionID !== peek.childSessionID || job.cleanedUp !== false || !isStale(jobs, job)) return { reclaimed: false, reason: "changed" };
-    const blocked = await guard(job);
-    if (blocked) return { reclaimed: false, reason: blocked };
-    if (typeof deps.listProjects === "function") {
-      const stamped = findStampedWindow(await deps.listProjects(), job.childSessionID);
-      if (stamped) job = { ...job, tmuxSession: stamped.tmuxSession, windowIndex: stamped.windowIndex };
+    if (!job || job.childSessionID !== peek.childSessionID || job.cleanedUp === true || !isStale(jobs, job)) return { reclaimed: false, reason: "changed" };
+    const note = (reason) => patchJob(id, { cleanupReason: reason }, deps, { onlyIf: (j) => j.cleanedUp !== true && j.cleanupReason !== reason });
+    const keep = async (reason) => {
+      await note(reason);
+      return { reclaimed: false, reason };
+    };
+    try {
+      const blocked = await guard(job);
+      if (blocked) return await keep(blocked);
+      if (typeof deps.listProjects === "function") {
+        const stamped = findStampedWindow(await deps.listProjects(), job.childSessionID);
+        if (stamped) job = { ...job, tmuxSession: stamped.tmuxSession, windowIndex: stamped.windowIndex };
+      }
+      await closeJobWindowLocked(job, deps);
+      const held = await afterClose(job);
+      if (held) return await keep(held);
+      await remove(job);
+    } catch (e) {
+      await note("remove-failed");
+      throw e;
     }
-    await closeJobWindowLocked(job, deps);
-    const held = await afterClose(job);
-    if (held) return { reclaimed: false, reason: held };
-    await remove(job);
-    await patchJob(id, { cleanedUp: true, cleanupReason: "stale-reclaimed" }, deps, { onlyIf: (j) => j.cleanedUp === false });
+    await patchJob(id, { cleanedUp: true, cleanupReason: "stale-reclaimed" }, deps, { onlyIf: (j) => j.cleanedUp !== true });
     return { reclaimed: true };
   });
 }
@@ -4502,13 +4515,13 @@ async function finishV2CleanupLocked(job, deps) {
     await patchJob(job.id, { cleanedUp: true }, deps);
     return;
   }
-  let cleanedUp = false;
+  let outcome = { cleanedUp: false, reason: "cleanup-failed" };
   try {
-    cleanedUp = !!(await cleanupTerminalJobLocked(job, deps)).cleanedUp;
+    outcome = await cleanupTerminalJobLocked(job, deps);
   } catch (e) {
     console.warn(`[delegate] cleanup failed for ${job.id}:`, e?.message ?? e);
   }
-  await patchJob(job.id, { cleanedUp }, deps);
+  await patchJob(job.id, outcome.cleanedUp ? { cleanedUp: true } : { cleanedUp: false, cleanupReason: outcome.reason }, deps);
 }
 
 // ---- N7: the one result posted to the parent ------------------------------
@@ -5312,7 +5325,7 @@ async function settleUnadmitted(job, deps) {
  * Boot and every settle pass: make the worktree locks match the registry (see "The lock a running job's worktree carries").
  *   - a running (launched) job's worktree that is on disk and not locked gets Manta's lock (a lock that failed to be taken, a record from before locks);
  *   - a RUNNING job's worktree that is gone from disk (something removed it behind the run's back) is put back from the job's branch,
- *     locked, and the job says so (`restoreRemovedWorktree`);
+ *     locked, and the job says so (`restoreRemovedWorktree`); one whose disk may only be unmounted is left alone (`restoreWorktree`);
  *   - a worktree that carries Manta's lock but belongs to no running job (a crash between the end and the unlock) is unlocked.
  * One `git worktree list` per repository. Never throws: one repository's trouble is logged and the pass goes on.
  */
@@ -5368,6 +5381,7 @@ export async function reconcileWorktreeLocks(deps = {}) {
  * from the job's branch (locked, so the next cleanup meets the lock), and say so where the job is read: a milestone on the job (it is in the job's
  * progress and in its result) and one log line naming the path and the job. Only what was committed on the branch comes back: changes that
  * were not committed went with the directory, and the milestone says so. If the branch cannot be put back the failure is recorded once on the job.
+ * A worktree whose disk may not be mounted is noted once and looked at again every pass.
  */
 async function restoreRemovedWorktree(job, deps) {
   if (job.worktreeRestoreFailed) return; // already told; the record says why
@@ -5377,10 +5391,21 @@ async function restoreRemovedWorktree(job, deps) {
     if (!live || live.status !== "running" || live.worktreeRestoreFailed || !live.worktree || (await pathExistsVia(deps, live.worktree))) return;
     const at = (deps.now ?? (() => Date.now()))();
     const restored = await restoreWorktree(live, deps);
+    if (restored.unmounted) {
+      // not a failed restore: the folder is back as soon as the disk is, so nothing is recorded that would stop a later pass
+      if (live.worktreeUnavailableNotedAt) return;
+      console.warn(`[delegate] running job ${live.id}: ${restored.error}`);
+      const note = `Worktree not recreated, its disk may not be mounted: ${live.worktree}`;
+      const noted = await patchJob(live.id, (j) => ({ worktreeUnavailableNotedAt: at, jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }), deps, { onlyIf: (j) => j.status === "running" });
+      if (noted) deps.jobViews?.notify(noted.id);
+      return;
+    }
     if (!restored.ok) {
-      const why = restored.error ?? "its branch or repository is not available";
-      console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed and could not be restored: ${why}`);
-      const note = `Worktree ${live.worktree} was removed mid-run and could not be put back: ${why}`;
+      const why = restored.error;
+      console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} is missing and could not be restored: ${why}`);
+      // a milestone is cut at 160 characters: no path, and git's `fatal:` line ahead of its progress output, so the reason survives
+      const fatal = why.indexOf("fatal: ");
+      const note = `Worktree is missing and could not be put back: ${fatal < 0 ? why : why.slice(fatal)}`;
       await patchJob(live.id, (j) => ({ worktreeRestoreFailed: why, jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }), deps, { onlyIf: (j) => j.status === "running" });
       return;
     }
@@ -5604,14 +5629,40 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
 // session is never deleted. Everything from the record write through its window step (and any
 // undo) runs inside `sessionResources(childSessionID)`.
 
+// A missing worktree folder that git still has registered may only be on a disk that is not mounted: its parent folder is gone too, or it sits
+// directly in MANTA_WORKTREE_ROOT, which can be there without its volume (the empty mount point). The same rule as the retention sweep's
+// (worktreeGc.mjs). Recreating it there would run on without its uncommitted work and hide the real folder.
+async function volumeInDoubt(worktree, deps) {
+  const parent = dirname(worktree);
+  if (!(await pathExistsVia(deps, parent))) return true;
+  let root;
+  try {
+    root = worktreeRootFromEnv(deps.env ?? process.env);
+  } catch {
+    return false; // a refused value: no worktree was ever made under it
+  }
+  return !!root && canonicalPath(parent) === canonicalPath(root);
+}
+
 // A `git worktree add` for a worktree a finished run's cleanup removed, or one removed behind a running job's back (its branch
 // survives). It is for a run that starts or is in progress, so the worktree comes back LOCKED. A removed directory keeps its locked
 // registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and that one registration removed
 // first. Never `git worktree prune` here: it forgets every worktree whose folder is missing, including ones on a volume that is not mounted.
+// `unmounted: true` when the folder may still exist on a disk that is not mounted: nothing is touched.
+// A failure always carries why (`restoreFailure`): callers report that, and say the branch is gone only on `branchGone`.
 async function restoreWorktree(job, deps) {
   const dir = job.parentDirectory;
-  if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false };
+  if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false, error: "its branch or repository is not available" };
   try {
+    const listed = parseWorktrees((await deps.gitRun(["-C", dir, "worktree", "list", "--porcelain"]))?.stdout ?? "");
+    const target = canonicalPath(job.worktree);
+    if (listed.some((w) => canonicalPath(w.path) === target) && (await volumeInDoubt(job.worktree, deps))) {
+      return {
+        ok: false,
+        unmounted: true,
+        error: `the worktree ${job.worktree} is missing and its disk may not be mounted, so it was not recreated. Mount the disk and try again. If the folder was deleted for good, run: git -C ${dir} worktree remove --force --force ${job.worktree}`,
+      };
+    }
     try {
       await unlockMantaWorktree(gitFor(deps), dir, job.worktree);
     } catch (e) {
@@ -5625,8 +5676,26 @@ async function restoreWorktree(job, deps) {
     await deps.gitRun(["-C", dir, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), job.worktree, job.branch]);
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: String(e?.message ?? e) };
+    return restoreFailure(job, e, deps);
   }
+}
+
+// Why the add failed. `branchGone` only when git no longer lists the branch; a branch another existing folder has checked out is said by
+// that folder (git's own message may not name it); anything else is git's own reason. A registered folder that can't be reached is not
+// "another folder": behind a symlink it may be this very worktree under its resolved path.
+async function restoreFailure(job, addError, deps) {
+  const failure = { ok: false, error: String(addError?.message ?? addError) };
+  const git = async (args) => (await deps.gitRun(["-C", job.parentDirectory, ...args]))?.stdout ?? "";
+  const ref = `refs/heads/${job.branch}`;
+  try {
+    if (!(await git(["for-each-ref", "--format=%(refname)", ref])).split("\n").includes(ref)) return { ...failure, branchGone: true };
+    const target = canonicalPath(job.worktree);
+    const other = parseWorktrees(await git(["worktree", "list", "--porcelain"])).find((w) => w.branch === job.branch && canonicalPath(w.path) !== target);
+    if (other && (await pathExistsVia(deps, other.path))) return { ...failure, error: `branch ${job.branch} is checked out in ${other.path}` };
+  } catch (e) {
+    console.warn(`[delegate] looking into why the worktree of ${job.id} couldn't be put back failed (its own error is reported):`, e?.message ?? e);
+  }
+  return failure;
 }
 
 // Undo a continuation that was refused before anything ran: the new record goes, the old one is
@@ -5989,7 +6058,10 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
         const restored = await restoreWorktree(job, deps);
         if (!restored.ok) {
           await rollbackContinuation(job, deps, undo);
-          return { ok: false, status: 409, error: `that job's branch ${job.branch} no longer exists` };
+          let error = restored.error; // an unmounted disk: the message is complete as it is
+          if (restored.branchGone) error = `that job's branch ${job.branch} no longer exists`;
+          else if (!restored.unmounted) error = `couldn't put that job's worktree back: ${restored.error}`;
+          return { ok: false, status: 409, error };
         }
         undo.worktreeRestored = true;
       } else {
@@ -6162,7 +6234,10 @@ async function recoverContinuation(job, deps) {
       if (live.worktree && !(await pathExistsVia(deps, live.worktree))) {
         const restored = await restoreWorktree(live, deps);
         if (!restored.ok) {
-          await finishV2Job(live, "failed", `its branch ${live.branch} no longer exists`, deps, held);
+          let error = restored.error;
+          if (restored.branchGone) error = `its branch ${live.branch} no longer exists`;
+          else if (!restored.unmounted) error = `couldn't put its worktree back: ${restored.error}`;
+          await finishV2Job(live, "failed", error, deps, held);
           return;
         }
       } else {
