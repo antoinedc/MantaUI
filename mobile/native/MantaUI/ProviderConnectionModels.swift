@@ -394,12 +394,13 @@ struct AccountsSectionPlan: Equatable, Sendable {
     var isEmpty: Bool { subscriptions.isEmpty && endpoints.isEmpty }
 
     /// Every id a caller already passes → the canonical (opencode) id:
-    /// `claude`→`anthropic`, `codex`→`openai`, WS02's `kimi`→`kimi-for-coding`;
+    /// `claude`→`anthropic`, `codex`→`openai`, WS02's `kimi`→`kimi-code-plan-cn` (the kimi.com plan;
+    /// opencode 2.0.30 has no single Kimi provider, and the kimi.ai one is focused by its own id);
     /// anything else is kept. Empty / nil → nil.
     static func normalizeFocus(_ raw: String?) -> String? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if let mapped = SeatProviderMap.statusId(forSeatProvider: raw) { return mapped }
-        if raw == "kimi" { return "kimi-for-coding" }
+        if raw == "kimi" { return "kimi-code-plan-cn" }
         return raw
     }
 

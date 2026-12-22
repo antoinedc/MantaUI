@@ -659,7 +659,9 @@ test("opencode:provider-auth status reports connected from the AUTH STORE, not /
   const byId = Object.fromEntries(result.providers.map((p) => [p.id, p.connected]));
   assert.equal(byId.anthropic, true);
   assert.equal(byId.openai, false);
-  assert.equal(byId["kimi-for-coding"], false);
+  assert.equal(byId["kimi-code-plan-cn"], false);
+  assert.equal(byId["kimi-code-plan-global"], false);
+  assert.equal(byId["kimi-for-coding"], undefined, "the retired Kimi id is not a row any more");
 });
 
 test("opencode:provider-auth status rejects with the upstream error (no try/catch in handler)", async () => {
@@ -1621,9 +1623,11 @@ test("opencode:provider-auth start does NOT fire the detached callback for claud
   deps.oc.listProviderAuthMethods = async () => ({
     ok: true,
     methods: {
-      // anthropic (claude-login via empty URL) and kimi (no methods → api-key)
+      // anthropic (claude-login via empty URL) and kimi (the API-key method
+      // opencode 2.0.30 reports for both regions → api-key)
       anthropic: [{ type: "oauth", label: "Switch Claude Code account" }],
-      "kimi-for-coding": [],
+      "kimi-code-plan-cn": [{ type: "api", label: "API key" }],
+      "kimi-code-plan-global": [{ type: "api", label: "API key" }],
     },
   });
   deps.oc.startProviderOauth = async () => ({ ok: true, url: "", method: "auto" });
@@ -1635,7 +1639,10 @@ test("opencode:provider-auth start does NOT fire the detached callback for claud
   await handlers["opencode:provider-auth"]({ action: "start", id: "anthropic" });
   assert.equal(called, 0, "claude-login must NOT fire the callback");
 
-  await handlers["opencode:provider-auth"]({ action: "start", id: "kimi-for-coding" });
+  for (const id of ["kimi-code-plan-cn", "kimi-code-plan-global"]) {
+    const r = await handlers["opencode:provider-auth"]({ action: "start", id });
+    assert.equal(r.shape, "api-key", `${id} connects with a pasted key`);
+  }
   assert.equal(called, 0, "api-key (kimi) must NOT fire the callback");
 });
 

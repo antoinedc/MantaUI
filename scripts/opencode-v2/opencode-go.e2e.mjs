@@ -298,7 +298,7 @@ try {
   // ---- status / connect ----
   const status0 = (await auth({ action: "status" })).providers;
   const row0 = status0.find((p) => p.id === "opencode-go");
-  check("AC1: the registry row is 4th, after Kimi, with the Go plan and console link", status0.map((p) => p.id).join() === "anthropic,openai,kimi-for-coding,opencode-go" && row0?.label === "OpenCode Go" && row0.plan === "Go / Go Plus / Go Teams" && row0.console === "https://opencode.ai/console", JSON.stringify(status0.map((p) => p.id)));
+  check("AC1: the registry row is last, after both Kimi regions, with the Go plan and console link", status0.map((p) => p.id).join() === "anthropic,openai,kimi-code-plan-cn,kimi-code-plan-global,opencode-go" && row0?.label === "OpenCode Go" && row0.plan === "Go / Go Plus / Go Teams" && row0.console === "https://opencode.ai/console", JSON.stringify(status0.map((p) => p.id)));
   check("not connected before a key is stored", row0?.connected === false);
 
   const keyResult = await auth({ action: "key", id: "opencode-go", key: FAKE_KEY });

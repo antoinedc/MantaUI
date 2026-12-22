@@ -13,6 +13,18 @@ import {
   OAUTH_CALLBACK_LIMIT_MS,
 } from "./subscriptionProviders.mjs";
 
+// The Kimi For Coding integrations opencode 2.0.30 lists (GET /api/integration,
+// read from a fresh 2.0.30 server; `kimi-for-coding` answers 404
+// IntegrationNotFoundError there). kimi.com is the "cn" plan, kimi.ai the global one.
+const KIMI_CN = "kimi-code-plan-cn";
+const KIMI_GLOBAL = "kimi-code-plan-global";
+// Their methods exactly as 2.0.30 reports them, after opencode.mjs's toAuthMethod
+// maps `key` → `api`.
+const KIMI_METHODS = [
+  { type: "api", label: "API key" },
+  { type: "env", names: ["KIMI_API_KEY"], label: "env" },
+];
+
 // Live snapshot of GET /provider/auth on the dev box, copied verbatim from
 // BET-308 ("The finding this epic is built on"). Used by the headless-vs-
 // browser and index-integrity tests — exact array, not a paraphrase, so
@@ -39,11 +51,15 @@ const PROMPTS_METHODS = [
 // ---------------------------------------------------------------------------
 
 describe("SUBSCRIPTION_PROVIDERS", () => {
-  it("declares exactly the four providers the registry allows (no more, no less), OpenCode Go after Kimi", () => {
+  it("declares exactly the providers the registry allows: Claude, Codex, the two Kimi For Coding regions, then OpenCode Go", () => {
     assert.deepEqual(
       SUBSCRIPTION_PROVIDERS.map((p) => p.id),
-      ["anthropic", "openai", "kimi-for-coding", "opencode-go"],
+      ["anthropic", "openai", KIMI_CN, KIMI_GLOBAL, "opencode-go"],
     );
+  });
+
+  it("never offers the retired Kimi id: opencode 2.0.30's catalogue answers 'Integration not found' for it", () => {
+    assert.equal(findSubscriptionProvider("kimi-for-coding"), null);
   });
 
   it("openai prefers ONLY the device-code flow (no generic 'chatgpt' rule that could pick a localhost redirect)", () => {
@@ -55,9 +71,18 @@ describe("SUBSCRIPTION_PROVIDERS", () => {
     ]);
   });
 
-  it("kimi has an empty prefer array — generic API-key path is the only route", () => {
-    const kimi = findSubscriptionProvider("kimi-for-coding");
-    assert.deepEqual(kimi.prefer, []);
+  it("both kimi regions have an empty prefer array — generic API-key path is the only route", () => {
+    for (const id of [KIMI_CN, KIMI_GLOBAL]) assert.deepEqual(findSubscriptionProvider(id).prefer, []);
+  });
+});
+
+describe("Kimi regions on the pinned opencode (2.0.30)", () => {
+  it("both regions resolve to the API-key method and the api-key connect shape", () => {
+    for (const id of [KIMI_CN, KIMI_GLOBAL]) {
+      const r = resolveAuthMethod(findSubscriptionProvider(id), KIMI_METHODS);
+      assert.equal(r.index, 0);
+      assert.equal(describeConnectShape(r, null, id), "api-key");
+    }
   });
 });
 
@@ -189,7 +214,7 @@ describe("resolveAuthMethod", () => {
 
   it("treats an undefined prefer array as no rules (kimi-style) and falls back to api", () => {
     const entry = {
-      id: "kimi-for-coding",
+      id: KIMI_CN,
       prefer: [],
       detect: [],
     };
@@ -244,7 +269,7 @@ describe("describeConnectShape", () => {
     // Same empty-url response, but a different provider id — fall through to
     // the regular oauth shape, NOT the Claude-specific path.
     assert.equal(describeConnectShape(r, { ok: true, url: "", method: "auto" }, "openai"), "oauth-auto");
-    assert.equal(describeConnectShape(r, { ok: true, url: "", method: "auto" }, "kimi-for-coding"), "oauth-auto");
+    assert.equal(describeConnectShape(r, { ok: true, url: "", method: "auto" }, KIMI_CN), "oauth-auto");
   });
 
   it("does NOT return 'claude-login' when id is anthropic but the method is 'api' (BET-354)", () => {
@@ -269,7 +294,7 @@ describe("subscriptionStatuses", () => {
     const rows = subscriptionStatuses([]);
     assert.deepEqual(
       rows.map((r) => r.id),
-      ["anthropic", "openai", "kimi-for-coding", "opencode-go"],
+      ["anthropic", "openai", KIMI_CN, KIMI_GLOBAL, "opencode-go"],
     );
   });
 
@@ -283,10 +308,11 @@ describe("subscriptionStatuses", () => {
   });
 
   it("marks exactly the connected providers and leaves the others false", () => {
-    const rows = subscriptionStatuses(["anthropic", "kimi-for-coding"]);
+    const rows = subscriptionStatuses(["anthropic", KIMI_GLOBAL]);
     assert.equal(rows.find((r) => r.id === "anthropic").connected, true);
     assert.equal(rows.find((r) => r.id === "openai").connected, false);
-    assert.equal(rows.find((r) => r.id === "kimi-for-coding").connected, true);
+    assert.equal(rows.find((r) => r.id === KIMI_CN).connected, false);
+    assert.equal(rows.find((r) => r.id === KIMI_GLOBAL).connected, true);
   });
 
   it("tolerates a non-array connected (defensive — return all-disconnected)", () => {
@@ -297,7 +323,7 @@ describe("subscriptionStatuses", () => {
   });
 
   it("carries the human-facing fields the connect card needs", () => {
-    const [anthropic, openai, kimi] = subscriptionStatuses([]);
+    const [anthropic, openai, kimiCn, kimiGlobal] = subscriptionStatuses([]);
     assert.equal(anthropic.label, "Claude");
     assert.equal(anthropic.plan, "Claude Pro / Max");
     assert.equal(anthropic.console, null);
@@ -306,13 +332,18 @@ describe("subscriptionStatuses", () => {
     assert.equal(openai.label, "Codex");
     assert.equal(openai.plan, "ChatGPT Plus / Pro");
 
-    assert.equal(kimi.label, "Kimi");
-    assert.equal(kimi.plan, "Kimi For Coding");
-    assert.equal(kimi.console, "https://www.kimi.com/code/console");
+    // The two regions are separate memberships with separate keys; the labels
+    // carry the site so the user picks the one their key came from.
+    assert.equal(kimiCn.label, "Kimi (kimi.com)");
+    assert.equal(kimiCn.plan, "Kimi For Coding");
+    assert.equal(kimiCn.console, "https://www.kimi.com/code/console");
+    assert.equal(kimiGlobal.label, "Kimi (kimi.ai)");
+    assert.equal(kimiGlobal.plan, "Kimi For Coding");
+    assert.equal(kimiGlobal.console, "https://www.kimi.ai/code/console");
   });
 
   it("omitting the second argument leaves every row managedExternally false", () => {
-    const rows = subscriptionStatuses(["anthropic", "openai", "kimi-for-coding"]);
+    const rows = subscriptionStatuses(["anthropic", "openai", KIMI_CN, KIMI_GLOBAL]);
     // Not externally managed → the renderer must not treat the row specially,
     // even though the anthropic entry still carries its registry managedBy.
     assert.equal(rows.every((r) => r.managedExternally === false), true);

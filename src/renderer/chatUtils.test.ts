@@ -2764,7 +2764,7 @@ describe("selectUsageSnapshot", () => {
 
   it("returns null when no snapshot covers the providerID", () => {
     const anthropic = usageSnapshot({ providerIDs: ["anthropic"] });
-    expect(selectUsageSnapshot([anthropic], "kimi-for-coding")).toBeNull();
+    expect(selectUsageSnapshot([anthropic], "kimi-code-plan-cn")).toBeNull();
   });
 
   it("returns null for an empty snapshot array", () => {
@@ -4376,10 +4376,11 @@ describe("detectTypeaheadTrigger", () => {
 });
 
 describe("isKeyOnlyAuthProvider", () => {
-  it("is true for the API-key providers (Kimi, OpenCode Go) and false for the seat providers and anything else", () => {
-    expect(isKeyOnlyAuthProvider("kimi-for-coding")).toBe(true);
+  it("is true for the API-key providers (both Kimi For Coding regions, OpenCode Go) and false for the seat providers, the retired Kimi id and anything else", () => {
+    expect(isKeyOnlyAuthProvider("kimi-code-plan-cn")).toBe(true);
+    expect(isKeyOnlyAuthProvider("kimi-code-plan-global")).toBe(true);
     expect(isKeyOnlyAuthProvider("opencode-go")).toBe(true);
-    for (const v of ["anthropic", "openai", "opencode", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
+    for (const v of ["kimi-for-coding", "anthropic", "openai", "opencode", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
   });
 });
 
@@ -4389,7 +4390,7 @@ describe("authProviderSeatId", () => {
     expect(authProviderSeatId("openai")).toBe("codex");
   });
   it("has no seat panel for Kimi or anything else", () => {
-    for (const v of ["kimi-for-coding", "opencode-go", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
+    for (const v of ["kimi-code-plan-cn", "kimi-code-plan-global", "opencode-go", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
   });
 });
 
