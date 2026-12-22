@@ -6322,11 +6322,17 @@ test("B2 the folder stays while the task's result is still being delivered, and 
   assert.equal(w.job(id).cleanedUp, true);
 });
 
+// a task whose unsaved work was committed since, with a window a person opened on its session
+const keptWithPersonsWindow = async () => {
+  const t = await keptDirty();
+  t.w.fail.dirty = false;
+  t.w.windows.push({ index: 40, opencodeSessionId: t.w.job(t.id).childSessionID });
+  t.w.deps.getWindowOption = async (_s, i) => (i === 40 ? "user" : "job");
+  return t;
+};
+
 test("B2 a kept task a person opened a window on keeps its folder for the hourly cleanup", async () => {
-  const { w, id } = await keptDirty();
-  w.fail.dirty = false;
-  w.windows.push({ index: 40, opencodeSessionId: w.job(id).childSessionID });
-  w.deps.getWindowOption = async (_s, i) => (i === 40 ? "user" : "job");
+  const { w, id } = await keptWithPersonsWindow();
   at(w, 6);
   await reconcileV2Jobs(w.deps);
   assert.deepEqual(w.calls.rmWorktree, []);
@@ -6475,10 +6481,7 @@ test("B2 a leftover folder that is no checkout any more keeps its record as it i
 });
 
 test("B2 a kept task with a person's window is not put to git again at every pass", async () => {
-  const { w, id } = await keptDirty();
-  w.fail.dirty = false;
-  w.windows.push({ index: 40, opencodeSessionId: w.job(id).childSessionID });
-  w.deps.getWindowOption = async (_s, i) => (i === 40 ? "user" : "job");
+  const { w } = await keptWithPersonsWindow();
   const run = w.deps.gitRun;
   let asked = 0;
   w.deps.gitRun = async (args) => {
