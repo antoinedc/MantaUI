@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { installShutdownFlush } from "./shutdownFlush.mjs";
+import { spawn } from "node:child_process";
+import { endProcess, installShutdownFlush } from "./shutdownFlush.mjs";
 
 function fakeProc() {
   const handlers = new Map();
@@ -8,7 +9,7 @@ function fakeProc() {
 }
 const settle = () => new Promise((r) => setImmediate(r));
 
-test("SIGTERM flushes, then exits 143; SIGINT exits 130 — it exits itself instead of re-raising the signal", async () => {
+test("SIGTERM flushes, then exits 143; SIGINT exits 130 — it ends the process itself instead of re-raising the signal", async () => {
   for (const [signal, code] of [["SIGTERM", 143], ["SIGINT", 130]]) {
     const proc = fakeProc();
     const exits = [];
@@ -109,4 +110,78 @@ test("the flush cap starts after the drain, so a long drain does not eat the flu
   finishDrain();
   await settle();
   assert.deepEqual(timers.map(([, ms]) => ms), [3_000]);
+});
+
+function endFake({ kill } = {}) {
+  const calls = [];
+  const proc = {
+    pid: 4242,
+    emit: (...a) => calls.push(["emit", ...a]),
+    kill: (...a) => { calls.push(["kill", ...a]); kill?.(); },
+    exit: (c) => calls.push(["exit", c]),
+  };
+  return { proc, calls };
+}
+
+test("ending the process runs the 'exit' listeners, then SIGKILLs itself; process.exit is only for a kill that did not end it", () => {
+  const { proc, calls } = endFake();
+  endProcess(143, { proc });
+  // exit comes after kill here only because a fake kill does not end anything (a real pid 1 ignores its own signal too)
+  assert.deepEqual(calls, [["emit", "exit", 143], ["kill", 4242, "SIGKILL"], ["exit", 143]]);
+});
+
+test("an 'exit' listener or a kill that throws is reported and the process still ends", () => {
+  const warnings = [];
+  const realWarn = console.warn;
+  console.warn = (...a) => warnings.push(a.join(" "));
+  try {
+    const a = endFake();
+    a.proc.emit = () => { throw new Error("bad listener"); };
+    endProcess(130, { proc: a.proc });
+    assert.deepEqual(a.calls, [["kill", 4242, "SIGKILL"], ["exit", 130]]);
+    const b = endFake({ kill: () => { throw new Error("EPERM"); } });
+    endProcess(143, { proc: b.proc });
+    assert.deepEqual(b.calls.at(-1), ["exit", 143]);
+  } finally {
+    console.warn = realWarn;
+  }
+  assert.match(warnings.join("\n"), /bad listener/);
+  assert.match(warnings.join("\n"), /EPERM/);
+});
+
+// The recipe of nodejs/node's test-process-exit-background-gc.js (nodejs/node#66171): a threadpool job keeps the main thread out
+// of JS while --stress-concurrent-allocation parks a V8 worker waiting for a GC. On Node 24, process.exit() then hangs for good.
+const HANGING_EXIT = `
+import { pbkdf2, pbkdf2Sync } from "node:crypto";
+import { installShutdownFlush } from ${JSON.stringify(new URL("./shutdownFlush.mjs", import.meta.url).href)};
+installShutdownFlush({ flush: async () => console.log("flushed") });
+process.once("exit", (code) => console.log("exit listener " + code));
+const keep = [];
+for (let i = 0; i < 1e5; i++) keep.push({ i });
+const start = process.hrtime.bigint();
+pbkdf2Sync("top secret", "0123456789abcdef", 2e5, 64, "sha512");
+const iterations = Math.ceil(1e9 / (Number(process.hrtime.bigint() - start) / 2e5));
+setTimeout(() => {
+  pbkdf2("top secret", "0123456789abcdef", iterations, 64, "sha512", () => {});
+  for (let i = 0; i < 40; i++) new Array(1e5).fill(i);
+  process.emit("SIGTERM");
+}, 300);
+`;
+
+test("e2e: a stop ends the process even in the state where process.exit() deadlocks, after the flush and the 'exit' listeners", async () => {
+  const child = spawn(process.execPath, ["--stress-concurrent-allocation", "--input-type=module", "-e", HANGING_EXIT], { stdio: ["ignore", "pipe", "inherit"] });
+  let out = "";
+  child.stdout.on("data", (c) => (out += c));
+  let timer;
+  try {
+    const { code, signal } = await Promise.race([
+      new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal }))),
+      new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`the process did not exit; output: ${out}`)), 30_000))),
+    ]);
+    assert.deepEqual({ code, signal }, { code: null, signal: "SIGKILL" });
+    assert.match(out, /flushed\nexit listener 143\n/);
+  } finally {
+    clearTimeout(timer);
+    child.kill("SIGKILL");
+  }
 });
