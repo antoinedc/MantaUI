@@ -15,6 +15,7 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
 | 2026-12-21 | #188 killed command reported ended before it exits (F2/R3-1) | process starts from a 1–2 GB server | specced | `2026-12-21-fix-design-spawn-helper-killed-command-end.md`; base probes `evidence/b2/item-188/` (lock never removed through the helper, MEASURED) | lead launches @dev brief; on return @tech-lead owner review |
 | 2026-12-22 | Projects can't be opened for minutes after a restart | user reads queued behind background scans | specced | `2026-12-22-fix-design-db-read-lane.md`; probes `evidence/db-read-lane/` (P1, P2 red on 67e716102) | lead launches the @dev brief; on return @tech-lead owner review |
 | 2026-12-22 | Freezes ≥2 s (37.6/h) and slow screens, #270, #271 | finished work redone on every event; reads waiting on the wrong start-up signal | specced | `2026-12-22-fix-design-freezes-and-slow-screens.md`; evidence `evidence/freezes-2026-12-22/` (worst event 2.7 s → 0.07 s MEASURED on a prototype) | lead launches @dev B1, then B2 and B3; each branch back to @tech-lead for owner review |
+| 2026-12-22 | OpenCode CPU, memory and step delay grow through the day | finished folders stay loaded | specced | `2026-12-22-tech-review-opencode-performance.md` briefs 1 (unload idle folders) and 2 (upgrade to 2.6.7); bench `2026-12-22-engine-bench/` | lead launches brief 1; on return @tech-lead owner review; brief 2 after brief 1's live check |
 
 ## Cause groups
 - **Process starts from a 1–2 GB server** (fork copies page tables on the main thread; 56% of sampled freeze time): spawn helper — general (every
@@ -35,3 +36,5 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
 - **Finished work redone on every event or minute** (4 items: tracking list 57% of freeze time, launch records 6%, usage summary 15%, model matching 8%): B1 and B2, general (cost no longer grows with history).
   Review rule: a loop over history that calls a full view read must build that view once, and a store read must ask for what it uses.
 - **Reads waiting on the wrong start-up signal** (#271): Home waits for the knowledge warm-up instead of the project list. B3 covers every registry-only read in `index.mjs`, not Home alone.
+- **Finished folders stay loaded** (opencode keeps a folder 60 min; on 2.0.30 every event visits every loaded folder; MEASURED 0 → 110 idle folders = 0.27 → 0.88 core for the same 10 sessions). Brief 1 is general: it unloads by
+  use, whatever loaded the folder. Earlier view corrected: the cost per folder is mostly CPU per event, not only memory per load, and our request volume is under 1% of a core.
