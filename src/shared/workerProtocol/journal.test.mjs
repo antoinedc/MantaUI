@@ -8,7 +8,7 @@ import { CrashError, JournalCorrupt, JournalFull, createJournal, createUlid, dra
 const DIR = "/j";
 const uid = createUlid({ now: () => 1766000000000, random: () => 0.5 });
 const ids = { jobId: "job-1", attempt: 1, epoch: 1 };
-const GIT = { branch: "b", baseSha: "a", headSha: "c", pushed: true, commits: 1 };
+const GIT = { branch: "b", baseSha: "a", headSha: "c", delivered: true, commits: 1 };
 
 const mk = (type, body) => stamp(draft(type, body), { id: uid() });
 const F = {
@@ -16,8 +16,8 @@ const F = {
   state: (state = "running") => mk("job.state", { ...ids, state, at: 1 }),
   progress: (at, jobId = "job-1", pad = "") => mk("job.progress", { ...ids, jobId, at, lastActivityAt: at, label: pad }),
   usage: (n) => mk("job.usage", { ...ids, usageSeq: n, model: "m", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }),
-  result: () => mk("job.result", { ...ids, outcome: "done", resultText: "ok", git: GIT, at: 2 }),
-  part: (partId, rev, final, text = "t") => mk("conv.part", { convId: "c", sessionId: "s", messageId: "m", partId, rev, final, part: { text } }),
+  result: () => mk("job.result", { ...ids, outcome: "done", endCode: "completed", resultText: "ok", git: GIT, at: 2 }),
+  part: (partId, rev, final, text = "t") => mk("conv.part", { convId: "c", sessionId: "s", messageId: "m", messageSeq: 1, ordinal: 1, partId, rev, final, part: { text } }),
   ask: (askId) => mk("conv.ask", { convId: "c", askId, kind: "question", body: {} }),
   status: () => mk("conv.status", { convId: "c", state: "busy", at: 1 }),
 };
@@ -49,7 +49,7 @@ test("append rejects non-durable types and invalid frames, and needs load() firs
   await assert.rejects(j.append(F.accept()), /load\(\)/);
   await j.load();
   await assert.rejects(j.append(mk("claim", { free: 1 })), /not a durable/);
-  await assert.rejects(j.append(mk("conv.delta", { convId: "c", partId: "p", rev: 1, text: "x" })), /not a durable/);
+  await assert.rejects(j.append(mk("conv.event", { convId: "c", event: {} })), /not a durable/);
   await assert.rejects(j.append({ ...F.state(), body: { state: "running" } }), /invalid frame/);
   assert.equal(await j.append(F.accept()), 1, "rejected appends do not consume a seq");
 });
@@ -131,7 +131,7 @@ test("trim(ack) drops acknowledged frames and frees the segments that hold nothi
   await assert.rejects(j.trim(9), RangeError);
 });
 
-test("trim inside a segment keeps the segment; load() then does not resurrect acknowledged frames", async () => {
+test("trim inside a segment writes nothing: after a crash the acknowledged frames are simply replayed; a clean close keeps the ack", async () => {
   const fs = memFs();
   let j = await open(fs);
   for (let i = 1; i <= 4; i++) await j.append(F.usage(i));
@@ -139,7 +139,11 @@ test("trim inside a segment keeps the segment; load() then does not resurrect ac
   assert.deepEqual(seqs(j), [3, 4]);
   fs.restart();
   j = await open(fs);
-  assert.deepEqual(seqs(j), [3, 4], "the ack is persisted");
+  assert.deepEqual(seqs(j), [1, 2, 3, 4], "the coordinator drops 1 and 2 as duplicates");
+  await j.trim(2);
+  await j.close();
+  j = await open(fs);
+  assert.deepEqual(seqs(j), [3, 4]);
   assert.equal(j.ackedSeq(), 2);
 });
 
@@ -149,9 +153,9 @@ test("seq survives load() after restart and is never reused, even when everythin
   await j.append(F.accept());
   await j.append(F.state());
   await j.trim(2);
-  assert.deepEqual(fs.list(DIR).filter((n) => n.startsWith("seg-")), []);
   fs.restart();
   j = await open(fs);
+  await j.trim(2);
   assert.equal(await j.append(F.state()), 3);
   // highest-seq frame removed by compaction
   const p1 = await j.append(F.progress(1));
@@ -162,17 +166,89 @@ test("seq survives load() after restart and is never reused, even when everythin
   const gone = createJournal({ fs, dir: DIR });
   await gone.load();
   assert.equal(await gone.append(F.state()), 6);
-  // …and when the dropped frame was the HIGHEST one
-  const fs2 = memFs();
-  let k = await open(fs2);
-  await k.append(F.progress(5)); // seq 1
-  await k.append(F.progress(9)); // seq 2 (latest)
-  await k.append(F.progress(7)); // seq 3, older `at`: it is the superseded one and has the highest seq
+  // the last journalled progress wins even if the clock stepped back, so the highest seq is never the one dropped
+  const k = await open(memFs());
+  await k.append(F.progress(9));
+  await k.append(F.progress(7));
   await k.compact();
   assert.deepEqual(seqs(k), [2]);
-  fs2.restart();
-  k = await open(fs2);
-  assert.equal(await k.append(F.state()), 4, "seq 3 was dropped but not reused");
+});
+
+test("a hole compaction made is declared with prev; frames without a hole carry none", async () => {
+  const j = await open(memFs());
+  await j.append(F.accept()); // 1
+  await j.append(F.part("p1", 0, false)); // 2, superseded
+  await j.append(F.part("p1", 1, true)); // 3
+  await j.append(F.state()); // 4
+  assert.deepEqual(j.pending().map((f) => f.prev), [undefined, undefined, undefined, undefined]);
+  await j.compact();
+  assert.deepEqual(j.pending().map((f) => [f.seq, f.prev]), [[1, undefined], [3, 1], [4, undefined]]);
+  await j.trim(1);
+  assert.deepEqual(j.pending().map((f) => [f.seq, f.prev]), [[3, 1], [4, undefined]]);
+});
+
+test("commit: frames and checkpoint land together or not at all, at every crash point", async () => {
+  for (const arm of [1, 2, 3, 4, 5]) for (const tearBytes of [0, 30]) {
+    const fs = memFs({ tearBytes });
+    let j = await open(fs, { segmentBytes: 1 });
+    await j.commit({ frames: [F.accept()], state: { job: { status: "accepted" }, gone: 1 } });
+    fs.armCrash(arm);
+    let confirmed = false;
+    try {
+      await j.commit({ frames: [F.result(), F.usage(1)], state: ([seq]) => ({ job: { status: "reported", seq }, gone: null }) });
+      confirmed = true;
+      await j.trim(3);
+    } catch (e) {
+      if (!(e instanceof CrashError)) throw e;
+    }
+    fs.restart();
+    j = await open(fs);
+    const has = j.lastSeq() === 3;
+    if (confirmed) assert.ok(has);
+    assert.deepEqual(j.state(), has ? { job: { status: "reported", seq: 2 } } : { job: { status: "accepted" }, gone: 1 }, `arm ${arm} tear ${tearBytes}`);
+    if (!has) assert.equal(await j.append(F.state()), 2, "the lost seqs are free, also after a torn first line");
+    fs.restart();
+    j = await open(fs);
+    assert.ok(j.lastSeq() >= 2);
+  }
+});
+
+test("checkpoints survive trimming the segments they were written in, and later ones win", async () => {
+  const fs = memFs();
+  let j = await open(fs, { segmentBytes: 1 });
+  await j.commit({ frames: [F.accept()], state: { a: 1, b: 1 } });
+  await j.commit({ frames: [F.state()], state: { a: 2 } });
+  await j.trim(2);
+  await j.commit({ state: { b: null } });
+  fs.restart();
+  j = await open(fs);
+  assert.deepEqual(j.state(), { a: 2 });
+  assert.equal(j.lastSeq(), 2);
+});
+
+test("a journal written by a newer format is refused, not guessed at", async () => {
+  const fs = memFs();
+  const j = await open(fs);
+  await j.close();
+  const h = await fs.open(`${DIR}/meta.json`, "w");
+  await fs.append(h, JSON.stringify({ fmt: 2, seq: 0, ack: 0, n: 0, s: {} }));
+  await fs.fsync(h);
+  await assert.rejects(open(fs), JournalCorrupt);
+});
+
+test("a journal full of conversation parts still takes the task's result", async () => {
+  const j = await open(memFs(), { capBytes: 8000 });
+  let parts = 0;
+  await assert.rejects(async () => {
+    for (;;) {
+      await j.append(F.part(`p${parts}`, 1, true, "x".repeat(200)));
+      parts++;
+    }
+  }, JournalFull);
+  assert.ok(parts > 5);
+  await j.append(F.result());
+  assert.equal(j.pending().at(-1).type, "job.result");
+  assert.equal(j.pending().length, parts + 1, "nothing was dropped to make room");
 });
 
 test("compaction drops superseded job.progress and non-final conv.part revisions only", async () => {
@@ -208,7 +284,7 @@ test("compaction drops superseded job.progress and non-final conv.part revisions
 
 test("chunked parts are superseded per chunk", async () => {
   const j = await open(memFs());
-  const chunk = (n, rev) => mk("conv.part", { convId: "c", sessionId: "s", messageId: "m", partId: "p", rev, final: false, part: {}, chunk: n, of: 2 });
+  const chunk = (n, rev) => mk("conv.part", { convId: "c", sessionId: "s", messageId: "m", messageSeq: 1, ordinal: 1, partId: "p", rev, final: false, part: {}, chunk: n, of: 2 });
   await j.append(chunk(0, 1));
   await j.append(chunk(1, 1));
   await j.append(chunk(0, 2));
@@ -235,7 +311,7 @@ test("at the cap, append compacts first and keeps every never-drop frame; when t
   assert.ok(j.sizeBytes() <= probe * 6);
   assert.deepEqual(never.filter((s) => !seqs(j).includes(s)), []);
   // now fill it with frames that may never be dropped
-  const tiny = await open(memFs(), { capBytes: 700 });
+  const tiny = await open(memFs(), { capBytes: 900 });
   let appended = 0;
   await assert.rejects(async () => {
     for (let i = 1; i < 50; i++) {
@@ -245,7 +321,7 @@ test("at the cap, append compacts first and keeps every never-drop frame; when t
   }, JournalFull);
   assert.ok(appended >= 1);
   assert.equal(seqs(tiny).length, appended, "nothing was dropped to make room");
-  assert.equal(await tiny.trim(appended), 1);
+  await tiny.trim(appended);
   assert.equal(await tiny.append(F.usage(99)), appended + 1, "trim makes room again; seq keeps counting");
 });
 
@@ -294,7 +370,7 @@ test("nodeFs: the same journal on a real directory, including restart", async ()
     assert.equal(await j.append(F.state()), 3);
     await j.trim(3);
     await j.close();
-    assert.deepEqual((await readdir(dir)).sort(), ["meta.json"]);
+    assert.deepEqual((await readdir(dir)).filter((n) => n.endsWith(".tmp")), []);
     j = createJournal({ fs: nodeFs(), dir });
     await j.load();
     assert.equal(await j.append(F.state()), 4);

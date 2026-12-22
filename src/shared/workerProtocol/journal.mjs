@@ -1,20 +1,24 @@
-// The worker's durable journal of D-frames (Appendix A, "Journal").
+// The worker's one durable store (Appendix A, "Journal"): the D-frames it still owes the coordinator, and its own checkpoints.
 //
 // Layout in `dir`:
-//   seg-<first seq, 16 digits>.jnl   one JSON D-frame per line, each carrying its `seq`
-//   meta.json                        { seq, ack }: high-water marks, so a seq is never reused
-//                                    even when trimming or compaction removed the frames
+//   seg-<first commit, 16 digits>.jnl   one commit per line: { n, f?: [frames with seq], s?: { key: value | null } }
+//   meta.json                           { fmt, seq, ack, n, s }: high-water marks, and the checkpoints as of commit n
 //
-// - `append` assigns seq (+1), writes the line and resolves only after `fs.fsync`.
-// - `trim(ack)` forgets frames up to ack and deletes segments that hold nothing newer.
-// - `compact()` rewrites the pending frames into one segment, dropping superseded
-//   `job.progress` and non-final `conv.part` revisions first; every other type is never dropped.
-// - At the cap, `append` compacts once; if the never-drop frames alone exceed it, it throws JournalFull.
-// - A failed write/fsync leaves the journal `broken` (appends reject until a fresh `load()`).
+// - `commit({ frames, state })` is ATOMIC: one line, one fsync. A crash leaves both the frames and the checkpoint that goes with them,
+//   or neither. This is what makes recovery decidable (R1 D1): there is no moment where a result is journalled but the job still
+//   reads "finishing", or the reverse. Send and act only after it resolves.
+// - Frames get seq +1 each, never reused. `prev` on a frame handed out for sending names the frame before it, so a hole compaction
+//   made is declared, not guessed (R1 D2).
+// - `trim(ack)` forgets frames up to ack. It writes to disk only when a segment can go: an ack lost in a crash just means a replay of
+//   frames the coordinator already has, which it drops as duplicates.
+// - `compact()` drops superseded `job.progress` and non-final `conv.part` revisions; every other type is never dropped.
+// - Conversation frames may fill the cap minus the reserve; `accept`, `decline` and `job.*` may use the reserve too (R1 D4). Over that,
+//   the commit throws JournalFull and changes nothing.
+// - A failed write/fsync leaves the journal `broken` (commits reject until a fresh `load()`).
 // - A torn last line (crash mid-write) is ignored on load; a bad line anywhere else throws JournalCorrupt.
 // - All operations are serialised internally.
 
-import { JOURNAL_CAP_BYTES, SEGMENT_BYTES } from "./constants.mjs";
+import { JOURNAL_CAP_BYTES, JOURNAL_FORMAT, JOURNAL_RESERVE_BYTES, SEGMENT_BYTES } from "./constants.mjs";
 import { FRAME_TYPES, validate } from "./frames.mjs";
 
 export class JournalFull extends Error {
@@ -32,7 +36,7 @@ export class JournalCorrupt extends Error {
 
 const SEG_RE = /^seg-(\d{16})\.jnl$/;
 const pad = (n) => String(n).padStart(16, "0");
-const lineOf = (frame) => `${JSON.stringify(frame)}\n`;
+const lineOf = (commit) => `${JSON.stringify(commit)}\n`;
 const bytesOf = (s) => Buffer.byteLength(s, "utf8");
 
 function partKey(b) {
@@ -46,8 +50,7 @@ function droppable(frames) {
   for (const f of frames) {
     if (f.type === "job.progress") {
       const k = `${f.body.jobId}|${f.body.attempt}|${f.body.epoch}`;
-      const cur = latestProgress.get(k);
-      if (!cur || f.body.at >= cur.body.at) latestProgress.set(k, f);
+      latestProgress.set(k, f); // the one journalled last; the worker's clock may have stepped back
     } else if (f.type === "conv.part") {
       const k = partKey(f.body);
       if (!parts.has(k)) parts.set(k, []);
@@ -66,14 +69,20 @@ function droppable(frames) {
   return drop;
 }
 
+/** Conversation frames can be made again from the engine's own history; these can't, so they may use the reserve. */
+const usesReserve = (type) => !type.startsWith("conv.") && type !== "worker.idle";
+
 /**
- * @param {{ fs: ReturnType<typeof import("./fs.mjs").nodeFs>, dir: string, capBytes?: number, segmentBytes?: number }} opts
+ * @param {{ fs: ReturnType<typeof import("./fs.mjs").nodeFs>, dir: string, capBytes?: number, reserveBytes?: number, segmentBytes?: number }} opts
  */
-export function createJournal({ fs, dir, capBytes = JOURNAL_CAP_BYTES, segmentBytes = SEGMENT_BYTES }) {
+export function createJournal({ fs, dir, capBytes = JOURNAL_CAP_BYTES, reserveBytes = Math.min(JOURNAL_RESERVE_BYTES, Math.floor(capBytes / 4)), segmentBytes = SEGMENT_BYTES }) {
   let loaded = false;
   let broken = null;
   let seq = 0;
   let ack = 0;
+  let commitNo = 0;
+  /** @type {Map<string, any>} checkpoints */
+  let state = new Map();
   /** @type {{frame:any, bytes:number}[]} pending frames, ordered by seq */
   let frames = [];
   /** @type {Map<string,{bytes:number, maxSeq:number}>} */
@@ -88,7 +97,6 @@ export function createJournal({ fs, dir, capBytes = JOURNAL_CAP_BYTES, segmentBy
     chain = run.catch(() => {});
     return run;
   };
-  const pendingBytes = () => frames.reduce((n, f) => n + f.bytes, 0);
   const size = () => [...segs.values()].reduce((n, s) => n + s.bytes, 0);
 
   async function closeActive() {
@@ -98,15 +106,15 @@ export function createJournal({ fs, dir, capBytes = JOURNAL_CAP_BYTES, segmentBy
     await fs.close(a.handle);
   }
 
-  async function writeMeta() {
-    const tmp = path("meta.json.tmp");
-    const h = await fs.open(tmp, "w");
-    await fs.append(h, JSON.stringify({ seq, ack }));
+  async function replaceFile(name, text) {
+    const h = await fs.open(path(`${name}.tmp`), "w");
+    await fs.append(h, text);
     await fs.fsync(h);
     await fs.close(h);
-    await fs.rename(tmp, path("meta.json"));
+    await fs.rename(path(`${name}.tmp`), path(name));
     await fs.syncDir(dir);
   }
+  const writeMeta = () => replaceFile("meta.json", JSON.stringify({ fmt: JOURNAL_FORMAT, seq, ack, n: commitNo, s: Object.fromEntries(state) }));
 
   async function dropSegments(names) {
     for (const n of names) {
@@ -117,154 +125,189 @@ export function createJournal({ fs, dir, capBytes = JOURNAL_CAP_BYTES, segmentBy
     if (names.length) await fs.syncDir(dir);
   }
 
+  function applyState(patch) {
+    for (const [k, v] of Object.entries(patch ?? {})) v === null ? state.delete(k) : state.set(k, v);
+  }
+
   async function doLoad() {
     broken = null;
     await closeActive();
     await fs.mkdir(dir);
     const names = await fs.readdir(dir);
-    let meta = { seq: 0, ack: 0 };
+    let meta = { fmt: JOURNAL_FORMAT, seq: 0, ack: 0, n: 0, s: {} };
     if (names.includes("meta.json")) {
       try {
         meta = JSON.parse(await fs.readFile(path("meta.json")));
       } catch (e) {
         throw new JournalCorrupt(`meta.json: ${e.message}`);
       }
-      if (!Number.isInteger(meta.seq) || !Number.isInteger(meta.ack)) throw new JournalCorrupt("meta.json has no seq/ack");
+      if (!Number.isInteger(meta.seq) || !Number.isInteger(meta.ack) || !Number.isInteger(meta.n)) throw new JournalCorrupt("meta.json has no seq/ack/n");
+      if (meta.fmt > JOURNAL_FORMAT) throw new JournalCorrupt(`written in format ${meta.fmt}, this build reads up to ${JOURNAL_FORMAT}`);
     }
     for (const n of names.filter((x) => x.endsWith(".tmp"))) await fs.unlink(path(n)); // interrupted meta/compaction writes
     const bySeq = new Map();
     const newSegs = new Map();
+    const commits = [];
     for (const name of names.filter((n) => SEG_RE.test(n)).sort()) {
       const text = await fs.readFile(path(name));
       const lines = text.split("\n");
       const tail = lines.pop(); // "" when the file ends with a newline; else a torn partial line
       let maxSeq = 0;
+      const take = (c) => {
+        commits.push(c);
+        for (const f of c.f ?? []) {
+          maxSeq = Math.max(maxSeq, f.seq);
+          if (!bySeq.has(f.seq)) bySeq.set(f.seq, { frame: f, bytes: bytesOf(JSON.stringify(f)) });
+        }
+      };
       lines.forEach((l, i) => {
-        let f;
+        let c;
         try {
-          f = JSON.parse(l);
+          c = JSON.parse(l);
         } catch (e) {
           throw new JournalCorrupt(`${name} line ${i + 1}: ${e.message}`);
         }
-        if (!Number.isInteger(f.seq)) throw new JournalCorrupt(`${name} line ${i + 1}: no seq`);
-        maxSeq = Math.max(maxSeq, f.seq);
-        if (!bySeq.has(f.seq)) bySeq.set(f.seq, { frame: f, bytes: bytesOf(l) + 1 });
+        if (!Number.isInteger(c?.n)) throw new JournalCorrupt(`${name} line ${i + 1}: no commit number`);
+        take(c);
       });
       if (tail) {
         try {
-          const f = JSON.parse(tail);
-          // A complete JSON object that merely lacks its newline is a whole frame.
-          if (Number.isInteger(f.seq)) {
-            maxSeq = Math.max(maxSeq, f.seq);
-            if (!bySeq.has(f.seq)) bySeq.set(f.seq, { frame: f, bytes: bytesOf(tail) + 1 });
-          }
+          const c = JSON.parse(tail); // a complete line that merely lacks its newline is a whole commit
+          if (Number.isInteger(c?.n)) take(c);
         } catch {
-          // torn tail: the frame was never acknowledged as appended
+          // torn tail: this commit was never confirmed. Alone in its segment, the file must go: the next commit takes the same name.
+          if (!lines.length) {
+            await fs.unlink(path(name));
+            continue;
+          }
         }
       }
       newSegs.set(name, { bytes: bytesOf(text), maxSeq });
     }
     seq = meta.seq;
+    commitNo = meta.n;
+    state = new Map(Object.entries(meta.s ?? {}));
+    for (const c of commits.sort((a, b) => a.n - b.n)) if (c.n > meta.n) applyState(c.s);
+    for (const c of commits) commitNo = Math.max(commitNo, c.n);
     for (const k of bySeq.keys()) if (k > seq) seq = k;
     ack = meta.ack;
     segs = newSegs;
     frames = [...bySeq.values()].filter((e) => e.frame.seq > ack).sort((a, b) => a.frame.seq - b.frame.seq);
-    // Segments that hold nothing un-acked are leftovers of an interrupted trim.
-    await dropSegments([...segs].filter(([, s]) => s.maxSeq <= ack).map(([n]) => n));
     loaded = true;
-  }
-
-  async function rewriteWith(keep) {
-    // Persist the high-water marks first: the frames about to vanish may carry the highest seq.
-    await writeMeta();
-    await closeActive();
-    const old = [...segs.keys()];
-    if (keep.length === 0) {
-      await dropSegments(old);
-      frames = [];
-      return;
-    }
-    const name = `seg-${pad(keep[0].frame.seq)}.jnl`;
-    const tmp = path(`${name}.tmp`);
-    const text = keep.map((e) => lineOf(e.frame)).join("");
-    const h = await fs.open(tmp, "w");
-    await fs.append(h, text);
-    await fs.fsync(h);
-    await fs.close(h);
-    await fs.rename(tmp, path(name));
-    await fs.syncDir(dir);
-    segs.set(name, { bytes: bytesOf(text), maxSeq: keep[keep.length - 1].frame.seq });
-    await dropSegments(old.filter((n) => n !== name));
-    frames = keep;
+    if (!names.includes("meta.json")) await writeMeta();
   }
 
   async function doCompact() {
     const drop = droppable(frames.map((e) => e.frame));
+    if (drop.size === 0) return;
     const keep = frames.filter((e) => !drop.has(e.frame.seq));
-    if (drop.size === 0 && size() === pendingBytes()) return;
-    await rewriteWith(keep);
+    // Marks and checkpoints first: the lines about to vanish may carry the highest seq and the newest checkpoint.
+    await writeMeta();
+    await closeActive();
+    const old = [...segs.keys()];
+    if (keep.length) {
+      const name = `seg-${pad(++commitNo)}.jnl`;
+      const text = lineOf({ n: commitNo, f: keep.map((e) => e.frame) });
+      await replaceFile(name, text);
+      segs.set(name, { bytes: bytesOf(text), maxSeq: keep[keep.length - 1].frame.seq });
+    }
+    await dropSegments(old);
+    frames = keep;
   }
 
-  async function doAppend(dframe) {
+  async function doCommit({ frames: drafts = [], state: stateOf = null }) {
     if (!loaded) throw new Error("journal: call load() first");
     if (broken) throw broken;
-    if (!FRAME_TYPES[dframe?.type]?.durable) throw new TypeError(`journal: ${dframe?.type} is not a durable frame type`);
-    const next = seq + 1;
-    const stored = { ...dframe, seq: next };
-    const v = validate(stored);
-    if (!v.ok) throw new TypeError(`journal: invalid frame: ${v.error}`);
-    const line = lineOf(stored);
-    const b = bytesOf(line);
+    const stored = drafts.map((d, i) => {
+      if (!FRAME_TYPES[d?.type]?.durable) throw new TypeError(`journal: ${d?.type} is not a durable frame type`);
+      const f = { ...d, seq: seq + 1 + i };
+      const v = validate(f);
+      if (!v.ok) throw new TypeError(`journal: invalid frame: ${v.error}`);
+      return f;
+    });
+    const patch = typeof stateOf === "function" ? stateOf(stored.map((f) => f.seq)) : stateOf;
+    if (!stored.length && !patch) return [];
+    const limit = stored.every((f) => usesReserve(f.type)) ? capBytes : capBytes - reserveBytes;
+    const line = () => lineOf({ n: commitNo + 1, ...(stored.length ? { f: stored } : {}), ...(patch ? { s: patch } : {}) });
     try {
-      if (size() + b > capBytes) {
+      if (stored.length && size() + bytesOf(line()) > limit) {
         await doCompact();
-        if (size() + b > capBytes) throw new JournalFull(size() + b, capBytes);
+        await freeSegments(true);
+        if (size() + bytesOf(line()) > limit) throw new JournalFull(size() + bytesOf(line()), limit);
       }
       if (!active || segs.get(active.name).bytes >= segmentBytes) {
         await closeActive();
-        const name = `seg-${pad(next)}.jnl`;
+        const name = `seg-${pad(commitNo + 1)}.jnl`;
         active = { name, handle: await fs.open(path(name), "a") };
         segs.set(name, { bytes: 0, maxSeq: 0 });
         await fs.syncDir(dir);
       }
-      await fs.append(active.handle, line);
+      const text = line();
+      await fs.append(active.handle, text);
       await fs.fsync(active.handle);
+      commitNo += 1;
+      const seg = segs.get(active.name);
+      seg.bytes += bytesOf(text);
+      if (stored.length) seg.maxSeq = stored[stored.length - 1].seq;
     } catch (e) {
       if (!(e instanceof JournalFull)) broken = e;
       throw e;
     }
-    seq = next;
-    frames.push({ frame: stored, bytes: b });
-    const seg = segs.get(active.name);
-    seg.bytes += b;
-    seg.maxSeq = next;
-    return next;
+    applyState(patch);
+    seq += stored.length;
+    const from = frames.length;
+    for (const f of stored) frames.push({ frame: f, bytes: bytesOf(JSON.stringify(f)) });
+    return frames.slice(from).map((_, i) => wire(from + i));
+  }
+
+  /** Delete segments that hold nothing un-acked. Their checkpoints move to meta.json first. */
+  async function freeSegments(withActive = false) {
+    const done = [...segs].filter(([n, s]) => s.maxSeq <= ack && s.bytes > 0 && (withActive || n !== active?.name || s.bytes >= segmentBytes)).map(([n]) => n);
+    if (!done.length) return 0;
+    await writeMeta();
+    await dropSegments(done);
+    return done.length;
   }
 
   async function doTrim(toAck) {
     if (toAck <= ack) return 0;
     if (toAck > seq) throw new RangeError(`journal: ack ${toAck} is beyond the last seq ${seq}`);
     ack = toAck;
-    await writeMeta();
     frames = frames.filter((e) => e.frame.seq > ack);
-    const done = [...segs].filter(([, s]) => s.maxSeq <= ack).map(([n]) => n);
-    await dropSegments(done);
-    return done.length;
+    return freeSegments();
+  }
+
+  /** The i-th pending frame as it goes on the wire. */
+  function wire(i) {
+    const { frame } = frames[i];
+    const prev = i > 0 ? frames[i - 1].frame.seq : ack;
+    return prev < frame.seq - 1 ? { ...frame, prev } : frame;
   }
 
   return {
     /** Read the directory back; call once before anything else (and again after a failed write). */
     load: () => serial(doLoad),
-    /** @returns {Promise<number>} the assigned seq, once the frame is fsynced */
-    append: (dframe) => serial(() => doAppend(dframe)),
-    /** Frames not yet acknowledged, in seq order. */
-    pending: () => frames.map((e) => e.frame),
+    /**
+     * Store frames and checkpoints together. `state` is `{ key: value | null }` (null forgets the key) or a function of the assigned
+     * seqs returning one. Resolves, once durable, to the frames ready to send.
+     * @returns {Promise<any[]>}
+     */
+    commit: (c) => serial(() => doCommit(c)),
+    /** One frame without a checkpoint. @returns {Promise<number>} its seq */
+    append: (dframe) => serial(async () => (await doCommit({ frames: [dframe] }))[0].seq),
+    /** Frames not yet acknowledged, in seq order, ready to send. */
+    pending: () => frames.map((_, i) => wire(i)),
+    /** The checkpoints: a plain object, as of the last commit. */
+    state: () => Object.fromEntries(state),
     /** Forget everything up to `ack`; resolves to the number of segments deleted. */
     trim: (toAck) => serial(() => doTrim(toAck)),
     sizeBytes: size,
     compact: () => serial(doCompact),
     lastSeq: () => seq,
     ackedSeq: () => ack,
-    close: () => serial(closeActive),
+    close: () => serial(async () => {
+      if (loaded && !broken) await writeMeta();
+      await closeActive();
+    }),
   };
 }
