@@ -16,6 +16,7 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
 | 2026-12-22 | Projects can't be opened for minutes after a restart | user reads queued behind background scans | specced | `2026-12-22-fix-design-db-read-lane.md`; probes `evidence/db-read-lane/` (P1, P2 red on 67e716102) | lead launches the @dev brief; on return @tech-lead owner review |
 | 2026-12-22 | Freezes ≥2 s (37.6/h) and slow screens, #270, #271 | finished work redone on every event; reads waiting on the wrong start-up signal | specced | `2026-12-22-fix-design-freezes-and-slow-screens.md`; evidence `evidence/freezes-2026-12-22/` (worst event 2.7 s → 0.07 s MEASURED on a prototype) | lead launches @dev B1, then B2 and B3; each branch back to @tech-lead for owner review |
 | 2026-12-22 | OpenCode CPU, memory and step delay grow through the day | finished folders stay loaded | specced | `2026-12-22-tech-review-opencode-performance.md` briefs 1 (unload idle folders) and 2 (upgrade to 2.6.7); bench `2026-12-22-engine-bench/` | lead launches brief 1; on return @tech-lead owner review; brief 2 after brief 1's live check |
+| 2026-12-22 | Switch engine to Pi? (user challenge) | – | studied: stay, Pi prepared as fallback | `2026-12-22-tech-review-engine-switch.md`; prototype and load test `2026-12-22-engine-switch/` | user decides; re-check the triggers in its section 6 after brief 2's live check |
 
 ## Cause groups
 - **Process starts from a 1–2 GB server** (fork copies page tables on the main thread; 56% of sampled freeze time): spawn helper — general (every

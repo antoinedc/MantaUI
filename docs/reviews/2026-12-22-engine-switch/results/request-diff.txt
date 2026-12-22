@@ -1,0 +1,19 @@
+== haiku
+15 headers identical; url identical /v1/messages?beta=true
+DIFF  tools: cached:
+   A 100 of 100 +cache{"type":"ephemeral","ttl":"1h"}
+   B 93 of 93 +cache{"type":"ephemeral","ttl":"1h"}
+tools: 92 shared; only A mcp_Glob,mcp_Grep,mcp_Question,mcp_Skill,mcp_Subagent,mcp_Webfetch,mcp_Websearch,mcp_Execute; only B mcp_Task
+shared Manta tools with byte-identical name, description and schema: 65
+body size: A 215407 B 199237; other requests in the run: A 2 B 0
+== opus
+15 headers identical; url identical /v1/messages?beta=true
+DIFF  tools: cached:
+   A 100 of 100 +cache{"type":"ephemeral","ttl":"1h"}
+   B 93 of 93 +cache{"type":"ephemeral","ttl":"1h"}
+DIFF  output_config:
+   A undefined
+   B {"effort":"low"}
+tools: 92 shared; only A mcp_Glob,mcp_Grep,mcp_Question,mcp_Skill,mcp_Subagent,mcp_Webfetch,mcp_Websearch,mcp_Execute; only B mcp_Task
+shared Manta tools with byte-identical name, description and schema: 65
+body size: A 215485 B 199348; other requests in the run: A 2 B 0

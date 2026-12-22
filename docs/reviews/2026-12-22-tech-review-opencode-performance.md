@@ -3,6 +3,8 @@
 Reviewed: `origin/main` @ 7224e2e71, live box read-only 15:30–16:56 CET (opencode restarted 15:46), load tests on short-lived Freestyle VMs (8 vCPU, 16 GB) with a
 scripted model. Harness and raw results: `docs/reviews/2026-12-22-engine-bench/`. **M** = measured, **C** = cited, **A** = assumed or estimated.
 
+> **Corrected the same day.** Section 3 wrongly ruled out Pi, Codex and Claude Code for not covering all three plans. They can: Pi has a Claude sign-in built in, and Kimi works directly in Codex and Claude Code. The switch is also smaller than stated here. See `2026-12-22-tech-review-engine-switch.md`, which replaces section 3.
+
 ## Verdict
 **Don't switch engine. Unload idle folders now, then upgrade opencode to 2.6.7, then work on our own server.** The machine still has room; two single-threaded processes don't.
 
@@ -61,7 +63,7 @@ Same 10 sessions, same work, no add-ons; only the number of idle loaded folders 
 | 8 | Bigger machine | More room for tools; **does nothing for the two full threads** | 0 now | small | cost |
 | 9 | Full engine switch | See section 3 | – | very large: everything in "What a switch would cost" | very high |
 
-## 3. Alternatives
+## 3. Alternatives (replaced, see the correction at the top)
 30 sessions at once, same scripted work, engine only (M). Opencode ran without our add-ons; none of the others had them either.
 
 | Engine | CPU | Memory | Claude plan | ChatGPT plan | Kimi plan | Verdict |

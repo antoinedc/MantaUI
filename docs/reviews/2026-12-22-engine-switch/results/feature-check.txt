@@ -1,0 +1,27 @@
+ok   stream: text arrives in pieces, tagged with its conversation
+ok   claude: two conversations on two seats
+ok   claude: billing line, then identity, are the whole system prompt
+ok   claude: tool names prefixed, one-hour cache on every breakpoint, four at most
+ok   claude: no x-api-key, Claude Code user agent
+ok   claude: usage read back
+ok   project instructions are loaded
+     93 tools, 144 KB request
+ok   claude: a usage limit moves the conversation to the other seat
+ok   permission: deny blocks and tells the model
+ok   permission: ask waits, then allow
+ok   permission: ask waits, then deny
+ok   Manta tools: notify, secrets_list and schedule_list run from today's files with the right conversation
+ok   shell: long output is cut and saved to a file; our password is not in its environment
+ok   background shell: the turn ends, the result arrives later and starts a turn
+ok   sub-agent: own conversation, answer returned, same seat as its parent
+ok   sub-agent: five-minute cache, as today
+ok   sub-agent in the background: its result arrives as a message
+ok   steer joins the running turn, a queued message waits for its end
+ok   stop: a running command ends at once
+ok   compaction: through our add-on on the same seat, the next request is shorter, history is kept
+     compaction: system[0] x-anthropic-billing-header, 449 -> 233 KB
+ok   unload: an idle conversation leaves memory and comes back with its history
+ok   killed: every running conversation resumes by itself, knows its command was lost, keeps the queued message
+     back up in 4295 ms
+ok   no unexpected error in the log
+all passed
