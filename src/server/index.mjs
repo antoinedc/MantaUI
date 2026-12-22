@@ -2314,7 +2314,7 @@ async function readMeteredEndpoints({ windows = [], cacheShare = {} } = {}) {
 }
 
 // BET-1343: the memoized `optimizer:summary` read model, created ONCE at module
-// scope here (not inside buildHandlers) so the SAME 60s memo + in-flight guard
+// scope here (not inside buildHandlers) so the SAME 10 min memo + in-flight guard
 // is shared by the RPC `optimizer:summary` channel and the GET
 // /api/optimizer/policy route. Same wiring as the pre-BET-1343 internal
 // construction: getDb + the observe-mode counterfactual + the quota-window
@@ -3705,7 +3705,7 @@ rpcHandlers = buildHandlers({
   counterfactualStore: optimizerCounterfactual,
   // BET-1343: the single shared memoized `optimizer:summary` read model, built
   // above so the RPC channel and the GET /api/optimizer/policy route share one
-  // 60s memo + in-flight guard (no second DB query).
+  // 10 min memo + in-flight guard (no second DB query).
   optimizerSummary,
   // BET-1369: the single shared windowed `optimizer:series` read model, built
   // above — per-range 60s memo, shared by the RPC channel (the card's selector).
