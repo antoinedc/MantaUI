@@ -72,6 +72,20 @@ describe("SessionHeader — an agent's conversation", () => {
     expect(h!.container.textContent).toContain("Dev / Fix the flaky upload test");
   });
 
+  it("in Manta's own conversation (the lead) the header says 'Manta' only: there is one conversation, so no title", () => {
+    mountAgent({ agentConversation: leadAgent, breadcrumb: { project: "manta-agents", window: "Plan the week" } });
+    expect(h!.container.textContent).toContain("Manta");
+    expect(h!.container.textContent).not.toContain("Plan the week");
+    expect(h!.container.textContent).not.toContain("Manta /");
+  });
+
+  it("the ordinary Delete confirmation names the conversation", async () => {
+    mountAgent({ agentConversation: undefined, breadcrumb: { project: "proj", window: "Plan the week" } });
+    await openMenu();
+    await act(async () => byText("Delete session")!.click());
+    expect(document.body.textContent).toContain("“Plan the week”");
+  });
+
   it("has no branch chip, no file explorer and no Artifacts toggle", () => {
     mountAgent();
     expect(h!.container.textContent).not.toContain("main");

@@ -66,6 +66,8 @@ export const HELPER_NAMES = [
   // unit / LaunchAgent and the nohup fallback, so piped mode needs it too. The
   // patcher (ensure_server_heap_snapshots) is self-update only.
   "heap_snapshot_dir",
+  // install.sh tries the downloaded release's Node before anything else runs on it.
+  "require_node_starts",
 ];
 
 // Extract one helper (its preceding contiguous `#` comment block + the function

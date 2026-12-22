@@ -723,7 +723,8 @@ async function sendPush(payload) {
 // `prune:true` entry.
 // ---------------------------------------------------------------------------
 
-// Gateway base URL. Env override exists for tests only (no config key).
+// Gateway base URL. Env override only (no config key); "off" switches sending
+// off, as it does registration (gatewayRegister.mjs).
 const GATEWAY_BASE = process.env.MANTA_GATEWAY_BASE || "https://gateway.mantaui.com";
 
 // Box identity lives in ~/.manta/auth.json alongside box_token (see
@@ -782,6 +783,9 @@ export function _resetFanoutFakesForTest() {
  * @param {object} [opts] reserved for forward-compat; ignored today
  */
 export async function sendApnsFanout(payload, opts = {}) {
+  const base = _gatewayBaseOverride ?? GATEWAY_BASE;
+  if (base === "off") return;
+
   // Read the device-token registry. If there are no tokens, nothing to do.
   const tokens = await (_loadApnsTokensOverride
     ? _loadApnsTokensOverride()
@@ -824,7 +828,6 @@ export async function sendApnsFanout(payload, opts = {}) {
     );
     return;
   }
-  const base = _gatewayBaseOverride ?? GATEWAY_BASE;
   const url = `${base}/push`;
   const doFetch = _fetchImpl ?? globalThis.fetch;
 

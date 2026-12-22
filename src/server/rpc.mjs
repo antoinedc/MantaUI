@@ -934,7 +934,7 @@ export function buildHandlers({
 
   // BET-1333: the memoized `optimizer:summary` read model. BET-1343 hoisted the
   // single production instance to index.mjs so the RPC channel and the GET
-  // /api/optimizer/policy route share ONE 60s memo + in-flight guard (no second
+  // /api/optimizer/policy route share ONE 10 min memo + in-flight guard (no second
   // DB query). When not injected (tests / other buildHandlers callers) this
   // falls back to constructing the same instance here, identical to before.
   // `getDb` is the module-scope handle from opencodeDb.mjs; `counterfactualStore`
@@ -2547,7 +2547,7 @@ export function buildHandlers({
 
     // BET-1333: the Optimizer's memoized read model over the ledger
     // (optimizer/summary.mjs). No arguments. Memoized server-side behind a
-    // 60s TTL with an in-flight guard. Degrades to { supported:false } on a
+    // 10 min TTL with an in-flight guard. Degrades to { supported:false } on a
     // box that hasn't taken the Node 24 runtime yet / has no opencode.db.
     "optimizer:summary": async () => withSummaryView(await optimizerSummaryFn(), await local.configGet()),
 

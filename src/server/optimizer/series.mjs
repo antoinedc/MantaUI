@@ -2,7 +2,7 @@
 //
 // BET-1369: the optimizer card's consumption chart was hardwired to 30 days
 // via a module constant in summary.mjs, and `optimizer:summary` (the single
-// 60s memo slot SHARED by four consumers besides the card) must NOT be
+// 10 min memo slot SHARED by four consumers besides the card) must NOT be
 // parameterised — its window must not change because somebody clicked a chip
 // in Settings. This module is a separate, NARROWER read: a per-range
 // (24h / 7d / 30d) windowed series of sent-vs-counterfactual tokens, fetched

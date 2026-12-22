@@ -5606,7 +5606,8 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
 
 // A `git worktree add` for a worktree a finished run's cleanup removed, or one removed behind a running job's back (its branch
 // survives). It is for a run that starts or is in progress, so the worktree comes back LOCKED. A removed directory keeps its locked
-// registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and the registration pruned first.
+// registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and that one registration removed
+// first. Never `git worktree prune` here: it forgets every worktree whose folder is missing, including ones on a volume that is not mounted.
 async function restoreWorktree(job, deps) {
   const dir = job.parentDirectory;
   if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false };
@@ -5617,9 +5618,9 @@ async function restoreWorktree(job, deps) {
       console.warn(`[delegate] reading the lock of the missing worktree of ${job.id} failed (the add below says if it matters):`, e?.message ?? e);
     }
     try {
-      await deps.gitRun(["-C", dir, "worktree", "prune"]);
+      await deps.gitRun(["-C", dir, "worktree", "remove", job.worktree]);
     } catch {
-      /* best-effort: a stale registration would make the add refuse */
+      /* git refuses when the path isn't registered; if a registration is left in the way, the add below fails and says so */
     }
     await deps.gitRun(["-C", dir, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), job.worktree, job.branch]);
     return { ok: true };
@@ -8074,6 +8075,40 @@ export function createDelegateEngine(baseDeps) {
     .catch((e) => console.warn("[delegate] couldn't prime the live index of running jobs:", e?.message ?? e));
   const activeReconciler = createActiveSessionReconciler(deps);
 
+  /**
+   * Is this a running job's session, or one below it? Asks opencode for the parents of a session the live index doesn't know: after a restart or a stream
+   * reconnect it holds each job's own session only, until the next sweep rebuilds the tree. A chain that reaches a job is indexed.
+   */
+  async function claimSession(sessionId) {
+    await liveReady;
+    const chain = []; // [parent, child], nearest the asking session first
+    let id = sessionId;
+    while (liveness.jobIdOf(id) == null && chain.length < TREE_MAX_DEPTH) {
+      let rs = null;
+      try {
+        rs = await deps.readSession?.(id);
+      } catch (e) {
+        rs = { state: "unknown", error: e };
+      }
+      if (rs?.state === "unknown") console.warn(`[delegate] couldn't read ${id} to find the job above ${sessionId}:`, rs.error?.message ?? rs.error ?? "unknown");
+      const parent = rs?.state === "found" ? rs.session?.parentID : null;
+      if (!parent) break;
+      chain.push([parent, id]);
+      id = parent;
+    }
+    if (liveness.jobIdOf(id) != null) {
+      for (const [parentSessionId, childSessionId] of chain.reverse()) liveness.observe({ type: "child", parentSessionId, childSessionId });
+    }
+    return liveness.ownsSession(sessionId);
+  }
+
+  /** A question form that may be a job's: `false` — no job owns its session (the chat path's); `true` — handled as the job's. */
+  async function takeQuestion(form) {
+    if (!(await claimSession(form?.sessionID))) return false;
+    await handleQuestion(form, deps);
+    return true;
+  }
+
   async function adoptCandidate(childId) {
     const c = candidates.get(childId);
     if (!c) return;
@@ -8374,6 +8409,8 @@ export function createDelegateEngine(baseDeps) {
     },
     /** A question form raised in a Manta-owned job's session: captured as the decision for a specialist's own task, rejected otherwise. */
     handleQuestion: (form) => handleQuestion(form, deps),
+    /** The pump's entry for a question form: handled as a job's when its session is, or sits below, a running job's (`true`). */
+    takeQuestion,
     /** A running, Manta-owned `delegate` job's own session or one below it: no question or permission can wait there (A5). */
     ownsSession: (sessionId) => liveness.ownsSession(sessionId),
     /** The pump's backstop: answer a question / permission ask in an owned session with a rejection (queued for a retry on failure). */

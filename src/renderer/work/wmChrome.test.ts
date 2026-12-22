@@ -195,26 +195,44 @@ describe("the page dissolves under the bar, only once it has scrolled", () => {
     expect(decl(page, "overflow")).toBe("auto");
     expect(decl(page, "flex")).toBe("1 1 auto");
     expect(decl(must(shellRules, ".wm-screen"), "overflow")).toBe("clip");
-    expect(decl(scroll(), "scroll-padding-block-start")).toBe("64px");
   });
 
-  it("is fully transparent for 8 px past the bar and fully back at 64 px (116 px from the bar's top), scaled by --wm-tf", () => {
+  // one height for both edges: the band under a conversation's last message down to the composer box, written as what makes it up (the tail's top and bottom padding and the gap under the transcript)
+  const transcript = () => must(chromeRules, ":root .manta-transcript");
+
+  it("both fades are one shared height, defined once: the band between the last message and the composer box", () => {
+    expect(decl(must(chromeRules, ":root"), "--wm-fade-h")).toBe("calc(var(--block-gap) + var(--sp-6) + var(--sp-2))");
+    expect(chrome.match(/--wm-fade-h\s*:/g)).toHaveLength(1);
+    // the band's three parts are what the transcript's own layout uses (Transcript.tsx): the tail's padding and the margin under the scroller
+    const src = read("Transcript.tsx");
+    expect(src).toMatch(/paddingTop: "var\(--block-gap\)",\s*paddingBottom: "var\(--sp-6\)"/);
+    expect(src).toContain('style={{ marginBottom: "var(--sp-2)" }}');
+    expect(chrome).toMatch(/@keyframes wm-top-fade\s*\{\s*to\s*\{\s*--wm-tf:\s*var\(--wm-fade-h\)/);
+    expect(chrome).toMatch(/@keyframes wm-bottom-fade\s*\{\s*from\s*\{\s*--wm-bf:\s*var\(--wm-fade-h\);?\s*\}\s*to\s*\{\s*--wm-bf:\s*0px/);
+  });
+
+  it("the top fade keeps its curve, over --wm-tf: transparent for the first eighth, fully back at --wm-tf", () => {
     const m = decl(scroll(), "--wm-m") ?? "";
-    expect(m).toMatch(/transparent calc\(var\(--wm-tf\) \* \.1429\)/);
-    expect(m).toMatch(/rgb\(0 0 0 \/ \.12\) calc\(var\(--wm-tf\) \* \.4286\)/);
-    expect(m).toMatch(/rgb\(0 0 0 \/ \.5\) calc\(var\(--wm-tf\) \* \.7857\)/);
-    expect(m).toMatch(/#000 calc\(var\(--wm-tf\) \* 1\.1429\)/);
-    // 0.1429 × 56 = 8 px, 1.1429 × 56 = 64 px
-    expect(0.1429 * 56).toBeCloseTo(8, 0);
-    expect(1.1429 * 56).toBeCloseTo(64, 0);
+    expect(m).toContain("transparent calc(var(--wm-tf) * .125), rgb(0 0 0 / .12) calc(var(--wm-tf) * .375), rgb(0 0 0 / .5) calc(var(--wm-tf) * .6875), #000 var(--wm-tf)");
+    expect(decl(scroll(), "scroll-padding-block-start")).toBe("var(--wm-fade-h)");
   });
 
-  it("--wm-tf is 0 at the top of a page (nothing under the fade) and grows 0 → 56 px over the first 56 px of scroll", () => {
-    expect(chrome).toMatch(/@property --wm-tf\s*\{[^}]*syntax:\s*"<length>";[^}]*inherits:\s*false;[^}]*initial-value:\s*0px/);
-    expect(chrome).toMatch(/@keyframes wm-top-fade\s*\{\s*to\s*\{\s*--wm-tf:\s*56px/);
-    expect(decl(scroll(), "animation-timeline")).toBe("scroll(self block)");
-    expect(decl(scroll(), "animation-range")).toBe("0 56px");
+  it("the bottom fade is the top one mirrored, over --wm-bf", () => {
+    const m = decl(scroll(), "--wm-m") ?? "";
+    expect(m).toContain("#000 calc(100% - var(--wm-bf)), rgb(0 0 0 / .5) calc(100% - var(--wm-bf) * .6875), rgb(0 0 0 / .12) calc(100% - var(--wm-bf) * .375), transparent calc(100% - var(--wm-bf) * .125)");
+  });
+
+  it("--wm-tf is 0 at the top of a page and --wm-bf is 0 unless a transcript has more below: 0 at the end of a conversation, and where nothing scrolls", () => {
+    for (const p of ["--wm-tf", "--wm-bf"]) expect(chrome).toMatch(new RegExp(`@property ${p}\\s*\\{[^}]*syntax:\\s*"<length>";[^}]*inherits:\\s*false;[^}]*initial-value:\\s*0px`));
+    // a page: the top fade only
     expect(decl(scroll(), "animation")).toBe("wm-top-fade linear both");
+    expect(decl(scroll(), "animation-timeline")).toBe("scroll(self block)");
+    expect(decl(scroll(), "animation-range")).toBe("0 var(--wm-fade-h)");
+    // a transcript: both; the bottom one runs down to 0 over the last --wm-fade-h of scrolling (an inactive timeline, nothing to scroll, leaves the initial 0)
+    expect(decl(transcript(), "animation")).toBe("wm-top-fade linear both, wm-bottom-fade linear both");
+    expect(decl(transcript(), "animation-timeline")).toBe("scroll(self block), scroll(self block)");
+    expect(decl(transcript(), "animation-range")).toBe("0 var(--wm-fade-h), calc(100% - var(--wm-fade-h)) 100%");
+    expect(decl(transcript(), "scroll-padding-block-end")).toBe("var(--wm-fade-h)");
   });
 
   it("the mask leaves the page's own scrollbar out (12 px at the right)", () => {
@@ -271,6 +289,40 @@ describe("the conversation: the lead's chat, an agent's and a project's", () => 
   });
 });
 
+describe("the conversations' bars are 40 px, and the fade starts inside their empty lower edge", () => {
+  const conversation = parse(read("work/workConversation.css"));
+  const project = parse(read("work/wmProject.css"));
+  const transcript = ":root .manta-transcript-region > .manta-transcript";
+
+  it("the conversation header and the project bar are 40 px; the other pages' top bar stays 52 px", () => {
+    expect(decl(must(conversation, ":root .manta-session-header"), "height")).toBe("40px");
+    expect(decl(must(project, ".wm-top-project"), "height")).toBe("40px");
+    expect(decl(must(shellRules, ".wm-top"), "height")).toBe("52px");
+    // the project bar's height wins over `.wm-top`'s by order, at equal specificity
+    const index = read("index.css");
+    expect(index.indexOf("./work/wmProject.css")).toBeGreaterThan(index.indexOf("./work/wmShell.css"));
+  });
+
+  it("a transcript reaches 10 px up under the bar, and the bar is above it, so the bar's buttons and tabs keep their bottom pixels", () => {
+    expect(decl(must(chromeRules, transcript), "margin-top")).toBe("-10px");
+    expect(decl(must(chromeRules, ":root :is(.manta-session-header, .wm-top-project)"), "z-index")).toBe("1");
+    expect(read("ChatPanel.tsx")).toContain('className="manta-transcript-region relative flex-1 min-h-0 flex flex-col"');
+    // both bars are positioned, so z-index applies
+    expect(decl(must(conversation, ":root .manta-session-header"), "position")).toBe("relative");
+    expect(decl(must(project, ".wm-top-project"), "position")).toBe("relative");
+  });
+
+  it("no overlap when the connect offer or a routine's run bar sits between the bar and the transcript", () => {
+    const off = must(chromeRules, ":root .manta-chat-panel > :is(.manta-connect-offer, .manta-routines-runbar) ~ .manta-transcript-region > .manta-transcript");
+    expect(decl(off, "margin-top")).toBe("0");
+    expect(read("RoutineRunParts.tsx")).toContain('className="manta-routines-runbar ');
+  });
+
+  it("the fade above the composer and the shared fade height are unchanged", () => {
+    expect(decl(must(chromeRules, ":root"), "--wm-fade-h")).toBe("calc(var(--block-gap) + var(--sp-6) + var(--sp-2))");
+  });
+});
+
 describe("every page of the shell has its scroller", () => {
   it("a component that draws a `.wm-screen` draws a `.wm-scroll` under it (a page without one would scroll the whole screen, bar included)", () => {
     const dirs = ["work", "agents"].map((d) => resolve(process.cwd(), "src/renderer", d));
@@ -289,16 +341,23 @@ describe("every page of the shell has its scroller", () => {
 describe("the update row", () => {
   const bar = () => must(chromeRules, ":root .wm-ubar");
 
-  it("paints no box and no border: a tint of the tone that fades out to the right, and a dot for the tone", () => {
+  it("the ordinary and the failed row paint no background and no border (the window's wash runs through), with a dot for the tone", () => {
     expect(decl(bar(), "--wm-tone")).toBe("var(--accent)");
-    expect(decl(bar(), "background")).toMatch(/^linear-gradient\(90deg, color-mix\(in srgb, var\(--wm-tone\) var\(--wm-tint\), transparent\), color-mix\(in srgb, var\(--wm-tone\) 3%, transparent\) 55%, transparent 85%\)$/);
-    expect(bar().body).not.toMatch(/border(?!-radius)/);
+    for (const sel of [":root .wm-ubar", ':root .wm-ubar[data-tone="danger"]', ':root .wm-ubar:not([data-tone="must"])']) expect(must(chromeRules, sel).body, sel).not.toMatch(/background|border(?!-radius)|box-shadow/);
+    // no other rule, in any theme, fills the row
+    const fills = chromeRules.filter((r) => /\.wm-ubar(\[[^\]]*\]|:not\([^)]*\))*$/.test(r.selector) && /background/.test(r.body)).map((r) => r.selector);
+    expect(fills).toEqual([':root .wm-ubar[data-tone="must"]']);
     expect(decl(must(chromeRules, ":root .wm-ubar::before"), "background")).toBe("var(--wm-tone)");
-    expect(decl(bar(), "--wm-tint")).toBe("9%");
-    expect(decl(must(chromeRules, ':root[data-theme="dark"] .wm-ubar'), "--wm-tint")).toBe("14%");
   });
 
-  it("failed is a red tint with a red dot and red button text", () => {
+  it("its message starts at the top bar's left edge (32px): the dot hangs in the margin before it, and clears the traffic lights when the sidebar is hidden", () => {
+    expect(decl(must(shellRules, ".wm-top"), "padding")).toBe("0 32px 0 max(32px, var(--pane-inset-x, 0px))");
+    expect(decl(must(chromeRules, ':root .wm-ubar:not([data-tone="must"])'), "padding-left")).toBe("max(32px, calc(var(--banner-inset-x, 0px) + 14px))");
+    // the dot is 6px and the row's gap 8px: 14px before the text
+    expect(decl(must(chromeRules, ':root .wm-ubar:not([data-tone="must"])::before'), "margin-left")).toBe("-14px");
+  });
+
+  it("failed has a red dot and red button text", () => {
     expect(decl(must(chromeRules, ':root .wm-ubar[data-tone="danger"]'), "--wm-tone")).toBe("var(--danger)");
     expect(decl(must(chromeRules, ':root .wm-ubar[data-tone="danger"] .wm-ubar-btn'), "color")).toBe("var(--danger)");
   });

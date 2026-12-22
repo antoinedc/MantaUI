@@ -43,7 +43,7 @@ import {
   MAX_RUNNING_JOBS,
   CAP_ERROR,
 } from "./delegate.mjs";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { createAgentsEngine, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA as RONDA_PROJECT } from "./fixtures/agentProjectFixture.mjs";
 import { tmpdir } from "node:os";
@@ -5780,4 +5780,48 @@ test("A1.1 run item: with the real binder every launch path makes exactly one ro
   await stopJob(round.id, w.deps);
   assert.deepEqual(rows(), { [first]: ["filed", "done"], [round.id]: ["continues", "stopped"] });
   assert.equal(rw.events(w.job(round.id).item.id, "work-ended").length, 2);
+});
+
+// A restart: the live index of running jobs starts from the job store, so it knows each job's own session and nothing below it until the first sweep.
+const restarted = (w) => {
+  const engine = createDelegateEngine({ ...w.deps, taskQuestions: w.tq });
+  return engine;
+};
+
+test("question right after a restart: a subagent below a job's subagent is still the job's — stored with the job link, the milestone written", async () => {
+  const { w, id, child } = await tqTask();
+  w.sessions.set("ses_kid", { id: "ses_kid", parentID: child, title: "Check the roster", time: {} });
+  w.sessions.set("ses_grandkid", { id: "ses_grandkid", parentID: "ses_kid", title: "Read the library", time: {} });
+  const engine = restarted(w);
+  assert.equal(await engine.takeQuestion(FORM("ses_grandkid")), true);
+  const [q] = await w.tq.listOpen({});
+  assert.deepEqual([q.owner.kind, q.jobId, q.rootJobId, q.sessionID], ["subagent", id, id, "ses_grandkid"]);
+  assert.ok(w.job(id).jobProgress.milestones.some((m) => m.text.startsWith("Asked you:")));
+  assert.equal(engine.ownsSession("ses_grandkid"), true, "and its later asks are known to be the job's");
+  await closeTq(w);
+});
+
+test("question right after a restart: a chat's subagent is not a job's — left to the chat path, nothing stored or replied", async () => {
+  const { w } = await tqTask();
+  w.sessions.set("ses_chatkid", { id: "ses_chatkid", parentID: PARENT, time: {} });
+  const engine = restarted(w);
+  assert.equal(await engine.takeQuestion(FORM("ses_chatkid")), false);
+  assert.deepEqual(await w.tq.listOpen({}), []);
+  assert.deepEqual(w.calls.replied, []);
+  await closeTq(w);
+});
+
+test("index.mjs asks the delegate engine to take a question form before the chat path (production wiring)", async () => {
+  const src = await readFile(new URL("./index.mjs", import.meta.url), "utf8");
+  assert.match(src, /delegateEngine\s*\.takeQuestion\(form\)/);
+  assert.doesNotMatch(src, /delegateEngine\.handleQuestion\(/);
+});
+
+test("question right after a restart: a parent that can't be read leaves the question to the chat path (stored there, never dropped)", async () => {
+  const { w } = await tqTask();
+  for (const readSession of [async () => { throw netErr(); }, async () => ({ state: "unknown" })]) {
+    const engine = createDelegateEngine({ ...w.deps, taskQuestions: w.tq, readSession });
+    assert.equal(await engine.takeQuestion(FORM("ses_kid")), false);
+  }
+  await closeTq(w);
 });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, readdirSync, statSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5588,4 +5588,45 @@ test("install.sh does NOT source the user's ~/.bashrc — it resolves opencode f
   // Must resolve from the well-known install dir instead.
   assert.match(src, /\[ -x "\$HOME\/\.opencode\/bin\/opencode" \]/, 
     "must probe $HOME/.opencode/bin for the installed binary");
+});
+
+// The real installer, piped like `curl … | bash`, against a release whose Node cannot start: it must stop with
+// the loader's error (it used to report "distro unknown is not in the v1 supported list").
+test("install.sh stops with the real error when the release's Node does not start, before changing anything", () => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-badnode-"));
+  try {
+    const pkg = join(dir, "stage", "manta-1.0.0");
+    for (const d of ["runtime/node/bin", "node_modules", "scripts", "src/server"]) mkdirSync(join(pkg, d), { recursive: true });
+    writeFileSync(
+      join(pkg, "runtime/node/bin/node"),
+      "#!/bin/sh\necho 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file' >&2\nexit 127\n",
+      { mode: 0o755 },
+    );
+    writeFileSync(join(pkg, "scripts/install-lib.mjs"), "");
+    writeFileSync(join(pkg, "src/server/index.mjs"), "");
+    const tarball = join(dir, "r.tar.gz");
+    execSync(`tar -czf '${tarball}' -C '${join(dir, "stage")}' manta-1.0.0`);
+    const home = join(dir, "home");
+    mkdirSync(home);
+    const r = spawnSync("bash", [], {
+      input: readFileSync(INSTALL_SH),
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        MANTA_HOME: join(home, "manta"),
+        MANTA_TARBALL_URL: `file://${tarball}`,
+        // forced public + non-interactive: even without the start check the capability preflight stops the run
+        MANTA_INGRESS: "public",
+        MANTA_NONINTERACTIVE: "1",
+      },
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Node .*does not start.*libatomic\.so\.1.*exit 127/);
+    assert.doesNotMatch(r.stderr, /distro/);
+    assert.equal(existsSync(join(home, "manta")), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

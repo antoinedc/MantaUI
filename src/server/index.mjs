@@ -2314,7 +2314,7 @@ async function readMeteredEndpoints({ windows = [], cacheShare = {} } = {}) {
 }
 
 // BET-1343: the memoized `optimizer:summary` read model, created ONCE at module
-// scope here (not inside buildHandlers) so the SAME 60s memo + in-flight guard
+// scope here (not inside buildHandlers) so the SAME 10 min memo + in-flight guard
 // is shared by the RPC `optimizer:summary` channel and the GET
 // /api/optimizer/policy route. Same wiring as the pre-BET-1343 internal
 // construction: getDb + the observe-mode counterfactual + the quota-window
@@ -3702,7 +3702,7 @@ rpcHandlers = buildHandlers({
   counterfactualStore: optimizerCounterfactual,
   // BET-1343: the single shared memoized `optimizer:summary` read model, built
   // above so the RPC channel and the GET /api/optimizer/policy route share one
-  // 60s memo + in-flight guard (no second DB query).
+  // 10 min memo + in-flight guard (no second DB query).
   optimizerSummary,
   // BET-1369: the single shared windowed `optimizer:series` read model, built
   // above — per-range 60s memo, shared by the RPC channel (the card's selector).
@@ -4259,27 +4259,27 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
     void agentTrials.handleQuestion(raw.data.form).catch((e) => console.warn("[agent-trials] handling a test run's question failed:", e?.message ?? e));
     return;
   }
-  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && delegateEngine.ownsSession(raw.data.form.sessionID)) {
-    void delegateEngine
-      .handleQuestion(raw.data.form)
-      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
-    return;
-  }
-  // Any other session's question does not stop it either (spec 2026-12-15): it is stored, its form answered at once with a note, and the user's
-  // answer arrives later as a message. A capture that fails takes the old path: the form stays pending and is shown as before.
+  // Any other question does not stop its session either (spec 2026-12-15): a job's (its own session or one below it) is the job's; any other is
+  // stored, its form answered at once with a note, and the user's answer arrives later as a message. A capture that fails takes the old path: the
+  // form stays pending and is shown as before.
   if (raw?.type === "form.created" && isQuestionForm(raw.data?.form)) {
     const form = raw.data.form;
-    void captureChatQuestion(form)
-      .catch((e) => {
-        console.warn("[task-questions] capturing a chat's question failed (it stays pending):", e?.message ?? e);
-        return false;
-      })
-      .then((captured) => {
-        if (!captured) {
-          abortedQuestions.noteUncaptured(form); // if its turn dies with it unanswered, the question is stored then
-          pumpRest(raw); // the old path: shown as a pending question, exactly as before
-        }
-      });
+    const captureAsChat = () =>
+      captureChatQuestion(form)
+        .catch((e) => {
+          console.warn("[task-questions] capturing a chat's question failed (it stays pending):", e?.message ?? e);
+          return false;
+        })
+        .then((captured) => {
+          if (!captured) {
+            abortedQuestions.noteUncaptured(form); // if its turn dies with it unanswered, the question is stored then
+            pumpRest(raw); // the old path: shown as a pending question, exactly as before
+          }
+        });
+    void delegateEngine
+      .takeQuestion(form)
+      .then((taken) => (taken ? undefined : captureAsChat()))
+      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
     return;
   }
   pumpRest(raw);
