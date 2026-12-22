@@ -322,10 +322,11 @@ function pooledOcRequest(url, init, retried = false, agent = currentLane() === "
       // opencode closes an idle keep-alive connection ~5 s after its last response; when this process's event loop lags, a
       // pooled socket whose close has not been processed yet is handed out and the request is reset (the race Node documents
       // for `request.reusedSocket`). Nothing reached opencode's handler, so an idempotent request is safe to send once more —
-      // on a different socket. A reset on a FRESH connection means opencode is down or dropping work: that still fails.
+      // on a fresh connection (`agent: false`): the pool's other idle sockets may have been closed too. A reset on a FRESH
+      // connection means opencode is down or dropping work: that still fails.
       if (!retried && isReusedSocketReset(err, req, responded, method, init?.signal)) {
         noteReuseReset("retried");
-        pooledOcRequest(url, init, true, agent, release).then(resolve, (second) => {
+        pooledOcRequest(url, init, true, false, release).then(resolve, (second) => {
           noteReuseReset("failed");
           reject(second);
         });
