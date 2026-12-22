@@ -22,7 +22,7 @@
 #   (then cp manta-<v>.txt → manta-latest.txt — LAST, for atomicity)
 #
 # BUILD HOST CHOICE
-#   GitHub-hosted ubuntu-latest (x64) + ubuntu-24.04-arm (linux-arm64) +
+#   GitHub-hosted ubuntu-24.04 (x64) + ubuntu-24.04-arm (linux-arm64) +
 #   macos-15 (darwin-arm64) runners, one pack.mjs invocation per arch.
 #   node-pty's prebuilt .node binding compiles natively for its runner's ABI
 #   — no QEMU, no cross-compile (BET-262 design constraint; the darwin Node
@@ -157,10 +157,11 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64, darwin-arm64]
+    # Never `ubuntu-latest` here: the bindings need the build machine's glibc, and its move to 26.04 broke x64 terminals (#260).
     runs-on: >-
       ${{ matrix.arch == 'darwin-arm64' && 'macos-15'
           || matrix.arch == 'arm64' && 'ubuntu-24.04-arm'
-          || 'ubuntu-latest' }}
+          || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
