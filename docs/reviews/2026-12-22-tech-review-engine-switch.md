@@ -47,7 +47,7 @@ Two throwaway servers: one on Pi's library (about 100 dense lines plus our add-o
 | Streaming to a client | small | out of the box, late joiners included (C) |
 | **Claude shaping: seats, headers, cache lifetime, usage, move on a limit** | **small: our add-on's core runs unchanged** | same code; signing tested |
 | Allow, deny, ask | small. A waiting question is lost in a crash and asked again | waiting survives a crash (C); only deny built |
-| Our tools | small: all 92 load from today's files; 3 were run | same |
+| Our tools | small: all 88 load from today's files; 3 were run | same |
 | Background command, result later | small. A crash loses the command | not built |
 | Sub-agents, also in the background | small | a few lines (C); not built |
 | Steer and queue | out of the box | out of the box (C) |
@@ -60,7 +60,7 @@ Two throwaway servers: one on Pi's library (about 100 dense lines plus our add-o
 **Same requests as today?** Yes in everything our add-on decides (M, same conversation on both, Haiku 4.5 and Opus 5.5):
 - Address and 15 headers are identical, as are the billing line, identity, message layout and cache markers.
 - It took removing newer Anthropic features that Pi switches on by itself. One of them sends only what is new in a conversation, which breaks our shaping. It could save upload later.
-- What differs: each engine's own prompt and built-in tools; opencode's own headers are gone; 27 of the 92 shared tool names differ, mostly by one empty field, plus the built-in edit, read and write tools.
+- What differs: each engine's own prompt and built-in tools; the thinking effort, which the two runs set differently; opencode's own headers are gone; 27 of the 92 shared tool names differ, mostly by one empty field, plus the built-in edit, read and write tools.
 
 ## 3. Measurements, like for like
 All engines ran our add-ons, two seats, the Claude shaping and Manta's read traffic. Every session has about 145k tokens of history and works out of step with the others. "opencode 2.6.7" includes folder unloading, one event reader and no undo snapshots. "opencode 2.0.30" includes folder unloading.
@@ -75,20 +75,20 @@ All engines ran our add-ons, two seats, the Claude shaping and Manta's read traf
 | | memory | 1.3 GB | 1.1 GB | **0.6 GB** | 0.4 GB |
 | | wait, median / slowest 5% | 0.41 / 0.82 s | 0.14 / 0.53 s | **0.10 / 0.47 s** | 0.11 / 0.18 s |
 | | age of text on arrival, median / slowest 5% | 105 / 222 ms | 57 / 111 ms | **1 / 11 ms** | 55 / 105 ms |
-| **60** | CPU, cores | 1.18, **overloaded** ¹ | 0.98 | **0.52** | 0.40 ¹ |
-| | busiest thread | 0.80 | 0.67 | **0.47** | 0.35 ¹ |
-| | memory | 2.2 GB | 1.8 GB | **0.9 GB** | 0.7 GB |
-| | wait between steps | 11 s ¹ | 0.21 s | **0.10 s** | 1.3 s ¹ |
+| **60** | CPU, cores | 1.18, **overloaded** ¹ | 0.98 | **0.52** | 0.43 |
+| | busiest thread | 0.80 | 0.67 | 0.47 | **0.40** |
+| | memory | 2.2 GB | 1.8 GB | 0.9 GB | **0.6 GB** |
+| | wait between steps | 11 s ¹ | 0.21 s | 0.10 s | **0.09 s** |
 
 ¹ First round, all sessions in step, which makes waits longer for every engine. In that round 2.6.7 waited 0.45 s and Pi 0.99 s at 60 sessions; the round out of step is closer to real work.
 
 - **One session:** 0.16, 0.15, **0.04** and 0.04 core (2.0.30, 2.6.7, Pi, Durable). **Ten, in step:** 0.42, 0.36, **0.12**, 0.12.
 - **A hundred:** Pi in one process, 0.64 core and 1.1 GB. opencode 2.6.7 in three processes, 2.06 cores and 3.3 GB.
 - **Today's setup** (2.0.30, 60 finished folders still loaded), 12 sessions: 1.08 cores, 1.5 GB, 0.48 s. The unloading fix alone almost halves it.
-- **Idle folders don't matter once handled.** 2.6.7 at 30 sessions: 0.55, 0.60 and 0.57 core after unloading 0, 60 and 120. Pi: 0.28, 0.27 and 0.27 with 60 and 120 idle sessions *still loaded*.
+- **Idle folders don't matter once handled.** 2.6.7 at 30 sessions: 0.55, 0.60 and 0.57 core after unloading 0, 60 and 120. Pi: 0.28, 0.27 and 0.27 with 0, 60 and 120 idle sessions *still loaded*. Out of step with 120, the picture is the same: 1.11 (2.0.30), 0.69 (2.6.7), 0.31 (Pi).
 - **Several processes:** they lower the busiest thread but raise the total. 2.6.7 at 60 sessions: 0.98 core in one, 1.26 in two (busiest thread 0.44). Pi: 0.52 and 0.65. Three opencode processes on one history file ran for 90 s without an error, if started one after the other; started together, one fails. That is not proof against the open "database is locked" report.
 - **Start:** opencode 0.4–0.6 s, Pi 1.0 s, Durable 0.3 s.
-- **After a hard kill with 30 busy sessions:** Pi was back in 2.2 s and **every conversation went on by itself within 2.7 s**. Durable has the same behaviour. opencode 2.6.7 answers in 0.5 s, but **none** resumed in 40 s; all did after a new message. Today our supervisor sends those.
+- **After a hard kill with 30 busy sessions:** Pi was back in 2.2 s and **every conversation went on by itself within 2.7 s**. Durable: 0.4 s and 3.9 s. Both opencode versions answer in 0.5 s, but **none** of the conversations resumed in 40 s; all did after a new message. Today our supervisor sends those.
 
 **Reading limits.** Pi ran without our briefing, token-saving and title work, which opencode carried. That favours Pi a little. A live step costs about 1.7 times a bench step on today's opencode (3.6 against 2.1 CPU-seconds). VM timings vary by about 10% between runs.
 
@@ -106,7 +106,7 @@ All engines ran our add-ons, two seats, the Claude shaping and Manta's read traf
 
 ² Bench cost per step × 1.7 × today's 15.6 steps a minute.
 ³ Our server's main thread is at 0.85–0.95 with 12 in flight; assumes its load grows with sessions.
-⁴ (6.5 usable cores − 1.1 other − 1.14 our server) ÷ (0.108 core of commands + the engine's share per session). Memory limits at about the same point: the tasks' commands use about 0.23 GB per session and the box has 8.3 GB available.
+⁴ (6.5 usable cores − 1.1 other − 1.14 our server) ÷ (0.108 core of commands + the engine's share per session). Memory is not first: the tasks' commands use about 0.23 GB per session and the box had 8.3 GB available when checked.
 
 - **From improved opencode to Pi: about 0.2 core at today's level, 0.3 at 30 sessions, of 8.** Commands, tests and builds cost several times more than either engine.
 - **Felt speed:** 0.03 s less per step, against model answers of many seconds. The noticeable part is a new chat starting 0.8 s sooner and smoother text.
@@ -122,7 +122,7 @@ All engines ran our add-ons, two seats, the Claude shaping and Manta's read traf
 | Briefing, tool scoping, output caps, code mode | about 2,200 lines | rewritten on Pi's hooks; long-output cap already in Pi |
 | Token saving | 1,508 lines | logic kept, connection rewritten |
 | **Engine server** (sessions, events, approvals, jobs, sub-agents, resume) | doesn't exist | **new, ours to own**; the prototype is its skeleton |
-| Engine client and event translation | 4,228 + 781 + 1,477 lines | a second adapter producing the same internal events: 45 calls, about 25 event types that matter |
+| Engine client and event translation | 4,228 + 781 + 1,477 lines | a second adapter producing the same internal events: 45 calls, about 25 event types that matter (A) |
 | History reads | 43 queries in 7 files | either Pi writes the same two tables, or each reader learns a second source |
 | Launch, delivery, supervisor | 8,522 + 445 + 845 lines | engine choice per session; the supervisor's restart handling gets simpler |
 | Settings: providers, models, sign-in | 1,173 lines | rewritten |
