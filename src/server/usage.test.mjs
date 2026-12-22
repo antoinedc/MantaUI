@@ -961,6 +961,12 @@ test("kimi adapter: detect() requires a non-empty key", async () => {
   assert.equal(await kimiAdapter.detect({ readKey: async () => "" }), false);
 });
 
+// A Kimi usage endpoint that notes which URL it was asked and with which key.
+const recordingKimiFetch = (calls) => async (url, init) => {
+  calls.push({ url, auth: init.headers.Authorization });
+  return fakeResponse(200, { usage: { limit: 100, used: 10 } });
+};
+
 // The meter reads the region that HOLDS the key (BET-72) — never a fixed one.
 test("kimi adapter: a kimi.ai-only user is detected and read from the kimi.ai endpoint with their key", async () => {
   const keys = { "kimi-code-plan-global": "global-key" };
@@ -969,10 +975,7 @@ test("kimi adapter: a kimi.ai-only user is detected and read from the kimi.ai en
   const calls = [];
   const snap = await kimiAdapter.fetch({
     readKey,
-    fetchImpl: async (url, init) => {
-      calls.push({ url, auth: init.headers.Authorization });
-      return fakeResponse(200, { usage: { limit: 100, used: 10 } });
-    },
+    fetchImpl: recordingKimiFetch(calls),
   });
   assert.deepEqual(calls, [{ url: "https://api.kimi.ai/coding/v1/usages", auth: "Bearer global-key" }]);
   assert.equal(snap.provider, "kimi");
@@ -984,10 +987,7 @@ test("kimi adapter: a kimi.com-only user is read from the kimi.com endpoint with
   const calls = [];
   await kimiAdapter.fetch({
     readKey,
-    fetchImpl: async (url, init) => {
-      calls.push({ url, auth: init.headers.Authorization });
-      return fakeResponse(200, { usage: { limit: 100, used: 10 } });
-    },
+    fetchImpl: recordingKimiFetch(calls),
   });
   assert.deepEqual(calls, [{ url: "https://api.kimi.com/coding/v1/usages", auth: "Bearer cn-key" }]);
 });
@@ -997,10 +997,7 @@ test("kimi adapter: a box holding a key in BOTH regions reads kimi.ai's (the ord
   const calls = [];
   await kimiAdapter.fetch({
     readKey,
-    fetchImpl: async (url, init) => {
-      calls.push({ url, auth: init.headers.Authorization });
-      return fakeResponse(200, { usage: { limit: 100, used: 10 } });
-    },
+    fetchImpl: recordingKimiFetch(calls),
   });
   assert.deepEqual(calls, [{ url: "https://api.kimi.ai/coding/v1/usages", auth: "Bearer global-key" }]);
   assert.equal(await providerIDForAdapter("kimi", { readKey }), "kimi-code-plan-global");
