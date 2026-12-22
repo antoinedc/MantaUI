@@ -8,6 +8,7 @@ import { EventEmitter } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
+  listLoadedLocationDirs,
   restartOpencode,
   runServerSelfUpdate,
   parseProgressLine,
@@ -482,6 +483,21 @@ describe("reloadOpencodeConfig — stale locations", () => {
     const r = await reloadOpencodeConfig({ fetchFn, dirExists: existsOnly() });
     assert.equal(r.ok, false);
     assert.deepEqual(calls, ["POST /api/location/reload"]);
+  });
+});
+
+describe("listLoadedLocationDirs", () => {
+  const answer = (body, status = 200) => ({ fetchFn: async () => (status === 200 ? Response.json(body) : new Response("no", { status })) });
+
+  it("names the loaded folders", async () => {
+    assert.deepEqual(await listLoadedLocationDirs(answer([{ directory: "/a" }, { directory: "/b" }])), ["/a", "/b"]);
+    assert.deepEqual(await listLoadedLocationDirs(answer({ data: [{ directory: "/a" }] })), ["/a"]);
+  });
+
+  it("throws rather than answer 'nothing loaded' when it can't read the list", async () => {
+    await assert.rejects(listLoadedLocationDirs(answer(null, 500)), /500/);
+    await assert.rejects(listLoadedLocationDirs(answer({})), /unknown shape/);
+    await assert.rejects(listLoadedLocationDirs(answer([{ path: "/a" }])), /unknown shape/);
   });
 });
 

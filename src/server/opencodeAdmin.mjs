@@ -146,6 +146,22 @@ export async function reloadOpencodeConfig({ fetchFn = fetch, timeoutMs = 15_000
 }
 
 /**
+ * The folders OpenCode has loaded right now (`GET /api/debug/location`; asking loads none). Throws when the answer
+ * can't be read whole: a caller that deletes things must not take that for "nothing is loaded".
+ */
+export async function listLoadedLocationDirs({ fetchFn = fetch, timeoutMs = 15_000 } = {}) {
+  const auth = await opencodeAuthHeader();
+  const res = await fetchFn(apiUrl("/api/debug/location"), { headers: auth ? { authorization: auth } : {}, signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`opencode location list answered ${res.status}`);
+  const body = await res.json();
+  const rows = Array.isArray(body) ? body : body?.data;
+  if (!Array.isArray(rows) || rows.some((r) => typeof r?.directory !== "string" || !r.directory)) {
+    throw new Error("opencode location list has an unknown shape");
+  }
+  return rows.map((r) => r.directory);
+}
+
+/**
  * Forget the locations whose folder no longer exists (`GET`/`DELETE /api/debug/location`). `named`: the folder the
  * failed reload named, tried even when the list can't be read. Returns the folders that were evicted; a folder that exists
  * is never touched, and a failed eviction is just left out (the caller's retry then fails the same way and reports it).
@@ -155,13 +171,7 @@ async function evictStaleLocations({ fetchFn, timeoutMs, dirExists, named }) {
   const headers = auth ? { authorization: auth } : {};
   const candidates = new Set();
   try {
-    const res = await fetchFn(apiUrl("/api/debug/location"), { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (res.ok) {
-      const body = await res.json();
-      for (const row of Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : []) {
-        if (typeof row?.directory === "string" && row.directory) candidates.add(row.directory);
-      }
-    }
+    for (const dir of await listLoadedLocationDirs({ fetchFn, timeoutMs })) candidates.add(dir);
   } catch (e) {
     console.warn("[opencodeAdmin] couldn't list opencode locations:", e instanceof Error ? e.message : String(e));
   }
