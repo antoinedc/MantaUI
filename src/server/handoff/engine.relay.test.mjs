@@ -172,14 +172,20 @@ test("cancel is not proof: the item was listed, then delivered before the cancel
   assert.equal(w.engine._state.relays[synthPosts(w, NEW)[0].id].suppressed, "interrupted");
 });
 
-test("cancel is not proof: absent afterwards without a cancelled event or a delivery is 'unknown' — nothing is interrupted, the relay is not reposted, a later detection settles it", async () => {
+/** The retired session is running on the queued result, and cancelling it proves nothing. */
+async function unprovenCancel() {
   const w = world();
   w.inbox.set(OLD, [{ id: INBOX, type: "synthetic" }]);
   w.active.add(OLD);
-  w.timelines.set(OLD, [idle()]); // the result is not in the timeline: not delivered (yet)
+  w.timelines.set(OLD, [idle()]);
   w.onCancel = async () => {}; // a 204 that proves nothing
   w.engine.observeRaw(enqueued(OLD));
   await settle();
+  return w;
+}
+
+test("cancel is not proof: absent afterwards without a cancelled event or a delivery is 'unknown' — nothing is interrupted, the relay is not reposted, a later detection settles it", async () => {
+  const w = await unprovenCancel(); // the result is not in the timeline: not delivered (yet)
   const id = synthPosts(w, NEW)[0].id;
   assert.deepEqual(w.interrupted, []);
   assert.deepEqual(w.engine._state.relays[id], { ...w.engine._state.relays[id], admitted: true, suppressed: null }, "admitted, suppression still open");
@@ -392,12 +398,18 @@ test("a result that lands on the predecessor during the fence — and whose job 
   assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
 });
 
-test("a rolled-back handoff drops what arrived during its fence: the predecessor stays live and already has it", async () => {
+/** A handoff held in its fence that will roll back: the successor refuses the first message. */
+async function rollingBackHandoff() {
   const { w, release, reached } = fencedWorld();
   const r = await readyRecord(w);
-  w.failures.send.push({ status: 400 }); // the successor refuses the first message: the start rolls back
+  w.failures.send.push({ status: 400 });
   const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
   await reached;
+  return { w, release, r, started };
+}
+
+test("a rolled-back handoff drops what arrived during its fence: the predecessor stays live and already has it", async () => {
+  const { w, release, r, started } = await rollingBackHandoff();
   w.engine.observeRaw(enqueued("ses_p"));
   await settle();
   assert.equal(w.engine._state.arrivals.ses_p.length, 1);
@@ -457,11 +469,7 @@ test("the enqueue event was MISSED: the child settles during the fence, the back
 });
 
 test("the fenced backstop: a rolled-back handoff drops what it recorded; nothing for a child with no result", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  w.failures.send.push({ status: 400 });
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, r, started } = await rollingBackHandoff();
   assert.deepEqual(await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD }), { relayed: false, reason: "none" });
   w.timelines.set("ses_p", [idle(), result()]);
   await w.engine.relayBackgroundResult({ sessionId: "ses_p", childSessionId: CHILD });
@@ -546,13 +554,7 @@ test("uncertain held-message retries share the rule: reads that fail never autho
 // ---- the retry driver --------------------------------------------------------------------------------------
 
 test("cancel unknown: a later maintenance pass confirms and suppresses with zero POSTs, after the backoff", async () => {
-  const w = world();
-  w.inbox.set(OLD, [{ id: INBOX, type: "synthetic" }]);
-  w.active.add(OLD);
-  w.timelines.set(OLD, [idle()]);
-  w.onCancel = async () => {}; // proves nothing
-  w.engine.observeRaw(enqueued(OLD));
-  await settle();
+  const w = await unprovenCancel();
   const id = Object.keys(w.engine._state.relays)[0];
   assert.equal(w.engine._state.relays[id].suppressed, null);
   assert.ok(w.engine._state.relays[id].nextAt > w.clock, "backed off");
