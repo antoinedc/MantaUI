@@ -106,7 +106,7 @@ import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobReten
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
-import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
+import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree, markTaskWorktree } from "./worktreeLock.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
 
@@ -1830,6 +1830,15 @@ const lockable = (job, deps) => !!job?.worktree && !!job.parentDirectory && type
 
 const gitFor = (deps) => (args, opts) => deps.gitRun(args, opts);
 
+/** Write the task's id into its worktree (`markTaskWorktree`). Never throws: it only lets the hourly sweep find a folder whose record is lost. */
+async function markRunWorktree(worktree, jobId, deps) {
+  try {
+    await markTaskWorktree(worktree, jobId);
+  } catch (e) {
+    console.warn(`[delegate] marking the worktree of ${jobId} failed:`, e?.message ?? e);
+  }
+}
+
 /**
  * Lock the worktree of a run that starts (a resume, a continuation). Never throws: a run must not fail to start for want of a safety
  * mark, and the next settle pass locks it again (`reconcileWorktreeLocks`); the failure is logged there and here.
@@ -1899,6 +1908,7 @@ async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }
     cwd = parentDirectory;
   }
   if (worktree) {
+    await markRunWorktree(worktree, jobId, deps);
     if (checkout) {
       // The input commit came from the trusted snapshot collector, never from
       // a model-supplied path. A fix starts at C1, not a stale Dev branch.
@@ -5957,7 +5967,10 @@ async function restoreWorktree(job, deps) {
   }
 }
 
-const addRunWorktree = (job, deps, what) => deps.gitRun(["-C", job.parentDirectory, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), ...what]);
+const addRunWorktree = async (job, deps, what) => {
+  await deps.gitRun(["-C", job.parentDirectory, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), ...what]);
+  if (job.origin !== "observed") await markRunWorktree(job.worktree, job.id, deps);
+};
 
 // The branch is gone but the record keeps the commit its last round ended on (else the one it started from): the branch is made again
 // there, under its name, when that commit still exists. `-b` refuses an existing branch, so none is ever moved.

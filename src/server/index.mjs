@@ -207,7 +207,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
+import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -1921,6 +1921,8 @@ const { stop: stopWorktreeGc } = startWorktreeGc({
   }),
   projectFolders: async () => (await tmux.listProjects()).map((p) => p.defaultCwd),
   git: (args, opts) => gitRun(args, opts),
+  // (a folder whose record is gone is only looked for when the records can really be read)
+  loadJobsStrict: loadDelegateJobsStrictShared,
 });
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateActivityPoller } = delegateEngine.startActivityPoller();

@@ -34,7 +34,10 @@
 // first: when a folder it would forget has no parent folder either, or sits directly in MANTA_WORKTREE_ROOT (both: the data volume may not have
 // mounted), that repository is skipped this run.
 //
-// BOUNDS. Per run: a time limit and a removal count; git runs as child processes, so the server's main thread is never held. What a run
+// A FOLDER WHOSE RECORD IS GONE. A task's worktree carries the task's id in its git admin folder (`markTaskWorktree`). One that no record
+// names any more, a day after it was marked, is removed under the same rules, never with `--force`. A folder without the mark is never touched.
+//
+// BOUNDS. Per run: a time limit; git runs as child processes, so the server's main thread is never held. What a run
 // does not finish is done by the next one. ONE LOG LINE per run. No setting, no UI.
 
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
@@ -42,7 +45,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { headIsReferenced } from "./gitState.mjs";
-import { canonicalPath, parseWorktreeLocks } from "./worktreeLock.mjs";
+import { canonicalPath, parseWorktreeLocks, readTaskMark } from "./worktreeLock.mjs";
 import { isWorktreeDirtyError } from "../shared/worktree.mjs";
 import { scanHeldPaths } from "./tempFolderGc.mjs";
 import { startPoller } from "./startPoller.mjs";
@@ -54,7 +57,8 @@ export const WORKTREE_GC_INTERVAL_MS = 60 * 60 * 1000;
 export const WORKTREE_GC_BOOT_DELAY_MS = 2 * 60 * 1000;
 export const WORKTREE_GC_PRUNE_INTERVAL_MS = 7 * 24 * 3600 * 1000;
 export const WORKTREE_GC_MAX_RUN_MS = 10 * 60 * 1000;
-export const WORKTREE_GC_MAX_REMOVALS = 20;
+/** A run that could not read what it needs is tried again after this long (OpenCode slow to answer is the usual cause). */
+export const WORKTREE_GC_RETRY_MS = 5 * 60 * 1000;
 /** Removing a big tree (node_modules) is slow: git gets this long for one. */
 export const WORKTREE_GC_REMOVE_TIMEOUT_MS = 5 * 60 * 1000;
 /** `git worktree prune` looks at most this many repositories per run. */
@@ -143,7 +147,7 @@ export async function sweepStaleWorktrees({
   maxAgeMs = WORKTREE_GC_MAX_AGE_MS,
   safeAgeMs = WORKTREE_GC_SAFE_AGE_MS,
   maxRunMs = WORKTREE_GC_MAX_RUN_MS,
-  maxRemovals = WORKTREE_GC_MAX_REMOVALS,
+  loadJobsStrict,
   held = scanHeldPaths,
   home = homedir(),
   tmp = tmpdir(),
@@ -197,7 +201,7 @@ export async function sweepStaleWorktrees({
     res.skippedRun = `could not read the job records (${e?.message ?? e})`;
     return finish();
   }
-  if (candidates.length === 0) return finish();
+  if (candidates.length === 0 && !loadJobsStrict) return finish();
   let areas;
   let projects;
   try {
@@ -216,35 +220,29 @@ export async function sweepStaleWorktrees({
   const { root: worktreeRoot, error: rootError } = await readWorktreeRoot(env, f.realpath);
   if (rootError) firstError = rootError; // the worktrees beside their repo are still reclaimed
 
-  for (const job of candidates) {
-    if (now() > deadline || res.removed >= maxRemovals) {
-      skip("budget");
-      continue;
-    }
-    // `force`: past `maxAgeMs`, uncommitted changes go too. Before that only a clean worktree is removed, and nothing is touched otherwise.
-    const ctx = { real: null, main: null, gone: false, dirty: false, force: false };
-
+  // The checks and the removal of one folder. `job`: its record (null for a folder whose record is gone).
+  function stepsFor(worktree, ctx, job) {
     // Everything that can be decided before the window is closed.
     const guard = async () => {
       let st;
       try {
-        st = await f.lstat(job.worktree);
+        st = await f.lstat(worktree);
       } catch (e) {
         if (!isGone(e)) throw e;
         // A missing folder is only "already removed" when its parent folder exists. A missing parent is a data volume that did not mount: the
         // worktree is still on it, and marking the record cleaned would let retention delete the only record of it (tracker #117).
         try {
-          await f.stat(dirname(job.worktree));
+          await f.stat(dirname(worktree));
         } catch (pe) {
           if (isGone(pe)) return "parent-missing";
           throw pe;
         }
-        if (worktreeRoot && (await realOf(dirname(job.worktree))) === worktreeRoot) {
+        if (worktreeRoot && (await realOf(dirname(worktree))) === worktreeRoot) {
           let forgot = false;
           try {
             forgot = await gitForgot(git, job);
           } catch (ge) {
-            firstError ??= `${job.worktree}: ${ge?.message ?? ge}`;
+            firstError ??= `${worktree}: ${ge?.message ?? ge}`;
           }
           if (!forgot) return "missing-under-root";
         }
@@ -252,7 +250,7 @@ export async function sweepStaleWorktrees({
         return null;
       }
       if (!st.isDirectory()) return "not-a-folder"; // (lstat: a symlink is never a directory)
-      ctx.real = await f.realpath(job.worktree);
+      ctx.real = await f.realpath(worktree);
       if (protectedPaths.some((p) => isAtOrInside(p, ctx.real))) return "protected";
       if (area.some((a) => isAtOrInside(a, ctx.real))) return "active-area";
       let list;
@@ -298,6 +296,18 @@ export async function sweepStaleWorktrees({
       }
     };
 
+    return { guard, afterClose, remove };
+  }
+
+  for (const job of candidates) {
+    if (now() > deadline) {
+      skip("budget");
+      continue;
+    }
+    // `force`: past `maxAgeMs`, uncommitted changes go too. Before that only a clean worktree is removed, and nothing is touched otherwise.
+    const ctx = { real: null, main: null, gone: false, dirty: false, force: false };
+    const { guard, afterClose, remove } = stepsFor(job.worktree, ctx, job);
+
     try {
       const r = await engine.reclaimStaleWorktree(job.id, {
         isStale: (live, j) => {
@@ -324,7 +334,53 @@ export async function sweepStaleWorktrees({
       firstError ??= `${job.worktree}: ${e?.message ?? e}`;
     }
   }
+  if (loadJobsStrict) await sweepOrphans();
   return finish();
+
+  /** Marked worktrees no record names any more. An unreadable store removes nothing. */
+  async function sweepOrphans() {
+    let records;
+    try {
+      records = (await loadJobsStrict()) ?? [];
+    } catch (e) {
+      firstError ??= `could not read the job records (${e?.message ?? e})`;
+      return;
+    }
+    const ids = new Set(records.flatMap((j) => [j.id, j.rootJobId]));
+    const named = new Set(records.filter((j) => j.worktree).map((j) => canonicalPath(j.worktree)));
+    const seen = new Set();
+    for (const dir of new Set([...records.map((j) => j.parentDirectory), ...projects])) {
+      if (typeof dir !== "string" || !isAbsolute(dir)) continue;
+      let list;
+      try {
+        list = parseWorktrees((await git(["-C", dir, "worktree", "list", "--porcelain"])).stdout ?? "");
+      } catch {
+        continue; // a folder that is gone, or is not in a repository
+      }
+      for (const { path } of list.slice(1)) {
+        if (seen.has(path) || named.has(canonicalPath(path))) continue;
+        seen.add(path);
+        if (now() > deadline) return void skip("budget");
+        try {
+          await f.stat(path);
+          const mark = await readTaskMark(path);
+          if (!mark || ids.has(mark.jobId) || startedAt - mark.at < safeAgeMs) continue;
+          const steps = stepsFor(path, { real: null, main: null, gone: false, dirty: false, force: false }, null);
+          const reason = (await steps.guard()) ?? (await steps.afterClose());
+          if (reason) {
+            skip(reason);
+            continue;
+          }
+          await steps.remove();
+          res.removed++;
+        } catch (e) {
+          if (isGone(e)) continue;
+          skip("error");
+          firstError ??= `${path}: ${e?.message ?? e}`;
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -422,6 +478,7 @@ export function startWorktreeGc({
   log = (l) => console.log(l),
   warn = (...a) => console.warn(...a),
   prune = pruneWorktreeMetadata,
+  retryMs = WORKTREE_GC_RETRY_MS,
   ...sweepOpts
 } = {}) {
   for (const [name, v] of Object.entries({ engine, loadJobs, activeAreas, projectFolders, git })) {
@@ -429,6 +486,7 @@ export function startWorktreeGc({
   }
   let running = false;
   let lastPruneAt = null;
+  let retry = null;
   const run = async () => {
     if (running) return null;
     running = true;
@@ -443,6 +501,13 @@ export function startWorktreeGc({
           warn("[worktree-gc] prune failed:", e?.message ?? e);
         }
       }
+      if (swept.skippedRun && retry === null) {
+        retry = setTimeout(() => {
+          retry = null;
+          void run().catch((e) => warn("[worktree-gc] retry failed:", e?.message ?? e));
+        }, retryMs);
+        retry.unref();
+      }
       return swept;
     } finally {
       running = false;
@@ -454,6 +519,7 @@ export function startWorktreeGc({
   return {
     stop() {
       clearTimeout(boot);
+      clearTimeout(retry);
       poller.stop();
     },
     runNow: run,

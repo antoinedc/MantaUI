@@ -10,6 +10,7 @@
 // Only locks WITH Manta's reason are ever lifted by Manta; a lock with any other reason is somebody else's and is never touched.
 // Everything here takes the git runner as an argument (`git(args) → Promise<{ stdout }>`), so tests run against real git or a fake.
 import { realpathSync } from "node:fs";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 /** The reason Manta locks a job's worktree with. `jobLockJobId` reads the job id back out of it. */
@@ -78,6 +79,32 @@ export async function lockJobWorktree(git, repoDir, worktree, jobId) {
  * Lift Manta's lock on `worktree`, whichever job it names; any other lock is left alone. `true` when a lock was lifted.
  * A git failure rejects.
  */
+// The task a worktree was made for, written in the worktree's own git admin folder (git removes it with the worktree). It outlives the job
+// record: the hourly sweep removes a marked folder whose record is gone, and never touches one without the mark (worktreeGc.mjs).
+const TASK_MARK = "manta-task";
+// (a linked worktree's `.git` is a file naming its admin folder: read it, no git process needed)
+async function taskMarkPath(worktree) {
+  const dir = /^gitdir: (.+)$/m.exec(await readFile(join(worktree, ".git"), "utf8"))?.[1];
+  if (!dir) throw new Error(`${worktree} is not a linked worktree`);
+  return join(resolve(worktree, dir.trim()), TASK_MARK);
+}
+
+export async function markTaskWorktree(worktree, jobId) {
+  await writeFile(await taskMarkPath(worktree), `${jobId}\n`);
+}
+
+/** `{ jobId, at }` of a marked worktree (`at`: when it was marked, ms), or null for one with no mark. A read failure rejects. */
+export async function readTaskMark(worktree) {
+  const path = await taskMarkPath(worktree);
+  try {
+    const [text, st] = await Promise.all([readFile(path, "utf8"), stat(path)]);
+    return text.trim() ? { jobId: text.trim(), at: st.mtimeMs } : null;
+  } catch (e) {
+    if (e?.code === "ENOENT") return null;
+    throw e;
+  }
+}
+
 export async function unlockMantaWorktree(git, repoDir, worktree) {
   const current = await lockReasonOf(git, repoDir, worktree);
   if (current === null || jobLockJobId(current) === null) return false;

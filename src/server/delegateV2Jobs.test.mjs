@@ -44,6 +44,8 @@ import {
   CAP_ERROR,
 } from "./delegate.mjs";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readTaskMark } from "./worktreeLock.mjs";
 import { createAgentsEngine, AGENTS_TMUX_SESSION } from "./agents.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA as RONDA_PROJECT } from "./fixtures/agentProjectFixture.mjs";
 import { tmpdir } from "node:os";
@@ -6413,5 +6415,33 @@ test("B2 a folder removed by hand after its task ended: its window is closed and
   await reconcileV2Jobs(w.deps);
   assert.equal(w.job(id).cleanedUp, true);
   assert.equal(w.calls.kill.length, 1);
+  assert.deepEqual(w.calls.rmWorktree, []);
+});
+
+test("B2 a new task's worktree carries its id in git's own folder for that worktree", async () => {
+  const root = await mkdtemp(joinPath(tmpdir(), "nt-mark-"));
+  try {
+    const run = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "pipe" });
+    const repo = joinPath(root, "repo");
+    run("init", "-q", repo);
+    run("-C", repo, "commit", "-q", "--allow-empty", "-m", "i");
+    const w = world();
+    w.deps.gitAddWorktree = async ({ name }) => {
+      const path = joinPath(root, `repo-${name}`);
+      run("-C", repo, "worktree", "add", "-q", "-b", name, path);
+      return { path, branch: name };
+    };
+    const id = await start(w);
+    assert.equal((await readTaskMark(w.job(id).worktree))?.jobId, id);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("B2 with brief 3: a cut-off round waiting to be resumed (result deferred) keeps its folder", async () => {
+  const { w, id } = await endedWorld(() => []);
+  w.deps.pathExists = () => true;
+  Object.assign(w.jobs.find((j) => j.id === id), { status: "failed", cleanedUp: null, completionDelivery: "deferred" });
+  await reconcileV2Jobs(w.deps);
   assert.deepEqual(w.calls.rmWorktree, []);
 });
