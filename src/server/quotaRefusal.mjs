@@ -8,6 +8,15 @@
 // later. This module reads the refusal so the register can hold the account
 // until the reset the provider itself stated.
 //
+// WHERE A METER HOLDS THE PLAN, THE METER DECIDES (#109). Claude, Codex and
+// Kimi have a usage meter: a refusal of theirs forces a meter refresh (seatLimitSignal.mjs) and the router
+// holds the plan until the reset the meter reports, per seat and per model. This register
+// is keyed by providerID, and Claude seats share "anthropic" while Codex seats share
+// "openai" (a Claude model-scoped cap is not an account fact either), so a hold here
+// would park seats that still have room. The refusal text holds a plan only for Go,
+// whose refusal states its reset (Go has a meter too since #1942, and it agrees; the refusal
+// also refreshes it). Do not add a Claude, Codex or Kimi recogniser below.
+//
 // Only refusals whose wording we KNOW carry a reset are recognised. Today that
 // is OpenCode Go (HTTP 429, body `error.type` GoUsageLimitError, text
 // "OpenCode Go usage limit reached (<weekly|monthly|5-hour>, resets in <time>)";
