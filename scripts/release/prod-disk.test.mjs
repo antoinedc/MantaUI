@@ -105,6 +105,24 @@ test("prune covers every directory given and ignores a missing one", () => {
   }
 });
 
+// A keep list much longer than a pipe buffer: a reader that stops at the first
+// match leaves its writer to die of SIGPIPE, which under pipefail once read as
+// "not on the keep list". On the short real list that was a random race; this
+// size makes it happen every time.
+test("prune keeps every listed version however long the keep list is", () => {
+  const dir = fresh();
+  try {
+    const major = "1".repeat(220);
+    const files = Array.from({ length: 400 }, (_, i) => `Manta-UI-${major}.0.${i}-x64.exe`);
+    touch(dir, files);
+    const r = run(["prune-desktop", "399", dir]);
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(ls(dir), files.slice(1).sort());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("prune with fewer versions than keep deletes nothing", () => {
   const dir = fresh();
   try {

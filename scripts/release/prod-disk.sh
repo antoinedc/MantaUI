@@ -88,7 +88,9 @@ cmd_prune_desktop() {
     kept="$(printf '%s\n' "${versions[@]}" | sort -uV | tail -n "$keep")"
     local i
     for i in "${!names[@]}"; do
-      if printf '%s\n' "$kept" | grep -qxF -- "${versions[$i]}"; then
+      # No pipe: under pipefail, grep -q quitting early can SIGPIPE the writer,
+      # which would read as "not kept" and delete a current installer.
+      if grep -qxF -- "${versions[$i]}" <<<"$kept"; then
         continue
       fi
       size="$(stat -c%s "$dir/${names[$i]}")"
