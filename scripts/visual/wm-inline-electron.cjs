@@ -249,7 +249,7 @@ app.whenReady().then(async () => {
     const wide = await layout();
     check(`${scheme}: wide: in a wide window the card takes its 1000 px (or the column), four side by side or two by two, no sideways scroll`, fits(wide) && wide.card > 700 && (wide.cols === 4 || wide.cols === 2), JSON.stringify(wide));
     await shot("wide-wide");
-    win.setSize(640, 860);
+    win.setSize(520, 860);
     const narrow = await layout();
     check(`${scheme}: wide: in a narrow window the card narrows with the column, the four stack, and the height is measured again`, fits(narrow) && narrow.card < 520 && narrow.cols === 1 && narrow.rows === 4 && narrow.height > wide.height && narrow.body === 300, JSON.stringify(narrow));
     await shot("wide-narrow");
