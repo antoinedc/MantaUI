@@ -310,7 +310,7 @@ const gitStdout = (args, env = {}) =>
 /** One git call's `{ code, stdout }`: `code` is git's exit code, or "error" when git didn't answer (too slow, couldn't start): an answer to rely on versus no answer. */
 const gitRun = (args, env = {}) =>
   new Promise((resolve) => {
-    execFile("git", args, { timeout: BRANCH_CHECK_MS, env: { ...process.env, ...env } }, (err, stdout) =>
+    execFile("git", hardenGitArgs(args), { timeout: BRANCH_CHECK_MS, env: { ...process.env, ...env } }, (err, stdout) =>
       resolve({ code: !err ? 0 : typeof err.code === "number" ? err.code : "error", stdout: err ? "" : String(stdout).trim() }));
   });
 const SQUASH_IDENTITY = { GIT_AUTHOR_NAME: "manta", GIT_AUTHOR_EMAIL: "manta@localhost", GIT_COMMITTER_NAME: "manta", GIT_COMMITTER_EMAIL: "manta@localhost" };
