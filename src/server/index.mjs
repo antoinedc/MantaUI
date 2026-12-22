@@ -2496,6 +2496,8 @@ const knowledgeEngine = createKnowledgeEngine({
   fireNotify: (args) => push.fireNotify(args),
 });
 knowledgeLayerBuilt(knowledgeEngine);
+// The project registry for a reader that needs nothing else: `ready()` also rebuilds the page index and every briefing, tens of seconds after a restart.
+const openedRegistry = async () => { await knowledgeEngine.registryOpened(); return knowledgeEngine.registry; };
 // The index file lives inside the store's folder: start indexing only once the store has written its .gitignore.
 knowledgeEngine
   .start()
@@ -3295,18 +3297,15 @@ requestsEngine = createRequestsEngine({
   resolveScope: createScopeResolver({
     conversationKind: (sid) => agentsEngine.conversationKind(sid),
     readSession: (sid) => oc.readSession(sid),
-    identify: async (directory) => {
-      await knowledgeEngine.ready?.();
-      return knowledgeEngine.registry?.identify(directory) ?? null;
-    },
+    identify: async (directory) => (await openedRegistry())?.identify(directory) ?? null,
   }),
   classifySession: (sid) => agentsEngine.classifySession(sid),
   resolveWriter: (sid) => summaryModel.resolveCheapWriter(sid),
   generate: ({ instruction, model, signal }) => oc.generateTextStrict({ instruction, model: { providerID: model.providerID, modelID: model.modelID }, signal }),
   // The projects an ask may concern, labelled by the same per-message attribution call (slug, name, the Fleet summary's title).
   listProjects: async () => {
-    await knowledgeEngine.ready?.();
-    const [projects, summaries] = await Promise.all([knowledgeEngine.registry?.list?.() ?? [], projectSummariesWriter?.viewAll().catch(() => ({})) ?? {}]);
+    const registry = await openedRegistry();
+    const [projects, summaries] = await Promise.all([registry?.list?.() ?? [], projectSummariesWriter?.viewAll().catch(() => ({})) ?? {}]);
     return (projects ?? []).map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug, brief: summaries?.[p.slug]?.title ?? "" }));
   },
   hint: requestHint,
@@ -3326,7 +3325,7 @@ const requestsRoute = createRequestsRoute({ service: requestsEngine, readJsonBod
 // posts nothing and writes only its own store (`topics/state.sqlite`) and report. First plan two minutes after boot; the 60 s sweep carries an
 // unfinished run on. The migration is applied ONCE: after that the planner starts no run (no daily re-plan, no model spend).
 // A registered folder that holds other registered projects (`/home/dev/projects`) is a workspace root, not a project: the planner and the first-send rule share this one answer.
-const topicContainers = createContainerCheck({ list: async () => { await knowledgeEngine.ready?.(); return (await knowledgeEngine.registry?.list?.()) ?? []; } });
+const topicContainers = createContainerCheck({ list: async () => (await (await openedRegistry())?.list?.()) ?? [] });
 const topicsEngine = createTopicsEngine({
   containers: () => topicContainers.slugs(),
   projects: () => syncState.snapshot().projects ?? [],
@@ -3334,7 +3333,7 @@ const topicsEngine = createTopicsEngine({
   openDecision: async () => (agentsEngineRef.current ? agentsEngineRef.current.openDecisionTest() : (job) => isOpenDecision(job, new Set())),
   runSessionIds: () => routinesEngine.runSessionIds(),
   loadScheduleJobs: () => loadScheduleJobs(),
-  registry: { lookup: async (directory) => { await knowledgeEngine.ready?.(); return knowledgeEngine.registry?.lookup(directory) ?? null; } },
+  registry: { lookup: async (directory) => (await openedRegistry())?.lookup(directory) ?? null },
   promptOrigins,
   commandOf: (id) => commandCorrelator.originOf(id),
   handoff: { chainOf: (sid) => handoffEngine.chainOf(sid), successorOf: (sid) => handoffEngine.successorOf(sid) },
@@ -3352,13 +3351,11 @@ const topicsEngine = createTopicsEngine({
     const read = await oc.readSession(sid);
     const directory = read.state === "found" ? read.session?.directory : null;
     if (!directory) return null;
-    await knowledgeEngine.ready?.();
-    const project = await knowledgeEngine.registry?.lookup(directory);
+    const project = await (await openedRegistry())?.lookup(directory);
     return projectForFirstSend(project, topicContainers); // a workspace root never gets a project chat
   },
   projectName: async (slug) => {
-    await knowledgeEngine.ready?.();
-    const p = await knowledgeEngine.registry?.get?.(slug);
+    const p = await (await openedRegistry())?.get?.(slug);
     return p?.displayName || p?.name || null;
   },
   sessionTitle: (sid) => {
@@ -3489,8 +3486,7 @@ void trackerEngine.start().catch((e) => console.error("[tracker] boot pass faile
 startPoller(() => trackerEngine.sweep(), { intervalMs: 60_000, label: "tracker-sweep", immediate: false, skip: backoffWhileOcQueued("tracker-sweep", { threshold: PRIORITY_QUEUE_THRESHOLD }) }); // (it launches the work the people are waiting for: like the delegate settle pass, it waits for a real queue)
 // a project's display name (a ping's title names the project in the person's words); null when the registry doesn't know it
 const projectDisplayName = async (slug) => {
-  await knowledgeEngine.ready?.();
-  const p = await knowledgeEngine.registry?.get?.(slug);
+  const p = await (await openedRegistry())?.get?.(slug);
   return p?.displayName || p?.name || null;
 };
 // the artifact record (work modes W2): written after send_file / serve_page succeed, read through the artifacts:* channels
@@ -3537,14 +3533,12 @@ const artifactWork = createArtifactWork({
 // the project status reads (work modes W3): `work:counts`, `work:home`, `work:looked`. One snapshot of the box, kept until a write moves its version; the
 // Needs-you counts come from the read the sidebar already pays for (at most one per 15 s, pushed on its own hints), never from a new scan
 const workStatusProjects = async () => {
-  await knowledgeEngine.ready?.();
-  return ((await knowledgeEngine.registry?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug }));
+  return ((await (await openedRegistry())?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug }));
 };
 // the projects the rail, Home and the counts show: the registry's, minus the junk (a folder that is gone, a worktree of another project, nothing alive in it)
 const workRealProjects = createRealProjects({
   list: async () => {
-    await knowledgeEngine.ready?.();
-    return ((await knowledgeEngine.registry?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug, paths: p.paths ?? [] }));
+    return ((await (await openedRegistry())?.list?.()) ?? []).filter((p) => p && typeof p.slug === "string").map((p) => ({ slug: p.slug, name: p.displayName || p.name || p.slug, paths: p.paths ?? [] }));
   },
   handle: requestsEngine.store.trackerHandle(),
   workspaceFolders: async () => workspaceFoldersOf(await tmux.listProjects(), { agentsSession: AGENTS_TMUX_SESSION }),
