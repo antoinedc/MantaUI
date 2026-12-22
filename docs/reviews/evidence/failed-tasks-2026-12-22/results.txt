@@ -1,0 +1,24 @@
+Probes run from scripts/opencode-v2/ on throwaway Freestyle VMs, OpenCode 2.0.30, repo c4bfe9813.
+
+== probe-create-and-restart
+A create 200 first | again 200 true first 
+A after a prompt: create again 200 messages kept 3
+A three at once [ 200, 200, 200 ] sessions with that id 1
+B creates ok 6 lost 0 recovered on a fresh connection 0
+C SIGTERM background, idle: model calls after restart 0 | inbox 200 [] | last [{"id":"msg_29e638a1c001qdu5n8hoT4vTI0","time":{"created":1797953653276},"type":"idle","outcome":"succeeded"},{"id":"msg_29e6389f2001T6fSf9sgab8V7a","time":{"created":1797953653257,"streamed":1797953653272,"completed":1797953653274},"type":"assistant",
+   woken: turn true, told it was killed false ot repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes."}]}]},{"role":"assistant","content":[{"type":"t
+C SIGTERM foreground, running: model calls after restart 0 | inbox 200 [] | last [{"id":"msg_29e63898f001mefTroyftYcz2X","time":{"created":1797953653150,"streamed":1797953653181,"completed":1797953659180},"type":"assistant","agent":"build","model":{"id":"claude-haiku-4-5","providerID":"anthropic","variant":"default"},"content":[
+   woken: turn true, told it was killed true tent":[{"type":"tool_use","id":"toolu_mock4","name":"shell","input":{"command":"sleep 300; echo FGDONE","timeout":600000}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_mock4","content":"{\"error\":{\"type\":\"aborted\",\"message\":\"Tool execution interrupted
+C SIGKILL background, idle: model calls after restart 0 | inbox 200 [] | last [{"id":"msg_29e6426270013xrwuMAR3zkOSZ","time":{"created":1797953693223},"type":"idle","outcome":"succeeded"},{"id":"msg_29e6425e3001Om2eYyAKTu6dHv","time":{"created":1797953693169,"streamed":1797953693217,"completed":1797953693220},"type":"assistant",
+   woken: turn true, told it was killed false ot repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes."}]}]},{"role":"assistant","content":[{"type":"t
+C SIGKILL foreground, running: model calls after restart 0 | inbox 200 [] | last [{"id":"msg_29e6425a5001VhO5kZQktyj7Bj","time":{"created":1797953693108,"streamed":1797953693197},"type":"assistant","agent":"build","model":{"id":"claude-haiku-4-5","providerID":"anthropic","variant":"default"},"content":[{"type":"tool","id":"toolu
+   woken: turn true, told it was killed true type":"tool_use","id":"toolu_mock11","name":"shell","input":{"command":"sleep 300; echo FGDONE","timeout":600000}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_mock11","content":"{\"error\":{\"type\":\"aborted\",\"message\":\"Tool execution interrupted: shell
+
+== probe-lost-create
+1. direct: idle 3 s, loop blocked n s, then POST at once, POST again through the pool
+  blocked 1 s: first ok 200 session after 200 | second ok 200
+  blocked 2.5 s: first ok 200 session after 200 | second ok 200
+  blocked 4 s: first ok 200 session after 200 | second ok 200
+  blocked 8 s: first ok 200 session after 200 | second ok 200
+2. through createSession, a loop that stalls at random, sockets idle about 5 s
+  creates 264 {"ok":264} | lost ones absent (404): 0 | recovered by one retry on a fresh connection: 0
