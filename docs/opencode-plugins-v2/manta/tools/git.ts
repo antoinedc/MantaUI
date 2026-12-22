@@ -1,10 +1,12 @@
+// git_merge (V2 only) — a chat Manta leads merges THROUGH MANTA instead of with `gh pr merge` (src/server/agentMerge.mjs): the box applies
+// the user's merge setting and waits for the repository's required checks (with none required, the checks on the commit).
 // git_publish / git_fetch (V2 only; no V1 twin) — an agent publishes and fetches THROUGH MANTA instead of with `git push` / `git fetch`
 // (agent-isolation spec 2026-12-17, US-7, FR-015, FR-016). Thin registrars over POST /api/agent/publish and /api/agent/fetch: the box does
 // the git with the owner's credentials, from its own copy of the repository, under fixed branch rules. The calling session is the live
 // call's own (messageID + callID), which the box verifies against the transcript; the model never names a session or a branch.
 
 import { call } from "../lib/server.ts";
-import { input, noInput, str } from "../lib/schema.ts";
+import { bool, input, noInput, oneOf, posInt, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
 /** A refusal comes back as 200 `{ ok: false, error, message }`: the message says what to do next, so it is what the model reads. */
@@ -14,6 +16,41 @@ function failure(r: any, what: string): Error {
 
 export const tools: ToolDef[] = [
   {
+    name: "git_merge",
+    description: [
+      "Merge a pull request (merge request) THROUGH MANTA. Use this instead of `gh pr merge` / `glab mr merge`. Manta applies the user's",
+      "merge setting (it may ask the user first, or refuse) and never merges while a required check is pending, failed or not reported",
+      "(a branch with none required goes by the checks reported on that commit: none may be running or failed);",
+      "there is no way to skip one. It merges exactly the commit you name, and only in this chat's own repository (in Manta's own",
+      "conversation: name the project). With whenChecksPass it returns at once and posts one message when it merged or couldn't; do",
+      "what follows a merge (pull, deploy) only after it has merged. It never deletes a branch and never deploys.",
+    ].join(" "),
+    input: input(
+      {
+        number: posInt("The pull request's (merge request's) number."),
+        commit: str("The head commit you checked: its id, at least 7 characters. A newer head is not merged."),
+        whenChecksPass: bool("Wait for the checks, then merge. Default: merge now, or refuse while they haven't passed."),
+        project: str("Only in Manta's own conversation: the id of the project whose pull request this is (agent_projects lists them)."),
+        method: oneOf(["merge", "squash", "rebase"], "Default: merge. Use what the repository's own rules say."),
+      },
+      ["whenChecksPass", "project", "method"],
+    ),
+    async execute(args, context) {
+      const r = await call("POST", "/api/agent/merge", {
+        sessionID: context.sessionID,
+        messageID: context.messageID,
+        callID: context.callID,
+        number: args.number,
+        commit: args.commit,
+        whenChecksPass: args.whenChecksPass,
+        project: args.project,
+        method: args.method,
+      });
+      if (r?.ok !== true) throw failure(r, "merge");
+      return r.message;
+    },
+  },
+  {
     name: "git_publish",
     description: [
       "Publish the work branch of THIS session's folder: Manta pushes it with the owner's credentials and opens (or finds) a DRAFT pull",
@@ -21,7 +58,7 @@ export const tools: ToolDef[] = [
       "only commits are published. The branch is the one this folder has checked out (you can't name another). Rules: never the default",
       "branch; only a branch that doesn't exist on the remote yet or that you published with this tool before; fast-forward only (never a",
       "force push, a tag or a deletion). When the work moved on the remote, `git_fetch`, rebase, then publish again. A job that may not open",
-      "pull requests gets its branch pushed and is told so. Merging is not done here.",
+      "pull requests gets its branch pushed and is told so. Merging is not done here (git_merge, in a chat Manta leads).",
     ].join(" "),
     input: input(
       {
