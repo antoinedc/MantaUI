@@ -96,6 +96,7 @@ test("first boot: POSTs /register without auth, persists token + host", async ()
   const result = await registerWithGateway({
     authPath: path,
     fetchImpl,
+    env: {},
     logger,
   });
 
@@ -147,6 +148,7 @@ test("subsequent boot: POSTs /register WITH Bearer, no rewrite when nothing chan
   const result = await registerWithGateway({
     authPath: path,
     fetchImpl,
+    env: {},
     logger: makeLogger(),
   });
 
@@ -176,6 +178,7 @@ test("subsequent boot: persists gateway_host when the gateway reports a new host
   await registerWithGateway({
     authPath: path,
     fetchImpl,
+    env: {},
     logger: makeLogger(),
   });
 
@@ -205,6 +208,7 @@ test("failed fetch: warn logged, no exception, auth.json untouched", async () =>
     result = await registerWithGateway({
       authPath: path,
       fetchImpl,
+      env: {},
       logger,
     });
   } catch (e) {
@@ -235,6 +239,7 @@ test("non-200 response: warn logged, ok:false, auth.json untouched", async () =>
   const result = await registerWithGateway({
     authPath: path,
     fetchImpl,
+    env: {},
     logger,
   });
 
@@ -314,6 +319,7 @@ test("missing box_id in auth.json: warn, no fetch, ok:false", async () => {
   const result = await registerWithGateway({
     authPath: path,
     fetchImpl,
+    env: {},
     logger,
   });
 
@@ -336,6 +342,7 @@ test("missing auth.json: warn, no fetch, ok:false", async () => {
   const result = await registerWithGateway({
     authPath: path,
     fetchImpl,
+    env: {},
     logger,
   });
 
