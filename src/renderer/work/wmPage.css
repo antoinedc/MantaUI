@@ -1,14 +1,29 @@
-/* The page panel (HTML artifacts step 1; mockup page-panel.html): a wide Sheet whose body is a column — the page bar, the older-version band, the page's frame (the one thing that grows), the note composer. */
+/* The page panel (HTML artifacts step 1; mockup page-panel.html): a wide Sheet with a one-row head; its body is a column — the older-version band, then the page's frame with the note composer floating over its foot. */
 
 /* The panel is a flex column while it is open (not on `dialog` alone: a closed dialog must stay display:none). Expanded or not, a page is not held to the text measure. */
 dialog.wm-sheet[data-wide][open] { display: flex; flex-direction: column; overflow: hidden; }
 dialog.wm-sheet[data-wide][data-expanded] > :not(.wm-sheet-head) { max-width: none; }
 dialog.wm-sheet[data-wide][data-expanded] .wm-sheet-head { padding-inline: 24px; padding-right: max(88px, 24px); }
+
+/* The one-row head, 44 px with its rule: the title (it gives way first, cut with an ellipsis), the page's controls, Expand / Collapse and ×. */
+dialog.wm-sheet[data-wide] > .wm-sheet-head[data-row] { container: wm-phead / inline-size; flex: none; display: flex; align-items: center; gap: 8px; min-height: 43px; box-sizing: border-box; padding: 5px 12px 5px 20px; }
+/* over the whole main area the head is at the window's top: clear of the macOS traffic lights (the sidebar is hidden) and of the Windows caption buttons */
+dialog.wm-sheet[data-wide][data-expanded] > .wm-sheet-head[data-row] { padding-left: max(20px, var(--tl-inset-x, 0px)); padding-right: max(12px, var(--titlebar-inset-right, 0px)); }
+.wm-sheet-head[data-row] .wm-sheet-title { flex: 1 1 0; min-width: 0; margin: 0; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wm-sheet-head[data-row] .wm-sheet-bar { flex: none; }
+dialog.wm-sheet[data-wide] .wm-sheet-head[data-row] .wm-sheet-tools { position: static; float: none; flex: none; }
+.wm-nicon { display: none; }
+/* a narrow panel (collapsed to the side): the buttons keep their icons and names, and drop their words */
+@container wm-phead (max-width: 620px) {
+  .wm-pbar .wm-blabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .wm-pbar .wm-nicon { display: block; }
+  .wm-pbar .wm-btn { position: relative; padding-inline: 8px; }
+}
 /* (the expanded rule above centres every child with auto side margins, which in a column shrinks a child to its content: a page's column takes the whole panel) */
 dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin-inline: 0; align-self: stretch; }
 
 .wm-pagecol { display: flex; flex-direction: column; min-width: 0; }
-.wm-pbar { display: flex; align-items: center; gap: 8px; padding: 10px 24px; border-bottom: 1px solid var(--border-subtle); }
+.wm-pbar { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .wm-pspace { flex: 1 1 auto; }
 .wm-pver { padding: 0 8px; color: var(--tx2); font: 550 13px var(--font-sans); }
 .wm-pver-btn { padding-inline: 10px; }
@@ -16,7 +31,7 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
 /* the older-version band */
 .wm-pold { margin: 0; padding: 8px 24px; background: var(--wait-bg); color: var(--wait); font-size: 13px; }
 
-/* the page: the frame fills what the bar, the band and the composer leave. It stays light in a dark app (its own colours; an opaque white behind a page that paints none). */
+/* the page: the frame fills what the head and the band leave. It stays light in a dark app (its own colours; an opaque white behind a page that paints none). */
 .wm-pview { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .wm-pframe { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; color-scheme: light; }
 .wm-pload { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
@@ -63,9 +78,33 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
 .wm-pshare p:last-child { margin-bottom: 0; }
 .wm-purl { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line2); border-radius: 8px; background: var(--sunk); color: var(--tx1); font: 12.5px var(--font-mono, monospace); }
 
-/* the note under the page: the routine composer's pattern, pinned at the bottom of the panel */
-.wm-pcomposer { flex: none; border-top: 1px solid var(--border-subtle); background: var(--bg, var(--card)); }
-.wm-pto { padding-top: 8px; color: var(--tx2); }
+/* The note about the page: a card floating over the frame's foot (the routine composer's pattern inside it). Only the card takes the pointer: beside it, clicks and scrolling reach the page. */
+.wm-pfloat { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 0 12px 12px; pointer-events: none; }
+.wm-pcard { position: relative; width: min(100%, 46rem); }
+/* a soft blur round the card, only to blend it with the page; the card looks finished without it (fill, border, shadow) */
+.wm-pblur {
+  position: absolute;
+  inset: -24px -24px -12px;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  mask-image: linear-gradient(to bottom, transparent, #000 32px), linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  mask-composite: intersect;
+}
+.wm-pcomposer { position: relative; padding-top: 4px; border: 1px solid var(--line2); border-radius: 16px; background: var(--card); box-shadow: 0 14px 36px -14px rgb(16 40 80 / 0.35), 0 2px 8px -4px rgb(16 40 80 / 0.2); pointer-events: auto; }
+.wm-pto { padding-top: 6px; color: var(--tx2); }
+/* the card is the box: the composer's own measure insets and box chrome give way to it, and the box's states show on the card */
+.wm-pcomposer > div:first-child, .wm-pcomposer .manta-composer > div { padding-inline: 14px !important; }
+.wm-pcomposer .min-h-5:has(> p:empty) { min-height: 0; }
+:root .wm-pcomposer .wm-composer-box { margin: 0; padding: 4px 0 0; border: 0; border-radius: 0; background: none; box-shadow: none; animation: none; }
+.wm-pcomposer:has(.wm-composer-box:focus-within), .wm-pcomposer:has(.border-accent) { border-color: var(--accent); }
+.wm-pcomposer:has(.manta-recording) { border-color: var(--danger); animation: manta-recording-pulse 2s ease-in-out infinite; }
+.wm-pcomposer:has(.manta-recording-paused) { border-color: var(--warn); }
+@media (prefers-reduced-motion: reduce) {
+  .wm-pcomposer:has(.manta-recording) { animation: none; }
+}
+/* a box that can't leave room at the page's end: the frame stops above the card instead, so nothing of the page is ever covered */
+.wm-pview[data-noroom] .wm-pframe { margin-bottom: var(--wm-pfloat-h); }
 
 /* Inline HTML (HTML artifacts step 2; mockups transcript.html, report-funnel.html): the card in a chat and in a report. A header over the locked frame, the body clipped to the cap with a fade and Show all. */
 .wm-inl { margin: 10px 0 6px; max-width: var(--inline-max-w, 520px); border: 1px solid var(--border-subtle); border-radius: 12px; overflow: hidden; background: var(--card); box-shadow: var(--shadow-sm, none); }
@@ -93,8 +132,8 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
 .wm-pbar .wm-btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
 .wm-pn-cnum { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--accent); color: var(--on-accent); font: 700 11px var(--font-sans); }
 .wm-pn-cnum[data-zero] { background: var(--sunk); color: var(--tx3); }
-.wm-phint { flex: none; margin: 0; padding: 6px 24px; border-top: 1px solid var(--border-subtle); color: var(--tx3); font-size: 12px; text-align: right; }
-.wm-phint[role="alert"] { color: var(--danger); text-align: left; }
+.wm-phint { margin: 0; padding: 4px 12px; border: 1px solid var(--line2); border-radius: 99px; background: var(--card); color: var(--tx2); font-size: 12px; box-shadow: 0 6px 16px -10px rgb(16 40 80 / 0.4); }
+.wm-phint[role="alert"] { color: var(--danger); }
 
 /* a marker's number, in its state's colour (the frame draws the markers on the page; these are the same on the list) */
 .wm-pn-n { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; margin-top: 1px; border-radius: 50% 50% 50% 2px; background: var(--accent); color: var(--on-accent); font: 700 11px var(--font-sans); }
@@ -110,6 +149,11 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
 .wm-pn-l { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 8px 8px; }
 .wm-pn-sec { display: flex; align-items: center; gap: 6px; margin: 0; padding: 10px 8px 4px; color: var(--tx3); font: 600 11.5px var(--font-sans); letter-spacing: 0.05em; text-transform: uppercase; }
 .wm-pn-ul { margin: 0; padding: 0; list-style: none; }
+.wm-pn-row { display: flex; align-items: flex-start; gap: 4px; }
+.wm-pn-row > .wm-pn-i { flex: 1 1 auto; min-width: 0; }
+.wm-pn-rm { flex: none; align-self: flex-start; padding: 4px 6px; border-radius: 6px; color: var(--tx3); }
+.wm-pn-row > .wm-pn-rm, .wm-pn-np > .wm-pn-rm { margin-top: 6px; }
+.wm-pn-np > .wm-pn-b { flex: 1 1 auto; }
 .wm-pn-i, .wm-pn-np { display: flex; gap: 8px; width: 100%; padding: 9px 8px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; text-align: left; align-items: flex-start; }
 .wm-pn-i { cursor: pointer; }
 .wm-pn-i:hover { background: var(--hover); }

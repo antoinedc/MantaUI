@@ -11,6 +11,9 @@ import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
 import { art } from "./homeFixtures";
 import { resetDraftsForTest } from "./pageDraftStore";
+import { resetExplorerStore, setSidebarHidden, toggleSidebarHidden, useSidebarHidden } from "../explorer/explorerStore";
+import { SIDEBAR_HIDDEN_KEY } from "../explorer/layout";
+import { NARROW_QUERY } from "../shell/WmNarrow";
 import { closeArtifactPage, openArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
 
@@ -114,7 +117,8 @@ describe("the page panel", () => {
     expect(frame().getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame().hasAttribute("srcdoc")).toBe(false);
     expect(api.calls.artifactsGet[0]).toEqual([{ id: "art_p3" }]);
-    expect(dialog().querySelector(".wm-sheet-sub")!.textContent).toBe("v3 · 25 min ago · from Product designer · task #212");
+    expect(dialog().querySelector(".wm-sheet-sub")).toBeNull();
+    expect(dialog().querySelector(".wm-pver-btn")!.getAttribute("title")).toBe("Made 25 min ago");
   });
 
   it("has no address field and no 'sandboxed' label anywhere", async () => {
@@ -151,7 +155,7 @@ describe("the page panel", () => {
     expect(frame().getAttribute("src")).toBe(URLS[2]);
     expect(dialog().querySelector(".wm-pold")!.textContent).toBe("You’re looking at v2. Feedback goes to the latest version, v3.");
     expect(dialog().querySelector(".wm-pver-btn")!.textContent).toBe("v2");
-    expect(dialog().querySelector(".wm-sheet-sub")!.textContent).toMatch(/^v2 · 2 h ago/);
+    expect(dialog().querySelector(".wm-pver-btn")!.getAttribute("title")).toBe("Made 2 h ago");
     await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][0]);
     expect(frame().getAttribute("src")).toBe(URLS[3]);
     expect(dialog().querySelector(".wm-pold")).toBeNull();
@@ -394,4 +398,184 @@ describe("the page panel", () => {
     await press(dialog().querySelector('button[aria-label="Close"]'));
     expect(dialog().open).toBe(false);
   });
+
+  describe("the one-row head", () => {
+    it("says each thing once: the title (full in its tooltip) names the dialog and takes focus, no Page pill, no subtitle, the version only in its control", async () => {
+      await mountPanel();
+      await show();
+      const head = dialog().querySelector(".wm-sheet-head")!;
+      const heading = document.getElementById(dialog().getAttribute("aria-labelledby")!)!;
+      expect(heading.textContent).toBe("Onboarding checklist: mockup");
+      expect(heading.querySelector("[title]")!.getAttribute("title")).toBe("Onboarding checklist: mockup");
+      expect(document.activeElement).toBe(heading);
+      expect(head.querySelector(".wm-sheet-bar .wm-pbar")).not.toBeNull();
+      expect(head.querySelector(".wm-sheet-sub, .wm-pill")).toBeNull();
+      expect(head.textContent!.match(/v3/g)!.length, "in the control and its menu's line only").toBe(2);
+      expect([...head.querySelectorAll('button[aria-label="Collapse"], button[aria-label="Close"]')]).toHaveLength(2);
+    });
+  });
+
+  describe("the sidebar makes room", () => {
+    const hidden = () => document.querySelector("output")!.textContent;
+    function Sidebar() {
+      return <output>{useSidebarHidden() ? "hidden" : "shown"}</output>;
+    }
+    let writes: string[];
+    beforeEach(() => {
+      localStorage.clear();
+      resetExplorerStore();
+      writes = [];
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation((k) => void writes.push(k));
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+    const mountWithSidebar = async () => {
+      await mountPanel();
+      const panel = h!;
+      const side = mount(<Sidebar />);
+      h = { ...panel, unmount: () => { side.unmount(); panel.unmount(); } };
+    };
+    const close = () => press(dialog().querySelector('button[aria-label="Close"]'));
+
+    it("was showing: hidden while the page is open (also from page to page), back on close, and nothing is saved", async () => {
+      await mountWithSidebar();
+      expect(hidden()).toBe("shown");
+      await show();
+      expect(hidden()).toBe("hidden");
+      await show(rowOf(2, { id: "art_p2" }));
+      expect(hidden()).toBe("hidden");
+      await close();
+      expect(hidden()).toBe("shown");
+      expect(writes).not.toContain(SIDEBAR_HIDDEN_KEY);
+    });
+
+    it("collapsed to the side it comes back; expanded again it goes", async () => {
+      await mountWithSidebar();
+      await show();
+      await press(dialog().querySelector('button[aria-label="Collapse"]'));
+      expect(hidden()).toBe("shown");
+      await press(dialog().querySelector('button[aria-label="Expand"]'));
+      expect(hidden()).toBe("hidden");
+    });
+
+    it("was hidden by the person: still hidden after", async () => {
+      await mountWithSidebar();
+      await act(async () => void setSidebarHidden(true));
+      await show();
+      await close();
+      expect(hidden()).toBe("hidden");
+    });
+
+    it("the person's choice while the page is open wins: reopened then stays shown; hidden again stays hidden", async () => {
+      await mountWithSidebar();
+      await show();
+      await act(async () => void toggleSidebarHidden());
+      expect(hidden()).toBe("shown");
+      await close();
+      expect(hidden()).toBe("shown");
+      await show();
+      await act(async () => void toggleSidebarHidden());
+      await act(async () => void toggleSidebarHidden());
+      expect(hidden()).toBe("hidden");
+      await close();
+      expect(hidden()).toBe("hidden");
+    });
+
+    it("closed any way (the page closed from outside): it comes back", async () => {
+      await mountWithSidebar();
+      await show();
+      await act(async () => void closeArtifactPage());
+      expect(hidden()).toBe("shown");
+    });
+
+    it("the narrow layout has no sidebar to collapse: nothing happens", async () => {
+      vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === NARROW_QUERY, addEventListener() {}, removeEventListener() {} }));
+      await mountWithSidebar();
+      await show();
+      expect(hidden()).toBe("shown");
+    });
+  });
+
+  describe("sending", () => {
+    const sendBtn = () => dialog().querySelector<HTMLButtonElement>('.wm-pcomposer button[aria-label^="Send"]')!;
+    const typeNote = async (words: string) => {
+      const box = dialog().querySelector<HTMLTextAreaElement>(".wm-pcomposer textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, words);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+
+    it("the send button shows a spinner, is named Sending… and can't be pressed twice", async () => {
+      const { send, finish } = pendingSend();
+      await mountPanel({ artifactsSendFeedback: send });
+      await show();
+      await typeNote("Shorter.");
+      const btn = sendBtn();
+      expect(btn.getAttribute("aria-busy")).toBeNull();
+      await act(async () => {
+        btn.click();
+        btn.click();
+      });
+      await h!.flush();
+      expect(btn.getAttribute("aria-label")).toBe("Sending…");
+      expect(btn.getAttribute("aria-busy")).toBe("true");
+      expect(btn.disabled).toBe(true);
+      expect(btn.querySelector(".animate-spin.motion-reduce\\:animate-none")).not.toBeNull();
+      expect(api.calls.artifactsSendFeedback).toHaveLength(1);
+      await act(async () => void finish());
+      await h!.flush();
+      expect(sendBtn().getAttribute("aria-busy")).toBeNull();
+    });
+
+    it("still finding who made the page is not sending: disabled, no spinner", async () => {
+      await mountPanel({ artifactsFeedbackTarget: () => new Promise(() => {}) });
+      await show();
+      expect(sendBtn().disabled).toBe(true);
+      expect(sendBtn().getAttribute("aria-busy")).toBeNull();
+      expect(sendBtn().querySelector(".animate-spin")).toBeNull();
+    });
+  });
+
+  describe("room at the page's end for the floating composer", () => {
+    const posted: unknown[] = [];
+    const loadedFrame = async () => {
+      posted.length = 0;
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get() { return (this as HTMLElement).classList.contains("wm-pfloat") ? 150 : 0; } });
+      await mountPanel();
+      await show();
+      vi.spyOn(frame().contentWindow!, "postMessage").mockImplementation(((m: unknown) => void posted.push(m)) as never);
+      await act(async () => void frame().dispatchEvent(new Event("load")));
+      await h!.flush();
+    };
+    const answer = async (data: unknown) => {
+      await act(async () => void window.dispatchEvent(new MessageEvent("message", { data, source: frame().contentWindow })));
+    };
+    const wait = () => act(async () => void (await new Promise((r) => setTimeout(r, 1700))));
+    const view = () => dialog().querySelector<HTMLElement>(".wm-pview")!;
+    afterEach(() => {
+      delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+      vi.restoreAllMocks();
+    });
+
+    it("asks the loaded page for the composer's height plus the blur's reach, and leaves the frame full height once it answers", async () => {
+      await loadedFrame();
+      expect(posted).toContainEqual({ mantaEndSpace: { px: 174 } });
+      await answer({ endSpace: 174 });
+      await wait();
+      expect(view().hasAttribute("data-noroom")).toBe(false);
+    });
+
+    it("a box without the script never answers (a malformed answer is none): the frame stops above the composer", async () => {
+      await loadedFrame();
+      await answer({ endSpace: "174" });
+      await answer({ endSpace: 174, more: 1 });
+      await wait();
+      expect(view().hasAttribute("data-noroom")).toBe(true);
+      expect(view().style.getPropertyValue("--wm-pfloat-h")).toBe("150px");
+    });
+  });
+
 });

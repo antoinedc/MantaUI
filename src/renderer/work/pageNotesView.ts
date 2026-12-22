@@ -21,7 +21,7 @@ const laterThan = (note: PageNote, shown: number): boolean => note.version > sho
  * The number each marked spot shows: its place in the agent's list, unless a note already has that number (a note keeps its number for good, so a list that changed from one version to the next can't give
  * two markers the same one); a spot a note is on shows that note's number.
  */
-export function askNumbers(spots: Spot[], notes: readonly PageNote[]): Map<string, number> {
+export function askNumbers(spots: Spot[], notes: readonly PageNote[], retired: readonly number[] = []): Map<string, number> {
   const used = new Set(notes.map((n) => n.n));
   const out = new Map<string, number>();
   for (const s of spots) {
@@ -34,17 +34,20 @@ export function askNumbers(spots: Spot[], notes: readonly PageNote[]): Map<strin
     while (used.has(c) || [...out.values()].includes(c)) c++;
     out.set(s.id, c);
   }
+  // a spot whose place in the list is a retired number takes a new one; the other spots keep theirs
+  let top = Math.max(spots.length, ...used, ...retired, ...out.values());
+  for (const [id, n] of out) if (retired.includes(n) && !used.has(n)) out.set(id, ++top);
   return out;
 }
 
 /**
  * The number for a NEW note: a marked spot nobody has written on takes its own number; a free pin, and a spot that already has a note (a sent or a resolved one: its history is kept), take the next one after
- * every number in use. A number is reused only to change the draft that has it, never for a new note.
+ * every number in use or retired. A number is reused only to change the draft that has it, or after a note the agent never got was removed.
  */
-export function nextNumber(spots: Spot[], notes: readonly PageNote[], spotId?: string): number {
-  const asks = askNumbers(spots, notes);
+export function nextNumber(spots: Spot[], notes: readonly PageNote[], spotId?: string, retired: readonly number[] = []): number {
+  const asks = askNumbers(spots, notes, retired);
   if (spotId !== undefined && asks.has(spotId) && !notes.some((n) => n.anchor.id === spotId)) return asks.get(spotId)!;
-  return Math.max(spots.length, ...notes.map((n) => n.n), ...asks.values()) + 1;
+  return Math.max(spots.length, ...notes.map((n) => n.n), ...retired, ...asks.values()) + 1;
 }
 
 export type Groups = {
@@ -59,22 +62,22 @@ export type Groups = {
 };
 
 /** `placement`: where the frame found each note on the version on screen (by `noteKey`); a note it has not answered for yet counts as placed. */
-export function noteGroups({ notes, spots, shown, latest, placement }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; latest: number; placement: Record<string, Placement> }): Groups {
+export function noteGroups({ notes, spots, shown, latest, placement, retired }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; latest: number; placement: Record<string, Placement>; retired?: readonly number[] }): Groups {
   const groups: Groups = { yours: [], asks: [], notPlaced: [], earlier: [] };
   for (const note of notes) {
     if (!laterThan(note, shown) && placement[noteKey(note.n)] === "none") groups.notPlaced.push(note);
     else if (note.sent && note.sent.version < latest) groups.earlier.push(note);
     else groups.yours.push(note);
   }
-  const nums = askNumbers(spots, notes);
+  const nums = askNumbers(spots, notes, retired);
   groups.asks = spots.filter((s) => !notes.some((n) => n.anchor.id === s.id)).map((s) => ({ ...s, n: nums.get(s.id)! }));
   for (const list of [groups.yours, groups.notPlaced, groups.earlier]) list.sort((a, b) => a.n - b.n);
   return groups;
 }
 
 /** What the frame is told to find and draw on the version on screen: the spots still waiting, then every note that belongs on this version or an older one. */
-export function marksFor({ notes, spots, shown }: { notes: readonly PageNote[]; spots: Spot[]; shown: number }): FrameMark[] {
-  const nums = askNumbers(spots, notes);
+export function marksFor({ notes, spots, shown, retired }: { notes: readonly PageNote[]; spots: Spot[]; shown: number; retired?: readonly number[] }): FrameMark[] {
+  const nums = askNumbers(spots, notes, retired);
   const marks: FrameMark[] = [];
   for (const s of spots) {
     if (notes.some((n) => n.anchor.id === s.id)) continue;

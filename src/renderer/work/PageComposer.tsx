@@ -21,7 +21,7 @@ import { mintMessageId } from "../sendRetry";
 import type { PendingScreenshot } from "../store";
 import { sendFailure, tellProject, tellSession } from "./instruct";
 import { clearIfUnchanged, getDraft, messageIdFor, setDraft, subscribeDrafts } from "./pageDraftStore";
-import { markSent, setSentLine, type PageNote } from "./pageNotesStore";
+import { markOffered, markSent, setSentLine, type PageNote } from "./pageNotesStore";
 import { notesBlock, sendLabel, type Spot } from "./pageNotesView";
 import { feedbackMessage, sentLine, toLine } from "./pageView";
 
@@ -69,6 +69,8 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
   const [targeted, setTargeted] = useState<Targeted>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // the send in flight, known at once: a second press before the next render does nothing
+  const inFlight = useRef(false);
   const submitRef = useRef<() => void>(() => {});
   // where it goes: asked once per page (and again on Retry); the NEWEST version's producer is the one that gets the note
   useEffect(() => {
@@ -98,14 +100,16 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
   const voice = useLiteVoice({ input, setInput, inputRef, submitRef, setError, setNotice, setTranscribing, sessionId: row.sessionId ?? row.id });
 
   const submit = useCallback(async () => {
-    if (sending || !target) return;
+    if (inFlight.current || !target) return;
     const sentDraft = input;
     const pinned = drafts;
     if (!sentDraft.trim() && pinned.length === 0) {
       setError("Write something, or pin a note on the page, first.");
       return;
     }
+    inFlight.current = true;
     setSending(true);
+    markOffered(lineage, pinned);
     setError(null);
     setNotice(null);
     try {
@@ -129,9 +133,10 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
     } catch (e) {
       setError(`Couldn't send — ${target.to === "task" ? errText(e) : sendFailure(e)}`);
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
-  }, [sending, target, input, drafts, pins, row, shown, latest, lineage]);
+  }, [target, input, drafts, pins, row, shown, latest, lineage]);
   submitRef.current = () => void submit();
 
   return (
@@ -166,7 +171,8 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
         }}
         inputRef={inputRef}
         submit={() => void submit()}
-        sendBusy={sending || !target}
+        sendBusy={!target}
+        sending={sending}
         sendLabel={sendLabel(drafts.length, input.trim() !== "")}
         placeholder="Feedback on the whole page…"
         metaHint="Sent with the page’s name and version"
