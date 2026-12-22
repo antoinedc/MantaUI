@@ -409,3 +409,11 @@ describe("the update row's contrast, in both themes (the old button was accent o
     }
   });
 });
+
+describe("the instruct box over the timeline", () => {
+  it("is stacked above the timeline's icons, which scroll under it", () => {
+    const project = parse(read("work/wmProject.css"));
+    const z = (selector: string) => Number(/z-index:\s*(\d+)/.exec(find(project, selector)!.body)?.[1] ?? 0);
+    expect(z(".wm-bar")).toBeGreaterThan(z(".wm-dotbg"));
+  });
+});
