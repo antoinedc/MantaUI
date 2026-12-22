@@ -14,6 +14,7 @@
 //
 // Every outcome of `request` is `{ ok, status?, error?, message }`; a refusal never throws.
 
+import { createHash } from "node:crypto";
 import { createMutex } from "./jsonStore.mjs";
 import { decide, mergeCommandCli } from "./autonomy.mjs";
 import { normalizeRemote } from "./knowledge/identity.mjs";
@@ -62,7 +63,8 @@ function assess({ pr, required, blocked }, sha) {
  * @param {() => Promise<object>} deps.policy  the user's CURRENT autonomy policy; throws when it can't be read
  * @param {{ gate(target, number), merge(target, input), reachable(target), signedIn(host) }} deps.forge
  * @param {{ raise(card): Promise<{ ok: boolean, id?: string, error?: string }>, withdraw(id: string, why: string): Promise<void> }} deps.questions
- * @param {(sessionID: string, text: string) => Promise<void>} deps.post  one message into the chat; throws (`status` 404: the chat is gone)
+ * @param {(sessionID: string, text: string, messageID: string) => Promise<void>} deps.post  one message into the chat (the same id when
+ *   it is tried again); throws (`status` 404: the chat is gone)
  */
 export function createAgentMerger({ store, reach, projectFolder, repository, policy, forge, questions, post, schedule = (fn) => setImmediate(fn), now = Date.now, log = console }) {
   const storeLock = createMutex();
@@ -113,7 +115,7 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
     let left = entry.waiters;
     for (const sessionID of entry.waiters) {
       try {
-        await post(sessionID, entry.message);
+        await post(sessionID, entry.message, `msg_${createHash("sha256").update(`${entry.id}\n${sessionID}`).digest("hex").slice(0, 32)}`);
       } catch (e) {
         if (e?.status !== 404) {
           log.warn?.(`[agent-merge] couldn't post the result of ${entry.key} to ${sessionID} (will retry): ${errorText(e)}`);
