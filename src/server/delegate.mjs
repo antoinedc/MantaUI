@@ -40,7 +40,7 @@ import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { decisionLines, decisionFromForm, waitingLine, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
-import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
+import { writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
 import { createFileSnapshotCache, defaultFreeze } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
@@ -335,10 +335,12 @@ function warnLiveOnce(file, e) {
   console.warn(`[delegate] couldn't read ${file} (${why}): the progress of running jobs is taken from the main store as of its last full save`);
 }
 
+/**
+ * The jobs as a list of the caller's own over the shared, frozen records (the files are re-parsed only when they changed): replace,
+ * add or remove records and save. Never edit a record in place, nor anything nested in it (production freezes the records only).
+ */
 export async function loadJobs(path = STORE_PATH) {
-  const parsed = readJsonSync(path, {});
-  const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
-  return overlayLive(jobs, jobs.length > 0 ? readLiveSync(path) : null, parsed?.gen, { inPlace: true });
+  return [...mergedSnapshot(path, false)];
 }
 
 /**
@@ -358,8 +360,8 @@ export async function loadJobsStrict(path = STORE_PATH) {
   return overlayLive(parsed.jobs, readLiveSync(path), parsed.gen, { inPlace: true });
 }
 
-// The shared, frozen, parsed job list for READ-ONLY callers (see fileSnapshot.mjs): re-read only when the file changed.
-// A caller that mutates the records and saves them must use `loadJobs` (its own fresh parse), never this.
+// The shared, frozen, parsed job list (see fileSnapshot.mjs): re-read only when the file changed. `loadJobsShared` hands out the
+// list itself, for READ-ONLY callers; a caller that changes the list and saves it uses `loadJobs` (its own list, the same records).
 const mainGens = new WeakMap(); // a snapshot list -> the `gen` of the main file it was parsed from
 const jobsSnapshot = createFileSnapshotCache({
   select: (parsed) => {

@@ -1638,6 +1638,53 @@ test("C2 a pause flagged through the module's own pauseJob (the engine's default
   assert.deepEqual(results(w), { records: 0 });
 });
 
+// The box's own store (no injected load / save): every look-up hands out the shared, frozen records (deep-frozen under the test
+// runners), so an edit in place anywhere on these paths throws.
+test("on the real store: queue start, pause at the next step, stop and continue work, and another writer's change is seen", async () => {
+  const { loadJobs, saveJobs } = await import("./delegate.mjs");
+  await saveJobs([]);
+  const w = world();
+  delete w.deps.load;
+  delete w.deps.save;
+  const engine = createDelegateEngine(w.deps);
+  const record = async (id) => (await loadJobs()).find((j) => j.id === id);
+  const launch = async (i) => {
+    const res = await engine.startJob(input({ prompt: `task number ${i}`, name: `task ${i}`, queueIfFull: true }));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    return res;
+  };
+  const ids = [];
+  for (let i = 0; i < MAX_RUNNING_JOBS; i++) ids.push((await launch(i)).job.id);
+  const queued = await launch(MAX_RUNNING_JOBS);
+  assert.equal(queued.queued, true);
+
+  // pause at the next step: the slot it frees is the queue's
+  const child = (await record(ids[0])).childSessionID;
+  assert.equal((await engine.pauseJob(ids[0])).ok, true);
+  await engine.observeEvent(toolDone(child));
+  w.finish(child, "interrupted", T0 + 2);
+  await engine.observeRaw(raw("session.execution.interrupted", child));
+  assert.equal((await record(ids[0])).status, "paused");
+  await engine.startQueued();
+  assert.equal((await record(queued.job.id)).status, "running");
+
+  assert.equal((await engine.stopJob(ids[1])).ok, true);
+  assert.equal((await record(ids[1])).status, "stopped");
+
+  const done = await record(ids[2]);
+  w.say(done.childSessionID, "all done");
+  w.finish(done.childSessionID, "succeeded", T0 + 3);
+  await engine.observeRaw(raw("session.execution.succeeded", done.childSessionID));
+  assert.equal((await record(ids[2])).status, "done");
+  const next = await engine.continueJob(ids[2], { prompt: "next round", sessionID: PARENT });
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.equal((await record(next.job.id)).status, "running");
+  assert.equal((await record(ids[2])).supersededBy, next.job.id);
+
+  await saveJobs((await loadJobs()).map((j) => (j.id === ids[3] ? { ...j, name: "renamed elsewhere" } : j)));
+  assert.equal((await engine.getJob(ids[3])).name, "renamed elsewhere");
+});
+
 // ---- pre-C2 records, settled once at boot -----------------------------------
 
 const legacyRecord = (extra = {}) => ({
