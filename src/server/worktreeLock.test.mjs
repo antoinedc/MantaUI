@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitAddWorktree, gitRemoveWorktree } from "./local.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { reconcileV2Jobs } from "./delegate.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, lockReasonOf, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
 
 async function withRepo(fn) {
@@ -83,10 +84,10 @@ test("a job's worktree created under MANTA_WORKTREE_ROOT is locked at creation, 
     assert.equal(await lockReasonOf(gitRun, repo, path), null);
     assert.equal(await lockJobWorktree(gitRun, repo, path, "job_root"), "locked");
     assert.equal(await lockReasonOf(gitRun, repo, path), "manta job job_root running");
-    // The restore shape: directory gone while locked, unlock + prune, then add --lock at the same root path from its branch
+    // The restore shape: directory gone while locked, unlock + remove that registration, then add --lock at the same root path from its branch
     await rm(path, { recursive: true, force: true });
     await unlockMantaWorktree(gitRun, repo, path);
-    await gitRun(["-C", repo, "worktree", "prune"]);
+    await gitRun(["-C", repo, "worktree", "remove", path]);
     await gitRun(["-C", repo, "worktree", "add", "--lock", "--reason", jobLockReason("job_root"), path, branch]);
     assert.equal(existsSync(path), true);
     assert.equal(await lockReasonOf(gitRun, repo, path), "manta job job_root running");
@@ -134,3 +135,23 @@ test("parseWorktreeLocks reads locked entries with and without a reason", () => 
   );
   assert.deepEqual([...out.entries()], [["/wt/a", "manta job j1 running"], ["/wt/b", ""]]);
 });
+
+for (const [what, parts] of [["its folder", ["repo-task"]], ["its folder and the folders above it", ["gone", "deeper", "repo-task"]]]) {
+  test(`putting a job's worktree back after ${what} disappeared forgets no other missing worktree (an unmounted volume)`, async () => {
+    await withRepo(async ({ repo, sh }) => {
+      const path = join(repo, "..", ...parts);
+      sh("worktree", "add", "-q", "--lock", "--reason", jobLockReason("job_r"), "-b", "job/r", path);
+      const away = join(repo, "..", "volume", "away");
+      sh("worktree", "add", "-q", "-b", "job/away", away);
+      await rm(join(repo, "..", parts[0]), { recursive: true, force: true });
+      await rm(join(repo, "..", "volume"), { recursive: true, force: true });
+      let jobs = [{ id: "job_r", engine: "v2", status: "running", launchState: "running", childSessionID: "ses_r", parentDirectory: repo, worktree: path, branch: "job/r" }];
+
+      await reconcileV2Jobs({ load: async () => jobs, save: async (next) => { jobs = next; }, gitRun });
+
+      assert.equal(existsSync(path), true, "the job's worktree is back");
+      assert.equal(await lockReasonOf(gitRun, repo, path), "manta job job_r running");
+      assert.match(sh("worktree", "list", "--porcelain").toString(), /\/volume\/away\n/, "the other registration is still there");
+    });
+  });
+}

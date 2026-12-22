@@ -22,7 +22,7 @@
 #   (then cp manta-<v>.txt → manta-latest.txt — LAST, for atomicity)
 #
 # BUILD HOST CHOICE
-#   GitHub-hosted ubuntu-latest (x64) + ubuntu-24.04-arm (linux-arm64) +
+#   GitHub-hosted ubuntu-24.04 (x64) + ubuntu-24.04-arm (linux-arm64) +
 #   macos-15 (darwin-arm64) runners, one pack.mjs invocation per arch.
 #   node-pty's prebuilt .node binding compiles natively for its runner's ABI
 #   — no QEMU, no cross-compile (BET-262 design constraint; the darwin Node
@@ -157,10 +157,11 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64, darwin-arm64]
+    # Never `ubuntu-latest` here: the bindings need the build machine's glibc, and its move to 26.04 broke x64 terminals (#260).
     runs-on: >-
       ${{ matrix.arch == 'darwin-arm64' && 'macos-15'
           || matrix.arch == 'arm64' && 'ubuntu-24.04-arm'
-          || 'ubuntu-latest' }}
+          || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -176,8 +177,18 @@ jobs:
       # devDeps are needed by pack.mjs for its vendored-node + staging steps.
       - run: npm ci
 
+      # pack.mjs uses it to make the vendored Node load its own libatomic.
+      - name: install patchelf
+        if: matrix.arch != 'darwin-arm64'
+        run: sudo apt-get update && sudo apt-get install -y patchelf
+
       - name: pack ${{ matrix.arch }}
         run: node scripts/release/pack.mjs --arch ${{ matrix.arch }}
+
+      # This runner has libatomic (and everything else), so only a stock image can tell whether a box can start it.
+      - name: check the packed Node starts on stock distros
+        if: matrix.arch != 'darwin-arm64'
+        run: bash scripts/release/check-bare-node.sh dist/manta-*.tar.gz
 
       - name: Upload tarball + manifest artifacts
         uses: actions/upload-artifact@v4
