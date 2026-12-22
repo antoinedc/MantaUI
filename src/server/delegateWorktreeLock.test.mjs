@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { gitAddWorktree, gitRemoveWorktree } from "./local.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { lockReasonOf } from "./worktreeLock.mjs";
+import { initRepo } from "./fixtures/worktreeRepo.mjs";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
 import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, buildCompletionText } from "./delegate.mjs";
 
@@ -374,13 +375,7 @@ test("reconcile: a job in a folder with no worktree, and a session Manta only ob
 async function withVolume(root, fn) {
   const top = await realpath(await mkdtemp(join(tmpdir(), "manta-unmounted-")));
   try {
-    const repo = join(top, "repo");
-    await mkdir(repo);
-    const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", encoding: "utf8" });
-    sh("init", "-b", "main");
-    await writeFile(join(repo, "a.txt"), "a");
-    sh("add", ".");
-    sh("commit", "-m", "init");
+    const { repo, sh } = await initRepo(top);
     const env = { MANTA_WORKTREE_ROOT: join(top, root) };
     const w = world();
     Object.assign(w.deps, {

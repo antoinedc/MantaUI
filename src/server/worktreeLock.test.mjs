@@ -2,26 +2,20 @@
 // The replay of 2026-12-16: a chat cleanup ran `git worktree remove --force <wt>` over a running job's worktree.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitAddWorktree, gitRemoveWorktree } from "./local.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { initRepo } from "./fixtures/worktreeRepo.mjs";
 import { reconcileV2Jobs } from "./delegate.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, lockReasonOf, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
 
 async function withRepo(fn) {
   const dir = await mkdtemp(join(tmpdir(), "manta-wtlock-"));
   try {
-    const repo = join(dir, "repo");
-    await mkdir(repo);
-    const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", encoding: "utf8" });
-    sh("init", "-b", "main");
-    await writeFile(join(repo, "a.txt"), "a");
-    sh("add", ".");
-    sh("commit", "-m", "init");
+    const { repo, sh } = await initRepo(dir);
     await fn({ repo, sh });
   } finally {
     await rm(dir, { recursive: true, force: true });
