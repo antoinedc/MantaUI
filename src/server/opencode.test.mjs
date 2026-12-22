@@ -3101,6 +3101,30 @@ test("pooled transport: a GET reset on a reused connection is retried once and s
   }
 });
 
+test("pooled transport: the retry of a reset read opens a fresh connection, not another pooled one that may be dead too", async () => {
+  // two pooled connections, both of which opencode has closed: retrying on the second would fail the read
+  const { createServer } = await import("node:http");
+  const served = new Set();
+  const held = [];
+  const server = createServer((req, res) => {
+    if (served.has(req.socket)) return req.socket.destroy();
+    served.add(req.socket);
+    held.push(() => res.end("ok"));
+    if (held.length >= 2) held.splice(0).forEach((answer) => answer()); // the first two are in flight together: two sockets
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await Promise.all(["/a", "/b"].map(async (path) => (await _pooledOcRequest(base + path)).text()));
+    held.push(() => {}); // the retry's fresh connection is answered on its own
+    assert.equal(await (await _pooledOcRequest(base + "/c")).text(), "ok");
+    assert.equal(served.size, 3);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
 test("pooled transport: a POST reset on a reused connection is NOT retried", async () => {
   const { server, hits, base } = await startDroppingServer();
   try {

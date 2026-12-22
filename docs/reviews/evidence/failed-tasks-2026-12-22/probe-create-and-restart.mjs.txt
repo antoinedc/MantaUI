@@ -1,0 +1,56 @@
+import { spawn } from "node:child_process"; import { mkdtemp, mkdir, writeFile } from "node:fs/promises"; import { join } from "node:path"; import { tmpdir } from "node:os";
+import { ensureBinary } from "./fetch-binary.mjs"; import { sandboxEnv, basicAuthHeader, freePort } from "./sandbox.mjs"; import { startMockAnthropic } from "./mock-anthropic.mjs";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let SEEN = [];
+const mock = await startMockAnthropic({ decideFn: (b) => {
+  const t = JSON.stringify(b.messages ?? []); SEEN.push({ at: Date.now(), t });
+  const sh = (b.tools ?? []).map((x) => x.name).find((n) => /^(shell|bash)$/i.test(n));
+  if (!sh) return { kind: "text", text: "title" };
+  if (t.includes("WAKE")) return { kind: "text", text: "woken" };
+  if (t.includes("tool_result")) return { kind: "text", text: "waiting for the command" };
+  if (t.includes("GO-BG")) return { kind: "tool", name: sh, input: { command: "sleep 300; echo BGDONE", background: true } };
+  if (t.includes("GO-FG")) return { kind: "tool", name: sh, input: { command: "sleep 300; echo FGDONE", timeout: 600000 } };
+  return { kind: "text", text: "ok" }; } });
+const binary = await ensureBinary({ log() {} }); const root = await mkdtemp(join(tmpdir(), "zz-")); const password = "pw" + Math.random().toString(36).slice(2);
+const e = sandboxEnv(root, { password, extra: { ANTHROPIC_API_KEY: "mock" } });
+for (const d of [e.HOME, e.XDG_CONFIG_HOME, e.XDG_DATA_HOME, e.XDG_CACHE_HOME, e.XDG_STATE_HOME, join(root, "p"), join(root, "q"), join(e.XDG_CONFIG_HOME, "opencode")]) await mkdir(d, { recursive: true });
+await writeFile(join(e.XDG_CONFIG_HOME, "opencode", "opencode.jsonc"), JSON.stringify({ provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, permission: { shell: "allow", external_directory: "allow" } }));
+const port = await freePort(), url = `http://127.0.0.1:${port}`, authorization = basicAuthHeader(password); let child;
+const up = async () => { child = spawn(binary, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: join(root, "p"), env: e, stdio: "ignore", detached: true });
+  for (let i = 0; i < 240; i++) { try { if ((await fetch(url + "/api/plugin", { headers: { authorization } })).ok) return; } catch {} await sleep(250); } throw new Error("not up"); };
+const down = async (sig) => { const x = new Promise((r) => child.once("exit", r)); process.kill(-child.pid, sig); await x; };
+const api = async (m, p, b) => { const r = await fetch(url + p, { method: m, headers: { authorization, "content-type": "application/json", connection: "close" }, body: b && JSON.stringify(b) }); const t = await r.text(); let d; try { d = JSON.parse(t); } catch { d = t; } return { s: r.status, d }; };
+const model = { providerID: "anthropic", id: "claude-haiku-4-5" };
+await up();
+// A: the same id twice
+const id = "ses_" + crypto.randomUUID(); const body = { id, location: { directory: join(root, "p") }, model, title: "first" };
+const a1 = await api("POST", "/api/session", body); const a2 = await api("POST", "/api/session", { ...body, title: "second" });
+console.log("A create", a1.s, a1.d?.data?.title, "| again", a2.s, a2.d?.data?.id === id, a2.d?.data?.title, a2.s >= 400 ? JSON.stringify(a2.d).slice(0, 300) : "");
+await api("POST", `/api/session/${id}/prompt`, { text: "hello" }); await sleep(2500);
+const a3 = await api("POST", "/api/session", body); const msgs = await api("GET", `/api/session/${id}/message`);
+console.log("A after a prompt: create again", a3.s, "messages kept", (msgs.d?.data ?? []).length);
+const id2 = "ses_" + crypto.randomUUID(); const par = await Promise.all([1, 2, 3].map(() => api("POST", "/api/session", { ...body, id: id2 })));
+console.log("A three at once", par.map((r) => r.s), "sessions with that id", ((await api("GET", "/api/session?limit=100")).d?.data ?? []).filter((s) => s.id === id2).length);
+// B: the transport the box uses, on a connection opencode closed while the loop was busy
+process.env.MANTA_OPENCODE_PASSWORD = password; const oc = await import("../../src/server/opencode.mjs"); oc._setApiBase(url);
+let lost = 0, ok = 0, fresh = 0;
+for (let i = 0; i < 6; i++) {
+  await Promise.all(Array.from({ length: 8 }, () => oc.listActiveSessionIds())); await sleep(3000); const t = Date.now(); while (Date.now() - t < 4000);
+  const sid = "ses_" + crypto.randomUUID();
+  try { await oc.createSession({ directory: join(root, "p"), id: sid }); ok++; } catch (x) { lost++; const st = await oc.readSession(sid).catch((y) => ({ state: "read failed " + y.code })); const f = await api("POST", "/api/session", { ...body, id: sid }); if (f.s < 300) fresh++; console.log("B lost:", x.code ?? x.message, "status", x.status, "| session", st.state, "| fresh connection", f.s); }
+}
+console.log("B creates ok", ok, "lost", lost, "recovered on a fresh connection", fresh);
+// C: restart with a background and a foreground command running
+for (const sig of ["SIGTERM", "SIGKILL"]) {
+  const mk = async (text) => { const s = (await api("POST", "/api/session", { location: { directory: join(root, "p") }, model })).d.data.id; await api("POST", `/api/session/${s}/prompt`, { text }); return s; };
+  const bg = await mk("GO-BG"), fg = await mk("GO-FG"); await sleep(6000);
+  await down(sig); const n = SEEN.length; await up(); await sleep(25000);
+  for (const [name, s] of [["background, idle", bg], ["foreground, running", fg]]) {
+    const inbox = await api("GET", `/api/session/${s}/inbox`); const m = await api("GET", `/api/session/${s}/message`);
+    const newTurn = SEEN.slice(n).filter((x) => x.t.includes(name[0] === "b" ? "GO-BG" : "GO-FG")).length;
+    console.log(`C ${sig} ${name}: model calls after restart`, newTurn, "| inbox", inbox.s, JSON.stringify(inbox.d?.data ?? inbox.d).slice(0, 700), "| last", JSON.stringify((m.d?.data ?? []).slice(0, 2)).slice(0, 700));
+    const k = SEEN.length; await api("POST", `/api/session/${s}/prompt`, { text: "WAKE" }); await sleep(4000);
+    const w = SEEN.slice(k).map((x) => x.t).filter((t) => t.includes("WAKE")).pop() ?? ""; console.log(`   woken: turn ${!!w}, told it was killed ${/Killed by SIGTERM|killed|interrupted/i.test(w)}`, w.slice(-420));
+  }
+}
+await down("SIGKILL"); await mock.close(); process.exit(0);
