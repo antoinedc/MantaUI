@@ -9,9 +9,6 @@
 //
 // ONE bar on the Conversation and File explorer tabs (`wmBarSlots.tsx`): the chat's header and the Explorer's draw their pieces into the two slots here (`leadRef`: after the project's name, the session's
 // title and its branch; `controlsRef`: after the tabs, the meter, the toggles and the "…" menu), so no second bar sits under this one.
-//
-// The bar lies OVER the page (`data-overlay`: every tab but File explorer, wmGlass.css): the panel under it starts at the bar's top edge, its content scrolls under the bar, and the page's own glass (WmScroll,
-// the conversation's) is what makes the content under the bar soft. File explorer keeps the bar above its panel.
 
 import type { Ref } from "react";
 import { WmNavButton } from "../shell/WmNarrow";
@@ -49,7 +46,7 @@ export function ProjectTopBar({ name, tab, busy = null, onTab, onOpenMenu, menuO
   controlsRef?: Ref<HTMLSpanElement>;
 }) {
   return (
-    <div className="wm-top wm-top-project" data-testid="wm-project-bar" data-overlay={tab !== "files" ? "" : undefined}>
+    <div className="wm-top wm-top-project" data-testid="wm-project-bar">
       <WmNavButton onOpenMenu={onOpenMenu} menuOpen={menuOpen} />
       <div className="wm-top-lead">
         <span className="wm-crumb">Projects</span>

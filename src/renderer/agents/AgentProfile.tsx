@@ -34,7 +34,6 @@ import { appliedHistory, factsLine, nextTab, profileTabs, type ProfileTab } from
 import { useAgentConversations } from "./useAgentConversations";
 import { useAgentsRead, type AgentsRead } from "./useAgentsRead";
 import { trackerLineText } from "./trackerView";
-import { WmScroll } from "../work/WmGlass";
 
 const TAB_CLASS =
   "relative flex-none whitespace-nowrap py-2 text-text-faint hover:text-text aria-selected:text-text aria-selected:font-medium " +
@@ -138,9 +137,9 @@ export function AgentProfile({
           <b aria-current="page">{name}</b>
         </nav>
       </div>
-      <WmScroll>
+      <div className="wm-scroll">
         <div className="wm-page">{body}</div>
-      </WmScroll>
+      </div>
     </div>
   );
 

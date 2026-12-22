@@ -33,8 +33,6 @@ import { useStore } from "./store";
 import { useModelsPicker } from "./modelsPicker";
 import { flashMessageRow } from "./messageFlash";
 import { useShowWhereScroll } from "./work/useShowWhereScroll";
-import { WmGlass, WmMeasured } from "./work/WmGlass";
-import { centreOffset } from "./work/visibleArea";
 import {
   allTodosTerminal,
   OPTIMISTIC_COMMAND_PREFIX,
@@ -714,8 +712,7 @@ export function ChatPanel({
     // now only listens to user gestures (see classifyFollowOnScroll). Landing
     // near the bottom re-attaches on its own via the scroll listener.
     setFollowing(false);
-    // centred in what the header and the composer leave visible, not in the whole panel (the transcript runs under both: work/visibleArea.ts)
-    virtuosoRef.current?.scrollToIndex({ index: idx, align: "center", behavior, offset: centreOffset(scrollerElRef.current) });
+    virtuosoRef.current?.scrollToIndex({ index: idx, align: "center", behavior });
     return { rowId: revealedId ?? located?.rowId ?? messageId, revealed: revealedId !== null };
   }, [setFollowing]);
   const scrollToMessage = useCallback((messageId: string, behavior: "smooth" | "auto" = "smooth"): string | null => jumpToMessage(messageId, behavior, false)?.rowId ?? null, [jumpToMessage]);
@@ -3678,8 +3675,6 @@ export function ChatPanel({
           </div>
         </div>
       </Modal>
-      {/* The conversation is one box: the transcript fills it and scrolls under the header (this top) and under the composer (the dock), and a glass lies over each edge (work/wmGlass.css). */}
-      <WmMeasured property="--wm-top-h" className="wm-chat-top">
       <SessionHeader
         sessionId={sessionId}
         branch={branch}
@@ -3735,12 +3730,11 @@ export function ChatPanel({
         onEnsureShipPreview={() => void ensureShipPreview()}
       />
       {routineRun && <RoutineRunBar binding={routineRun} />}
-      </WmMeasured>
 
       {/* The transcript region owns its own positioning context so the
           jump-to-latest button floats at the BOTTOM OF THE TRANSCRIPT — above
           the card stack and the composer, both of which change height. */}
-      <div className="wm-chat-body relative flex-1 min-h-0 flex flex-col">
+      <div className="relative flex-1 min-h-0 flex flex-col">
         <QuoteToolbar
           quote={quote}
           toolbarRef={quoteToolbarRef}
@@ -3814,9 +3808,6 @@ export function ChatPanel({
           internal scroll so the transcript stays the flexible child of the
           panel. Read-only job sessions (jobOwnership) never mount these — the
           ReadOnlyJobBar below replaces the composer instead. */}
-      <WmGlass edge="top" />
-      <WmGlass edge="bottom" />
-      <WmMeasured property="--wm-dock-h" className="wm-chat-dock">
       {handoff.preamble && <CarriedContextBlock preamble={handoff.preamble} />}
       <CardStack cards={cards} sessionId={sessionId} />
 
@@ -3872,7 +3863,6 @@ export function ChatPanel({
       />
       </>
       )}
-      </WmMeasured>
 
       {/* BET-943: "Connect GitHub" device-code modal, opened from the session
           header's connect offer. Kept MOUNTED + gated by `open` (how `Modal`
