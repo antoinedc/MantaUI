@@ -278,7 +278,7 @@ test("a chat moved to another project, a plain folder or home is still held to t
         assert.deepEqual(await handoff(f), refusal, `${to}: an unnamed handoff would run in the new folder`);
         assert.deepEqual(await handoff(f, { continueJob: "old" }), refusal, to);
         assert.equal(await f.engine.jobScopeRefusal(RONDA, "old"), movedRefusal(started), to);
-        assert.equal(await f.engine.movedChatRefusal(RONDA), movedRefusal(started), to);
+        assert.equal(await f.engine.delegateScopeRefusal(RONDA), movedRefusal(started), to);
         assert.deepEqual(await tracked(f, RONDA), { refused: movedRefusal(started) }, to);
         assert.equal(await routine(f, { directory: to, done: "scheduled" }), movedRefusal(started), to);
         assert.deepEqual(await remove(f, f.MANTAUI_ID, RONDA), refusal, to);
@@ -295,7 +295,7 @@ test("a move to a worktree or a second clone of the same project changes nothing
       f.world.sessions[RONDA] = { id: RONDA, directory: f.folders.ronda };
       await moved(f, to);
       assert.equal((await handoff(f, { title: `Own ${i}` })).ok, true, to);
-      assert.equal(await f.engine.movedChatRefusal(RONDA), null, to);
+      assert.equal(await f.engine.delegateScopeRefusal(RONDA), null, to);
       assert.deepEqual(await handoff(f, { project: f.MANTAUI_ID }), { ok: false, error: refusedFor(f) }, to);
     }
   }));

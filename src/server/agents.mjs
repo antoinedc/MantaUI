@@ -2710,6 +2710,12 @@ export function createAgentsEngine({
     }
   }
 
+  const isMantaFolder = (directory) => {
+    const dir = resolvePath(directory);
+    const rootDir = resolvePath(root);
+    return dir === rootDir || dir.startsWith(`${rootDir}/`) || autonomy.isInsideMantaFolders(dir, home);
+  };
+
   /**
    * The reach a folder gives: `all` for Manta's own folders and a folder that is no project's, else that `project` (the registry's identity, so
    * a project's worktrees, clones and symlinks are one). `unreadable` whenever it can't be told (the registry answers null for a folder that
@@ -2717,9 +2723,7 @@ export function createAgentsEngine({
    */
   async function folderScope(directory) {
     if (typeof directory !== "string" || !directory) return UNREADABLE_SCOPE;
-    const dir = resolvePath(directory);
-    const rootDir = resolvePath(root);
-    if (dir === rootDir || dir.startsWith(`${rootDir}/`) || autonomy.isInsideMantaFolders(dir, home)) return FULL_SCOPE;
+    if (isMantaFolder(directory)) return FULL_SCOPE;
     let found = null;
     try {
       found = await registry?.identify?.(directory);
@@ -2750,7 +2754,7 @@ export function createAgentsEngine({
     chatOrigin ??
     (async (sessionID, directory) => {
       if (!memoryOrigins.has(sessionID)) {
-        const id = autonomy.isInsideMantaFolders(resolvePath(directory), home) ? null : await registry?.identify?.(directory);
+        const id = isMantaFolder(directory) ? null : await registry?.identify?.(directory);
         memoryOrigins.set(sessionID, { directory, slug: id?.slug ?? null, canonicalId: id?.canonicalId ?? null });
       }
       return memoryOrigins.get(sessionID);
@@ -2763,7 +2767,7 @@ export function createAgentsEngine({
 
   /**
    * The reach of a session: a task's is the project on its job record; a chat's or a routine run's is the project it STARTED in, and
-   * nothing while it sits outside that one (`moved`). A subagent works for the session that called it.
+   * nothing while it sits outside that one. A subagent works for the session that called it.
    */
   async function projectScope(sessionID) {
     if (typeof sessionID !== "string" || !sessionID) return { kind: "unreadable", error: SCOPE_AFTER_UPDATE };
@@ -2783,13 +2787,13 @@ export function createAgentsEngine({
       const origin = await originOf(ownerID, owner.directory);
       if (!origin?.directory) return UNREADABLE_SCOPE;
       // Manta's own folders and the home folder: full reach, wherever the conversation went since
-      const startedIn = autonomy.isInsideMantaFolders(resolvePath(origin.directory), home) || origin.canonicalId === BOX_ID ? FULL_SCOPE : null;
+      const startedIn = isMantaFolder(origin.directory) || origin.canonicalId === BOX_ID ? FULL_SCOPE : null;
       const started = startedIn ?? (origin.slug ? await recordedScope(origin.slug) : await folderScope(origin.directory));
       if (started.kind !== "project") return started;
       const current = await folderScope(session.directory);
       if (current.kind === "unreadable") return current;
       if (current.project === started.project) return started;
-      return { kind: "unreadable", moved: true, error: movedRefusal(started.name) };
+      return { kind: "unreadable", error: movedRefusal(started.name) };
     } catch (e) {
       log.warn?.(`[agents] couldn't tell the project of session ${sessionID}: ${e?.message ?? e}`);
       return UNREADABLE_SCOPE;
@@ -2797,9 +2801,9 @@ export function createAgentsEngine({
   }
 
   /** The refusal of a `delegate` call (it runs in the chat's folder), or null: a chat moved out of its project starts no work there. */
-  async function movedChatRefusal(sessionID) {
+  async function delegateScopeRefusal(sessionID) {
     const scope = await projectScope(sessionID);
-    return scope.moved ? scope.error : null;
+    return scope.kind === "unreadable" ? scope.error : null;
   }
 
   /**
@@ -10182,7 +10186,7 @@ export function createAgentsEngine({
     routineChat,
     jobScopeRefusal,
     routineScopeRefusal,
-    movedChatRefusal,
+    delegateScopeRefusal,
     forgeRulesScope,
     clearChat,
     chats,

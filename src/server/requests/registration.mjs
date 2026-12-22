@@ -31,7 +31,7 @@ export function registerRequestDelivery({ core, path, oc, delegate, agents, repo
   const launch = {
     agent_handoff: (body) => agents.handoff(body), agent_start_task: (body) => agents.chatStart(body),
     delegate: async (body) => {
-      const moved = await agents.movedChatRefusal(body.sessionID);
+      const moved = await agents.delegateScopeRefusal(body.sessionID);
       if (moved) return { ok: false, error: moved };
       // a job that names the topic it continues: it must be a topic of the calling chat, checked before anything starts
       let topicId;

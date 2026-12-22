@@ -135,7 +135,7 @@ try {
   };
   const repositoryAllowed = async (sessionID, repoName) => !(await agents.forgeRulesScope({ sessionID, repo: `github.com/acme/${repoName}` })).error;
   const refusals = async (id) => ({
-    delegate: await agents.movedChatRefusal(id),
+    delegate: await agents.delegateScopeRefusal(id),
     routine: await agents.routineScopeRefusal({ sessionID: id, directory: mantaui.path, done: "scheduled" }),
     forge: (await agents.forgeRulesScope({ sessionID: id, repo: "github.com/acme/mantaui" })).error ?? null,
   });
@@ -147,7 +147,7 @@ try {
   check("the server's events reached the box's record", seen.some((e) => e.type === "session.created") && seen.some((e) => e.type === "session.execution.started"), [...new Set(seen.map((e) => e.type))].join());
 
   await move(id, worktree);
-  check("moved to a worktree of Ronda: nothing changes", (await repositoryAllowed(id, "ronda")) && (await agents.movedChatRefusal(id)) === null, JSON.stringify(await refusals(id)));
+  check("moved to a worktree of Ronda: nothing changes", (await repositoryAllowed(id, "ronda")) && (await agents.delegateScopeRefusal(id)) === null, JSON.stringify(await refusals(id)));
 
   for (const [where, to] of [["another project", mantaui.path], ["a plain folder", plain], ["the home folder", home]]) {
     await move(id, to);
@@ -162,7 +162,7 @@ try {
   check("the fresh chat that replaces the moved one inherits Ronda", allMoved(await refusals(next)), JSON.stringify(await refusals(next)));
 
   await move(id, ronda.path);
-  check("moved back, the chat works on Ronda again", (await repositoryAllowed(id, "ronda")) && (await agents.movedChatRefusal(id)) === null);
+  check("moved back, the chat works on Ronda again", (await repositoryAllowed(id, "ronda")) && (await agents.delegateScopeRefusal(id)) === null);
   check("the projects are two", RONDA !== MANTAUI);
 } finally {
   unsubscribe?.();

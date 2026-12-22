@@ -40,7 +40,7 @@ test("a launch is never held while tracking is still starting: the bridge starts
 });
 
 /** A chat that hasn't been moved out of its project. */
-const agents = { movedChatRefusal: async () => null };
+const agents = { delegateScopeRefusal: async () => null };
 
 /** A request store and engine in a scratch folder, and a delegate that records the input each job is started with. */
 async function delegateHarness() {
@@ -73,7 +73,7 @@ test("a delegate job that names a topic starts with it only when the calling cha
 
 test("a delegate call from a chat moved out of its project starts nothing", async (t) => {
   const { root, store, core, started, delegate } = await delegateHarness();
-  const moved = { movedChatRefusal: async (sessionID) => (sessionID === "ses_moved" ? "moved out" : null) };
+  const moved = { delegateScopeRefusal: async (sessionID) => (sessionID === "ses_moved" ? "moved out" : null) };
   const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, agents: moved });
   t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
   assert.deepEqual(await registration.launch.delegate({ prompt: "Fix it", sessionID: "ses_moved", directory: "/other" }), { ok: false, error: "moved out" });
