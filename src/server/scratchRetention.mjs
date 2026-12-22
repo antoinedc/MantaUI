@@ -18,6 +18,7 @@ import * as realFs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { hardenGitArgs } from "./gitHardening.mjs";
 
 export const RETENTION_MS = 24 * 60 * 60 * 1000;
 // A pass stops walking after this long and carries on the next hour (the poller never overlaps two passes).
@@ -46,7 +47,7 @@ export async function runningProcessCwds({ platform = process.platform, fs = rea
 
 function pruneInRepo(gitDir) {
   return new Promise((ok, fail) => {
-    execFile("git", ["--git-dir", gitDir, "worktree", "prune"], { timeout: PRUNE_TIMEOUT_MS }, (error, _stdout, stderr) =>
+    execFile("git", hardenGitArgs(["--git-dir", gitDir, "worktree", "prune"]), { timeout: PRUNE_TIMEOUT_MS }, (error, _stdout, stderr) =>
       error ? fail(new Error(String(stderr || error.message).trim())) : ok(),
     );
   });
