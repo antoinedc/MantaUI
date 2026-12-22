@@ -314,6 +314,7 @@ import { createCheckModelResolver } from "./checkModel.mjs";
 import { scanSymlinks as scanTrialSymlinks } from "./knowledge/trial.mjs";
 import { createSecretScanner } from "./knowledge/secretScan.mjs";
 import { createTaskQuestions } from "./taskQuestions.mjs";
+import { createQuestionProjectOf } from "./questionProject.mjs";
 import { createResearchEngine } from "./research.mjs";
 import { createFolderOf } from "./research/sessionFolder.mjs";
 import { createResearchSources } from "./researchSources.mjs";
@@ -1708,6 +1709,7 @@ const delegateEngine = createDelegateEngine({
 streamInterp.onActivity(delegateEngine.observeActivity);
 // Agent screens §4 (src/server/taskQuestions.mjs): a specialist task's question that does not block the task. Handed to the delegate
 // engine BEFORE the first reconcile (the boot reconcile and the 60 s sweep settle what a restart left in flight).
+const questionProjectOf = createQuestionProjectOf(() => knowledgeEngine); // read at call time: the knowledge layer is built later
 const taskQuestions = createTaskQuestions({
   delegate: delegateEngine,
   oc,
@@ -1715,8 +1717,8 @@ const taskQuestions = createTaskQuestions({
     bus.publish({ kind: "taskQuestion", payload });
     bus.publish({ kind: "agentFleet", payload: {} });
   },
-  // the registry project owning the task's folder, for Needs you and the Fleet grid (read at call time: the knowledge layer is built later)
-  projectOf: async (job) => (await knowledgeEngine.registry?.identify(job.parentDirectory))?.slug ?? null,
+  // the registry project owning the task's folder, for Needs you and the Fleet grid
+  projectOf: (job) => questionProjectOf(job.parentDirectory),
   // A chat's (or a subagent's) answer is a message into a session, through the same admission as every other message into a chat: a chat a handoff
   // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
   sessions: {
@@ -4131,7 +4133,7 @@ const captureChatQuestion = createChatQuestionCapture({
   questions: { captureSession: (form, ctx) => taskQuestions.captureSession(form, ctx) },
   readSession: (id) => oc.readSession(id),
   homeOwnerOf: (directory) => agentsEngine.homeOwnerOf(directory),
-  projectOf: async (directory) => (await knowledgeEngine.registry?.identify(directory))?.slug ?? null,
+  projectOf: questionProjectOf,
 });
 
 // A question the box could not capture stays a pending form; if its turn dies with it, the question is still the user's (spec 2026-12-17 §4.D3).
