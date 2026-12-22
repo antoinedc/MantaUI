@@ -7,7 +7,7 @@ import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 import { buildHandlers, dispatch } from "./rpc.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
-import { FULL_BODY, settle } from "./handoff/testWorld.mjs";
+import { FULL_BODY } from "./handoff/testWorld.mjs";
 
 const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
 const MIN = 60_000;
@@ -67,6 +67,8 @@ async function readers(records, { stored = {}, session = { id: "ses_a" } } = {},
 /** What the handoff records as the session's context size. */
 async function handoffTokens(oc) {
   let saved = null;
+  // The card's text is written from the whole conversation in the background: its reads are over once it is saved ready or failed.
+  const written = Promise.withResolvers();
   const engine = createProductionHandoff({
     oc: {
       listMessages: oc.listMessages,
@@ -83,12 +85,13 @@ async function handoffTokens(oc) {
     constraints: { snapshot: async () => ({ sessions: {} }) },
     extractConstraints: async () => {},
     loadState: () => null,
-    saveState: async (s) => void (saved = structuredClone(s)),
+    saveState: async (s) => {
+      saved = structuredClone(s);
+      if (Object.values(saved.records).some((r) => ["ready", "failed"].includes(r.state))) written.resolve();
+    },
   });
   const rec = await engine.create({ sessionId: "ses_a", trigger: "button" });
-  // the card's text is written from the whole conversation in the background: wait, or its reads land in the next test
-  for (let i = 0; i < 500 && !["ready", "failed"].includes(engine.get(rec.id).state); i++) await settle(1);
-  assert.ok(["ready", "failed"].includes(engine.get(rec.id).state), `the handoff is still ${engine.get(rec.id).state}`);
+  await written.promise;
   return saved.records[rec.id].contextTokens;
 }
 
