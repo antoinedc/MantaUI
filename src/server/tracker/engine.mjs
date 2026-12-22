@@ -302,6 +302,11 @@ export function createTrackerEngine({
     if (!scope || other == null || other === scope.project) return;
     fail("NOT_ALLOWED", scopeRefusal(scope.names.get(scope.project) ?? scope.project, scope.names.get(other) ?? oneLine(other, 60), done), 403);
   }
+  /** `keepInScope` for an id the call NAMES: one no project has is unknown (a typo), not another project. */
+  function keepNamedInScope(caller, named, done) {
+    if (caller.scope && named != null && !caller.scope.names.has(named) && named !== caller.scope.project) fail("INVALID", unknownProject(named));
+    keepInScope(caller, named, done);
+  }
   /**
    * Is this item or hold the caller's own for `action` (one of OWN_ITEM_ACTIONS)? The identity is the verified agent the box bound to the call
    * (`caller.filerId`, the same value `file` records as the item's filer and `actorOf` records on a hold's event): never a name a model gave. An item is
@@ -511,7 +516,7 @@ export function createTrackerEngine({
     need(caller, "set-duty");
     const kind = input.duty;
     if (!["sort", "chase", "handle"].includes(kind)) fail("INVALID", "duty is sort, chase or handle");
-    keepInScope(caller, input.project, "changed");
+    keepNamedInScope(caller, input.project, "changed");
     const project = input.project ?? caller.project ?? null;
     if (!project) fail("INVALID", "Name the project: its id");
     const assignee = oneLine(input.agent, 80);
@@ -763,10 +768,11 @@ export function createTrackerEngine({
   }
 
   /** The project is one of the box's registered projects (`projectChoices`); refuses with the sentence to use otherwise. */
+  const unknownProject = (id) => `No project with the id "${oneLine(id, 60)}" on this box. Call agent_projects for the ids`;
   async function knownProject(project) {
     let known;
     try { known = await projectChoices(); } catch (e) { log.warn?.(`[tracker] couldn't read the project list: ${e?.message ?? e}`); fail("UNAVAILABLE", "The tracker couldn't read the box's project list. Try again in a moment", 503); }
-    if (!known.some((p) => p.slug === project)) fail("INVALID", `No project with the id "${oneLine(project, 60)}" on this box. Call agent_projects for the ids`);
+    if (!known.some((p) => p.slug === project)) fail("INVALID", unknownProject(project));
   }
 
   async function file(caller, input = {}) {
@@ -776,7 +782,7 @@ export function createTrackerEngine({
     if (!why || why.length > 500) fail("INVALID", "A why is 1 to 500 characters: what is wrong or wanted, and for whom");
     if (input.suggestPriority != null && !PRIORITY_SET.has(input.suggestPriority)) fail("INVALID", `suggestPriority is one of ${PRIORITIES.join(", ")}`);
     const notBefore = parseNotBefore(input.notBefore);
-    keepInScope(caller, input.project, "filed");
+    keepNamedInScope(caller, input.project, "filed");
     // The user, the box and the lead may file into any project (in a project's chat, not: see above); a task or a routine run only into its own.
     const elsewhere = input.project != null && input.project !== caller.project;
     if (elsewhere && caller.kind !== "you" && caller.kind !== "system" && caller.kind !== "lead") fail("NOT_ALLOWED", "You can file items in your own project only", 403);
@@ -985,7 +991,7 @@ export function createTrackerEngine({
   }
 
   async function set(caller, input = {}, { expectSeq = null } = {}) {
-    keepInScope(caller, input.project, "moved");
+    keepNamedInScope(caller, input.project, "moved");
     const wants = [];
     if (input.priority !== undefined) wants.push("set-priority");
     if (input.owner !== undefined) wants.push("set-owner");

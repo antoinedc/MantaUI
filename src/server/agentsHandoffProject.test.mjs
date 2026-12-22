@@ -219,9 +219,9 @@ test("an unknown, unregistered, folderless or Manta-folder project is refused be
       [ATLAS, "Atlas has no folder on this box"],
     ]) {
       refused(await f.engine.handoff(hCall(f, { project })), text);
-      // a project chat is refused any other project before it is looked up
-      const name = f.world.projects.get(project)?.displayName ?? project;
-      refused(await f.engine.handoff(hCall(f, { project }, PROJ_SES)), scopeRefusal("MantaUI", name, "started"));
+      // a project chat: a project the box knows is refused as another project's, an unknown id as unknown
+      const known = f.world.projects.get(project);
+      refused(await f.engine.handoff(hCall(f, { project }, PROJ_SES)), known ? scopeRefusal("MantaUI", known.displayName, "started") : sentence);
     }
     nothingStarted(f);
     assert.deepEqual(f.calls.reads.filter((p) => p.includes("/seats/") || p.includes(".learned")), [], "no seat and no learned rule was read");
@@ -455,13 +455,14 @@ test("agent_projects is still refused in a session nobody leads, and agent_start
   }
 });
 
-test("the lead's mechanics say: a task runs in this chat's project unless you name another; in your own conversation name one", async () => {
+test("the lead's mechanics say: a project chat's task runs in that project, problems elsewhere are told and not filed; in your own conversation name one", async () => {
   const f = await fixture();
   try {
     const brief = await f.engine.leadBrief(PROJ_SES);
     assert.equal(brief.status, "ok");
-    assert.match(brief.text, /runs in the project of this chat unless you name another with `project`/);
-    assert.match(brief.text, /in your own conversation you must name one/);
+    assert.match(brief.text, /A task from a project's chat runs in that project\./);
+    assert.match(brief.text, /tell the user in one line and don't file it there/);
+    assert.match(brief.text, /In your own conversation you must name one with `project`/);
     assert.match(brief.text, /agent_projects/);
   } finally {
     await f.cleanup();

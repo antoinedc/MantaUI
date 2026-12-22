@@ -128,6 +128,12 @@ test("a project chat can't hand work to another project: nothing starts", () =>
     assert.equal(f.calls.startJob.length, 0);
   }));
 
+test("an id the box doesn't know (its own project's name, a typo) is answered as unknown, not as another project", () =>
+  withFixture(async (f) => {
+    assert.deepEqual(await handoff(f, { project: "ronda" }), { ok: false, error: "No project with that id; call agent_projects and use an id from its list" });
+    assert.equal(f.calls.startJob.length, 0);
+  }));
+
 test("its own project, named or not, still starts; Manta's own conversation hands off anywhere", () =>
   withFixture(async (f) => {
     assert.equal((await handoff(f)).ok, true);
@@ -222,6 +228,13 @@ test("a routine tool call for another project's folder is refused; its own, and 
     assert.equal(await routine(f, { id: "bbbbbbbb" }), null);
     assert.equal(await routine(f, { id: "aaaaaaaa", sessionID: LEAD }), null);
     assert.equal(await routine(f, { id: "bbbbbbbb", sessionID: undefined }), SCOPE_UNREADABLE);
+  }));
+
+test("a routine of Manta's own folders (the team check-up) is Manta's: a project chat can't change it", () =>
+  withFixture(async (f) => {
+    const routines = { list: async () => [{ id: "cccccccc", directory: f.home }] };
+    assert.equal(await routine(f, { routines, id: "cccccccc", done: "removed" }), scopeRefusal("ronda", "Manta", "removed"));
+    assert.equal(await routine(f, { routines, id: "cccccccc", sessionID: LEAD }), null);
   }));
 
 test("a project's task and routine run are held to their project too", () =>

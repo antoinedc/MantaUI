@@ -296,6 +296,12 @@ test("a project's chat, task or routine run files nothing in another project and
   assert.equal((await w.engine.file(scoped(you), { title: "Here too", why: "w" })).item.project, P);
 });
 
+test("in a project's chat an id the box doesn't know is answered as unknown, and makes no project", async (t) => {
+  const w = world(t, twoProjects);
+  await rejects(w.engine.file(scoped(filer("a")), { title: "Typo", why: "w", project: "one" }), "INVALID", /No project with the id "one" on this box/);
+  assert.deepEqual(itemsIn(w, "one"), []);
+});
+
 test("a project's chat neither pulls in nor changes another project's item, even on the user's own words", async (t) => {
   const w = world(t, twoProjects);
   const theirs = (await w.engine.file({ ...you, project: P2 }, { title: "Theirs", why: "w" })).item.id;

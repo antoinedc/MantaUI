@@ -2760,13 +2760,18 @@ export function createAgentsEngine({
     const scope = await projectScope(sessionID);
     if (scope.kind === "unreadable") return SCOPE_UNREADABLE;
     if (scope.kind === "all") return null;
-    const folders = [existing];
+    const folders = [];
+    if (existing) {
+      // a routine in Manta's own folders (or in no project) is Manta's, not this project's
+      if ((await folderScope(existing)).kind === "all") return scopeRefusal(scope.name, "Manta", done);
+      folders.push(existing);
+    }
     if (typeof directory === "string" && directory.trim()) {
       const wanted = expandTilde(directory.trim());
       // a folder that isn't there is the routine engine's own refusal
       if (await exists(fs, wanted)) folders.push(wanted);
     }
-    for (const folder of folders.filter(Boolean)) {
+    for (const folder of folders) {
       const target = await folderScope(folder);
       if (target.kind === "unreadable") return SCOPE_UNREADABLE;
       if (target.kind === "project" && target.project !== scope.project) return scopeRefusal(scope.name, target.name, done);
@@ -3099,6 +3104,8 @@ export function createAgentsEngine({
       const wanted = [b.project || scope.project, stored ? await storedProjectId(stored) : scope.project];
       if (wanted.includes(null)) return refuse(SCOPE_UNREADABLE);
       const other = wanted.find((p) => p !== scope.project);
+      // an id no project has (a name where an id goes, a typo) is unknown, not another project
+      if (other && other === b.project && !(await registry?.get?.(other))) return refuse(noProjectSentence);
       if (other) return refuse(scopeRefusal(scope.name, await projectLabel(other), "started"));
     }
 

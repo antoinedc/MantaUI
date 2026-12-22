@@ -689,7 +689,7 @@ test("a caller that wants a fresh chat list never gets a pass that began before 
     let release;
     gate = new Promise((r) => (release = r));
     const background = f.engine.ledChatsByProject([RONDA]); // a pass starts and waits on its first read
-    await new Promise((r) => setTimeout(r, 20));
+    while (passes === 0) await new Promise((r) => setTimeout(r, 1)); // (on a loaded machine a fixed pause can end before the pass has listed the windows)
     // a newer chat is opened after that pass began
     at("ses_new", 2_000);
     world.tmuxProjects[0].windows.push({ index: 2, opencodeSessionId: "ses_new", paneCurrentPath: f.folders[RONDA] });
