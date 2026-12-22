@@ -13,6 +13,7 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
 | 2026-12-20 | B2 round 3 | process starts from a 1–2 GB server | changes requested | `b2-spawn-counter-spawn-helper` @ 23e9b7ddd; review `2026-12-20-owner-review-b2-spawn-helper-round-3.md` (F1 closed MEASURED 6/6; hang, server-dies, connect-race green; 81/81 ×3) | Blocking R3-1: an acknowledged kill now waits for the output pipe, so a timed-out command whose own child keeps the pipe never ends (20 s vs 0.5 s direct; was 2.5 s). Lead/user: revert the F2 wait (recommended) or a 4th round |
 | 2026-12-20 | B2 round 4 | process starts from a 1–2 GB server | merged | option 1 taken (F2 wait reverted), merged #2045 (ff3f7b418); F2+R3-1 filed as #188 | live check by the daily routine (helper not live on this box as of 2026-12-21: no `ready` line) |
 | 2026-12-21 | #188 killed command reported ended before it exits (F2/R3-1) | process starts from a 1–2 GB server | specced | `2026-12-21-fix-design-spawn-helper-killed-command-end.md`; base probes `evidence/b2/item-188/` (lock never removed through the helper, MEASURED) | lead launches @dev brief; on return @tech-lead owner review |
+| 2026-12-22 | Projects can't be opened for minutes after a restart | user reads queued behind background scans | specced | `2026-12-22-fix-design-db-read-lane.md`; probes `evidence/db-read-lane/` (P1, P2 red on 67e716102) | lead launches the @dev brief; on return @tech-lead owner review |
 
 ## Cause groups
 - **Process starts from a 1–2 GB server** (fork copies page tables on the main thread; 56% of sampled freeze time): spawn helper — general (every
@@ -28,3 +29,5 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
   - event reader per boot on a process-wide stream — partly addressed (per-folder takeover, narrow); the loop adds a per-event leak (round 2); lifetime after eviction unknown → `liveReaders` probe.
 - **Boots caused by our reads** — B4 (agent-home lists from the DB; general, parity MEASURED). Open in B4: pending-asks index keeps a deleted session's asks (F1) and can trust a pass begun during a stream gap (F2).
 - **Probe cost**: the heap census costs ~1 s per GB of heap (MEASURED); limited to small heaps in round 2.
+- **User reads queued behind background scans** (1 item): the database workers are one queue for 10 ms reads and 240 s scans (MEASURED: wait = scan length). #2040 and #2043 moved
+  user reads onto it; the B4 sign-off checked the query's cost and missed the shared queue. Review rule: when a read moves to a shared worker, check what else can hold that worker.
