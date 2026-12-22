@@ -248,7 +248,10 @@ export function createProjectLock({ scope, realProjects, projects, sessionDirect
     for (const [sessionID, kept] of plans) if (now() - kept.at > POLICY_MAX_AGE_MS) plans.delete(sessionID);
   }
 
-  return { checkWrite, shellLock, sweep };
+  /** Resolves when no plan is being remade. */
+  const settled = () => Promise.allSettled([...computing.values()]);
+
+  return { checkWrite, shellLock, sweep, settled };
 }
 
 /** `{ action }` for the two paths, else null. */

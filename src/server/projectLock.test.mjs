@@ -204,4 +204,5 @@ test("a plan just made is reused as it is; an older one answers at once and is r
     w.clock += 31_000;
     await lock.shellLock(CHAT);
     assert.equal(reads, 2);
+    await lock.settled();
   }));
