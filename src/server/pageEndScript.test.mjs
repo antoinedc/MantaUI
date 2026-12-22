@@ -8,12 +8,12 @@ import { FRAME_SCRIPTS, withPageScripts, withFrameScripts } from "./framedHtml.m
 
 const SOURCE = PAGE_END_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
 
-function boot({ top = false, scrollHeight = 2000, clientHeight = 600 } = {}) {
-  const { window } = new JSDOM("<!doctype html><html><head><style>body { margin: 0 }</style></head><body><p>Last line</p></body></html>", { runScripts: "outside-only", pretendToBeVisual: true });
+function boot({ top = false, scrollHeight = 2000, clientHeight = 600, css = "", bottom = 500 } = {}) {
+  const { window } = new JSDOM(`<!doctype html><html><head><style>body { margin: 0 } ${css}</style></head><body><p>Last line</p></body></html>`, { runScripts: "outside-only", pretendToBeVisual: true });
   const root = window.document.documentElement;
   Object.defineProperty(root, "scrollHeight", { configurable: true, get: () => scrollHeight });
   Object.defineProperty(root, "clientHeight", { configurable: true, get: () => clientHeight });
-  window.Range.prototype.getBoundingClientRect = () => ({ width: 100, height: 40, bottom: 500 });
+  window.Range.prototype.getBoundingClientRect = () => ({ width: 100, height: 40, bottom });
   const told = [];
   const app = { postMessage: (message) => told.push(message) };
   new Function("window", "document", "parent", SOURCE)(window, window.document, top ? window : app);
@@ -52,6 +52,50 @@ test("asking again keeps one box; 0 takes it away", () => {
   assert.equal(f.room().length, 1);
   f.send({ mantaEndSpace: { px: 0 } });
   assert.equal(f.room().length, 0);
+});
+
+// jsdom expands no `overflow` shorthand, so these say `overflow-y`; the Electron pages check runs the real thing
+// the measured failures of a page with its own scrolling pane: what is clipped inside the pane is not content of the document
+test("a page that doesn't scroll, with content clipped far below the window inside a pane: the room starts at the window's foot, not at the clipped content's", () => {
+  const f = boot({ scrollHeight: 600, bottom: 1900 });
+  f.send({ mantaEndSpace: { px: 146 } });
+  assert.match(f.room()[0].getAttribute("style"), /top: 600px/);
+  assert.deepEqual(f.told, [{ endSpace: 146 }]);
+});
+
+test("a page the user can't scroll (locked) gets no room and no answer, so the app keeps the frame above the composer", () => {
+  for (const css of ["body { overflow-y: hidden }", "html { overflow-y: hidden }", "body { overflow-y: clip }", "body { position: fixed }"]) {
+    const f = boot({ scrollHeight: 600, css });
+    f.send({ mantaEndSpace: { px: 146 } });
+    assert.deepEqual(f.told, [], css);
+    assert.equal(f.room().length, 0, css);
+  }
+});
+
+test("a body that clips its own box while the document scrolls is not a locked page", () => {
+  const f = boot({ css: "html { overflow-y: auto } body { overflow-y: hidden }" });
+  f.send({ mantaEndSpace: { px: 146 } });
+  assert.deepEqual(f.told, [{ endSpace: 146 }]);
+});
+
+test("a page that is locked while it opens answers once it unlocks", async () => {
+  const f = boot({ css: "body.locked { overflow-y: hidden }" });
+  f.window.document.body.className = "locked";
+  f.send({ mantaEndSpace: { px: 146 } });
+  assert.deepEqual(f.told, []);
+  f.window.document.body.className = "";
+  await new Promise((r) => setTimeout(r, 250));
+  assert.deepEqual(f.told, [{ endSpace: 146 }]);
+  assert.equal(f.room().length, 1);
+});
+
+test("a lock that comes after the answer (a dialog opening) leaves the room where it is, so the page doesn't jump", async () => {
+  const f = boot({ css: "body.locked { overflow-y: hidden }" });
+  f.send({ mantaEndSpace: { px: 146 } });
+  f.window.document.body.className = "locked";
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(f.room().length, 1);
+  assert.equal(f.told.length, 1);
 });
 
 test("anything malformed, or from another window, is ignored", () => {

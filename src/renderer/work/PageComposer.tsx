@@ -20,7 +20,7 @@ import { NOT_DRAWN } from "../RoutineComposer";
 import { mintMessageId } from "../sendRetry";
 import type { PendingScreenshot } from "../store";
 import { sendFailure, tellProject, tellSession } from "./instruct";
-import { clearIfUnchanged, getDraft, messageIdFor, setDraft, subscribeDrafts } from "./pageDraftStore";
+import { clearIfUnchanged, clearSendError, endSend, getDraft, getSend, messageIdFor, setDraft, startSend, subscribeDrafts } from "./pageDraftStore";
 import { markOffered, markSent, setSentLine, type PageNote } from "./pageNotesStore";
 import { notesBlock, sendLabel, type Spot } from "./pageNotesView";
 import { feedbackMessage, sentLine, toLine } from "./pageView";
@@ -62,15 +62,22 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
   // another page never sees it, and a send that completes late (from a composer that has been replaced) clears only a note that still is what it sent.
   const input = useSyncExternalStore(subscribeDrafts, () => getDraft(lineage));
   const setInput = useCallback((v: string) => setDraft(lineage, v), [lineage]);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // so does its send: in flight, or why it failed. `ownError` is this composer's own (nothing to send, the microphone).
+  const send = useSyncExternalStore(subscribeDrafts, () => getSend(lineage));
+  const [ownError, setOwnError] = useState<string | null>(null);
+  const error = send.error ?? ownError;
+  const setError = useCallback(
+    (message: string | null) => {
+      clearSendError(lineage);
+      setOwnError(message);
+    },
+    [lineage],
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [transcribing, setTranscribing] = useState(false);
   const [targeted, setTargeted] = useState<Targeted>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  // the send in flight, known at once: a second press before the next render does nothing
-  const inFlight = useRef(false);
   const submitRef = useRef<() => void>(() => {});
   // where it goes: asked once per page (and again on Retry); the NEWEST version's producer is the one that gets the note
   useEffect(() => {
@@ -90,7 +97,7 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
   useEffect(() => {
     if (shownLineage.current === lineage) return;
     shownLineage.current = lineage;
-    setError(null);
+    setOwnError(null);
     setNotice(null);
   }, [lineage]);
 
@@ -100,18 +107,18 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
   const voice = useLiteVoice({ input, setInput, inputRef, submitRef, setError, setNotice, setTranscribing, sessionId: row.sessionId ?? row.id });
 
   const submit = useCallback(async () => {
-    if (inFlight.current || !target) return;
+    if (getSend(lineage).pending || !target) return;
     const sentDraft = input;
     const pinned = drafts;
     if (!sentDraft.trim() && pinned.length === 0) {
       setError("Write something, or pin a note on the page, first.");
       return;
     }
-    inFlight.current = true;
-    setSending(true);
+    startSend(lineage);
     markOffered(lineage, pinned);
-    setError(null);
+    setOwnError(null);
     setNotice(null);
+    let failure: string | null = null;
     try {
       const notes = pinned.length ? notesBlock(pinned, { shown, spots: pins?.spots ?? [], audioUrl: (id) => `${pins?.audioBase ?? ""}/api/voice/${id}` }) : undefined;
       const text = feedbackMessage({ title: row.title, shown, latest: latest.version, artifactId: row.id, text: sentDraft, notes });
@@ -131,12 +138,11 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
       setNotice(line);
       if (pinned.length) pins?.onSent();
     } catch (e) {
-      setError(`Couldn't send — ${target.to === "task" ? errText(e) : sendFailure(e)}`);
+      failure = `Couldn't send — ${target.to === "task" ? errText(e) : sendFailure(e)}`;
     } finally {
-      inFlight.current = false;
-      setSending(false);
+      endSend(lineage, failure);
     }
-  }, [target, input, drafts, pins, row, shown, latest, lineage]);
+  }, [target, input, drafts, pins, row, shown, latest, lineage, setError]);
   submitRef.current = () => void submit();
 
   return (
@@ -172,7 +178,7 @@ export function PageComposer({ row, shown, latest, lineage, pins }: { row: Artif
         inputRef={inputRef}
         submit={() => void submit()}
         sendBusy={!target}
-        sending={sending}
+        sending={send.pending}
         sendLabel={sendLabel(drafts.length, input.trim() !== "")}
         placeholder="Feedback on the whole page…"
         metaHint="Sent with the page’s name and version"

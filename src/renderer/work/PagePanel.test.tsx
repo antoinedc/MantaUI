@@ -32,10 +32,12 @@ const pausedOnce = () => {
 /** A send that stays pending until `finish()` is called. */
 const pendingSend = () => {
   let finish: () => void = () => {};
-  const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok) => {
+  let fail: (e: Error) => void = () => {};
+  const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok, no) => {
     finish = () => ok({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 });
+    fail = no;
   });
-  return { send: () => sent, finish };
+  return { send: () => sent, finish, fail };
 };
 
 describe("the page panel", () => {
@@ -499,6 +501,49 @@ describe("the page panel", () => {
       await h!.flush();
       expect(sendBtn().getAttribute("aria-busy")).toBeNull();
     });
+
+    /** Send "First" and keep it pending. The composer that sent is then replaced by the version menu, or by closing and reopening. */
+    const sendAndKeepPending = async () => {
+      const pending = pendingSend();
+      await mountPanel({ artifactsSendFeedback: pending.send });
+      await show();
+      await typeNote("First");
+      await press(sendBtn());
+      return pending;
+    };
+    const switchToV2 = () => press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][1]);
+    const closeAndReopen = async () => {
+      await act(async () => closeArtifactPage());
+      await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+      await show();
+    };
+
+    for (const [how, replace] of [["a version switch", switchToV2], ["closing and reopening", closeAndReopen]] as const) {
+      it(`after ${how} the send in flight is still shown and can't be sent again; when it completes the button is free`, async () => {
+        const { finish } = await sendAndKeepPending();
+        await replace();
+        expect(sendBtn().getAttribute("aria-label")).toBe("Sending…");
+        expect(sendBtn().disabled).toBe(true);
+        await press(sendBtn());
+        await act(async () => void dialog().querySelector(".wm-pcomposer textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+        expect(api.calls.artifactsSendFeedback).toHaveLength(1);
+        await act(async () => void finish());
+        await h!.flush();
+        expect(sendBtn().getAttribute("aria-busy")).toBeNull();
+      });
+
+      it(`a send that fails after ${how} says so, keeps the words, and typing clears the line`, async () => {
+        const { fail } = await sendAndKeepPending();
+        await replace();
+        await act(async () => void fail(new Error("the box said no")));
+        await h!.flush();
+        expect(dialog().querySelector<HTMLTextAreaElement>(".wm-pcomposer textarea")!.value).toBe("First");
+        expect(dialog().querySelector(".wm-pcomposer")!.textContent).toContain("Couldn't send — the box said no");
+        expect(sendBtn().getAttribute("aria-busy")).toBeNull();
+        await typeNote("First, again");
+        expect(dialog().querySelector(".wm-pcomposer")!.textContent).not.toContain("Couldn't send");
+      });
+    }
 
     it("still finding who made the page is not sending: disabled, no spinner", async () => {
       await mountPanel({ artifactsFeedbackTarget: () => new Promise(() => {}) });

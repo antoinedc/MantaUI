@@ -7,7 +7,8 @@
 // and the real main-process guard (`installFrameNavigationGuard` of src/main/windowSecurity.ts) is installed on the window. The app is the demo (`?demo&desktop&wmpages=<address>`: three versions of one page).
 //
 // The reader's chrome, in light and dark: the head is one row of about 44 px; the sidebar makes room while the page is open and comes back; the composer floats over the frame, the page leaves room at its end so
-// its last line scrolls clear, and clicks and the wheel beside the composer reach the page; nothing overlaps at the side panel's width or in a narrow window.
+// its last line scrolls clear, and clicks and the wheel beside the composer reach the page; nothing overlaps at the side panel's width or in a narrow window. Two app-shaped pages with their own scrolling
+// pane: one the document can scroll gets that room and no more, one that is locked gets none and the frame stops above the composer; both end clear of it.
 //
 // Checks, in light and dark: the page opens expanded over the main section and renders; a click on a link inside it reaches the (stubbed) system browser and the frame does not navigate; a script's `location =`
 // goes nowhere (`will-frame-navigate`); a `fetch()` inside the page is blocked; the version picker switches to v2 with its band; Share link makes and copies a link; the note goes out; Collapse works; a plain
@@ -66,6 +67,11 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
 </script>
 ${Array.from({ length: 30 }, (_, i) => `<div class="step">Detail ${i + 1}: what the person sees at this step, and why it is there.</div>`).join("")}
 <p id="last" style="margin:8px 0 0">The last line of the page.</p></body></html>`;
+
+/** An app-shaped page: a shell the height of the window, its own scrolling pane, a bar at the foot. `locked`: the document itself can't scroll. */
+const shellHtml = (locked) => `<!doctype html><html><head><meta charset="utf-8"><style>body{font:16px/1.5 system-ui;margin:0;background:#fff}${locked ? "html,body{height:100%;overflow:hidden}" : ""}
+.app{height:100vh;display:flex;flex-direction:column}main{flex:1;min-height:0;overflow:auto;padding:0 20px}footer{padding:12px 20px;border-top:1px solid #ccc}</style></head><body><div class="app"><main id="pane">
+${Array.from({ length: 60 }, (_, i) => `<p>Row ${i + 1} of the ${locked ? "locked" : "open"} shell</p>`).join("")}<p id="last">The last line of the pane.</p></main><footer id="foot"><button>Save changes</button></footer></div></body></html>`;
 
 // a script that throws, or a window that never answers, must end the run (an Electron app with no window left to close just sits there)
 const watchdog = setTimeout(() => { process.stdout.write("[wm-pages-electron] FAIL  watchdog: the run took more than 420 s\n"); app.exit(1); }, 420_000);
@@ -371,6 +377,49 @@ app.whenReady().then(async () => {
     const tabText = await tab.webContents.executeJavaScript("document.body.innerText");
     check(`${scheme}: opening the page's address as a plain tab shows a 403, not the page`, /forbidden/.test(tabText) && !/Get paid/.test(tabText), tabText.slice(0, 60));
     tab.destroy();
+    win.destroy();
+  }
+  // ---- app-shaped pages (their own scrolling pane): the last line and the foot bar end up clear of the composer whether or not the document can scroll ----
+  {
+    for (const [v, locked] of [["v3", true], ["v2", false]]) { fs.rmSync(store.file(IDS[v])); await store.write(IDS[v], shellHtml(locked)); }
+    nativeTheme.themeSource = "light";
+    const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true } });
+    const wc = win.webContents;
+    installFrameNavigationGuard(wc, () => ({ boxOrigin: new URL(BASE).origin, appUrl: wc.getURL() }));
+    await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmpages=${encodeURIComponent(BASE)}` });
+    await wc.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(BASE)})`);
+    await new Promise((ok) => { wc.once("did-finish-load", ok); wc.reload(); });
+    const js = (code) => wc.executeJavaScript(code);
+    const until = async (code, what, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await sleep(100); } check(`(waiting) ${what}`, false, "timed out"); return false; };
+    const D = 'dialog[data-testid="wm-artifact-page"]';
+    await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home (shells)");
+    await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
+    await until(`!!document.querySelector('${D}[open] iframe')`, "the page panel opens (shells)");
+    wc.debugger.attach("1.3");
+    const lay = () => js(`(() => { const d = document.querySelector('${D}'); const r = (s) => { const b = d.querySelector(s).getBoundingClientRect(); return { left: b.left, top: b.top, bottom: b.bottom }; }; return { frame: r('iframe'), card: r('.wm-pcomposer'), noRoom: d.querySelector('.wm-pview').hasAttribute('data-noroom') }; })()`);
+    /** Wait out the answer (and the fallback's own wait), then wheel over the pane to the end of whatever scrolls, as a person does. */
+    const toTheEnd = async (id) => {
+      await until(`document.querySelector('${D} iframe').src.endsWith('${id}')`, "the version in the frame");
+      await sleep(2500);
+      const g = await lay();
+      for (let i = 0; i < 12; i++) {
+        await wc.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(g.frame.left + 60), y: Math.round(g.frame.top + 200), deltaX: 0, deltaY: 800, button: "none" });
+        await sleep(150);
+      }
+      await sleep(700);
+      const frame = wc.mainFrame.framesInSubtree.find((f) => f.url === `${BASE}/artifact-pages/${id}`);
+      const p = await frame.executeJavaScript(`(() => { const d = document.documentElement; const b = (id) => document.getElementById(id).getBoundingClientRect().bottom; const box = document.querySelector("manta-end-space"); return { last: b("last"), foot: b("foot"), grown: d.scrollHeight - d.clientHeight, room: box ? box.offsetHeight : null }; })()`);
+      return { ...p, last: p.last + g.frame.top, foot: p.foot + g.frame.top, card: g.card.top, frameBottom: g.frame.bottom, noRoom: g.noRoom };
+    };
+    const shut = await toTheEnd(IDS.v3);
+    check("locked shell: the box says nothing, so the frame stops above the composer", shut.noRoom && shut.room === null && shut.frameBottom <= shut.card, JSON.stringify(shut));
+    check("locked shell: scrolled to the end, the last line and the foot bar are clear of the composer", shut.last <= shut.card && shut.foot <= shut.card, JSON.stringify(shut));
+    fs.writeFileSync(path.join(OUT, "wm-pages-shell-locked-end-light.png"), (await wc.capturePage()).toPNG());
+    await js(`document.querySelectorAll('${D} .wm-pmenu .wm-pmi')[1].click()`);
+    const open = await toTheEnd(IDS.v2);
+    check("open shell: the document grows by the room asked for and no more (what the pane clips isn't counted)", !open.noRoom && open.room > 0 && Math.abs(open.grown - open.room) <= 2, JSON.stringify(open));
+    check("open shell: scrolled to the end, the last line and the foot bar are clear of the composer", open.last <= open.card && open.foot <= open.card, JSON.stringify(open));
+    fs.writeFileSync(path.join(OUT, "wm-pages-shell-open-end-light.png"), (await wc.capturePage()).toPNG());
     win.destroy();
   }
   // ---- an http box: a Tailscale install (http://<tailnet address>:<port>, which the installer supports), on the machine's own NON-LOOPBACK address (loopback is "potentially trustworthy" to Chromium, which then sends Sec-Fetch-*; a tailnet address is not, and the headers are left off) ----

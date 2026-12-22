@@ -1,6 +1,7 @@
 // The note a person has typed under a page and not sent (HTML artifacts, review item 5). It belongs to the PAGE, not to the panel or to one version of it: a new version arriving, the version menu
 // switching to another one, the panel's body remounting while it reads, or the panel being closed and opened again all keep it. It is kept per `lineage` (the box's name for one page across its versions), in memory
 // for the session, and dropped when it is sent or emptied. Another page has another lineage and never sees it.
+// The send of it is the page's too: whether one is going out, and why the last one failed, so a composer drawn anew shows both and can't send the same words a second time.
 
 type Draft = { text: string; /** the message id the same words are sent under again after a failed send (never a second message) */ sending: { text: string; id: string } | null };
 
@@ -44,7 +45,33 @@ export function clearIfUnchanged(lineage: string, sentDraft: string): void {
   } else d.sending = null;
 }
 
+/** The page's send: one at a time. `error` says why the last one failed. */
+type Send = { pending: boolean; error: string | null };
+const IDLE: Send = { pending: false, error: null };
+const sends = new Map<string, Send>();
+
+export const getSend = (lineage: string): Send => sends.get(lineage) ?? IDLE;
+
+/** A send is going out: known at once, to this composer and to any that replaces it. */
+export function startSend(lineage: string): void {
+  sends.set(lineage, { pending: true, error: null });
+  emit();
+}
+
+/** The send is over; `error` is why it failed, or null. */
+export function endSend(lineage: string, error: string | null): void {
+  if (error === null) sends.delete(lineage);
+  else sends.set(lineage, { pending: false, error });
+  emit();
+}
+
+/** The failure line goes (the person is typing again); a send still going out is left alone. */
+export function clearSendError(lineage: string): void {
+  if (getSend(lineage).error !== null) endSend(lineage, null);
+}
+
 export const resetDraftsForTest = (): void => {
   drafts.clear();
+  sends.clear();
   emit();
 };
