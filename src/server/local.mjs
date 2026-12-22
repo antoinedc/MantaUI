@@ -304,7 +304,33 @@ export function worktreeRootFromEnv(env) {
   return resolve(root);
 }
 
-export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun, env = process.env } = {}) {
+// The branches and folders kept background-job records still name. A follow-up (`delegate_send`) restores or reuses them after the job's
+// clean-up has removed both, so no new worktree may take them while the record is kept. An unreadable job store throws.
+// (imported on demand: the job engine is far heavier than this module)
+async function jobRecords() {
+  const { loadJobsStrictShared } = await import("./delegate.mjs");
+  return loadJobsStrictShared();
+}
+
+// `branches` plus those a job of THIS repository still names (branch names are shared by all of a repository's checkouts).
+async function claimedBranches(records, repoRoot, git) {
+  const commonDir = async (dir) => ((await git(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"])).stdout ?? "").trim();
+  const here = await commonDir(repoRoot);
+  const claimed = new Set();
+  for (const { branch, parentDirectory } of records) {
+    if (!branch || claimed.has(branch)) continue;
+    let there;
+    try {
+      there = await commonDir(parentDirectory);
+    } catch {
+      there = here; // that checkout can't be read (it may be a removed worktree of this repository): keep the name reserved
+    }
+    if (there === here) claimed.add(branch);
+  }
+  return claimed;
+}
+
+export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lockReason }, { git = gitRun, env = process.env, records = jobRecords } = {}) {
   if (!cwd || !cwd.trim()) throw new Error("cwd is required");
   if (!name || !name.trim()) throw new Error("name is required");
   const root = worktreeRootFromEnv(env);
@@ -325,12 +351,15 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
     const branchSet = new Set(
       (branchesRaw ?? "").split("\n").map((b) => b.trim()).filter(Boolean),
     );
+    const kept = await records();
+    const keptFolders = new Set(kept.map((j) => j.worktree).filter(Boolean));
+    const keptBranches = await claimedBranches(kept, repoRoot, git);
     const { path, branch } = deriveWorktree({
       repoRoot,
       name,
       root,
-      dirExists: (p) => existsSync(p),
-      branchExists: (b) => branchSet.has(b),
+      dirExists: (p) => existsSync(p) || keptFolders.has(p),
+      branchExists: (b) => branchSet.has(b) || keptBranches.has(b),
     });
     try {
       const lock = typeof lockReason === "string" && lockReason ? ["--lock", "--reason", lockReason] : [];
