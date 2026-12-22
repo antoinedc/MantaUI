@@ -141,6 +141,7 @@ import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
+import { startWorktreeGc } from "./worktreeGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -1893,6 +1894,23 @@ function resumeHandoffMaintenance() {
 
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateSweeper } = delegateEngine.startSweeper();
+
+// Worktree GC (tracker #69, src/server/worktreeGc.mjs): the kept (dirty) worktree of a background job that finished more than 14 days ago is
+// removed (its branch never), one bounded sweep two minutes after boot and then hourly; `git worktree prune` weekly. Never one a running task,
+// a busy session or a live process is in, one that is not a linked sibling worktree of its repository, or one with no job record. One
+// `[worktree-gc]` journal line per run; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopWorktreeGc } = startWorktreeGc({
+  engine: delegateEngine,
+  loadJobs: loadDelegateJobsShared,
+  activeAreas: createActiveAreas({
+    loadJobs: loadDelegateJobsShared,
+    listActiveSessionIds: oc.listActiveSessionIds,
+    sessionDirectory: oc.cachedSessionDirectory,
+  }),
+  projectFolders: async () => (await tmux.listProjects()).map((p) => p.defaultCwd),
+  git: (args, opts) => gitRun(args, opts),
+});
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateActivityPoller } = delegateEngine.startActivityPoller();
 
