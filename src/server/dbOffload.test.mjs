@@ -146,12 +146,28 @@ test("a person's read that expires in the queue stops no worker, and the next re
     assert.equal(made.length, 2, "answered by a worker that was already there");
   }));
 
+test("a queued read whose deadline passed while the main thread was busy is not started when a worker frees", async () =>
+  withDb(async () => {
+    const made = fakeWorkers();
+    const read = (timeoutMs) => runDbTask("sessionsById", { ids: [] }, { timeoutMs, lane: "user" });
+    const held = [read(60_000), read(60_000)];
+    const late = read(100).catch((e) => e.code);
+    while (_stats().queued < 1) await new Promise((r) => setTimeout(r, 5));
+    for (const until = Date.now() + 150; Date.now() < until; ); // the timer can't run
+    made[0].answer(); // the worker frees before the timer gets its turn
+    assert.equal(await late, "timeout");
+    assert.equal(made[0].jobs.length, 1, "the expired read was never sent to a worker");
+    assert.ok(made.every((w) => !w.terminated));
+    made[1].answer();
+    await Promise.all(held);
+  }));
+
 test("two long knowledge scans and no endpoint scan: the conversation list still answers at once", async () =>
   withDb(async () => {
     const knowledgeScan = () =>
       runDbTask(
         "sessionSearch",
-        { scope: ["ses_0"], sql: `SELECT p.id AS part_id, p.time_created AS time_created FROM session_message p, session_message a, session_message b, session_message c, session_message d, session_message e WHERE p.session_id = ? AND p.data || a.data || b.data || c.data || d.data || e.data = ? ${WINDOW_TOKEN}`, pattern: "no match", budgetMs: 60_000 },
+        { scope: ["ses_0"], sql: `SELECT p.id AS part_id, p.time_created AS time_created FROM session_message p, session_message a, session_message b, session_message c, session_message d WHERE p.session_id = ? AND p.data || a.data || b.data || c.data || d.data = ? ${WINDOW_TOKEN}`, pattern: "no match", budgetMs: 60_000 },
         { timeoutMs: 70_000 },
       );
     const scans = [knowledgeScan(), knowledgeScan()];
