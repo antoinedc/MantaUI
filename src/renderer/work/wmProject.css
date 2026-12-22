@@ -207,7 +207,7 @@ button.wm-b:hover .wm-t { color: var(--accent); }
 .wm-act-note .wm-b { background: none; }
 
 /* ---- the instruct box ---------------------------------------------------------------------------------------------------------------------------------------- */
-.wm-bar { position: sticky; bottom: 0; padding: 14px 32px 20px; background: linear-gradient(transparent, var(--canvas) 40%); }
+.wm-bar { position: sticky; bottom: 0; z-index: 2; padding: 14px 32px 20px; background: linear-gradient(transparent, var(--canvas) 40%); }
 .wm-bar form {
   max-width: 816px;
   margin: 0 auto;
