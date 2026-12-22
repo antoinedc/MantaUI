@@ -3084,7 +3084,8 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
         // opencode no longer has the session: nothing is left to interrupt, the stop stands. Any other failure means the turn may
         // still be running, so the job is NOT recorded as stopped (nothing delivered, the slot stays taken) and the caller is told:
         // the UI shows the error, the sweeper's pass tries again, a chat's `delegate_stop` relays it to the model.
-        if (e?.status !== 404) {
+        // A first launch whose opening prompt was never sent has no work to interrupt: the stop stands too (`submitCommand` then sends nothing).
+        if (e?.status !== 404 && !(isFirstLaunch(job) && job.submittedAt == null)) {
           console.warn(`[delegate] abortSession failed for ${id}; the job stays ${job.status}:`, e?.message ?? e);
           return { ok: false, interruptFailed: true, status: job.status, error: `couldn't interrupt the task's session (${e?.message ?? e}); it is still running. Try again` };
         }
@@ -5593,6 +5594,9 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
       // worktree, so only NOW does it have its real directory — pin it to that project (forced: it wins over a
       // parent-/move-sourced mapping). Awaited before the opening prompt; only a job that names its project can be refused by it.
       await pinKnowledgeSession(deps, job);
+      // The pin takes a while: look again just before the send, so a task ended meanwhile gets no prompt. Under the jobs lock, which a stop
+      // holds while it interrupts.
+      if (!(await jobsLock.runExclusive(() => launchStillWanted(job, deps)))) return { ok: false, error: "the job was stopped before it started" };
       // A delegate job's opening prompt goes straight to the child (never through
       // promptDelivery, which swallows the failure this has to classify). The
       // persisted message id makes a retry after an unknown outcome admit once.
