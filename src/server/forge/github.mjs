@@ -207,7 +207,7 @@ function otherRules(rules) {
   return rules.flatMap((r) => {
     const p = r?.parameters ?? {};
     if (r?.type === "pull_request") {
-      return pullRequestRules(p.required_approving_review_count, p.require_code_owner_review, p.require_last_push_approval, p.required_review_thread_resolution);
+      return [...ruleApprovals(p), ...pullRequestRules(0, false, false, p.required_review_thread_resolution)];
     }
     const known = { code_scanning: "code scanning results", code_quality: "code quality results", required_deployments: "a deployment", required_signatures: "signed commits", required_linear_history: "a linear history" };
     return known[r?.type] ?? [];
@@ -215,6 +215,11 @@ function otherRules(rules) {
 }
 const pullRequestRules = (approvals, codeOwner, lastPush, threads) =>
   [approvals > 0 && "an approving review", codeOwner && "a code owner's review", lastPush && "approval of the last push", threads && "resolved review threads"].filter(Boolean);
+// The approvals a ruleset's `pull_request` rule asks for.
+const ruleApprovals = (p) => [
+  ...pullRequestRules(p.required_approving_review_count, p.require_code_owner_review, p.require_last_push_approval, false),
+  ...(p.required_reviewers?.some((r) => r?.minimum_approvals > 0) ? ["a team's approval"] : []),
+];
 // The same from classic branch protection (GET …/branches/{branch}/protection).
 function classicRules(p) {
   const reviews = p?.required_pull_request_reviews;
@@ -224,6 +229,59 @@ function classicRules(p) {
     ...(p?.required_linear_history?.enabled ? ["a linear history"] : []),
     ...(p?.lock_branch?.enabled ? ["an unlocked branch"] : []),
   ];
+}
+
+// A merge with the owner's login goes past EVERY rule an admin isn't bound by, so it is only offered when a missing approval is all
+// that can hold the pull request back. REST says neither that a review is missing nor whether conversations are resolved or classic
+// protection requires a deployment; GraphQL does.
+const REVIEW_QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  reviewDecision
+  latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state } }
+  reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
+  baseRef { branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresCodeOwnerReviews requireLastPushApproval
+    requiresConversationResolution requiresStrictStatusChecks requiresDeployments requiresCommitSignatures requiresLinearHistory lockBranch restrictsPushes } }
+} } }`;
+// Ruleset rules that can't hold a merge back, or that the gate reads and verifies itself (checks, approvals, conversations).
+const VERIFIED_RULES = new Set(["pull_request", "required_status_checks", "deletion", "non_fast_forward", "creation", "copilot_code_review"]);
+const UNVERIFIED_SETTINGS = ["requiresDeployments", "requiresCommitSignatures", "requiresLinearHistory", "lockBranch", "restrictsPushes"];
+
+/**
+ * From GraphQL's `pullRequest` (null when it couldn't be read), the branch's ruleset rules and whether classic protection is on:
+ * `changes` a reviewer asks for changes; `approvalOnly` `{ rule, methods }` when a missing approval is the only unmet rule (checks and
+ * "up to date" aside), else null, also when that can't be told; `strict` the branch must be up to date.
+ */
+function reviewCause(review, rules, classicOn) {
+  const classic = review?.baseRef?.branchProtectionRule ?? null;
+  const all = (connection) => (connection && !connection.pageInfo?.hasNextPage ? connection.nodes : null);
+  const reviews = all(review?.latestOpinionatedReviews);
+  const threads = all(review?.reviewThreads);
+  const changes =
+    review?.reviewDecision === "CHANGES_REQUESTED" || Boolean(review?.latestOpinionatedReviews?.nodes?.some((r) => r.state === "CHANGES_REQUESTED"));
+  const pulls = rules.filter((r) => r?.type === "pull_request").map((r) => r.parameters ?? {});
+  const approvals = [
+    ...new Set([
+      ...pulls.flatMap(ruleApprovals),
+      ...pullRequestRules(classic?.requiresApprovingReviews && classic.requiredApprovingReviewCount, classic?.requiresCodeOwnerReviews, classic?.requireLastPushApproval, false),
+    ]),
+  ];
+  const conversations = classic?.requiresConversationResolution || pulls.some((p) => p.required_review_thread_resolution);
+  const onlyApproval =
+    review?.reviewDecision === "REVIEW_REQUIRED" &&
+    approvals.length > 0 &&
+    !changes &&
+    reviews !== null &&
+    (!conversations || Boolean(threads?.every((t) => t.isResolved))) &&
+    rules.every((r) => VERIFIED_RULES.has(r?.type)) &&
+    !(classicOn && !classic) &&
+    !UNVERIFIED_SETTINGS.some((setting) => classic?.[setting]);
+  const methods = pulls.map((p) => p.allowed_merge_methods).filter(Array.isArray);
+  return {
+    changes,
+    approvalOnly: onlyApproval
+      ? { rule: approvals.join(", "), methods: methods.length ? methods.reduce((a, b) => a.filter((m) => b.includes(m))) : null }
+      : null,
+    strict: Boolean(classic?.requiresStrictStatusChecks) || rules.some((r) => r?.type === "required_status_checks" && r.parameters?.strict_required_status_checks_policy),
+  };
 }
 
 // Does this workflow run on `event` only when a pull request is closed?
@@ -529,7 +587,9 @@ export function createGithubAdapter(request, requestWrite, requestText = request
      * GitHub Actions runs and commit statuses, and `partial` says that another app's check isn't seen.
      * @returns {Promise<{ data: { pr: object, required: Array<{ name: string, state: "passed"|"pending"|"failed"|"missing" }>,
      *   reported?: Array<{ name: string, state: "passed"|"pending"|"failed" }>, partial?: boolean, updatedAt: string, blocked: string|null,
-     *   otherRule: string|null }, stale: false }>}  `otherRule`: the forge says "blocked": what the branch asks for besides checks
+     *   otherRule: string|null, approvalOnly: { rule: string, methods: string[]|null }|null }, stale: false }>}
+     *   `otherRule`: the forge says "blocked": what the branch asks for besides checks; `approvalOnly`: all that is unmet of it is an
+     *   approval (`reviewCause`)
      */
     async getMergeGate(repo, number) {
       const root = `${apiBase}${issuePath(repo)}`;
@@ -656,9 +716,20 @@ export function createGithubAdapter(request, requestWrite, requestText = request
       const open = pr.state !== "merged" && pr.state !== "closed";
       const commit = wanted.size === 0 && open ? await reportedOn(pr) : {};
 
+      // null = the review state can't be told: GraphQL answered with errors, or this sign-in may not ask
+      const reviewOf = async () => {
+        if (!requestWrite) return null;
+        const url = `${apiBase.replace(/\/v3$/, "")}/graphql`;
+        const variables = { owner: repo.owner, name: repo.repo, number };
+        const answer = await allowed(async () => (await requestWrite(url, { method: "POST", body: { query: REVIEW_QUERY, variables } })).data);
+        return answer?.errors ? null : (answer?.data?.repository?.pullRequest ?? null);
+      };
+
       // "blocked" is read again now the checks are read: one that finished in between must not pass for another rule. The forge
       // doesn't say which rule it is, so every rule of the branch that could be is named.
       let otherRule = null;
+      let approvalOnly = null;
+      let behind = raw.mergeable_state === "behind";
       if (open && raw.mergeable_state === "blocked") {
         const after = await fresh(`${root}/pulls/${number}`);
         if (after.mergeable_state === "blocked") {
@@ -670,7 +741,16 @@ export function createGithubAdapter(request, requestWrite, requestText = request
               if (e?.status !== 403 && e?.status !== 404) throw e; // only an admin's sign-in may read it
             }
           }
-          otherRule = [...new Set(named)].join(", ") || "a rule GitHub doesn't name to this sign-in";
+          const cause = reviewCause(await reviewOf(), rules, branch?.protection?.enabled === true);
+          if (cause.changes) named = ["no changes requested by a reviewer", ...named];
+          approvalOnly = cause.approvalOnly;
+          otherRule = [...new Set(named)].join(", ") || approvalOnly?.rule || "a rule GitHub doesn't name to this sign-in";
+          // "blocked" hides "behind", and an owner's merge would go past it
+          if (approvalOnly && cause.strict) {
+            const compared = await fresh(`${root}/compare/${base}...${pr.headSha}?per_page=1`);
+            if (!Number.isInteger(compared?.behind_by)) throw new Error("the forge's compare answer can't be read");
+            behind = compared.behind_by > 0;
+          }
         } else if (after.mergeable === null) pr.mergeable = null;
       }
 
@@ -679,10 +759,10 @@ export function createGithubAdapter(request, requestWrite, requestText = request
         ? `${pr.baseRef} merges through a merge queue, which Manta can't use; merge it on GitHub`
         : has("workflows")
           ? `${pr.baseRef} requires workflows Manta can't check; merge it on GitHub`
-          : raw.mergeable_state === "behind"
+          : behind
             ? `the branch must be up to date with ${pr.baseRef} first: update it, then try again`
             : null;
-      return { data: { pr, required, ...commit, updatedAt: raw.updated_at, blocked, otherRule }, stale: false };
+      return { data: { pr, required, ...commit, updatedAt: raw.updated_at, blocked, otherRule, approvalOnly }, stale: false };
     },
 
     /**

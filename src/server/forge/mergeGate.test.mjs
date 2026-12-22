@@ -202,6 +202,113 @@ test("GitHub: 'blocked' is read again after the checks, so a check that finished
   assert.equal(unknown.pr.mergeable, null);
 });
 
+// "Merge with your rights" (the user, 22 Dec): the gate says `approvalOnly` only when GitHub itself says a review is required and every
+// other thing that could hold the merge is read and met. Anything it can't tell is not "only an approval".
+const GRAPHQL = "https://api.github.com/graphql";
+const page = (nodes, hasNextPage = false) => ({ pageInfo: { hasNextPage }, nodes });
+const CLASSIC = { requiresApprovingReviews: true, requiredApprovingReviewCount: 1, requiresCodeOwnerReviews: false, requireLastPushApproval: false, requiresConversationResolution: false, requiresStrictStatusChecks: false, requiresDeployments: false, requiresCommitSignatures: false, requiresLinearHistory: false, lockBranch: false, restrictsPushes: false };
+const approvalRule = (parameters = {}) => ({ type: "pull_request", parameters: { required_approving_review_count: 1, ...parameters } });
+
+/** A blocked pull request, with what GitHub's GraphQL answers about its review (`answer`: an Error is thrown). */
+async function blockedGate({ rules = [approvalRule()], branch = { protected: true }, review = {}, classic = null, answer, more = {}, apiBase } = {}) {
+  const sent = [];
+  const world = gh({ pull: BLOCKED, branch, rules, more: { [protectionUrl]: forbidden(), ...more } });
+  const write = async (url, opts) => {
+    sent.push({ url, ...opts });
+    if (answer instanceof Error) throw answer;
+    const pullRequest = { reviewDecision: "REVIEW_REQUIRED", latestOpinionatedReviews: page([]), reviewThreads: page([]), baseRef: { branchProtectionRule: classic }, ...review };
+    return { data: answer ?? { data: { repository: { pullRequest } } }, stale: false };
+  };
+  const gate = (await createGithubAdapter(world.request, write, world.request, apiBase).getMergeGate(REPO, 7)).data;
+  return { ...gate, sent };
+}
+
+test("GitHub, approval only: a required review, a code owner's, the last push's or a team's, by ruleset or classic protection", async () => {
+  const one = await blockedGate();
+  assert.deepEqual(one.approvalOnly, { rule: "an approving review", methods: null });
+  assert.equal(one.otherRule, "an approving review");
+  assert.equal(one.sent.length, 1);
+  assert.equal(one.sent[0].url, GRAPHQL);
+  assert.equal(one.sent[0].method, "POST");
+  assert.match(one.sent[0].body.query, /^query\b/, "a read, never a mutation");
+  assert.deepEqual(one.sent[0].body.variables, { owner: "acme", name: "widget", number: 7 });
+  const owner = await blockedGate({ rules: [approvalRule({ require_code_owner_review: true, require_last_push_approval: true, require_extra_approval_for_unattributed_changes: true })] });
+  assert.equal(owner.approvalOnly.rule, "an approving review, a code owner's review, approval of the last push");
+  const team = await blockedGate({ rules: [approvalRule({ required_approving_review_count: 0, required_reviewers: [{ minimum_approvals: 1 }] })] });
+  assert.equal(team.approvalOnly.rule, "a team's approval");
+  const classic = await blockedGate({ rules: [], branch: protectedClassic([]), classic: CLASSIC });
+  assert.equal(classic.approvalOnly.rule, "an approving review");
+});
+
+test("GitHub, approval only: met checks, resolved conversations and rules that can't hold a merge don't stand in the way", async () => {
+  const rules = [approvalRule({ required_review_thread_resolution: true, allowed_merge_methods: ["squash"] }), { type: "deletion" }, { type: "non_fast_forward" }, { type: "creation" }, { type: "copilot_code_review" }, ...ruleChecks({ context: "t" })];
+  const gate = await blockedGate({ rules, review: { reviewThreads: page([{ isResolved: true }]) }, more: { [runsUrl()]: { total_count: 1, check_runs: [run("t")] } } });
+  assert.deepEqual(gate.approvalOnly, { rule: "an approving review", methods: ["squash"] });
+});
+
+test("GitHub, not approval only: changes requested, an open conversation, and any answer that isn't 'a review is required'", async () => {
+  for (const review of [{ reviewDecision: "CHANGES_REQUESTED" }, { latestOpinionatedReviews: page([{ state: "APPROVED" }, { state: "CHANGES_REQUESTED" }]) }]) {
+    const gate = await blockedGate({ review });
+    assert.equal(gate.approvalOnly, null);
+    assert.match(gate.otherRule, /changes requested by a reviewer/);
+  }
+  const threads = [approvalRule({ required_review_thread_resolution: true })];
+  assert.equal((await blockedGate({ rules: threads, review: { reviewThreads: page([{ isResolved: false }]) } })).approvalOnly, null);
+  assert.equal((await blockedGate({ rules: threads, review: { reviewThreads: page([{ isResolved: true }], true) } })).approvalOnly, null, "more threads than were read");
+  assert.equal((await blockedGate({ review: { latestOpinionatedReviews: page([], true) } })).approvalOnly, null);
+  assert.equal((await blockedGate({ rules: [], branch: protectedClassic([]), classic: { ...CLASSIC, requiresConversationResolution: true }, review: { reviewThreads: page([{ isResolved: false }]) } })).approvalOnly, null);
+  for (const reviewDecision of ["APPROVED", null]) assert.equal((await blockedGate({ review: { reviewDecision } })).approvalOnly, null, String(reviewDecision));
+  assert.equal((await blockedGate({ rules: [] })).approvalOnly, null, "no approval rule is visible");
+});
+
+test("GitHub, not approval only: a code scan, a deployment and every other rule Manta can't see met", async () => {
+  for (const type of ["code_scanning", "code_quality", "code_coverage", "required_deployments", "required_signatures", "required_linear_history", "update", "file_path_restriction", "something_new"]) {
+    assert.equal((await blockedGate({ rules: [approvalRule(), { type }] })).approvalOnly, null, type);
+  }
+  for (const setting of ["requiresDeployments", "requiresCommitSignatures", "requiresLinearHistory", "lockBranch", "restrictsPushes"]) {
+    assert.equal((await blockedGate({ branch: protectedClassic([]), classic: { ...CLASSIC, [setting]: true } })).approvalOnly, null, setting);
+  }
+  assert.equal((await blockedGate({ branch: protectedClassic([]), classic: null })).approvalOnly, null, "classic protection this sign-in can't read");
+});
+
+test("GitHub, cause unknown: an answer with errors, or one this sign-in may not have, is not 'only an approval'; a failed read is a failure", async () => {
+  for (const answer of [{ errors: [{ type: "FORBIDDEN" }], data: { repository: null } }, { data: { repository: null } }, forbidden()]) {
+    const gate = await blockedGate({ answer });
+    assert.equal(gate.approvalOnly, null);
+    assert.equal(gate.otherRule, "an approving review");
+  }
+  await assert.rejects(blockedGate({ answer: new GithubRequestError(502, "u") }));
+});
+
+test("GitHub, approval only: a branch that must be up to date and is behind stays blocked, though GitHub only says 'blocked'", async () => {
+  const strict = [approvalRule(), { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: [] } }];
+  const compare = `${GH}/compare/main...abc?per_page=1`;
+  const behind = await blockedGate({ rules: strict, more: { [compare]: { behind_by: 2 }, [actionsUrl]: { total_count: 0, workflow_runs: [] } } });
+  assert.match(behind.blocked, /up to date/);
+  const current = await blockedGate({ rules: strict, more: { [compare]: { behind_by: 0 } } });
+  assert.equal(current.blocked, null);
+  assert.ok(current.approvalOnly);
+  const classic = await blockedGate({ rules: [], branch: protectedClassic([]), classic: { ...CLASSIC, requiresStrictStatusChecks: true }, more: { [compare]: { behind_by: 1 } } });
+  assert.match(classic.blocked, /up to date/);
+  await assert.rejects(blockedGate({ rules: strict, more: { [compare]: {} } }), /compare/);
+});
+
+test("GitHub Enterprise: the review is read from that host's GraphQL address", async () => {
+  const api = "https://git.acme.test/api/v3";
+  const base = `${api}/repos/acme/widget`;
+  const sent = [];
+  const request = recordingRequest({
+    [`${base}/pulls/7`]: BLOCKED,
+    [`${base}/branches/main`]: { protected: true },
+    [`${base}/rules/branches/main?per_page=100&page=1`]: [approvalRule()],
+    [`${base}/actions/runs?head_sha=abc&per_page=100&page=1`]: { total_count: 0, workflow_runs: [] },
+    [`${base}/commits/abc/check-runs?per_page=100&page=1`]: { total_count: 0, check_runs: [] },
+    [`${base}/commits/abc/status?per_page=100&page=1`]: { total_count: 0, statuses: [] },
+  });
+  await createGithubAdapter(request, async (url) => (sent.push(url), { data: {} }), request, api).getMergeGate(REPO, 7);
+  assert.deepEqual(sent, ["https://git.acme.test/api/graphql"]);
+});
+
 const GL = "https://gitlab.com/api/v4/projects/acme%2Fwidget";
 const MR = { iid: 7, title: "Add a", web_url: "https://gitlab.com/acme/widget/-/merge_requests/7", state: "opened", draft: false, sha: "abc", source_branch: "f", target_branch: "main", detailed_merge_status: "mergeable", head_pipeline: { sha: "abc", status: "success" } };
 const glStatusUrl = `${GL}/repository/commits/abc/statuses?per_page=100&page=1`;

@@ -27,6 +27,7 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
     updatedAt: new Date(0).toISOString(),
     blocked: null,
     otherRule: null,
+    approvalOnly: null,
     merged: [],
     cards: [],
     withdrawn: [],
@@ -50,7 +51,7 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
       return { merge: w.level };
     },
     forge: {
-      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), reported: w.reported?.map((r) => ({ ...r })), partial: w.partial, updatedAt: w.updatedAt, blocked: w.blocked, otherRule: w.otherRule } })),
+      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), reported: w.reported?.map((r) => ({ ...r })), partial: w.partial, updatedAt: w.updatedAt, blocked: w.blocked, otherRule: w.otherRule, approvalOnly: w.approvalOnly } })),
       merge: async (target, input) => {
         if (w.mergeAnswer.ok) {
           w.merged.push({ target, ...input });
@@ -772,4 +773,180 @@ test("asked again after the 6 hours: the old yes is not used, the other chat is 
   assert.equal(w.merged.length, 0);
   assert.deepEqual(w.posts.map((p) => p.sessionID), ["ses_lead"]);
   assert.match(w.posts[0].text, /not merged.*6 hours/);
+});
+
+// The user's answer of 22 Dec ("Merge with your rights"): when a missing approval is the only unmet rule, Manta merges anyway with the
+// owner's login and says so. `approvalOnly` is the gate's finding that nothing else holds it (mergeGate.test.mjs says when).
+const noApproval = (opts, over = {}) => Object.assign(world(opts), { otherRule: "a code owner's review", approvalOnly: { rule: "a code owner's review", methods: null }, ...over });
+const PASSED = /own rights.*a code owner's review/;
+
+test("only an approval is missing: Auto and Tell me merge with the owner's login and say which rule was passed over", async () => {
+  for (const level of ["auto", "tell"]) {
+    const w = noApproval({ level });
+    const r = await w.call();
+    assert.equal(r.status, "merged", level);
+    assert.match(r.message, PASSED);
+    assert.deepEqual(w.merged, [{ target: REMOTE, number: 7, sha: SHA, method: "merge" }]);
+  }
+});
+
+test("only an approval is missing: Never still refuses, at once and while waiting", async () => {
+  const w = noApproval({ level: "never" });
+  assert.match((await w.call()).message, /turned off/);
+  const waiting = noApproval({}, { required: [{ name: "ci", state: "pending" }] });
+  await waiting.call({ whenChecksPass: true });
+  waiting.level = "never";
+  waiting.required = [{ name: "ci", state: "passed" }];
+  await waiting.tick();
+  assert.equal(w.merged.length + waiting.merged.length, 0);
+});
+
+test("only an approval is missing: on Ask the card names it before the yes, and the result says it was passed over", async () => {
+  const w = noApproval({ level: "ask" });
+  assert.equal((await w.call()).status, "asking");
+  assert.match(w.cards[0].question, /a code owner's review/);
+  assert.equal(w.merged.length, 0);
+  await w.answer("Merge");
+  await w.flush();
+  assert.equal(w.merged.length, 1);
+  assert.equal(w.cards.length, 1);
+  assert.match(w.posts[0].text, PASSED);
+});
+
+test("Ask: an approval that goes missing after the card or the yes is named on a new card before anything is merged", async () => {
+  // the card said nothing about an approval; it is found missing when the yes comes in
+  const after = world({ level: "ask" });
+  await after.call();
+  assert.doesNotMatch(after.cards[0].question, /review/);
+  Object.assign(after, { otherRule: "a code owner's review", approvalOnly: { rule: "a code owner's review", methods: null } });
+  await after.answer("Merge");
+  await after.flush();
+  assert.equal(after.merged.length, 0);
+  assert.equal(after.cards.length, 2);
+  assert.match(after.cards[1].question, /a code owner's review/);
+  await after.answer("Merge");
+  await after.flush();
+  assert.equal(after.merged.length, 1);
+  // asked again while the first card is still up: it is replaced by one that names it
+  const again = world({ level: "ask" });
+  await again.call();
+  Object.assign(again, { otherRule: "a code owner's review", approvalOnly: { rule: "a code owner's review", methods: null } });
+  await again.call();
+  assert.deepEqual(again.withdrawn, ["sq_1"]);
+  assert.match(again.cards[1].question, /a code owner's review/);
+  // the approval arrived while that card is up: it is replaced too
+  Object.assign(again, { otherRule: null, approvalOnly: null });
+  await again.call();
+  assert.deepEqual(again.withdrawn, ["sq_1", "sq_2"]);
+  assert.doesNotMatch(again.cards[2].question, /review/);
+  // a yes that covers the rule is not asked for again, also when the forge can't say for a moment what holds it
+  const kept = noApproval({ level: "ask" });
+  await kept.call();
+  await kept.answer("Merge");
+  Object.assign(kept, { otherRule: null, approvalOnly: null });
+  kept.pr.mergeable = null;
+  await kept.call({ whenChecksPass: true });
+  Object.assign(kept, { otherRule: "a code owner's review", approvalOnly: { rule: "a code owner's review", methods: null } });
+  kept.pr.mergeable = true;
+  await kept.tick();
+  assert.equal(kept.merged.length, 1);
+  assert.equal(kept.cards.length, 1);
+});
+
+test("approval missing plus a required check that failed: refused and the check named, at every setting", async () => {
+  for (const level of ["auto", "tell", "ask"]) {
+    const w = noApproval({ level }, { required: [{ name: "ci", state: "failed" }] });
+    const r = await w.call({ whenChecksPass: true });
+    assert.equal(r.ok, false, level);
+    assert.match(r.message, /ci \(failed\)/);
+    assert.equal(w.merged.length + w.cards.length, 0);
+  }
+});
+
+test("approval missing plus a running or unreported required check: never merged before it passes; red ends the wait", async () => {
+  for (const state of ["pending", "missing"]) {
+    const w = noApproval({}, { required: [{ name: "ci", state }] });
+    assert.equal((await w.call()).ok, false, state);
+    assert.equal((await w.call({ whenChecksPass: true })).status, "waiting");
+    await w.tick();
+    assert.equal(w.merged.length, 0);
+    w.required = [{ name: "ci", state: "passed" }];
+    await w.tick();
+    assert.equal(w.merged.length, 1);
+    assert.match(w.posts[0].text, PASSED);
+  }
+  const red = noApproval({}, { required: [{ name: "ci", state: "pending" }] });
+  await red.call({ whenChecksPass: true });
+  red.required = [{ name: "ci", state: "failed" }];
+  await red.tick();
+  assert.equal(red.merged.length, 0);
+  assert.match(red.posts[0].text, /has not merged.*ci \(failed\)/);
+});
+
+test("approval missing never passes over the 2 minutes, a moved commit, a draft, conflicts or a blocking reason", async () => {
+  const cases = [
+    { updatedAt: new Date(1_000_000 - 60_000).toISOString() },
+    { pr: { draft: true } },
+    { pr: { mergeable: false, mergeBlockedReason: "conflicts" } },
+    { pr: { headSha: NEW_SHA } },
+    { blocked: "the branch must be up to date with main first" },
+  ];
+  for (const { pr, ...over } of cases) {
+    const w = noApproval({}, over);
+    Object.assign(w.pr, pr);
+    assert.equal((await w.call()).ok, false, JSON.stringify({ pr, ...over }));
+    assert.equal(w.merged.length, 0);
+  }
+  const moved = noApproval({}, { required: [{ name: "ci", state: "pending" }] });
+  await moved.call({ whenChecksPass: true });
+  moved.pr.baseRef = "release";
+  moved.required = [{ name: "ci", state: "passed" }];
+  await moved.tick();
+  assert.equal(moved.merged.length, 0);
+});
+
+test("cause unknown (the gate can't tell a missing approval is all of it): refused and named, at every setting", async () => {
+  for (const level of ["auto", "ask"]) {
+    const w = noApproval({ level }, { approvalOnly: null });
+    const r = await w.call();
+    assert.equal(r.ok, false);
+    assert.match(r.message, /a code owner's review.*can't confirm/);
+    assert.equal(w.merged.length + w.cards.length, 0);
+  }
+});
+
+test("a merge method the branch doesn't allow is not passed over with the approval", async () => {
+  const w = noApproval({}, { approvalOnly: { rule: "a code owner's review", methods: ["squash"] } });
+  const r = await w.call();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /only squash/);
+  assert.equal(w.merged.length, 0);
+  assert.equal((await w.call({ method: "squash" })).status, "merged");
+});
+
+test("a merge that fails for another reason isn't reported as the forge refusing the owner's login", async () => {
+  const w = noApproval({}, { mergeAnswer: { ok: false, error: "network", message: "The forge couldn't be reached." } });
+  const r = await w.call();
+  assert.match(r.message, /couldn't be reached/);
+  assert.doesNotMatch(r.message, /refused/);
+});
+
+test("the forge refuses the merge anyway: said plainly, tried once, nothing else tried", async () => {
+  const refusal = { ok: false, error: "cannot_merge", message: "Cannot merge: the PR is blocked." };
+  const w = noApproval({}, { mergeAnswer: refusal });
+  let tries = 0;
+  const merge = w.deps.forge.merge;
+  w.deps.forge.merge = (...args) => (tries++, merge(...args));
+  const r = await w.call();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /has not merged.*Cannot merge: the PR is blocked.*refused.*a code owner's review/);
+  await w.tick();
+  assert.equal(tries, 1);
+  const waited = noApproval({ level: "ask" }, { mergeAnswer: refusal });
+  await waited.call();
+  await waited.answer("Merge");
+  await waited.flush();
+  await waited.tick();
+  assert.match(waited.posts[0].text, /has not merged.*refused.*a code owner's review/);
+  assert.equal(waited.posts.length, 1);
 });

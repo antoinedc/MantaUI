@@ -8,8 +8,10 @@
 //     requires none (a private repository on a free plan can't) goes by the checks reported on that exact commit: one still running
 //     is pending, one failed refuses, all passed merges. Nothing merges there until 2 minutes after the pull request last changed
 //     (a push changes it), whatever has reported, so checks that haven't appeared yet don't slip through.
-//   - a branch rule that is no check (a review, a code scan, …) and isn't met refuses, naming it: Manta never merges with the
-//     rights of an owner who could go past it.
+//   - a branch rule that is no check (a review, a code scan, …) and isn't met refuses, naming it. ONE exception, the user's choice of
+//     22 Dec ("Merge with your rights"): when a missing approval is all that is unmet, Manta merges with the owner's login, which the
+//     forge lets past it, and says which rule was passed over; on Ask the card names it before the yes. Checks, changes requested,
+//     open conversations and anything the gate can't tell are never passed over.
 //   - the repository is the pinned one of a project on this box (agentPublish.mjs), never one the model names: a project chat merges
 //     in its own and can name no other, also when its project can't be told; Manta's own conversation names a project by its id.
 //   - the merge is SHA-checked: the commit asked for (or approved), or nothing.
@@ -73,8 +75,8 @@ function basisOf({ required, reported = [], partial }) {
 }
 
 /** How the pull request stands for merging the commit `sha` into `base`: merged | ready | wait (why) | fail (why). Pure. */
-function assess(gate, sha, base, now) {
-  const { pr, required, blocked, otherRule, partial } = gate;
+function assess(gate, sha, base, method, now) {
+  const { pr, required, blocked, otherRule, approvalOnly, partial } = gate;
   if (pr.state === "merged") return { verdict: "merged" };
   if (pr.state === "closed") return { verdict: "fail", why: "it is closed" };
   if (!pr.headSha.toLowerCase().startsWith(sha.toLowerCase())) return { verdict: "fail", why: `its head moved to ${pr.headSha.slice(0, 7)}; check the new commit, then ask again with it` };
@@ -91,8 +93,18 @@ function assess(gate, sha, base, now) {
   if (pr.mergeable === null) return { verdict: "wait", why: "the forge is still working out whether it can be merged" };
   if (pr.mergeable === false) return { verdict: "fail", why: pr.mergeBlockedReason ?? "the forge says it can't be merged (conflicts?)" };
   // only once the checks have passed: until then the forge's "blocked" may be about them
-  if (otherRule) return { verdict: "fail", why: `another rule of ${pr.baseRef} isn't met (the branch asks for ${otherRule}); Manta doesn't go past it, so the user has to merge it on GitHub` };
+  if (otherRule && !approvalOnly) {
+    return { verdict: "fail", why: `another rule of ${pr.baseRef} isn't met (the branch asks for ${otherRule}) and Manta can't confirm that a missing approval is all of it, so the user has to merge it on GitHub` };
+  }
+  // the owner's login would go past the branch's merge methods too
+  if (approvalOnly?.methods && !approvalOnly.methods.includes(method)) return { verdict: "fail", why: `${pr.baseRef} allows only ${approvalOnly.methods.join(" or ")} merges` };
   return { verdict: "ready" };
+}
+
+/** The forge's refusal of a merge, in one clause. */
+function refusedBy(done, passed) {
+  const why = done.message.replace(/\.$/, "");
+  return passed && (done.error === "cannot_merge" || done.error === "permission") ? `${why}. The forge refused to let the user's login past the missing approval (${passed}), and Manta tries no other way` : why;
 }
 
 /**
@@ -144,6 +156,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     return [
       `Merged ${nameOf(e)} into ${e.base} at ${e.sha.slice(0, 7)}.`,
       e.basis,
+      e.passed ? `Manta merged it with the user's own rights, past a rule that wasn't met: ${e.passed}. Say so to the user.` : "",
       lvl === "tell" ? "The merge setting is Tell me: tell the user in one line." : "",
     ]
       .filter(Boolean)
@@ -195,12 +208,17 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       raised = await questions.raise({
         sessionID,
         project: entry.project,
-        question: `Merge ${nameOf(entry)} into ${entry.base}, at commit ${entry.sha.slice(0, 7)}?`,
+        question: [
+          `Merge ${nameOf(entry)} into ${entry.base}, at commit ${entry.sha.slice(0, 7)}?`,
+          entry.passed ? `This rule isn't met: ${entry.passed}. Merging uses your own rights to go past it.` : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
         options: [
           { label: YES, description: entry.whenChecksPass ? "Manta merges it once its required checks have passed" : "Manta merges it now" },
           { label: NO, description: "Nothing is merged" },
         ],
-        box: { kind: "merge", key: entry.key, sha: entry.sha, base: entry.base },
+        box: { kind: "merge", key: entry.key, sha: entry.sha, base: entry.base, ...(entry.passed && { passed: entry.passed }) },
       });
     } catch (e) {
       raised = { ok: false, error: errorText(e) };
@@ -223,6 +241,9 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       log.warn?.(`[agent-merge] couldn't take down the card of ${entry.key}: ${errorText(e)}`);
     }
   }
+
+  /** Has the user said yes to this merge? Not when a rule is now passed over that their card didn't name. */
+  const saidYes = (entry, passed) => entry.approved && (!passed || entry.passed === passed);
 
   const ASKED = (e) => `The user was asked whether to merge ${nameOf(e)} (their merge setting is Ask). Nothing is merged yet; you'll get one message with what happened. Don't merge another way; keep working on what doesn't depend on it.`;
 
@@ -278,7 +299,9 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       await finish(entry, notMerged(entry, "it wasn't merged within the 6 hours Manta waits"), sessionID);
       entry = null;
     }
-    const state = assess(gate, commit, entry?.base ?? gate.pr.baseRef, now());
+    const state = assess(gate, commit, entry?.base ?? gate.pr.baseRef, method, now());
+    // the unmet approval a merge now would go past
+    const passed = gate.approvalOnly?.rule ?? null;
     const fresh = {
       id: `${key}@${now()}`,
       key,
@@ -303,7 +326,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       return { ok: true, status: "merged", message: `${nameOf(fresh)} is already merged.` };
     }
     if (state.verdict === "fail") {
-      if (entry && assess(gate, entry.sha, entry.base, now()).verdict === "fail") {
+      if (entry && assess(gate, entry.sha, entry.base, entry.method, now()).verdict === "fail") {
         await withdraw(entry, "The pull request can't be merged any more.");
         await finish(entry, notMerged(entry, state.why), sessionID);
       }
@@ -325,15 +348,18 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const next = { ...(entry ?? fresh), basis: fresh.basis, waiters, whenChecksPass: whenChecksPass || entry?.whenChecksPass === true, method };
 
     const askHere = async () => {
-      const asked = await ask(next, sessionID);
+      // a card that doesn't say what would be passed over now makes way for one that does
+      if (entry && (entry.passed ?? null) !== passed) await withdraw(entry, "What the merge would go past changed.");
+      const asked = await ask({ ...next, passed }, sessionID);
       if (!asked.ok) return refuse("card", `Couldn't ask the user (${asked.error}), so nothing was merged.`);
       return { ok: true, status: "asking", message: `${asked.already ? "The user was already asked about this pull request. " : ""}${ASKED(next)}` };
     };
-    if (first === "ask" && !next.approved) return askHere();
+    if (first === "ask" && !saidYes(next, passed)) return askHere();
     if (whenChecksPass) {
       // the setting is no longer Ask: a card still up for it is moot
       if (entry) await withdraw(entry, "Your settings now allow the merge.");
-      await save({ ...next, state: "waiting" });
+      // a yes keeps what its card named
+      await save({ ...next, passed: next.approved ? next.passed : passed, state: "waiting" });
       schedule(passNow);
       const already = entry?.state === "waiting" ? "Manta is already waiting to merge it. " : "";
       const rule = gate.required.length ? "its required checks have passed" : `the checks on that commit have passed (${NO_REQUIRED}, so those reported on it decide)`;
@@ -343,14 +369,15 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const again = await level();
     if (again === null) return refuse("settings", NO_SETTINGS);
     if (again === "never") return refuse("never", NEVER);
-    if (again === "ask" && !next.approved) return askHere();
+    if (again === "ask" && !saidYes(next, passed)) return askHere();
     const done = await forge.merge(remoteUrl, { number, sha: next.sha, method });
-    if (!done.ok) return refuse(done.error, notMerged(next, done.message.replace(/\.$/, "")));
+    if (!done.ok) return refuse(done.error, notMerged(next, refusedBy(done, passed)));
+    const merged = { ...next, passed };
     if (entry) {
       await withdraw(entry, "It was merged.");
-      await finish(next, mergedText(next, again), sessionID);
+      await finish(merged, mergedText(merged, again), sessionID);
     }
-    return { ok: true, status: "merged", message: mergedText(next, again) };
+    return { ok: true, status: "merged", message: mergedText(merged, again) };
   }
 
   // ---- the user's answer to the card ----------------------------------------------------------------------------------
@@ -388,7 +415,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       if (expired) return finish(entry, notMerged(entry, `Manta couldn't read it for 6 hours (${read.message})`));
       return;
     }
-    const state = assess(read.gate, entry.sha, entry.base, now());
+    const state = assess(read.gate, entry.sha, entry.base, entry.method, now());
     // a merged pull request's checks aren't read again: keep what was true when Manta merged it
     const current = state.verdict === "merged" ? entry : { ...entry, basis: basisOf(read.gate) };
     // the setting is read just before anything is merged
@@ -404,17 +431,18 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     }
     // ready too late (the box was off): neither the wait nor a yes reaches this far
     if (expired) return finish(current, notMerged(current, "it was only ready after the 6 hours Manta waits"));
-    if (lvl === "ask" && !current.approved) {
-      const asked = await ask(current);
+    const passed = read.gate.approvalOnly?.rule ?? null;
+    if (lvl === "ask" && !saidYes(current, passed)) {
+      const asked = await ask({ ...current, passed });
       if (!asked.ok) await finish(current, notMerged(current, `Manta couldn't ask the user (${asked.error})`));
       return;
     }
-    const merging = { ...current, merging: true };
+    const merging = { ...current, passed, merging: true };
     await save(merging);
     const done = await forge.merge(current.remoteUrl, { number: current.number, sha: current.sha, method: current.method });
     if (done.ok) return finish(merging, mergedText(merging, lvl));
     if (done.error === "network" && !expired) return;
-    return finish(merging, notMerged(merging, done.message.replace(/\.$/, "")));
+    return finish(merging, notMerged(merging, refusedBy(done, passed)));
   }
 
   async function tick() {
