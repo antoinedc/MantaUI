@@ -10244,6 +10244,7 @@ export function createAgentsEngine({
     jobScopeRefusal,
     routineScopeRefusal,
     delegateScopeRefusal,
+    projectScope,
     forgeRulesScope,
     clearChat,
     chats,

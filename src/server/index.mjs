@@ -59,6 +59,7 @@ import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matc
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
+import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
@@ -3636,6 +3637,21 @@ const workRealProjects = createRealProjects({
   workspaceFolders: async () => workspaceFoldersOf(await tmux.listProjects(), { agentsSession: AGENTS_TMUX_SESSION }),
   slugOfFolder: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory))?.slug ?? null,
 });
+// Writing files stays in the chat's project (projectLock.mjs): the file tools ask before each write.
+const projectLock = createProjectLock({
+  scope: (sid) => agentsEngine.projectScope(sid),
+  realProjects: workRealProjects,
+  projects: async () => {
+    const registry = await openedRegistry();
+    if (!registry) throw new Error("the project registry isn't ready yet");
+    return registry.list();
+  },
+  sessionDirectory: async (sid) => {
+    const found = await oc.readSession(sid);
+    return found?.state === "found" ? found.session.directory : "";
+  },
+  home: homedir(),
+});
 const needsCounts = createNeedsCounts({ read: () => needsYouMemo.get(), onChange: (projects) => workVersions.touch(projects) });
 bus.subscribe((evt) => needsCounts.hint(evt?.kind));
 try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPath: statePath("topics", "state.sqlite") }); } catch (e) { console.warn("[work] couldn't carry the topics' last-seen times over; it will try again at the next boot:", e?.message ?? e); }
@@ -5937,6 +5953,24 @@ const handleRequest = async (req, res) => {
     } catch (e) {
       // class-2 (BET-1460): git_publish / git_fetch / git_merge opencode tools — relay the message to the model.
       respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // ---------- Writing files stays in the chat's project (projectLock.mjs) ----------
+  // POST /api/agent/write-check  body {sessionID, paths} → {refuse: string|null}       (the plugin, before edit / write / patch)
+  const lockCall = matchProjectLockPath(path);
+  if (lockCall) {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const answer = await projectLockResponse(lockCall.action, await readJsonBody(req), projectLock);
+      respondJson(res, answer.status, answer.body);
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin's hook; a failed write-check is a refused write.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;
   }
