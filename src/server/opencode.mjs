@@ -273,7 +273,7 @@ function noteReuseReset(kind) {
   reuseResetTimer.unref?.();
 }
 
-function pooledOcRequest(url, init, retried = false, agent = currentLane() === "interactive" ? interactiveAgent : ocAgent, release = null) {
+function pooledOcRequest(url, init, retried = false, /** @type {http.Agent | false} */ agent = currentLane() === "interactive" ? interactiveAgent : ocAgent, release = null) {
   return new Promise((resolve, reject) => {
     const method = (init?.method ?? "GET").toString();
     /** @type {Record<string, string>} */
