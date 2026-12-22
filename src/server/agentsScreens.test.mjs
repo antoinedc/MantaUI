@@ -1381,6 +1381,46 @@ test("branch state: a squash check git didn't answer (too slow) is unknown, neve
   }
 });
 
+test("branch state: every git call of the squash check is hardened (#227)", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { chmod } = await import("node:fs/promises");
+  const { HARDENED_GIT_CONFIG } = await import("./gitHardening.mjs");
+  const dir = await mkdtemp(join(tmpdir(), "branch-hardened-"));
+  const bin = await mkdtemp(join(tmpdir(), "branch-hardened-bin-"));
+  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "pipe", encoding: "utf8" }).trim();
+  const commit = async (file, msg) => {
+    await writeFile(join(dir, file), msg);
+    git("add", ".");
+    git("commit", "-qm", msg);
+  };
+  const realGit = execFileSync("which", ["git"]).toString().trim();
+  const oldPath = process.env.PATH;
+  try {
+    git("init", "-q", "-b", "main");
+    await commit("a.txt", "one");
+    git("checkout", "-qb", "feat/work");
+    await commit("b.txt", "two");
+    const tip = git("rev-parse", "HEAD");
+    git("checkout", "-q", "main");
+    git("merge", "--squash", "feat/work");
+    git("commit", "-qm", "squash");
+    const { squashLanded } = await import("./agents.mjs");
+    // a git that writes down each argv it is started with, then runs the real one
+    const log = join(bin, "argv.log");
+    await writeFile(join(bin, "git"), `#!/bin/sh\necho "$*" >> "${log}"\nexec ${realGit} "$@"\n`);
+    await chmod(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${oldPath}`;
+    assert.equal(await squashLanded(dir, tip, "main"), true);
+    const calls = (await readFile(log, "utf8")).trim().split("\n");
+    assert.equal(calls.length, 4, "merge-base, rev-parse, commit-tree, cherry");
+    for (const call of calls) assert.ok(call.startsWith(`${HARDENED_GIT_CONFIG.join(" ")} -C ${dir} `), call);
+  } finally {
+    process.env.PATH = oldPath;
+    await rm(dir, { recursive: true, force: true });
+    await rm(bin, { recursive: true, force: true });
+  }
+});
+
 test("branch state: the real check says landed (merged into HEAD, or gone), unmerged, or unknown", async () => {
   const { execFileSync } = await import("node:child_process");
   const dir = await mkdtemp(join(tmpdir(), "branch-state-"));
