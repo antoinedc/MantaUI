@@ -103,7 +103,7 @@ export function createShellLock(deps: { fetch: FetchFn; log?: (line: string) => 
           if (typeof refuse === "string" && refuse) why = refuse;
           else {
             const at = paths.map((p) => dirname(resolve("/", p.replace(/^~(?=\/|$)/, homedir())))).find((d, i) => isAbsolute(paths[i].replace(/^~/, "/")) && lock.beside.includes(d));
-            if (at) why = `a project chat's commands can't create anything new directly in ${at}, which sits above another project's folder.`;
+            if (at) why = `a project chat's commands can't create anything new directly in ${at}, which sits above another project's folder; make it in /tmp/opencode or inside this project.`;
           }
         }
         if (why) content.push({ type: "text", text: `manta: ${why}` });
