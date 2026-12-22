@@ -365,6 +365,90 @@ test("a relative MANTA_WORKTREE_ROOT is reported in the log line; siblings are s
   }
 });
 
+// MANTA_WORKTREE_ROOT on a volume that did not mount, while the root folder itself is there (tracker #231): it is the mount point, or a new job's
+// `git worktree add` recreated it. The old worktree's parent exists, so only the root tells it apart from a deleted folder.
+for (const [how, recreate] of [
+  ["the root is the empty mount point", async (s, root) => mkdir(root)],
+  ["a new job recreated the root", async (s, root) => git(s.repo, "worktree", "add", "-q", "-b", "newer", join(root, "repo-newer"))],
+]) {
+  test(`unmounted MANTA_WORKTREE_ROOT, ${how}: the old worktree keeps its record, window and git metadata, and is reclaimed once the volume is back`, async () => {
+    const s = await sandbox();
+    try {
+      const root = join(s.top, "wtroot");
+      const old = join(root, "repo-old");
+      git(s.repo, "worktree", "add", "-q", "-b", "old", old);
+      await writeFile(join(old, "uncommitted.txt"), "not committed\n");
+      await rename(root, join(s.top, "volume"));
+      await recreate(s, root);
+      const env = { MANTA_WORKTREE_ROOT: root };
+      const j = job(old, { parentDirectory: s.repo });
+      const w = world([j]);
+
+      const r = await sweep(w, { env });
+      assert.equal(r.removed, 0, r.line);
+      assert.equal(r.skipped["missing-under-root"], 1, r.line);
+      assert.equal(w.rec(j.id).cleanedUp, false, "the record stays, so retention cannot delete it");
+      assert.deepEqual(w.state.killed, []);
+
+      const lines = [];
+      const pruned = await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, maxAgeMs: 0, env, log: (l) => lines.push(l) });
+      assert.ok(worktreesOf(s.repo).includes(old), "git still knows the worktree");
+      assert.equal(pruned.pruned, 0);
+      assert.match(lines[0], /0 failed, 0 skipped \(parent folder missing\), 1 skipped \(missing under MANTA_WORKTREE_ROOT\)/);
+
+      // the volume comes back over the folder that was there meanwhile
+      await rm(root, { recursive: true });
+      await rename(join(s.top, "volume"), root);
+      assert.match(git(old, "status", "--short"), /uncommitted\.txt/);
+      const again = await sweep(w, { env });
+      assert.equal(again.removed, 1, again.line);
+      assert.equal(existsSync(old), false);
+      assert.equal(w.rec(j.id).cleanedUp, true);
+    } finally {
+      await s.done();
+    }
+  });
+}
+
+test("the same holds when MANTA_WORKTREE_ROOT is a symlink to the volume", async () => {
+  const s = await sandbox();
+  try {
+    const volume = join(s.top, "wtroot");
+    const link = join(s.top, "wtroot-link");
+    const old = join(volume, "repo-old");
+    git(s.repo, "worktree", "add", "-q", "-b", "old", old);
+    await symlink(volume, link);
+    await rename(volume, join(s.top, "volume.unmounted"));
+    await mkdir(volume);
+    const env = { MANTA_WORKTREE_ROOT: link };
+    // the record names the path through the link (what `gitAddWorktree` hands out); git's metadata names the real one
+    const w = world([job(join(link, "repo-old"), { parentDirectory: s.repo })]);
+    const r = await sweep(w, { env });
+    assert.equal(r.skipped["missing-under-root"], 1, r.line);
+    await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, maxAgeMs: 0, env, log: () => {} });
+    assert.ok(worktreesOf(s.repo).includes(old));
+  } finally {
+    await s.done();
+  }
+});
+
+test("with MANTA_WORKTREE_ROOT set, a gone sibling of its repository is still marked and pruned", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("vanished");
+    await rm(wt, { recursive: true });
+    const env = { MANTA_WORKTREE_ROOT: join(s.top, "wtroot") };
+    const w = world([job(wt)]);
+    const r = await sweep(w, { env });
+    assert.equal(r.removed, 1, r.line);
+    const pruned = await pruneWorktreeMetadata({ folders: [s.repo], git: gitRun, maxAgeMs: 0, env, log: () => {} });
+    assert.equal(pruned.pruned, 1);
+    assert.deepEqual(worktreesOf(s.repo), [s.repo]);
+  } finally {
+    await s.done();
+  }
+});
+
 test("a symlink is never followed: the link is left and its target survives", async () => {
   const s = await sandbox();
   try {
