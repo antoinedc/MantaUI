@@ -1514,6 +1514,58 @@ export async function forgeGetPullRequest(target, number, deps = {}) {
 }
 
 /**
+ * What a merge through Manta reads first: the pull request as it is now, the state of every check the forge requires of it, and
+ * any other reason the forge gives for not merging (adapter `getMergeGate`). A failed read is a failure, never "nothing required".
+ *
+ * @param {string | { remoteUrl?: string, repoKey?: string }} target
+ * @param {number} number
+ * @param {object} [deps]
+ * @returns {Promise<{ ok: true, repoKey: string, gate: object } | { ok: false, error: string, message: string }>}
+ */
+export async function forgeMergeGate(target, number, deps = {}) {
+  if (!Number.isInteger(number) || number <= 0) return repoCallFailure("bad_request");
+  const ctx = await resolveRepoTarget(target, deps);
+  if (ctx.error) return repoCallFailure(ctx.error);
+  try {
+    const { data } = await ctx.adapter.getMergeGate(ctx.repo, number);
+    return { ok: true, repoKey: ctx.repoKey, gate: data };
+  } catch (e) {
+    return repoCallError(e);
+  }
+}
+
+/**
+ * The SHA-checked merge (adapter `merge`), addressed by repository. `sha` is required: the forge refuses when the head moved.
+ *
+ * @param {string | { remoteUrl?: string, repoKey?: string }} target
+ * @param {{ number: number, sha: string, method?: "merge"|"squash"|"rebase" }} input
+ * @param {object} [deps]
+ * @returns {Promise<{ ok: true } | { ok: false, error: string, message: string }>}
+ */
+export async function forgeMergeAt(target, { number, sha, method = "merge" } = {}, deps = {}) {
+  if (!Number.isInteger(number) || number <= 0 || typeof sha !== "string" || !sha) return repoCallFailure("bad_request");
+  const ctx = await resolveRepoTarget(target, deps);
+  if (ctx.error) return repoCallFailure(ctx.error);
+  if (method === "rebase" && ctx.forge.kind === "gitlab") return { ok: false, error: "bad_request", message: "On GitLab the merge method is the project's own setting; use merge or squash." };
+  try {
+    await ctx.adapter.merge(ctx.repo, number, { method, sha });
+    return { ok: true };
+  } catch (e) {
+    const kind = e?.kind ?? (e?.status ? `http_${e.status}` : "network");
+    const hint = kind === "cannot_merge" ? " The repository may not allow this merge method (method: merge, squash or rebase)." : "";
+    return { ok: false, error: kind, message: `${mergeFailureMessage(kind)}${hint}` };
+  }
+}
+
+/** Is there a forge login on this box that can reach this repository (or, for a host, any of its repositories)? */
+export async function forgeReachable(target, deps = {}) {
+  return !(await resolveRepoTarget(target, deps)).error;
+}
+export async function forgeSignedIn(host, deps = {}) {
+  return Boolean(await (deps.resolveToken ?? authResolveToken)(host));
+}
+
+/**
  * Change an existing pull request's title and/or body (only the fields given).
  *
  * @param {string | { remoteUrl?: string, repoKey?: string }} target

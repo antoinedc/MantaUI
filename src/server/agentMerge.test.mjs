@@ -1,0 +1,374 @@
+// Merges go through Manta (fix design docs/reviews/2026-12-22-fix-design-settings-and-project-scope.md, brief 3). Expected behaviour
+// comes from that brief: each level of the merge setting, a setting changed while waiting, a moved commit, a restart while waiting,
+// two calls for one pull request, the chat's own repository only, and no merge while a required check hasn't passed. Fake forge,
+// fake question card, fake chat: nothing here can merge anything.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createAgentMerger } from "./agentMerge.mjs";
+
+const SHA = "a".repeat(40);
+const NEW_SHA = "b".repeat(40);
+const REMOTE = "git@github.com:acme/widget.git";
+
+function world({ level = "auto", kind = "project", project = "widget-1", gate: gateOver } = {}) {
+  const w = {
+    level,
+    reach: { kind, project: kind === "project" ? project : null, directory: "/p/widget", viaSubagent: false },
+    pr: { number: 7, title: "Add a", url: "https://github.com/acme/widget/pull/7", state: "open", draft: false, headSha: SHA, baseRef: "main", mergeable: true, mergeBlockedReason: null },
+    required: [],
+    blocked: null,
+    merged: [],
+    cards: [],
+    withdrawn: [],
+    posts: [],
+    time: 1_000_000,
+    saved: null,
+    mergeAnswer: { ok: true },
+    postFails: null,
+    repos: { "/p/widget": { ok: true, remoteUrl: REMOTE }, "/p/other": { ok: true, remoteUrl: "git@github.com:acme/other.git" } },
+    scheduled: [],
+  };
+  w.deps = {
+    store: { read: async () => (w.saved ? structuredClone(w.saved) : null), write: async (s) => void (w.saved = structuredClone(s)) },
+    reach: async () => w.reach,
+    projectFolder: async (slug) => (slug === "other-2" ? { folder: "/p/other" } : slug === project ? { folder: "/p/widget" } : { error: `There is no project "${slug}".` }),
+    repository: async (dir) => w.repos[dir] ?? { ok: false, error: "no_remote" },
+    policy: async () => {
+      if (w.level === "unreadable") throw new Error("config is broken");
+      return { merge: w.level };
+    },
+    forge: {
+      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), blocked: w.blocked } })),
+      merge: async (target, input) => {
+        if (w.mergeAnswer.ok) {
+          w.merged.push({ target, ...input });
+          w.pr.state = "merged";
+        }
+        return w.mergeAnswer;
+      },
+      reachable: async () => w.signedIn !== false,
+      signedIn: async () => w.signedIn !== false,
+    },
+    questions: {
+      raise: async (card) => {
+        w.cards.push(card);
+        return { ok: true, id: `sq_${w.cards.length}` };
+      },
+      withdraw: async (id) => void w.withdrawn.push(id),
+    },
+    post: async (sessionID, text) => {
+      if (w.postFails) throw w.postFails;
+      w.posts.push({ sessionID, text });
+    },
+    schedule: (fn) => void w.scheduled.push(fn),
+    now: () => w.time,
+    log: { warn: () => {} },
+  };
+  w.engine = createAgentMerger(w.deps);
+  w.call = (over = {}) => w.engine.request({ sessionID: "ses_lead", number: 7, commit: SHA, ...over });
+  w.flush = async () => {
+    while (w.scheduled.length) await w.scheduled.shift()();
+  };
+  w.tick = () => w.engine.tick();
+  /** The user presses an answer on the last card. */
+  w.answer = (label, extra = {}) => w.engine.answered({ id: `sq_${w.cards.length}`, box: w.cards.at(-1).box }, { answer: label === null ? null : [[label]], ...extra });
+  return w;
+}
+
+test("Auto merges at once, with the commit that was asked for, and says nothing was waited for when no check is required", async () => {
+  const w = world();
+  const r = await w.call();
+  assert.equal(r.ok, true);
+  assert.equal(r.status, "merged");
+  assert.deepEqual(w.merged, [{ target: REMOTE, number: 7, sha: SHA, method: "merge" }]);
+  assert.match(r.message, /#7/);
+  assert.match(r.message, /no required checks/);
+  assert.doesNotMatch(r.message, /tell the user/i);
+  assert.equal(w.cards.length, 0);
+  assert.equal(w.posts.length, 0);
+});
+
+test("Tell me merges and tells the chat to tell the user; a short commit id of the head is accepted", async () => {
+  const w = world({ level: "tell" });
+  const r = await w.call({ commit: SHA.slice(0, 8), method: "squash" });
+  assert.equal(r.status, "merged");
+  assert.match(r.message, /tell the user/i);
+  assert.deepEqual(w.merged, [{ target: REMOTE, number: 7, sha: SHA, method: "squash" }]);
+});
+
+test("Never refuses, and unreadable settings refuse; nothing is merged", async () => {
+  for (const level of ["never", "unreadable"]) {
+    const w = world({ level });
+    const r = await w.call();
+    assert.equal(r.ok, false, level);
+    assert.match(r.message, level === "never" ? /turned off/ : /settings/);
+    assert.equal(w.merged.length, 0);
+    assert.equal(w.cards.length, 0);
+  }
+});
+
+test("Ask puts up the card and merges only on the user's yes, then posts one message", async () => {
+  const w = world({ level: "ask" });
+  const r = await w.call();
+  assert.equal(r.ok, true);
+  assert.equal(r.status, "asking");
+  assert.equal(w.merged.length, 0);
+  assert.equal(w.cards.length, 1);
+  assert.equal(w.cards[0].sessionID, "ses_lead");
+  assert.match(w.cards[0].question, /#7.*acme\/widget.*main/);
+  assert.deepEqual(w.cards[0].options.map((o) => o.label), ["Merge", "Don't merge"]);
+  assert.deepEqual(await w.answer("Merge"), { failed: false, delivery: "box" });
+  await w.flush();
+  assert.equal(w.merged.length, 1);
+  assert.equal(w.posts.length, 1);
+  assert.match(w.posts[0].text, /Merged/);
+  await w.tick();
+  assert.equal(w.posts.length, 1);
+});
+
+test("Ask: a no, any other typed answer, or a dismissal merges nothing and says so", async () => {
+  for (const [label, extra] of [["Don't merge", {}], ["wait until tomorrow", {}], [null, { dismissed: true }]]) {
+    const w = world({ level: "ask" });
+    await w.call();
+    await w.answer(label, extra);
+    await w.flush();
+    await w.tick();
+    assert.equal(w.merged.length, 0, String(label));
+    assert.equal(w.posts.length, 1);
+    assert.match(w.posts[0].text, /not merged/i);
+  }
+});
+
+test("a required check that is still running or not reported is never passed: refused without whenChecksPass, waited for with it", async () => {
+  for (const state of ["pending", "missing"]) {
+    const w = world();
+    w.required = [{ name: "ci", state }];
+    const now = await w.call();
+    assert.equal(now.ok, false, state);
+    assert.match(now.message, /ci/);
+    assert.match(now.message, /whenChecksPass/);
+    const waiting = await w.call({ whenChecksPass: true });
+    assert.equal(waiting.status, "waiting");
+    await w.flush();
+    await w.tick();
+    assert.equal(w.merged.length, 0);
+    assert.equal(w.posts.length, 0);
+    w.required = [{ name: "ci", state: "passed" }];
+    await w.tick();
+    assert.equal(w.merged.length, 1);
+    assert.equal(w.posts.length, 1);
+    assert.match(w.posts[0].text, /Merged/);
+  }
+});
+
+test("a failed required check, and one that never reports within 6 hours, end with one message and no merge", async () => {
+  const failed = world();
+  failed.required = [{ name: "ci", state: "failed" }];
+  assert.match((await failed.call({ whenChecksPass: true })).message, /ci/);
+  assert.equal(failed.merged.length, 0);
+
+  const turnsRed = world();
+  turnsRed.required = [{ name: "ci", state: "pending" }];
+  await turnsRed.call({ whenChecksPass: true });
+  turnsRed.required = [{ name: "ci", state: "failed" }];
+  await turnsRed.tick();
+  await turnsRed.tick();
+  assert.equal(turnsRed.posts.length, 1);
+  assert.match(turnsRed.posts[0].text, /not merged.*ci/is);
+
+  const silent = world();
+  silent.required = [{ name: "ci", state: "missing" }];
+  await silent.call({ whenChecksPass: true });
+  silent.time += 6 * 3_600_000 + 1;
+  await silent.tick();
+  assert.equal(silent.merged.length, 0);
+  assert.match(silent.posts[0].text, /not reported/);
+});
+
+test("the setting is read again just before merging: Never set while waiting refuses; Ask set while waiting asks", async () => {
+  const off = world();
+  off.required = [{ name: "ci", state: "pending" }];
+  await off.call({ whenChecksPass: true });
+  off.level = "never";
+  off.required = [{ name: "ci", state: "passed" }];
+  await off.tick();
+  assert.equal(off.merged.length, 0);
+  assert.match(off.posts[0].text, /turned off/);
+
+  const ask = world();
+  ask.required = [{ name: "ci", state: "pending" }];
+  await ask.call({ whenChecksPass: true });
+  ask.level = "ask";
+  ask.required = [{ name: "ci", state: "passed" }];
+  await ask.tick();
+  assert.equal(ask.merged.length, 0);
+  assert.equal(ask.cards.length, 1);
+  await ask.answer("Merge");
+  await ask.flush();
+  assert.equal(ask.merged.length, 1);
+
+  // at the call itself: changed between the check read and the merge
+  const late = world({ gate: async () => ((late.level = "never"), { ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...late.pr }, required: [], blocked: null } }) });
+  const r = await late.call();
+  assert.equal(r.ok, false);
+  assert.equal(late.merged.length, 0);
+
+  // a yes on the card does not beat Never set since
+  const said = world({ level: "ask" });
+  await said.call();
+  said.level = "never";
+  await said.answer("Merge");
+  await said.flush();
+  assert.equal(said.merged.length, 0);
+  assert.match(said.posts[0].text, /turned off/);
+});
+
+test("a commit that moved is refused at once, and ends a wait; the yes for one commit never merges another", async () => {
+  const w = world();
+  w.pr.headSha = NEW_SHA;
+  const r = await w.call();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /moved/);
+
+  const waiting = world();
+  waiting.required = [{ name: "ci", state: "pending" }];
+  await waiting.call({ whenChecksPass: true });
+  waiting.pr.headSha = NEW_SHA;
+  waiting.required = [{ name: "ci", state: "passed" }];
+  await waiting.tick();
+  assert.equal(waiting.merged.length, 0);
+  assert.match(waiting.posts[0].text, /moved/);
+
+  const ask = world({ level: "ask" });
+  await ask.call();
+  ask.pr.headSha = NEW_SHA;
+  await ask.call({ commit: NEW_SHA });
+  assert.deepEqual(ask.withdrawn, ["sq_1"], "the card for the old commit is taken down");
+  assert.equal(ask.cards.length, 2);
+  const stale = await ask.engine.answered({ id: "sq_1", box: ask.cards[0].box }, { answer: [["Merge"]] });
+  assert.equal(stale.failed, true);
+  await ask.flush();
+  assert.equal(ask.merged.length, 0);
+});
+
+test("a restart while waiting loses nothing: a new engine on the same store finishes the wait and the card", async () => {
+  const w = world();
+  w.required = [{ name: "ci", state: "pending" }];
+  await w.call({ whenChecksPass: true });
+  const again = createAgentMerger(w.deps);
+  w.required = [{ name: "ci", state: "passed" }];
+  await again.tick();
+  assert.equal(w.merged.length, 1);
+  assert.equal(w.posts.length, 1);
+
+  const asked = world({ level: "ask" });
+  await asked.call();
+  const after = createAgentMerger(asked.deps);
+  await after.answered({ id: "sq_1", box: asked.cards[0].box }, { answer: [["Merge"]] });
+  await asked.flush();
+  assert.equal(asked.merged.length, 1);
+});
+
+test("a restart between the merge and its message still says it merged, once, and retries a message that couldn't be posted", async () => {
+  const w = world();
+  w.required = [{ name: "ci", state: "pending" }];
+  await w.call({ whenChecksPass: true });
+  w.required = [];
+  w.postFails = new Error("opencode is down");
+  await w.tick();
+  assert.equal(w.merged.length, 1);
+  assert.equal(w.posts.length, 0);
+  w.postFails = null;
+  await createAgentMerger(w.deps).tick();
+  await w.tick();
+  assert.equal(w.merged.length, 1);
+  assert.equal(w.posts.length, 1);
+});
+
+test("two calls for one pull request merge it once: at once, while waiting and while asked", async () => {
+  const now = world();
+  const [a, b] = await Promise.all([now.call(), now.call()]);
+  assert.equal(now.merged.length, 1);
+  assert.ok(a.ok && b.ok);
+  assert.match(b.message, /already merged/i);
+
+  const waiting = world();
+  waiting.required = [{ name: "ci", state: "pending" }];
+  await waiting.call({ whenChecksPass: true });
+  const second = await waiting.call({ whenChecksPass: true });
+  assert.match(second.message, /already/i);
+  await waiting.engine.request({ sessionID: "ses_second", number: 7, commit: SHA, whenChecksPass: true });
+  waiting.required = [{ name: "ci", state: "passed" }];
+  await Promise.all([waiting.tick(), waiting.tick()]);
+  assert.equal(waiting.merged.length, 1);
+  assert.deepEqual(waiting.posts.map((p) => p.sessionID).sort(), ["ses_lead", "ses_second"]);
+
+  const ask = world({ level: "ask" });
+  await ask.call();
+  await ask.call();
+  assert.equal(ask.cards.length, 1);
+});
+
+test("a project chat merges only in its own repository: naming another project is refused, and there is no way to name a repository", async () => {
+  const w = world();
+  const r = await w.call({ project: "other-2" });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /widget-1 only/);
+  assert.equal(w.merged.length, 0);
+  assert.equal((await w.call({ project: "widget-1" })).ok, true);
+});
+
+test("Manta's own conversation names the project by its id and merges in that project's repository", async () => {
+  const w = world({ kind: "manta" });
+  const none = await w.call();
+  assert.equal(none.ok, false);
+  assert.match(none.message, /project/);
+  assert.match((await w.call({ project: "nope-9" })).message, /nope-9/);
+  const r = await w.call({ project: "other-2" });
+  assert.equal(r.ok, true);
+  assert.equal(w.merged[0].target, "git@github.com:acme/other.git");
+});
+
+test("only a chat Manta leads can use it: a task, another chat, or a subagent is refused", async () => {
+  for (const reach of [{ kind: "none" }, { kind: "project", project: "widget-1", directory: "/p/widget", viaSubagent: true }]) {
+    const w = world();
+    w.reach = reach;
+    const r = await w.call();
+    assert.equal(r.ok, false);
+    assert.equal(w.merged.length, 0);
+  }
+});
+
+test("a forge that can't be read, or refuses the merge, is said, never reported as done", async () => {
+  const unread = world({ gate: async () => ({ ok: false, error: "network", message: "Couldn't reach the forge." }) });
+  assert.deepEqual(await unread.call(), { ok: false, error: "network", message: "Couldn't reach the forge. Nothing was merged." });
+  const refused = world();
+  refused.mergeAnswer = { ok: false, error: "cannot_merge", message: "Cannot merge." };
+  const r = await refused.call();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Cannot merge/);
+});
+
+test("the raw merge command is refused in a led chat only when the tool can do the merge there", async () => {
+  const w = world();
+  for (const command of ["gh pr merge 7 --squash --admin", "cd /x && gh pr merge 7; ./deploy.sh", "GH_TOKEN=x glab mr merge 7"]) {
+    assert.match((await w.engine.commandRefusal("ses_lead", command)) ?? "", /git_merge/, command);
+  }
+  for (const command of ["gh pr view 7", "git merge origin/main", "echo 'gh pr merge'", ""]) assert.equal(await w.engine.commandRefusal("ses_lead", command), null, command);
+  w.signedIn = false; // no forge login: the tool couldn't merge, so the command is left
+  assert.equal(await w.engine.commandRefusal("ses_lead", "gh pr merge 7"), null);
+  w.signedIn = true;
+  w.reach = { ...w.reach, directory: "/p/nowhere" }; // no forge repository here
+  assert.equal(await w.engine.commandRefusal("ses_lead", "gh pr merge 7"), null);
+  w.reach = { kind: "none" };
+  assert.equal(await w.engine.commandRefusal("ses_task", "gh pr merge 7"), null);
+  w.reach = { kind: "manta", project: null, directory: "/m" };
+  assert.match(await w.engine.commandRefusal("ses_manta", "gh pr merge 7"), /project/);
+  w.reach = { kind: "project", project: "widget-1", directory: "/p/widget", viaSubagent: true };
+  assert.match(await w.engine.commandRefusal("ses_sub", "gh pr merge 7"), /git_merge/);
+});
+
+test("Never refuses the raw command too", async () => {
+  const w = world({ level: "never" });
+  assert.match(await w.engine.commandRefusal("ses_lead", "gh pr merge 7"), /turned off/);
+});

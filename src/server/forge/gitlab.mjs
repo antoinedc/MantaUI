@@ -376,10 +376,42 @@ export function createGitlabAdapter(request, requestWrite, requestText = request
       return { data: normalizeMr(data), stale: false };
     },
 
+    // GitLab's merge method is the project's own setting; a squash is the one thing a merge request can ask for.
     async merge(repo, number, { method = "merge", sha } = {}) {
       if (!requestWrite) throw new Error("write transport not available");
       const url = `${apiBase}${projectPath(repo)}/merge_requests/${number}/merge`;
-      return putMerge(requestWrite, url, { sha });
+      return putMerge(requestWrite, url, { sha, ...(method === "squash" ? { squash: true } : {}) });
+    },
+
+    // What a merge through Manta reads first (agentMerge.mjs), fresh: GitLab's one "required check" is the head pipeline, required
+    // only when the project says "pipelines must succeed". A read that fails or is answered from memory throws.
+    async getMergeGate(repo, number) {
+      const root = `${apiBase}${projectPath(repo)}`;
+      const fresh = async (url) => {
+        const { data, stale } = await request(url, { ttl: 0 });
+        if (stale) throw new Error("the forge couldn't be read just now");
+        return data;
+      };
+      const raw = await fresh(`${root}/merge_requests/${number}`);
+      const project = await fresh(root);
+      if (typeof project?.only_allow_merge_if_pipeline_succeeds !== "boolean") throw new Error("the project's merge checks can't be read");
+      const pr = normalizeMr(raw);
+      const required = [];
+      if (project.only_allow_merge_if_pipeline_succeeds) {
+        const status = raw.head_pipeline?.status;
+        const state = !status
+          ? "missing"
+          : status === "success" || (status === "skipped" && project.allow_merge_on_skipped_pipeline === true)
+            ? "passed"
+            : ["failed", "canceled", "canceling", "skipped"].includes(status)
+              ? "failed"
+              : "pending";
+        required.push({ name: "pipeline", state });
+      }
+      // the pipeline's own statuses are judged above; every other refusal GitLab gives (conflicts, approvals, …) blocks
+      const ci = ["ci_must_pass", "ci_still_running"].includes(raw.detailed_merge_status);
+      const blocked = pr.mergeable === false && !ci ? (pr.mergeBlockedReason ?? "GitLab says it can't be merged") : null;
+      return { data: { pr: ci ? { ...pr, mergeable: true } : pr, required, blocked }, stale: false };
     },
 
     // ---- Review writes (BET-793) -----------------------------------------

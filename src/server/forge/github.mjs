@@ -193,6 +193,10 @@ function deriveMergeBlockedReason(raw) {
 }
 
 // Normalise one raw check-run (`.check_runs[]`) into the shared ForgeCheckRun.
+// The state of one check run / commit status, for a REQUIRED check: only what GitHub counts as successful passes.
+const checkRunState = (r) => (r.status !== "completed" ? "pending" : ["success", "neutral", "skipped"].includes(r.conclusion) ? "passed" : "failed");
+const commitStatusState = (s) => (s.state === "success" ? "passed" : s.state === "pending" ? "pending" : "failed");
+
 function normalizeCheckRun(c) {
   return {
     name: c.name ?? c.check_name ?? "",
@@ -474,6 +478,90 @@ export function createGithubAdapter(request, requestWrite, requestText = request
         // still cover it.
       }
       return { data: checks, stale };
+    },
+
+    /**
+     * What a merge through Manta reads first (agentMerge.mjs): the pull request as it is now and the state of every check the forge
+     * REQUIRES of its base branch (rulesets and classic protection). Every read asks the forge (`ttl: 0`); one that fails, or is
+     * answered from memory, THROWS: "couldn't read" is never "nothing required".
+     * @returns {Promise<{ data: { pr: object, required: Array<{ name: string, state: "passed"|"pending"|"failed"|"missing" }>, blocked: string|null }, stale: false }>}
+     */
+    async getMergeGate(repo, number) {
+      const root = `${apiBase}${issuePath(repo)}`;
+      const fresh = async (url) => {
+        const { data, stale } = await request(url, { ttl: 0 });
+        if (stale) throw new Error("the forge couldn't be read just now");
+        return data;
+      };
+      const pages = async (url, field) => {
+        const all = [];
+        for (let page = 1; ; page++) {
+          const data = await fresh(`${url}?per_page=100&page=${page}`);
+          const items = data?.[field];
+          if (!Array.isArray(items)) throw new Error(`the forge's ${field} answer can't be read`);
+          all.push(...items);
+          if (items.length < 100 || all.length >= data.total_count) return all;
+        }
+      };
+
+      const raw = await fresh(`${root}/pulls/${number}`);
+      const pr = normalizePr(raw);
+      const base = pr.baseRef.split("/").map(encodeURIComponent).join("/");
+      const branch = await fresh(`${root}/branches/${base}`);
+      let rules = [];
+      try {
+        for (let page = 1; ; page++) {
+          const items = await fresh(`${root}/rules/branches/${base}?per_page=100&page=${page}`);
+          if (!Array.isArray(items)) throw new Error("the forge's rules answer can't be read");
+          rules.push(...items);
+          if (items.length < 100) break;
+        }
+      } catch (e) {
+        // A private repository on a plan without rulesets answers 403 "Upgrade to GitHub Pro…": then there are no rules. Only for a
+        // branch the forge says is protected by nothing; anywhere else the 403 is a read that failed.
+        if (!(e?.status === 403 && branch?.protected === false)) throw e;
+        rules = [];
+      }
+
+      const wanted = new Map(); // `${context}\0${app}` → { context, app }
+      const want = (context, app) => {
+        const pinned = Number.isInteger(app) && app > 0 ? app : null;
+        if (typeof context === "string" && context) wanted.set(`${context}\0${pinned}`, { context, app: pinned });
+      };
+      const classic = branch?.protection?.required_status_checks;
+      if (classic && classic.enforcement_level !== "off") {
+        for (const c of classic.checks ?? []) want(c?.context, c?.app_id);
+        for (const c of classic.contexts ?? []) if (![...wanted.values()].some((w) => w.context === c)) want(c, null);
+      }
+      for (const rule of rules) {
+        if (rule?.type !== "required_status_checks") continue;
+        for (const c of rule.parameters?.required_status_checks ?? []) want(c?.context, c?.integration_id);
+      }
+
+      let required = [];
+      if (wanted.size > 0) {
+        const runs = await pages(`${root}/commits/${pr.headSha}/check-runs`, "check_runs");
+        const statuses = await pages(`${root}/commits/${pr.headSha}/status`, "statuses");
+        required = [...wanted.values()].map(({ context, app }) => {
+          const found = [
+            ...runs.filter((r) => r.name === context && (app === null || r.app?.id === app)).map(checkRunState),
+            // a status carries no app, so it can't satisfy a context pinned to one
+            ...(app === null ? statuses.filter((s) => s.context === context).map(commitStatusState) : []),
+          ];
+          const state = found.length === 0 ? "missing" : found.includes("failed") ? "failed" : found.includes("pending") ? "pending" : "passed";
+          return { name: context, state };
+        });
+      }
+
+      const has = (type) => rules.some((r) => r?.type === type);
+      const blocked = has("merge_queue")
+        ? `${pr.baseRef} merges through a merge queue, which Manta can't use; merge it on GitHub`
+        : has("workflows")
+          ? `${pr.baseRef} requires workflows Manta can't check; merge it on GitHub`
+          : raw.mergeable_state === "behind"
+            ? `the branch must be up to date with ${pr.baseRef} first: update it, then try again`
+            : null;
+      return { data: { pr, required, blocked }, stale: false };
     },
 
     /**

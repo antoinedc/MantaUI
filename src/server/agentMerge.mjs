@@ -1,0 +1,408 @@
+// agentMerge.mjs — merges go through Manta (fix design docs/reviews/2026-12-22-fix-design-settings-and-project-scope.md, brief 3).
+//
+// A chat Manta leads merges with the `git_merge` tool instead of `gh pr merge`, so the box, not the model, applies the user's merge
+// setting and the repository's required checks:
+//   - the setting is read at the call AND again just before the merge. Auto / Tell me merge; Ask puts up a question card and merges
+//     on the user's yes; Never refuses.
+//   - a required check that is pending, failed or not reported is never "passed", and nothing here can skip one. A repository that
+//     requires none can still merge.
+//   - the repository is the pinned one of a project on this box (agentPublish.mjs), never one the model names: a project chat merges
+//     in its own; Manta's own conversation names a project by its id.
+//   - the merge is SHA-checked: the commit asked for (or approved), or nothing.
+// A request that can't be done at the call (waiting for checks, or for the user) is kept in a small file, finished by `tick` (also
+// after a restart) and reported to the asking chat in ONE message.
+//
+// Every outcome of `request` is `{ ok, status?, error?, message }`; a refusal never throws.
+
+import { createMutex } from "./jsonStore.mjs";
+import { decide, mergeCommandCli } from "./autonomy.mjs";
+import { normalizeRemote } from "./knowledge/identity.mjs";
+
+const WAIT_LIMIT_MS = 6 * 3_600_000; // "when checks pass" gives up after this
+const ASK_LIMIT_MS = 7 * 24 * 3_600_000; // as long as a question card lives
+const NOTIFY_LIMIT_MS = 24 * 3_600_000; // a result that can't be posted is kept this long
+const YES = "Merge";
+const NO = "Don't merge";
+
+const NEVER = "Merging is turned off in the user's autonomy settings, so nothing was merged. Tell the user; don't merge another way.";
+const NO_SETTINGS = "Couldn't read the user's autonomy settings, so nothing was merged. Try again.";
+const REPO_MESSAGES = Object.freeze({
+  not_a_git_project: "That project's folder isn't a git repository.",
+  no_remote: "That project has no remote Manta can merge in.",
+  remote_changed: "That project's remote now points at a different repository than the one Manta knows. Manta won't merge there; the owner decides.",
+  repository_changed: "That folder's git repository is not the project's own repository. Manta won't merge from it.",
+});
+
+const errorText = (e) => String(e?.message ?? e);
+const refuse = (error, message) => ({ ok: false, error, message });
+const list = (checks) => checks.map((c) => `${c.name} (${{ pending: "still running", missing: "not reported yet", failed: "failed" }[c.state]})`).join(", ");
+
+/** How the pull request stands for merging the commit `sha`: merged | ready | wait (why) | fail (why). Pure. */
+function assess({ pr, required, blocked }, sha) {
+  if (pr.state === "merged") return { verdict: "merged" };
+  if (pr.state === "closed") return { verdict: "fail", why: "it is closed" };
+  if (!pr.headSha.toLowerCase().startsWith(sha.toLowerCase())) return { verdict: "fail", why: `its head moved to ${pr.headSha.slice(0, 7)}; check the new commit, then ask again with it` };
+  if (pr.draft) return { verdict: "fail", why: "it is a draft; mark it ready first" };
+  if (blocked) return { verdict: "fail", why: blocked };
+  const failed = required.filter((c) => c.state === "failed");
+  if (failed.length) return { verdict: "fail", why: `required checks did not pass: ${list(failed)}` };
+  const open = required.filter((c) => c.state !== "passed");
+  if (open.length) return { verdict: "wait", why: `required checks haven't passed: ${list(open)}` };
+  if (pr.mergeable === null) return { verdict: "wait", why: "the forge is still working out whether it can be merged" };
+  if (pr.mergeable === false) return { verdict: "fail", why: pr.mergeBlockedReason ?? "the forge says it can't be merged (conflicts?)" };
+  return { verdict: "ready" };
+}
+
+/**
+ * @param {object} deps
+ * @param {{ read(): Promise<object|null>, write(state: object): Promise<void> }} deps.store
+ * @param {(sessionID: string) => Promise<{ kind: "manta"|"project"|"none", project?: string|null, directory?: string, viaSubagent?: boolean }>} deps.reach  which chat is this (throws when it can't be told)
+ * @param {(project: string) => Promise<{ folder?: string, error?: string }>} deps.projectFolder
+ * @param {(directory: string) => Promise<{ ok: true, remoteUrl: string } | { ok: false, error: string }>} deps.repository  the pinned repository (agentPublisher.repositoryAt)
+ * @param {() => Promise<object>} deps.policy  the user's CURRENT autonomy policy; throws when it can't be read
+ * @param {{ gate(target, number), merge(target, input), reachable(target), signedIn(host) }} deps.forge
+ * @param {{ raise(card): Promise<{ ok: boolean, id?: string, error?: string }>, withdraw(id: string, why: string): Promise<void> }} deps.questions
+ * @param {(sessionID: string, text: string) => Promise<void>} deps.post  one message into the chat; throws (`status` 404: the chat is gone)
+ */
+export function createAgentMerger({ store, reach, projectFolder, repository, policy, forge, questions, post, schedule = (fn) => setImmediate(fn), now = Date.now, log = console }) {
+  const storeLock = createMutex();
+  const locks = new Map(); // one thing at a time per pull request
+  const serial = (key, fn) => {
+    let m = locks.get(key);
+    if (!m) locks.set(key, (m = createMutex()));
+    return m.runExclusive(fn);
+  };
+  const keyOf = (remoteUrl, number) => `${normalizeRemote(remoteUrl)?.id ?? remoteUrl}#${number}`;
+  const isLive = (e) => e.state === "asking" || e.state === "waiting";
+
+  const entries = async () => (await store.read())?.merges ?? [];
+  const update = (fn) =>
+    storeLock.runExclusive(async () => {
+      const merges = fn(await entries());
+      await store.write({ version: 1, merges });
+    });
+  const save = (entry) => update((all) => [...all.filter((e) => e.id !== entry.id), entry]);
+  const drop = (entry) => update((all) => all.filter((e) => e.id !== entry.id));
+  const liveEntry = async (key) => (await entries()).find((e) => e.key === key && isLive(e)) ?? null;
+
+  /** The merge level now, or null when the settings can't be read. */
+  async function level() {
+    try {
+      return decide("merge", await policy());
+    } catch (e) {
+      log.warn?.(`[agent-merge] couldn't read the autonomy settings: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  const nameOf = (e) => `pull request #${e.number}${e.title ? ` “${e.title}”` : ""} of ${e.repo}`;
+  function mergedText(e, lvl) {
+    return [
+      `Merged ${nameOf(e)} into ${e.base} at ${e.sha.slice(0, 7)}.`,
+      e.required === 0 ? "This repository has no required checks for that branch, so none was waited for." : "",
+      lvl === "tell" ? "The merge setting is Tell me: tell the user in one line." : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  const notMerged = (e, why) => `Manta has not merged ${nameOf(e)}: ${why}.`;
+
+  // ---- finishing a kept request -------------------------------------------------------------------------------------
+
+  async function notify(entry) {
+    let left = entry.waiters;
+    for (const sessionID of entry.waiters) {
+      try {
+        await post(sessionID, entry.message);
+      } catch (e) {
+        if (e?.status !== 404) {
+          log.warn?.(`[agent-merge] couldn't post the result of ${entry.key} to ${sessionID} (will retry): ${errorText(e)}`);
+          continue;
+        }
+        log.warn?.(`[agent-merge] ${sessionID} is gone; its result of ${entry.key} is dropped`);
+      }
+      left = left.filter((s) => s !== sessionID);
+      await save({ ...entry, waiters: left });
+    }
+    if (left.length === 0) await drop(entry);
+    else if (now() - entry.notifyAt > NOTIFY_LIMIT_MS) {
+      log.warn?.(`[agent-merge] gave up posting the result of ${entry.key}: ${entry.message}`);
+      await drop(entry);
+    }
+  }
+
+  async function finish(entry, message, except = null) {
+    const done = { ...entry, state: "notify", message, notifyAt: now(), waiters: entry.waiters.filter((s) => s !== except) };
+    await save(done);
+    await notify(done);
+  }
+
+  // ---- asking the user ----------------------------------------------------------------------------------------------
+
+  /** Keep the request and put up its card. `{ ok, error? }`; a card that can't be put up keeps nothing. */
+  async function ask(entry) {
+    const asking = { ...entry, state: "asking", askedAt: now(), approved: false };
+    await save(asking);
+    let raised;
+    try {
+      raised = await questions.raise({
+        sessionID: entry.waiters[0],
+        project: entry.project,
+        question: `Merge ${nameOf(entry)} into ${entry.base}, at commit ${entry.sha.slice(0, 7)}?`,
+        options: [
+          { label: YES, description: entry.whenChecksPass ? "Manta merges it once its required checks have passed" : "Manta merges it now" },
+          { label: NO, description: "Nothing is merged" },
+        ],
+        box: { kind: "merge", key: entry.key },
+      });
+    } catch (e) {
+      raised = { ok: false, error: errorText(e) };
+    }
+    if (!raised?.ok) {
+      await drop(asking);
+      return { ok: false, error: raised?.error ?? "the card couldn't be put up" };
+    }
+    await save({ ...asking, questionId: raised.id });
+    return { ok: true };
+  }
+
+  async function withdraw(entry, why) {
+    if (entry.state !== "asking" || !entry.questionId) return;
+    try {
+      await questions.withdraw(entry.questionId, why);
+    } catch (e) {
+      log.warn?.(`[agent-merge] couldn't take down the card of ${entry.key}: ${errorText(e)}`);
+    }
+  }
+
+  const ASKED = (e) => `The user was asked whether to merge ${nameOf(e)} (their merge setting is Ask). Nothing is merged yet; you'll get one message with what happened. Don't merge another way; keep working on what doesn't depend on it.`;
+
+  // ---- the tool -------------------------------------------------------------------------------------------------------
+
+  /** The folder whose repository this chat may merge in, or a refusal. */
+  async function folderFor(chat, project) {
+    const named = typeof project === "string" && project ? project : null;
+    if (chat.kind === "project" && chat.project) {
+      if (named && named !== chat.project) {
+        return { refusal: refuse("other_project", `This chat works on ${chat.project} only, so nothing was merged in ${named}. The user can ask in Manta's own conversation or in a ${named} chat.`) };
+      }
+      return { folder: chat.directory, project: chat.project };
+    }
+    if (named) {
+      const found = await projectFolder(named);
+      return found.folder ? { folder: found.folder, project: named } : { refusal: refuse("unknown_project", found.error ?? `There is no project "${named}".`) };
+    }
+    if (chat.kind === "manta") return { refusal: refuse("project_required", "Name the project whose pull request this is: project = its id (agent_projects lists them).") };
+    return { folder: chat.directory, project: null };
+  }
+
+  async function request({ sessionID, number, commit, whenChecksPass = false, project, method = "merge" }) {
+    if (!Number.isInteger(number) || number <= 0) return refuse("bad_request", "number must be the pull request's number.");
+    if (typeof commit !== "string" || !/^[0-9a-f]{7,64}$/i.test(commit)) return refuse("bad_request", "commit must be the id (at least 7 characters) of the pull request's head commit you checked.");
+    if (!["merge", "squash", "rebase"].includes(method)) return refuse("bad_request", "method must be merge, squash or rebase.");
+    try {
+      const chat = await reach(sessionID);
+      if (chat.kind === "none" || chat.viaSubagent) return refuse("not_a_lead_chat", "Only a chat Manta leads can merge with git_merge. Report that the pull request is ready; the chat merges it.");
+      const target = await folderFor(chat, project);
+      if (target.refusal) return target.refusal;
+      const repo = await repository(target.folder);
+      if (!repo.ok) return refuse(repo.error, `${REPO_MESSAGES[repo.error] ?? "Manta can't reach that project's repository."} Nothing was merged.`);
+      const key = keyOf(repo.remoteUrl, number);
+      return await serial(key, () => requestLocked({ key, remoteUrl: repo.remoteUrl, project: target.project, sessionID, number, commit, whenChecksPass: whenChecksPass === true, method }));
+    } catch (e) {
+      log.warn?.(`[agent-merge] a request failed: ${errorText(e)}`);
+      return refuse("failed", `Couldn't do the merge (${errorText(e)}). Check the pull request before trying again.`);
+    }
+  }
+
+  async function requestLocked({ key, remoteUrl, project, sessionID, number, commit, whenChecksPass, method }) {
+    const first = await level();
+    if (first === null) return refuse("settings", NO_SETTINGS);
+    if (first === "never") return refuse("never", NEVER);
+    const read = await forge.gate(remoteUrl, number);
+    if (!read.ok) return refuse(read.error, `${read.message} Nothing was merged.`);
+    const { gate } = read;
+    let entry = await liveEntry(key);
+    const state = assess(gate, commit);
+    const fresh = {
+      id: `${key}@${now()}`,
+      key,
+      remoteUrl,
+      project,
+      repo: read.repoKey.split("/").slice(1).join("/"),
+      number,
+      title: gate.pr.title,
+      base: gate.pr.baseRef,
+      sha: gate.pr.headSha,
+      method,
+      required: gate.required.length,
+      whenChecksPass,
+      waiters: [sessionID],
+      state: "waiting",
+      approved: false,
+      createdAt: now(),
+    };
+
+    if (state.verdict === "merged") {
+      if (entry) await finish(entry, `${nameOf(entry)} is already merged.`, sessionID);
+      return { ok: true, status: "merged", message: `${nameOf(fresh)} is already merged.` };
+    }
+    if (state.verdict === "fail") {
+      if (entry && assess(gate, entry.sha).verdict === "fail") {
+        await withdraw(entry, "The pull request can't be merged any more.");
+        await finish(entry, notMerged(entry, state.why), sessionID);
+      }
+      return refuse("blocked", notMerged(fresh, state.why));
+    }
+    // another commit than the one kept: its card and its approval are for that commit only
+    let waiters = [sessionID];
+    if (entry) {
+      waiters = [...new Set([...entry.waiters, sessionID])];
+      if (entry.sha !== gate.pr.headSha) {
+        await withdraw(entry, "A newer commit was asked for.");
+        await drop(entry);
+        entry = null;
+      }
+    }
+    if (state.verdict === "wait" && !whenChecksPass) {
+      return refuse("checks_pending", `${notMerged(fresh, state.why)} Call git_merge again with whenChecksPass: true, and Manta merges once they pass.`);
+    }
+    const next = { ...(entry ?? fresh), waiters, whenChecksPass: whenChecksPass || entry?.whenChecksPass === true, method };
+
+    if (first === "ask" && !next.approved) {
+      if (entry?.state === "asking") {
+        await save({ ...next, state: "asking" });
+        return { ok: true, status: "asking", message: `The user was already asked about this pull request. ${ASKED(next)}` };
+      }
+      const asked = await ask(next);
+      return asked.ok ? { ok: true, status: "asking", message: ASKED(next) } : refuse("card", `Couldn't ask the user (${asked.error}), so nothing was merged.`);
+    }
+    if (whenChecksPass) {
+      // the setting is no longer Ask: a card still up for it is moot
+      if (entry) await withdraw(entry, "Your settings now allow the merge.");
+      await save({ ...next, state: "waiting" });
+      schedule(() => tick());
+      const already = entry?.state === "waiting" ? "Manta is already waiting to merge it. " : "";
+      return { ok: true, status: "waiting", message: `${already}Manta merges ${nameOf(next)} once its required checks have passed, and posts one message here when it merged or couldn't. Don't merge or poll it yourself.` };
+    }
+
+    const again = await level();
+    if (again === null) return refuse("settings", NO_SETTINGS);
+    if (again === "never") return refuse("never", NEVER);
+    if (again === "ask" && !next.approved) {
+      const asked = await ask(next);
+      return asked.ok ? { ok: true, status: "asking", message: ASKED(next) } : refuse("card", `Couldn't ask the user (${asked.error}), so nothing was merged.`);
+    }
+    const done = await forge.merge(remoteUrl, { number, sha: next.sha, method });
+    if (!done.ok) return refuse(done.error, notMerged(next, done.message.replace(/\.$/, "")));
+    if (entry) {
+      await withdraw(entry, "It was merged.");
+      await finish(next, mergedText(next, again), sessionID);
+    }
+    return { ok: true, status: "merged", message: mergedText(next, again) };
+  }
+
+  // ---- the user's answer to the card ----------------------------------------------------------------------------------
+
+  /** The card was answered or dismissed (taskQuestions hands it here instead of sending a message into the chat). */
+  function answered(question, { answer = null, dismissed = false } = {}) {
+    const key = question?.box?.key;
+    return serial(key, async () => {
+      const entry = await liveEntry(key);
+      if (!entry || entry.state !== "asking" || (entry.questionId && entry.questionId !== question.id)) {
+        return { failed: true, error: "That merge is no longer waiting for your answer." };
+      }
+      const picked = (answer?.[0] ?? []).join(", ");
+      if (!dismissed && picked === YES) {
+        await save({ ...entry, state: "waiting", approved: true, createdAt: now() });
+        schedule(() => tick());
+      } else {
+        await finish(entry, notMerged(entry, dismissed ? "the user dismissed the question" : `the user answered “${picked}”`));
+      }
+      return { failed: false, delivery: "box" };
+    });
+  }
+
+  // ---- the kept requests (every 30 s, at boot, and right after a request) ---------------------------------------------
+
+  async function step(entry) {
+    if (entry.state === "asking") {
+      if (now() - entry.askedAt <= ASK_LIMIT_MS) return;
+      await withdraw(entry, "It was left unanswered for 7 days.");
+      return finish(entry, notMerged(entry, "the user didn't answer within 7 days"));
+    }
+    const expired = now() - entry.createdAt > WAIT_LIMIT_MS;
+    const read = await forge.gate(entry.remoteUrl, entry.number);
+    if (!read.ok) {
+      if (expired) return finish(entry, notMerged(entry, `Manta couldn't read it for 6 hours (${read.message})`));
+      return;
+    }
+    const current = { ...entry, required: read.gate.required.length };
+    const state = assess(read.gate, entry.sha);
+    // the setting is read just before anything is merged
+    const lvl = await level();
+    if (state.verdict === "merged") return finish(current, current.merging ? mergedText(current, lvl) : `${nameOf(current)} is already merged.`);
+    if (lvl === "never") return finish(current, notMerged(current, "merging was turned off in the autonomy settings"));
+    if (state.verdict === "fail") return finish(current, notMerged(current, state.why));
+    if (lvl === null || state.verdict === "wait") {
+      const why = lvl === null ? "the autonomy settings couldn't be read" : state.why;
+      if (expired || !current.whenChecksPass) return finish(current, notMerged(current, expired ? `after 6 hours, ${why}` : why));
+      return;
+    }
+    if (lvl === "ask" && !current.approved) {
+      const asked = await ask(current);
+      if (!asked.ok) await finish(current, notMerged(current, `Manta couldn't ask the user (${asked.error})`));
+      return;
+    }
+    const merging = { ...current, merging: true };
+    await save(merging);
+    const done = await forge.merge(current.remoteUrl, { number: current.number, sha: current.sha, method: current.method });
+    if (done.ok) return finish(merging, mergedText(merging, lvl));
+    if (done.error === "network" && !expired) return;
+    return finish(merging, notMerged(merging, done.message.replace(/\.$/, "")));
+  }
+
+  async function tick() {
+    for (const listed of await entries()) {
+      try {
+        await serial(listed.key, async () => {
+          const entry = (await entries()).find((e) => e.id === listed.id);
+          if (!entry) return;
+          await (entry.state === "notify" ? notify(entry) : step(entry));
+        });
+      } catch (e) {
+        log.warn?.(`[agent-merge] ${listed.key} failed (tried again at the next pass): ${errorText(e)}`);
+      }
+    }
+  }
+
+  // ---- the raw command ---------------------------------------------------------------------------------------------
+
+  /**
+   * The sentence a shell command in this session is refused with, or null to let it run. Only a forge merge command, only in a chat
+   * Manta leads (or its subagent), and only when git_merge can do that merge there: no chat is left without a way to merge. What
+   * can't be told lets the command run, as before this existed.
+   */
+  async function commandRefusal(sessionID, command) {
+    const cli = mergeCommandCli(command);
+    if (!cli) return null;
+    try {
+      const chat = await reach(sessionID);
+      if (chat.kind === "none") return null;
+      if ((await level()) === "never") return NEVER;
+      const sub = chat.viaSubagent ? " You can't from here: report back that the pull request is ready, and the chat that started you merges it." : "";
+      if (chat.kind === "manta") {
+        if (!(await forge.signedIn(cli === "gh" ? "github.com" : "gitlab.com"))) return null;
+        return `Not run: merge with the git_merge tool instead (project, number, commit, whenChecksPass). It follows the user's merge setting and waits for the required checks.${sub}`;
+      }
+      const repo = await repository(chat.directory);
+      if (!repo.ok || !(await forge.reachable(repo.remoteUrl))) return null;
+      return `Not run: merge with the git_merge tool instead (number, commit, whenChecksPass). It follows the user's merge setting and waits for the required checks. Run what comes after the merge (pull, deploy) once it has merged.${sub}`;
+    } catch (e) {
+      log.warn?.(`[agent-merge] couldn't check a merge command, so it runs: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  return { request, answered, tick, commandRefusal };
+}

@@ -1256,3 +1256,15 @@ test("AC-B4: a tracker launch runs on the model the agent is pinned to and no ot
   await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_other" } });
   assert.equal(f.world.started[1].model, "openai/gpt-6.2-sol", "the pin, exactly");
 }));
+
+test("mergeReach: the chat's kind and folder; a subagent reaches its chat; a specialist's chat is none; an unreadable session throws", () => run(async (f) => {
+  f.world.sessions.ses_conv = { id: "ses_conv", directory: join(f.root, "manta", "home") };
+  f.world.sessions.ses_spec = { id: "ses_spec", directory: join(f.root, "dev", "home") };
+  f.world.sessions.ses_sub = { id: "ses_sub", directory: f.folders[RONDA], parentID: "ses_lead" };
+  const directory = f.world.sessions.ses_lead.directory;
+  assert.deepEqual(await f.engine.mergeReach("ses_lead"), { kind: "project", project: RONDA, directory, viaSubagent: false });
+  assert.deepEqual(await f.engine.mergeReach("ses_sub"), { kind: "project", project: RONDA, directory, viaSubagent: true });
+  assert.equal((await f.engine.mergeReach("ses_conv")).kind, "manta");
+  assert.deepEqual(await f.engine.mergeReach("ses_spec"), { kind: "none" });
+  assert.deepEqual(await f.engine.mergeReach("ses_job"), { kind: "none" });
+}));
