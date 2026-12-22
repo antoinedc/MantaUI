@@ -58,11 +58,11 @@ describe("demo versions: the update-row states raise no wire-contract bar", () =
     expect(await api.serverUpdateCheck!()).toMatchObject({ available: true, version: got.version });
   });
 
-  it("&wmtools: over any state, two of the box's tools have an update and the box itself none (\"2 updates available · Claude Code, Codex\"), on an aligned version pair", async () => {
+  it("&wmtools: over any state, Claude Code has an update (its row is back after failed background updates) and the box itself none, on an aligned version pair", async () => {
     const { api } = await updateApi("work-chat", "&wmtools");
     const check = (await api.serverUpdateCheck!()) as { available: boolean; targets: { id: string; label: string; available: boolean; manual: boolean }[] };
     expect(check.available).toBe(false);
-    expect(check.targets.map((t) => [t.id, t.label, t.available, t.manual])).toEqual([["claude", "Claude Code", true, false], ["codex", "Codex", true, false]]);
+    expect(check.targets.map((t) => [t.id, t.label, t.available, t.manual])).toEqual([["claude", "Claude Code", true, false]]);
     await new Promise<{ version: string }>((ok) => api.onServerUpdateAvailable!(ok));
     const client = ((await api.getClientVersion!()) as { version: string }).version;
     const server = ((await api.getServerVersion!()) as { version: string }).version;

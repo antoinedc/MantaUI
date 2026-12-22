@@ -8,7 +8,7 @@
 //  - nothing here opens delegate-jobs.json, routines.json or the opencode database.
 import { readFile, stat } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { raiseContext, settleContext } from "./contextText.mjs";
+import { dropContext, raiseContext, settleContext } from "./contextText.mjs";
 import { artifactKey } from "./contextKeys.mjs";
 import { researchBlock, storedResearch } from "./researchLink.mjs";
 
@@ -54,6 +54,9 @@ export const STATEMENTS = Object.freeze({
   readyCounts: `SELECT project_slug, COUNT(*) AS n FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} GROUP BY project_slug`,
   readyKeys: `SELECT project_slug, id FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
   readyIdsOfSource: `SELECT id FROM artifact INDEXED BY artifact_ready WHERE source=? AND ${READY_SQL} LIMIT ?`,
+  // the unseen automatic PR links that are Ready, or could be (request-linked): what the Ready pass looks at
+  openPulls: "SELECT id, job_id, payload, for_user FROM artifact INDEXED BY artifact_open_pulls WHERE source='pull-request' AND seen_at IS NULL AND dismissed_at IS NULL AND superseded_by IS NULL AND (for_user=1 OR request_id IS NOT NULL) ORDER BY created_at DESC LIMIT ?",
+  setForUser: "UPDATE artifact SET for_user=? WHERE id=? AND for_user<>? AND seen_at IS NULL AND dismissed_at IS NULL AND superseded_by IS NULL",
   rowsByIds: "SELECT * FROM artifact WHERE id IN (SELECT value FROM json_each(?))",
   ofItem: "SELECT * FROM artifact WHERE item_id=? AND superseded_by IS NULL ORDER BY created_at DESC, id DESC LIMIT ?",
   readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
@@ -69,7 +72,7 @@ export const STATEMENTS = Object.freeze({
 });
 
 /** Statements allowed to scan: one named index whose size is bounded by design (it holds only the rows Ready counts). */
-export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready", readyKeys: "artifact_ready", readyIdsOfSource: "artifact_ready" });
+export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready", readyKeys: "artifact_ready", readyIdsOfSource: "artifact_ready", openPulls: "artifact_open_pulls" });
 
 /**
  * The list page, built from the filters in play (project, 0–4 kinds, cursor, superseded); the plan test runs every shape this can produce.
@@ -182,9 +185,13 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     if (out.created) {
       changed(input.project);
       // what the pings need (S3): the row and the facts it was recorded with (the request, the session, whether it is for the person and not already seen)
-      try { onRecorded({ row, requestId: input.requestId ?? null, sessionId: input.sessionId ?? null, forUser: !!input.forUser, seen: !!input.seen, ping: input.ping }); } catch (e) { warn("[artifacts] record hook failed:", e?.message ?? e); }
+      announce(row, { requestId: input.requestId ?? null, sessionId: input.sessionId ?? null, forUser: !!input.forUser, seen: !!input.seen, ping: input.ping });
     }
     return { created: out.created, row };
+  }
+
+  function announce(row, facts) {
+    try { onRecorded({ row, ...facts }); } catch (e) { warn("[artifacts] record hook failed:", e?.message ?? e); }
   }
 
   function projectsWithRows() { return handle.all(STATEMENTS.projectSlugs).map((r) => r.slug); }
@@ -300,9 +307,33 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     return !!r && !!r.for_user && r.seen_at == null && r.dismissed_at == null && r.superseded_by == null;
   }
 
-  /** One batch of legacy Ready ids by source, using the partial Ready index. */
+  /** One batch of Ready ids by source, using the partial Ready index. */
   function readyIdsOfSource(source) {
     return handle.all(STATEMENTS.readyIdsOfSource, source, 200).map((r) => r.id);
+  }
+
+  /** The unseen automatic PR links that are Ready or could be, newest first: one walk of their own partial index. */
+  function openPulls(limit = 500) {
+    return handle.all(STATEMENTS.openPulls, limit).map((r) => ({ id: r.id, jobId: r.job_id ?? null, payload: parse(r.payload), forUser: !!r.for_user }));
+  }
+
+  /**
+   * Put an unseen artifact in Ready, or take it out, without marking it seen. Its context text is raised or dropped with it, and one that enters Ready is
+   * announced like a new one. False when nothing changed.
+   */
+  function setForUser(id, forUser) {
+    const before = found(id);
+    const flag = forUser ? 1 : 0;
+    const changes = handle.tx(() => {
+      const n = handle.run(STATEMENTS.setForUser, flag, id, flag).changes;
+      // dropped, not settled: a settled key is never raised again, and this one may come back
+      if (n) (forUser ? raiseContext(handle, { key: artifactKey(id), itemId: before.item_id }, now()) : dropContext(handle, artifactKey(id)));
+      return n;
+    });
+    if (!changes) return false;
+    changed(before.project_slug);
+    if (forUser) announce(wireAll([handle.get(STATEMENTS.byId, id)])[0], { requestId: before.request_id, sessionId: before.session_id, forUser: true, seen: false });
+    return true;
   }
 
   /** The newest artifacts of one item (the task panel): one lookup by `artifact_item`, at most `limit` rows, superseded ones left out. */
@@ -455,7 +486,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, readyIdsOfSource, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, pagesOfRun, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, readyIdsOfSource, openPulls, setForUser, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, pagesOfRun, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

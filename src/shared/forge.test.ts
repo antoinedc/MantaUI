@@ -175,6 +175,9 @@ describe("normalizePrState", () => {
     it("draft open PR -> draft", () => {
       expect(normalizePrState({ state: "open", draft: true }, "github")).toBe("draft");
     });
+    it("closed draft PR -> closed", () => {
+      expect(normalizePrState({ state: "closed", merged: false, draft: true }, "github")).toBe("closed");
+    });
     it("rejects an unknown raw state loudly", () => {
       expect(() => normalizePrState({ state: "opened" }, "github")).toThrow(/unknown github state/);
       expect(() => normalizePrState({ state: "merged" }, "github")).toThrow(/unknown github state/);
@@ -196,6 +199,9 @@ describe("normalizePrState", () => {
     });
     it("draft opened MR -> draft", () => {
       expect(normalizePrState({ state: "opened", draft: true }, "gitlab")).toBe("draft");
+    });
+    it("closed draft MR -> closed", () => {
+      expect(normalizePrState({ state: "closed", draft: true }, "gitlab")).toBe("closed");
     });
     it("rejects an unknown raw state loudly", () => {
       expect(() => normalizePrState({ state: "open" }, "gitlab")).toThrow(/unknown gitlab state/);

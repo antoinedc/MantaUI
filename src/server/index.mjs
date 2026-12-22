@@ -132,7 +132,7 @@ import { createDecisionWatch, createFailureScan, seenStore } from "./work/pingRe
 import { artifactPingOf } from "./work/pings.mjs";
 import { createRoutineFailures } from "./work/routineFailures.mjs";
 import { readRunOnSeen } from "./work/routineReports.mjs";
-import { openPullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
+import { openPullFinder, pullFinder, CATCH_UP_EVERY_MS } from "./work/pullArtifacts.mjs";
 import { createContextWork } from "./work/contextWiring.mjs";
 import { artifactKey, createQuestionContext } from "./work/contextKeys.mjs";
 import { registerContextReaders } from "./work/contextGatherers.mjs";
@@ -152,6 +152,7 @@ import {
 } from "./voiceNotes.mjs";
 import { startServerUpdatePoller, createOpencodeUpdateForwarder } from "./serverUpdate.mjs";
 import { createCliDetector, upgradeCli } from "./cliUpdates.mjs";
+import { CLAUDE_AUTO_UPDATE_TICK_MS, createClaudeAutoUpdate } from "./claudeAutoUpdate.mjs";
 import { createClaudeCliVersionSync, startClaudeCliVersionSync } from "./claudeCliVersion.mjs";
 import { runServerSelfUpdate, restartOpencode, reloadOpencodeConfig } from "./opencodeAdmin.mjs";
 import { createBoxTimeZone, readRunningOpencodeTz, restartOpencodeService } from "./boxTimeZone.mjs";
@@ -321,7 +322,7 @@ import { createResearchEngine } from "./research.mjs";
 import { createFolderOf } from "./research/sessionFolder.mjs";
 import { createResearchSources } from "./researchSources.mjs";
 import { createResearchLibrary, loadShippedResearch } from "./researchLibrary.mjs";
-import { effectivePolicy, isInsideMantaFolders } from "./autonomy.mjs";
+import { decide, effectivePolicy, isInsideMantaFolders } from "./autonomy.mjs";
 import { createProjectActions, knowledgeSeam, projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { parseMainWorktree } from "./knowledge/identity.mjs";
 import {
@@ -3292,6 +3293,12 @@ startPoller(() => researchLibrary.sweepUsed(), { intervalMs: 5 * 60_000, label: 
 // Issue #1684: the live Claude Code version claim — manta-claude-max re-reads
 // this file per request, so a CLI update never needs an opencode restart.
 const claudeCliVersionSync = createClaudeCliVersionSync();
+// The box keeps Claude Code current by itself; its update row only shows after repeated failures.
+const cliDetector = createCliDetector({
+  onDetect: (targets) => void claudeCliVersionSync.record(targets.find((t) => t.id === "claude")?.current),
+});
+const claudeAutoUpdate = createClaudeAutoUpdate({ detector: cliDetector, record: claudeCliVersionSync.record });
+startPoller(() => claudeAutoUpdate.tick(), { intervalMs: CLAUDE_AUTO_UPDATE_TICK_MS, label: "claude-auto-update", immediate: false });
 const requestHint = () => fleetHint.observe({ kind: "progress.updated" });
 requestsEngine = createRequestsEngine({
   store: createRequestStore({ onCommit: requestHint }), oc, origins: promptOrigins,
@@ -3538,8 +3545,10 @@ const artifactWork = createArtifactWork({
   },
   publish: BUS_PUBLISH_DEPS.publish,
   baseUrl: () => publicBaseUrl(), // a page's frame address (work/pageStore.mjs)
-  // PR artifacts: the forge question for a run's branch and the catch-up read of recent runs.
+  // PR artifacts: the forge question for a run's branch, the user's `merge` setting (whether an open PR waits on them) and the catch-up read of recent runs.
   findOpenPull: openPullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })),
+  findPull: pullFinder(createForgePulls({ resolveRepoTarget: forgeResolveRepoTarget, remoteOf: (cwd) => local.gitRemoteOrigin(cwd) })), // a PR in any state: a Ready PR artifact whose PR was merged or closed leaves Ready
+  mergeLevel: async () => decide("merge", await autonomyPolicy()),
   endedRuns: async (a) => runItemSink.endedRuns(a), // the run table (one indexed read), not the job store
   onArtifactChange: (project) => workVersions.touch([project]), // Ready counts are part of the status reads
   // opening a routine run's report artifact reads that run (work modes P8: the Schedules page and the run's unread mark agree)
@@ -3596,6 +3605,7 @@ routineReadSink = (runs) => artifactWork.routineReports.seeReports(runs);
 routinePagesSink = (a) => artifactWork.book.pagesOfRun(a);
 routineFailuresSink = createRoutineFailures({ handle: requestsEngine.store.trackerHandle() });
 startPoller(() => artifactWork.pulls.catchUp(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts", immediate: false });
+startPoller(() => artifactWork.pulls.settleReady(), { intervalMs: CATCH_UP_EVERY_MS, label: "pull-artifacts-settle" });
 // the three pings (work modes S3, round 9 §3; rules in work/pings.mjs, routing in push.mjs): a decision that waits in Needs you (read on the hints that say it moved, and every 5 minutes as a backstop),
 // an artifact for the person (announced from the book's record hook above), and a failure nobody picked up 10 minutes after it (scanned every minute)
 {
@@ -3773,18 +3783,13 @@ rpcHandlers = buildHandlers({
   // a timeout + try/catch in the handler — a CLI probe can never break the
   // box-update check). 5-minute cached, in-flight-joining probe; no second
   // poller, no new channel, no second bus event kind.
-  cliDetector: createCliDetector({
-    onDetect: (targets) => void claudeCliVersionSync.record(targets.find((t) => t.id === "claude")?.current),
-  }),
-  // BET-1162: per-row single-CLI upgrade (the `server:cli-update` channel).
-  // Shares the SAME cached detector instance above (wired to the
-  // `server:update-check` probe) so a manual per-row upgrade reuses the fresh
-  // probe rather than spawning a second detector.
-  upgradeCli: async (cliId, deps) => {
-    const result = await upgradeCli(cliId, deps);
-    if (cliId === "claude" && result?.ok) void claudeCliVersionSync.record(result.after);
-    return result;
+  cliDetector: {
+    detect: async () => claudeAutoUpdate.present(await cliDetector.detect()),
+    invalidate: cliDetector.invalidate,
   },
+  // BET-1162: per-row single-CLI upgrade (the `server:cli-update` channel). A press on the Claude Code row
+  // goes through the background updater, so two upgrades never run at once.
+  upgradeCli: (cliId) => (cliId === "claude" ? claudeAutoUpdate.update() : upgradeCli(cliId)),
   // BET-834: voice-note metadata over /rpc (audio goes over REST). Oldest
   // first, filtered by session, no audio bytes.
   voiceNotes: {

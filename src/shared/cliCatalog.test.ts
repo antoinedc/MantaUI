@@ -25,11 +25,9 @@ describe("HOME_CLI_INSTALL_DIRS", () => {
 describe("CLI_CATALOG", () => {
   // opencode is pinned by the box release (OpenCode V2 cutover), so it is not a
   // self-upgradable CLI any more: `opencode upgrade` must never be offered.
-  it("has the three expected CLIs with their manual URLs — and no opencode", () => {
+  it("has Claude Code only, with its manual URL — no Codex, Kimi or opencode", () => {
     expect(CLI_CATALOG.map((c) => c.id)).toEqual([
       "claude",
-      "codex",
-      "kimi",
     ]);
     for (const entry of CLI_CATALOG) {
       expect(entry.label).toBeTruthy();
@@ -51,18 +49,6 @@ describe("resolveUpgradeCommand", () => {
     npmPackage: "@anthropic-ai/claude-code",
     upgrade: ["claude", "update"],
   };
-
-  it("never interpolates into the pinned sh -c pipelines (returns them verbatim)", () => {
-    for (const entry of CLI_CATALOG) {
-      if (entry.upgrade[0] !== "sh") continue;
-      // Re-resolving an arbitrary path outside npm/homebrew must hand back the
-      // exact constant, byte-for-byte.
-      const cmd = resolveUpgradeCommand(entry, "/usr/bin/" + entry.bin, null) as string[];
-      expect(cmd).toEqual(entry.upgrade);
-      expect(cmd.join(" ")).not.toContain("undefined");
-      expect(cmd.join(" ")).not.toContain("[object");
-    }
-  });
 
   it("returns the vendor upgrade command when nothing special manages the binary", () => {
     expect(resolveUpgradeCommand(npmCli, "/usr/local/bin/claude", null)).toEqual([
