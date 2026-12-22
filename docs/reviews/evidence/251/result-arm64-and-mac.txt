@@ -1,0 +1,57 @@
+80:const NODE_VERSION = "26.15.1";
+== macOS arm64: static
+/tmp/mac/24.19.0/bin/node: Mach-O 64-bit arm64 executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|WEAK_DEFINES|BINDS_TO_WEAK|PIE|HAS_TLV_DESCRIPTORS>
+       sdk 15.0
+     minos 13.5
+	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 3038.1.255)
+	/System/Library/Frameworks/Security.framework/Versions/A/Security (compatibility version 1.0.0, current version 61439.1.1)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 1800.101.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)
+node-v26.15.1-darwin-arm64.tar.gz: OK
+/tmp/mac/26.15.1/bin/node: Mach-O 64-bit arm64 executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|WEAK_DEFINES|BINDS_TO_WEAK|PIE|HAS_TLV_DESCRIPTORS>
+       sdk 15.5
+     minos 13.5
+	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 3502.1.255)
+	/System/Library/Frameworks/Security.framework/Versions/A/Security (compatibility version 1.0.0, current version 61439.120.27)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 1900.180.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)
+/tmp/np/package/prebuilds/darwin-arm64/pty.node: Mach-O 64-bit arm64 bundle, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|WEAK_DEFINES|BINDS_TO_WEAK>
+binding uses Node-API symbols: 38; V8 or Node C++ symbols: 0
+Node-API symbols the binding needs that macOS Node 26.15.1 lacks: 0 of 38
+== linux arm64: emulated
+    "qemu-aarch64"
+  ]
+}
+Unable to find image 'ubuntu:24.04' locally
+24.04: Pulling from library/ubuntu
+db78941d81a2: Pulling fs layer
+db78941d81a2: Download complete
+41f947cb4814: Download complete
+db78941d81a2: Pull complete
+Digest: sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+Status: Downloaded newer image for ubuntu:24.04
+aarch64
+gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+
+
+added 304 packages in 2m
+▸ restored the executable bit on node_modules/node-pty/prebuilds/darwin-x64/spawn-helper (npm drops it)
+▸ restored the executable bit on node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper (npm drops it)
+✓ production deps installed; node-pty loads (binding from build/Release).
+▸ Creating /work/dist/manta-1.5.0-linux-arm64.tar.gz…
+▸ Writing manifest /work/dist/manta-1.5.0-linux-arm64.txt…
+✓ manifest written: /work/dist/manta-1.5.0-linux-arm64.txt
+▸ Done: /work/dist/manta-1.5.0-linux-arm64.tar.gz
+▸ Manifest: /work/dist/manta-1.5.0-linux-arm64.txt
+▸ Upload both to <release-host>/releases/ — install.sh fetches the manifest first.
+-rw-r--r-- 1 root root 216644589 Dec 22 06:47 dist/manta-1.5.0-linux-arm64.tar.gz
+-rw-r--r-- 1 root root       195 Dec 22 06:47 dist/manta-1.5.0-linux-arm64.txt
+v26.15.1 arm64 linux
+terminal "TERM-42\r\n40 120\r\naarch64\r\n" exit 0
+sqlite 3.54.1
+server answered HTTP 401 after about 16 s
+still running 20 s later
+/arm.sh: line 11:  9708 Killed                  MANTA_GATEWAY_BASE=off MANTA_STATE_HOME=/state MANTA_MOBILE_HOST=127.0.0.1 MANTA_MOBILE_PORT=18787 $N src/server/index.mjs > /work/out/arm-server.log 2>&1
+stopped, exit 137 (137 = the server's deliberate self-kill after its flush)
+exit 0
+DONE
