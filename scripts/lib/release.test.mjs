@@ -1497,3 +1497,44 @@ test("self-update patches the stop timeout and the tunnel before the restart, an
   assert.ok(restartFn.indexOf("ensure_tunnel_decoupled") > 0 && restartFn.indexOf("ensure_tunnel_decoupled") < restart);
   assert.equal((su.match(/systemctl --user restart manta-/g) ?? []).length, 1, "no extra restart (the tunnel is never restarted by an update)");
 });
+
+// The unit-text editors run under `set -o pipefail` (self-update.sh). A `printf … | grep -q` there can read a match
+// as missing: grep exits at the first match, the still-writing printf gets SIGPIPE, and the pipeline reports failure.
+// A unit larger than the pipe buffer, with the match at the top, makes that happen every time.
+// The call shape is the patchers' own: `patched="$(fn …)" || …` (errexit off inside, pipefail on).
+const LONG_TAIL = "# operator comment line\n".repeat(20000).trimEnd();
+
+// (The text goes in on stdin: one environment variable is capped at 128 KiB.)
+function strictShellText(fn, text, ...args) {
+  return execFileSync(
+    "bash",
+    ["-c", `set -euo pipefail\nlog(){ :;}; ok(){ :;}; warn(){ :;}; die(){ echo "$*" >&2; exit 1; }\n. '${RELEASE_LIB}'\nunit="$(cat)"\nout="$(${fn} "$unit" ${args.join(" ")})" || exit 1\nprintf '%s' "$out"`],
+    { input: text, encoding: "utf-8" },
+  );
+}
+
+test("ensure_kill_policy_text under pipefail: an operator's KillMode= in a long unit is seen, not duplicated", () => {
+  const unit = `KillMode=mixed\n${LONG_TAIL}\n[Service]`;
+  assert.equal(strictShellText("ensure_kill_policy_text", unit), unit);
+});
+
+test("ensure_kill_policy_text under pipefail: a long unit without KillMode still gains it", () => {
+  assert.equal(
+    strictShellText("ensure_kill_policy_text", `[Service]\n${LONG_TAIL}`),
+    `[Service]\nKillMode=process\n${LONG_TAIL}`,
+  );
+});
+
+test("ensure_stop_timeout_text under pipefail: a long unit without TimeoutStopSec still gains it", () => {
+  assert.equal(
+    strictShellText("ensure_stop_timeout_text", `[Service]\n${LONG_TAIL}`, "20"),
+    `[Service]\nTimeoutStopSec=20\n${LONG_TAIL}`,
+  );
+});
+
+test("ensure_cli_version_text under pipefail: a long unit still gains the claude CLI version", () => {
+  assert.equal(
+    strictShellText("ensure_cli_version_text", `[Service]\n${LONG_TAIL}`, "2.1.257"),
+    `[Service]\nEnvironment=ANTHROPIC_CLI_VERSION=2.1.257\n${LONG_TAIL}`,
+  );
+});
