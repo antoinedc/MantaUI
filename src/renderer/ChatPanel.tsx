@@ -3735,7 +3735,7 @@ export function ChatPanel({
       {/* The transcript region owns its own positioning context so the
           jump-to-latest button floats at the BOTTOM OF THE TRANSCRIPT — above
           the card stack and the composer, both of which change height. */}
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div className="manta-transcript-region relative flex-1 min-h-0 flex flex-col">
         <QuoteToolbar
           quote={quote}
           toolbarRef={quoteToolbarRef}

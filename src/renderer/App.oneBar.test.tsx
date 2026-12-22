@@ -158,6 +158,20 @@ describe("one top bar", () => {
       expect(headers()).toEqual([bar()]);
     });
 
+    it("the split around the conversation clips sideways only, so the transcript can reach up under the bar (wmChrome.css)", async () => {
+      await mountApp();
+      await press(tab("Conversation"));
+      await h!.flush();
+      const split = qa(".manta-explorer-split").filter(shown);
+      expect(split).toHaveLength(1);
+      const inner = split[0].querySelector<HTMLElement>("[data-panel] > div")!;
+      for (const el of [split[0], inner]) {
+        // (jsdom keeps the shorthand and the longhand apart: what the browser computes from them is in wm-chrome-electron.cjs)
+        expect(el.style.overflow).toBe("visible");
+        expect(el.style.overflowX).toBe("clip");
+      }
+    });
+
     it("the bar reads Projects / Envie only: no conversation title; the branch is right after the project, with no workspace prefix", async () => {
       await mountApp();
       await press(tab("Conversation"));
