@@ -186,7 +186,7 @@ jobs:
         run: node scripts/release/pack.mjs --arch ${{ matrix.arch }}
 
       # This runner has libatomic (and everything else), so only a stock image can tell whether a box can start it.
-      - name: check the packed Node starts on stock distros
+      - name: check the packed Node starts and node-pty loads on stock distros
         if: matrix.arch != 'darwin-arm64'
         run: bash scripts/release/check-bare-node.sh dist/manta-*.tar.gz
 
