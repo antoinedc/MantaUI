@@ -2810,8 +2810,8 @@ function applyRetention(jobs, nowMs) {
  */
 export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS, settleIntervalMs = SETTLE_INTERVAL_MS, slowSettleMs = SLOW_SETTLE_PASS_MS } = {}) {
   const pathBound = { ...deps, ...boundStore(deps.storePath ?? STORE_PATH) };
-  // (what the box hands the delegate engine after this poller started: read when a pass runs, never copied)
-  for (const name of ["restoreQueuedInput", "queuedStartGate", "autoResume"]) Object.defineProperty(pathBound, name, { get: () => deps[name], enumerable: true, configurable: true });
+  // (what the agents engine hands the delegate engine after this poller started: read when a pass runs, never copied)
+  for (const name of ["restoreQueuedInput", "queuedStartGate"]) Object.defineProperty(pathBound, name, { get: () => deps[name], enumerable: true, configurable: true });
   const now = deps.now ?? (() => Date.now());
   const sweep = startPoller(() => sweepDelegateJobs(pathBound, { settle: false }), { intervalMs, label: "delegate" });
   const settle = startPoller(
@@ -4506,11 +4506,11 @@ async function readCutCommands(job, deps) {
 
 /**
  * Resume a cut-off round (`deps.autoResume`: the box's Resume). `true`: the round neither posts its result nor cleans up: it is resumed (or
- * queued), or this couldn't be decided and the sweep tries again. `false`: refused — it goes back to `pending`, and the chat and the Resume
- * button take over. A second caller of the same round, or a box whose Resume isn't connected yet, leaves it alone.
+ * queued), or this couldn't be decided and the sweep tries again. `false`: refused (`rpcStatus` under 500) — it goes back to `pending`, and the
+ * chat and the Resume button take over. A second caller of the same round leaves it alone.
  */
 async function settleCutRound(job, deps) {
-  if (settlingDeferred.has(job.id) || typeof deps.autoResume !== "function") return true;
+  if (settlingDeferred.has(job.id)) return true;
   settlingDeferred.add(job.id);
   const deferred = { onlyIf: (j) => j.completionDelivery === "deferred" };
   const read = async () => ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id);
@@ -8646,10 +8646,6 @@ export function createDelegateEngine(baseDeps) {
       deps.taskQuestions = taskQuestions;
     },
     reconcileTaskQuestions: () => reconcileTaskQuestions(deps),
-    /** The box's Resume, for a task cut off because opencode stopped: `(job, { cut }) => Promise` (refusing with `rpcStatus`). Built after this engine. */
-    setAutoResume: (autoResume) => {
-      deps.autoResume = autoResume;
-    },
     stopJob: (id) => stopJob(id, deps),
     stopOwnedJob: (id, input) => stopOwnedJob(id, input, deps),
     steerOwnedJob: (id, input) => steerOwnedJob(id, input, deps),

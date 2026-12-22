@@ -4,12 +4,9 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { roundWorld, failedTask, CHILD, T0 } from "./fixtures/delegateRoundWorld.mjs";
 import {
-  settleV2Job, continueJob, stopJob, sweepDelegateJobs, startSweeper, saveJobs, loadJobs, _resetLostRuns, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, MAX_RUNNING_JOBS, UNCERTAIN_RESEND_UNTIL_MS,
+  settleV2Job, continueJob, stopJob, sweepDelegateJobs, _resetLostRuns, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, MAX_RUNNING_JOBS, UNCERTAIN_RESEND_UNTIL_MS,
 } from "./delegate.mjs";
 import { createHandedActions } from "./work/handedActions.mjs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 beforeEach(() => _resetLostRuns());
 
@@ -262,40 +259,4 @@ test("a queued resume cancelled right after a box restart stays cancelled", asyn
   await w.sweep();
   assert.equal(w.rounds().length, 0);
   assert.equal(w.job("fail0001").completionDelivery, "not-needed");
-});
-
-test("a box whose Resume is not connected yet leaves a cut-off round waiting", async () => {
-  const w = cutWorld();
-  const resume = w.deps.autoResume;
-  w.deps.autoResume = () => new Promise(() => {});
-  await settleV2Job(w.job("fail0001"), w.deps);
-  w.clock += LOST_RUN_GRACE_MS;
-  void settleV2Job(w.job("fail0001"), w.deps);
-  while (w.job("fail0001").status !== "failed") await new Promise((r) => setImmediate(r));
-  _resetLostRuns();
-  w.deps.autoResume = undefined;
-  w.clock += UNCERTAIN_RESEND_UNTIL_MS; // however late the Resume is connected
-  await w.sweep();
-  assert.equal(w.job("fail0001").completionDelivery, "deferred");
-  assert.equal(w.posted.length, 0);
-  w.deps.autoResume = resume;
-  await w.sweep();
-  assert.equal(w.rounds().length, 1);
-});
-
-test("a Resume connected after the sweeper started (as the box does at boot) still resumes what the sweeper finds cut off", async (t) => {
-  const w = cutWorld();
-  const dir = await mkdtemp(join(tmpdir(), "auto-resume-"));
-  const storePath = join(dir, "jobs.json");
-  await saveJobs(w.jobs, storePath);
-  const resume = w.deps.autoResume;
-  const deps = { ...w.deps, storePath, autoResume: undefined };
-  const sweeper = startSweeper(deps, { intervalMs: 60_000, settleIntervalMs: 20 });
-  t.after(async () => { sweeper.stop(); await rm(dir, { recursive: true, force: true }); });
-  let asked = 0;
-  deps.autoResume = async (job, facts) => { asked += 1; w.jobs.splice(0, w.jobs.length, ...(await loadJobs(storePath))); return resume(job, facts); };
-  await new Promise((r) => setTimeout(r, 100)); // first sight of the idle run
-  w.clock += LOST_RUN_GRACE_MS;
-  for (let i = 0; i < 100 && !asked; i++) await new Promise((r) => setTimeout(r, 20));
-  assert.equal(asked, 1);
 });
