@@ -6,7 +6,7 @@
 // The rule, per source file under src/server (tests and test helpers aside):
 //   - a file that can spawn (it names `child_process`) passes `hardenGitArgs(...)` as the argv of every call whose program is
 //     "git" (`ctx.gitRun`, the injected runner below, excepted), and runs no git command line written as one string;
-//   - a file that can't spawn hands "git" to an injected runner, which is `tmux.run`: it hardens (last test here);
+//   - a file that can't spawn hands "git" to an injected runner, which is `tmux.run`: it hardens (pinned in tmux.test.mjs);
 //   - `simple-git` starts git out of this scan's sight, so importing it is a violation too.
 // What a text scan can't see: a program name held in a variable.
 
@@ -15,8 +15,6 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, sep } from "node:path";
-import { hardenGitArgs } from "./gitHardening.mjs";
-import { _setRun, run } from "./tmux.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -96,13 +94,4 @@ test("the git scan catches each way of starting git unhardened, and passes the h
     spawning + 'await ctx.gitRun("git", ["-C", dir, "remote"]);',
   ];
   for (const code of passed) assert.deepEqual(unhardenedGit(code), [], code);
-});
-
-// its program name is a variable, so the scan can't check it
-test("tmux.run, the runner the files that can't spawn use, hardens git", async (t) => {
-  const calls = [];
-  _setRun(async (cmd, args) => (calls.push([cmd, args]), { stdout: "", stderr: "" }));
-  t.after(() => _setRun(null));
-  await run("git", ["-C", "/repo", "status"]);
-  assert.deepEqual(calls, [["git", hardenGitArgs(["-C", "/repo", "status"])]]);
 });
