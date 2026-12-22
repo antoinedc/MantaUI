@@ -2760,15 +2760,19 @@ export function createAgentsEngine({
       return memoryOrigins.get(sessionID);
     });
 
+  /** A project with no git remote: its identity IS its folder's real path (identity.mjs). */
+  const isPathProject = async (slug) => !!slug && !!(await registry?.get?.(slug))?.canonicalId?.startsWith("path:");
+
   /**
    * Is `project` what the chat's own folder leads to today? A project with no remote IS its folder's real path, so one moved to another
-   * disk (a link left behind) counts as a new project while the chat stayed put. Asked of the folder it started in and, for such a
-   * project, of the folders recorded for it (a chat whose starting worktree is gone).
+   * disk (a link left behind) counts as a new project while the chat stayed put. Only when BOTH the project the chat started in and the one
+   * found there have no remote: the plain folder left of a removed worktree of a repository with a remote is no project of the chat's.
+   * Asked of the folder it started in and of the folders recorded for its project (a chat whose starting worktree is gone).
    */
-  async function ownFolderLeadsTo(origin, project) {
-    const record = origin.slug ? await registry?.get?.(origin.slug) : null;
-    const folders = [origin.directory, ...(record?.canonicalId?.startsWith("path:") ? record.paths : [])];
-    for (const folder of folders) {
+  async function ownFolderLeadsTo(origin, started, project) {
+    if (!(await isPathProject(started)) || !(await isPathProject(project))) return false;
+    const record = await registry.get(started);
+    for (const folder of [origin.directory, ...record.paths]) {
       if ((await folderScope(folder)).project === project) return true;
     }
     return false;
@@ -2811,7 +2815,7 @@ export function createAgentsEngine({
       const current = await folderScope(session.directory);
       if (current.kind === "unreadable") return current;
       if (current.project === started.project) return started;
-      if (current.kind === "project" && (await ownFolderLeadsTo(origin, current.project))) return current;
+      if (current.kind === "project" && (await ownFolderLeadsTo(origin, started.project, current.project))) return current;
       return { kind: "unreadable", error: movedRefusal(started.name) };
     } catch (e) {
       log.warn?.(`[agents] couldn't tell the project of session ${sessionID}: ${e?.message ?? e}`);
