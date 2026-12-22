@@ -296,7 +296,7 @@ import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch
 import { createRunBinder } from "./work/runItem.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
-import { createReadMemos } from "./work/needsMemo.mjs";
+import { createReadMemos, inPeopleLane } from "./work/needsMemo.mjs";
 import { createStatusReads } from "./work/statusReads.mjs";
 import { createRealProjects, workspaceFoldersOf } from "./work/realProjects.mjs";
 import { seedProjectMarks } from "./work/projectMark.mjs";
@@ -3181,9 +3181,9 @@ let agentNames = new Map();
 let summarySessionLookup = null;
 // The heavy agent reads (Needs-you, `agents:conversations` per `lines`, `agents:tasks`) are single-flight: ONE computation at a time and per 3 s window, shared by every
 // caller; a hint marks the running read stale and costs at most one trailing read (src/server/work/needsMemo.mjs). Needs-you is shared by the RPC, the project
-// summaries and the status reads' per-project counts.
+// summaries and the status reads' per-project counts; Home waits for it, so it is read in the people's lane to opencode (inPeopleLane).
 const agentReads = createReadMemos();
-const needsYouMemo = { get: () => agentReads.get("agents:needs-you", () => agentsEngine.needsYou()) };
+const needsYouMemo = { get: () => agentReads.get("agents:needs-you", inPeopleLane(() => agentsEngine.needsYou())) };
 bus.subscribe((evt) => agentReads.observe(evt));
 projectSummariesWriter = createProjectSummaries({
   store: createSummaryStore({ path: join(statePath("agents"), ".project-summaries.json") }),
