@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
-import { readSessionMetaFor, tokensSent, aggregate, aggregateEndpointStats, aggregateBySession, aggregateDailySeries, aggregateHourlySeries, endpointSummary, _resetEndpointSummaryCache, fetchLedgerRows } from "./modelLedger.mjs";
+import { readSessionMetaFor, tokensSent, aggregate, aggregateEndpointStats, aggregateBySession, aggregateDailySeries, aggregateHourlySeries, endpointSummary, _resetEndpointSummaryCache, fetchLedgerRows, ROUTING_LEDGER_WINDOW_MS } from "./modelLedger.mjs";
 import { _resetDbHandle } from "./opencodeDb.mjs";
 import { _setWorkerFactory, _shutdownOffload } from "./dbOffload.mjs";
 import { Worker } from "node:worker_threads";
@@ -1192,6 +1192,20 @@ test("endpointSummary never memoizes a degraded result: the next call retries", 
   });
 });
 
+/** Real database workers, each request handed to `onRequest` with the function that sends it on. */
+function interceptScans(onRequest) {
+  _setWorkerFactory(() => {
+    const real = new Worker(new URL("./dbWorker.mjs", import.meta.url));
+    return {
+      on: (...a) => real.on(...a),
+      unref: () => real.unref(),
+      ref: () => real.ref(),
+      terminate: () => real.terminate(),
+      postMessage: (m) => onRequest(() => real.postMessage(m)),
+    };
+  });
+}
+
 test("endpointSummary: stale-while-revalidate — a caller never waits past its budget, and a stale reading is served while one refresh runs", async (t) => {
   await withLedgerDb(t, async ({ addTurn }) => {
     addTurn("m1");
@@ -1200,16 +1214,7 @@ test("endpointSummary: stale-while-revalidate — a caller never waits past its 
     // which races a zero-wait caller's timer. Delaying the request makes "the scan is still running" certain.
     const SCAN_DELAY_MS = 150;
     await _shutdownOffload();
-    _setWorkerFactory(() => {
-      const real = new Worker(new URL("./dbWorker.mjs", import.meta.url));
-      return {
-        on: (...a) => real.on(...a),
-        unref: () => real.unref(),
-        ref: () => real.ref(),
-        terminate: () => real.terminate(),
-        postMessage: (m) => setTimeout(() => real.postMessage(m), SCAN_DELAY_MS),
-      };
-    });
+    interceptScans((send) => setTimeout(send, SCAN_DELAY_MS));
     t.after(async () => {
       await _shutdownOffload();
       _setWorkerFactory(null);
@@ -1236,5 +1241,58 @@ test("endpointSummary: stale-while-revalidate — a caller never waits past its 
     } finally {
       Date.now = realNow;
     }
+  });
+});
+
+test("endpointSummary: two asks either side of a quarter-hour mark start one scan, and the second gets the earlier answer", async (t) => {
+  await withLedgerDb(t, async ({ addTurn }) => {
+    addTurn("m1");
+    await _shutdownOffload();
+    // Counts the scans started; a held one is not sent to the real worker until released.
+    let scans = 0;
+    let hold = false;
+    const held = [];
+    interceptScans((send) => {
+      scans++;
+      if (hold) held.push(send);
+      else send();
+    });
+    const realNow = Date.now;
+    t.after(async () => {
+      Date.now = realNow;
+      await _shutdownOffload();
+      _setWorkerFactory(null);
+    });
+    // The router's ask: the last 14 days from now, so the window's start moves with the clock.
+    let now = Date.parse("2026-12-22T08:44:50Z");
+    Date.now = () => now;
+    const ask = () => endpointSummary({ sinceMs: now - ROUTING_LEDGER_WINDOW_MS, callerWaitMs: 0 });
+    const tick = () => new Promise((r) => setTimeout(r, 20));
+
+    // Nothing to answer with yet: one scan, however many ask and whichever side of the mark.
+    hold = true;
+    assert.deepEqual(await ask(), { supported: false });
+    await tick();
+    now = Date.parse("2026-12-22T08:45:05Z");
+    assert.deepEqual(await ask(), { supported: false });
+    await tick();
+    assert.equal(scans, 1, "the ask past the mark joined the running scan");
+    held.shift()();
+    let first = await ask();
+    for (let i = 0; i < 400 && first.supported !== true; i++) {
+      await tick();
+      first = await ask();
+    }
+    assert.equal(first.supported, true);
+    assert.equal(scans, 1);
+
+    // With an answer: past the next mark and past its freshness, it is returned at once while one scan renews it.
+    now = Date.parse("2026-12-22T09:00:05Z");
+    assert.equal(await ask(), first);
+    now += 1_000;
+    assert.equal(await ask(), first);
+    await tick();
+    assert.equal(scans, 2, "one renewing scan");
+    held.shift()();
   });
 });
