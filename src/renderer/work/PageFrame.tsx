@@ -18,7 +18,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { getMantaPreload } from "../preloadAccess";
 import { useStore } from "../store";
 import { type FrameMessage, type FramePinsMessage, pinMessageFromFrame } from "./pagePins";
-import { heightFromFrameMessage, linkFromFrameMessage } from "./pageView";
+import { frameAddress, heightFromFrameMessage, linkFromFrameMessage } from "./pageView";
 
 const REFUSED = "The page tried to open a link without a click on it, so it was blocked.";
 const LINKS_OFF = "The page asked to open a link while Comment is on, so it was blocked.";
@@ -43,9 +43,11 @@ export async function openPageLink(href: string): Promise<string | null> {
 export type PageFrameHandle = { post(message: FramePinsMessage): void; rect(): { left: number; top: number; width: number; height: number } | null };
 
 export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: Comment mode is on, so the frame hands NO link of the page to the system browser, whatever the page says (the main process's link gate refuses too: windowSecurity.ts) */ linksOff?: boolean; lazy?: boolean }>(function PageFrame(
-  { src, title, onLoad, onHeight, onPins, linksOff = false, lazy = false },
+  { src: written, title, onLoad, onHeight, onPins, linksOff = false, lazy = false },
   handle,
 ) {
+  const serverUrl = useStore((s) => s.serverUrl);
+  const src = frameAddress(written, serverUrl);
   const frame = useRef<HTMLIFrameElement>(null);
   const heightRef = useRef(onHeight);
   heightRef.current = onHeight;

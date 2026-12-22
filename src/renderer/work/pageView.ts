@@ -19,6 +19,20 @@ export function linkFromFrameMessage(data: unknown): string | null {
   return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
 }
 
+const FRAME_PATH = /^\/(?:artifact-pages|widgets)\/[0-9a-f]{64}\/?$/;
+/**
+ * Where the frame loads a page or widget from: the address the app is connected to (`serverUrl`), not the one the box wrote. A box can answer at several addresses and writes its published one, while the
+ * desktop's frame guard (`main/windowSecurity.ts`) lets a frame load only from the paired address: any other was refused without a word and the page never opened. Anything that isn't a box page is left as it is.
+ */
+export function frameAddress(src: string, serverUrl: string): string {
+  try {
+    const page = new URL(src);
+    return FRAME_PATH.test(page.pathname) ? new URL(page.pathname, new URL(serverUrl).origin).href : src;
+  } catch {
+    return src;
+  }
+}
+
 /** The tallest an inline frame is ever drawn, whatever a page claims (a page can say any number: its script is its own). Past it the frame scrolls inside; ⤢ shows the whole page. */
 export const FRAME_MAX_HEIGHT = 6000;
 /** The shortest: a page that reports nothing (an empty body) still leaves a card you can see. */
