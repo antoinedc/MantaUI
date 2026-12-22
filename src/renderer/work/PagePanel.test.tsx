@@ -8,25 +8,18 @@ import { act } from "react";
 import type { ArtifactGet } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
-import { installDialogShim } from "./dialogShim";
 import { resetDraftsForTest } from "./pageDraftStore";
 import { resetExplorerStore, setSidebarHidden, toggleSidebarHidden, useSidebarHidden } from "../explorer/explorerStore";
 import { SIDEBAR_HIDDEN_KEY } from "../explorer/layout";
 import { NARROW_QUERY } from "../shell/WmNarrow";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
-import { byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, TASK, type N } from "./pagePanelTestKit";
+import { installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, TASK, type N } from "./pagePanelTestKit";
 
 const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
 vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
 
-beforeAll(() => {
-  installDialogShim();
-  // the browser's popover, as far as the panel uses it
-  Object.defineProperty(HTMLElement.prototype, "popover", { configurable: true, get: () => null, set: () => {} });
-  HTMLElement.prototype.hidePopover = vi.fn();
-  HTMLElement.prototype.showPopover = vi.fn();
-});
+beforeAll(() => installPageShims());
 
 const versions = (n = 3) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
 const got = (n: N, over: Partial<ArtifactGet> = {}, latest: N = 3): ArtifactGet => ({

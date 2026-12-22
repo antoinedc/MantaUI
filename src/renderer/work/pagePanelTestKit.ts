@@ -1,6 +1,8 @@
 // What the two PagePanel test files share (`PagePanel.test.tsx`, `PagePanel.pins.test.tsx`): the page's rows and addresses, and the hands that press and type in the panel.
 import { act } from "react";
+import { vi } from "vitest";
 import type { ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
+import { installDialogShim } from "./dialogShim";
 import { art } from "./homeFixtures";
 import { openArtifactPage } from "./pagePanelStore";
 
@@ -44,4 +46,12 @@ export const opener = (flush: () => Promise<void>) => async (row: ArtifactRow = 
   await act(async () => void openArtifactPage(row));
   await flush();
   await flush();
+};
+
+/** The dialog, and the browser's popover as far as the panel uses it; `shown` hears each popover that opens. */
+export const installPageShims = (shown: (el: HTMLElement) => void = () => {}) => {
+  installDialogShim();
+  Object.defineProperty(HTMLElement.prototype, "popover", { configurable: true, get: () => null, set: () => {} });
+  HTMLElement.prototype.hidePopover = vi.fn();
+  HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) { shown(this); });
 };

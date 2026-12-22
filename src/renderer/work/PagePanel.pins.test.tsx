@@ -11,12 +11,11 @@ import type { ArtifactGet, ArtifactRow } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { useStore } from "../store";
 import { resetExpandedPanels } from "./expandPanel";
-import { installDialogShim } from "./dialogShim";
 import { resetDraftsForTest } from "./pageDraftStore";
 import { getPageNotes, putNote, resetNotesForTest, type PageNote } from "./pageNotesStore";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
-import { byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
+import { installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
 
 const voiceCalls = vi.hoisted(() => ({ args: [] as Array<Record<string, unknown>> }));
 vi.mock("../hooks/useLiteVoice", async (importOriginal) => {
@@ -27,13 +26,7 @@ const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), sessio
 vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
 
 let popoverShown: HTMLElement[] = [];
-beforeAll(() => {
-  installDialogShim();
-  // the browser's popover, as far as the panel uses it
-  Object.defineProperty(HTMLElement.prototype, "popover", { configurable: true, get: () => null, set: () => {} });
-  HTMLElement.prototype.hidePopover = vi.fn();
-  HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) { popoverShown.push(this); });
-});
+beforeAll(() => installPageShims((el) => popoverShown.push(el)));
 
 const SPOTS = [{ id: "headline", ask: "Does this headline say what Envie does?" }, { id: "steps", ask: "Are these the right five steps?" }, { id: "cta" }];
 const versions = (n: number) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
