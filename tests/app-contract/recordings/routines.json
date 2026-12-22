@@ -1,0 +1,2160 @@
+{
+  "id": "routines",
+  "area": "routines",
+  "title": "routines: create, read, update, run now to a report, read the run, mark read, memory, delete — and the tools' routes",
+  "surfaces": [
+    "rpc:routines:summary",
+    "rpc:routines:get",
+    "rpc:routines:create",
+    "rpc:routines:update",
+    "rpc:routines:delete",
+    "rpc:routines:run-now",
+    "rpc:routines:run-get",
+    "rpc:routines:mark-read",
+    "rpc:routines:memory-set",
+    "rpc:routines:keep-in-sidebar",
+    "rpc:routines:move-to-chat",
+    "rpc:routines:move-to-routines",
+    "rpc:routines:convert-preview",
+    "rpc:routines:convert-commit",
+    "event:routines.updated",
+    "http:GET /api/routines",
+    "http:POST /api/routines",
+    "http:PATCH /api/routines/:param",
+    "http:DELETE /api/routines/:param",
+    "http:POST /api/routines/:param/run",
+    "http:POST /api/routines/report"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "create a routine",
+      "surface": "rpc:routines:create",
+      "mode": "exact",
+      "volatile": [
+        "body.result.createdAt"
+      ],
+      "request": {
+        "args": [
+          {
+            "name": "Contract routine",
+            "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+            "directory": "<ROOT>/home/projects/alpha",
+            "cron": "0 7 * * *",
+            "icon": "chart",
+            "notify": "findings"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "id": "<id8:1>",
+            "name": "Contract routine",
+            "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+            "icon": "chart",
+            "directory": "<ROOT>/home/projects/alpha",
+            "cron": "0 7 * * *",
+            "access": "read",
+            "model": null,
+            "notify": "findings",
+            "rollUp": true,
+            "enabled": true,
+            "destination": {
+              "type": "new-session"
+            },
+            "catchUpHours": 6,
+            "createdAt": "<volatile:string>",
+            "updatedAt": "<ts>",
+            "createdFrom": null,
+            "nextRunAt": "<ts>",
+            "memoryUpdatedByRunId": null,
+            "agent": null,
+            "projectName": "alpha"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "read it",
+      "surface": "rpc:routines:get",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "26e0be47"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "routine": {
+              "id": "<id8:1>",
+              "name": "Contract routine",
+              "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+              "icon": "chart",
+              "directory": "<ROOT>/home/projects/alpha",
+              "cron": "0 7 * * *",
+              "access": "read",
+              "model": null,
+              "notify": "findings",
+              "rollUp": true,
+              "enabled": true,
+              "destination": {
+                "type": "new-session"
+              },
+              "catchUpHours": 6,
+              "createdAt": "<ts>",
+              "updatedAt": "<ts>",
+              "createdFrom": null,
+              "nextRunAt": "<ts>",
+              "memoryUpdatedByRunId": null,
+              "agent": null,
+              "projectName": "alpha"
+            },
+            "memory": "",
+            "runs": [],
+            "hasMore": false,
+            "stats": {
+              "runCount": 0,
+              "firstRunAt": null,
+              "avgTokens": null
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "hasMore": {
+                "type": "boolean"
+              },
+              "memory": {
+                "type": "string"
+              },
+              "routine": {
+                "type": "object",
+                "properties": {
+                  "access": {
+                    "type": "string"
+                  },
+                  "agent": {
+                    "type": "null"
+                  },
+                  "catchUpHours": {
+                    "type": "number"
+                  },
+                  "createdAt": {
+                    "type": "number"
+                  },
+                  "createdFrom": {
+                    "type": "null"
+                  },
+                  "cron": {
+                    "type": "string"
+                  },
+                  "destination": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ]
+                  },
+                  "directory": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "icon": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "memoryUpdatedByRunId": {
+                    "type": "null"
+                  },
+                  "model": {
+                    "type": "null"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "nextRunAt": {
+                    "type": "number"
+                  },
+                  "notify": {
+                    "type": "string"
+                  },
+                  "projectName": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "rollUp": {
+                    "type": "boolean"
+                  },
+                  "updatedAt": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "access",
+                  "agent",
+                  "catchUpHours",
+                  "createdAt",
+                  "createdFrom",
+                  "cron",
+                  "destination",
+                  "directory",
+                  "enabled",
+                  "icon",
+                  "id",
+                  "memoryUpdatedByRunId",
+                  "model",
+                  "name",
+                  "nextRunAt",
+                  "notify",
+                  "projectName",
+                  "prompt",
+                  "rollUp",
+                  "updatedAt"
+                ]
+              },
+              "runs": {
+                "type": "array"
+              },
+              "stats": {
+                "type": "object",
+                "properties": {
+                  "avgTokens": {
+                    "type": "null"
+                  },
+                  "firstRunAt": {
+                    "type": "null"
+                  },
+                  "runCount": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "avgTokens",
+                  "firstRunAt",
+                  "runCount"
+                ]
+              }
+            },
+            "required": [
+              "hasMore",
+              "memory",
+              "routine",
+              "runs",
+              "stats"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 2,
+      "name": "update it",
+      "surface": "rpc:routines:update",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "26e0be47",
+          {
+            "name": "Contract routine (renamed)",
+            "cron": "30 7 * * *"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "id": "<id8:1>",
+            "name": "Contract routine (renamed)",
+            "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+            "icon": "chart",
+            "directory": "<ROOT>/home/projects/alpha",
+            "cron": "30 7 * * *",
+            "access": "read",
+            "model": null,
+            "notify": "findings",
+            "rollUp": true,
+            "enabled": true,
+            "destination": {
+              "type": "new-session"
+            },
+            "catchUpHours": 6,
+            "createdAt": "<ts>",
+            "updatedAt": "<ts>",
+            "createdFrom": null,
+            "nextRunAt": "<ts>",
+            "memoryUpdatedByRunId": null,
+            "agent": null,
+            "projectName": "alpha"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "access": {
+                "type": "string"
+              },
+              "agent": {
+                "type": "null"
+              },
+              "catchUpHours": {
+                "type": "number"
+              },
+              "createdAt": {
+                "type": "number"
+              },
+              "createdFrom": {
+                "type": "null"
+              },
+              "cron": {
+                "type": "string"
+              },
+              "destination": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              "directory": {
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "icon": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "memoryUpdatedByRunId": {
+                "type": "null"
+              },
+              "model": {
+                "type": "null"
+              },
+              "name": {
+                "type": "string"
+              },
+              "nextRunAt": {
+                "type": "number"
+              },
+              "notify": {
+                "type": "string"
+              },
+              "projectName": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "rollUp": {
+                "type": "boolean"
+              },
+              "updatedAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "access",
+              "agent",
+              "catchUpHours",
+              "createdAt",
+              "createdFrom",
+              "cron",
+              "destination",
+              "directory",
+              "enabled",
+              "icon",
+              "id",
+              "memoryUpdatedByRunId",
+              "model",
+              "name",
+              "nextRunAt",
+              "notify",
+              "projectName",
+              "prompt",
+              "rollUp",
+              "updatedAt"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 3,
+      "name": "run it now",
+      "surface": "rpc:routines:run-now",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "26e0be47"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "run": {
+              "unreadAtStart": [],
+              "folds": [],
+              "foldedInto": null,
+              "reportRev": 0,
+              "id": "<id10:1>",
+              "routineName": "Contract routine (renamed)",
+              "projectName": "alpha",
+              "routineId": "<id8:1>",
+              "seq": 1,
+              "trigger": "manual",
+              "status": "running",
+              "queuedAt": "<ts>",
+              "startedAt": "<ts>",
+              "endedAt": null,
+              "sessionID": "<ses:1>",
+              "worktree": null,
+              "report": null,
+              "error": null,
+              "notes": [],
+              "readAt": null,
+              "notifiedAt": null,
+              "keptInSidebar": false,
+              "memoryDiff": null,
+              "tokens": null,
+              "question": null,
+              "reprompted": false,
+              "reportCount": 0,
+              "memoryAtStart": ""
+            },
+            "alreadyQueued": false
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "alreadyQueued": {
+                "type": "boolean"
+              },
+              "run": {
+                "type": "object",
+                "properties": {
+                  "endedAt": {
+                    "type": "null"
+                  },
+                  "error": {
+                    "type": "null"
+                  },
+                  "foldedInto": {
+                    "type": "null"
+                  },
+                  "folds": {
+                    "type": "array"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "keptInSidebar": {
+                    "type": "boolean"
+                  },
+                  "memoryAtStart": {
+                    "type": "string"
+                  },
+                  "memoryDiff": {
+                    "type": "null"
+                  },
+                  "notes": {
+                    "type": "array"
+                  },
+                  "notifiedAt": {
+                    "type": "null"
+                  },
+                  "projectName": {
+                    "type": "string"
+                  },
+                  "question": {
+                    "type": "null"
+                  },
+                  "queuedAt": {
+                    "type": "number"
+                  },
+                  "readAt": {
+                    "type": "null"
+                  },
+                  "report": {
+                    "type": "null"
+                  },
+                  "reportCount": {
+                    "type": "number"
+                  },
+                  "reportRev": {
+                    "type": "number"
+                  },
+                  "reprompted": {
+                    "type": "boolean"
+                  },
+                  "routineId": {
+                    "type": "string"
+                  },
+                  "routineName": {
+                    "type": "string"
+                  },
+                  "seq": {
+                    "type": "number"
+                  },
+                  "sessionID": {
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "type": "number"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "tokens": {
+                    "type": "null"
+                  },
+                  "trigger": {
+                    "type": "string"
+                  },
+                  "unreadAtStart": {
+                    "type": "array"
+                  },
+                  "worktree": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "endedAt",
+                  "error",
+                  "foldedInto",
+                  "folds",
+                  "id",
+                  "keptInSidebar",
+                  "memoryAtStart",
+                  "memoryDiff",
+                  "notes",
+                  "notifiedAt",
+                  "projectName",
+                  "question",
+                  "queuedAt",
+                  "readAt",
+                  "report",
+                  "reportCount",
+                  "reportRev",
+                  "reprompted",
+                  "routineId",
+                  "routineName",
+                  "seq",
+                  "sessionID",
+                  "startedAt",
+                  "status",
+                  "tokens",
+                  "trigger",
+                  "unreadAtStart",
+                  "worktree"
+                ]
+              }
+            },
+            "required": [
+              "alreadyQueued",
+              "run"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 4,
+      "name": "read the run",
+      "surface": "rpc:routines:run-get",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "7da7fd3ffc"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "run": {
+              "unreadAtStart": [],
+              "folds": [],
+              "foldedInto": null,
+              "reportRev": 1,
+              "id": "<id10:1>",
+              "routineName": "Contract routine (renamed)",
+              "projectName": "alpha",
+              "routineId": "<id8:1>",
+              "seq": 1,
+              "trigger": "manual",
+              "status": "done",
+              "queuedAt": "<ts>",
+              "startedAt": "<ts>",
+              "endedAt": "<ts>",
+              "sessionID": "<ses:1>",
+              "worktree": null,
+              "report": {
+                "outcome": "findings",
+                "title": "Contract report",
+                "summary": "The contract routine ran.",
+                "body": "- ran"
+              },
+              "error": null,
+              "notes": [],
+              "readAt": "<ts>",
+              "notifiedAt": "<ts>",
+              "keptInSidebar": false,
+              "memoryDiff": null,
+              "tokens": 78,
+              "question": null,
+              "reprompted": false,
+              "reportCount": 1,
+              "memoryAtStart": "",
+              "contextReport": {
+                "v": 1,
+                "at": "<ts>",
+                "bytes": 1113,
+                "tokens": 279,
+                "sources": [
+                  {
+                    "kind": "run-prompt",
+                    "bytes": 1113
+                  }
+                ]
+              }
+            },
+            "routine": {
+              "id": "<id8:1>",
+              "name": "Contract routine (renamed)",
+              "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+              "icon": "chart",
+              "directory": "<ROOT>/home/projects/alpha",
+              "cron": "30 7 * * *",
+              "access": "read",
+              "model": null,
+              "notify": "findings",
+              "rollUp": true,
+              "enabled": true,
+              "destination": {
+                "type": "new-session"
+              },
+              "catchUpHours": 6,
+              "createdAt": "<ts>",
+              "updatedAt": "<ts>",
+              "createdFrom": null,
+              "nextRunAt": "<ts>",
+              "memoryUpdatedByRunId": null,
+              "agent": null,
+              "projectName": "alpha"
+            },
+            "prevRunId": null,
+            "nextRunId": null
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "nextRunId": {
+                "type": "null"
+              },
+              "prevRunId": {
+                "type": "null"
+              },
+              "routine": {
+                "type": "object",
+                "properties": {
+                  "access": {
+                    "type": "string"
+                  },
+                  "agent": {
+                    "type": "null"
+                  },
+                  "catchUpHours": {
+                    "type": "number"
+                  },
+                  "createdAt": {
+                    "type": "number"
+                  },
+                  "createdFrom": {
+                    "type": "null"
+                  },
+                  "cron": {
+                    "type": "string"
+                  },
+                  "destination": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "type"
+                    ]
+                  },
+                  "directory": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "icon": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "memoryUpdatedByRunId": {
+                    "type": "null"
+                  },
+                  "model": {
+                    "type": "null"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "nextRunAt": {
+                    "type": "number"
+                  },
+                  "notify": {
+                    "type": "string"
+                  },
+                  "projectName": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "rollUp": {
+                    "type": "boolean"
+                  },
+                  "updatedAt": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "access",
+                  "agent",
+                  "catchUpHours",
+                  "createdAt",
+                  "createdFrom",
+                  "cron",
+                  "destination",
+                  "directory",
+                  "enabled",
+                  "icon",
+                  "id",
+                  "memoryUpdatedByRunId",
+                  "model",
+                  "name",
+                  "nextRunAt",
+                  "notify",
+                  "projectName",
+                  "prompt",
+                  "rollUp",
+                  "updatedAt"
+                ]
+              },
+              "run": {
+                "type": "object",
+                "properties": {
+                  "contextReport": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "number"
+                      },
+                      "bytes": {
+                        "type": "number"
+                      },
+                      "sources": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "kind": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "bytes",
+                            "kind"
+                          ]
+                        }
+                      },
+                      "tokens": {
+                        "type": "number"
+                      },
+                      "v": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "bytes",
+                      "sources",
+                      "tokens",
+                      "v"
+                    ]
+                  },
+                  "endedAt": {
+                    "type": "number"
+                  },
+                  "error": {
+                    "type": "null"
+                  },
+                  "foldedInto": {
+                    "type": "null"
+                  },
+                  "folds": {
+                    "type": "array"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "keptInSidebar": {
+                    "type": "boolean"
+                  },
+                  "memoryAtStart": {
+                    "type": "string"
+                  },
+                  "memoryDiff": {
+                    "type": "null"
+                  },
+                  "notes": {
+                    "type": "array"
+                  },
+                  "notifiedAt": {
+                    "type": "number"
+                  },
+                  "projectName": {
+                    "type": "string"
+                  },
+                  "question": {
+                    "type": "null"
+                  },
+                  "queuedAt": {
+                    "type": "number"
+                  },
+                  "readAt": {
+                    "type": "number"
+                  },
+                  "report": {
+                    "type": "object",
+                    "properties": {
+                      "body": {
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "type": "string"
+                      },
+                      "summary": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "body",
+                      "outcome",
+                      "summary",
+                      "title"
+                    ]
+                  },
+                  "reportCount": {
+                    "type": "number"
+                  },
+                  "reportRev": {
+                    "type": "number"
+                  },
+                  "reprompted": {
+                    "type": "boolean"
+                  },
+                  "routineId": {
+                    "type": "string"
+                  },
+                  "routineName": {
+                    "type": "string"
+                  },
+                  "seq": {
+                    "type": "number"
+                  },
+                  "sessionID": {
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "type": "number"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "tokens": {
+                    "type": "number"
+                  },
+                  "trigger": {
+                    "type": "string"
+                  },
+                  "unreadAtStart": {
+                    "type": "array"
+                  },
+                  "worktree": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "contextReport",
+                  "endedAt",
+                  "error",
+                  "foldedInto",
+                  "folds",
+                  "id",
+                  "keptInSidebar",
+                  "memoryAtStart",
+                  "memoryDiff",
+                  "notes",
+                  "notifiedAt",
+                  "projectName",
+                  "question",
+                  "queuedAt",
+                  "readAt",
+                  "report",
+                  "reportCount",
+                  "reportRev",
+                  "reprompted",
+                  "routineId",
+                  "routineName",
+                  "seq",
+                  "sessionID",
+                  "startedAt",
+                  "status",
+                  "tokens",
+                  "trigger",
+                  "unreadAtStart",
+                  "worktree"
+                ]
+              }
+            },
+            "required": [
+              "nextRunId",
+              "prevRunId",
+              "routine",
+              "run"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 5,
+      "name": "mark the run read",
+      "surface": "rpc:routines:mark-read",
+      "mode": "schema",
+      "request": {
+        "args": [
+          [
+            "7da7fd3ffc"
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "updated": 0
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "updated": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "updated"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 6,
+      "name": "set the routine's memory",
+      "surface": "rpc:routines:memory-set",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "26e0be47",
+          "contract memory"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 7,
+      "name": "keep the run's session in the sidebar",
+      "surface": "rpc:routines:keep-in-sidebar",
+      "mode": "status",
+      "request": {
+        "args": [
+          "7da7fd3ffc"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "tmuxSession": "alpha",
+            "windowIndex": 3,
+            "sessionID": "<ses:1>"
+          }
+        }
+      }
+    },
+    {
+      "n": 8,
+      "name": "the Routines page",
+      "surface": "rpc:routines:summary",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "needsYou": 0,
+            "unread": 0,
+            "concurrency": 2,
+            "routines": [
+              {
+                "id": "<id8:1>",
+                "name": "Contract routine (renamed)",
+                "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+                "icon": "chart",
+                "directory": "<ROOT>/home/projects/alpha",
+                "cron": "30 7 * * *",
+                "access": "read",
+                "model": null,
+                "notify": "findings",
+                "rollUp": true,
+                "enabled": true,
+                "destination": {
+                  "type": "new-session"
+                },
+                "catchUpHours": 6,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "createdFrom": null,
+                "nextRunAt": "<ts>",
+                "memoryUpdatedByRunId": null,
+                "agent": null,
+                "projectName": "alpha"
+              },
+              {
+                "id": "<id8:2>",
+                "name": "Fixture routine",
+                "prompt": "Summarise the repository.",
+                "icon": "book",
+                "directory": "<ROOT>/home/projects/alpha",
+                "cron": "0 8 * * *",
+                "access": "read",
+                "model": null,
+                "notify": "findings",
+                "rollUp": true,
+                "enabled": true,
+                "destination": {
+                  "type": "new-session"
+                },
+                "catchUpHours": 6,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "createdFrom": null,
+                "nextRunAt": "<ts>",
+                "memoryUpdatedByRunId": null,
+                "agent": null,
+                "projectName": "alpha"
+              },
+              {
+                "id": "<id8:3>",
+                "name": "Refresh @dev",
+                "prompt": "Refresh @dev: check the research it rests on and propose only changes your research supports.",
+                "icon": "calendar-clock",
+                "directory": "<ROOT>/home/.manta/agents/dev/home",
+                "cron": "0 9 15 * *",
+                "access": "read",
+                "model": null,
+                "notify": "findings",
+                "rollUp": true,
+                "enabled": true,
+                "destination": {
+                  "type": "new-session"
+                },
+                "catchUpHours": 6,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "createdFrom": null,
+                "nextRunAt": "<ts>",
+                "memoryUpdatedByRunId": null,
+                "agent": null,
+                "kind": "agent-refresh",
+                "agentSlug": "dev",
+                "projectName": null
+              },
+              {
+                "id": "<id8:4>",
+                "name": "Team check-up",
+                "prompt": "Check the team: propose only changes the facts and your research support.",
+                "icon": "calendar-clock",
+                "directory": "<ROOT>/home/.manta/agents/architect/home",
+                "cron": "0 9 * * 1",
+                "access": "read",
+                "model": null,
+                "notify": "findings",
+                "rollUp": true,
+                "enabled": true,
+                "destination": {
+                  "type": "new-session"
+                },
+                "catchUpHours": 6,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "createdFrom": null,
+                "nextRunAt": "<ts>",
+                "memoryUpdatedByRunId": null,
+                "agent": null,
+                "kind": "fleet-checkup",
+                "projectName": null
+              }
+            ],
+            "lastRuns": {
+              "c2ddea16": null,
+              "00159dc5": null,
+              "282a8855": null,
+              "26e0be47": {
+                "unreadAtStart": [],
+                "folds": [],
+                "foldedInto": null,
+                "reportRev": 1,
+                "id": "<id10:1>",
+                "routineName": "Contract routine (renamed)",
+                "projectName": "alpha",
+                "routineId": "<id8:1>",
+                "seq": 1,
+                "trigger": "manual",
+                "status": "done",
+                "queuedAt": "<ts>",
+                "startedAt": "<ts>",
+                "endedAt": "<ts>",
+                "sessionID": "<ses:1>",
+                "worktree": null,
+                "report": {
+                  "outcome": "findings",
+                  "title": "Contract report",
+                  "summary": "The contract routine ran.",
+                  "body": "- ran"
+                },
+                "error": null,
+                "notes": [],
+                "readAt": "<ts>",
+                "notifiedAt": "<ts>",
+                "keptInSidebar": true,
+                "memoryDiff": null,
+                "tokens": 78,
+                "question": null,
+                "reprompted": false,
+                "reportCount": 1,
+                "memoryAtStart": "",
+                "contextReport": {
+                  "v": 1,
+                  "at": "<ts>",
+                  "bytes": 1113,
+                  "tokens": 279,
+                  "sources": [
+                    {
+                      "kind": "run-prompt",
+                      "bytes": 1113
+                    }
+                  ]
+                }
+              }
+            },
+            "needs": [],
+            "findings": [],
+            "running": [],
+            "waiting": [],
+            "followups": [
+              {
+                "id": "<id8:5>",
+                "prompt": "Weekly check",
+                "label": "weekly check",
+                "cron": "0 9 * * 1",
+                "recurring": true,
+                "sessionID": "<ses:alpha/Chat one>",
+                "sessionName": "Chat one",
+                "nextFireAt": "<ts>",
+                "routineId": null
+              }
+            ],
+            "orphaned": [],
+            "tz": "UTC",
+            "now": "<ts>"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "concurrency": {
+                "type": "number"
+              },
+              "findings": {
+                "type": "array"
+              },
+              "followups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "cron": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "nextFireAt": {
+                      "type": "number"
+                    },
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "recurring": {
+                      "type": "boolean"
+                    },
+                    "routineId": {
+                      "type": "null"
+                    },
+                    "sessionID": {
+                      "type": "string"
+                    },
+                    "sessionName": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "cron",
+                    "id",
+                    "label",
+                    "nextFireAt",
+                    "prompt",
+                    "recurring",
+                    "routineId",
+                    "sessionID",
+                    "sessionName"
+                  ]
+                }
+              },
+              "lastRuns": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "contextReport": {
+                      "type": "object",
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "bytes": {
+                          "type": "number"
+                        },
+                        "sources": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "bytes": {
+                                "type": "number"
+                              },
+                              "kind": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "bytes",
+                              "kind"
+                            ]
+                          }
+                        },
+                        "tokens": {
+                          "type": "number"
+                        },
+                        "v": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "at",
+                        "bytes",
+                        "sources",
+                        "tokens",
+                        "v"
+                      ]
+                    },
+                    "endedAt": {
+                      "type": "number"
+                    },
+                    "error": {
+                      "type": "null"
+                    },
+                    "foldedInto": {
+                      "type": "null"
+                    },
+                    "folds": {
+                      "type": "array"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "keptInSidebar": {
+                      "type": "boolean"
+                    },
+                    "memoryAtStart": {
+                      "type": "string"
+                    },
+                    "memoryDiff": {
+                      "type": "null"
+                    },
+                    "notes": {
+                      "type": "array"
+                    },
+                    "notifiedAt": {
+                      "type": "number"
+                    },
+                    "projectName": {
+                      "type": "string"
+                    },
+                    "question": {
+                      "type": "null"
+                    },
+                    "queuedAt": {
+                      "type": "number"
+                    },
+                    "readAt": {
+                      "type": "number"
+                    },
+                    "report": {
+                      "type": "object",
+                      "properties": {
+                        "body": {
+                          "type": "string"
+                        },
+                        "outcome": {
+                          "type": "string"
+                        },
+                        "summary": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "body",
+                        "outcome",
+                        "summary",
+                        "title"
+                      ]
+                    },
+                    "reportCount": {
+                      "type": "number"
+                    },
+                    "reportRev": {
+                      "type": "number"
+                    },
+                    "reprompted": {
+                      "type": "boolean"
+                    },
+                    "routineId": {
+                      "type": "string"
+                    },
+                    "routineName": {
+                      "type": "string"
+                    },
+                    "seq": {
+                      "type": "number"
+                    },
+                    "sessionID": {
+                      "type": "string"
+                    },
+                    "startedAt": {
+                      "type": "number"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "tokens": {
+                      "type": "number"
+                    },
+                    "trigger": {
+                      "type": "string"
+                    },
+                    "unreadAtStart": {
+                      "type": "array"
+                    },
+                    "worktree": {
+                      "type": "null"
+                    }
+                  },
+                  "required": [
+                    "contextReport",
+                    "endedAt",
+                    "error",
+                    "foldedInto",
+                    "folds",
+                    "id",
+                    "keptInSidebar",
+                    "memoryAtStart",
+                    "memoryDiff",
+                    "notes",
+                    "notifiedAt",
+                    "projectName",
+                    "question",
+                    "queuedAt",
+                    "readAt",
+                    "report",
+                    "reportCount",
+                    "reportRev",
+                    "reprompted",
+                    "routineId",
+                    "routineName",
+                    "seq",
+                    "sessionID",
+                    "startedAt",
+                    "status",
+                    "tokens",
+                    "trigger",
+                    "unreadAtStart",
+                    "worktree"
+                  ]
+                }
+              },
+              "needs": {
+                "type": "array"
+              },
+              "needsYou": {
+                "type": "number"
+              },
+              "now": {
+                "type": "number"
+              },
+              "orphaned": {
+                "type": "array"
+              },
+              "routines": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "access": {
+                      "type": "string"
+                    },
+                    "agent": {
+                      "type": "null"
+                    },
+                    "agentSlug": {
+                      "type": "string"
+                    },
+                    "catchUpHours": {
+                      "type": "number"
+                    },
+                    "createdAt": {
+                      "type": "number"
+                    },
+                    "createdFrom": {
+                      "type": "null"
+                    },
+                    "cron": {
+                      "type": "string"
+                    },
+                    "destination": {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ]
+                    },
+                    "directory": {
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "icon": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "memoryUpdatedByRunId": {
+                      "type": "null"
+                    },
+                    "model": {
+                      "type": "null"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "nextRunAt": {
+                      "type": "number"
+                    },
+                    "notify": {
+                      "type": "string"
+                    },
+                    "projectName": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "prompt": {
+                      "type": "string"
+                    },
+                    "rollUp": {
+                      "type": "boolean"
+                    },
+                    "updatedAt": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "access",
+                    "agent",
+                    "catchUpHours",
+                    "createdAt",
+                    "createdFrom",
+                    "cron",
+                    "destination",
+                    "directory",
+                    "enabled",
+                    "icon",
+                    "id",
+                    "memoryUpdatedByRunId",
+                    "model",
+                    "name",
+                    "nextRunAt",
+                    "notify",
+                    "projectName",
+                    "prompt",
+                    "rollUp",
+                    "updatedAt"
+                  ]
+                }
+              },
+              "running": {
+                "type": "array"
+              },
+              "tz": {
+                "type": "string"
+              },
+              "unread": {
+                "type": "number"
+              },
+              "waiting": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "concurrency",
+              "findings",
+              "followups",
+              "lastRuns",
+              "needs",
+              "needsYou",
+              "now",
+              "orphaned",
+              "routines",
+              "running",
+              "tz",
+              "unread",
+              "waiting"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 9,
+      "name": "move the routine into a chat",
+      "surface": "rpc:routines:move-to-chat",
+      "mode": "status",
+      "request": {
+        "args": [
+          "26e0be47",
+          {
+            "type": "session",
+            "sessionID": "<ses:alpha/Chat one>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "routine": {
+              "id": "<id8:1>",
+              "name": "Contract routine (renamed)",
+              "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+              "icon": "chart",
+              "directory": "<ROOT>/home/projects/alpha",
+              "cron": "30 7 * * *",
+              "access": "read",
+              "model": null,
+              "notify": "findings",
+              "rollUp": true,
+              "enabled": true,
+              "destination": {
+                "type": "session",
+                "sessionID": "<ses:alpha/Chat one>",
+                "followupId": "<id8:6>",
+                "enabledBeforeMove": true
+              },
+              "catchUpHours": 6,
+              "createdAt": "<ts>",
+              "updatedAt": "<ts>",
+              "createdFrom": null,
+              "nextRunAt": null,
+              "memoryUpdatedByRunId": null,
+              "agent": null,
+              "projectName": "alpha"
+            },
+            "followup": {
+              "id": "<id8:6>",
+              "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+              "label": "Contract routine (renamed)",
+              "cron": "30 7 * * *",
+              "recurring": true,
+              "sessionID": "<ses:alpha/Chat one>",
+              "sessionName": "Chat one",
+              "nextFireAt": "<ts>",
+              "routineId": "<id8:1>"
+            }
+          }
+        }
+      }
+    },
+    {
+      "n": 10,
+      "name": "move it back",
+      "surface": "rpc:routines:move-to-routines",
+      "mode": "status",
+      "request": {
+        "args": [
+          "26e0be47"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "id": "<id8:1>",
+            "name": "Contract routine (renamed)",
+            "prompt": "CALL_TOOL routine_report {\"outcome\":\"findings\",\"title\":\"Contract report\",\"summary\":\"The contract routine ran.\",\"body\":\"- ran\"}",
+            "icon": "chart",
+            "directory": "<ROOT>/home/projects/alpha",
+            "cron": "30 7 * * *",
+            "access": "read",
+            "model": null,
+            "notify": "findings",
+            "rollUp": true,
+            "enabled": true,
+            "destination": {
+              "type": "new-session"
+            },
+            "catchUpHours": 6,
+            "createdAt": "<ts>",
+            "updatedAt": "<ts>",
+            "createdFrom": null,
+            "nextRunAt": "<ts>",
+            "memoryUpdatedByRunId": null,
+            "agent": null,
+            "projectName": "alpha"
+          }
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "convert a follow-up (unknown)",
+      "surface": "rpc:routines:convert-preview",
+      "mode": "status",
+      "request": {
+        "args": [
+          "no-such-followup"
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "That follow-up no longer exists."
+        }
+      }
+    },
+    {
+      "n": 12,
+      "name": "commit a conversion (unknown)",
+      "surface": "rpc:routines:convert-commit",
+      "mode": "status",
+      "request": {
+        "args": [
+          "no-such-followup",
+          {
+            "name": "x",
+            "prompt": "x",
+            "directory": "<ROOT>/home/projects/alpha",
+            "cron": "0 7 * * *",
+            "memory": ""
+          }
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "That follow-up no longer exists."
+        }
+      }
+    },
+    {
+      "n": 13,
+      "name": "opencode:prompt (the model calls routine_create)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL routine_create {\"name\":\"Tool routine\",\"prompt\":\"Summarise.\",\"cron\":\"0 6 * * *\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 14,
+      "name": "the routine_create tool's answer",
+      "surface": "http:POST /api/routines",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/routines"
+      ],
+      "request": {
+        "observe": "the routine_create tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Routine \"Tool routine\" created. <masked>. Runs 0 6 * * * (box time). <masked> It starts a fresh session each time; results appear on the Routines page."
+        }
+      }
+    },
+    {
+      "n": 15,
+      "name": "opencode:prompt (the model calls routine_list)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL routine_list {}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 16,
+      "name": "opencode:prompt (the model calls routine_update)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL routine_update {\"id\":\"<id8:tool-routine>\",\"name\":\"Tool routine v2\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 17,
+      "name": "the routine_update tool's answer",
+      "surface": "http:PATCH /api/routines/:param",
+      "mode": "exact",
+      "surfaces": [
+        "http:PATCH /api/routines/:param"
+      ],
+      "request": {
+        "observe": "the routine_update tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Routine \"Tool routine v2\" updated. Runs 0 6 * * * (box time); next run <time>."
+        }
+      }
+    },
+    {
+      "n": 18,
+      "name": "opencode:prompt (the model calls routine_run)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL routine_run {\"id\":\"<id8:tool-routine>\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 19,
+      "name": "the routine_run tool's answer",
+      "surface": "http:POST /api/routines/:param/run",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/routines/:param/run"
+      ],
+      "request": {
+        "observe": "the routine_run tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Run #1 started. Its result will appear on the Routines page."
+        }
+      }
+    },
+    {
+      "n": 20,
+      "name": "opencode:prompt (the model calls routine_delete)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL routine_delete {\"id\":\"<id8:tool-routine>\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 21,
+      "name": "the routine_delete tool's answer",
+      "surface": "http:DELETE /api/routines/:param",
+      "mode": "exact",
+      "surfaces": [
+        "http:DELETE /api/routines/:param"
+      ],
+      "request": {
+        "observe": "the routine_delete tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Deleted routine <masked>."
+        }
+      }
+    },
+    {
+      "n": 22,
+      "name": "a routine report outside a routine run",
+      "surface": "http:POST /api/routines/report",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/routines/report",
+        "body": {
+          "outcome": "nothing",
+          "title": "t",
+          "summary": "s"
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "routine_report only works inside a routine run"
+        }
+      }
+    },
+    {
+      "n": 23,
+      "name": "delete the routine",
+      "surface": "rpc:routines:delete",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "26e0be47"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deleted": true
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "deleted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "deleted"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 24,
+      "name": "routines.updated frames",
+      "surface": "event:routines.updated",
+      "mode": "events",
+      "surfaces": [
+        "event:routines.updated"
+      ],
+      "request": {
+        "observe": "routines.updated frames"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "routines.updated"
+          ],
+          "opencode": [],
+          "shapes": {
+            "routines.updated": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "routineId": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "runId": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "routineId"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

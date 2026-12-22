@@ -1,0 +1,1019 @@
+{
+  "id": "tools-box",
+  "area": "tools",
+  "title": "the agent-facing routes that need a live tool call or a lead chat: their refusals; the desktop plugin executor's routes",
+  "surfaces": [
+    "http:POST /api/agents/change",
+    "http:POST /api/agents/chat-projects",
+    "http:POST /api/agents/chat-start",
+    "http:POST /api/agents/handoff",
+    "http:POST /api/agents/read",
+    "http:POST /api/agents/skills-installed",
+    "http:POST /api/agents/propose",
+    "http:POST /api/agents/trial",
+    "http:POST /api/agents/trial-read",
+    "http:POST /api/agents/trial-wait",
+    "http:POST /api/topics/lead/:op",
+    "http:GET /api/requests/context",
+    "http:POST /api/requests/report",
+    "http:POST /api/cap",
+    "http:GET /api/cap",
+    "http:GET /api/cap/:param",
+    "http:POST /api/cap/:param/start",
+    "http:POST /api/cap/:param/log",
+    "http:POST /api/cap/:param/done",
+    "http:PUT /api/plugins/registry",
+    "http:GET /api/plugins/registry"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "POST /api/agents/change outside a lead chat",
+      "surface": "http:POST /api/agents/change",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/change",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>",
+          "action": "create",
+          "draft": {}
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't verify this change; try again"
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "POST /api/agents/chat-projects outside a lead chat",
+      "surface": "http:POST /api/agents/chat-projects",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/chat-projects",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't verify this call; try again"
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "POST /api/agents/chat-start outside a lead chat",
+      "surface": "http:POST /api/agents/chat-start",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/chat-start",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>",
+          "project": "x"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't verify this call; try again",
+          "tracking": {
+            "state": "untracked",
+            "reason": "the calling tool couldn't be verified (The calling tool input could not be verified)"
+          }
+        }
+      }
+    },
+    {
+      "n": 3,
+      "name": "POST /api/agents/handoff outside a lead chat",
+      "surface": "http:POST /api/agents/handoff",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/handoff",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>",
+          "agent": "dev",
+          "title": "t",
+          "brief": "b"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't verify this handoff; try again",
+          "tracking": {
+            "state": "untracked",
+            "reason": "the calling tool couldn't be verified (The calling tool input could not be verified)"
+          }
+        }
+      }
+    },
+    {
+      "n": 4,
+      "name": "POST /api/agents/read outside a lead chat",
+      "surface": "http:POST /api/agents/read",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/read",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>",
+          "agent": "dev"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't check this task; try again"
+        }
+      }
+    },
+    {
+      "n": 5,
+      "name": "POST /api/agents/skills-installed outside a lead chat",
+      "surface": "http:POST /api/agents/skills-installed",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/skills-installed",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't check this task; try again"
+        }
+      }
+    },
+    {
+      "n": 6,
+      "name": "POST /api/agents/propose outside a lead chat",
+      "surface": "http:POST /api/agents/propose",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/propose",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't check this task; try again"
+        }
+      }
+    },
+    {
+      "n": 7,
+      "name": "POST /api/agents/trial outside a lead chat",
+      "surface": "http:POST /api/agents/trial",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/trial",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't check this task; try again"
+        }
+      }
+    },
+    {
+      "n": 8,
+      "name": "POST /api/agents/trial-read outside a lead chat",
+      "surface": "http:POST /api/agents/trial-read",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/trial-read",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>",
+          "trialId": "x",
+          "case": "y"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't check this task; try again"
+        }
+      }
+    },
+    {
+      "n": 9,
+      "name": "POST /api/agents/trial-wait outside a lead chat",
+      "surface": "http:POST /api/agents/trial-wait",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/agents/trial-wait",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>",
+          "trialId": "x"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't check this task; try again"
+        }
+      }
+    },
+    {
+      "n": 10,
+      "name": "POST /api/topics/lead/start outside a lead chat",
+      "surface": "http:POST /api/topics/lead/:op",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/topics/lead/start",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>",
+          "title": "t"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Couldn't verify this call; try again"
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "POST /api/requests/report outside a lead chat",
+      "surface": "http:POST /api/requests/report",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/requests/report",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "messageID": "<msg:1>",
+          "callID": "<call:1>",
+          "text": "r"
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "v": 1,
+          "ok": false,
+          "code": "NOT_BOUND",
+          "error": "The calling tool input could not be verified",
+          "retryable": false
+        }
+      }
+    },
+    {
+      "n": 12,
+      "name": "GET /api/requests/context outside a request",
+      "surface": "http:GET /api/requests/context",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/api/requests/context?sessionID=<ses:beta/Chat one>&messageID=&callID="
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "v": 1,
+          "ok": false,
+          "code": "invalid_input",
+          "error": "Invalid request input",
+          "retryable": false
+        }
+      }
+    },
+    {
+      "n": 13,
+      "name": "turn context of a chat Manta does not lead",
+      "surface": "http:GET /api/topics/lead/turn-context",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/api/topics/lead/turn-context?sessionID=<ses:beta/Chat one>"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "text": ""
+        }
+      }
+    },
+    {
+      "n": 14,
+      "name": "publish the plugin registry",
+      "surface": "http:PUT /api/plugins/registry",
+      "mode": "schema",
+      "request": {
+        "method": "PUT",
+        "path": "/api/plugins/registry",
+        "body": [
+          {
+            "name": "contract-plugin",
+            "description": "d",
+            "valid": true,
+            "inputs": [],
+            "yaml": "name: contract-plugin\n"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "count": 0
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "count"
+        ]
+      }
+    },
+    {
+      "n": 15,
+      "name": "read the registry back",
+      "surface": "http:GET /api/plugins/registry",
+      "mode": "schema",
+      "request": {
+        "method": "GET",
+        "path": "/api/plugins/registry"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "rows": []
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ]
+      }
+    },
+    {
+      "n": 16,
+      "name": "clear the registry",
+      "surface": "http:PUT /api/plugins/registry",
+      "mode": "schema",
+      "request": {
+        "method": "PUT",
+        "path": "/api/plugins/registry",
+        "body": []
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "count": 0
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "count"
+        ]
+      }
+    },
+    {
+      "n": 17,
+      "name": "queue a capability job",
+      "surface": "http:POST /api/cap",
+      "mode": "schema",
+      "request": {
+        "method": "POST",
+        "path": "/api/cap",
+        "body": {
+          "capability": "contract.noop",
+          "input": {
+            "n": 1
+          },
+          "sessionID": "<ses:beta/Jobs>",
+          "directory": "<ROOT>/home/projects/beta"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "<id8:1>"
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "n": 18,
+      "name": "read the queued job",
+      "surface": "http:GET /api/cap/:param",
+      "mode": "schema",
+      "request": {
+        "method": "GET",
+        "path": "/api/cap/c6e743c7"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "<id8:1>",
+          "capability": "contract.noop",
+          "input": {
+            "n": 1
+          },
+          "host": "desktop",
+          "sessionID": "<ses:beta/Jobs>",
+          "directory": "<ROOT>/home/projects/beta",
+          "status": "queued",
+          "createdAt": "<ts>",
+          "startedAt": null,
+          "finishedAt": null,
+          "log": [
+            ""
+          ],
+          "result": null,
+          "error": null,
+          "logBytes": 0
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "number"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "error": {
+            "type": "null"
+          },
+          "finishedAt": {
+            "type": "null"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input": {
+            "type": "object",
+            "properties": {
+              "n": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "n"
+            ]
+          },
+          "log": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "logBytes": {
+            "type": "number"
+          },
+          "result": {
+            "type": "null"
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "null"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability",
+          "createdAt",
+          "directory",
+          "error",
+          "finishedAt",
+          "host",
+          "id",
+          "input",
+          "log",
+          "logBytes",
+          "result",
+          "sessionID",
+          "startedAt",
+          "status"
+        ]
+      }
+    },
+    {
+      "n": 19,
+      "name": "log before the job started (refused)",
+      "surface": "http:POST /api/cap/:param/log",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/cap/c6e743c7/log",
+        "body": {
+          "chunk": "too early"
+        }
+      },
+      "response": {
+        "status": 409,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "job not running",
+          "status": "queued"
+        }
+      }
+    },
+    {
+      "n": 20,
+      "name": "the executor claims the job",
+      "surface": "http:POST /api/cap/:param/start",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/api/cap/c6e743c7/start",
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "n": 21,
+      "name": "claim it twice (refused)",
+      "surface": "http:POST /api/cap/:param/start",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/cap/c6e743c7/start",
+        "body": {}
+      },
+      "response": {
+        "status": 409,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "not queued",
+          "status": "running"
+        }
+      }
+    },
+    {
+      "n": 22,
+      "name": "append to the job's log",
+      "surface": "http:POST /api/cap/:param/log",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/api/cap/c6e743c7/log",
+        "body": {
+          "chunk": "step one\n"
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "n": 23,
+      "name": "finish the job",
+      "surface": "http:POST /api/cap/:param/done",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/api/cap/c6e743c7/done",
+        "body": {
+          "status": "done",
+          "result": {
+            "ok": true
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true,
+          "alreadyTerminal": false
+        }
+      }
+    },
+    {
+      "n": 24,
+      "name": "read the finished job",
+      "surface": "http:GET /api/cap/:param",
+      "mode": "schema",
+      "request": {
+        "method": "GET",
+        "path": "/api/cap/c6e743c7"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "id": "<id8:1>",
+          "capability": "contract.noop",
+          "input": {
+            "n": 1
+          },
+          "host": "desktop",
+          "sessionID": "<ses:beta/Jobs>",
+          "directory": "<ROOT>/home/projects/beta",
+          "status": "done",
+          "createdAt": "<ts>",
+          "startedAt": "<ts>",
+          "finishedAt": "<ts>",
+          "log": [
+            "step one\n"
+          ],
+          "result": {
+            "ok": true
+          },
+          "error": null,
+          "logBytes": 9
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "capability": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "number"
+          },
+          "directory": {
+            "type": "string"
+          },
+          "error": {
+            "type": "null"
+          },
+          "finishedAt": {
+            "type": "number"
+          },
+          "host": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input": {
+            "type": "object",
+            "properties": {
+              "n": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "n"
+            ]
+          },
+          "log": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "logBytes": {
+            "type": "number"
+          },
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability",
+          "createdAt",
+          "directory",
+          "error",
+          "finishedAt",
+          "host",
+          "id",
+          "input",
+          "log",
+          "logBytes",
+          "result",
+          "sessionID",
+          "startedAt",
+          "status"
+        ]
+      }
+    },
+    {
+      "n": 25,
+      "name": "list a chat's capability jobs",
+      "surface": "http:GET /api/cap",
+      "mode": "schema",
+      "request": {
+        "method": "GET",
+        "path": "/api/cap?sessionID=<ses:beta/Jobs>"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "jobs": [
+            {
+              "id": "<id8:1>",
+              "capability": "contract.noop",
+              "input": {
+                "n": 1
+              },
+              "host": "desktop",
+              "sessionID": "<ses:beta/Jobs>",
+              "directory": "<ROOT>/home/projects/beta",
+              "status": "done",
+              "createdAt": "<ts>",
+              "startedAt": "<ts>",
+              "finishedAt": "<ts>",
+              "result": {
+                "ok": true
+              },
+              "error": null,
+              "logBytes": 9
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "capability": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "number"
+                },
+                "directory": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "null"
+                },
+                "finishedAt": {
+                  "type": "number"
+                },
+                "host": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "input": {
+                  "type": "object",
+                  "properties": {
+                    "n": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "n"
+                  ]
+                },
+                "logBytes": {
+                  "type": "number"
+                },
+                "result": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                },
+                "sessionID": {
+                  "type": "string"
+                },
+                "startedAt": {
+                  "type": "number"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "capability",
+                "createdAt",
+                "directory",
+                "error",
+                "finishedAt",
+                "host",
+                "id",
+                "input",
+                "logBytes",
+                "result",
+                "sessionID",
+                "startedAt",
+                "status"
+              ]
+            }
+          }
+        },
+        "required": [
+          "jobs"
+        ]
+      }
+    },
+    {
+      "n": 26,
+      "name": "read an unknown job",
+      "surface": "http:GET /api/cap/:param",
+      "mode": "exact",
+      "request": {
+        "method": "GET",
+        "path": "/api/cap/0badf00d"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "not found"
+        }
+      }
+    }
+  ]
+}

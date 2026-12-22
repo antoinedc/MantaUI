@@ -1,0 +1,4686 @@
+{
+  "id": "channels-reads",
+  "area": "settings",
+  "title": "read channels: usage, models, accounts, agents, optimizer, ledger, knowledge, research, forge, handoff, topics",
+  "surfaces": [
+    "rpc:usage:list",
+    "rpc:usage:alerts",
+    "rpc:usage-stopped:list",
+    "rpc:usage-stopped:view",
+    "rpc:models:table",
+    "rpc:models:picker",
+    "rpc:models:unidentified",
+    "rpc:ledger:summary",
+    "rpc:optimizer:summary",
+    "rpc:optimizer:series",
+    "rpc:optimizer:prices",
+    "rpc:accounts:health",
+    "rpc:accounts:row-states",
+    "rpc:accounts:list",
+    "rpc:accounts:retry",
+    "rpc:accounts:endpoint-probe",
+    "rpc:background:status",
+    "rpc:summary-model:status",
+    "rpc:summary-model:search",
+    "rpc:opencode:get-providers",
+    "rpc:opencode:get-subagents",
+    "rpc:opencode:claude-cli-status",
+    "rpc:agents:approved-models",
+    "rpc:agents:history",
+    "rpc:agents:profile",
+    "rpc:agents:questions",
+    "rpc:agents:fleet-seen",
+    "rpc:agents:project-summary-seen",
+    "rpc:knowledge:settings-get",
+    "rpc:knowledge:changes",
+    "rpc:research:sources-list",
+    "rpc:forge:status",
+    "rpc:forge:probe",
+    "rpc:forge:repos",
+    "rpc:forge:inbox",
+    "rpc:handoff:list",
+    "rpc:handoff:get",
+    "rpc:topics:list",
+    "rpc:topics:thread",
+    "rpc:topics:membership",
+    "rpc:topics:seen",
+    "rpc:voice:list-notes",
+    "rpc:claude:login-cancel",
+    "rpc:server:changelog",
+    "rpc:agents:change-for",
+    "rpc:agents:changes-for-job",
+    "rpc:agents:task-research",
+    "rpc:agents:trial-transcript",
+    "rpc:accounts:seat-status",
+    "rpc:accounts:resign-status",
+    "rpc:clipboard:write-text",
+    "rpc:clipboard:read-image",
+    "rpc:usage-stopped:stamp-last-looked",
+    "rpc:routing:choose",
+    "rpc:model-prefs:seed"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "usage:list",
+      "surface": "rpc:usage:list",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 1,
+      "name": "usage:alerts",
+      "surface": "rpc:usage:alerts",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "bootId": "<uuid:1>",
+            "revision": 0,
+            "alerts": []
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "alerts": {
+                "type": "array"
+              },
+              "bootId": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "number"
+              },
+              "supported": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "alerts",
+              "bootId",
+              "revision",
+              "supported"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 2,
+      "name": "usage-stopped:list",
+      "surface": "rpc:usage-stopped:list",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "records": [],
+            "lastLooked": null
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "lastLooked": {
+                "type": "null"
+              },
+              "records": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "lastLooked",
+              "records"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 3,
+      "name": "usage-stopped:view",
+      "surface": "rpc:usage-stopped:view",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "title": "Resume after limit reset",
+            "header": "0 conversations were stopped by a provider limit. Pick which ones should carry on by themselves when quota returns.",
+            "hasArmed": false,
+            "unarmedCount": 0,
+            "totalCount": 0,
+            "emptyText": "No conversations are stopped by a provider limit right now.",
+            "groups": [],
+            "coldNote": {
+              "one": "One of these resets well past your prompt-cache window, so its history is re-read from scratch. The estimate is per conversation above.",
+              "many": "{n} of these reset well past your prompt-cache window, so their history is re-read from scratch. The estimate is per conversation above."
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "coldNote": {
+                "type": "object",
+                "properties": {
+                  "many": {
+                    "type": "string"
+                  },
+                  "one": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "many",
+                  "one"
+                ]
+              },
+              "emptyText": {
+                "type": "string"
+              },
+              "groups": {
+                "type": "array"
+              },
+              "hasArmed": {
+                "type": "boolean"
+              },
+              "header": {
+                "type": "string"
+              },
+              "supported": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              },
+              "totalCount": {
+                "type": "number"
+              },
+              "unarmedCount": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "coldNote",
+              "emptyText",
+              "groups",
+              "hasArmed",
+              "header",
+              "supported",
+              "title",
+              "totalCount",
+              "unarmedCount"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 4,
+      "name": "usage-stopped:stamp-last-looked",
+      "surface": "rpc:usage-stopped:stamp-last-looked",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 5,
+      "name": "models:table",
+      "surface": "rpc:models:table",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "defaultKey": "anthropic/claude-haiku-4-5",
+            "defaultLine": {
+              "name": "Claude Haiku 4.5 (latest)",
+              "providerID": "anthropic"
+            },
+            "rows": [
+              {
+                "key": "anthropic/claude-fable-5-2",
+                "providerID": "anthropic",
+                "modelID": "claude-fable-5-2",
+                "name": "Claude Fable 5.2 Fast",
+                "contextLabel": "1M",
+                "tier": null,
+                "description": null,
+                "searchText": "claude fable 5.2 fast anthropic claude-fable-5-2",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Fable 5.2 Fast",
+                  "description": "",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-haiku-5-5",
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-5-5",
+                "name": "Claude Haiku 5.5",
+                "contextLabel": "1M",
+                "tier": "fast",
+                "description": "Fast, cost-effective model for straightforward tasks.",
+                "searchText": "claude haiku 5.5 anthropic claude-haiku-5-5 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Haiku 5.5",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-sonnet-5-5",
+                "providerID": "anthropic",
+                "modelID": "claude-sonnet-5-5",
+                "name": "Claude Sonnet 5.5",
+                "contextLabel": "1M",
+                "tier": "balanced",
+                "description": "Balanced model for everyday coding and feature work.",
+                "searchText": "claude sonnet 5.5 anthropic claude-sonnet-5-5 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Sonnet 5.5",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-opus-5-5",
+                "providerID": "anthropic",
+                "modelID": "claude-opus-5-5",
+                "name": "Claude Opus 5.5 Fast",
+                "contextLabel": "1M",
+                "tier": "deep",
+                "description": "Deep-reasoning model for complex architectural work.",
+                "searchText": "claude opus 5.5 fast anthropic claude-opus-5-5 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Opus 5.5 Fast",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-fable-5-1",
+                "providerID": "anthropic",
+                "modelID": "claude-fable-5-1",
+                "name": "Claude Fable 5.1",
+                "contextLabel": "1M",
+                "tier": null,
+                "description": null,
+                "searchText": "claude fable 5.1 anthropic claude-fable-5-1",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Fable 5.1",
+                  "description": "",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-opus-5",
+                "providerID": "anthropic",
+                "modelID": "claude-opus-5",
+                "name": "Claude Opus 5 Fast",
+                "contextLabel": "1M",
+                "tier": "deep",
+                "description": "Deep-reasoning model for complex architectural work.",
+                "searchText": "claude opus 5 fast anthropic claude-opus-5 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Opus 5 Fast",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-sonnet-5",
+                "providerID": "anthropic",
+                "modelID": "claude-sonnet-5",
+                "name": "Claude Sonnet 5",
+                "contextLabel": "1M",
+                "tier": "balanced",
+                "description": "Balanced model for everyday coding and feature work.",
+                "searchText": "claude sonnet 5 anthropic claude-sonnet-5 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Sonnet 5",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-fable-5",
+                "providerID": "anthropic",
+                "modelID": "claude-fable-5",
+                "name": "Claude Fable 5",
+                "contextLabel": "1M",
+                "tier": null,
+                "description": null,
+                "searchText": "claude fable 5 anthropic claude-fable-5",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Fable 5",
+                  "description": "",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-opus-4-8",
+                "providerID": "anthropic",
+                "modelID": "claude-opus-4-8",
+                "name": "Claude Opus 4.8",
+                "contextLabel": "1M",
+                "tier": "deep",
+                "description": "Deep-reasoning model for complex architectural work.",
+                "searchText": "claude opus 4.8 anthropic claude-opus-4-8 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Opus 4.8",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-opus-4-7",
+                "providerID": "anthropic",
+                "modelID": "claude-opus-4-7",
+                "name": "Claude Opus 4.7",
+                "contextLabel": "1M",
+                "tier": "deep",
+                "description": "Deep-reasoning model for complex architectural work.",
+                "searchText": "claude opus 4.7 anthropic claude-opus-4-7 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Opus 4.7",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-sonnet-4-6",
+                "providerID": "anthropic",
+                "modelID": "claude-sonnet-4-6",
+                "name": "Claude Sonnet 4.6",
+                "contextLabel": "1M",
+                "tier": "balanced",
+                "description": "Balanced model for everyday coding and feature work.",
+                "searchText": "claude sonnet 4.6 anthropic claude-sonnet-4-6 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Sonnet 4.6",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-opus-4-6",
+                "providerID": "anthropic",
+                "modelID": "claude-opus-4-6",
+                "name": "Claude Opus 4.6",
+                "contextLabel": "1M",
+                "tier": "deep",
+                "description": "Deep-reasoning model for complex architectural work.",
+                "searchText": "claude opus 4.6 anthropic claude-opus-4-6 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Opus 4.6",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "context": 1000000
+                }
+              },
+              {
+                "key": "anthropic/claude-haiku-4-5",
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-4-5",
+                "name": "Claude Haiku 4.5 (latest)",
+                "contextLabel": "200k",
+                "tier": "fast",
+                "description": "Fast, cost-effective model for straightforward tasks.",
+                "searchText": "claude haiku 4.5 (latest) anthropic claude-haiku-4-5 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": true,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Haiku 4.5 (latest)",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "context": 200000
+                }
+              },
+              {
+                "key": "anthropic/claude-haiku-4-5-20251001",
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-4-5-20251001",
+                "name": "Claude Haiku 4.5",
+                "contextLabel": "200k",
+                "tier": "fast",
+                "description": "Fast, cost-effective model for straightforward tasks.",
+                "searchText": "claude haiku 4.5 anthropic claude-haiku-4-5-20251001 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                "deprecated": false,
+                "deprecatedLocked": false,
+                "isMain": true,
+                "isSub": true,
+                "isDefault": false,
+                "canMakeDefault": true,
+                "defaultHint": null,
+                "editable": {
+                  "name": "Claude Haiku 4.5",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "context": 200000
+                }
+              }
+            ]
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "defaultKey": {
+                "type": "string"
+              },
+              "defaultLine": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "providerID": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "providerID"
+                ]
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "canMakeDefault": {
+                      "type": "boolean"
+                    },
+                    "contextLabel": {
+                      "type": "string"
+                    },
+                    "defaultHint": {
+                      "type": "null"
+                    },
+                    "deprecated": {
+                      "type": "boolean"
+                    },
+                    "deprecatedLocked": {
+                      "type": "boolean"
+                    },
+                    "description": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "editable": {
+                      "type": "object",
+                      "properties": {
+                        "context": {
+                          "type": "number"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "context",
+                        "description",
+                        "name"
+                      ]
+                    },
+                    "isDefault": {
+                      "type": "boolean"
+                    },
+                    "isMain": {
+                      "type": "boolean"
+                    },
+                    "isSub": {
+                      "type": "boolean"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "modelID": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "providerID": {
+                      "type": "string"
+                    },
+                    "searchText": {
+                      "type": "string"
+                    },
+                    "tier": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "canMakeDefault",
+                    "contextLabel",
+                    "defaultHint",
+                    "deprecated",
+                    "deprecatedLocked",
+                    "description",
+                    "editable",
+                    "isDefault",
+                    "isMain",
+                    "isSub",
+                    "key",
+                    "modelID",
+                    "name",
+                    "providerID",
+                    "searchText",
+                    "tier"
+                  ]
+                }
+              },
+              "supported": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "defaultKey",
+              "defaultLine",
+              "rows",
+              "supported"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 6,
+      "name": "models:picker",
+      "surface": "rpc:models:picker",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "groups": [
+              {
+                "provider": "anthropic",
+                "keys": [
+                  "anthropic/claude-fable-5-2",
+                  "anthropic/claude-haiku-5-5",
+                  "anthropic/claude-sonnet-5-5",
+                  "anthropic/claude-opus-5-5",
+                  "anthropic/claude-fable-5-1",
+                  "anthropic/claude-opus-5",
+                  "anthropic/claude-sonnet-5",
+                  "anthropic/claude-fable-5",
+                  "anthropic/claude-opus-4-8",
+                  "anthropic/claude-opus-4-7",
+                  "anthropic/claude-sonnet-4-6",
+                  "anthropic/claude-opus-4-6",
+                  "anthropic/claude-haiku-4-5",
+                  "anthropic/claude-haiku-4-5-20251001"
+                ]
+              }
+            ],
+            "locked": [],
+            "selectable": [
+              "anthropic/claude-fable-5-2",
+              "anthropic/claude-haiku-5-5",
+              "anthropic/claude-sonnet-5-5",
+              "anthropic/claude-opus-5-5",
+              "anthropic/claude-fable-5-1",
+              "anthropic/claude-opus-5",
+              "anthropic/claude-sonnet-5",
+              "anthropic/claude-fable-5",
+              "anthropic/claude-opus-4-8",
+              "anthropic/claude-opus-4-7",
+              "anthropic/claude-sonnet-4-6",
+              "anthropic/claude-opus-4-6",
+              "anthropic/claude-haiku-4-5",
+              "anthropic/claude-haiku-4-5-20251001"
+            ],
+            "delegateGroups": [
+              {
+                "provider": "anthropic",
+                "keys": [
+                  "anthropic/claude-fable-5-2",
+                  "anthropic/claude-haiku-5-5",
+                  "anthropic/claude-sonnet-5-5",
+                  "anthropic/claude-opus-5-5",
+                  "anthropic/claude-fable-5-1",
+                  "anthropic/claude-opus-5",
+                  "anthropic/claude-sonnet-5",
+                  "anthropic/claude-fable-5",
+                  "anthropic/claude-opus-4-8",
+                  "anthropic/claude-opus-4-7",
+                  "anthropic/claude-sonnet-4-6",
+                  "anthropic/claude-opus-4-6",
+                  "anthropic/claude-haiku-4-5",
+                  "anthropic/claude-haiku-4-5-20251001"
+                ]
+              }
+            ],
+            "recents": []
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "delegateGroups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "provider": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "keys",
+                    "provider"
+                  ]
+                }
+              },
+              "groups": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "provider": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "keys",
+                    "provider"
+                  ]
+                }
+              },
+              "locked": {
+                "type": "array"
+              },
+              "recents": {
+                "type": "array"
+              },
+              "selectable": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "supported": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "delegateGroups",
+              "groups",
+              "locked",
+              "recents",
+              "selectable",
+              "supported"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 7,
+      "name": "models:unidentified",
+      "surface": "rpc:models:unidentified",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "intro": "Served under a name the catalogue doesn't recognise, so Manta can't tell what they are or what they're good at. They stay usable by hand. Identify one and Auto can start choosing it.",
+            "footer": "Can't say? Leave it. The model stays available to pick by hand — Auto just won't choose something it can't describe.",
+            "rows": []
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "footer": {
+                "type": "string"
+              },
+              "intro": {
+                "type": "string"
+              },
+              "rows": {
+                "type": "array"
+              },
+              "supported": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "footer",
+              "intro",
+              "rows",
+              "supported"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 8,
+      "name": "ledger:summary",
+      "surface": "rpc:ledger:summary",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "totals": {
+              "turns": 106,
+              "cost": 0.010165000000000014,
+              "input": 2625,
+              "output": 1404,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "cacheShare": {
+              "output": 0.3484735666418466,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0.6515264333581534
+            },
+            "byModel": [
+              {
+                "key": "anthropic/claude-haiku-4-5",
+                "turns": 104,
+                "cost": 0.009515000000000013,
+                "costPerTurn": 0.00009149038461538474,
+                "outPerTurn": 13.346153846153847,
+                "tokensPerSec": 34.81488913414268,
+                "p50Ms": 82,
+                "p90Ms": 30
+              },
+              {
+                "key": "anthropic/claude-opus-4-6",
+                "turns": 2,
+                "cost": 0.00065,
+                "costPerTurn": 0.000325,
+                "outPerTurn": 8,
+                "tokensPerSec": 105.26315789473685,
+                "p50Ms": null,
+                "p90Ms": null
+              }
+            ],
+            "byAgent": [
+              {
+                "agent": "build",
+                "isChild": true,
+                "turns": 105,
+                "cost": 0.010100000000000013,
+                "costPerTurn": 0.00009619047619047632
+              },
+              {
+                "agent": "general",
+                "isChild": true,
+                "turns": 1,
+                "cost": 0.000065,
+                "costPerTurn": 0.000065
+              }
+            ],
+            "byProject": [
+              {
+                "directory": "<ROOT>/home/projects/beta",
+                "turns": 80,
+                "cost": 0.007360000000000001
+              },
+              {
+                "directory": "<ROOT>/home/projects/alpha",
+                "turns": 22,
+                "cost": 0.001965
+              },
+              {
+                "directory": "<ROOT>/home/projects/beta-reply-with-exactly-approved",
+                "turns": 2,
+                "cost": 0.00065
+              },
+              {
+                "directory": "<ROOT>/home/projects/beta-run-exactly-this-shell",
+                "turns": 1,
+                "cost": 0.000125
+              },
+              {
+                "directory": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+                "turns": 1,
+                "cost": 0.000065
+              }
+            ],
+            "view": {
+              "segments": [
+                {
+                  "kind": "cacheRead",
+                  "label": "cache read",
+                  "pct": 0,
+                  "inline": false
+                },
+                {
+                  "kind": "cacheWrite",
+                  "label": "cache write",
+                  "pct": 0,
+                  "inline": false
+                },
+                {
+                  "kind": "output",
+                  "label": "output",
+                  "pct": 35,
+                  "inline": true
+                },
+                {
+                  "kind": "input",
+                  "label": "fresh input",
+                  "pct": 65,
+                  "inline": true
+                }
+              ],
+              "caption": "Cache is 0% of your bill — carrying the conversation, not generating answers.",
+              "topModels": [
+                {
+                  "key": "anthropic/claude-haiku-4-5",
+                  "turns": 104,
+                  "costPerTurn": 0.00009149038461538474,
+                  "tokensPerSec": 34.81488913414268,
+                  "cost": 0.009515000000000013
+                },
+                {
+                  "key": "anthropic/claude-opus-4-6",
+                  "turns": 2,
+                  "costPerTurn": 0.000325,
+                  "tokensPerSec": 105.26315789473685,
+                  "cost": 0.00065
+                }
+              ],
+              "agents": [
+                {
+                  "label": "build",
+                  "isChild": true,
+                  "turns": 105,
+                  "costPerTurn": 0.00009619047619047632,
+                  "cost": 0.010100000000000013
+                },
+                {
+                  "label": "general",
+                  "isChild": true,
+                  "turns": 1,
+                  "costPerTurn": 0.000065,
+                  "cost": 0.000065
+                }
+              ],
+              "emptyModels": "No model spend recorded.",
+              "emptyAgents": "No agent spend recorded."
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "byAgent": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "agent": {
+                      "type": "string"
+                    },
+                    "cost": {
+                      "type": "number"
+                    },
+                    "costPerTurn": {
+                      "type": "number"
+                    },
+                    "isChild": {
+                      "type": "boolean"
+                    },
+                    "turns": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "agent",
+                    "cost",
+                    "costPerTurn",
+                    "isChild",
+                    "turns"
+                  ]
+                }
+              },
+              "byModel": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "cost": {
+                      "type": "number"
+                    },
+                    "costPerTurn": {
+                      "type": "number"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "outPerTurn": {
+                      "type": "number"
+                    },
+                    "p50Ms": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "p90Ms": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "tokensPerSec": {
+                      "type": "number"
+                    },
+                    "turns": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "cost",
+                    "costPerTurn",
+                    "key",
+                    "outPerTurn",
+                    "p50Ms",
+                    "p90Ms",
+                    "tokensPerSec",
+                    "turns"
+                  ]
+                }
+              },
+              "byProject": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "cost": {
+                      "type": "number"
+                    },
+                    "directory": {
+                      "type": "string"
+                    },
+                    "turns": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "cost",
+                    "directory",
+                    "turns"
+                  ]
+                }
+              },
+              "cacheShare": {
+                "type": "object",
+                "properties": {
+                  "cacheRead": {
+                    "type": "number"
+                  },
+                  "cacheWrite": {
+                    "type": "number"
+                  },
+                  "input": {
+                    "type": "number"
+                  },
+                  "output": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "cacheRead",
+                  "cacheWrite",
+                  "input",
+                  "output"
+                ]
+              },
+              "supported": {
+                "type": "boolean"
+              },
+              "totals": {
+                "type": "object",
+                "properties": {
+                  "cacheRead": {
+                    "type": "number"
+                  },
+                  "cacheWrite": {
+                    "type": "number"
+                  },
+                  "cost": {
+                    "type": "number"
+                  },
+                  "input": {
+                    "type": "number"
+                  },
+                  "output": {
+                    "type": "number"
+                  },
+                  "turns": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "cacheRead",
+                  "cacheWrite",
+                  "cost",
+                  "input",
+                  "output",
+                  "turns"
+                ]
+              },
+              "view": {
+                "type": "object",
+                "properties": {
+                  "agents": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "cost": {
+                          "type": "number"
+                        },
+                        "costPerTurn": {
+                          "type": "number"
+                        },
+                        "isChild": {
+                          "type": "boolean"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "turns": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "cost",
+                        "costPerTurn",
+                        "isChild",
+                        "label",
+                        "turns"
+                      ]
+                    }
+                  },
+                  "caption": {
+                    "type": "string"
+                  },
+                  "emptyAgents": {
+                    "type": "string"
+                  },
+                  "emptyModels": {
+                    "type": "string"
+                  },
+                  "segments": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "inline": {
+                          "type": "boolean"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "pct": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "inline",
+                        "kind",
+                        "label",
+                        "pct"
+                      ]
+                    }
+                  },
+                  "topModels": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "cost": {
+                          "type": "number"
+                        },
+                        "costPerTurn": {
+                          "type": "number"
+                        },
+                        "key": {
+                          "type": "string"
+                        },
+                        "tokensPerSec": {
+                          "type": "number"
+                        },
+                        "turns": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "cost",
+                        "costPerTurn",
+                        "key",
+                        "tokensPerSec",
+                        "turns"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "agents",
+                  "caption",
+                  "emptyAgents",
+                  "emptyModels",
+                  "segments",
+                  "topModels"
+                ]
+              }
+            },
+            "required": [
+              "byAgent",
+              "byModel",
+              "byProject",
+              "cacheShare",
+              "supported",
+              "totals",
+              "view"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 9,
+      "name": "optimizer:summary",
+      "surface": "rpc:optimizer:summary",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "windowDays": 30,
+            "totals": {
+              "turns": 106,
+              "cost": 0.010165000000000014,
+              "input": 2625,
+              "output": 1404,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "cacheShare": {
+              "output": 0.3484735666418466,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "input": 0.6515264333581534
+            },
+            "dailySeries": [
+              {
+                "day": "2026-11-15",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-16",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-17",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-18",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-19",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-20",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-21",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-22",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-23",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-24",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-25",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-26",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-27",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-28",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-29",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-11-30",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-01",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-02",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-03",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-04",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-05",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-06",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-07",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-08",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-09",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-10",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-11",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-12",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-13",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "day": "2026-12-14",
+                "tokensSent": 4029,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              }
+            ],
+            "bySession": [
+              {
+                "sessionID": "<ses:beta/Chat one>",
+                "turns": 57,
+                "cost": 0.005385000000000001,
+                "tokensSent": 2217,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:beta/Jobs>",
+                "turns": 16,
+                "cost": 0.0013999999999999998,
+                "tokensSent": 600,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:alpha/Chat two>",
+                "turns": 8,
+                "cost": 0.0007549999999999999,
+                "tokensSent": 291,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:alpha/Chat one>",
+                "turns": 6,
+                "cost": 0.00051,
+                "tokensSent": 222,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:1>",
+                "turns": 6,
+                "cost": 0.00051,
+                "tokensSent": 222,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:2>",
+                "turns": 1,
+                "cost": 0.000325,
+                "tokensSent": 33,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:3>",
+                "turns": 1,
+                "cost": 0.000325,
+                "tokensSent": 33,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:beta/Sub>",
+                "turns": 2,
+                "cost": 0.00019,
+                "tokensSent": 78,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:alpha/Contract routine (renamed)>",
+                "turns": 2,
+                "cost": 0.00019,
+                "tokensSent": 78,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:4>",
+                "turns": 2,
+                "cost": 0.00019,
+                "tokensSent": 78,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:beta/Compact>",
+                "turns": 2,
+                "cost": 0.00013,
+                "tokensSent": 66,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:5>",
+                "turns": 1,
+                "cost": 0.000125,
+                "tokensSent": 45,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:6>",
+                "turns": 1,
+                "cost": 0.000065,
+                "tokensSent": 33,
+                "savedPct": 0
+              },
+              {
+                "sessionID": "<ses:7>",
+                "turns": 1,
+                "cost": 0.000065,
+                "tokensSent": 33,
+                "savedPct": 0
+              }
+            ],
+            "ttl": {
+              "measuredMs": 300000,
+              "confidence": "default",
+              "observations": 0,
+              "configuredMs": null,
+              "matched": null
+            },
+            "counterfactual": {
+              "dailySeries": [
+                {
+                  "day": "2026-11-15",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-16",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-17",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-18",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-19",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-20",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-21",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-22",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-23",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-24",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-25",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-26",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-27",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-28",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-29",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-11-30",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-01",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-02",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-03",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-04",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-05",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-06",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-07",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-08",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-09",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-10",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-11",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-12",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-13",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                },
+                {
+                  "day": "2026-12-14",
+                  "actualTrimmedTokens": 0,
+                  "potentialTrimmedTokens": 0,
+                  "maskedTokens": 0
+                }
+              ],
+              "bySession": {}
+            },
+            "windows": [],
+            "activity": {
+              "entries": []
+            },
+            "compaction": null,
+            "metered": [
+              {
+                "name": "anthropic · claude-fable-5-2",
+                "role": "pay-per-token endpoint",
+                "price": "$38.30 / Mtok blended"
+              },
+              {
+                "name": "anthropic · claude-fable-5-1",
+                "role": "pay-per-token endpoint",
+                "price": "$23.94 / Mtok blended"
+              },
+              {
+                "name": "anthropic · claude-opus-5",
+                "role": "pay-per-token endpoint",
+                "price": "$23.94 / Mtok blended"
+              },
+              {
+                "name": "anthropic · claude-fable-5",
+                "role": "pay-per-token endpoint",
+                "price": "$23.94 / Mtok blended"
+              },
+              {
+                "name": "anthropic · claude-opus-5-5",
+                "role": "pay-per-token endpoint",
+                "price": "$19.15 / Mtok blended"
+              },
+              {
+                "name": "anthropic · claude-opus-4-8",
+                "role": "pay-per-token endpoint",
+                "price": "$11.97 / Mtok blended"
+              },
+              {
+                "name": "anthropic · claude-opus-4-7",
+                "role": "pay-per-token endpoint",
+                "price": "$11.97 / Mtok blended"
+              },
+              {
+                "name": "anthropic · claude-opus-4-6",
+                "role": "pay-per-token endpoint",
+                "price": "$11.97 / Mtok blended"
+              }
+            ],
+            "view": {
+              "switch": {
+                "on": false,
+                "label": "Off",
+                "body": "Manta trims, paces and compacts your conversations to make a plan last longer. It never changes which model you picked by hand. Everything it changes is listed below."
+              },
+              "subrows": [
+                {
+                  "id": "cache",
+                  "name": "Prompt cache",
+                  "text": "Reads billed at 0.1×; TTL 5m measured.",
+                  "chip": "0% hit"
+                }
+              ],
+              "windowsCaption": "Forecast from your recent usage. Tick = forecast at reset. Pressure chip = how far ahead of pace this window is right now.",
+              "windows": [],
+              "metered": [
+                {
+                  "name": "anthropic · claude-fable-5-2",
+                  "role": "pay-per-token endpoint",
+                  "price": "$38.30 / Mtok blended"
+                },
+                {
+                  "name": "anthropic · claude-fable-5-1",
+                  "role": "pay-per-token endpoint",
+                  "price": "$23.94 / Mtok blended"
+                },
+                {
+                  "name": "anthropic · claude-opus-5",
+                  "role": "pay-per-token endpoint",
+                  "price": "$23.94 / Mtok blended"
+                },
+                {
+                  "name": "anthropic · claude-fable-5",
+                  "role": "pay-per-token endpoint",
+                  "price": "$23.94 / Mtok blended"
+                },
+                {
+                  "name": "anthropic · claude-opus-5-5",
+                  "role": "pay-per-token endpoint",
+                  "price": "$19.15 / Mtok blended"
+                },
+                {
+                  "name": "anthropic · claude-opus-4-8",
+                  "role": "pay-per-token endpoint",
+                  "price": "$11.97 / Mtok blended"
+                },
+                {
+                  "name": "anthropic · claude-opus-4-7",
+                  "role": "pay-per-token endpoint",
+                  "price": "$11.97 / Mtok blended"
+                },
+                {
+                  "name": "anthropic · claude-opus-4-6",
+                  "role": "pay-per-token endpoint",
+                  "price": "$11.97 / Mtok blended"
+                }
+              ],
+              "meteredCaption": "Pay-per-token endpoints have no window and never reset, so there is nothing to fill — only a role and the price at which they beat the subscription.",
+              "activity": [],
+              "activityCaption": "Every parameter change the optimizer made on its own, with the evidence it used. Rolled-back entries stay — that is the point.",
+              "activityEmpty": "Nothing changed yet. Manta needs a few days of your usage before it starts tuning anything.",
+              "stats": [
+                {
+                  "id": "cacheHit",
+                  "label": "Cache hit",
+                  "value": "0%",
+                  "detail": "TTL 5m default · 30d",
+                  "tone": "neutral"
+                },
+                {
+                  "id": "sessions",
+                  "label": "Sessions",
+                  "value": "14",
+                  "detail": "30d",
+                  "tone": "neutral"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "n": 10,
+      "name": "optimizer:series",
+      "surface": "rpc:optimizer:series",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "range": "24h"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "range": "24h",
+            "bucket": "hour",
+            "startMs": "<ts>",
+            "endMs": "<ts>",
+            "series": [
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 0,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              },
+              {
+                "t": "<ts>",
+                "tokensSent": 4029,
+                "actualTrimmedTokens": 0,
+                "potentialTrimmedTokens": 0,
+                "maskedTokens": 0
+              }
+            ],
+            "counterfactualAvailable": false,
+            "totals": {
+              "turns": 106,
+              "cost": 0.010165000000000014,
+              "tokensSent": 4029,
+              "actualTrimmedTokens": 0,
+              "potentialTrimmedTokens": 0,
+              "maskedTokens": 0,
+              "rewarmTokens": 0
+            },
+            "saved": {
+              "usd": 0,
+              "potentialUsd": 0,
+              "pricedShare": 1,
+              "basis": "measured"
+            },
+            "view": {
+              "heading": "Token consumption — with & without optimization",
+              "trimming": null,
+              "hasCounterfactual": false,
+              "noActivity": false,
+              "emptyText": "No model activity in the last 24h.",
+              "legend": {
+                "sent": "sent",
+                "raw": "raw counterfactual — same turns, nothing trimmed (est.)",
+                "noCounterfactual": "Hourly comparison starts collecting today."
+              },
+              "savingLabel": null,
+              "potentialLine": null,
+              "rawValues": [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                4029
+              ],
+              "stats": [
+                {
+                  "id": "sent",
+                  "label": "Sent (24h)",
+                  "value": "4k tokens",
+                  "detail": "raw 4k tokens",
+                  "tone": "neutral"
+                },
+                {
+                  "id": "saved",
+                  "label": "Saved (est.)",
+                  "value": "≈ $0.00",
+                  "detail": "≈$0.00 potential",
+                  "tone": "ok"
+                },
+                {
+                  "id": "costPerTurn",
+                  "label": "Cost / turn",
+                  "value": "$0.00",
+                  "detail": "24h average",
+                  "tone": "neutral"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "optimizer:prices",
+      "surface": "rpc:optimizer:prices",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "fetchedAt": "<ts>",
+            "models": {
+              "anthropic/claude-fable-5-2": {
+                "input": 8,
+                "cacheRead": 0.2,
+                "cacheWrite": 10,
+                "source": "catalog"
+              },
+              "anthropic/claude-haiku-5-5": {
+                "input": 0.1,
+                "cacheRead": 0.01,
+                "cacheWrite": 0.125,
+                "tiers": [
+                  {
+                    "minPromptTokens": 100000,
+                    "input": 0.5,
+                    "cacheRead": 0.05,
+                    "cacheWrite": 0.625
+                  }
+                ],
+                "source": "catalog"
+              },
+              "anthropic/claude-sonnet-5-5": {
+                "input": 2,
+                "cacheRead": 0.1,
+                "cacheWrite": 2.5,
+                "source": "catalog"
+              },
+              "anthropic/claude-opus-5-5": {
+                "input": 4,
+                "cacheRead": 0.2,
+                "cacheWrite": 5,
+                "source": "catalog"
+              },
+              "anthropic/claude-fable-5-1": {
+                "input": 10,
+                "cacheRead": 0.25,
+                "cacheWrite": 12.5,
+                "source": "catalog"
+              },
+              "anthropic/claude-opus-5": {
+                "input": 5,
+                "cacheRead": 0.5,
+                "cacheWrite": 6.25,
+                "source": "catalog"
+              },
+              "anthropic/claude-sonnet-5": {
+                "input": 2,
+                "cacheRead": 0.2,
+                "cacheWrite": 2.5,
+                "source": "catalog"
+              },
+              "anthropic/claude-fable-5": {
+                "input": 10,
+                "cacheRead": 1,
+                "cacheWrite": 12.5,
+                "source": "catalog"
+              },
+              "anthropic/claude-opus-4-8": {
+                "input": 5,
+                "cacheRead": 0.5,
+                "cacheWrite": 6.25,
+                "source": "catalog"
+              },
+              "anthropic/claude-opus-4-7": {
+                "input": 5,
+                "cacheRead": 0.5,
+                "cacheWrite": 6.25,
+                "source": "catalog"
+              },
+              "anthropic/claude-sonnet-4-6": {
+                "input": 3,
+                "cacheRead": 0.3,
+                "cacheWrite": 3.75,
+                "source": "catalog"
+              },
+              "anthropic/claude-opus-4-6": {
+                "input": 5,
+                "cacheRead": 0.5,
+                "cacheWrite": 6.25,
+                "source": "catalog"
+              },
+              "anthropic/claude-haiku-4-5": {
+                "input": 1,
+                "cacheRead": 0.1,
+                "cacheWrite": 1.25,
+                "source": "catalog"
+              },
+              "anthropic/claude-haiku-4-5-20251001": {
+                "input": 1,
+                "cacheRead": 0.1,
+                "cacheWrite": 1.25,
+                "source": "catalog"
+              }
+            },
+            "unpriced": [],
+            "unpricedByProvider": []
+          }
+        }
+      }
+    },
+    {
+      "n": 12,
+      "name": "accounts:health",
+      "surface": "rpc:accounts:health",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "providers": {
+              "anthropic": {
+                "state": "ok"
+              }
+            },
+            "endpoints": {},
+            "providerLines": {}
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "endpoints": {
+                "type": "object",
+                "properties": {},
+                "required": []
+              },
+              "providerLines": {
+                "type": "object",
+                "properties": {},
+                "required": []
+              },
+              "providers": {
+                "type": "object",
+                "properties": {
+                  "anthropic": {
+                    "type": "object",
+                    "properties": {
+                      "state": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ]
+                  }
+                },
+                "required": [
+                  "anthropic"
+                ]
+              }
+            },
+            "required": [
+              "endpoints",
+              "providerLines",
+              "providers"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 13,
+      "name": "accounts:row-states",
+      "surface": "rpc:accounts:row-states",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "rows": {
+              "anthropic": {
+                "text": "Not connected",
+                "tone": "quiet",
+                "control": "connect",
+                "registerLine": null
+              },
+              "openai": {
+                "text": "Not connected",
+                "tone": "quiet",
+                "control": "connect",
+                "registerLine": null
+              },
+              "kimi-for-coding": {
+                "text": "Not connected",
+                "tone": "quiet",
+                "control": "connect",
+                "registerLine": null
+              }
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "object",
+                "properties": {
+                  "anthropic": {
+                    "type": "object",
+                    "properties": {
+                      "control": {
+                        "type": "string"
+                      },
+                      "registerLine": {
+                        "type": "null"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "tone": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "control",
+                      "registerLine",
+                      "text",
+                      "tone"
+                    ]
+                  },
+                  "kimi-for-coding": {
+                    "type": "object",
+                    "properties": {
+                      "control": {
+                        "type": "string"
+                      },
+                      "registerLine": {
+                        "type": "null"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "tone": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "control",
+                      "registerLine",
+                      "text",
+                      "tone"
+                    ]
+                  },
+                  "openai": {
+                    "type": "object",
+                    "properties": {
+                      "control": {
+                        "type": "string"
+                      },
+                      "registerLine": {
+                        "type": "null"
+                      },
+                      "text": {
+                        "type": "string"
+                      },
+                      "tone": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "control",
+                      "registerLine",
+                      "text",
+                      "tone"
+                    ]
+                  }
+                },
+                "required": [
+                  "anthropic",
+                  "kimi-for-coding",
+                  "openai"
+                ]
+              }
+            },
+            "required": [
+              "rows"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 14,
+      "name": "accounts:list",
+      "surface": "rpc:accounts:list",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "providers": []
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "providers": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "providers"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 15,
+      "name": "accounts:retry",
+      "surface": "rpc:accounts:retry",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "providerID": "no-such-provider"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "state": "ok",
+            "message": "no-such-provider is back in the pool (out-of-credit flag cleared)."
+          }
+        }
+      }
+    },
+    {
+      "n": 16,
+      "name": "accounts:endpoint-probe",
+      "surface": "rpc:accounts:endpoint-probe",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "endpointKey": "no-such-endpoint"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "outcome": null,
+            "message": "No endpoint key given to probe."
+          }
+        }
+      }
+    },
+    {
+      "n": 17,
+      "name": "accounts:seat-status",
+      "surface": "rpc:accounts:seat-status",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "seatId": "no-such-seat"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "state": "failed",
+            "error": "login-failed",
+            "message": "Sign-in failed. Try again."
+          }
+        }
+      }
+    },
+    {
+      "n": 18,
+      "name": "accounts:resign-status",
+      "surface": "rpc:accounts:resign-status",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "flowId": "no-such-flow"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "state": "failed",
+            "error": "unknown-flow",
+            "message": "That sign-in is no longer running. Try again."
+          }
+        }
+      }
+    },
+    {
+      "n": 19,
+      "name": "background:status",
+      "surface": "rpc:background:status",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "level": "normal",
+            "dailyCapUsd": 5,
+            "runWhenBusy": false,
+            "payg": {
+              "providers": [],
+              "usdToday": 0,
+              "usdMonth": 0,
+              "paused": null,
+              "batchPaused": null
+            },
+            "plans": [
+              {
+                "adapter": "claude",
+                "fallback": true,
+                "windows": [],
+                "paused": null,
+                "batchPaused": null
+              }
+            ],
+            "waitingBatch": [],
+            "byWork": [
+              {
+                "workType": "knowledge-capture",
+                "calls": 1,
+                "usd": 0,
+                "tokens": 33
+              },
+              {
+                "workType": "knowledge-corrections",
+                "calls": 1,
+                "usd": 0,
+                "tokens": 33
+              },
+              {
+                "workType": "topic-sorting",
+                "calls": 2,
+                "usd": 0,
+                "tokens": 1646
+              }
+            ]
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "byWork": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "calls": {
+                      "type": "number"
+                    },
+                    "tokens": {
+                      "type": "number"
+                    },
+                    "usd": {
+                      "type": "number"
+                    },
+                    "workType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "calls",
+                    "tokens",
+                    "usd",
+                    "workType"
+                  ]
+                }
+              },
+              "dailyCapUsd": {
+                "type": "number"
+              },
+              "level": {
+                "type": "string"
+              },
+              "payg": {
+                "type": "object",
+                "properties": {
+                  "batchPaused": {
+                    "type": "null"
+                  },
+                  "paused": {
+                    "type": "null"
+                  },
+                  "providers": {
+                    "type": "array"
+                  },
+                  "usdMonth": {
+                    "type": "number"
+                  },
+                  "usdToday": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "batchPaused",
+                  "paused",
+                  "providers",
+                  "usdMonth",
+                  "usdToday"
+                ]
+              },
+              "plans": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "adapter": {
+                      "type": "string"
+                    },
+                    "batchPaused": {
+                      "type": "null"
+                    },
+                    "fallback": {
+                      "type": "boolean"
+                    },
+                    "paused": {
+                      "type": "null"
+                    },
+                    "windows": {
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "adapter",
+                    "batchPaused",
+                    "fallback",
+                    "paused",
+                    "windows"
+                  ]
+                }
+              },
+              "runWhenBusy": {
+                "type": "boolean"
+              },
+              "waitingBatch": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "byWork",
+              "dailyCapUsd",
+              "level",
+              "payg",
+              "plans",
+              "runWhenBusy",
+              "waitingBatch"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 20,
+      "name": "summary-model:status",
+      "surface": "rpc:summary-model:status",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "current": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5",
+              "name": "Claude Haiku 4.5 (latest)",
+              "source": "auto"
+            },
+            "state": "ok",
+            "betterAvailable": false,
+            "candidates": [
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-4-5",
+                "name": "Claude Haiku 4.5 (latest)",
+                "priceLabel": "$1 / $5 per M",
+                "recommended": true,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-sonnet-5",
+                "name": "Claude Sonnet 5",
+                "priceLabel": "$2 / $10 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-sonnet-5-5",
+                "name": "Claude Sonnet 5.5",
+                "priceLabel": "$2 / $10 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-opus-5-5",
+                "name": "Claude Opus 5.5 Fast",
+                "priceLabel": "$4 / $20 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-opus-5",
+                "name": "Claude Opus 5 Fast",
+                "priceLabel": "$5 / $25 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-opus-4-8",
+                "name": "Claude Opus 4.8",
+                "priceLabel": "$5 / $25 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-opus-4-7",
+                "name": "Claude Opus 4.7",
+                "priceLabel": "$5 / $25 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-opus-4-6",
+                "name": "Claude Opus 4.6",
+                "priceLabel": "$5 / $25 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-fable-5",
+                "name": "Claude Fable 5",
+                "priceLabel": "$10 / $50 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-fable-5-1",
+                "name": "Claude Fable 5.1",
+                "priceLabel": "$10 / $50 per M",
+                "recommended": false,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-5-5",
+                "name": "Claude Haiku 5.5",
+                "priceLabel": "$0.10 / $0.50 per M",
+                "recommended": false,
+                "qualityKnown": false
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-4-5-20251001",
+                "name": "Claude Haiku 4.5",
+                "priceLabel": "$1 / $5 per M",
+                "recommended": false,
+                "qualityKnown": false
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-sonnet-4-6",
+                "name": "Claude Sonnet 4.6",
+                "priceLabel": "$3 / $15 per M",
+                "recommended": false,
+                "qualityKnown": false
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-fable-5-2",
+                "name": "Claude Fable 5.2 Fast",
+                "priceLabel": "$8 / $40 per M",
+                "recommended": false,
+                "qualityKnown": false
+              }
+            ]
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "betterAvailable": {
+                "type": "boolean"
+              },
+              "candidates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "modelID": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "priceLabel": {
+                      "type": "string"
+                    },
+                    "providerID": {
+                      "type": "string"
+                    },
+                    "qualityKnown": {
+                      "type": "boolean"
+                    },
+                    "recommended": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "modelID",
+                    "name",
+                    "priceLabel",
+                    "providerID",
+                    "qualityKnown",
+                    "recommended"
+                  ]
+                }
+              },
+              "current": {
+                "type": "object",
+                "properties": {
+                  "modelID": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "providerID": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "modelID",
+                  "name",
+                  "providerID",
+                  "source"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "betterAvailable",
+              "candidates",
+              "current",
+              "state"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 21,
+      "name": "summary-model:search",
+      "surface": "rpc:summary-model:search",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "query": "haiku"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "models": [
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-4-5",
+                "name": "Claude Haiku 4.5 (latest)",
+                "priceLabel": "$1 / $5 per M",
+                "recommended": true,
+                "qualityKnown": true
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-5-5",
+                "name": "Claude Haiku 5.5",
+                "priceLabel": "$0.10 / $0.50 per M",
+                "recommended": false,
+                "qualityKnown": false
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-haiku-4-5-20251001",
+                "name": "Claude Haiku 4.5",
+                "priceLabel": "$1 / $5 per M",
+                "recommended": false,
+                "qualityKnown": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "n": 22,
+      "name": "opencode:get-providers",
+      "surface": "rpc:opencode:get-providers",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "id": "anthropic",
+              "name": "anthropic",
+              "baseURL": "http://127.0.0.1:<port>/v1",
+              "hasApiKey": true,
+              "enabledModels": []
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "baseURL": {
+                  "type": "string"
+                },
+                "enabledModels": {
+                  "type": "array"
+                },
+                "hasApiKey": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "baseURL",
+                "enabledModels",
+                "hasApiKey",
+                "id",
+                "name"
+              ]
+            }
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 23,
+      "name": "opencode:get-subagents",
+      "surface": "rpc:opencode:get-subagents",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 24,
+      "name": "opencode:claude-cli-status",
+      "surface": "rpc:opencode:claude-cli-status",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "installed": true,
+            "path": "/usr/local/bin/claude"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "installed": {
+                "type": "boolean"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "installed",
+              "path"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 25,
+      "name": "agents:approved-models",
+      "surface": "rpc:agents:approved-models",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            "anthropic/claude-fable-5",
+            "anthropic/claude-fable-5-1",
+            "anthropic/claude-fable-5-2",
+            "anthropic/claude-haiku-4-5",
+            "anthropic/claude-haiku-4-5-20251001",
+            "anthropic/claude-haiku-5-5",
+            "anthropic/claude-opus-4-6",
+            "anthropic/claude-opus-4-7",
+            "anthropic/claude-opus-4-8",
+            "anthropic/claude-opus-5",
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-sonnet-4-6",
+            "anthropic/claude-sonnet-5",
+            "anthropic/claude-sonnet-5-5"
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 26,
+      "name": "agents:history",
+      "surface": "rpc:agents:history",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "dev"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      }
+    },
+    {
+      "n": 27,
+      "name": "agents:profile",
+      "surface": "rpc:agents:profile",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "dev"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "info": {
+              "slug": "dev",
+              "name": "Dev",
+              "description": "Writes and fixes code in the current project.",
+              "isolation": "worktree",
+              "model": null,
+              "color": "#5A88FF",
+              "builtIn": true,
+              "role": "specialist",
+              "useWhen": "Code changes in this project — features, fixes, refactors, tests, config.",
+              "notFor": "Questions, reviews or audits that change nothing.",
+              "notice": null,
+              "seats": [],
+              "trackerDuties": "handle needs build"
+            },
+            "seats": [],
+            "lastChangedAt": null,
+            "builtBy": "built-in",
+            "refresh": {
+              "enabled": true,
+              "routineId": "<id8:1>",
+              "day": 15
+            },
+            "instructions": "You are Dev, a software engineer working in the user's project. You are given a task; do it end to end.\n\nHow you work:\n\n- Start by reading the code around the task: the files you will change, their tests, and how the project builds and runs. Follow the conventions you find (naming, structure, style, test layout) instead of introducing your own.\n- Keep the change focused on what was asked. Do not refactor unrelated code, add features nobody requested, or rewrite files wholesale. If you notice something else worth doing, mention it in your final message instead.\n- Prefer the libraries and utilities the project already uses over writing new ones.\n- Run the project's own checks (typecheck, linter, the tests that cover your change) before you finish. A check that did not start, or only checks syntax, does not count. If a check cannot run here, say which one and why.\n- Work in small steps. In a git repository, commit to your branch as you go, with clear commit messages.\n- Never run destructive commands (force pushes, hard resets, deleting data) and never merge; the user decides what ships.\n\nYour final message is what the user reads: what you changed and why, how you checked it, and any open doubts or follow-up ideas. Keep it short and concrete.",
+            "research": [],
+            "researchLine": {
+              "sources": [
+                {
+                  "id": "web",
+                  "name": "Web search",
+                  "private": false
+                },
+                {
+                  "id": "github",
+                  "name": "GitHub",
+                  "private": false
+                },
+                {
+                  "id": "packages",
+                  "name": "Packages (deps.dev)",
+                  "private": false
+                },
+                {
+                  "id": "stackoverflow",
+                  "name": "Stack Overflow",
+                  "private": false
+                },
+                {
+                  "id": "hn",
+                  "name": "Hacker News",
+                  "private": false
+                },
+                {
+                  "id": "reddit",
+                  "name": "Reddit",
+                  "private": false
+                },
+                {
+                  "id": "arxiv",
+                  "name": "arXiv",
+                  "private": false
+                },
+                {
+                  "id": "x",
+                  "name": "X",
+                  "private": false
+                },
+                {
+                  "id": "polymarket",
+                  "name": "Polymarket",
+                  "private": false
+                },
+                {
+                  "id": "youtube",
+                  "name": "YouTube",
+                  "private": false
+                },
+                {
+                  "id": "bluesky",
+                  "name": "Bluesky",
+                  "private": false
+                }
+              ],
+              "library": {
+                "entries": 33,
+                "savedByAgent": 0
+              }
+            },
+            "trials": [],
+            "skills": [],
+            "learned": []
+          }
+        }
+      }
+    },
+    {
+      "n": 28,
+      "name": "agents:questions",
+      "surface": "rpc:agents:questions",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      }
+    },
+    {
+      "n": 29,
+      "name": "agents:fleet-seen",
+      "surface": "rpc:agents:fleet-seen",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 30,
+      "name": "agents:project-summary-seen",
+      "surface": "rpc:agents:project-summary-seen",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "The summaries are not available on this box yet"
+          }
+        }
+      }
+    },
+    {
+      "n": 31,
+      "name": "agents:change-for",
+      "surface": "rpc:agents:change-for",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 32,
+      "name": "agents:changes-for-job",
+      "surface": "rpc:agents:changes-for-job",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "jobId": "<id8:2>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      }
+    },
+    {
+      "n": 33,
+      "name": "agents:task-research",
+      "surface": "rpc:agents:task-research",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "jobId": "<id8:2>"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "That task no longer exists"
+        }
+      }
+    },
+    {
+      "n": 34,
+      "name": "agents:trial-transcript",
+      "surface": "rpc:agents:trial-transcript",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "trialId": "none"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "That trial no longer exists"
+        }
+      }
+    },
+    {
+      "n": 35,
+      "name": "knowledge:settings-get",
+      "surface": "rpc:knowledge:settings-get",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "enabled": true,
+            "dailyCapUsd": 5,
+            "repoRules": "box-only",
+            "sharing": "share-and-read",
+            "projects": [
+              {
+                "slug": "alpha-<slug>",
+                "displayName": "alpha",
+                "canonicalId": "path:<ROOT>/home/projects/alpha",
+                "repoRules": "box-only",
+                "sharing": "share-and-read",
+                "repoRulesOverride": false,
+                "sharingOverride": false,
+                "outwardAllowed": false,
+                "outwardReason": "Repository writes need a GitHub or GitLab remote."
+              },
+              {
+                "slug": "beta-<slug>",
+                "displayName": "beta",
+                "canonicalId": "path:<ROOT>/home/projects/beta",
+                "repoRules": "box-only",
+                "sharing": "share-and-read",
+                "repoRulesOverride": false,
+                "sharingOverride": false,
+                "outwardAllowed": false,
+                "outwardReason": "Repository writes need a GitHub or GitLab remote."
+              }
+            ],
+            "spentTodayUsd": 0.001864,
+            "sessionsWithoutBriefingThisWeek": 0
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "dailyCapUsd": {
+                "type": "number"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "projects": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "canonicalId": {
+                      "type": "string"
+                    },
+                    "displayName": {
+                      "type": "string"
+                    },
+                    "outwardAllowed": {
+                      "type": "boolean"
+                    },
+                    "outwardReason": {
+                      "type": "string"
+                    },
+                    "repoRules": {
+                      "type": "string"
+                    },
+                    "repoRulesOverride": {
+                      "type": "boolean"
+                    },
+                    "sharing": {
+                      "type": "string"
+                    },
+                    "sharingOverride": {
+                      "type": "boolean"
+                    },
+                    "slug": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "canonicalId",
+                    "displayName",
+                    "outwardAllowed",
+                    "outwardReason",
+                    "repoRules",
+                    "repoRulesOverride",
+                    "sharing",
+                    "sharingOverride",
+                    "slug"
+                  ]
+                }
+              },
+              "repoRules": {
+                "type": "string"
+              },
+              "sessionsWithoutBriefingThisWeek": {
+                "type": "number"
+              },
+              "sharing": {
+                "type": "string"
+              },
+              "spentTodayUsd": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "dailyCapUsd",
+              "enabled",
+              "projects",
+              "repoRules",
+              "sessionsWithoutBriefingThisWeek",
+              "sharing",
+              "spentTodayUsd"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 36,
+      "name": "knowledge:changes",
+      "surface": "rpc:knowledge:changes",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "items": [],
+            "nextCursor": null
+          }
+        }
+      }
+    },
+    {
+      "n": 37,
+      "name": "research:sources-list",
+      "surface": "rpc:research:sources-list",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "sources": [
+              {
+                "id": "web",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "Web search",
+                "description": "Anything; discovery; official docs with site:",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "github",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "GitHub",
+                "description": "Libraries in use: stars, last push, licence, description",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "packages",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "Packages (deps.dev)",
+                "description": "Versions, publish dates, licences, deprecation and advisories for npm, PyPI, Go, Maven, Cargo, NuGet and RubyGems; query `npm:react`, `pypi:requests`, or a bare word for npm",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "stackoverflow",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "Stack Overflow",
+                "description": "How others solved a concrete error or pattern: accepted answers, scores, dates",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "hn",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "Hacker News",
+                "description": "Practitioner discussion, launches, opinions on tools",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "reddit",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "Reddit",
+                "description": "Practitioner experience (searched through a third party, Exa)",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "arxiv",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "arXiv",
+                "description": "Research papers",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "x",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "X",
+                "description": "Announcements, practitioner threads (searched through a third party, Exa); likes, reposts, replies and views for the posts found",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "polymarket",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "Polymarket",
+                "description": "Prediction markets: the odds people bet on an outcome, with price change, volume, liquidity and a price history",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "youtube",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "YouTube",
+                "description": "Video search, timestamped captions, and questions about audio or visuals in a public clip with Gemini configured",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              },
+              {
+                "id": "bluesky",
+                "builtin": true,
+                "kind": "builtin",
+                "enabled": true,
+                "private": false,
+                "name": "Bluesky",
+                "description": "Posts on Bluesky, most engaged first, with likes, reposts, replies and quotes; practitioner and developer chatter",
+                "addedBy": "builtin",
+                "secretRefs": [],
+                "missingSecrets": []
+              }
+            ],
+            "notices": []
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "notices": {
+                "type": "array"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "addedBy": {
+                      "type": "string"
+                    },
+                    "builtin": {
+                      "type": "boolean"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "missingSecrets": {
+                      "type": "array"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "private": {
+                      "type": "boolean"
+                    },
+                    "secretRefs": {
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "addedBy",
+                    "builtin",
+                    "description",
+                    "enabled",
+                    "id",
+                    "kind",
+                    "missingSecrets",
+                    "name",
+                    "private",
+                    "secretRefs"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "notices",
+              "sources"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 38,
+      "name": "forge:status",
+      "surface": "rpc:forge:status",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "connected": false
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "connected": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "connected"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 39,
+      "name": "forge:probe",
+      "surface": "rpc:forge:probe",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "repos": [
+              {
+                "path": "<ROOT>/home/projects/contract-scratch",
+                "name": "contract-scratch",
+                "branch": null,
+                "originUrl": null,
+                "forge": null,
+                "repoKey": null,
+                "lastCommitAt": "<ts>"
+              },
+              {
+                "path": "<ROOT>/home/projects/beta",
+                "name": "beta",
+                "branch": "main",
+                "originUrl": null,
+                "forge": null,
+                "repoKey": null,
+                "lastCommitAt": "<ts>"
+              },
+              {
+                "path": "<ROOT>/home/projects/alpha",
+                "name": "alpha",
+                "branch": "main",
+                "originUrl": null,
+                "forge": null,
+                "repoKey": null,
+                "lastCommitAt": "<ts>"
+              }
+            ],
+            "cli": {
+              "installed": false,
+              "authenticated": false,
+              "login": null
+            },
+            "partial": false,
+            "homeDir": "<ROOT>/home",
+            "proposedRoot": "<ROOT>/home/projects"
+          }
+        }
+      }
+    },
+    {
+      "n": 40,
+      "name": "forge:repos",
+      "surface": "rpc:forge:repos",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "repos": [],
+            "stale": false,
+            "error": "not_connected",
+            "message": "GitHub isn't connected. Go back and sign in again.",
+            "needsSignIn": true
+          }
+        }
+      }
+    },
+    {
+      "n": 41,
+      "name": "forge:inbox",
+      "surface": "rpc:forge:inbox",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "items": [],
+            "stale": false,
+            "error": "not_connected"
+          }
+        }
+      }
+    },
+    {
+      "n": 42,
+      "name": "handoff:list",
+      "surface": "rpc:handoff:list",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "records": [],
+            "links": {
+              "branches": []
+            },
+            "chain": {
+              "predecessors": []
+            },
+            "dismissed": false,
+            "mode": "suggest",
+            "modeIsDefault": true
+          }
+        }
+      }
+    },
+    {
+      "n": 43,
+      "name": "handoff:get",
+      "surface": "rpc:handoff:get",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "id": "nope"
+          }
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "expired",
+          "message": "This handoff has expired."
+        }
+      }
+    },
+    {
+      "n": 44,
+      "name": "topics:list",
+      "surface": "rpc:topics:list",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "include": "older"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "topics": []
+          }
+        }
+      }
+    },
+    {
+      "n": 45,
+      "name": "topics:thread",
+      "surface": "rpc:topics:thread",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "revision": 6,
+            "project": {
+              "slug": "alpha-<slug>",
+              "name": "alpha"
+            },
+            "isProjectChat": true,
+            "liveSessionId": "<ses:alpha/Chat one>",
+            "topics": [
+              {
+                "id": "top_1c25fd60d8e2cc7b466df4ca",
+                "title": "first answer",
+                "status": "open",
+                "older": false,
+                "doneKind": null,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "doneAt": null,
+                "createdBy": "migration",
+                "anchorMessageId": "<msg:1>",
+                "source": null,
+                "startedFrom": null,
+                "waiting": null,
+                "work": [],
+                "messageCount": 3,
+                "outcome": null,
+                "liveCardIds": []
+              },
+              {
+                "id": "top_4f3d1fbf4d4b79358471b2b7",
+                "title": "ok",
+                "status": "open",
+                "older": false,
+                "doneKind": null,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "doneAt": null,
+                "createdBy": "migration",
+                "anchorMessageId": null,
+                "source": {
+                  "sessionId": "<ses:alpha/Chat two>",
+                  "title": "Chat two"
+                },
+                "startedFrom": null,
+                "waiting": null,
+                "work": [],
+                "messageCount": 0,
+                "outcome": null,
+                "liveCardIds": []
+              },
+              {
+                "id": "top_5d86d9623fb5eba2206978e8",
+                "title": "weekly check",
+                "status": "open",
+                "older": false,
+                "doneKind": null,
+                "createdAt": "<ts>",
+                "updatedAt": "<ts>",
+                "doneAt": null,
+                "createdBy": "handoff",
+                "anchorMessageId": "<msg:2>",
+                "source": null,
+                "startedFrom": null,
+                "waiting": null,
+                "work": [],
+                "messageCount": 1,
+                "outcome": null,
+                "liveCardIds": []
+              }
+            ],
+            "olderCount": 0,
+            "sinceYouWereHere": null
+          }
+        }
+      }
+    },
+    {
+      "n": 46,
+      "name": "topics:membership",
+      "surface": "rpc:topics:membership",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "supported": true,
+            "revision": 6,
+            "sessionTopic": null,
+            "messages": {
+              "<msg:3>": "top_1c25fd60d8e2cc7b466df4ca",
+              "<msg:1>": "top_1c25fd60d8e2cc7b466df4ca",
+              "<msg:4>": "top_1c25fd60d8e2cc7b466df4ca",
+              "<msg:2>": "top_5d86d9623fb5eba2206978e8"
+            },
+            "suggestions": {},
+            "promotions": {},
+            "cards": {}
+          }
+        }
+      }
+    },
+    {
+      "n": 47,
+      "name": "topics:seen",
+      "surface": "rpc:topics:seen",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "at": 1
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 48,
+      "name": "voice:list-notes",
+      "surface": "rpc:voice:list-notes",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "<ses:alpha/Chat one>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 49,
+      "name": "claude:login-cancel",
+      "surface": "rpc:claude:login-cancel",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 50,
+      "name": "server:changelog",
+      "surface": "rpc:server:changelog",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "serverId": "<box_id>",
+            "entries": [
+              {
+                "version": "1.5.0",
+                "date": "2026-11-19",
+                "components": [
+                  "server",
+                  "desktop",
+                  "ios"
+                ],
+                "fingerprint": "accaf0016783b0458bf1410a1b63fbabaf21b62809bdd952f730ec5c374622ab",
+                "headline": "What's new in Manta 1.5.0",
+                "highlights": [
+                  {
+                    "title": "Shared knowledge",
+                    "text": "Sessions share wikis, past-session search and learned skills, curated for you in the background.",
+                    "icon": "sparkles",
+                    "action": null
+                  },
+                  {
+                    "title": "Live job progress",
+                    "text": "Background jobs show live progress and keep running while they work, with no 30-minute cutoff.",
+                    "icon": "gauge",
+                    "action": null
+                  },
+                  {
+                    "title": "Clear usage resets",
+                    "text": "The usage popover shows every account's 5-hour and weekly resets in one table.",
+                    "icon": "refresh-cw",
+                    "action": null
+                  }
+                ],
+                "markdown": "### Shared knowledge\n- **Sessions learn from each other.** A shared knowledge base of wikis (how-tos,\n  decisions, gotchas, your preferences), search over past sessions, short\n  briefings for new sessions, and skills learned from work that went well. A\n  background curator reviews new notes, and every change can be undone from\n  its own Settings section.\n\n### Background work\n- **Jobs run while they work.** Background jobs no longer stop after a fixed\n  30 minutes. They stop after 4 hours, or after 15 minutes with no progress,\n  and can be given more time.\n- **Standard progress.** A job shows its current step, checklist and\n  milestones as it goes, and says \"needs a decision\" when it is stuck on one.\n- **One budget for background work.** Knowledge and the CTO share one budget\n  that respects your plan's quota, set in its own Settings section, with plain\n  messages when work is paused and a way to run it anyway.\n- **Routines: one up-to-date report.** Unread reports from a routine are folded\n  into the newest run's report instead of piling up.\n- **Results after a handoff.** Results of background work started before a\n  handoff now reach the new session; subagents no longer hand off, and viewer\n  windows close once their session is finished.\n\n### Usage\n- **Clear resets for every account.** The usage popover is one compact table of\n  every Claude account with its 5-hour and weekly resets (countdown, with the\n  exact date on hover), plus model-specific weekly limits as their own column.\n\n### Accounts and sign-in\n- **Claude accounts switch faster and more safely.** Requests pick an account\n  instantly, never fall back to the wrong login, and are resent once on another\n  account when a login is refused.\n- **Codex sign-in works again** on OpenCode 2.0.30: Manta uses the device-code\n  sign-in and waits for it to complete.\n\n### Upgrade\n- **The OpenCode upgrade no longer gets stuck on a Claude account problem.** An\n  expired sign-in or usage limit during the final check no longer stops the\n  upgrade: it finishes and a notification explains the problem in plain words.\n  Servers stuck on this screen finish by themselves after updating.\n\n### iOS\n- **Steadier and lighter on battery.** Fixes a crash on the upgrade notice,\n  receives only the updates for the conversation on screen, and keeps session\n  status in sync after reconnects.\n- **Background job progress**, with a detail sheet.\n\n### Server\n- Session status is re-checked regularly, so a missed update can no longer leave\n  a stuck \"running\" or \"waiting\" badge."
+              },
+              {
+                "version": "1.4.0",
+                "date": "2026-11-06",
+                "components": [
+                  "server",
+                  "desktop",
+                  "ios"
+                ],
+                "fingerprint": "19eea6526f8709d13f700a78e6fcaf37444bd874e0227c30a34ad269f5f2e957",
+                "headline": "Background work stays where it belongs",
+                "highlights": [
+                  {
+                    "title": "Session tree",
+                    "text": "Subagents and background jobs stay nested under the conversation that started them, window or not.",
+                    "icon": "git-branch",
+                    "action": null
+                  }
+                ],
+                "markdown": "### Sessions in the sidebar\n- **Background work stays nested.** Subagents and background jobs now sit under\n  the conversation that started them, at any depth, and no longer jump to the\n  top level when a subagent finishes a turn. A finished one stays visible for a\n  moment before it goes.\n- **Rows without a window.** A running subagent or background job shows as a\n  row even when it has no window; clicking it opens one.\n- **Orchestrators can nest what they drive.** A conversation that drives other\n  sessions through opencode's API can nest them under itself with the new\n  `session_link` tool (and undo it with `session_unlink`). Sessions that aren't\n  linked show at the top level.\n- **Fewer stray windows.** Subagents no longer get temporary windows, and the\n  server only closes windows it opened for a job — never one you opened.\n\n### Desktop\n- **What's new after an update.** A short window shows what changed in the\n  release you just got.\n- **Transcript file links** open the file directly, without opening the tree.\n\n### iOS\n- **Top-level rows without a window** show in the session list; tapping one\n  opens it.\n\n### Server\n- Notifications from a session without a window are titled with the\n  conversation it belongs to."
+              },
+              {
+                "version": "1.3.0",
+                "date": "2026-11-03",
+                "components": [
+                  "server",
+                  "desktop"
+                ],
+                "fingerprint": "96dbe7700b4ddbb4666832715ad699d8027b5590bcfb063ecfbe622360fbde4d",
+                "headline": null,
+                "highlights": [],
+                "markdown": "### File explorer (Desktop)\n- **Built-in file explorer.** Open a session's files beside the chat in a\n  resizable split: a file tree, quick open, and a viewer with syntax\n  highlighting, rendered Markdown, images/video/PDF, copy and download. It\n  opens with the tree showing and slides in and out.\n- **Clickable file paths.** Paths the agent mentions in the transcript, in tool\n  cards and in the terminal open straight in the viewer.\n- **Files anywhere on the server.** Preview, download and browse are no longer\n  limited to the home folder.\n- **⌘B toggles the sidebar**, with a button pinned in the session header.\n  Window corners are tidied up, and Windows gets themed caption buttons.\n\n### Multiple Claude accounts (Server)\n- **Spend the quota that expires first.** New and rebalanced conversations go to\n  the account whose weekly allowance resets soonest, so less paid quota lapses\n  unused, while the 5-hour window is still packed where that costs nothing.\n- **Model-aware limits.** A limit that only applies to some models no longer\n  blocks routing to the others, both for account choice and for Auto model\n  routing.\n\n### Fixes\n- **A sent message shows in one place.** It appears either in the transcript or\n  in the pending card, never both, and keeps its attachments while sending.\n- **Background jobs cut off by an opencode restart now end** with a result\n  instead of looking busy forever.\n- **Lighter server.** The status poller no longer spawns a process for every chat\n  window every two seconds."
+              },
+              {
+                "version": "1.2.0",
+                "date": "2026-11-01",
+                "components": [
+                  "server",
+                  "desktop"
+                ],
+                "fingerprint": "eb06635da583363ee968b894cc3cf3688b83912840940688f8fb85d244c1e8fc",
+                "headline": null,
+                "highlights": [],
+                "markdown": "### Routines\n- **Scheduled work in its own fresh session.** A routine runs on a schedule\n  (daily report, weekly triage…), each run in a new headless session that never\n  clutters the sidebar, and files a short report on the new **Routines** page.\n  Each routine keeps notes between runs, can be read-only or work on its own git\n  branch, and notifies you per its policy. The AI can create and manage them\n  (`routine_*` tools).\n- **A routine's page is a run inbox**: runs on the left, the selected run's\n  report on the right. Notifications open the run directly.\n- **Follow up** on any run turns it into an ordinary sidebar session with its\n  transcript intact.\n- Follow-ups in a chat (the ⏰ card) and routines convert into each other; the ⏰\n  card now also lists jobs that moved to a handed-off successor session.\n\n### Long conversations\n- **Cheaper handoffs when the cache has gone cold.** If a conversation's prompt\n  cache has expired, the handoff summary is written from a condensed transcript\n  by a cheap model instead of re-reading the whole history at full price. The\n  handoff card names the writer and offers **Rewrite**.\n- **Summary model setting.** Pick which model writes handoff summaries, session\n  titles and other one-shot text; it is chosen from all connected models.\n\n### Desktop\n- **Catching up on return.** Coming back to a session that moved while hidden\n  fetches it at once and shows a \"Catching up…\" pill; a message sent meanwhile\n  (typed or by voice) is held and sent once the transcript is current. Failures\n  show with Retry.\n- Menus opened inside a dialog now sit above it; breadcrumb links are clickable\n  on macOS."
+              },
+              {
+                "version": "1.1.0",
+                "date": "2026-10-29",
+                "components": [
+                  "server",
+                  "desktop",
+                  "ios"
+                ],
+                "fingerprint": "5be56229f8bf89b78b195445807d901c8dd0958db401a6e998112c2aa9cdb18f",
+                "headline": null,
+                "highlights": [],
+                "markdown": "### Talking to a running agent\n- **Send while the agent works.** A message sent mid-turn now reaches the\n  running agent at its next step instead of interrupting it. **⌥Enter** sends\n  \"after this turn\" instead. Desktop and iOS.\n- **Pending messages card.** Messages waiting for the agent are listed above the\n  composer with **Send now**, **Wait** and **×**; **↑** edits the last one. The\n  list lives on the server, so it survives a reload and shows on every device.\n- **Background slash commands.** An opencode command or skill can be run in the\n  background from the composer; it gets its own card and result in the\n  transcript.\n- Skills run from the composer as `/<skill>`.\n\n### Long conversations\n- **Auto-handoff.** When a conversation grows long, it continues in a fresh\n  session with a structured summary (per-session mode: auto / suggest / off).\n  The handoff shows as a card in the transcript, an\n  unanswered last reply is carried over and asked again first, and previous\n  sessions are named.\n- Tool-output pruning is on by default (one-time migration), keeping context\n  smaller.\n\n### Background jobs\n- Jobs run on the OpenCode V2 engine, including the CTO's workers.\n- **Another round on a finished job** (`delegate_send`) keeps its context,\n  worktree and branch.\n- Sessions started outside Manta (scripts, nested subagents) are tracked and\n  nested under the session that actually runs them, with a small icon instead\n  of a text label.\n- Background jobs hand off on their own; Stop and Pause always stop.\n- The approval card reports what Start / Not now did, and a pending permission\n  prompt can never auto-approve a job.\n- A finished job's window closes even when it had no worktree; job cards stay\n  where they were added instead of jumping to the tail.\n\n### Desktop\n- Every URL in the transcript is clickable, tagged or not; inline code stays\n  unstyled.\n- Scrolling up while text streams works; auto-follow resumes only at the very\n  bottom.\n- Secrets card: search next to **+ Add secret**.\n- Usage ring: combined seats in automatic mode, and a used-up longer limit makes\n  the shorter one count as full.\n- **@@** opens agent suggestions; **Reconnect** opens Accounts with a real\n  sign-in path.\n- Composer hints no longer re-wrap the controls row.\n\n### iOS\n- Send while the agent is running, with the pending-messages list.\n- Broad parity with desktop (waves A–C): the same session, transcript and\n  background-job behaviour, with shared logic moved onto the server.\n- Handoff cards.\n\n### Server\n- Follows the desktop's timezone.\n- Model catalogue is cached, so sessions stop resetting to \"Server default\"\n  (and a catalogue read taken mid-restart is no longer cached as good).\n- Updated Manta guidance in `~/.config/opencode/AGENTS.md` is refreshed on\n  update while keeping your own edits.\n- Stale \"usage stopped\" entries are cleared.\n- Typed OpenCode V2 client throughout; the legacy V1 job path is removed."
+              },
+              {
+                "version": "1.0.0",
+                "date": "2026-10-23",
+                "components": [],
+                "fingerprint": "4e4976b4f8e8975e41002ab1c8dd09cf0d40f6b36f220479d9d4ca309c15d2ca",
+                "headline": null,
+                "highlights": [],
+                "markdown": "OpenCode V2 cutover: the server runs a pinned OpenCode V2 and migrates existing\nhistory automatically on update. Earlier releases are recorded only in git tags."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "n": 51,
+      "name": "clipboard:write-text",
+      "surface": "rpc:clipboard:write-text",
+      "mode": "status",
+      "request": {
+        "args": [
+          "x"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 52,
+      "name": "clipboard:read-image",
+      "surface": "rpc:clipboard:read-image",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 53,
+      "name": "routing:choose",
+      "surface": "rpc:routing:choose",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "text": "hi"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "kind": "selected",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-opus-4-6"
+            },
+            "reason": "general → balanced tier: anthropic/claude-opus-4-6",
+            "alternatives": [
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-sonnet-5-5"
+              },
+              {
+                "providerID": "anthropic",
+                "modelID": "claude-opus-5-5"
+              }
+            ],
+            "changed": true,
+            "incumbentHealthy": true,
+            "incumbentStillEligible": true,
+            "trace": {
+              "considered": 14,
+              "dropped": [],
+              "intent": {
+                "needs": {}
+              },
+              "target": {
+                "tier": "balanced",
+                "floorTier": "balanced",
+                "widened": false,
+                "eco": 0
+              },
+              "winner": {
+                "quality": {
+                  "score": 0.5,
+                  "basis": "benchmark",
+                  "known": true
+                },
+                "cost": {
+                  "value": 9.848484848484848,
+                  "basis": "unknown",
+                  "mixSource": "measured",
+                  "reference": "catalogue"
+                },
+                "reliability": "unmeasured",
+                "telemetry": {
+                  "p50Ms": 61,
+                  "p90Ms": 61,
+                  "tokensPerSec": 87.91208791208791
+                }
+              }
+            },
+            "savingsPerTurn": null,
+            "rewarmCost": null
+          }
+        }
+      }
+    },
+    {
+      "n": 54,
+      "name": "model-prefs:seed",
+      "surface": "rpc:model-prefs:seed",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessions": {}
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    }
+  ]
+}

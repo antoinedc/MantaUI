@@ -1,0 +1,84 @@
+{
+  "id": "chat-question-reject",
+  "area": "chat",
+  "title": "reject a question instead of answering it",
+  "surfaces": [
+    "rpc:opencode:question-reject"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "opencode:prompt (asks a question again)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat two>",
+            "text": "Use the question tool to ask which fruit",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:alpha/Chat two>"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "reject the question",
+      "surface": "rpc:opencode:question-reject",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "requestId": "<frm:1>",
+            "sessionId": "<ses:alpha/Chat two>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "no question open after the rejection",
+      "surface": "rpc:opencode:questions",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "<ses:alpha/Chat two>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    }
+  ]
+}

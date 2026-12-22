@@ -1,0 +1,41 @@
+// notcovered.mjs — WHY a surface has no case. inventory.mjs asks this for every surface without one; "UNEXPLAINED" fails the suite
+// (so does the inventory test), which means a channel, route or event added to an app later needs either a case or a rule here.
+// A rule is a reason a person can check, never "later": what would have to exist for a case to be possible.
+
+const is = (...ids) => (s) => ids.includes(s.id);
+const starts = (p) => (s) => s.id.startsWith(p);
+
+const RULES = [
+  // ---- /rpc channels that reach outside the sandbox ------------------------------------------------------------------------
+  [is("rpc:forge:clone-start", "rpc:forge:device-start", "rpc:forge:device-poll"), "reaches github.com (the device sign-in and git clone): a real network call to a third party, which the suite never makes"],
+  [is("rpc:opencode:restart"), "restarts the chat backend (opencode) the whole suite is talking to; the cases after it would lose their sessions"],
+  [is("rpc:server:update-apply"), "runs the box's self-update script, which replaces the server being tested"],
+  [(s) => s.id === "rpc:voice:transcribe" || s.id.includes("/api/voice"), "needs a paid speech-to-text provider (Groq); no scripted stand-in exists for it"],
+
+  // ---- /events frames the box publishes only inside a flow the suite cannot start ------------------------------------------------
+  [is("event:accounts.moved", "event:accounts.updated"), "published when a subscription seat is added or moved; the sandbox has no signed-in provider seat (signing in needs the provider's own site)"],
+  [is("event:agentChange"), "published by the agent-change flow (agent_change / agent_propose), which runs a trial on a real model"],
+  [is("event:taskQuestion", "event:stream/transcriptStale"), "published only for a question a background task holds / a transcript the box rewrote under a reader (a revert); neither can be started from the scripted model"],
+  [is("event:stream/commandExecuted"), "GAP: published when the box's command correlator matches opencode's own command event to the user message; the sandbox ran the command (its reply is asserted in chat-command) but the correlation frame was not produced with the scripted model — to investigate before U7 reimplements the correlator"],
+  [is("event:usage-stopped.updated"), "published when a conversation is stopped by a provider usage limit, which the scripted model cannot raise"],
+  [is("event:agentFile"), "DEFECT (see the report): published when a file reaches the outbox, but send_file is refused on this build (the tool part carries an extra `filePath` next to `path`, so the delivery check says \"Couldn't verify this file/page call\"), so no file can be sent; the refusal itself is recorded in pages-widgets-outbox"],
+  [is("event:desktopNotify"), "published only while a desktop app is connected and present (desktop-presence), which the sandbox has not"],
+  [is("event:stream/subagent.child"), "GAP: mirrors a sub-agent's own streamed messages to the parent; the scripted sub-agent answers in one step and the sandbox box published stream/subagent and stream/childSession only (chat-subagent records those)"],
+  [is("event:usage.alert"), "published when a provider's real usage crosses 90 % / the limit; the sandbox has no provider usage numbers"],
+  [is("event:handoff"), "published while an auto-handoff runs, which needs the cold-cache summary run of a real model"],
+  [is("event:screenshot"), "the desktop app's own OS screenshot hook relays it through its main process; manta-server never emits it"],
+  [is("event:serverUpdateAvailable", "event:serverUpdateProgress"), "published only by the update poller and the self-update, which need a newer release to exist"],
+  [is("event:upgrade"), "published only while the box migrates its chat engine (the K3 upgrade), which needs a prior-generation install"],
+  [is("event:usage.updated", "event:usage-stopped.needs-attention", "event:provider-health.needs-attention"), "published by the usage / provider-health pollers from the providers' own usage endpoints, which need a connected subscription"],
+  [is("event:topics.updated"), "published when topic sorting changes a chat's topics, which is a summary-model run"],
+  [is("event:stream/autoRename"), "published after the box names a chat with a summary-model run (not scripted by the mock)"],
+  [is("event:stream/optimizer.compacted"), "published by the cache optimizer's background compaction (cold cache plus a background-budget grant)"],
+  [is("event:stream/planMode"), "published when the plan agent enters or leaves plan mode (needs the plan agent's own flow)"],
+  [is("event:stream/retry", "event:stream/sessionError"), "need a provider error or a rate limit; the scripted model cannot be made to fail on demand"],
+  [is("event:stream/truncation"), "published for a transcript longer than the box's view window (hundreds of messages)"],
+];
+
+export const notCoveredReason = (surface) => {
+  for (const [test, why] of RULES) if (test(surface)) return why;
+  return null;
+};

@@ -1,0 +1,3279 @@
+{
+  "id": "chat-send-stream",
+  "area": "chat",
+  "title": "send a prompt; the live stream carries the turn (running → text → turnComplete); the transcript has the reply",
+  "surfaces": [
+    "rpc:opencode:prompt",
+    "event:ws /events",
+    "event:runningSet",
+    "event:stream",
+    "event:stream/running",
+    "event:stream/flush",
+    "event:stream/turnComplete",
+    "event:stream/windowStatus",
+    "event:stream/context",
+    "event:stream/cache",
+    "event:stream/toolRuns",
+    "event:stream/inbox",
+    "event:stream/messageChanged",
+    "event:status",
+    "event:opencode",
+    "rpc:sessions:window-status",
+    "rpc:sync:snapshot"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "opencode:prompt",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "text": "Reply with exactly: pong from the contract",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:alpha/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "the /events stream of one text turn",
+      "surface": "event:ws /events",
+      "mode": "events",
+      "surfaces": [
+        "event:ws /events",
+        "event:runningSet",
+        "event:stream",
+        "event:stream/running",
+        "event:stream/flush",
+        "event:stream/turnComplete",
+        "event:stream/windowStatus",
+        "event:stream/context",
+        "event:stream/cache",
+        "event:stream/toolRuns",
+        "event:stream/inbox",
+        "event:stream/messageChanged",
+        "event:status",
+        "event:opencode"
+      ],
+      "request": {
+        "observe": "the /events stream of one text turn"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [
+            "runningSet",
+            "stream/running",
+            "stream/flush",
+            "stream/turnComplete"
+          ],
+          "present": [
+            "opencode",
+            "runningSet",
+            "status",
+            "stream/cache",
+            "stream/context",
+            "stream/flush",
+            "stream/inbox",
+            "stream/messageChanged",
+            "stream/running",
+            "stream/stepEnded",
+            "stream/toolRuns",
+            "stream/turnComplete",
+            "stream/windowStatus"
+          ],
+          "opencode": [
+            "session.created",
+            "session.deleted",
+            "session.execution.started",
+            "session.execution.succeeded",
+            "session.inbox.delivered",
+            "session.inbox.enqueued",
+            "session.step.ended",
+            "session.step.started",
+            "session.step.streamed",
+            "session.text.delta",
+            "session.text.ended",
+            "session.text.started",
+            "session.usage.updated"
+          ],
+          "shapes": {
+            "runningSet": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "epoch": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "sessions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "sessionId": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          },
+                          "since": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "type": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sessionId",
+                          "since",
+                          "type"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "epoch",
+                    "sessions"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "stream/cache": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "idleMs": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "isStale": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "lastCompleted": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "staleAt": {
+                      "type": [
+                        "null"
+                      ]
+                    },
+                    "staleTokens": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "ttlMs": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "idleMs",
+                    "isStale",
+                    "lastCompleted",
+                    "staleAt",
+                    "staleTokens",
+                    "ttlMs"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/context": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "basis": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "cacheRead": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "cacheWrite": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "freshInput": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "hasLimit": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "limit": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "modelID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "providerID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "modelID",
+                        "providerID"
+                      ]
+                    },
+                    "pct": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "segments": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          },
+                          "pct": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "pct"
+                        ]
+                      }
+                    },
+                    "totalInput": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "basis",
+                    "cacheRead",
+                    "cacheWrite",
+                    "freshInput",
+                    "hasLimit",
+                    "limit",
+                    "model",
+                    "pct",
+                    "segments",
+                    "totalInput"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/windowStatus": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "attention": {
+                      "type": [
+                        "null"
+                      ]
+                    },
+                    "attentionBelow": {
+                      "type": [
+                        "null"
+                      ]
+                    },
+                    "busy": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "running": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "startedAt": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "stopped": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "subagents": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "attention",
+                    "attentionBelow",
+                    "busy",
+                    "running",
+                    "startedAt",
+                    "stopped",
+                    "subagents"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "status": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "stream/inbox": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "epoch": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "attachmentCount": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "createdAt": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "delivery": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          },
+                          "id": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          },
+                          "text": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "attachmentCount",
+                          "createdAt",
+                          "delivery",
+                          "id",
+                          "text"
+                        ]
+                      }
+                    },
+                    "rev": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "epoch",
+                    "items",
+                    "rev"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "opencode/session.inbox.enqueued": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "inboxID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "item": {
+                          "type": "object",
+                          "properties": {
+                            "delivery": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "payload": {
+                              "type": "object",
+                              "properties": {
+                                "text": {
+                                  "type": [
+                                    "null",
+                                    "string"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "text"
+                              ]
+                            },
+                            "type": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "delivery",
+                            "payload",
+                            "type"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "inboxID",
+                        "item",
+                        "sessionID"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "stream/running": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "running": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "since": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "running",
+                    "since",
+                    "type"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "opencode/session.execution.started": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "sessionID"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "stream/toolRuns": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "closed": {
+                      "type": "array"
+                    },
+                    "epoch": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "full": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "gen": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "layout": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          },
+                          "messageID": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          },
+                          "partID": {
+                            "type": [
+                              "null",
+                              "string"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "messageID",
+                          "partID"
+                        ]
+                      }
+                    },
+                    "parts": {
+                      "type": "array"
+                    },
+                    "runs": {
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "closed",
+                    "epoch",
+                    "full",
+                    "gen",
+                    "layout",
+                    "parts",
+                    "runs"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "stream/messageChanged": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "messageID": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "messageID"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "opencode/session.inbox.delivered": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "inboxID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "inboxID",
+                        "sessionID"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "opencode/session.created": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "location": {
+                          "type": "object",
+                          "properties": {
+                            "directory": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "directory"
+                          ]
+                        },
+                        "metadata": {
+                          "type": "object",
+                          "properties": {
+                            "manta": {
+                              "type": "object",
+                              "properties": {
+                                "internal": {
+                                  "type": [
+                                    "null",
+                                    "boolean"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "internal"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "manta"
+                          ]
+                        },
+                        "model": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "providerID": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "providerID"
+                          ]
+                        },
+                        "permissions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "action": {
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
+                              },
+                              "effect": {
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
+                              },
+                              "resource": {
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "action",
+                              "effect",
+                              "resource"
+                            ]
+                          }
+                        },
+                        "projectID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "slug": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "subpath": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "title": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "location",
+                        "metadata",
+                        "model",
+                        "permissions",
+                        "projectID",
+                        "sessionID",
+                        "slug",
+                        "subpath",
+                        "title",
+                        "version"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "opencode/session.deleted": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "sessionID"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "opencode/session.step.started": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "agent": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "assistantMessageID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "model": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "providerID": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "variant": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "providerID",
+                            "variant"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "snapshot": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "started": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "agent",
+                        "assistantMessageID",
+                        "model",
+                        "sessionID",
+                        "snapshot",
+                        "started"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "opencode/session.text.started": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "assistantMessageID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "ordinal": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "assistantMessageID",
+                        "ordinal",
+                        "sessionID"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "stream/flush": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "messageID": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "partID": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "text": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "messageID",
+                    "partID",
+                    "text"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "opencode/session.text.delta": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "assistantMessageID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "delta": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "ordinal": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "assistantMessageID",
+                        "delta",
+                        "ordinal",
+                        "sessionID"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "opencode/session.text.ended": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "assistantMessageID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "ordinal": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "text": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "assistantMessageID",
+                        "ordinal",
+                        "sessionID",
+                        "text"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "opencode/session.step.streamed": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "assistantMessageID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "assistantMessageID",
+                        "sessionID"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "stream/stepEnded": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "cost": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "finish": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "messageID": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "tokens": {
+                      "type": "object",
+                      "properties": {
+                        "cache": {
+                          "type": "object",
+                          "properties": {
+                            "read": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "write": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "read",
+                            "write"
+                          ]
+                        },
+                        "input": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "output": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "reasoning": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "cache",
+                        "input",
+                        "output",
+                        "reasoning"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "cost",
+                    "finish",
+                    "messageID",
+                    "tokens"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "opencode/session.step.ended": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "assistantMessageID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "cost": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "files": {
+                          "type": "array"
+                        },
+                        "finish": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "rawFinish": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "snapshot": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "tokens": {
+                          "type": "object",
+                          "properties": {
+                            "cache": {
+                              "type": "object",
+                              "properties": {
+                                "read": {
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
+                                },
+                                "write": {
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "read",
+                                "write"
+                              ]
+                            },
+                            "input": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "output": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "reasoning": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "cache",
+                            "input",
+                            "output",
+                            "reasoning"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "assistantMessageID",
+                        "cost",
+                        "files",
+                        "finish",
+                        "rawFinish",
+                        "sessionID",
+                        "snapshot",
+                        "tokens"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "location": {
+                      "type": "object",
+                      "properties": {
+                        "directory": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "directory"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "location",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "opencode/session.usage.updated": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "cost": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "tokens": {
+                          "type": "object",
+                          "properties": {
+                            "cache": {
+                              "type": "object",
+                              "properties": {
+                                "read": {
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
+                                },
+                                "write": {
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "read",
+                                "write"
+                              ]
+                            },
+                            "input": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "output": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "reasoning": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "cache",
+                            "input",
+                            "output",
+                            "reasoning"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "cost",
+                        "sessionID",
+                        "tokens"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "id",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "stream/turnComplete": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "complete": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "running": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "since": {
+                      "type": [
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "complete",
+                    "running",
+                    "since"
+                  ]
+                },
+                "sessionId": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "sub": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload",
+                "sessionId",
+                "sub"
+              ]
+            },
+            "opencode/session.execution.succeeded": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "created": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "sessionID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "sessionID"
+                      ]
+                    },
+                    "durable": {
+                      "type": "object",
+                      "properties": {
+                        "aggregateID": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "seq": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "aggregateID",
+                        "seq",
+                        "version"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "type": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "created",
+                    "data",
+                    "durable",
+                    "id",
+                    "type"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "window status after the turn",
+      "surface": "rpc:sessions:window-status",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "<ses:alpha/Chat one>": {
+              "running": false,
+              "busy": false,
+              "startedAt": null,
+              "attention": null,
+              "attentionBelow": null,
+              "subagents": 0,
+              "stopped": false
+            },
+            "<ses:alpha/Chat two>": {
+              "running": true,
+              "busy": true,
+              "startedAt": "<ts>",
+              "attention": "question",
+              "attentionBelow": null,
+              "subagents": 0,
+              "stopped": false
+            },
+            "<ses:beta/Chat one>": {
+              "running": false,
+              "busy": false,
+              "startedAt": null,
+              "attention": null,
+              "attentionBelow": null,
+              "subagents": 0,
+              "stopped": false
+            },
+            "<ses:beta/Jobs>": {
+              "running": false,
+              "busy": false,
+              "startedAt": null,
+              "attention": null,
+              "attentionBelow": null,
+              "subagents": 0,
+              "stopped": false
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "attention": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "attentionBelow": {
+                  "type": "null"
+                },
+                "busy": {
+                  "type": "boolean"
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "startedAt": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "stopped": {
+                  "type": "boolean"
+                },
+                "subagents": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "attention",
+                "attentionBelow",
+                "busy",
+                "running",
+                "startedAt",
+                "stopped",
+                "subagents"
+              ]
+            }
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 3,
+      "name": "sync snapshot",
+      "surface": "rpc:sync:snapshot",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "gen": "cb757a45",
+            "seq": 22,
+            "changed": {
+              "projects": [
+                {
+                  "tmuxSession": "alpha",
+                  "attached": false,
+                  "startPath": "<ROOT>/home/projects/alpha",
+                  "windows": [
+                    {
+                      "index": 0,
+                      "name": "Chat one",
+                      "active": false,
+                      "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                      "opencodeSessionId": "<ses:alpha/Chat one>",
+                      "worktreePath": null,
+                      "owner": "user",
+                      "job": null
+                    },
+                    {
+                      "index": 1,
+                      "name": "Chat two",
+                      "active": true,
+                      "paneCurrentPath": "<ROOT>/home/projects/alpha",
+                      "opencodeSessionId": "<ses:alpha/Chat two>",
+                      "worktreePath": null,
+                      "owner": "user",
+                      "job": null
+                    }
+                  ],
+                  "mantaOwned": true,
+                  "defaultCwd": "<ROOT>/home/projects/alpha",
+                  "tree": [
+                    {
+                      "key": "<ses:alpha/Chat one>",
+                      "sessionId": "<ses:alpha/Chat one>",
+                      "kind": "window",
+                      "windowIndex": 0,
+                      "title": "Chat one",
+                      "job": null,
+                      "outside": false,
+                      "children": [],
+                      "role": "chat",
+                      "live": false,
+                      "createdAt": "<ts>"
+                    },
+                    {
+                      "key": "<ses:alpha/Chat two>",
+                      "sessionId": "<ses:alpha/Chat two>",
+                      "kind": "window",
+                      "windowIndex": 1,
+                      "title": "Chat two",
+                      "job": null,
+                      "outside": false,
+                      "children": [],
+                      "role": "chat",
+                      "live": true,
+                      "createdAt": "<ts>"
+                    }
+                  ],
+                  "conversation": {
+                    "sessionId": "<ses:alpha/Chat two>",
+                    "windowIndex": 1,
+                    "kind": "workspace",
+                    "dot": "waiting"
+                  }
+                },
+                {
+                  "tmuxSession": "beta",
+                  "attached": false,
+                  "startPath": "<ROOT>/home/projects/beta",
+                  "windows": [
+                    {
+                      "index": 0,
+                      "name": "Chat one",
+                      "active": false,
+                      "paneCurrentPath": "<ROOT>/home/projects/beta",
+                      "opencodeSessionId": "<ses:beta/Chat one>",
+                      "worktreePath": null,
+                      "owner": "user",
+                      "job": null
+                    },
+                    {
+                      "index": 1,
+                      "name": "Jobs",
+                      "active": true,
+                      "paneCurrentPath": "<ROOT>/home/projects/beta",
+                      "opencodeSessionId": "<ses:beta/Jobs>",
+                      "worktreePath": null,
+                      "owner": "user",
+                      "job": null
+                    }
+                  ],
+                  "mantaOwned": true,
+                  "defaultCwd": "<ROOT>/home/projects/beta",
+                  "tree": [
+                    {
+                      "key": "<ses:beta/Chat one>",
+                      "sessionId": "<ses:beta/Chat one>",
+                      "kind": "window",
+                      "windowIndex": 0,
+                      "title": "Chat one",
+                      "job": null,
+                      "outside": false,
+                      "children": [],
+                      "role": "chat",
+                      "live": false,
+                      "createdAt": "<ts>"
+                    },
+                    {
+                      "key": "<ses:beta/Jobs>",
+                      "sessionId": "<ses:beta/Jobs>",
+                      "kind": "window",
+                      "windowIndex": 1,
+                      "title": "Jobs",
+                      "job": null,
+                      "outside": false,
+                      "children": [],
+                      "role": "chat",
+                      "live": false,
+                      "createdAt": "<ts>",
+                      "empty": true
+                    }
+                  ],
+                  "conversation": {
+                    "sessionId": "<ses:beta/Chat one>",
+                    "windowIndex": 0,
+                    "kind": "workspace",
+                    "dot": "idle"
+                  }
+                }
+              ],
+              "config": {
+                "projects": [
+                  {
+                    "tmuxSession": "alpha",
+                    "defaultCwd": "<ROOT>/home/projects/alpha"
+                  }
+                ],
+                "chatAutoAllow": false,
+                "handoffMode": "suggest",
+                "handoffModeDefaultMigrated": true,
+                "cacheTtlChoiceMigrated": true,
+                "worktreePerSession": false,
+                "worktreeCleanOnClose": false,
+                "uploadCleanupHours": 24,
+                "voiceNoteTtlHours": 168,
+                "forgeHosts": [],
+                "modelRouting": {
+                  "preset": "balanced"
+                },
+                "backgroundWork": {
+                  "level": "normal",
+                  "dailyCapUsd": 5,
+                  "runWhenBusy": false
+                },
+                "boxTimeZone": null,
+                "summaryModel": {
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5",
+                  "source": "auto",
+                  "pickedAt": "<ts>"
+                }
+              },
+              "stale": false
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "changed": {
+                "type": "object",
+                "properties": {
+                  "config": {
+                    "type": "object",
+                    "properties": {
+                      "backgroundWork": {
+                        "type": "object",
+                        "properties": {
+                          "dailyCapUsd": {
+                            "type": "number"
+                          },
+                          "level": {
+                            "type": "string"
+                          },
+                          "runWhenBusy": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "dailyCapUsd",
+                          "level",
+                          "runWhenBusy"
+                        ]
+                      },
+                      "boxTimeZone": {
+                        "type": "null"
+                      },
+                      "cacheTtlChoiceMigrated": {
+                        "type": "boolean"
+                      },
+                      "chatAutoAllow": {
+                        "type": "boolean"
+                      },
+                      "forgeHosts": {
+                        "type": "array"
+                      },
+                      "handoffMode": {
+                        "type": "string"
+                      },
+                      "handoffModeDefaultMigrated": {
+                        "type": "boolean"
+                      },
+                      "modelRouting": {
+                        "type": "object",
+                        "properties": {
+                          "preset": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "preset"
+                        ]
+                      },
+                      "projects": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "defaultCwd": {
+                              "type": "string"
+                            },
+                            "tmuxSession": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "defaultCwd",
+                            "tmuxSession"
+                          ]
+                        }
+                      },
+                      "summaryModel": {
+                        "type": "object",
+                        "properties": {
+                          "modelID": {
+                            "type": "string"
+                          },
+                          "pickedAt": {
+                            "type": "number"
+                          },
+                          "providerID": {
+                            "type": "string"
+                          },
+                          "source": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "modelID",
+                          "pickedAt",
+                          "providerID",
+                          "source"
+                        ]
+                      },
+                      "uploadCleanupHours": {
+                        "type": "number"
+                      },
+                      "voiceNoteTtlHours": {
+                        "type": "number"
+                      },
+                      "worktreeCleanOnClose": {
+                        "type": "boolean"
+                      },
+                      "worktreePerSession": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "backgroundWork",
+                      "boxTimeZone",
+                      "cacheTtlChoiceMigrated",
+                      "chatAutoAllow",
+                      "forgeHosts",
+                      "handoffMode",
+                      "handoffModeDefaultMigrated",
+                      "modelRouting",
+                      "projects",
+                      "summaryModel",
+                      "uploadCleanupHours",
+                      "voiceNoteTtlHours",
+                      "worktreeCleanOnClose",
+                      "worktreePerSession"
+                    ]
+                  },
+                  "projects": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "attached": {
+                          "type": "boolean"
+                        },
+                        "conversation": {
+                          "type": "object",
+                          "properties": {
+                            "dot": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string"
+                            },
+                            "sessionId": {
+                              "type": "string"
+                            },
+                            "windowIndex": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "dot",
+                            "kind",
+                            "sessionId",
+                            "windowIndex"
+                          ]
+                        },
+                        "defaultCwd": {
+                          "type": "string"
+                        },
+                        "mantaOwned": {
+                          "type": "boolean"
+                        },
+                        "startPath": {
+                          "type": "string"
+                        },
+                        "tmuxSession": {
+                          "type": "string"
+                        },
+                        "tree": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "children": {
+                                "type": "array"
+                              },
+                              "createdAt": {
+                                "type": "number"
+                              },
+                              "empty": {
+                                "type": "boolean"
+                              },
+                              "job": {
+                                "type": "null"
+                              },
+                              "key": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string"
+                              },
+                              "live": {
+                                "type": "boolean"
+                              },
+                              "outside": {
+                                "type": "boolean"
+                              },
+                              "role": {
+                                "type": "string"
+                              },
+                              "sessionId": {
+                                "type": "string"
+                              },
+                              "title": {
+                                "type": "string"
+                              },
+                              "windowIndex": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "children",
+                              "createdAt",
+                              "job",
+                              "key",
+                              "kind",
+                              "live",
+                              "outside",
+                              "role",
+                              "sessionId",
+                              "title",
+                              "windowIndex"
+                            ]
+                          }
+                        },
+                        "windows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "active": {
+                                "type": "boolean"
+                              },
+                              "index": {
+                                "type": "number"
+                              },
+                              "job": {
+                                "type": "null"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "opencodeSessionId": {
+                                "type": "string"
+                              },
+                              "owner": {
+                                "type": "string"
+                              },
+                              "paneCurrentPath": {
+                                "type": "string"
+                              },
+                              "worktreePath": {
+                                "type": "null"
+                              }
+                            },
+                            "required": [
+                              "active",
+                              "index",
+                              "job",
+                              "name",
+                              "opencodeSessionId",
+                              "owner",
+                              "paneCurrentPath",
+                              "worktreePath"
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "attached",
+                        "conversation",
+                        "defaultCwd",
+                        "mantaOwned",
+                        "startPath",
+                        "tmuxSession",
+                        "tree",
+                        "windows"
+                      ]
+                    }
+                  },
+                  "stale": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "config",
+                  "projects",
+                  "stale"
+                ]
+              },
+              "gen": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "changed",
+              "gen",
+              "seq"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    }
+  ]
+}

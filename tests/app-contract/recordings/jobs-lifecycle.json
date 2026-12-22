@@ -1,0 +1,3684 @@
+{
+  "id": "jobs-lifecycle",
+  "area": "jobs",
+  "title": "start a job, follow it to its result, start a long one and stop it, resume a non-paused job, delete",
+  "surfaces": [
+    "rpc:delegate:start",
+    "rpc:delegate:list",
+    "rpc:delegate:stop",
+    "rpc:delegate:resume",
+    "rpc:delegate:delete",
+    "rpc:delegate:job-for-session",
+    "rpc:delegate:open-session",
+    "http:GET /api/delegate",
+    "event:delegate.updated",
+    "event:agentFleet",
+    "rpc:progress:get"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "start a quick job",
+      "surface": "rpc:delegate:start",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "prompt": "Reply with exactly: job one done",
+            "sessionID": "<ses:beta/Jobs>",
+            "directory": "<ROOT>/home/projects/beta",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "job": {
+              "id": "<id8:1>",
+              "name": "reply-with-exactly-job",
+              "title": "job one done",
+              "titleSource": "generated",
+              "prompt": "Reply with exactly: job one done",
+              "briefKey": "c44354d6effd5f13",
+              "model": "anthropic/claude-haiku-4-5",
+              "requestedModel": "anthropic/claude-haiku-4-5",
+              "parentSessionID": "<ses:beta/Jobs>",
+              "parentDirectory": "<ROOT>/home/projects/beta",
+              "childSessionID": "<ses:1>",
+              "tmuxSession": "beta",
+              "windowIndex": 4,
+              "worktree": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+              "branch": "reply-with-exactly-job",
+              "baseSha": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "origin": "delegate",
+              "link": null,
+              "actor": "user",
+              "sweepAllowanceMs": null,
+              "permission": null,
+              "rootJobId": "<id8:1>",
+              "status": "running",
+              "activity": null,
+              "createdAt": "<ts>",
+              "startedAt": "<ts>",
+              "finishedAt": null,
+              "result": null,
+              "error": null,
+              "filesChanged": null,
+              "engine": "v2",
+              "completionOwner": "manta",
+              "attempt": 1,
+              "launchState": "running",
+              "submittedAt": "<ts>",
+              "completionMessageId": "<msg:1>",
+              "completionDelivery": null,
+              "agent": "build",
+              "executionDirectory": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+              "launch": {
+                "text": "Reply with exactly: job one done\n\n---\nYou are running as a background job. The user is not watching this session and\ncannot see your intermediate output — only your final message is reported back.\n\nYou are working in an isolated git worktree at <ROOT>/home/projects/beta-reply-with-exactly-job, on branch reply-with-exactly-job.\nCommit your work to that branch before you finish. You may open a draft pull\nrequest for it (never a non-draft one without a human confirming), but you may\nnever merge, never force-push, and never touch any other checkout.\n\nTime: this job is stopped after 4 hours of work (and earlier if it makes no\nprogress for 15 minutes). Commit your work as you go so nothing is lost if it\nis stopped.\n\nProgress: keep your todo list current — it is shown to the user as your\nprogress. At each plan step call progress_report with a one-line label; when\nyou find or finish something the user would want to know, add it as a\nmilestone. You cannot ask the user questions from here: if you need a decision,\ncall progress_report with state \"blocked\" and a label saying what you need, then\nend your turn with the question.\n\nWhen you are done, end with a short summary of what you changed and why.",
+                "model": {
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5"
+                },
+                "messageId": "<msg:2>"
+              },
+              "contextReport": {
+                "v": 1,
+                "at": "<ts>",
+                "bytes": 1230,
+                "tokens": 308,
+                "sources": [
+                  {
+                    "kind": "request",
+                    "bytes": 32
+                  },
+                  {
+                    "kind": "job-boilerplate",
+                    "bytes": 1198
+                  }
+                ]
+              },
+              "ceilingMs": 14400000,
+              "baseCeilingMs": 14400000,
+              "extensions": [],
+              "ceilingWarnedFor": null,
+              "endReason": null,
+              "endedBlocked": false,
+              "lastProgressAt": null,
+              "jobProgress": {
+                "label": "",
+                "labelAt": null,
+                "modelState": null,
+                "checklist": null,
+                "reported": null,
+                "planRevision": 0,
+                "grewAt": null,
+                "bar": null,
+                "stepsSource": null,
+                "stepsTotal": null,
+                "milestones": [],
+                "files": null,
+                "usage": {
+                  "tokens": 0,
+                  "costUsd": null,
+                  "costPartial": false
+                }
+              },
+              "modelUsed": "anthropic/claude-haiku-4-5"
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "job": {
+                "type": "object",
+                "properties": {
+                  "activity": {
+                    "type": "null"
+                  },
+                  "actor": {
+                    "type": "string"
+                  },
+                  "agent": {
+                    "type": "string"
+                  },
+                  "attempt": {
+                    "type": "number"
+                  },
+                  "baseCeilingMs": {
+                    "type": "number"
+                  },
+                  "baseSha": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "briefKey": {
+                    "type": "string"
+                  },
+                  "ceilingMs": {
+                    "type": "number"
+                  },
+                  "ceilingWarnedFor": {
+                    "type": "null"
+                  },
+                  "childSessionID": {
+                    "type": "string"
+                  },
+                  "completionDelivery": {
+                    "type": "null"
+                  },
+                  "completionMessageId": {
+                    "type": "string"
+                  },
+                  "completionOwner": {
+                    "type": "string"
+                  },
+                  "contextReport": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "number"
+                      },
+                      "bytes": {
+                        "type": "number"
+                      },
+                      "sources": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "kind": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "bytes",
+                            "kind"
+                          ]
+                        }
+                      },
+                      "tokens": {
+                        "type": "number"
+                      },
+                      "v": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "bytes",
+                      "sources",
+                      "tokens",
+                      "v"
+                    ]
+                  },
+                  "createdAt": {
+                    "type": "number"
+                  },
+                  "endReason": {
+                    "type": "null"
+                  },
+                  "endedBlocked": {
+                    "type": "boolean"
+                  },
+                  "engine": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "null"
+                  },
+                  "executionDirectory": {
+                    "type": "string"
+                  },
+                  "extensions": {
+                    "type": "array"
+                  },
+                  "filesChanged": {
+                    "type": "null"
+                  },
+                  "finishedAt": {
+                    "type": "null"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "jobProgress": {
+                    "type": "object",
+                    "properties": {
+                      "bar": {
+                        "type": "null"
+                      },
+                      "checklist": {
+                        "type": "null"
+                      },
+                      "files": {
+                        "type": "null"
+                      },
+                      "grewAt": {
+                        "type": "null"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "labelAt": {
+                        "type": "null"
+                      },
+                      "milestones": {
+                        "type": "array"
+                      },
+                      "modelState": {
+                        "type": "null"
+                      },
+                      "planRevision": {
+                        "type": "number"
+                      },
+                      "reported": {
+                        "type": "null"
+                      },
+                      "stepsSource": {
+                        "type": "null"
+                      },
+                      "stepsTotal": {
+                        "type": "null"
+                      },
+                      "usage": {
+                        "type": "object",
+                        "properties": {
+                          "costPartial": {
+                            "type": "boolean"
+                          },
+                          "costUsd": {
+                            "type": "null"
+                          },
+                          "tokens": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "costPartial",
+                          "costUsd",
+                          "tokens"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "bar",
+                      "checklist",
+                      "files",
+                      "grewAt",
+                      "label",
+                      "labelAt",
+                      "milestones",
+                      "modelState",
+                      "planRevision",
+                      "reported",
+                      "stepsSource",
+                      "stepsTotal",
+                      "usage"
+                    ]
+                  },
+                  "lastProgressAt": {
+                    "type": "null"
+                  },
+                  "launch": {
+                    "type": "object",
+                    "properties": {
+                      "messageId": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "modelID": {
+                            "type": "string"
+                          },
+                          "providerID": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "modelID",
+                          "providerID"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "messageId",
+                      "model",
+                      "text"
+                    ]
+                  },
+                  "launchState": {
+                    "type": "string"
+                  },
+                  "link": {
+                    "type": "null"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "modelUsed": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "parentDirectory": {
+                    "type": "string"
+                  },
+                  "parentSessionID": {
+                    "type": "string"
+                  },
+                  "permission": {
+                    "type": "null"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "requestedModel": {
+                    "type": "string"
+                  },
+                  "result": {
+                    "type": "null"
+                  },
+                  "rootJobId": {
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "type": "number"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "submittedAt": {
+                    "type": "number"
+                  },
+                  "sweepAllowanceMs": {
+                    "type": "null"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "titleSource": {
+                    "type": "string"
+                  },
+                  "tmuxSession": {
+                    "type": "string"
+                  },
+                  "windowIndex": {
+                    "type": "number"
+                  },
+                  "worktree": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "activity",
+                  "actor",
+                  "agent",
+                  "attempt",
+                  "baseCeilingMs",
+                  "baseSha",
+                  "branch",
+                  "briefKey",
+                  "ceilingMs",
+                  "ceilingWarnedFor",
+                  "childSessionID",
+                  "completionDelivery",
+                  "completionMessageId",
+                  "completionOwner",
+                  "contextReport",
+                  "createdAt",
+                  "endReason",
+                  "endedBlocked",
+                  "engine",
+                  "error",
+                  "executionDirectory",
+                  "extensions",
+                  "filesChanged",
+                  "finishedAt",
+                  "id",
+                  "jobProgress",
+                  "lastProgressAt",
+                  "launch",
+                  "launchState",
+                  "link",
+                  "model",
+                  "modelUsed",
+                  "name",
+                  "origin",
+                  "parentDirectory",
+                  "parentSessionID",
+                  "permission",
+                  "prompt",
+                  "requestedModel",
+                  "result",
+                  "rootJobId",
+                  "startedAt",
+                  "status",
+                  "submittedAt",
+                  "sweepAllowanceMs",
+                  "title",
+                  "titleSource",
+                  "tmuxSession",
+                  "windowIndex",
+                  "worktree"
+                ]
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "job",
+              "ok"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 1,
+      "name": "list this chat's jobs (one finished)",
+      "surface": "rpc:delegate:list",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "<ses:beta/Jobs>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "id": "<id8:1>",
+              "name": "reply-with-exactly-job",
+              "title": "job one done",
+              "titleSource": "generated",
+              "prompt": "Reply with exactly: job one done",
+              "briefKey": "c44354d6effd5f13",
+              "model": "anthropic/claude-haiku-4-5",
+              "requestedModel": "anthropic/claude-haiku-4-5",
+              "parentSessionID": "<ses:beta/Jobs>",
+              "parentDirectory": "<ROOT>/home/projects/beta",
+              "childSessionID": "<ses:1>",
+              "tmuxSession": "beta",
+              "windowIndex": 4,
+              "worktree": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+              "branch": "reply-with-exactly-job",
+              "baseSha": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "origin": "delegate",
+              "link": null,
+              "actor": "user",
+              "sweepAllowanceMs": null,
+              "permission": null,
+              "rootJobId": "<id8:1>",
+              "status": "done",
+              "activity": null,
+              "createdAt": "<ts>",
+              "startedAt": "<ts>",
+              "finishedAt": "<ts>",
+              "result": "job one done",
+              "error": null,
+              "filesChanged": 0,
+              "engine": "v2",
+              "completionOwner": "manta",
+              "attempt": 1,
+              "launchState": "running",
+              "submittedAt": "<ts>",
+              "completionMessageId": "<msg:1>",
+              "completionDelivery": "delivered",
+              "agent": "build",
+              "executionDirectory": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+              "launch": {
+                "text": "Reply with exactly: job one done\n\n---\nYou are running as a background job. The user is not watching this session and\ncannot see your intermediate output — only your final message is reported back.\n\nYou are working in an isolated git worktree at <ROOT>/home/projects/beta-reply-with-exactly-job, on branch reply-with-exactly-job.\nCommit your work to that branch before you finish. You may open a draft pull\nrequest for it (never a non-draft one without a human confirming), but you may\nnever merge, never force-push, and never touch any other checkout.\n\nTime: this job is stopped after 4 hours of work (and earlier if it makes no\nprogress for 15 minutes). Commit your work as you go so nothing is lost if it\nis stopped.\n\nProgress: keep your todo list current — it is shown to the user as your\nprogress. At each plan step call progress_report with a one-line label; when\nyou find or finish something the user would want to know, add it as a\nmilestone. You cannot ask the user questions from here: if you need a decision,\ncall progress_report with state \"blocked\" and a label saying what you need, then\nend your turn with the question.\n\nWhen you are done, end with a short summary of what you changed and why.",
+                "model": {
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5"
+                },
+                "messageId": "<msg:2>"
+              },
+              "contextReport": {
+                "v": 1,
+                "at": "<ts>",
+                "bytes": 1230,
+                "tokens": 308,
+                "sources": [
+                  {
+                    "kind": "request",
+                    "bytes": 32
+                  },
+                  {
+                    "kind": "job-boilerplate",
+                    "bytes": 1198
+                  }
+                ]
+              },
+              "ceilingMs": 14400000,
+              "baseCeilingMs": 14400000,
+              "extensions": [],
+              "ceilingWarnedFor": null,
+              "endReason": null,
+              "endedBlocked": false,
+              "lastProgressAt": "<ts>",
+              "jobProgress": {
+                "label": "",
+                "labelAt": null,
+                "modelState": null,
+                "checklist": null,
+                "reported": null,
+                "planRevision": 0,
+                "grewAt": null,
+                "bar": 1,
+                "stepsSource": null,
+                "stepsTotal": null,
+                "milestones": [],
+                "files": {
+                  "changed": 0,
+                  "at": "<ts>"
+                },
+                "usage": {
+                  "tokens": 33,
+                  "costUsd": 0.000065,
+                  "costPartial": false
+                }
+              },
+              "endLine": "job one done",
+              "endHead": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "pauseRequested": false,
+              "modelUsed": "anthropic/claude-haiku-4-5",
+              "progress": null,
+              "view": {
+                "rev": {
+                  "epoch": "<ts>",
+                  "n": 2
+                },
+                "asOf": "<ts>",
+                "state": "done",
+                "headline": "",
+                "headlineSource": "none",
+                "steps": null,
+                "bar": 1,
+                "live": null,
+                "startedAt": "<ts>",
+                "endedAt": "<ts>",
+                "lastProgressAt": null,
+                "ceilingAt": null,
+                "milestones": [],
+                "files": {
+                  "changed": 0
+                },
+                "usage": {
+                  "tokens": 33,
+                  "costUsd": 0.000065,
+                  "costPartial": false
+                },
+                "model": "anthropic/claude-haiku-4-5"
+              },
+              "statusLabel": "done",
+              "summary": "reply-with-exactly-job · 0 files changed"
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "activity": {
+                  "type": "null"
+                },
+                "actor": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": "string"
+                },
+                "attempt": {
+                  "type": "number"
+                },
+                "baseCeilingMs": {
+                  "type": "number"
+                },
+                "baseSha": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "briefKey": {
+                  "type": "string"
+                },
+                "ceilingMs": {
+                  "type": "number"
+                },
+                "ceilingWarnedFor": {
+                  "type": "null"
+                },
+                "childSessionID": {
+                  "type": "string"
+                },
+                "completionDelivery": {
+                  "type": "string"
+                },
+                "completionMessageId": {
+                  "type": "string"
+                },
+                "completionOwner": {
+                  "type": "string"
+                },
+                "contextReport": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "number"
+                    },
+                    "bytes": {
+                      "type": "number"
+                    },
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "kind": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "bytes",
+                          "kind"
+                        ]
+                      }
+                    },
+                    "tokens": {
+                      "type": "number"
+                    },
+                    "v": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "at",
+                    "bytes",
+                    "sources",
+                    "tokens",
+                    "v"
+                  ]
+                },
+                "createdAt": {
+                  "type": "number"
+                },
+                "endHead": {
+                  "type": "string"
+                },
+                "endLine": {
+                  "type": "string"
+                },
+                "endReason": {
+                  "type": "null"
+                },
+                "endedBlocked": {
+                  "type": "boolean"
+                },
+                "engine": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "null"
+                },
+                "executionDirectory": {
+                  "type": "string"
+                },
+                "extensions": {
+                  "type": "array"
+                },
+                "filesChanged": {
+                  "type": "number"
+                },
+                "finishedAt": {
+                  "type": "number"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "jobProgress": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": "number"
+                    },
+                    "checklist": {
+                      "type": "null"
+                    },
+                    "files": {
+                      "type": "object",
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "changed": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "at",
+                        "changed"
+                      ]
+                    },
+                    "grewAt": {
+                      "type": "null"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "labelAt": {
+                      "type": "null"
+                    },
+                    "milestones": {
+                      "type": "array"
+                    },
+                    "modelState": {
+                      "type": "null"
+                    },
+                    "planRevision": {
+                      "type": "number"
+                    },
+                    "reported": {
+                      "type": "null"
+                    },
+                    "stepsSource": {
+                      "type": "null"
+                    },
+                    "stepsTotal": {
+                      "type": "null"
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "costPartial": {
+                          "type": "boolean"
+                        },
+                        "costUsd": {
+                          "type": "number"
+                        },
+                        "tokens": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "costPartial",
+                        "costUsd",
+                        "tokens"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "bar",
+                    "checklist",
+                    "files",
+                    "grewAt",
+                    "label",
+                    "labelAt",
+                    "milestones",
+                    "modelState",
+                    "planRevision",
+                    "reported",
+                    "stepsSource",
+                    "stepsTotal",
+                    "usage"
+                  ]
+                },
+                "lastProgressAt": {
+                  "type": "number"
+                },
+                "launch": {
+                  "type": "object",
+                  "properties": {
+                    "messageId": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "modelID": {
+                          "type": "string"
+                        },
+                        "providerID": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "modelID",
+                        "providerID"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "messageId",
+                    "model",
+                    "text"
+                  ]
+                },
+                "launchState": {
+                  "type": "string"
+                },
+                "link": {
+                  "type": "null"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "modelUsed": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "string"
+                },
+                "parentDirectory": {
+                  "type": "string"
+                },
+                "parentSessionID": {
+                  "type": "string"
+                },
+                "pauseRequested": {
+                  "type": "boolean"
+                },
+                "permission": {
+                  "type": "null"
+                },
+                "progress": {
+                  "type": "null"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "requestedModel": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": "string"
+                },
+                "rootJobId": {
+                  "type": "string"
+                },
+                "startedAt": {
+                  "type": "number"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "statusLabel": {
+                  "type": "string"
+                },
+                "submittedAt": {
+                  "type": "number"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "sweepAllowanceMs": {
+                  "type": "null"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "titleSource": {
+                  "type": "string"
+                },
+                "tmuxSession": {
+                  "type": "string"
+                },
+                "view": {
+                  "type": "object",
+                  "properties": {
+                    "asOf": {
+                      "type": "number"
+                    },
+                    "bar": {
+                      "type": "number"
+                    },
+                    "ceilingAt": {
+                      "type": "null"
+                    },
+                    "endedAt": {
+                      "type": "number"
+                    },
+                    "files": {
+                      "type": "object",
+                      "properties": {
+                        "changed": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "changed"
+                      ]
+                    },
+                    "headline": {
+                      "type": "string"
+                    },
+                    "headlineSource": {
+                      "type": "string"
+                    },
+                    "lastProgressAt": {
+                      "type": "null"
+                    },
+                    "live": {
+                      "type": "null"
+                    },
+                    "milestones": {
+                      "type": "array"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "rev": {
+                      "type": "object",
+                      "properties": {
+                        "epoch": {
+                          "type": "number"
+                        },
+                        "n": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "epoch",
+                        "n"
+                      ]
+                    },
+                    "startedAt": {
+                      "type": "number"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "type": "null"
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "costPartial": {
+                          "type": "boolean"
+                        },
+                        "costUsd": {
+                          "type": "number"
+                        },
+                        "tokens": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "costPartial",
+                        "costUsd",
+                        "tokens"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "asOf",
+                    "bar",
+                    "ceilingAt",
+                    "endedAt",
+                    "files",
+                    "headline",
+                    "headlineSource",
+                    "lastProgressAt",
+                    "live",
+                    "milestones",
+                    "model",
+                    "rev",
+                    "startedAt",
+                    "state",
+                    "steps",
+                    "usage"
+                  ]
+                },
+                "windowIndex": {
+                  "type": "number"
+                },
+                "worktree": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "activity",
+                "actor",
+                "agent",
+                "attempt",
+                "baseCeilingMs",
+                "baseSha",
+                "branch",
+                "briefKey",
+                "ceilingMs",
+                "ceilingWarnedFor",
+                "childSessionID",
+                "contextReport",
+                "createdAt",
+                "endHead",
+                "endLine",
+                "endReason",
+                "endedBlocked",
+                "engine",
+                "error",
+                "executionDirectory",
+                "extensions",
+                "filesChanged",
+                "finishedAt",
+                "id",
+                "jobProgress",
+                "lastProgressAt",
+                "launch",
+                "link",
+                "model",
+                "modelUsed",
+                "name",
+                "origin",
+                "parentDirectory",
+                "parentSessionID",
+                "pauseRequested",
+                "permission",
+                "progress",
+                "prompt",
+                "requestedModel",
+                "result",
+                "rootJobId",
+                "startedAt",
+                "status",
+                "statusLabel",
+                "summary",
+                "sweepAllowanceMs",
+                "title",
+                "titleSource",
+                "tmuxSession",
+                "view",
+                "windowIndex",
+                "worktree"
+              ]
+            }
+          }
+        },
+        "required": [
+          "result"
+        ]
+      },
+      "optional": [
+        "cleanedUp",
+        "completionMessageId",
+        "completionDelivery",
+        "completionOwner",
+        "launchState",
+        "submittedAt"
+      ]
+    },
+    {
+      "n": 2,
+      "name": "GET /api/delegate (the tools' list)",
+      "surface": "http:GET /api/delegate",
+      "mode": "schema",
+      "request": {
+        "method": "GET",
+        "path": "/api/delegate?sessionID=<ses:beta/Jobs>"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "jobs": [
+            {
+              "id": "<id8:1>",
+              "name": "reply-with-exactly-job",
+              "title": "job one done",
+              "titleSource": "generated",
+              "prompt": "Reply with exactly: job one done",
+              "briefKey": "c44354d6effd5f13",
+              "model": "anthropic/claude-haiku-4-5",
+              "requestedModel": "anthropic/claude-haiku-4-5",
+              "parentSessionID": "<ses:beta/Jobs>",
+              "parentDirectory": "<ROOT>/home/projects/beta",
+              "childSessionID": "<ses:1>",
+              "tmuxSession": "beta",
+              "windowIndex": 4,
+              "worktree": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+              "branch": "reply-with-exactly-job",
+              "baseSha": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "origin": "delegate",
+              "link": null,
+              "actor": "user",
+              "sweepAllowanceMs": null,
+              "permission": null,
+              "rootJobId": "<id8:1>",
+              "status": "done",
+              "activity": null,
+              "createdAt": "<ts>",
+              "startedAt": "<ts>",
+              "finishedAt": "<ts>",
+              "result": "job one done",
+              "error": null,
+              "filesChanged": 0,
+              "engine": "v2",
+              "completionOwner": "manta",
+              "attempt": 1,
+              "launchState": "running",
+              "submittedAt": "<ts>",
+              "completionMessageId": "<msg:1>",
+              "completionDelivery": "delivered",
+              "agent": "build",
+              "executionDirectory": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+              "launch": {
+                "text": "Reply with exactly: job one done\n\n---\nYou are running as a background job. The user is not watching this session and\ncannot see your intermediate output — only your final message is reported back.\n\nYou are working in an isolated git worktree at <ROOT>/home/projects/beta-reply-with-exactly-job, on branch reply-with-exactly-job.\nCommit your work to that branch before you finish. You may open a draft pull\nrequest for it (never a non-draft one without a human confirming), but you may\nnever merge, never force-push, and never touch any other checkout.\n\nTime: this job is stopped after 4 hours of work (and earlier if it makes no\nprogress for 15 minutes). Commit your work as you go so nothing is lost if it\nis stopped.\n\nProgress: keep your todo list current — it is shown to the user as your\nprogress. At each plan step call progress_report with a one-line label; when\nyou find or finish something the user would want to know, add it as a\nmilestone. You cannot ask the user questions from here: if you need a decision,\ncall progress_report with state \"blocked\" and a label saying what you need, then\nend your turn with the question.\n\nWhen you are done, end with a short summary of what you changed and why.",
+                "model": {
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5"
+                },
+                "messageId": "<msg:2>"
+              },
+              "contextReport": {
+                "v": 1,
+                "at": "<ts>",
+                "bytes": 1230,
+                "tokens": 308,
+                "sources": [
+                  {
+                    "kind": "request",
+                    "bytes": 32
+                  },
+                  {
+                    "kind": "job-boilerplate",
+                    "bytes": 1198
+                  }
+                ]
+              },
+              "ceilingMs": 14400000,
+              "baseCeilingMs": 14400000,
+              "extensions": [],
+              "ceilingWarnedFor": null,
+              "endReason": null,
+              "endedBlocked": false,
+              "lastProgressAt": "<ts>",
+              "jobProgress": {
+                "label": "",
+                "labelAt": null,
+                "modelState": null,
+                "checklist": null,
+                "reported": null,
+                "planRevision": 0,
+                "grewAt": null,
+                "bar": 1,
+                "stepsSource": null,
+                "stepsTotal": null,
+                "milestones": [],
+                "files": {
+                  "changed": 0,
+                  "at": "<ts>"
+                },
+                "usage": {
+                  "tokens": 33,
+                  "costUsd": 0.000065,
+                  "costPartial": false
+                }
+              },
+              "endLine": "job one done",
+              "endHead": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "pauseRequested": false,
+              "modelUsed": "anthropic/claude-haiku-4-5",
+              "progress": null,
+              "view": {
+                "rev": {
+                  "epoch": "<ts>",
+                  "n": 2
+                },
+                "asOf": "<ts>",
+                "state": "done",
+                "headline": "",
+                "headlineSource": "none",
+                "steps": null,
+                "bar": 1,
+                "live": null,
+                "startedAt": "<ts>",
+                "endedAt": "<ts>",
+                "lastProgressAt": null,
+                "ceilingAt": null,
+                "milestones": [],
+                "files": {
+                  "changed": 0
+                },
+                "usage": {
+                  "tokens": 33,
+                  "costUsd": 0.000065,
+                  "costPartial": false
+                },
+                "model": "anthropic/claude-haiku-4-5"
+              }
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "activity": {
+                  "type": "null"
+                },
+                "actor": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": "string"
+                },
+                "attempt": {
+                  "type": "number"
+                },
+                "baseCeilingMs": {
+                  "type": "number"
+                },
+                "baseSha": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "briefKey": {
+                  "type": "string"
+                },
+                "ceilingMs": {
+                  "type": "number"
+                },
+                "ceilingWarnedFor": {
+                  "type": "null"
+                },
+                "childSessionID": {
+                  "type": "string"
+                },
+                "completionDelivery": {
+                  "type": "string"
+                },
+                "completionMessageId": {
+                  "type": "string"
+                },
+                "completionOwner": {
+                  "type": "string"
+                },
+                "contextReport": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "number"
+                    },
+                    "bytes": {
+                      "type": "number"
+                    },
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "kind": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "bytes",
+                          "kind"
+                        ]
+                      }
+                    },
+                    "tokens": {
+                      "type": "number"
+                    },
+                    "v": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "at",
+                    "bytes",
+                    "sources",
+                    "tokens",
+                    "v"
+                  ]
+                },
+                "createdAt": {
+                  "type": "number"
+                },
+                "endHead": {
+                  "type": "string"
+                },
+                "endLine": {
+                  "type": "string"
+                },
+                "endReason": {
+                  "type": "null"
+                },
+                "endedBlocked": {
+                  "type": "boolean"
+                },
+                "engine": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "null"
+                },
+                "executionDirectory": {
+                  "type": "string"
+                },
+                "extensions": {
+                  "type": "array"
+                },
+                "filesChanged": {
+                  "type": "number"
+                },
+                "finishedAt": {
+                  "type": "number"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "jobProgress": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": "number"
+                    },
+                    "checklist": {
+                      "type": "null"
+                    },
+                    "files": {
+                      "type": "object",
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "changed": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "at",
+                        "changed"
+                      ]
+                    },
+                    "grewAt": {
+                      "type": "null"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "labelAt": {
+                      "type": "null"
+                    },
+                    "milestones": {
+                      "type": "array"
+                    },
+                    "modelState": {
+                      "type": "null"
+                    },
+                    "planRevision": {
+                      "type": "number"
+                    },
+                    "reported": {
+                      "type": "null"
+                    },
+                    "stepsSource": {
+                      "type": "null"
+                    },
+                    "stepsTotal": {
+                      "type": "null"
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "costPartial": {
+                          "type": "boolean"
+                        },
+                        "costUsd": {
+                          "type": "number"
+                        },
+                        "tokens": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "costPartial",
+                        "costUsd",
+                        "tokens"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "bar",
+                    "checklist",
+                    "files",
+                    "grewAt",
+                    "label",
+                    "labelAt",
+                    "milestones",
+                    "modelState",
+                    "planRevision",
+                    "reported",
+                    "stepsSource",
+                    "stepsTotal",
+                    "usage"
+                  ]
+                },
+                "lastProgressAt": {
+                  "type": "number"
+                },
+                "launch": {
+                  "type": "object",
+                  "properties": {
+                    "messageId": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "modelID": {
+                          "type": "string"
+                        },
+                        "providerID": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "modelID",
+                        "providerID"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "messageId",
+                    "model",
+                    "text"
+                  ]
+                },
+                "launchState": {
+                  "type": "string"
+                },
+                "link": {
+                  "type": "null"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "modelUsed": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "string"
+                },
+                "parentDirectory": {
+                  "type": "string"
+                },
+                "parentSessionID": {
+                  "type": "string"
+                },
+                "pauseRequested": {
+                  "type": "boolean"
+                },
+                "permission": {
+                  "type": "null"
+                },
+                "progress": {
+                  "type": "null"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "requestedModel": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": "string"
+                },
+                "rootJobId": {
+                  "type": "string"
+                },
+                "startedAt": {
+                  "type": "number"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "submittedAt": {
+                  "type": "number"
+                },
+                "sweepAllowanceMs": {
+                  "type": "null"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "titleSource": {
+                  "type": "string"
+                },
+                "tmuxSession": {
+                  "type": "string"
+                },
+                "view": {
+                  "type": "object",
+                  "properties": {
+                    "asOf": {
+                      "type": "number"
+                    },
+                    "bar": {
+                      "type": "number"
+                    },
+                    "ceilingAt": {
+                      "type": "null"
+                    },
+                    "endedAt": {
+                      "type": "number"
+                    },
+                    "files": {
+                      "type": "object",
+                      "properties": {
+                        "changed": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "changed"
+                      ]
+                    },
+                    "headline": {
+                      "type": "string"
+                    },
+                    "headlineSource": {
+                      "type": "string"
+                    },
+                    "lastProgressAt": {
+                      "type": "null"
+                    },
+                    "live": {
+                      "type": "null"
+                    },
+                    "milestones": {
+                      "type": "array"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "rev": {
+                      "type": "object",
+                      "properties": {
+                        "epoch": {
+                          "type": "number"
+                        },
+                        "n": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "epoch",
+                        "n"
+                      ]
+                    },
+                    "startedAt": {
+                      "type": "number"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "type": "null"
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "costPartial": {
+                          "type": "boolean"
+                        },
+                        "costUsd": {
+                          "type": "number"
+                        },
+                        "tokens": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "costPartial",
+                        "costUsd",
+                        "tokens"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "asOf",
+                    "bar",
+                    "ceilingAt",
+                    "endedAt",
+                    "files",
+                    "headline",
+                    "headlineSource",
+                    "lastProgressAt",
+                    "live",
+                    "milestones",
+                    "model",
+                    "rev",
+                    "startedAt",
+                    "state",
+                    "steps",
+                    "usage"
+                  ]
+                },
+                "windowIndex": {
+                  "type": "number"
+                },
+                "worktree": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "activity",
+                "actor",
+                "agent",
+                "attempt",
+                "baseCeilingMs",
+                "baseSha",
+                "branch",
+                "briefKey",
+                "ceilingMs",
+                "ceilingWarnedFor",
+                "childSessionID",
+                "contextReport",
+                "createdAt",
+                "endHead",
+                "endLine",
+                "endReason",
+                "endedBlocked",
+                "engine",
+                "error",
+                "executionDirectory",
+                "extensions",
+                "filesChanged",
+                "finishedAt",
+                "id",
+                "jobProgress",
+                "lastProgressAt",
+                "launch",
+                "link",
+                "model",
+                "modelUsed",
+                "name",
+                "origin",
+                "parentDirectory",
+                "parentSessionID",
+                "pauseRequested",
+                "permission",
+                "progress",
+                "prompt",
+                "requestedModel",
+                "result",
+                "rootJobId",
+                "startedAt",
+                "status",
+                "sweepAllowanceMs",
+                "title",
+                "titleSource",
+                "tmuxSession",
+                "view",
+                "windowIndex",
+                "worktree"
+              ]
+            }
+          }
+        },
+        "required": [
+          "jobs"
+        ]
+      },
+      "optional": [
+        "cleanedUp",
+        "completionMessageId",
+        "completionDelivery",
+        "completionOwner",
+        "launchState",
+        "submittedAt"
+      ]
+    },
+    {
+      "n": 3,
+      "name": "is the job's own session read-only?",
+      "surface": "rpc:delegate:job-for-session",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:1>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "readOnly": true,
+            "job": {
+              "id": "<id8:1>",
+              "status": "done",
+              "statusLabel": "done",
+              "headline": "Read-only — this is a background job running Claude Haiku 4.5 (latest).",
+              "statusLine": "reply-with-exactly-job · 0 files changed",
+              "parentLine": "It reports to Jobs.",
+              "stoppable": false,
+              "parent": {
+                "sessionId": "<ses:beta/Jobs>",
+                "name": "Jobs",
+                "project": "beta",
+                "windowIndex": 1
+              }
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "job": {
+                "type": "object",
+                "properties": {
+                  "headline": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "parent": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "project": {
+                        "type": "string"
+                      },
+                      "sessionId": {
+                        "type": "string"
+                      },
+                      "windowIndex": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "project",
+                      "sessionId",
+                      "windowIndex"
+                    ]
+                  },
+                  "parentLine": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "statusLabel": {
+                    "type": "string"
+                  },
+                  "statusLine": {
+                    "type": "string"
+                  },
+                  "stoppable": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "headline",
+                  "id",
+                  "parent",
+                  "parentLine",
+                  "status",
+                  "statusLabel",
+                  "statusLine",
+                  "stoppable"
+                ]
+              },
+              "readOnly": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "job",
+              "readOnly"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 4,
+      "name": "progress of the job's own session",
+      "surface": "rpc:progress:get",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "<ses:1>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 5,
+      "name": "open the job's chat window",
+      "surface": "rpc:delegate:open-session",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "jobId": "<id8:1>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "Couldn't open the session: working directory does not exist: <ROOT>/home/projects/beta-reply-with-exactly-job"
+          }
+        }
+      }
+    },
+    {
+      "n": 6,
+      "name": "resume a job that is not paused (refused)",
+      "surface": "rpc:delegate:resume",
+      "mode": "exact",
+      "request": {
+        "args": [
+          "56a289ee"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "job not paused",
+            "status": "done"
+          }
+        }
+      }
+    },
+    {
+      "n": 7,
+      "name": "stop a job that already finished (refused)",
+      "surface": "rpc:delegate:stop",
+      "mode": "exact",
+      "request": {
+        "args": [
+          "56a289ee"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "job not running",
+            "status": "done"
+          }
+        }
+      }
+    },
+    {
+      "n": 8,
+      "name": "start a long job",
+      "surface": "rpc:delegate:start",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "prompt": "Run exactly this shell command and nothing else: sleep 150 . Then reply with exactly: long done",
+            "sessionID": "<ses:beta/Jobs>",
+            "directory": "<ROOT>/home/projects/beta",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "job": {
+              "id": "<id8:2>",
+              "name": "run-exactly-this-shell",
+              "title": "long done",
+              "titleSource": "generated",
+              "prompt": "Run exactly this shell command and nothing else: sleep 150 . Then reply with exactly: long done",
+              "briefKey": "3e884573ec069c6e",
+              "model": "anthropic/claude-haiku-4-5",
+              "requestedModel": "anthropic/claude-haiku-4-5",
+              "parentSessionID": "<ses:beta/Jobs>",
+              "parentDirectory": "<ROOT>/home/projects/beta",
+              "childSessionID": "<ses:2>",
+              "tmuxSession": "beta",
+              "windowIndex": 4,
+              "worktree": "<ROOT>/home/projects/beta-run-exactly-this-shell",
+              "branch": "run-exactly-this-shell",
+              "baseSha": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "origin": "delegate",
+              "link": null,
+              "actor": "user",
+              "sweepAllowanceMs": null,
+              "permission": null,
+              "rootJobId": "<id8:2>",
+              "status": "running",
+              "activity": null,
+              "createdAt": "<ts>",
+              "startedAt": "<ts>",
+              "finishedAt": null,
+              "result": null,
+              "error": null,
+              "filesChanged": null,
+              "engine": "v2",
+              "completionOwner": "manta",
+              "attempt": 1,
+              "launchState": "running",
+              "submittedAt": "<ts>",
+              "completionMessageId": "<msg:3>",
+              "completionDelivery": null,
+              "agent": "build",
+              "executionDirectory": "<ROOT>/home/projects/beta-run-exactly-this-shell",
+              "launch": {
+                "text": "Run exactly this shell command and nothing else: sleep 150 . Then reply with exactly: long done\n\n---\nYou are running as a background job. The user is not watching this session and\ncannot see your intermediate output — only your final message is reported back.\n\nYou are working in an isolated git worktree at <ROOT>/home/projects/beta-run-exactly-this-shell, on branch run-exactly-this-shell.\nCommit your work to that branch before you finish. You may open a draft pull\nrequest for it (never a non-draft one without a human confirming), but you may\nnever merge, never force-push, and never touch any other checkout.\n\nTime: this job is stopped after 4 hours of work (and earlier if it makes no\nprogress for 15 minutes). Commit your work as you go so nothing is lost if it\nis stopped.\n\nProgress: keep your todo list current — it is shown to the user as your\nprogress. At each plan step call progress_report with a one-line label; when\nyou find or finish something the user would want to know, add it as a\nmilestone. You cannot ask the user questions from here: if you need a decision,\ncall progress_report with state \"blocked\" and a label saying what you need, then\nend your turn with the question.\n\nWhen you are done, end with a short summary of what you changed and why.",
+                "model": {
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5"
+                },
+                "messageId": "<msg:4>"
+              },
+              "contextReport": {
+                "v": 1,
+                "at": "<ts>",
+                "bytes": 1293,
+                "tokens": 324,
+                "sources": [
+                  {
+                    "kind": "request",
+                    "bytes": 95
+                  },
+                  {
+                    "kind": "job-boilerplate",
+                    "bytes": 1198
+                  }
+                ]
+              },
+              "ceilingMs": 14400000,
+              "baseCeilingMs": 14400000,
+              "extensions": [],
+              "ceilingWarnedFor": null,
+              "endReason": null,
+              "endedBlocked": false,
+              "lastProgressAt": null,
+              "jobProgress": {
+                "label": "",
+                "labelAt": null,
+                "modelState": null,
+                "checklist": null,
+                "reported": null,
+                "planRevision": 0,
+                "grewAt": null,
+                "bar": null,
+                "stepsSource": null,
+                "stepsTotal": null,
+                "milestones": [],
+                "files": null,
+                "usage": {
+                  "tokens": 0,
+                  "costUsd": null,
+                  "costPartial": false
+                }
+              },
+              "modelUsed": "anthropic/claude-haiku-4-5"
+            }
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "job": {
+                "type": "object",
+                "properties": {
+                  "activity": {
+                    "type": "null"
+                  },
+                  "actor": {
+                    "type": "string"
+                  },
+                  "agent": {
+                    "type": "string"
+                  },
+                  "attempt": {
+                    "type": "number"
+                  },
+                  "baseCeilingMs": {
+                    "type": "number"
+                  },
+                  "baseSha": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "briefKey": {
+                    "type": "string"
+                  },
+                  "ceilingMs": {
+                    "type": "number"
+                  },
+                  "ceilingWarnedFor": {
+                    "type": "null"
+                  },
+                  "childSessionID": {
+                    "type": "string"
+                  },
+                  "completionDelivery": {
+                    "type": "null"
+                  },
+                  "completionMessageId": {
+                    "type": "string"
+                  },
+                  "completionOwner": {
+                    "type": "string"
+                  },
+                  "contextReport": {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "number"
+                      },
+                      "bytes": {
+                        "type": "number"
+                      },
+                      "sources": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "bytes": {
+                              "type": "number"
+                            },
+                            "kind": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "bytes",
+                            "kind"
+                          ]
+                        }
+                      },
+                      "tokens": {
+                        "type": "number"
+                      },
+                      "v": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "at",
+                      "bytes",
+                      "sources",
+                      "tokens",
+                      "v"
+                    ]
+                  },
+                  "createdAt": {
+                    "type": "number"
+                  },
+                  "endReason": {
+                    "type": "null"
+                  },
+                  "endedBlocked": {
+                    "type": "boolean"
+                  },
+                  "engine": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "null"
+                  },
+                  "executionDirectory": {
+                    "type": "string"
+                  },
+                  "extensions": {
+                    "type": "array"
+                  },
+                  "filesChanged": {
+                    "type": "null"
+                  },
+                  "finishedAt": {
+                    "type": "null"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "jobProgress": {
+                    "type": "object",
+                    "properties": {
+                      "bar": {
+                        "type": "null"
+                      },
+                      "checklist": {
+                        "type": "null"
+                      },
+                      "files": {
+                        "type": "null"
+                      },
+                      "grewAt": {
+                        "type": "null"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "labelAt": {
+                        "type": "null"
+                      },
+                      "milestones": {
+                        "type": "array"
+                      },
+                      "modelState": {
+                        "type": "null"
+                      },
+                      "planRevision": {
+                        "type": "number"
+                      },
+                      "reported": {
+                        "type": "null"
+                      },
+                      "stepsSource": {
+                        "type": "null"
+                      },
+                      "stepsTotal": {
+                        "type": "null"
+                      },
+                      "usage": {
+                        "type": "object",
+                        "properties": {
+                          "costPartial": {
+                            "type": "boolean"
+                          },
+                          "costUsd": {
+                            "type": "null"
+                          },
+                          "tokens": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "costPartial",
+                          "costUsd",
+                          "tokens"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "bar",
+                      "checklist",
+                      "files",
+                      "grewAt",
+                      "label",
+                      "labelAt",
+                      "milestones",
+                      "modelState",
+                      "planRevision",
+                      "reported",
+                      "stepsSource",
+                      "stepsTotal",
+                      "usage"
+                    ]
+                  },
+                  "lastProgressAt": {
+                    "type": "null"
+                  },
+                  "launch": {
+                    "type": "object",
+                    "properties": {
+                      "messageId": {
+                        "type": "string"
+                      },
+                      "model": {
+                        "type": "object",
+                        "properties": {
+                          "modelID": {
+                            "type": "string"
+                          },
+                          "providerID": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "modelID",
+                          "providerID"
+                        ]
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "messageId",
+                      "model",
+                      "text"
+                    ]
+                  },
+                  "launchState": {
+                    "type": "string"
+                  },
+                  "link": {
+                    "type": "null"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "modelUsed": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "parentDirectory": {
+                    "type": "string"
+                  },
+                  "parentSessionID": {
+                    "type": "string"
+                  },
+                  "permission": {
+                    "type": "null"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "requestedModel": {
+                    "type": "string"
+                  },
+                  "result": {
+                    "type": "null"
+                  },
+                  "rootJobId": {
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "type": "number"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "submittedAt": {
+                    "type": "number"
+                  },
+                  "sweepAllowanceMs": {
+                    "type": "null"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "titleSource": {
+                    "type": "string"
+                  },
+                  "tmuxSession": {
+                    "type": "string"
+                  },
+                  "windowIndex": {
+                    "type": "number"
+                  },
+                  "worktree": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "activity",
+                  "actor",
+                  "agent",
+                  "attempt",
+                  "baseCeilingMs",
+                  "baseSha",
+                  "branch",
+                  "briefKey",
+                  "ceilingMs",
+                  "ceilingWarnedFor",
+                  "childSessionID",
+                  "completionDelivery",
+                  "completionMessageId",
+                  "completionOwner",
+                  "contextReport",
+                  "createdAt",
+                  "endReason",
+                  "endedBlocked",
+                  "engine",
+                  "error",
+                  "executionDirectory",
+                  "extensions",
+                  "filesChanged",
+                  "finishedAt",
+                  "id",
+                  "jobProgress",
+                  "lastProgressAt",
+                  "launch",
+                  "launchState",
+                  "link",
+                  "model",
+                  "modelUsed",
+                  "name",
+                  "origin",
+                  "parentDirectory",
+                  "parentSessionID",
+                  "permission",
+                  "prompt",
+                  "requestedModel",
+                  "result",
+                  "rootJobId",
+                  "startedAt",
+                  "status",
+                  "submittedAt",
+                  "sweepAllowanceMs",
+                  "title",
+                  "titleSource",
+                  "tmuxSession",
+                  "windowIndex",
+                  "worktree"
+                ]
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "job",
+              "ok"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 9,
+      "name": "list while one job runs",
+      "surface": "rpc:delegate:list",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "<ses:beta/Jobs>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "id": "<id8:1>",
+              "name": "reply-with-exactly-job",
+              "title": "job one done",
+              "titleSource": "generated",
+              "prompt": "Reply with exactly: job one done",
+              "briefKey": "c44354d6effd5f13",
+              "model": "anthropic/claude-haiku-4-5",
+              "requestedModel": "anthropic/claude-haiku-4-5",
+              "parentSessionID": "<ses:beta/Jobs>",
+              "parentDirectory": "<ROOT>/home/projects/beta",
+              "childSessionID": "<ses:1>",
+              "tmuxSession": "beta",
+              "windowIndex": 4,
+              "worktree": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+              "branch": "reply-with-exactly-job",
+              "baseSha": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "origin": "delegate",
+              "link": null,
+              "actor": "user",
+              "sweepAllowanceMs": null,
+              "permission": null,
+              "rootJobId": "<id8:1>",
+              "status": "done",
+              "activity": null,
+              "createdAt": "<ts>",
+              "startedAt": "<ts>",
+              "finishedAt": "<ts>",
+              "result": "job one done",
+              "error": null,
+              "filesChanged": 0,
+              "engine": "v2",
+              "completionOwner": "manta",
+              "attempt": 1,
+              "launchState": "running",
+              "submittedAt": "<ts>",
+              "completionMessageId": "<msg:1>",
+              "completionDelivery": "delivered",
+              "agent": "build",
+              "executionDirectory": "<ROOT>/home/projects/beta-reply-with-exactly-job",
+              "launch": {
+                "text": "Reply with exactly: job one done\n\n---\nYou are running as a background job. The user is not watching this session and\ncannot see your intermediate output — only your final message is reported back.\n\nYou are working in an isolated git worktree at <ROOT>/home/projects/beta-reply-with-exactly-job, on branch reply-with-exactly-job.\nCommit your work to that branch before you finish. You may open a draft pull\nrequest for it (never a non-draft one without a human confirming), but you may\nnever merge, never force-push, and never touch any other checkout.\n\nTime: this job is stopped after 4 hours of work (and earlier if it makes no\nprogress for 15 minutes). Commit your work as you go so nothing is lost if it\nis stopped.\n\nProgress: keep your todo list current — it is shown to the user as your\nprogress. At each plan step call progress_report with a one-line label; when\nyou find or finish something the user would want to know, add it as a\nmilestone. You cannot ask the user questions from here: if you need a decision,\ncall progress_report with state \"blocked\" and a label saying what you need, then\nend your turn with the question.\n\nWhen you are done, end with a short summary of what you changed and why.",
+                "model": {
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5"
+                },
+                "messageId": "<msg:2>"
+              },
+              "contextReport": {
+                "v": 1,
+                "at": "<ts>",
+                "bytes": 1230,
+                "tokens": 308,
+                "sources": [
+                  {
+                    "kind": "request",
+                    "bytes": 32
+                  },
+                  {
+                    "kind": "job-boilerplate",
+                    "bytes": 1198
+                  }
+                ]
+              },
+              "ceilingMs": 14400000,
+              "baseCeilingMs": 14400000,
+              "extensions": [],
+              "ceilingWarnedFor": null,
+              "endReason": null,
+              "endedBlocked": false,
+              "lastProgressAt": "<ts>",
+              "jobProgress": {
+                "label": "",
+                "labelAt": null,
+                "modelState": null,
+                "checklist": null,
+                "reported": null,
+                "planRevision": 0,
+                "grewAt": null,
+                "bar": 1,
+                "stepsSource": null,
+                "stepsTotal": null,
+                "milestones": [],
+                "files": {
+                  "changed": 0,
+                  "at": "<ts>"
+                },
+                "usage": {
+                  "tokens": 33,
+                  "costUsd": 0.000065,
+                  "costPartial": false
+                }
+              },
+              "endLine": "job one done",
+              "endHead": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "pauseRequested": false,
+              "cleanedUp": true,
+              "modelUsed": "anthropic/claude-haiku-4-5",
+              "progress": null,
+              "view": {
+                "rev": {
+                  "epoch": "<ts>",
+                  "n": 2
+                },
+                "asOf": "<ts>",
+                "state": "done",
+                "headline": "",
+                "headlineSource": "none",
+                "steps": null,
+                "bar": 1,
+                "live": null,
+                "startedAt": "<ts>",
+                "endedAt": "<ts>",
+                "lastProgressAt": null,
+                "ceilingAt": null,
+                "milestones": [],
+                "files": {
+                  "changed": 0
+                },
+                "usage": {
+                  "tokens": 33,
+                  "costUsd": 0.000065,
+                  "costPartial": false
+                },
+                "model": "anthropic/claude-haiku-4-5"
+              },
+              "statusLabel": "done",
+              "summary": "reply-with-exactly-job · 0 files changed"
+            },
+            {
+              "id": "<id8:2>",
+              "name": "run-exactly-this-shell",
+              "title": "long done",
+              "titleSource": "generated",
+              "prompt": "Run exactly this shell command and nothing else: sleep 150 . Then reply with exactly: long done",
+              "briefKey": "3e884573ec069c6e",
+              "model": "anthropic/claude-haiku-4-5",
+              "requestedModel": "anthropic/claude-haiku-4-5",
+              "parentSessionID": "<ses:beta/Jobs>",
+              "parentDirectory": "<ROOT>/home/projects/beta",
+              "childSessionID": "<ses:2>",
+              "tmuxSession": "beta",
+              "windowIndex": 4,
+              "worktree": "<ROOT>/home/projects/beta-run-exactly-this-shell",
+              "branch": "run-exactly-this-shell",
+              "baseSha": "d39176a42371b71fd80cada7154c26ac29ac1ffe",
+              "origin": "delegate",
+              "link": null,
+              "actor": "user",
+              "sweepAllowanceMs": null,
+              "permission": null,
+              "rootJobId": "<id8:2>",
+              "status": "running",
+              "activity": null,
+              "createdAt": "<ts>",
+              "startedAt": "<ts>",
+              "finishedAt": null,
+              "result": null,
+              "error": null,
+              "filesChanged": null,
+              "engine": "v2",
+              "completionOwner": "manta",
+              "attempt": 1,
+              "launchState": "running",
+              "submittedAt": "<ts>",
+              "completionMessageId": "<msg:3>",
+              "completionDelivery": null,
+              "agent": "build",
+              "executionDirectory": "<ROOT>/home/projects/beta-run-exactly-this-shell",
+              "launch": {
+                "text": "Run exactly this shell command and nothing else: sleep 150 . Then reply with exactly: long done\n\n---\nYou are running as a background job. The user is not watching this session and\ncannot see your intermediate output — only your final message is reported back.\n\nYou are working in an isolated git worktree at <ROOT>/home/projects/beta-run-exactly-this-shell, on branch run-exactly-this-shell.\nCommit your work to that branch before you finish. You may open a draft pull\nrequest for it (never a non-draft one without a human confirming), but you may\nnever merge, never force-push, and never touch any other checkout.\n\nTime: this job is stopped after 4 hours of work (and earlier if it makes no\nprogress for 15 minutes). Commit your work as you go so nothing is lost if it\nis stopped.\n\nProgress: keep your todo list current — it is shown to the user as your\nprogress. At each plan step call progress_report with a one-line label; when\nyou find or finish something the user would want to know, add it as a\nmilestone. You cannot ask the user questions from here: if you need a decision,\ncall progress_report with state \"blocked\" and a label saying what you need, then\nend your turn with the question.\n\nWhen you are done, end with a short summary of what you changed and why.",
+                "model": {
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5"
+                },
+                "messageId": "<msg:4>"
+              },
+              "contextReport": {
+                "v": 1,
+                "at": "<ts>",
+                "bytes": 1293,
+                "tokens": 324,
+                "sources": [
+                  {
+                    "kind": "request",
+                    "bytes": 95
+                  },
+                  {
+                    "kind": "job-boilerplate",
+                    "bytes": 1198
+                  }
+                ]
+              },
+              "ceilingMs": 14400000,
+              "baseCeilingMs": 14400000,
+              "extensions": [],
+              "ceilingWarnedFor": null,
+              "endReason": null,
+              "endedBlocked": false,
+              "lastProgressAt": null,
+              "jobProgress": {
+                "label": "",
+                "labelAt": null,
+                "modelState": null,
+                "checklist": null,
+                "reported": null,
+                "planRevision": 0,
+                "grewAt": null,
+                "bar": null,
+                "stepsSource": null,
+                "stepsTotal": null,
+                "milestones": [],
+                "files": null,
+                "usage": {
+                  "tokens": 0,
+                  "costUsd": null,
+                  "costPartial": false
+                }
+              },
+              "modelUsed": "anthropic/claude-haiku-4-5",
+              "progress": null,
+              "view": {
+                "rev": {
+                  "epoch": "<ts>",
+                  "n": 2
+                },
+                "asOf": "<ts>",
+                "state": "working",
+                "headline": "bash: sleep 150",
+                "headlineSource": "tool",
+                "steps": null,
+                "bar": null,
+                "live": {
+                  "tool": "bash",
+                  "target": "sleep 150",
+                  "startedAt": "<ts>"
+                },
+                "startedAt": "<ts>",
+                "endedAt": null,
+                "lastProgressAt": "<ts>",
+                "ceilingAt": "<ts>",
+                "milestones": [],
+                "files": null,
+                "usage": {
+                  "tokens": 0,
+                  "costUsd": null,
+                  "costPartial": false
+                },
+                "model": "anthropic/claude-haiku-4-5"
+              },
+              "statusLabel": "running",
+              "summary": "run-exactly-this-shell · 0 files changed"
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "activity": {
+                  "type": "null"
+                },
+                "actor": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": "string"
+                },
+                "attempt": {
+                  "type": "number"
+                },
+                "baseCeilingMs": {
+                  "type": "number"
+                },
+                "baseSha": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "briefKey": {
+                  "type": "string"
+                },
+                "ceilingMs": {
+                  "type": "number"
+                },
+                "ceilingWarnedFor": {
+                  "type": "null"
+                },
+                "childSessionID": {
+                  "type": "string"
+                },
+                "cleanedUp": {
+                  "type": "boolean"
+                },
+                "completionDelivery": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "completionMessageId": {
+                  "type": "string"
+                },
+                "completionOwner": {
+                  "type": "string"
+                },
+                "contextReport": {
+                  "type": "object",
+                  "properties": {
+                    "at": {
+                      "type": "number"
+                    },
+                    "bytes": {
+                      "type": "number"
+                    },
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "bytes": {
+                            "type": "number"
+                          },
+                          "kind": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "bytes",
+                          "kind"
+                        ]
+                      }
+                    },
+                    "tokens": {
+                      "type": "number"
+                    },
+                    "v": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "at",
+                    "bytes",
+                    "sources",
+                    "tokens",
+                    "v"
+                  ]
+                },
+                "createdAt": {
+                  "type": "number"
+                },
+                "endHead": {
+                  "type": "string"
+                },
+                "endLine": {
+                  "type": "string"
+                },
+                "endReason": {
+                  "type": "null"
+                },
+                "endedBlocked": {
+                  "type": "boolean"
+                },
+                "engine": {
+                  "type": "string"
+                },
+                "error": {
+                  "type": "null"
+                },
+                "executionDirectory": {
+                  "type": "string"
+                },
+                "extensions": {
+                  "type": "array"
+                },
+                "filesChanged": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "finishedAt": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "jobProgress": {
+                  "type": "object",
+                  "properties": {
+                    "bar": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "checklist": {
+                      "type": "null"
+                    },
+                    "files": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "changed": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "at",
+                        "changed"
+                      ]
+                    },
+                    "grewAt": {
+                      "type": "null"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "labelAt": {
+                      "type": "null"
+                    },
+                    "milestones": {
+                      "type": "array"
+                    },
+                    "modelState": {
+                      "type": "null"
+                    },
+                    "planRevision": {
+                      "type": "number"
+                    },
+                    "reported": {
+                      "type": "null"
+                    },
+                    "stepsSource": {
+                      "type": "null"
+                    },
+                    "stepsTotal": {
+                      "type": "null"
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "costPartial": {
+                          "type": "boolean"
+                        },
+                        "costUsd": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "tokens": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "costPartial",
+                        "costUsd",
+                        "tokens"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "bar",
+                    "checklist",
+                    "files",
+                    "grewAt",
+                    "label",
+                    "labelAt",
+                    "milestones",
+                    "modelState",
+                    "planRevision",
+                    "reported",
+                    "stepsSource",
+                    "stepsTotal",
+                    "usage"
+                  ]
+                },
+                "lastProgressAt": {
+                  "type": [
+                    "null",
+                    "number"
+                  ]
+                },
+                "launch": {
+                  "type": "object",
+                  "properties": {
+                    "messageId": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "object",
+                      "properties": {
+                        "modelID": {
+                          "type": "string"
+                        },
+                        "providerID": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "modelID",
+                        "providerID"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "messageId",
+                    "model",
+                    "text"
+                  ]
+                },
+                "launchState": {
+                  "type": "string"
+                },
+                "link": {
+                  "type": "null"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "modelUsed": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "string"
+                },
+                "parentDirectory": {
+                  "type": "string"
+                },
+                "parentSessionID": {
+                  "type": "string"
+                },
+                "pauseRequested": {
+                  "type": "boolean"
+                },
+                "permission": {
+                  "type": "null"
+                },
+                "progress": {
+                  "type": "null"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "requestedModel": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "rootJobId": {
+                  "type": "string"
+                },
+                "startedAt": {
+                  "type": "number"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "statusLabel": {
+                  "type": "string"
+                },
+                "submittedAt": {
+                  "type": "number"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "sweepAllowanceMs": {
+                  "type": "null"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "titleSource": {
+                  "type": "string"
+                },
+                "tmuxSession": {
+                  "type": "string"
+                },
+                "view": {
+                  "type": "object",
+                  "properties": {
+                    "asOf": {
+                      "type": "number"
+                    },
+                    "bar": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "ceilingAt": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "endedAt": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "files": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "changed": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "changed"
+                      ]
+                    },
+                    "headline": {
+                      "type": "string"
+                    },
+                    "headlineSource": {
+                      "type": "string"
+                    },
+                    "lastProgressAt": {
+                      "type": [
+                        "null",
+                        "number"
+                      ]
+                    },
+                    "live": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "startedAt": {
+                          "type": "number"
+                        },
+                        "target": {
+                          "type": "string"
+                        },
+                        "tool": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "startedAt",
+                        "target",
+                        "tool"
+                      ]
+                    },
+                    "milestones": {
+                      "type": "array"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "rev": {
+                      "type": "object",
+                      "properties": {
+                        "epoch": {
+                          "type": "number"
+                        },
+                        "n": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "epoch",
+                        "n"
+                      ]
+                    },
+                    "startedAt": {
+                      "type": "number"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "type": "null"
+                    },
+                    "usage": {
+                      "type": "object",
+                      "properties": {
+                        "costPartial": {
+                          "type": "boolean"
+                        },
+                        "costUsd": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "tokens": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "costPartial",
+                        "costUsd",
+                        "tokens"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "asOf",
+                    "bar",
+                    "ceilingAt",
+                    "endedAt",
+                    "files",
+                    "headline",
+                    "headlineSource",
+                    "lastProgressAt",
+                    "live",
+                    "milestones",
+                    "model",
+                    "rev",
+                    "startedAt",
+                    "state",
+                    "steps",
+                    "usage"
+                  ]
+                },
+                "windowIndex": {
+                  "type": "number"
+                },
+                "worktree": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "activity",
+                "actor",
+                "agent",
+                "attempt",
+                "baseCeilingMs",
+                "baseSha",
+                "branch",
+                "briefKey",
+                "ceilingMs",
+                "ceilingWarnedFor",
+                "childSessionID",
+                "contextReport",
+                "createdAt",
+                "endReason",
+                "endedBlocked",
+                "engine",
+                "error",
+                "executionDirectory",
+                "extensions",
+                "filesChanged",
+                "finishedAt",
+                "id",
+                "jobProgress",
+                "lastProgressAt",
+                "launch",
+                "link",
+                "model",
+                "modelUsed",
+                "name",
+                "origin",
+                "parentDirectory",
+                "parentSessionID",
+                "permission",
+                "progress",
+                "prompt",
+                "requestedModel",
+                "result",
+                "rootJobId",
+                "startedAt",
+                "status",
+                "statusLabel",
+                "summary",
+                "sweepAllowanceMs",
+                "title",
+                "titleSource",
+                "tmuxSession",
+                "view",
+                "windowIndex",
+                "worktree"
+              ]
+            }
+          }
+        },
+        "required": [
+          "result"
+        ]
+      },
+      "optional": [
+        "cleanedUp",
+        "completionMessageId",
+        "completionDelivery",
+        "completionOwner",
+        "launchState",
+        "submittedAt"
+      ]
+    },
+    {
+      "n": 10,
+      "name": "stop the running job",
+      "surface": "rpc:delegate:stop",
+      "mode": "exact",
+      "request": {
+        "args": [
+          "765e49a0"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "resume a stopped job (refused)",
+      "surface": "rpc:delegate:resume",
+      "mode": "exact",
+      "request": {
+        "args": [
+          "765e49a0"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "job not paused",
+            "status": "stopped"
+          }
+        }
+      }
+    },
+    {
+      "n": 12,
+      "name": "delete the finished job",
+      "surface": "rpc:delegate:delete",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "56a289ee"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 13,
+      "name": "the /events stream of the job lifecycle",
+      "surface": "event:delegate.updated",
+      "mode": "events",
+      "surfaces": [
+        "event:delegate.updated",
+        "event:agentFleet"
+      ],
+      "request": {
+        "observe": "the /events stream of the job lifecycle"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "agentFleet",
+            "delegate.updated"
+          ],
+          "opencode": [],
+          "shapes": {
+            "delegate.updated": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "activity": {
+                      "type": [
+                        "null"
+                      ]
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "launchState": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "status": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "view": {
+                      "type": "object",
+                      "properties": {
+                        "asOf": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "bar": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "ceilingAt": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "endedAt": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "files": {
+                          "type": [
+                            "null",
+                            "object"
+                          ],
+                          "properties": {
+                            "changed": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "changed"
+                          ]
+                        },
+                        "headline": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "headlineSource": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "lastProgressAt": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "live": {
+                          "type": [
+                            "null",
+                            "object"
+                          ],
+                          "properties": {
+                            "startedAt": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "target": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            },
+                            "tool": {
+                              "type": [
+                                "null",
+                                "string"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "startedAt",
+                            "target",
+                            "tool"
+                          ]
+                        },
+                        "milestones": {
+                          "type": "array"
+                        },
+                        "model": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "rev": {
+                          "type": "object",
+                          "properties": {
+                            "epoch": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "n": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "epoch",
+                            "n"
+                          ]
+                        },
+                        "startedAt": {
+                          "type": [
+                            "null",
+                            "number"
+                          ]
+                        },
+                        "state": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "steps": {
+                          "type": [
+                            "null"
+                          ]
+                        },
+                        "usage": {
+                          "type": "object",
+                          "properties": {
+                            "costPartial": {
+                              "type": [
+                                "null",
+                                "boolean"
+                              ]
+                            },
+                            "costUsd": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "tokens": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "costPartial",
+                            "costUsd",
+                            "tokens"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "asOf",
+                        "bar",
+                        "ceilingAt",
+                        "endedAt",
+                        "files",
+                        "headline",
+                        "headlineSource",
+                        "lastProgressAt",
+                        "live",
+                        "milestones",
+                        "model",
+                        "rev",
+                        "startedAt",
+                        "state",
+                        "steps",
+                        "usage"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "agentFleet": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {},
+                  "required": []
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

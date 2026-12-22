@@ -1,0 +1,92 @@
+// Area: settings and the long tail of /rpc channels the apps call (accounts, models, usage, agents, forge, knowledge, research, …).
+//
+// Table-driven. Each row is ONE channel called as the app calls it; a read is recorded as a schema (types + required keys), a write is
+// called with arguments the box must refuse (or that change nothing), so the sandbox stays as seeded and the channel's existence,
+// argument checking and error class are pinned. A channel that would reach outside the sandbox (network, a provider, the self-update
+// script) is not called: it is listed with its reason in notcovered.mjs.
+
+import { fixture, sweep } from "./_kit.mjs";
+
+export const cases = [
+  {
+    id: "channels-reads",
+    area: "settings",
+    title: "read channels: usage, models, accounts, agents, optimizer, ledger, knowledge, research, forge, handoff, topics",
+    surfaces: [
+      "rpc:usage:list", "rpc:usage:alerts", "rpc:usage-stopped:list", "rpc:usage-stopped:view", "rpc:models:table", "rpc:models:picker", "rpc:models:unidentified",
+      "rpc:ledger:summary", "rpc:optimizer:summary", "rpc:optimizer:series", "rpc:optimizer:prices", "rpc:accounts:health", "rpc:accounts:row-states", "rpc:accounts:list", "rpc:accounts:retry",
+      "rpc:accounts:endpoint-probe", "rpc:background:status", "rpc:summary-model:status", "rpc:summary-model:search", "rpc:opencode:get-providers", "rpc:opencode:get-subagents", "rpc:opencode:claude-cli-status",
+      "rpc:agents:approved-models", "rpc:agents:history", "rpc:agents:profile", "rpc:agents:questions", "rpc:agents:fleet-seen", "rpc:agents:project-summary-seen",
+      "rpc:knowledge:settings-get", "rpc:knowledge:changes", "rpc:research:sources-list", "rpc:forge:status", "rpc:forge:probe", "rpc:forge:repos", "rpc:forge:inbox", "rpc:handoff:list", "rpc:handoff:get",
+      "rpc:topics:list", "rpc:topics:thread", "rpc:topics:membership", "rpc:topics:seen", "rpc:voice:list-notes", "rpc:claude:login-cancel", "rpc:server:changelog",
+      "rpc:agents:change-for", "rpc:agents:changes-for-job", "rpc:agents:task-research", "rpc:agents:trial-transcript", "rpc:accounts:seat-status", "rpc:accounts:resign-status",
+      "rpc:clipboard:write-text", "rpc:clipboard:read-image", "rpc:usage-stopped:stamp-last-looked", "rpc:routing:choose", "rpc:model-prefs:seed",
+    ],
+    async run(ctx) {
+      await fixture(ctx);
+      const sid = ctx.session("alpha/Chat one").id;
+      const none = { mode: "status" };
+      await sweep(ctx, [
+        ["usage:list"], ["usage:alerts"], ["usage-stopped:list"], ["usage-stopped:view"], ["usage-stopped:stamp-last-looked", [], none],
+        ["models:table"], ["models:picker"], ["models:unidentified"], ["ledger:summary"], ["optimizer:summary", [], { mode: "status" }], ["optimizer:series", [{ range: "24h" }], { mode: "status" }], ["optimizer:prices", [], { mode: "status" }],
+        ["accounts:health"], ["accounts:row-states"], ["accounts:list", [{}]], ["accounts:retry", [{ providerID: "no-such-provider" }], none], ["accounts:endpoint-probe", [{ endpointKey: "no-such-endpoint" }], none],
+        ["accounts:seat-status", [{ seatId: "no-such-seat" }], none], ["accounts:resign-status", [{ flowId: "no-such-flow" }], none],
+        ["background:status"], ["summary-model:status"], ["summary-model:search", [{ query: "haiku" }], none], ["opencode:get-providers"], ["opencode:get-subagents"], ["opencode:claude-cli-status"],
+        ["agents:approved-models"], ["agents:history", [{ slug: "dev" }], none], ["agents:profile", [{ slug: "dev" }], none], ["agents:questions", [], none], ["agents:fleet-seen", [{}], none], ["agents:project-summary-seen", [{}], none],
+        ["agents:change-for", [{ sessionId: sid }], none], ["agents:changes-for-job", [{ jobId: "00000000" }], none], ["agents:task-research", [{ jobId: "00000000" }], none], ["agents:trial-transcript", [{ trialId: "none" }], none],
+        ["knowledge:settings-get"], ["knowledge:changes", [{}], none], ["research:sources-list"], ["forge:status"], ["forge:probe", [], none], ["forge:repos", [], none], ["forge:inbox", [], none],
+        ["handoff:list", [{ sessionId: sid }], none], ["handoff:get", [{ id: "nope" }], { exact: true }],
+        ["topics:list", [{ sessionId: sid, include: "older" }], none], ["topics:thread", [{ sessionId: sid }], none], ["topics:membership", [{ sessionId: sid }], none], ["topics:seen", [{ sessionId: sid, at: 1 }], none],
+        ["voice:list-notes", [sid]], ["claude:login-cancel"], ["server:changelog", [], none],
+        ["clipboard:write-text", ["x"], none], ["clipboard:read-image", [], none], ["routing:choose", [{ sessionId: sid, text: "hi" }], none], ["model-prefs:seed", [{ sessions: {} }], none],
+      ]);
+    },
+  },
+  {
+    id: "channels-writes",
+    area: "settings",
+    title: "write channels, called with arguments the box refuses (or that change nothing): accounts, models, providers, agents, usage, forge, handoff, knowledge",
+    surfaces: [
+      "rpc:accounts:set-mode", "rpc:accounts:set-active", "rpc:accounts:rename", "rpc:accounts:add-seat", "rpc:accounts:add-seat-confirm", "rpc:accounts:cancel-seat", "rpc:accounts:resign-seat", "rpc:accounts:resign-cancel", "rpc:accounts:remove-seat",
+      "rpc:models:set-default", "rpc:models:set-main", "rpc:models:set-sub", "rpc:models:retry-sub-sync", "rpc:models:opt-in", "rpc:models:set-override", "rpc:models:declare", "rpc:models:set-price", "rpc:model-prefs:set",
+      "rpc:opencode:set-providers", "rpc:opencode:discover-models", "rpc:opencode:set-subagents", "rpc:opencode:sync-subagents", "rpc:opencode:set-references", "rpc:opencode:set-model-cost", "rpc:opencode:provider-auth",
+      "rpc:summary-model:set", "rpc:usage-stopped:arm", "rpc:usage-stopped:disarm", "rpc:usage-stopped:apply", "rpc:usage:remind-at-reset", "rpc:agents:autonomy-set", "rpc:agents:settings-set", "rpc:agents:clear-chat",
+      "rpc:agents:create", "rpc:agents:delete-conversation", "rpc:agents:dispatch", "rpc:agents:open-chat", "rpc:agents:open-project-chat", "rpc:agents:question-answer", "rpc:agents:question-dismiss", "rpc:agents:refresh-set",
+      "rpc:agents:review-done", "rpc:agents:seat-add", "rpc:agents:seat-remove", "rpc:agents:seat-set", "rpc:agents:change-apply", "rpc:agents:change-discard", "rpc:agents:change-file", "rpc:agents:change-restore", "rpc:agents:change-undo",
+      "rpc:agents:learned-undo", "rpc:agents:project-summary-refresh", "rpc:agents:trial", "rpc:handoff:create", "rpc:handoff:start", "rpc:handoff:retry", "rpc:handoff:rewrite", "rpc:handoff:dismiss", "rpc:handoff:set-mode", "rpc:handoff:draft-consumed",
+      "rpc:knowledge:settings-set", "rpc:knowledge:undo", "rpc:research:sources-save", "rpc:research:sources-test", "rpc:topics:move", "rpc:topics:undo-move", "rpc:delegate:approve", "rpc:forge:clone-cancel", "rpc:forge:clone-status", "rpc:forge:device-cancel",
+      "rpc:forge:disconnect", "rpc:forge:draft-comment", "rpc:forge:draft-get", "rpc:forge:draft-submit", "rpc:forge:merge", "rpc:forge:pull-request", "rpc:forge:ship", "rpc:forge:ship-preview", "rpc:forge:thread-reply", "rpc:forge:diff",
+      "rpc:routines:run-get",
+    ],
+    async run(ctx) {
+      await fixture(ctx);
+      const sid = ctx.session("alpha/Chat one").id;
+      const refused = { mode: "status" };
+      await sweep(ctx, [
+        ["accounts:set-mode", [{ provider: "no-such", mode: "auto" }], refused], ["accounts:set-active", [{ provider: "no-such", seatId: "x" }], refused], ["accounts:rename", [{ provider: "no-such", seatId: "x", label: "y" }], refused],
+        ["accounts:add-seat", [{ provider: "no-such" }], refused], ["accounts:add-seat-confirm", [{ seatId: "no-such", newAccount: false }], refused], ["accounts:cancel-seat", [{ seatId: "no-such" }], refused],
+        ["accounts:resign-seat", [{ provider: "no-such", seatId: "x" }], refused], ["accounts:resign-cancel", [{ flowId: "no-such" }], refused], ["accounts:remove-seat", [{ provider: "no-such", seatId: "x" }], refused],
+        ["models:set-default", [{ key: "no-such/model" }], refused], ["models:set-main", [{ key: "no-such/model" }], refused], ["models:set-sub", [{ key: "no-such/model" }], refused], ["models:retry-sub-sync", [], refused],
+        ["models:opt-in", [{ key: "no-such/model", on: true }], refused], ["models:set-override", [{ key: "no-such/model" }], refused], ["models:declare", [{ key: "no-such/model" }], refused], ["models:set-price", [{ key: "no-such/model" }], refused],
+        ["model-prefs:set", [{ sessionId: sid, selection: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }], { mode: "schema" }],
+        ["opencode:set-providers", [[{ op: "no-such-op" }]], refused], ["opencode:discover-models", ["http://127.0.0.1:9/v1", ""], refused], ["opencode:set-subagents", [[{ op: "no-such-op" }]], refused],
+        ["opencode:sync-subagents", [{ dryRun: true }], refused], ["opencode:set-references", [[{ op: "no-such-op" }]], refused], ["opencode:set-model-cost", [{ key: "no-such/model" }], refused],
+        ["opencode:provider-auth", [{ action: "status", provider: "no-such-provider" }], refused], ["summary-model:set", [{ providerID: "no-such", modelID: "no-such" }], refused],
+        ["usage-stopped:arm", ["no-such-conversation"], refused], ["usage-stopped:disarm", ["no-such-conversation"], refused], ["usage-stopped:apply", [{ keys: [] }], refused], ["usage:remind-at-reset", [{ key: "no-such", sessionID: sid }], refused],
+        ["agents:autonomy-set", [{ mode: "no-such-mode" }], refused], ["agents:settings-set", [{ slug: "no-such-agent" }], refused], ["agents:clear-chat", [{ slug: "no-such-agent" }], refused], ["agents:create", [{}], refused],
+        ["agents:delete-conversation", [{ id: "no-such" }], refused], ["agents:dispatch", [{}], refused], ["agents:open-chat", [{ slug: "no-such-agent" }], refused], ["agents:open-project-chat", [{ project: "no-such" }], refused],
+        ["agents:question-answer", [{ id: "no-such" }], refused], ["agents:question-dismiss", [{ id: "no-such" }], refused], ["agents:refresh-set", [{ slug: "no-such-agent" }], refused], ["agents:review-done", [{ id: "no-such" }], refused],
+        ["agents:seat-add", [{ slug: "no-such-agent" }], refused], ["agents:seat-remove", [{ slug: "no-such-agent" }], refused], ["agents:seat-set", [{ slug: "no-such-agent" }], refused],
+        ["agents:change-apply", [{ id: "no-such" }], refused], ["agents:change-discard", [{ id: "no-such" }], refused], ["agents:change-file", [{ id: "no-such" }], refused], ["agents:change-restore", [{ id: "no-such" }], refused], ["agents:change-undo", [{ id: "no-such" }], refused],
+        ["agents:learned-undo", [{ id: "no-such" }], refused], ["agents:project-summary-refresh", [{ project: "no-such" }], refused], ["agents:trial", [{ trialId: "no-such" }], refused],
+        ["handoff:create", [{ sessionId: "ses_no_such" }], refused], ["handoff:start", [{ id: "no-such" }], refused], ["handoff:retry", [{ id: "no-such" }], refused], ["handoff:rewrite", [{ id: "no-such" }], refused], ["handoff:dismiss", [{ id: "no-such" }], refused],
+        ["handoff:set-mode", [{ sessionId: sid, mode: "no-such-mode" }], refused], ["handoff:draft-consumed", [{ sessionId: sid }], refused],
+        ["knowledge:settings-set", [{ enabled: "no-such" }], refused], ["knowledge:undo", [{ id: "no-such" }], refused], ["research:sources-save", [{ id: "no-such" }], refused], ["research:sources-test", [{ id: "no-such" }], refused],
+        ["topics:move", [{ sessionId: sid, messageId: "msg_no_such", toTopicId: null }], refused], ["topics:undo-move", [{ undoToken: "no-such" }], refused], ["delegate:approve", [{ id: "00000000" }], refused],
+        ["forge:clone-cancel", [{ id: "no-such" }], refused], ["forge:clone-status", [{ id: "no-such" }], refused], ["forge:device-cancel", [{ grantId: "no-such" }], refused], ["forge:disconnect", [], refused],
+        ["forge:draft-comment", [{}], refused], ["forge:draft-get", [{}], refused], ["forge:draft-submit", [{}], refused], ["forge:merge", [{}], refused], ["forge:pull-request", [{ cwd: ctx.fixture.projects.alpha }], refused],
+        ["forge:ship", [{}], refused], ["forge:ship-preview", [{}], refused], ["forge:thread-reply", [{}], refused], ["forge:diff", [{}], refused], ["routines:run-get", ["0000000000"], refused],
+      ]);
+    },
+  },
+];

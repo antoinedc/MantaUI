@@ -1,0 +1,1083 @@
+{
+  "id": "tools-session",
+  "area": "tools",
+  "title": "peers, notify, progress, app control, box read, resource snapshot, plugin and forge-rule docs",
+  "surfaces": [
+    "http:GET /api/peers",
+    "http:POST /api/peers",
+    "http:POST /api/notify",
+    "http:POST /api/progress",
+    "http:POST /api/app-control",
+    "http:GET /api/plugins/docs",
+    "http:GET /api/forge-rules",
+    "http:POST /api/forge-rules",
+    "http:GET /api/forge-rules/docs",
+    "http:POST /api/session-links",
+    "http:POST /api/plan-render",
+    "rpc:progress:get",
+    "event:progress.updated",
+    "event:appControl",
+    "rpc:forge:rules-list"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "opencode:prompt (the model calls peers_list)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL peers_list {}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "the peers_list tool's answer",
+      "surface": "http:GET /api/peers",
+      "mode": "exact",
+      "surfaces": [
+        "http:GET /api/peers"
+      ],
+      "request": {
+        "observe": "the peers_list tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Workspace \"beta\" — 3 peer session(s):\n• [Jobs] (chat, idle) ⎇main · clean\n    ok\n• [Sub] (chat, idle) ⎇main · clean\n    tool done\n• [Compact] (chat, idle) ⎇main · clean\n    beta word"
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "GET /api/peers",
+      "surface": "http:GET /api/peers",
+      "mode": "schema",
+      "request": {
+        "method": "GET",
+        "path": "/api/peers?sessionID=<ses:beta/Chat one>"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true,
+          "workspace": "beta",
+          "self": "Chat one",
+          "matchedBy": "session",
+          "peers": [
+            {
+              "name": "Jobs",
+              "windowIndex": 1,
+              "cwd": "<ROOT>/home/projects/beta",
+              "branch": "main",
+              "type": "chat",
+              "gitChanges": 0,
+              "status": "idle",
+              "activity": "ok"
+            },
+            {
+              "name": "Sub",
+              "windowIndex": 2,
+              "cwd": "<ROOT>/home/projects/beta",
+              "branch": "main",
+              "type": "chat",
+              "gitChanges": 0,
+              "status": "idle",
+              "activity": "tool done"
+            },
+            {
+              "name": "Compact",
+              "windowIndex": 3,
+              "cwd": "<ROOT>/home/projects/beta",
+              "branch": "main",
+              "type": "chat",
+              "gitChanges": 0,
+              "status": "idle",
+              "activity": "beta word"
+            }
+          ]
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "matchedBy": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "activity": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "gitChanges": {
+                  "type": "number"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "windowIndex": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "activity",
+                "branch",
+                "cwd",
+                "gitChanges",
+                "name",
+                "status",
+                "type",
+                "windowIndex"
+              ]
+            }
+          },
+          "self": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "matchedBy",
+          "ok",
+          "peers",
+          "self",
+          "workspace"
+        ]
+      }
+    },
+    {
+      "n": 3,
+      "name": "inspect a peer that does not exist",
+      "surface": "http:GET /api/peers",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/api/peers?sessionID=<ses:beta/Chat one>&target=nobody-here"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "No peer matching \"nobody-here\". Peers: Jobs, Sub, Compact"
+        }
+      }
+    },
+    {
+      "n": 4,
+      "name": "message a peer that does not exist",
+      "surface": "http:POST /api/peers",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/peers",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "target": "nobody-here",
+          "message": "hi"
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "No peer matching \"nobody-here\". Peers: Jobs, Sub, Compact"
+        }
+      }
+    },
+    {
+      "n": 5,
+      "name": "opencode:prompt (the model calls progress_report)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL progress_report {\"label\":\"step 2 of 5\",\"step\":2,\"total\":5,\"state\":\"working\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 6,
+      "name": "the progress_report tool's answer",
+      "surface": "http:POST /api/progress",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/progress"
+      ],
+      "request": {
+        "observe": "the progress_report tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Progress recorded."
+        }
+      }
+    },
+    {
+      "n": 7,
+      "name": "the progress the tool wrote",
+      "surface": "rpc:progress:get",
+      "mode": "schema",
+      "request": {
+        "args": [
+          "<ses:beta/Chat one>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "sessionID": "<ses:beta/Chat one>",
+            "label": "step 2 of 5",
+            "step": 2,
+            "total": 5,
+            "state": "working",
+            "detail": "",
+            "updatedAt": "<ts>"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "sessionID": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "step": {
+                "type": "number"
+              },
+              "total": {
+                "type": "number"
+              },
+              "updatedAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "detail",
+              "label",
+              "sessionID",
+              "state",
+              "step",
+              "total",
+              "updatedAt"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 8,
+      "name": "a malformed progress report",
+      "surface": "http:POST /api/progress",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/progress",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "label": 7
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true,
+          "record": {
+            "sessionID": "<ses:beta/Chat one>",
+            "label": "7",
+            "step": 2,
+            "total": 5,
+            "state": "working",
+            "detail": "",
+            "updatedAt": "<ts>"
+          }
+        }
+      }
+    },
+    {
+      "n": 9,
+      "name": "opencode:prompt (the model calls notify)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL notify {\"message\":\"contract notification\",\"title\":\"Contract\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 10,
+      "name": "the notify tool's answer",
+      "surface": "http:POST /api/notify",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/notify"
+      ],
+      "request": {
+        "observe": "the notify tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Notification sent (desktop if you're here, mobile if you're away)."
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "notify without a message",
+      "surface": "http:POST /api/notify",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/notify",
+        "body": {}
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "message is required"
+        }
+      }
+    },
+    {
+      "n": 12,
+      "name": "opencode:prompt (the model calls manta_list_sessions)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL manta_list_sessions {}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 13,
+      "name": "the manta_list_sessions tool's answer",
+      "surface": "http:POST /api/app-control",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/app-control"
+      ],
+      "request": {
+        "observe": "the manta_list_sessions tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Workspace \"beta\" — 4 session(s):\n• window 0 [Chat one] (chat) ⎇main ← you\n• window 1 [Jobs] (chat) ⎇main\n• window 2 [Sub] (chat) ⎇main\n• window 3 [Compact] (chat) ⎇main"
+        }
+      }
+    },
+    {
+      "n": 14,
+      "name": "opencode:prompt (the model calls manta_rename_session)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL manta_rename_session {\"name\":\"Chat one (renamed)\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 15,
+      "name": "the manta_rename_session tool's answer",
+      "surface": "http:POST /api/app-control",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/app-control"
+      ],
+      "request": {
+        "observe": "the manta_rename_session tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "Renamed this session to \"Chat one (renamed)\"."
+        }
+      }
+    },
+    {
+      "n": 16,
+      "name": "opencode:prompt (the model calls manta_rename_session)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL manta_rename_session {\"name\":\"Chat one\"}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 17,
+      "name": "app-control with an unknown action",
+      "surface": "http:POST /api/app-control",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/api/app-control",
+        "body": {
+          "action": "explode",
+          "sessionID": "<ses:beta/Chat one>"
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "unknown action \"explode\". Supported actions: compact-session, switch-model, rename-session, list-sessions."
+        }
+      }
+    },
+    {
+      "n": 18,
+      "name": "opencode:prompt (the model calls box_read)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL box_read {\"tool\":\"list_sessions\",\"args\":{}}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 19,
+      "name": "the box_read tool's answer",
+      "surface": "http:POST /api/box-read",
+      "mode": "exact",
+      "surfaces": [
+        "http:POST /api/box-read"
+      ],
+      "request": {
+        "observe": "the box_read tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "{\"projects\":[{\"tmuxSession\":\"alpha\",\"defaultCwd\":\"<masked> one\",\"active\":false,\"chat\":true,\"sessionID\":\"<masked>\",\"model\":null,\"branch\":\"main\"},{\"index\":1,\"name\":\"Chat two\",\"active\":false,\"chat\":true,\"sessionID\":\"<masked>\",\"model\":null,\"branch\":\"main\"},{\"index\":2,\"name\":\"Forked\",\"active\":false,\"chat\":true,\"sessionID\":\"<masked>\",\"model\":null,\"branch\":\"main\"},{\"index\":3,\"name\":\"Contract routine (renamed)\",\"active\":true,\"chat\":true,\"sessionID\":\"<masked>\",\"model\":null,\"branch\":\"main\"}]},{\"tmuxSession\":\"beta\",\"defaultCwd\":\"<masked> one\",\"active\":false,\"chat\":true,\"sessionID\":\"<masked>\",\"model\":null,\"branch\":\"main\"},{\"index\":1,\"name\":\"Jobs\",\"active\":false,\"chat\":true,\"sessionID\":\"<masked>\",\"model\":null,\"branch\":\"main\"},{\"index\":2,\"name\":\"Sub\",\"active\":false,\"chat\":true,\"sessionID\":\"<masked>\",\"model\":null,\"branch\":\"main\"},{\"index\":3,\"name\":\"Compact\",\"active\":true,\"chat\":true,\"sessionID\":\"<masked>\",\"model\":null,\"branch\":\"main\"}]}],\"sessions\":[{\"sessionID\":\"<masked>\",\"workspace\":\"alpha\",\"window\":\"0:Chat one\",\"model\":null,\"planMode\":false,\"branch\":\"main\",\"directory\":\"<masked> two\",\"model\":null,\"planMode\":false,\"branch\":\"main\",\"directory\":\"<masked> routine (renamed)\",\"model\":null,\"planMode\":false,\"branch\":\"main\",\"directory\":\"<masked> one\",\"model\":null,\"planMode\":false,\"branch\":\"main\",\"directory\":\"<masked>"
+        }
+      }
+    },
+    {
+      "n": 20,
+      "name": "box-read with an unknown verb",
+      "surface": "http:POST /api/box-read",
+      "mode": "exact",
+      "request": {
+        "method": "POST",
+        "path": "/api/box-read",
+        "body": {
+          "tool": "no_such_verb",
+          "args": {},
+          "sessionID": "<ses:beta/Chat one>"
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "unknown box_read tool: no_such_verb (known: list_sessions, read_transcript, search_messages, git_status, git_branch, git_log, list_models, get_usage, usable_models, context_projects, context_search, context_around, usage_stopped, session_usage, context_state, session_plan_mode, get_config, projects_list, projects_inspect, sessions_list, sessions_inspect, sessions_usage, describe_tools)"
+        }
+      }
+    },
+    {
+      "n": 21,
+      "name": "GET /api/resource-snapshot",
+      "surface": "http:GET /api/resource-snapshot",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/api/resource-snapshot"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true,
+          "capturedAt": "<iso>",
+          "memory": {
+            "totalBytes": 16769875968,
+            "availableBytes": 15505129472,
+            "opencodeCgroup": {
+              "currentBytes": null,
+              "limitBytes": null,
+              "availableBytes": null
+            }
+          },
+          "cpu": {
+            "count": 8,
+            "load1": 0.32,
+            "load5": 0.16,
+            "load15": 0.06
+          },
+          "disk": {
+            "path": "/work",
+            "totalBytes": 67049664512,
+            "availableBytes": 55993917440
+          },
+          "topProcesses": [
+            {
+              "pid": 3501,
+              "name": "opencode",
+              "rssBytes": 520474624
+            },
+            {
+              "pid": 3533,
+              "name": "node-MainThread",
+              "rssBytes": 279748608
+            },
+            {
+              "pid": 3471,
+              "name": "node-MainThread",
+              "rssBytes": 154271744
+            },
+            {
+              "pid": 1599,
+              "name": "dockerd",
+              "rssBytes": 77979648
+            },
+            {
+              "pid": 1539,
+              "name": "containerd",
+              "rssBytes": 46571520
+            },
+            {
+              "pid": 1,
+              "name": "systemd",
+              "rssBytes": 12963840
+            },
+            {
+              "pid": 491,
+              "name": "systemd-journal",
+              "rssBytes": 12869632
+            },
+            {
+              "pid": 1547,
+              "name": "systemd-resolve",
+              "rssBytes": 12283904
+            },
+            {
+              "pid": 4312,
+              "name": "bash",
+              "rssBytes": 9789440
+            },
+            {
+              "pid": 1840,
+              "name": "sshd",
+              "rssBytes": 8032256
+            }
+          ],
+          "containers": {
+            "available": true,
+            "items": []
+          },
+          "status": "ok",
+          "suggestedJobMemoryBytes": 3101025894,
+          "warnings": [
+            "memory: opencode unit cgroup could not be identified or read"
+          ]
+        }
+      }
+    },
+    {
+      "n": 22,
+      "name": "opencode:prompt (the model calls plugin_docs)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL plugin_docs {}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 23,
+      "name": "the plugin_docs tool's answer",
+      "surface": "http:GET /api/plugins/docs",
+      "mode": "exact",
+      "surfaces": [
+        "http:GET /api/plugins/docs"
+      ],
+      "request": {
+        "observe": "the plugin_docs tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "<masked>"
+        }
+      }
+    },
+    {
+      "n": 24,
+      "name": "opencode:prompt (the model calls forge_rules_list)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL forge_rules_list {}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 25,
+      "name": "the forge_rules_list tool's answer",
+      "surface": "http:GET /api/forge-rules",
+      "mode": "exact",
+      "surfaces": [
+        "http:GET /api/forge-rules"
+      ],
+      "request": {
+        "observe": "the forge_rules_list tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "No forge rules configured on the box.\nUse forge_rules_save({ repo, yaml }) to author the first one, or call forge_rules_docs() for the grammar."
+        }
+      }
+    },
+    {
+      "n": 26,
+      "name": "opencode:prompt (the model calls forge_rules_docs)",
+      "surface": "rpc:opencode:prompt",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:beta/Chat one>",
+            "text": "CALL_TOOL forge_rules_docs {}",
+            "model": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "deliveredTo": "<ses:beta/Chat one>"
+          }
+        }
+      }
+    },
+    {
+      "n": 27,
+      "name": "the forge_rules_docs tool's answer",
+      "surface": "http:GET /api/forge-rules/docs",
+      "mode": "exact",
+      "surfaces": [
+        "http:GET /api/forge-rules/docs"
+      ],
+      "request": {
+        "observe": "the forge_rules_docs tool's answer"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "status": "completed",
+          "output": "<masked>"
+        }
+      }
+    },
+    {
+      "n": 28,
+      "name": "save forge rules for an unknown repo",
+      "surface": "http:POST /api/forge-rules",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/forge-rules",
+        "body": {
+          "repo": "github.com/contract/none",
+          "yaml": "on: {}"
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "forge rules are disabled"
+        }
+      }
+    },
+    {
+      "n": 29,
+      "name": "the forge rules the app lists",
+      "surface": "rpc:forge:rules-list",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 30,
+      "name": "link a session under a parent",
+      "surface": "http:POST /api/session-links",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/session-links",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "parentSessionID": "<ses:beta/Chat one>"
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Use action \"link\" or \"unlink\"."
+        }
+      }
+    },
+    {
+      "n": 31,
+      "name": "render a plan that does not exist",
+      "surface": "http:POST /api/plan-render",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/plan-render",
+        "body": {
+          "sessionID": "<ses:beta/Chat one>",
+          "file": "/does/not/exist.html"
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Plan file path is outside the session directory."
+        }
+      }
+    },
+    {
+      "n": 32,
+      "name": "what the session tools publish",
+      "surface": "event:progress.updated",
+      "mode": "events",
+      "surfaces": [
+        "event:progress.updated",
+        "event:appControl"
+      ],
+      "request": {
+        "observe": "what the session tools publish"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "appControl",
+            "progress.updated"
+          ],
+          "opencode": [],
+          "shapes": {
+            "progress.updated": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "sessionID": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sessionID"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "appControl": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "action": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "name": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "sessionId": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "name",
+                    "sessionId"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

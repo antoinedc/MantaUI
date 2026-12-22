@@ -1,0 +1,791 @@
+{
+  "id": "version-and-upgrade",
+  "area": "pairing",
+  "title": "capability read, upgrade status, update and changelog reads",
+  "surfaces": [
+    "http:GET /api/version",
+    "http:GET /api/upgrade",
+    "http:POST /api/upgrade",
+    "http:POST /api/upgrade/:param",
+    "http:POST /api/upgrade/reclaim",
+    "http:GET /api/upgrade/reclaim",
+    "rpc:server:version",
+    "rpc:server:update-check",
+    "rpc:server:changelog",
+    "rpc:server:cli-update",
+    "rpc:plugins:registry",
+    "http:GET /api/plugins/registry"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "GET /api/version",
+      "surface": "http:GET /api/version",
+      "mode": "exact",
+      "volatile": [
+        "body.version",
+        "body.opencodeVersion",
+        "body.opencode.version"
+      ],
+      "request": {
+        "method": "GET",
+        "path": "/api/version"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "version": "<volatile:string>",
+          "minClient": "0.0.0",
+          "opencodeVersion": "<volatile:string>",
+          "opencode": {
+            "major": 2,
+            "version": "<volatile:string>"
+          },
+          "capabilities": [
+            "chat-cards-1",
+            "artifacts-list-1",
+            "models-table-1",
+            "models-picker-1",
+            "models-unidentified-1",
+            "models-price-form-1",
+            "ledger-view-1",
+            "optimizer-view-1",
+            "usage-resume-view-1",
+            "usage-alerts-1",
+            "usage-window-tone-1",
+            "search-scope-all-1",
+            "forge-pr-view-1",
+            "forge-diff-view-1",
+            "forge-inbox-view-1",
+            "forge-messages-1",
+            "cache-stale-at-1",
+            "context-selected-model-1",
+            "devices-view-1",
+            "forge-status-secondary-1",
+            "update-targets-view-1",
+            "upgrade-view-1",
+            "launchers-flags-1",
+            "accounts-copy-1",
+            "sessions-naming-1",
+            "forge-clone-view-1",
+            "sessions-close-1",
+            "sessions-window-status-1",
+            "transcript-view-1",
+            "questions-plan-1",
+            "transcript-runs-1"
+          ]
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "server:version",
+      "surface": "rpc:server:version",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "version": "1.5.0",
+            "minClient": "0.0.0",
+            "opencodeVersion": "2.0.30",
+            "capabilities": [
+              "chat-cards-1",
+              "artifacts-list-1",
+              "models-table-1",
+              "models-picker-1",
+              "models-unidentified-1",
+              "models-price-form-1",
+              "ledger-view-1",
+              "optimizer-view-1",
+              "usage-resume-view-1",
+              "usage-alerts-1",
+              "usage-window-tone-1",
+              "search-scope-all-1",
+              "forge-pr-view-1",
+              "forge-diff-view-1",
+              "forge-inbox-view-1",
+              "forge-messages-1",
+              "cache-stale-at-1",
+              "context-selected-model-1",
+              "devices-view-1",
+              "forge-status-secondary-1",
+              "update-targets-view-1",
+              "upgrade-view-1",
+              "launchers-flags-1",
+              "accounts-copy-1",
+              "sessions-naming-1",
+              "forge-clone-view-1",
+              "sessions-close-1",
+              "sessions-window-status-1",
+              "transcript-view-1",
+              "questions-plan-1",
+              "transcript-runs-1"
+            ]
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "capabilities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "minClient": {
+                "type": "string"
+              },
+              "opencodeVersion": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "capabilities",
+              "minClient",
+              "opencodeVersion",
+              "version"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 2,
+      "name": "GET /api/upgrade",
+      "surface": "http:GET /api/upgrade",
+      "mode": "schema",
+      "request": {
+        "method": "GET",
+        "path": "/api/upgrade"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "state": "idle",
+          "steps": [
+            {
+              "id": "preflight",
+              "label": "Checking disk space",
+              "status": "pending",
+              "progress": null
+            },
+            {
+              "id": "stop",
+              "label": "Stopping the chat backend",
+              "status": "pending",
+              "progress": null
+            },
+            {
+              "id": "copy",
+              "label": "Copying conversation history",
+              "status": "pending",
+              "progress": null
+            },
+            {
+              "id": "migrate",
+              "label": "Migrating conversations",
+              "status": "pending",
+              "progress": null
+            },
+            {
+              "id": "verify",
+              "label": "Verifying the upgrade",
+              "status": "pending",
+              "progress": null
+            },
+            {
+              "id": "cutover",
+              "label": "Switching over",
+              "status": "pending",
+              "progress": null
+            }
+          ],
+          "overall": 0,
+          "etaSeconds": null,
+          "error": null,
+          "warning": null,
+          "view": {
+            "kind": "idle"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "null"
+          },
+          "etaSeconds": {
+            "type": "null"
+          },
+          "overall": {
+            "type": "number"
+          },
+          "state": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "progress": {
+                  "type": "null"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "progress",
+                "status"
+              ]
+            }
+          },
+          "view": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "warning": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "error",
+          "etaSeconds",
+          "overall",
+          "state",
+          "steps",
+          "view",
+          "warning"
+        ]
+      }
+    },
+    {
+      "n": 3,
+      "name": "POST /api/upgrade with an unknown action",
+      "surface": "http:POST /api/upgrade",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/upgrade",
+        "body": {
+          "action": "nope"
+        }
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "not found"
+      }
+    },
+    {
+      "n": 4,
+      "name": "retry an upgrade when none is running",
+      "surface": "http:POST /api/upgrade/:param",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/upgrade/retry",
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "There is no failed upgrade to retry."
+        }
+      }
+    },
+    {
+      "n": 5,
+      "name": "roll back when there is nothing to roll back",
+      "surface": "http:POST /api/upgrade/:param",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/upgrade/rollback",
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "There is nothing to roll back — the upgrade is not in a failed state."
+        }
+      }
+    },
+    {
+      "n": 6,
+      "name": "is there old-engine space to reclaim?",
+      "surface": "http:GET /api/upgrade/reclaim",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/api/upgrade/reclaim"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "available": false,
+          "reason": "Only available after the upgrade finishes",
+          "mode": null,
+          "bytes": null,
+          "state": "none"
+        }
+      }
+    },
+    {
+      "n": 7,
+      "name": "reclaim old-engine space when there is none",
+      "surface": "http:POST /api/upgrade/reclaim",
+      "mode": "status",
+      "request": {
+        "method": "POST",
+        "path": "/api/upgrade/reclaim",
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": false,
+          "error": "Only available after the upgrade finishes"
+        }
+      }
+    },
+    {
+      "n": 8,
+      "name": "server:update-check (asks the release feed: only the status is stable)",
+      "surface": "rpc:server:update-check",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "available": false,
+            "ok": true,
+            "targets": [
+              {
+                "id": "claude",
+                "label": "Claude Code",
+                "current": "2.1.316",
+                "latest": "2.1.347",
+                "available": true,
+                "ok": true,
+                "manual": false,
+                "manualUrl": "https://docs.claude.com/en/docs/claude-code/setup",
+                "disruption": "none",
+                "upgrade": [
+                  "claude",
+                  "update"
+                ]
+              },
+              {
+                "id": "codex",
+                "label": "Codex",
+                "current": "0.166.0",
+                "latest": "0.177.4",
+                "available": true,
+                "ok": true,
+                "manual": false,
+                "manualUrl": "https://developers.openai.com/codex",
+                "disruption": "none",
+                "upgrade": [
+                  "sh",
+                  "-c",
+                  "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
+                ]
+              },
+              {
+                "id": "kimi",
+                "label": "Kimi Code",
+                "current": null,
+                "latest": "2.10.0",
+                "available": false,
+                "ok": true,
+                "manual": false,
+                "manualUrl": "https://moonshotai.github.io/kimi-code/en/guides/getting-started",
+                "disruption": "none",
+                "upgrade": [
+                  "sh",
+                  "-c",
+                  "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"
+                ]
+              }
+            ],
+            "view": {
+              "targets": [
+                {
+                  "id": "server",
+                  "label": "Manta Server",
+                  "tone": "ok",
+                  "text": "Up to date",
+                  "hasUpdate": false,
+                  "versionText": "1.5.0"
+                },
+                {
+                  "id": "claude",
+                  "label": "Claude Code",
+                  "tone": "action",
+                  "text": "Update available",
+                  "hasUpdate": true,
+                  "versionText": "2.1.316 → 2.1.347"
+                },
+                {
+                  "id": "codex",
+                  "label": "Codex",
+                  "tone": "action",
+                  "text": "Update available",
+                  "hasUpdate": true,
+                  "versionText": "0.166.0 → 0.177.4"
+                },
+                {
+                  "id": "kimi",
+                  "label": "Kimi Code",
+                  "tone": "ok",
+                  "text": "Up to date",
+                  "hasUpdate": false,
+                  "versionText": "2.10.0"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "n": 9,
+      "name": "server:changelog",
+      "surface": "rpc:server:changelog",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "serverId": "<box_id>",
+            "entries": [
+              {
+                "version": "1.5.0",
+                "date": "2026-11-19",
+                "components": [
+                  "server",
+                  "desktop",
+                  "ios"
+                ],
+                "fingerprint": "accaf0016783b0458bf1410a1b63fbabaf21b62809bdd952f730ec5c374622ab",
+                "headline": "What's new in Manta 1.5.0",
+                "highlights": [
+                  {
+                    "title": "Shared knowledge",
+                    "text": "Sessions share wikis, past-session search and learned skills, curated for you in the background.",
+                    "icon": "sparkles",
+                    "action": null
+                  },
+                  {
+                    "title": "Live job progress",
+                    "text": "Background jobs show live progress and keep running while they work, with no 30-minute cutoff.",
+                    "icon": "gauge",
+                    "action": null
+                  },
+                  {
+                    "title": "Clear usage resets",
+                    "text": "The usage popover shows every account's 5-hour and weekly resets in one table.",
+                    "icon": "refresh-cw",
+                    "action": null
+                  }
+                ],
+                "markdown": "### Shared knowledge\n- **Sessions learn from each other.** A shared knowledge base of wikis (how-tos,\n  decisions, gotchas, your preferences), search over past sessions, short\n  briefings for new sessions, and skills learned from work that went well. A\n  background curator reviews new notes, and every change can be undone from\n  its own Settings section.\n\n### Background work\n- **Jobs run while they work.** Background jobs no longer stop after a fixed\n  30 minutes. They stop after 4 hours, or after 15 minutes with no progress,\n  and can be given more time.\n- **Standard progress.** A job shows its current step, checklist and\n  milestones as it goes, and says \"needs a decision\" when it is stuck on one.\n- **One budget for background work.** Knowledge and the CTO share one budget\n  that respects your plan's quota, set in its own Settings section, with plain\n  messages when work is paused and a way to run it anyway.\n- **Routines: one up-to-date report.** Unread reports from a routine are folded\n  into the newest run's report instead of piling up.\n- **Results after a handoff.** Results of background work started before a\n  handoff now reach the new session; subagents no longer hand off, and viewer\n  windows close once their session is finished.\n\n### Usage\n- **Clear resets for every account.** The usage popover is one compact table of\n  every Claude account with its 5-hour and weekly resets (countdown, with the\n  exact date on hover), plus model-specific weekly limits as their own column.\n\n### Accounts and sign-in\n- **Claude accounts switch faster and more safely.** Requests pick an account\n  instantly, never fall back to the wrong login, and are resent once on another\n  account when a login is refused.\n- **Codex sign-in works again** on OpenCode 2.0.30: Manta uses the device-code\n  sign-in and waits for it to complete.\n\n### Upgrade\n- **The OpenCode upgrade no longer gets stuck on a Claude account problem.** An\n  expired sign-in or usage limit during the final check no longer stops the\n  upgrade: it finishes and a notification explains the problem in plain words.\n  Servers stuck on this screen finish by themselves after updating.\n\n### iOS\n- **Steadier and lighter on battery.** Fixes a crash on the upgrade notice,\n  receives only the updates for the conversation on screen, and keeps session\n  status in sync after reconnects.\n- **Background job progress**, with a detail sheet.\n\n### Server\n- Session status is re-checked regularly, so a missed update can no longer leave\n  a stuck \"running\" or \"waiting\" badge."
+              },
+              {
+                "version": "1.4.0",
+                "date": "2026-11-06",
+                "components": [
+                  "server",
+                  "desktop",
+                  "ios"
+                ],
+                "fingerprint": "19eea6526f8709d13f700a78e6fcaf37444bd874e0227c30a34ad269f5f2e957",
+                "headline": "Background work stays where it belongs",
+                "highlights": [
+                  {
+                    "title": "Session tree",
+                    "text": "Subagents and background jobs stay nested under the conversation that started them, window or not.",
+                    "icon": "git-branch",
+                    "action": null
+                  }
+                ],
+                "markdown": "### Sessions in the sidebar\n- **Background work stays nested.** Subagents and background jobs now sit under\n  the conversation that started them, at any depth, and no longer jump to the\n  top level when a subagent finishes a turn. A finished one stays visible for a\n  moment before it goes.\n- **Rows without a window.** A running subagent or background job shows as a\n  row even when it has no window; clicking it opens one.\n- **Orchestrators can nest what they drive.** A conversation that drives other\n  sessions through opencode's API can nest them under itself with the new\n  `session_link` tool (and undo it with `session_unlink`). Sessions that aren't\n  linked show at the top level.\n- **Fewer stray windows.** Subagents no longer get temporary windows, and the\n  server only closes windows it opened for a job — never one you opened.\n\n### Desktop\n- **What's new after an update.** A short window shows what changed in the\n  release you just got.\n- **Transcript file links** open the file directly, without opening the tree.\n\n### iOS\n- **Top-level rows without a window** show in the session list; tapping one\n  opens it.\n\n### Server\n- Notifications from a session without a window are titled with the\n  conversation it belongs to."
+              },
+              {
+                "version": "1.3.0",
+                "date": "2026-11-03",
+                "components": [
+                  "server",
+                  "desktop"
+                ],
+                "fingerprint": "96dbe7700b4ddbb4666832715ad699d8027b5590bcfb063ecfbe622360fbde4d",
+                "headline": null,
+                "highlights": [],
+                "markdown": "### File explorer (Desktop)\n- **Built-in file explorer.** Open a session's files beside the chat in a\n  resizable split: a file tree, quick open, and a viewer with syntax\n  highlighting, rendered Markdown, images/video/PDF, copy and download. It\n  opens with the tree showing and slides in and out.\n- **Clickable file paths.** Paths the agent mentions in the transcript, in tool\n  cards and in the terminal open straight in the viewer.\n- **Files anywhere on the server.** Preview, download and browse are no longer\n  limited to the home folder.\n- **⌘B toggles the sidebar**, with a button pinned in the session header.\n  Window corners are tidied up, and Windows gets themed caption buttons.\n\n### Multiple Claude accounts (Server)\n- **Spend the quota that expires first.** New and rebalanced conversations go to\n  the account whose weekly allowance resets soonest, so less paid quota lapses\n  unused, while the 5-hour window is still packed where that costs nothing.\n- **Model-aware limits.** A limit that only applies to some models no longer\n  blocks routing to the others, both for account choice and for Auto model\n  routing.\n\n### Fixes\n- **A sent message shows in one place.** It appears either in the transcript or\n  in the pending card, never both, and keeps its attachments while sending.\n- **Background jobs cut off by an opencode restart now end** with a result\n  instead of looking busy forever.\n- **Lighter server.** The status poller no longer spawns a process for every chat\n  window every two seconds."
+              },
+              {
+                "version": "1.2.0",
+                "date": "2026-11-01",
+                "components": [
+                  "server",
+                  "desktop"
+                ],
+                "fingerprint": "eb06635da583363ee968b894cc3cf3688b83912840940688f8fb85d244c1e8fc",
+                "headline": null,
+                "highlights": [],
+                "markdown": "### Routines\n- **Scheduled work in its own fresh session.** A routine runs on a schedule\n  (daily report, weekly triage…), each run in a new headless session that never\n  clutters the sidebar, and files a short report on the new **Routines** page.\n  Each routine keeps notes between runs, can be read-only or work on its own git\n  branch, and notifies you per its policy. The AI can create and manage them\n  (`routine_*` tools).\n- **A routine's page is a run inbox**: runs on the left, the selected run's\n  report on the right. Notifications open the run directly.\n- **Follow up** on any run turns it into an ordinary sidebar session with its\n  transcript intact.\n- Follow-ups in a chat (the ⏰ card) and routines convert into each other; the ⏰\n  card now also lists jobs that moved to a handed-off successor session.\n\n### Long conversations\n- **Cheaper handoffs when the cache has gone cold.** If a conversation's prompt\n  cache has expired, the handoff summary is written from a condensed transcript\n  by a cheap model instead of re-reading the whole history at full price. The\n  handoff card names the writer and offers **Rewrite**.\n- **Summary model setting.** Pick which model writes handoff summaries, session\n  titles and other one-shot text; it is chosen from all connected models.\n\n### Desktop\n- **Catching up on return.** Coming back to a session that moved while hidden\n  fetches it at once and shows a \"Catching up…\" pill; a message sent meanwhile\n  (typed or by voice) is held and sent once the transcript is current. Failures\n  show with Retry.\n- Menus opened inside a dialog now sit above it; breadcrumb links are clickable\n  on macOS."
+              },
+              {
+                "version": "1.1.0",
+                "date": "2026-10-29",
+                "components": [
+                  "server",
+                  "desktop",
+                  "ios"
+                ],
+                "fingerprint": "5be56229f8bf89b78b195445807d901c8dd0958db401a6e998112c2aa9cdb18f",
+                "headline": null,
+                "highlights": [],
+                "markdown": "### Talking to a running agent\n- **Send while the agent works.** A message sent mid-turn now reaches the\n  running agent at its next step instead of interrupting it. **⌥Enter** sends\n  \"after this turn\" instead. Desktop and iOS.\n- **Pending messages card.** Messages waiting for the agent are listed above the\n  composer with **Send now**, **Wait** and **×**; **↑** edits the last one. The\n  list lives on the server, so it survives a reload and shows on every device.\n- **Background slash commands.** An opencode command or skill can be run in the\n  background from the composer; it gets its own card and result in the\n  transcript.\n- Skills run from the composer as `/<skill>`.\n\n### Long conversations\n- **Auto-handoff.** When a conversation grows long, it continues in a fresh\n  session with a structured summary (per-session mode: auto / suggest / off).\n  The handoff shows as a card in the transcript, an\n  unanswered last reply is carried over and asked again first, and previous\n  sessions are named.\n- Tool-output pruning is on by default (one-time migration), keeping context\n  smaller.\n\n### Background jobs\n- Jobs run on the OpenCode V2 engine, including the CTO's workers.\n- **Another round on a finished job** (`delegate_send`) keeps its context,\n  worktree and branch.\n- Sessions started outside Manta (scripts, nested subagents) are tracked and\n  nested under the session that actually runs them, with a small icon instead\n  of a text label.\n- Background jobs hand off on their own; Stop and Pause always stop.\n- The approval card reports what Start / Not now did, and a pending permission\n  prompt can never auto-approve a job.\n- A finished job's window closes even when it had no worktree; job cards stay\n  where they were added instead of jumping to the tail.\n\n### Desktop\n- Every URL in the transcript is clickable, tagged or not; inline code stays\n  unstyled.\n- Scrolling up while text streams works; auto-follow resumes only at the very\n  bottom.\n- Secrets card: search next to **+ Add secret**.\n- Usage ring: combined seats in automatic mode, and a used-up longer limit makes\n  the shorter one count as full.\n- **@@** opens agent suggestions; **Reconnect** opens Accounts with a real\n  sign-in path.\n- Composer hints no longer re-wrap the controls row.\n\n### iOS\n- Send while the agent is running, with the pending-messages list.\n- Broad parity with desktop (waves A–C): the same session, transcript and\n  background-job behaviour, with shared logic moved onto the server.\n- Handoff cards.\n\n### Server\n- Follows the desktop's timezone.\n- Model catalogue is cached, so sessions stop resetting to \"Server default\"\n  (and a catalogue read taken mid-restart is no longer cached as good).\n- Updated Manta guidance in `~/.config/opencode/AGENTS.md` is refreshed on\n  update while keeping your own edits.\n- Stale \"usage stopped\" entries are cleared.\n- Typed OpenCode V2 client throughout; the legacy V1 job path is removed."
+              },
+              {
+                "version": "1.0.0",
+                "date": "2026-10-23",
+                "components": [],
+                "fingerprint": "4e4976b4f8e8975e41002ab1c8dd09cf0d40f6b36f220479d9d4ca309c15d2ca",
+                "headline": null,
+                "highlights": [],
+                "markdown": "OpenCode V2 cutover: the server runs a pinned OpenCode V2 and migrates existing\nhistory automatically on update. Earlier releases are recorded only in git tags."
+              }
+            ]
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "entries": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "components": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "date": {
+                      "type": "string"
+                    },
+                    "fingerprint": {
+                      "type": "string"
+                    },
+                    "headline": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "highlights": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "action": {
+                            "type": "null"
+                          },
+                          "icon": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "action",
+                          "icon",
+                          "text",
+                          "title"
+                        ]
+                      }
+                    },
+                    "markdown": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "components",
+                    "date",
+                    "fingerprint",
+                    "headline",
+                    "highlights",
+                    "markdown",
+                    "version"
+                  ]
+                }
+              },
+              "serverId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entries",
+              "serverId"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 10,
+      "name": "server:cli-update (unknown target)",
+      "surface": "rpc:server:cli-update",
+      "mode": "exact",
+      "request": {
+        "args": [
+          {
+            "cliId": "no-such-cli"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "no upgrade path"
+          }
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "plugins:registry",
+      "surface": "rpc:plugins:registry",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": []
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 12,
+      "name": "GET /api/plugins/registry",
+      "surface": "http:GET /api/plugins/registry",
+      "mode": "schema",
+      "request": {
+        "method": "GET",
+        "path": "/api/plugins/registry"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "rows": []
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ]
+      }
+    }
+  ]
+}

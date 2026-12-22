@@ -1,0 +1,231 @@
+{
+  "id": "pairing-reset",
+  "area": "pairing",
+  "title": "unpair the whole box: DELETE /auth/revoke without a device id rotates the identity; every old token is dead (RUNS LAST)",
+  "surfaces": [
+    "http:DELETE /auth/revoke"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "mint a pairing code",
+      "surface": "rpc:auth:pair",
+      "mode": "schema",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "pairingCode": "347274",
+            "boxId": "<box_id>",
+            "expiresAt": "<ts>"
+          }
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "properties": {
+              "boxId": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "number"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "pairingCode": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "boxId",
+              "expiresAt",
+              "ok",
+              "pairingCode"
+            ]
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 1,
+      "name": "claim it as a device",
+      "surface": "http:POST /auth/claim",
+      "mode": "schema",
+      "request": {
+        "method": "POST",
+        "path": "/auth/claim",
+        "body": {
+          "pairing_code": "347274",
+          "name": "contract-tablet"
+        },
+        "auth": false
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "box_token": "<hex32:1>",
+          "box_id": "<box_id>",
+          "device_id": "<hex32:2>"
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "box_id": {
+            "type": "string"
+          },
+          "box_token": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "box_id",
+          "box_token",
+          "device_id"
+        ]
+      }
+    },
+    {
+      "n": 2,
+      "name": "revoke with a malformed token",
+      "surface": "http:DELETE /auth/revoke",
+      "mode": "exact",
+      "request": {
+        "method": "DELETE",
+        "path": "/auth/revoke",
+        "auth": false
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "malformed token"
+        }
+      }
+    },
+    {
+      "n": 3,
+      "name": "revoke with no token",
+      "surface": "http:DELETE /auth/revoke",
+      "mode": "exact",
+      "request": {
+        "method": "DELETE",
+        "path": "/auth/revoke",
+        "auth": false
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "unauthorized"
+        }
+      }
+    },
+    {
+      "n": 4,
+      "name": "unpair: the whole box is reset",
+      "surface": "http:DELETE /auth/revoke",
+      "mode": "schema",
+      "request": {
+        "method": "DELETE",
+        "path": "/auth/revoke",
+        "auth": false
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true,
+          "box_id": "<hex32:2>",
+          "device_id": null,
+          "reset": true
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "box_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "null"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reset": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "box_id",
+          "device_id",
+          "ok",
+          "reset"
+        ]
+      }
+    },
+    {
+      "n": 5,
+      "name": "the old primary token no longer works",
+      "surface": "http:GET /auth/devices",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/auth/devices"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "unauthorized"
+        }
+      }
+    },
+    {
+      "n": 6,
+      "name": "nor does the device's",
+      "surface": "http:GET /auth/devices",
+      "mode": "status",
+      "request": {
+        "method": "GET",
+        "path": "/auth/devices",
+        "auth": false
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "unauthorized"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,494 @@
+{
+  "id": "events-settings",
+  "area": "events",
+  "title": "frames the settings screens listen for: model prefs, the models table, usage-stopped list",
+  "surfaces": [
+    "event:model-prefs.updated",
+    "event:models.updated"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "choose a model for a chat",
+      "surface": "rpc:model-prefs:set",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "selection": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 1,
+      "name": "set the default model (to what it already is)",
+      "surface": "rpc:models:set-default",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "anthropic/claude-haiku-4-5"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "table": {
+              "supported": true,
+              "defaultKey": "anthropic/claude-haiku-4-5",
+              "defaultLine": {
+                "name": "Claude Haiku 4.5 (latest)",
+                "providerID": "anthropic"
+              },
+              "rows": [
+                {
+                  "key": "anthropic/claude-fable-5-2",
+                  "providerID": "anthropic",
+                  "modelID": "claude-fable-5-2",
+                  "name": "Claude Fable 5.2 Fast",
+                  "contextLabel": "1M",
+                  "tier": null,
+                  "description": null,
+                  "searchText": "claude fable 5.2 fast anthropic claude-fable-5-2",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Fable 5.2 Fast",
+                    "description": "",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-haiku-5-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-5-5",
+                  "name": "Claude Haiku 5.5",
+                  "contextLabel": "1M",
+                  "tier": "fast",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "searchText": "claude haiku 5.5 anthropic claude-haiku-5-5 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Haiku 5.5",
+                    "description": "Fast, cost-effective model for straightforward tasks.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-sonnet-5-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-sonnet-5-5",
+                  "name": "Claude Sonnet 5.5",
+                  "contextLabel": "1M",
+                  "tier": "balanced",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "searchText": "claude sonnet 5.5 anthropic claude-sonnet-5-5 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Sonnet 5.5",
+                    "description": "Balanced model for everyday coding and feature work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-5-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-5-5",
+                  "name": "Claude Opus 5.5 Fast",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 5.5 fast anthropic claude-opus-5-5 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 5.5 Fast",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-fable-5-1",
+                  "providerID": "anthropic",
+                  "modelID": "claude-fable-5-1",
+                  "name": "Claude Fable 5.1",
+                  "contextLabel": "1M",
+                  "tier": null,
+                  "description": null,
+                  "searchText": "claude fable 5.1 anthropic claude-fable-5-1",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Fable 5.1",
+                    "description": "",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-5",
+                  "name": "Claude Opus 5 Fast",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 5 fast anthropic claude-opus-5 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 5 Fast",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-sonnet-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-sonnet-5",
+                  "name": "Claude Sonnet 5",
+                  "contextLabel": "1M",
+                  "tier": "balanced",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "searchText": "claude sonnet 5 anthropic claude-sonnet-5 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Sonnet 5",
+                    "description": "Balanced model for everyday coding and feature work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-fable-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-fable-5",
+                  "name": "Claude Fable 5",
+                  "contextLabel": "1M",
+                  "tier": null,
+                  "description": null,
+                  "searchText": "claude fable 5 anthropic claude-fable-5",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Fable 5",
+                    "description": "",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-4-8",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-4-8",
+                  "name": "Claude Opus 4.8",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 4.8 anthropic claude-opus-4-8 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 4.8",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-4-7",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-4-7",
+                  "name": "Claude Opus 4.7",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 4.7 anthropic claude-opus-4-7 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 4.7",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-sonnet-4-6",
+                  "providerID": "anthropic",
+                  "modelID": "claude-sonnet-4-6",
+                  "name": "Claude Sonnet 4.6",
+                  "contextLabel": "1M",
+                  "tier": "balanced",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "searchText": "claude sonnet 4.6 anthropic claude-sonnet-4-6 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Sonnet 4.6",
+                    "description": "Balanced model for everyday coding and feature work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-4-6",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-4-6",
+                  "name": "Claude Opus 4.6",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 4.6 anthropic claude-opus-4-6 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 4.6",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-haiku-4-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5",
+                  "name": "Claude Haiku 4.5 (latest)",
+                  "contextLabel": "200k",
+                  "tier": "fast",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "searchText": "claude haiku 4.5 (latest) anthropic claude-haiku-4-5 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": true,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Haiku 4.5 (latest)",
+                    "description": "Fast, cost-effective model for straightforward tasks.",
+                    "context": 200000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-haiku-4-5-20251001",
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5-20251001",
+                  "name": "Claude Haiku 4.5",
+                  "contextLabel": "200k",
+                  "tier": "fast",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "searchText": "claude haiku 4.5 anthropic claude-haiku-4-5-20251001 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Haiku 4.5",
+                    "description": "Fast, cost-effective model for straightforward tasks.",
+                    "context": 200000
+                  }
+                }
+              ]
+            },
+            "message": "Default set to Claude Haiku 4.5 (latest)."
+          }
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "arm a conversation for resume-after-limit",
+      "surface": "rpc:usage-stopped:arm",
+      "mode": "status",
+      "request": {
+        "args": [
+          "<ses:alpha/Chat one>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 3,
+      "name": "disarm it",
+      "surface": "rpc:usage-stopped:disarm",
+      "mode": "status",
+      "request": {
+        "args": [
+          "<ses:alpha/Chat one>"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 4,
+      "name": "settings frames",
+      "surface": "event:model-prefs.updated",
+      "mode": "events",
+      "surfaces": [
+        "event:model-prefs.updated",
+        "event:models.updated"
+      ],
+      "request": {
+        "observe": "settings frames"
+      },
+      "response": {
+        "status": 0,
+        "body": {
+          "chain": [],
+          "present": [
+            "model-prefs.updated",
+            "models.updated"
+          ],
+          "opencode": [],
+          "shapes": {
+            "model-prefs.updated": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {
+                    "sessionId": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "sessionId"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            },
+            "models.updated": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "payload": {
+                  "type": "object",
+                  "properties": {},
+                  "required": []
+                }
+              },
+              "required": [
+                "kind",
+                "payload"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

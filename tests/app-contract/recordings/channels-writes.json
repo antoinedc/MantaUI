@@ -1,0 +1,2238 @@
+{
+  "id": "channels-writes",
+  "area": "settings",
+  "title": "write channels, called with arguments the box refuses (or that change nothing): accounts, models, providers, agents, usage, forge, handoff, knowledge",
+  "surfaces": [
+    "rpc:accounts:set-mode",
+    "rpc:accounts:set-active",
+    "rpc:accounts:rename",
+    "rpc:accounts:add-seat",
+    "rpc:accounts:add-seat-confirm",
+    "rpc:accounts:cancel-seat",
+    "rpc:accounts:resign-seat",
+    "rpc:accounts:resign-cancel",
+    "rpc:accounts:remove-seat",
+    "rpc:models:set-default",
+    "rpc:models:set-main",
+    "rpc:models:set-sub",
+    "rpc:models:retry-sub-sync",
+    "rpc:models:opt-in",
+    "rpc:models:set-override",
+    "rpc:models:declare",
+    "rpc:models:set-price",
+    "rpc:model-prefs:set",
+    "rpc:opencode:set-providers",
+    "rpc:opencode:discover-models",
+    "rpc:opencode:set-subagents",
+    "rpc:opencode:sync-subagents",
+    "rpc:opencode:set-references",
+    "rpc:opencode:set-model-cost",
+    "rpc:opencode:provider-auth",
+    "rpc:summary-model:set",
+    "rpc:usage-stopped:arm",
+    "rpc:usage-stopped:disarm",
+    "rpc:usage-stopped:apply",
+    "rpc:usage:remind-at-reset",
+    "rpc:agents:autonomy-set",
+    "rpc:agents:settings-set",
+    "rpc:agents:clear-chat",
+    "rpc:agents:create",
+    "rpc:agents:delete-conversation",
+    "rpc:agents:dispatch",
+    "rpc:agents:open-chat",
+    "rpc:agents:open-project-chat",
+    "rpc:agents:question-answer",
+    "rpc:agents:question-dismiss",
+    "rpc:agents:refresh-set",
+    "rpc:agents:review-done",
+    "rpc:agents:seat-add",
+    "rpc:agents:seat-remove",
+    "rpc:agents:seat-set",
+    "rpc:agents:change-apply",
+    "rpc:agents:change-discard",
+    "rpc:agents:change-file",
+    "rpc:agents:change-restore",
+    "rpc:agents:change-undo",
+    "rpc:agents:learned-undo",
+    "rpc:agents:project-summary-refresh",
+    "rpc:agents:trial",
+    "rpc:handoff:create",
+    "rpc:handoff:start",
+    "rpc:handoff:retry",
+    "rpc:handoff:rewrite",
+    "rpc:handoff:dismiss",
+    "rpc:handoff:set-mode",
+    "rpc:handoff:draft-consumed",
+    "rpc:knowledge:settings-set",
+    "rpc:knowledge:undo",
+    "rpc:research:sources-save",
+    "rpc:research:sources-test",
+    "rpc:topics:move",
+    "rpc:topics:undo-move",
+    "rpc:delegate:approve",
+    "rpc:forge:clone-cancel",
+    "rpc:forge:clone-status",
+    "rpc:forge:device-cancel",
+    "rpc:forge:disconnect",
+    "rpc:forge:draft-comment",
+    "rpc:forge:draft-get",
+    "rpc:forge:draft-submit",
+    "rpc:forge:merge",
+    "rpc:forge:pull-request",
+    "rpc:forge:ship",
+    "rpc:forge:ship-preview",
+    "rpc:forge:thread-reply",
+    "rpc:forge:diff",
+    "rpc:routines:run-get"
+  ],
+  "steps": [
+    {
+      "n": 0,
+      "name": "accounts:set-mode",
+      "surface": "rpc:accounts:set-mode",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "provider": "no-such",
+            "mode": "auto"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "error": "unknown-provider",
+            "message": "That provider doesn't support several accounts."
+          }
+        }
+      }
+    },
+    {
+      "n": 1,
+      "name": "accounts:set-active",
+      "surface": "rpc:accounts:set-active",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "provider": "no-such",
+            "seatId": "x"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "error": "unknown-provider",
+            "message": "That provider doesn't support several accounts."
+          }
+        }
+      }
+    },
+    {
+      "n": 2,
+      "name": "accounts:rename",
+      "surface": "rpc:accounts:rename",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "provider": "no-such",
+            "seatId": "x",
+            "label": "y"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "error": "unknown-provider",
+            "message": "That provider doesn't support several accounts."
+          }
+        }
+      }
+    },
+    {
+      "n": 3,
+      "name": "accounts:add-seat",
+      "surface": "rpc:accounts:add-seat",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "provider": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "error": "unknown-provider",
+            "message": "That provider doesn't support several accounts."
+          }
+        }
+      }
+    },
+    {
+      "n": 4,
+      "name": "accounts:add-seat-confirm",
+      "surface": "rpc:accounts:add-seat-confirm",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "seatId": "no-such",
+            "newAccount": false
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "error": "unknown-seat",
+            "message": "That seat no longer exists. The list has been refreshed."
+          }
+        }
+      }
+    },
+    {
+      "n": 5,
+      "name": "accounts:cancel-seat",
+      "surface": "rpc:accounts:cancel-seat",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "seatId": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 6,
+      "name": "accounts:resign-seat",
+      "surface": "rpc:accounts:resign-seat",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "provider": "no-such",
+            "seatId": "x"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "error": "unknown-provider",
+            "message": "That provider doesn't support several accounts."
+          }
+        }
+      }
+    },
+    {
+      "n": 7,
+      "name": "accounts:resign-cancel",
+      "surface": "rpc:accounts:resign-cancel",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "flowId": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 8,
+      "name": "accounts:remove-seat",
+      "surface": "rpc:accounts:remove-seat",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "provider": "no-such",
+            "seatId": "x"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "error": "unknown-provider",
+            "message": "That provider doesn't support several accounts."
+          }
+        }
+      }
+    },
+    {
+      "n": 9,
+      "name": "models:set-default",
+      "surface": "rpc:models:set-default",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such/model"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "code": "unknown-model",
+            "message": "That model is no longer on this box."
+          }
+        }
+      }
+    },
+    {
+      "n": 10,
+      "name": "models:set-main",
+      "surface": "rpc:models:set-main",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such/model"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "code": "unknown-model",
+            "message": "That model is no longer on this box."
+          }
+        }
+      }
+    },
+    {
+      "n": 11,
+      "name": "models:set-sub",
+      "surface": "rpc:models:set-sub",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such/model"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "code": "unknown-model",
+            "message": "That model is no longer on this box."
+          }
+        }
+      }
+    },
+    {
+      "n": 12,
+      "name": "models:retry-sub-sync",
+      "surface": "rpc:models:retry-sub-sync",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "table": {
+              "supported": true,
+              "defaultKey": "anthropic/claude-haiku-4-5",
+              "defaultLine": {
+                "name": "Claude Haiku 4.5 (latest)",
+                "providerID": "anthropic"
+              },
+              "rows": [
+                {
+                  "key": "anthropic/claude-fable-5-2",
+                  "providerID": "anthropic",
+                  "modelID": "claude-fable-5-2",
+                  "name": "Claude Fable 5.2 Fast",
+                  "contextLabel": "1M",
+                  "tier": null,
+                  "description": null,
+                  "searchText": "claude fable 5.2 fast anthropic claude-fable-5-2",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Fable 5.2 Fast",
+                    "description": "",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-haiku-5-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-5-5",
+                  "name": "Claude Haiku 5.5",
+                  "contextLabel": "1M",
+                  "tier": "fast",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "searchText": "claude haiku 5.5 anthropic claude-haiku-5-5 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Haiku 5.5",
+                    "description": "Fast, cost-effective model for straightforward tasks.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-sonnet-5-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-sonnet-5-5",
+                  "name": "Claude Sonnet 5.5",
+                  "contextLabel": "1M",
+                  "tier": "balanced",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "searchText": "claude sonnet 5.5 anthropic claude-sonnet-5-5 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Sonnet 5.5",
+                    "description": "Balanced model for everyday coding and feature work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-5-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-5-5",
+                  "name": "Claude Opus 5.5 Fast",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 5.5 fast anthropic claude-opus-5-5 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 5.5 Fast",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-fable-5-1",
+                  "providerID": "anthropic",
+                  "modelID": "claude-fable-5-1",
+                  "name": "Claude Fable 5.1",
+                  "contextLabel": "1M",
+                  "tier": null,
+                  "description": null,
+                  "searchText": "claude fable 5.1 anthropic claude-fable-5-1",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Fable 5.1",
+                    "description": "",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-5",
+                  "name": "Claude Opus 5 Fast",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 5 fast anthropic claude-opus-5 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 5 Fast",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-sonnet-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-sonnet-5",
+                  "name": "Claude Sonnet 5",
+                  "contextLabel": "1M",
+                  "tier": "balanced",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "searchText": "claude sonnet 5 anthropic claude-sonnet-5 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Sonnet 5",
+                    "description": "Balanced model for everyday coding and feature work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-fable-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-fable-5",
+                  "name": "Claude Fable 5",
+                  "contextLabel": "1M",
+                  "tier": null,
+                  "description": null,
+                  "searchText": "claude fable 5 anthropic claude-fable-5",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Fable 5",
+                    "description": "",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-4-8",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-4-8",
+                  "name": "Claude Opus 4.8",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 4.8 anthropic claude-opus-4-8 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 4.8",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-4-7",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-4-7",
+                  "name": "Claude Opus 4.7",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 4.7 anthropic claude-opus-4-7 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 4.7",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-sonnet-4-6",
+                  "providerID": "anthropic",
+                  "modelID": "claude-sonnet-4-6",
+                  "name": "Claude Sonnet 4.6",
+                  "contextLabel": "1M",
+                  "tier": "balanced",
+                  "description": "Balanced model for everyday coding and feature work.",
+                  "searchText": "claude sonnet 4.6 anthropic claude-sonnet-4-6 balanced model for everyday coding and feature work. most feature implementation code review and bug fixes multi-file edits",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Sonnet 4.6",
+                    "description": "Balanced model for everyday coding and feature work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-opus-4-6",
+                  "providerID": "anthropic",
+                  "modelID": "claude-opus-4-6",
+                  "name": "Claude Opus 4.6",
+                  "contextLabel": "1M",
+                  "tier": "deep",
+                  "description": "Deep-reasoning model for complex architectural work.",
+                  "searchText": "claude opus 4.6 anthropic claude-opus-4-6 deep-reasoning model for complex architectural work. architecture and design decisions hard debugging and root-cause analysis multi-file reasoning and tricky refactors",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Opus 4.6",
+                    "description": "Deep-reasoning model for complex architectural work.",
+                    "context": 1000000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-haiku-4-5",
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5",
+                  "name": "Claude Haiku 4.5 (latest)",
+                  "contextLabel": "200k",
+                  "tier": "fast",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "searchText": "claude haiku 4.5 (latest) anthropic claude-haiku-4-5 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": true,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Haiku 4.5 (latest)",
+                    "description": "Fast, cost-effective model for straightforward tasks.",
+                    "context": 200000
+                  }
+                },
+                {
+                  "key": "anthropic/claude-haiku-4-5-20251001",
+                  "providerID": "anthropic",
+                  "modelID": "claude-haiku-4-5-20251001",
+                  "name": "Claude Haiku 4.5",
+                  "contextLabel": "200k",
+                  "tier": "fast",
+                  "description": "Fast, cost-effective model for straightforward tasks.",
+                  "searchText": "claude haiku 4.5 anthropic claude-haiku-4-5-20251001 fast, cost-effective model for straightforward tasks. mechanical edits and simple refactors file lookups and grep tasks running builds/tests and lint fixes",
+                  "deprecated": false,
+                  "deprecatedLocked": false,
+                  "isMain": true,
+                  "isSub": true,
+                  "isDefault": false,
+                  "canMakeDefault": true,
+                  "defaultHint": null,
+                  "editable": {
+                    "name": "Claude Haiku 4.5",
+                    "description": "Fast, cost-effective model for straightforward tasks.",
+                    "context": 200000
+                  }
+                }
+              ]
+            },
+            "outcome": "applied",
+            "retry": false,
+            "message": "Subagent list updated."
+          }
+        }
+      }
+    },
+    {
+      "n": 13,
+      "name": "models:opt-in",
+      "surface": "rpc:models:opt-in",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such/model",
+            "on": true
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "code": "unknown-model",
+            "message": "That model is no longer on this box."
+          }
+        }
+      }
+    },
+    {
+      "n": 14,
+      "name": "models:set-override",
+      "surface": "rpc:models:set-override",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such/model"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "code": "unknown-model",
+            "message": "That model is no longer on this box."
+          }
+        }
+      }
+    },
+    {
+      "n": 15,
+      "name": "models:declare",
+      "surface": "rpc:models:declare",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such/model"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "code": "unknown-model",
+            "message": "That model is no longer on this box."
+          }
+        }
+      }
+    },
+    {
+      "n": 16,
+      "name": "models:set-price",
+      "surface": "rpc:models:set-price",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such/model"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "field": "input",
+            "message": "Input price is required."
+          }
+        }
+      }
+    },
+    {
+      "n": 17,
+      "name": "model-prefs:set",
+      "surface": "rpc:model-prefs:set",
+      "mode": "schema",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "selection": {
+              "providerID": "anthropic",
+              "modelID": "claude-haiku-4-5"
+            }
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      },
+      "schema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "n": 18,
+      "name": "opencode:set-providers",
+      "surface": "rpc:opencode:set-providers",
+      "mode": "status",
+      "request": {
+        "args": [
+          [
+            {
+              "op": "no-such-op"
+            }
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 19,
+      "name": "opencode:discover-models",
+      "surface": "rpc:opencode:discover-models",
+      "mode": "status",
+      "request": {
+        "args": [
+          "http://127.0.0.1:<port>/v1",
+          ""
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "unreachable",
+            "detail": "could not reach the endpoint"
+          }
+        }
+      }
+    },
+    {
+      "n": 20,
+      "name": "opencode:set-subagents",
+      "surface": "rpc:opencode:set-subagents",
+      "mode": "status",
+      "request": {
+        "args": [
+          [
+            {
+              "op": "no-such-op"
+            }
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 21,
+      "name": "opencode:sync-subagents",
+      "surface": "rpc:opencode:sync-subagents",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "dryRun": true
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": [
+            {
+              "name": "claude-fable-5-2",
+              "model": "anthropic/claude-fable-5-2",
+              "description": ""
+            },
+            {
+              "name": "haiku",
+              "model": "anthropic/claude-haiku-5-5",
+              "description": "Fast, cost-effective model for straightforward tasks. Good for: Mechanical edits and simple refactors, File lookups and grep tasks, Running builds/tests and lint fixes"
+            },
+            {
+              "name": "sonnet",
+              "model": "anthropic/claude-sonnet-5-5",
+              "description": "Balanced model for everyday coding and feature work. Good for: Most feature implementation, Code review and bug fixes, Multi-file edits"
+            },
+            {
+              "name": "opus",
+              "model": "anthropic/claude-opus-5-5",
+              "description": "Deep-reasoning model for complex architectural work. Good for: Architecture and design decisions, Hard debugging and root-cause analysis, Multi-file reasoning and tricky refactors"
+            },
+            {
+              "name": "claude-fable-5-1",
+              "model": "anthropic/claude-fable-5-1",
+              "description": ""
+            },
+            {
+              "name": "opus-2",
+              "model": "anthropic/claude-opus-5",
+              "description": "Deep-reasoning model for complex architectural work. Good for: Architecture and design decisions, Hard debugging and root-cause analysis, Multi-file reasoning and tricky refactors"
+            },
+            {
+              "name": "sonnet-2",
+              "model": "anthropic/claude-sonnet-5",
+              "description": "Balanced model for everyday coding and feature work. Good for: Most feature implementation, Code review and bug fixes, Multi-file edits"
+            },
+            {
+              "name": "claude-fable-5",
+              "model": "anthropic/claude-fable-5",
+              "description": ""
+            },
+            {
+              "name": "opus-3",
+              "model": "anthropic/claude-opus-4-8",
+              "description": "Deep-reasoning model for complex architectural work. Good for: Architecture and design decisions, Hard debugging and root-cause analysis, Multi-file reasoning and tricky refactors"
+            },
+            {
+              "name": "opus-4",
+              "model": "anthropic/claude-opus-4-7",
+              "description": "Deep-reasoning model for complex architectural work. Good for: Architecture and design decisions, Hard debugging and root-cause analysis, Multi-file reasoning and tricky refactors"
+            },
+            {
+              "name": "sonnet-3",
+              "model": "anthropic/claude-sonnet-4-6",
+              "description": "Balanced model for everyday coding and feature work. Good for: Most feature implementation, Code review and bug fixes, Multi-file edits"
+            },
+            {
+              "name": "opus-5",
+              "model": "anthropic/claude-opus-4-6",
+              "description": "Deep-reasoning model for complex architectural work. Good for: Architecture and design decisions, Hard debugging and root-cause analysis, Multi-file reasoning and tricky refactors"
+            },
+            {
+              "name": "haiku-2",
+              "model": "anthropic/claude-haiku-4-5",
+              "description": "Fast, cost-effective model for straightforward tasks. Good for: Mechanical edits and simple refactors, File lookups and grep tasks, Running builds/tests and lint fixes"
+            },
+            {
+              "name": "haiku-3",
+              "model": "anthropic/claude-haiku-4-5-20251001",
+              "description": "Fast, cost-effective model for straightforward tasks. Good for: Mechanical edits and simple refactors, File lookups and grep tasks, Running builds/tests and lint fixes"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "n": 22,
+      "name": "opencode:set-references",
+      "surface": "rpc:opencode:set-references",
+      "mode": "status",
+      "request": {
+        "args": [
+          [
+            {
+              "op": "no-such-op"
+            }
+          ]
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 23,
+      "name": "opencode:set-model-cost",
+      "surface": "rpc:opencode:set-model-cost",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such/model"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "invalid providerID"
+          }
+        }
+      }
+    },
+    {
+      "n": 24,
+      "name": "opencode:provider-auth",
+      "surface": "rpc:opencode:provider-auth",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "action": "status",
+            "provider": "no-such-provider"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "action": "status",
+            "providers": [
+              {
+                "id": "anthropic",
+                "label": "Claude",
+                "plan": "Claude Pro / Max",
+                "console": null,
+                "docs": "https://claude.com/pricing",
+                "connected": false,
+                "managedExternally": false,
+                "managedBy": "the Claude CLI on this box"
+              },
+              {
+                "id": "openai",
+                "label": "Codex",
+                "plan": "ChatGPT Plus / Pro",
+                "console": null,
+                "docs": "https://openai.com/chatgpt/pricing",
+                "connected": false,
+                "managedExternally": false,
+                "managedBy": null
+              },
+              {
+                "id": "kimi-for-coding",
+                "label": "Kimi",
+                "plan": "Kimi For Coding",
+                "console": "https://www.kimi.com/code/console",
+                "docs": "https://www.kimi.com/code/docs/en/third-party-tools/opencode.html",
+                "connected": false,
+                "managedExternally": false,
+                "managedBy": null
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "n": 25,
+      "name": "summary-model:set",
+      "surface": "rpc:summary-model:set",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "providerID": "no-such",
+            "modelID": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "That model isn't available as a summary model."
+        }
+      }
+    },
+    {
+      "n": 26,
+      "name": "usage-stopped:arm",
+      "surface": "rpc:usage-stopped:arm",
+      "mode": "status",
+      "request": {
+        "args": [
+          "no-such-conversation"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 27,
+      "name": "usage-stopped:disarm",
+      "surface": "rpc:usage-stopped:disarm",
+      "mode": "status",
+      "request": {
+        "args": [
+          "no-such-conversation"
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 28,
+      "name": "usage-stopped:apply",
+      "surface": "rpc:usage-stopped:apply",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "keys": []
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "canApply": false,
+            "title": "Resume 0 at reset",
+            "arm": [],
+            "disarm": [],
+            "applied": {
+              "armed": [],
+              "disarmed": []
+            },
+            "failed": [],
+            "message": "Nothing to change."
+          }
+        }
+      }
+    },
+    {
+      "n": 29,
+      "name": "usage:remind-at-reset",
+      "surface": "rpc:usage:remind-at-reset",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "key": "no-such",
+            "sessionID": "<ses:alpha/Chat one>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "code": "no-reset",
+            "message": "This window has no reset time."
+          }
+        }
+      }
+    },
+    {
+      "n": 30,
+      "name": "agents:autonomy-set",
+      "surface": "rpc:agents:autonomy-set",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "mode": "no-such-mode"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "Pick Cautious, Balanced or Autonomous"
+        }
+      }
+    },
+    {
+      "n": 31,
+      "name": "agents:settings-set",
+      "surface": "rpc:agents:settings-set",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "no-such-agent"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "\"\" can't be changed here"
+        }
+      }
+    },
+    {
+      "n": 32,
+      "name": "agents:clear-chat",
+      "surface": "rpc:agents:clear-chat",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "no-such-agent"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "No agent named @no-such-agent"
+        }
+      }
+    },
+    {
+      "n": 33,
+      "name": "agents:create",
+      "surface": "rpc:agents:create",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "Give the agent a name"
+        }
+      }
+    },
+    {
+      "n": 34,
+      "name": "agents:delete-conversation",
+      "surface": "rpc:agents:delete-conversation",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "No agent named @"
+        }
+      }
+    },
+    {
+      "n": 35,
+      "name": "agents:dispatch",
+      "surface": "rpc:agents:dispatch",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "There is no open chat to start the task from"
+        }
+      }
+    },
+    {
+      "n": 36,
+      "name": "agents:open-chat",
+      "surface": "rpc:agents:open-chat",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "no-such-agent"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "No agent named @no-such-agent"
+        }
+      }
+    },
+    {
+      "n": 37,
+      "name": "agents:open-project-chat",
+      "surface": "rpc:agents:open-project-chat",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "project": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "No project with that id; call agent_projects and use an id from its list"
+        }
+      }
+    },
+    {
+      "n": 38,
+      "name": "agents:question-answer",
+      "surface": "rpc:agents:question-answer",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "That question no longer exists."
+        }
+      }
+    },
+    {
+      "n": 39,
+      "name": "agents:question-dismiss",
+      "surface": "rpc:agents:question-dismiss",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "That question no longer exists."
+        }
+      }
+    },
+    {
+      "n": 40,
+      "name": "agents:refresh-set",
+      "surface": "rpc:agents:refresh-set",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "no-such-agent"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "Refresh must be on or off"
+        }
+      }
+    },
+    {
+      "n": 41,
+      "name": "agents:review-done",
+      "surface": "rpc:agents:review-done",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "Say which task is done"
+        }
+      }
+    },
+    {
+      "n": 42,
+      "name": "agents:seat-add",
+      "surface": "rpc:agents:seat-add",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "no-such-agent"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "No agent named @no-such-agent"
+        }
+      }
+    },
+    {
+      "n": 43,
+      "name": "agents:seat-remove",
+      "surface": "rpc:agents:seat-remove",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "no-such-agent"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "No agent named @no-such-agent"
+        }
+      }
+    },
+    {
+      "n": 44,
+      "name": "agents:seat-set",
+      "surface": "rpc:agents:seat-set",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "slug": "no-such-agent"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "No agent named @no-such-agent"
+        }
+      }
+    },
+    {
+      "n": 45,
+      "name": "agents:change-apply",
+      "surface": "rpc:agents:change-apply",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "This change is no longer available"
+        }
+      }
+    },
+    {
+      "n": 46,
+      "name": "agents:change-discard",
+      "surface": "rpc:agents:change-discard",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "This change is no longer available"
+        }
+      }
+    },
+    {
+      "n": 47,
+      "name": "agents:change-file",
+      "surface": "rpc:agents:change-file",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "This change is no longer available"
+        }
+      }
+    },
+    {
+      "n": 48,
+      "name": "agents:change-restore",
+      "surface": "rpc:agents:change-restore",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "This change is no longer available"
+        }
+      }
+    },
+    {
+      "n": 49,
+      "name": "agents:change-undo",
+      "surface": "rpc:agents:change-undo",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "This change is no longer available"
+        }
+      }
+    },
+    {
+      "n": 50,
+      "name": "agents:learned-undo",
+      "surface": "rpc:agents:learned-undo",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "No agent named @"
+        }
+      }
+    },
+    {
+      "n": 51,
+      "name": "agents:project-summary-refresh",
+      "surface": "rpc:agents:project-summary-refresh",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "project": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "Say which project to refresh"
+        }
+      }
+    },
+    {
+      "n": 52,
+      "name": "agents:trial",
+      "surface": "rpc:agents:trial",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "trialId": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "That trial no longer exists"
+        }
+      }
+    },
+    {
+      "n": 53,
+      "name": "handoff:create",
+      "surface": "rpc:handoff:create",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:1>_such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "invalid",
+          "message": "trigger must be user, button or agent"
+        }
+      }
+    },
+    {
+      "n": 54,
+      "name": "handoff:start",
+      "surface": "rpc:handoff:start",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "expired",
+          "message": "This handoff has expired."
+        }
+      }
+    },
+    {
+      "n": 55,
+      "name": "handoff:retry",
+      "surface": "rpc:handoff:retry",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "expired",
+          "message": "This handoff has expired."
+        }
+      }
+    },
+    {
+      "n": 56,
+      "name": "handoff:rewrite",
+      "surface": "rpc:handoff:rewrite",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "expired",
+          "message": "This handoff has expired."
+        }
+      }
+    },
+    {
+      "n": 57,
+      "name": "handoff:dismiss",
+      "surface": "rpc:handoff:dismiss",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "expired",
+          "message": "This handoff has expired."
+        }
+      }
+    },
+    {
+      "n": 58,
+      "name": "handoff:set-mode",
+      "surface": "rpc:handoff:set-mode",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "mode": "no-such-mode"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "invalid",
+          "message": "mode must be \"auto\", \"suggest\" or \"off\""
+        }
+      }
+    },
+    {
+      "n": 59,
+      "name": "handoff:draft-consumed",
+      "surface": "rpc:handoff:draft-consumed",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>"
+          }
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "expired",
+          "message": "This handoff has expired."
+        }
+      }
+    },
+    {
+      "n": 60,
+      "name": "knowledge:settings-set",
+      "surface": "rpc:knowledge:settings-set",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "enabled": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 400,
+        "body": {
+          "error": "enabled must be true or false.",
+          "code": "invalid-setting"
+        }
+      }
+    },
+    {
+      "n": 61,
+      "name": "knowledge:undo",
+      "surface": "rpc:knowledge:undo",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "reason": "That change no longer exists."
+          }
+        }
+      }
+    },
+    {
+      "n": 62,
+      "name": "research:sources-save",
+      "surface": "rpc:research:sources-save",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "Send the whole list of sources"
+          }
+        }
+      }
+    },
+    {
+      "n": 63,
+      "name": "research:sources-test",
+      "surface": "rpc:research:sources-test",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "Unknown source \"no-such\""
+          }
+        }
+      }
+    },
+    {
+      "n": 64,
+      "name": "topics:move",
+      "surface": "rpc:topics:move",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "sessionId": "<ses:alpha/Chat one>",
+            "messageId": "<msg:1>_such",
+            "toTopicId": null
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true,
+            "undoToken": "undo_7f507334954e4fd5b3e74df4",
+            "fromTopicId": null,
+            "toTopicId": null
+          }
+        }
+      }
+    },
+    {
+      "n": 65,
+      "name": "topics:undo-move",
+      "surface": "rpc:topics:undo-move",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "undoToken": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "This move can't be undone any more"
+          }
+        }
+      }
+    },
+    {
+      "n": 66,
+      "name": "delegate:approve",
+      "surface": "rpc:delegate:approve",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "<id8:1>"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false
+          }
+        }
+      }
+    },
+    {
+      "n": 67,
+      "name": "forge:clone-cancel",
+      "surface": "rpc:forge:clone-cancel",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "cancelled": false
+          }
+        }
+      }
+    },
+    {
+      "n": 68,
+      "name": "forge:clone-status",
+      "surface": "rpc:forge:clone-status",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "id": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": null
+        }
+      }
+    },
+    {
+      "n": 69,
+      "name": "forge:device-cancel",
+      "surface": "rpc:forge:device-cancel",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "grantId": "no-such"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 70,
+      "name": "forge:disconnect",
+      "surface": "rpc:forge:disconnect",
+      "mode": "status",
+      "request": {
+        "args": []
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "n": 71,
+      "name": "forge:draft-comment",
+      "surface": "rpc:forge:draft-comment",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "no_forge",
+            "message": "No linked forge repository."
+          }
+        }
+      }
+    },
+    {
+      "n": 72,
+      "name": "forge:draft-get",
+      "surface": "rpc:forge:draft-get",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "draft": null,
+            "error": "no_forge",
+            "message": "No linked forge repository."
+          }
+        }
+      }
+    },
+    {
+      "n": 73,
+      "name": "forge:draft-submit",
+      "surface": "rpc:forge:draft-submit",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "no_forge",
+            "message": "No linked forge repository."
+          }
+        }
+      }
+    },
+    {
+      "n": 74,
+      "name": "forge:merge",
+      "surface": "rpc:forge:merge",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "no_forge",
+            "kind": null,
+            "message": "This folder isn't linked to a GitHub repository."
+          }
+        }
+      }
+    },
+    {
+      "n": 75,
+      "name": "forge:pull-request",
+      "surface": "rpc:forge:pull-request",
+      "mode": "status",
+      "request": {
+        "args": [
+          {
+            "cwd": "<ROOT>/home/projects/alpha"
+          }
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "pr": null,
+            "checks": [],
+            "rollup": "none",
+            "stale": false,
+            "error": "no_forge",
+            "branch": null,
+            "base": null,
+            "aheadCount": null,
+            "view": {
+              "panel": "none",
+              "chipLabel": null,
+              "ship": {
+                "state": "detached",
+                "copy": "Detached HEAD — nothing to ship."
+              },
+              "merge": null,
+              "checks": {
+                "counts": {
+                  "passed": 0,
+                  "failed": 0,
+                  "running": 0
+                },
+                "chip": null,
+                "failuresPrompt": null,
+                "logsUrl": null
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "n": 76,
+      "name": "forge:ship",
+      "surface": "rpc:forge:ship",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "no_forge",
+            "message": "This folder isn't linked to a GitHub repository."
+          }
+        }
+      }
+    },
+    {
+      "n": 77,
+      "name": "forge:ship-preview",
+      "surface": "rpc:forge:ship-preview",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "no_forge",
+            "message": "This folder isn't linked to a GitHub repository."
+          }
+        }
+      }
+    },
+    {
+      "n": 78,
+      "name": "forge:thread-reply",
+      "surface": "rpc:forge:thread-reply",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "ok": false,
+            "error": "no_forge",
+            "message": "No linked forge repository."
+          }
+        }
+      }
+    },
+    {
+      "n": 79,
+      "name": "forge:diff",
+      "surface": "rpc:forge:diff",
+      "mode": "status",
+      "request": {
+        "args": [
+          {}
+        ]
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "result": {
+            "diff": "",
+            "threads": [],
+            "headSha": "",
+            "files": [],
+            "draft": null,
+            "parseFailed": false,
+            "error": "no_forge",
+            "message": "No linked forge repository."
+          }
+        }
+      }
+    },
+    {
+      "n": 80,
+      "name": "routines:run-get",
+      "surface": "rpc:routines:run-get",
+      "mode": "status",
+      "request": {
+        "args": [
+          "0000000000"
+        ]
+      },
+      "response": {
+        "status": 404,
+        "body": {
+          "error": "That run no longer exists."
+        }
+      }
+    }
+  ]
+}
