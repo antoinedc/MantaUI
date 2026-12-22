@@ -1067,63 +1067,62 @@ for (const c of FANOUT_FAILURE_CASES) {
   });
 }
 
-test("sendApnsFanout: missing gateway_token in auth.json → warn + no request sent", async () => {
+// One registered phone, with fetch calls and console.warn captured.
+function setupPhoneFanout({ identity, gatewayBase }) {
   _resetFanoutFakesForTest();
-  const warns = [];
   const origWarn = console.warn;
-  console.warn = (...a) => warns.push(a.join(" "));
-  let fetchCalls = 0;
+  const spy = {
+    warns: [],
+    fetchCalls: 0,
+    restore() {
+      console.warn = origWarn;
+      _resetFanoutFakesForTest();
+    },
+  };
+  console.warn = (...a) => spy.warns.push(a.join(" "));
   _setFanoutFakesForTest({
     fetchImpl: async () => {
-      fetchCalls++;
+      spy.fetchCalls++;
       return okJson({ results: [] });
     },
     loadApnsTokens: async () => [{ kind: "apns", token: "f1a1", registeredAt: 1 }],
     removeApnsToken: async () => ({ ok: true, count: 0 }),
-    readBoxGatewayIdentity: async () => null, // gateway_token not persisted yet
+    readBoxGatewayIdentity: async () => identity,
+    gatewayBase,
+  });
+  return spy;
+}
+
+test("sendApnsFanout: missing gateway_token in auth.json → warn + no request sent", async () => {
+  const spy = setupPhoneFanout({
+    identity: null, // gateway_token not persisted yet
     gatewayBase: "https://gateway.test.local",
   });
   try {
     await assert.doesNotReject(() =>
       sendApnsFanout({ kind: "done", title: "T", body: "B" }),
     );
-    assert.equal(fetchCalls, 0, "no request sent when identity is missing");
+    assert.equal(spy.fetchCalls, 0, "no request sent when identity is missing");
     assert.ok(
-      warns.some((w) => /skipped/.test(w) && /gateway_token/.test(w)),
+      spy.warns.some((w) => /skipped/.test(w) && /gateway_token/.test(w)),
       "warn explains the skip",
     );
   } finally {
-    console.warn = origWarn;
-    _resetFanoutFakesForTest();
+    spy.restore();
   }
 });
 
 test("sendApnsFanout: gateway base 'off' → no request, no warning", async () => {
-  _resetFanoutFakesForTest();
-  const warns = [];
-  const origWarn = console.warn;
-  console.warn = (...a) => warns.push(a.join(" "));
-  let fetchCalls = 0;
-  _setFanoutFakesForTest({
-    fetchImpl: async () => {
-      fetchCalls++;
-      return okJson({ results: [] });
-    },
-    loadApnsTokens: async () => [{ kind: "apns", token: "f1a1", registeredAt: 1 }],
-    removeApnsToken: async () => ({ ok: true, count: 0 }),
-    readBoxGatewayIdentity: async () => ({
-      box_id: FANOUT_BOX_ID,
-      gateway_token: FANOUT_GATEWAY_TOKEN,
-    }),
+  const spy = setupPhoneFanout({
+    identity: { box_id: FANOUT_BOX_ID, gateway_token: FANOUT_GATEWAY_TOKEN },
     gatewayBase: "off",
   });
   try {
     await sendApnsFanout({ kind: "done", title: "T", body: "B" });
-    assert.equal(fetchCalls, 0);
-    assert.deepEqual(warns, []);
+    assert.equal(spy.fetchCalls, 0);
+    assert.deepEqual(spy.warns, []);
   } finally {
-    console.warn = origWarn;
-    _resetFanoutFakesForTest();
+    spy.restore();
   }
 });
 
