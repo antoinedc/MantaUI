@@ -6,6 +6,9 @@
 // The page is served by the REAL box code (`createPageView` / `createPageStore` of src/server/work/pageStore.mjs, bundled with esbuild) over HTTPS on 127.0.0.1 (the renderer's CSP is `frame-src https:`),
 // and the real main-process guard (`installFrameNavigationGuard` of src/main/windowSecurity.ts) is installed on the window. The app is the demo (`?demo&desktop&wmpages=<address>`: three versions of one page).
 //
+// The reader's chrome, in light and dark: the head is one row of about 44 px; the sidebar makes room while the page is open and comes back; the composer floats over the frame, the page leaves room at its end so
+// its last line scrolls clear, and clicks and the wheel beside the composer reach the page; nothing overlaps at the side panel's width or in a narrow window.
+//
 // Checks, in light and dark: the page opens expanded over the main section and renders; a click on a link inside it reaches the (stubbed) system browser and the frame does not navigate; a script's `location =`
 // goes nowhere (`will-frame-navigate`); a `fetch()` inside the page is blocked; the version picker switches to v2 with its band; Share link makes and copies a link; the note goes out; Collapse works; a plain
 // browser-tab load of the page's address is a 403. Exits 1 on a failed check.
@@ -59,10 +62,13 @@ const pageHtml = (v) => `<!doctype html><html><head><meta charset="utf-8"><title
   try { say("beacon:" + navigator.sendBeacon("${"${BASE}"}/beacon/send", "x")); } catch (e) { say("beacon:threw"); }
   try { say("storage:" + typeof localStorage); } catch (e) { say("storage:blocked"); }
   try { say("parent:" + typeof parent.document.body); } catch (e) { say("parent:blocked"); }
-</script></body></html>`;
+  window.__beside = 0; window.addEventListener("mousedown", () => { window.__beside += 1; }, true);
+</script>
+${Array.from({ length: 30 }, (_, i) => `<div class="step">Detail ${i + 1}: what the person sees at this step, and why it is there.</div>`).join("")}
+<p id="last" style="margin:8px 0 0">The last line of the page.</p></body></html>`;
 
 // a script that throws, or a window that never answers, must end the run (an Electron app with no window left to close just sits there)
-const watchdog = setTimeout(() => { process.stdout.write("[wm-pages-electron] FAIL  watchdog: the run took more than 290 s\n"); app.exit(1); }, 290_000);
+const watchdog = setTimeout(() => { process.stdout.write("[wm-pages-electron] FAIL  watchdog: the run took more than 420 s\n"); app.exit(1); }, 420_000);
 app.whenReady().then(async () => {
   const { createPageStore, createPageView } = bundle(path.join(ROOT, "src/server/work/pageStore.mjs"), "box");
   const { installFrameNavigationGuard, createLinkGate, isTrustedPageFrame, openPageLinkChecked } = bundle(path.join(ROOT, "src/main/windowSecurity.ts"), "main");
@@ -119,6 +125,9 @@ app.whenReady().then(async () => {
     const navs = [];
     wc.on("will-frame-navigate", (e) => navs.push({ url: e.url, main: e.isMainFrame, prevented: e.defaultPrevented, frameUrl: e.frame ? e.frame.url : null }));
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmpages=${encodeURIComponent(BASE)}` });
+    // the demo's own box address is not this server's, and a page frame loads from the address the app is connected to (`frameAddress`): point the app here
+    await win.webContents.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(BASE)})`);
+    await new Promise((ok) => { win.webContents.once("did-finish-load", ok); win.webContents.reload(); });
     const js = (code) => wc.executeJavaScript(code);
     const until = async (code, what, ms = 8000) => {
       const t0 = Date.now();
@@ -129,6 +138,9 @@ app.whenReady().then(async () => {
     const frameOf = () => wc.mainFrame.framesInSubtree.find((f) => f.url.startsWith(`${BASE}/artifact-pages/`));
     const shot = async (name) => fs.writeFileSync(path.join(OUT, `wm-pages-${name}-${scheme}.png`), (await wc.capturePage()).toPNG());
     await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home");
+    const mainLeft = () => js(`Math.round(document.querySelector('main').getBoundingClientRect().left)`);
+    const saved = () => js(`localStorage.getItem('manta:sidebarHidden')`);
+    const before0 = { left: await mainLeft(), saved: await saved() };
     process.stdout.write(`[wm-pages-electron] ${scheme}: Chromium ${await js("navigator.userAgent.match(/Chrome\\/([\\d.]+)/)[1]")}\n`);
     await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
     await until(`!!document.querySelector('dialog[data-testid="wm-artifact-page"][open] iframe')`, "the page panel opens");
@@ -152,6 +164,57 @@ app.whenReady().then(async () => {
     process.stdout.write(`[wm-pages-electron] ${scheme}: will-frame-navigate for the initial load: ${first ? `fired, prevented=${first.prevented}, frame.url=${JSON.stringify(first.frameUrl)}` : "did not fire"}\n`);
     check(`${scheme}: the frame's first load was not refused`, !first || !first.prevented);
     await shot("page-expanded");
+
+    // ---- the reader's chrome: one row, the sidebar out of the way, the composer floating over the page ----
+    const D = 'dialog[data-testid="wm-artifact-page"]';
+    const head = await js(`(() => { const h = document.querySelector('${D} .wm-sheet-head'); const b = document.querySelector('${D} .wm-pbar'); return Math.round(h.getBoundingClientRect().height + (h.contains(b) ? 0 : b.getBoundingClientRect().height)); })()`);
+    process.stdout.write(`[wm-pages-electron] ${scheme}: MEASURED header height ${head} px\n`);
+    check(`${scheme}: the header is one row of about 44 px`, head <= 46 && head >= 40, `${head}`);
+    check(`${scheme}: the sidebar is out of the way while the page is open, and nothing is saved`, before0.left > 100 && (await mainLeft()) === 0 && (await saved()) === before0.saved, JSON.stringify({ before0, now: await mainLeft() }));
+    const inset = await js(`(() => { const d = document.querySelector('${D}'); d.style.setProperty('--tl-inset-x', '76px'); const p = getComputedStyle(d.querySelector('.wm-sheet-head')).paddingLeft; d.style.removeProperty('--tl-inset-x'); return p; })()`);
+    check(`${scheme}: the header keeps clear of the macOS traffic lights when it is at the window's edge`, inset === "76px", inset);
+    const lay = () => js(`(() => { const d = document.querySelector('${D}'); const r = (s) => { const b = d.querySelector(s).getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; }; return { view: r('.wm-pview'), frame: r('iframe'), card: r('.wm-pcomposer'), noRoom: d.querySelector('.wm-pview').hasAttribute('data-noroom') }; })()`);
+    await sleep(1600);
+    const g = await lay();
+    check(`${scheme}: the frame takes the full height and the composer floats over its foot, centred with a margin`, !g.noRoom && Math.abs(g.frame.bottom - g.view.bottom) <= 1 && g.card.bottom < g.frame.bottom && g.card.bottom > g.frame.bottom - 24 && g.card.top > g.frame.top && Math.abs((g.card.left - g.view.left) - (g.view.right - g.card.right)) <= 2 && g.card.left - g.view.left >= 8, JSON.stringify(g));
+    // beside the card, at its height: the page gets the click and the wheel
+    if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
+    const at = { x: Math.round(g.card.left - 40), y: Math.round((g.card.top + g.card.bottom) / 2) };
+    const input = (type, extra = {}) => wc.debugger.sendCommand("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" || type === "mouseWheel" ? "none" : "left", clickCount: type === "mouseMoved" || type === "mouseWheel" ? 0 : 1, ...extra });
+    await input("mouseMoved");
+    await input("mousePressed");
+    await input("mouseReleased");
+    await sleep(300);
+    check(`${scheme}: a click beside the composer reaches the page`, (await f.executeJavaScript("window.__beside")) === 1, JSON.stringify(at));
+    await input("mouseWheel", { deltaX: 0, deltaY: 400 });
+    await sleep(600);
+    check(`${scheme}: the wheel beside the composer scrolls the page`, (await f.executeJavaScript("window.scrollY")) > 100, String(await f.executeJavaScript("window.scrollY")));
+    await shot("blur");
+    await js(`document.querySelector('${D} .wm-pblur').style.cssText = "backdrop-filter:none;-webkit-backdrop-filter:none"`);
+    await sleep(400);
+    await shot("no-blur");
+    await js(`document.querySelector('${D} .wm-pblur').style.cssText = ""`);
+    await f.executeJavaScript("window.scrollTo(0, 1e7)");
+    await sleep(700);
+    const lastBottom = g.frame.top + (await f.executeJavaScript("document.getElementById('last').getBoundingClientRect().bottom"));
+    check(`${scheme}: scrolled to the end, the last line of a long page is clear of the composer`, lastBottom <= g.card.top - 4, JSON.stringify({ lastBottom, cardTop: g.card.top }));
+    await shot("scrolled-end");
+    // a taller composer (an outcome line, a recording, more text): the room follows
+    await js(`document.querySelector('${D} .wm-pcomposer textarea').style.height = '130px'`);
+    await sleep(700);
+    await f.executeJavaScript("window.scrollTo(0, 1e7)");
+    await sleep(500);
+    const grown = await lay();
+    const lastGrown = grown.frame.top + (await f.executeJavaScript("document.getElementById('last').getBoundingClientRect().bottom"));
+    check(`${scheme}: with a taller composer the last line still scrolls clear`, grown.card.top < g.card.top - 80 && lastGrown <= grown.card.top - 4, JSON.stringify({ lastGrown, cardTop: grown.card.top, before: g.card.top }));
+    await js(`document.querySelector('${D} .wm-pcomposer textarea').style.height = ''`);
+    await f.executeJavaScript("window.scrollTo(0, 0); window.__beside = 0");
+    await sleep(400);
+
+    /** No two of the head's parts overlap, and all are inside the panel. */
+    const headParts = () => js(`(() => { const d = document.querySelector('${D}'); const box = d.getBoundingClientRect(); const parts = [...d.querySelectorAll('.wm-sheet-title, .wm-pbar > :is(button, span), .wm-sheet-tools button')].map((e) => { const r = e.getBoundingClientRect(); return { what: e.getAttribute('aria-label') || e.textContent.trim().slice(0, 20), l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom) }; }).sort((a, b) => a.l - b.l); const bad = parts.filter((p, i) => p.l < box.left - 1 || p.r > box.right + 1 || (i > 0 && p.l < parts[i - 1].r - 1)); return { parts, bad, head: Math.round(d.querySelector('.wm-sheet-head').getBoundingClientRect().height) }; })()`);
+    const wide = await headParts();
+    check(`${scheme}: nothing in the header overlaps, expanded`, wide.bad.length === 0, JSON.stringify(wide));
 
     const geo = await js(`(() => { const r = (e) => e && { x: Math.round(e.getBoundingClientRect().left), w: Math.round(e.getBoundingClientRect().width) }; const d = document.querySelector('dialog[data-testid="wm-artifact-page"]'); return { dialog: r(d), page: r(d.querySelector('.wm-pagecol')), bar: r(d.querySelector('.wm-pbar')), frame: r(d.querySelector('iframe')) }; })()`);
     process.stdout.write(`[wm-pages-electron] ${scheme}: geometry ${JSON.stringify(geo)}\n`);
@@ -255,7 +318,15 @@ app.whenReady().then(async () => {
     check(`${scheme}: the note says where it goes`, to === "To @product-designer · task #212, as one message", to);
     await js(`(() => { const t = document.querySelector('dialog[data-testid="wm-artifact-page"] textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Shorter headline, please.'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await sleep(200);
+    // a slow send, to see the button while it is going
+    await js(`(() => { const send = window.api.artifactsSendFeedback; window.api.artifactsSendFeedback = async (a) => { await new Promise((r) => setTimeout(r, 1500)); return send(a); }; })()`);
+    const btnBox = () => js(`(() => { const b = document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pcomposer button[aria-label="Send feedback on this page"], dialog[data-testid="wm-artifact-page"] .wm-pcomposer button[aria-label="Sending…"]'); const r = b.getBoundingClientRect(); return { w: r.width, h: r.height, label: b.getAttribute('aria-label'), busy: b.getAttribute('aria-busy'), disabled: b.disabled, spin: !!b.querySelector('.animate-spin') }; })()`);
+    const idle = await btnBox();
     await js(`document.querySelector('dialog[data-testid="wm-artifact-page"] [aria-label="Send feedback on this page"]').click()`);
+    await sleep(500);
+    const going = await btnBox();
+    check(`${scheme}: while it sends, the button spins, says Sending…, keeps its size and can't be pressed`, going.label === "Sending…" && going.busy === "true" && going.disabled && going.spin && Math.abs(going.w - idle.w) < 0.5 && Math.abs(going.h - idle.h) < 0.5, JSON.stringify({ idle, going }));
+    await shot("sending");
     await until(`/Sent to @product-designer/.test(document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pcomposer').textContent)`, "the sent line");
     check(`${scheme}: sending says where it went`, /Sent to @product-designer · task #212\. It started a new round\./.test(await js(`document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pcomposer').textContent`)));
     await shot("sent");
@@ -265,9 +336,20 @@ app.whenReady().then(async () => {
     await sleep(600);
     const side = await js(`(() => { const d = document.querySelector('dialog[data-testid="wm-artifact-page"]'); return { expanded: d.hasAttribute('data-expanded'), width: d.getBoundingClientRect().width }; })()`);
     check(`${scheme}: Collapse shrinks it to the side panel`, !side.expanded && side.width < 600, JSON.stringify(side));
+    check(`${scheme}: collapsed to the side, the sidebar is back`, (await mainLeft()) === before0.left, `${await mainLeft()}`);
+    const narrowHead = await headParts();
+    check(`${scheme}: at the side panel's width nothing in the header overlaps, and it is still one row`, narrowHead.bad.length === 0 && narrowHead.head <= 46, JSON.stringify(narrowHead));
     await shot("collapsed");
     await js(`document.querySelector('dialog[data-testid="wm-artifact-page"] button[aria-label="Expand"]').click()`);
     await sleep(500);
+    check(`${scheme}: expanded again, the sidebar goes again`, (await mainLeft()) === 0);
+    win.setContentSize(520, 860);
+    await sleep(900);
+    const small = await headParts();
+    check(`${scheme}: in a narrow window nothing in the header overlaps`, small.bad.length === 0 && small.head <= 46, JSON.stringify(small));
+    await shot("narrow-window");
+    win.setContentSize(1300, 860);
+    await sleep(900);
 
     // Esc while the focus is inside the page (information, not a pass/fail)
     wc.focus();
@@ -278,6 +360,10 @@ app.whenReady().then(async () => {
     wc.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
     await sleep(600);
     process.stdout.write(`[wm-pages-electron] ${scheme}: Esc pressed with the focus ${focusInFrame ? "inside the page" : "NOT inside the page (the app's)"}: the panel is ${(await js(`document.querySelector('dialog[data-testid="wm-artifact-page"]').open`)) ? "still open" : "closed"}\n`);
+
+    await js(`(() => { const d = document.querySelector('dialog[data-testid="wm-artifact-page"]'); if (d.open) d.querySelector('button[aria-label="Close"]').click(); })()`);
+    await sleep(700);
+    check(`${scheme}: closed, the sidebar is back as it was and nothing was saved`, (await mainLeft()) === before0.left && (await saved()) === before0.saved, JSON.stringify({ left: await mainLeft(), saved: await saved() }));
 
     // a plain browser-tab load of the page's address
     const tab = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
@@ -320,6 +406,9 @@ app.whenReady().then(async () => {
     const navs = [];
     wc.on("will-frame-navigate", (e) => navs.push({ url: e.url, prevented: e.defaultPrevented }));
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmpages=${encodeURIComponent(PAIRED)}` });
+    // the demo's own box address is not this server's, and a page frame loads from the address the app is connected to (`frameAddress`): point the app here
+    await win.webContents.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(PAIRED)})`);
+    await new Promise((ok) => { win.webContents.once("did-finish-load", ok); win.webContents.reload(); });
     const js = (code) => wc.executeJavaScript(code);
     const until = async (code, what, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await sleep(100); } check(`(waiting) ${what}`, false, "timed out"); return false; };
     await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home (http box)");

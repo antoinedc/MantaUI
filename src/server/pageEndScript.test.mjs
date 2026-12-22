@@ -9,7 +9,7 @@ import { FRAME_SCRIPTS, withPageScripts, withFrameScripts } from "./framedHtml.m
 const SOURCE = PAGE_END_SCRIPT.replace(/^<script>/, "").replace(/<\/script>$/, "");
 
 function boot({ top = false, scrollHeight = 2000, clientHeight = 600 } = {}) {
-  const { window } = new JSDOM("<!doctype html><html><body><p>Last line</p></body></html>", { runScripts: "outside-only", pretendToBeVisual: true });
+  const { window } = new JSDOM("<!doctype html><html><head><style>body { margin: 0 }</style></head><body><p>Last line</p></body></html>", { runScripts: "outside-only", pretendToBeVisual: true });
   const root = window.document.documentElement;
   Object.defineProperty(root, "scrollHeight", { configurable: true, get: () => scrollHeight });
   Object.defineProperty(root, "clientHeight", { configurable: true, get: () => clientHeight });
