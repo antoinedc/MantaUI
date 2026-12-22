@@ -1852,6 +1852,20 @@ function Shell() {
     return () => clearTimeout(t);
   }, [boxUpgrading]);
 
+  // The script can fail long after `server:update-apply` answered ok (slow
+  // download, disk full, a new Node that can't start): the box says so on the
+  // event stream, and the in-flight state gives way to the reason.
+  useEffect(() => {
+    if (!window.api.onServerUpdateFailed) return;
+    return window.api.onServerUpdateFailed(({ error }) => {
+      const s = useStore.getState();
+      if (s.updatingTargetId === "server") s.setUpdatingTarget(null);
+      s.setServerUpdateProgress(null);
+      s.setUpdateError({ message: error, raw: error });
+      setBoxUpgrading(false);
+    });
+  }, [apiGeneration]);
+
   // True while the box is restarting mid-upgrade (connection dropped). Drives the
   // indeterminate "Restarting the box…" presentation instead of a frozen step.
   const boxRestarting =

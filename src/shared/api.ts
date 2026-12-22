@@ -1908,6 +1908,10 @@ export interface Api {
     cb: (p: { step: number; total: number; label: string }) => void,
   ): () => void;
 
+  // The box's self-update failed AFTER `serverUpdateApply` had answered ok
+  // (`serverUpdateFailed` bus event); `error` is the updater log's last line.
+  onServerUpdateFailed(cb: (p: { error: string }) => void): () => void;
+
   // ---- Box upgrade gate (OpenCode V2 cutover C4, contract K3) ----
   // `GET /api/upgrade`. Resolves `null` when the box predates the upgrade API
   // (404) — an old box is never "upgrading", so callers treat null as idle.

@@ -426,6 +426,7 @@ type Kind =
   | "desktopNotify"
   | "serverUpdateAvailable"
   | "serverUpdateProgress"
+  | "serverUpdateFailed"
   | "upgrade"
   | "delegate.updated"
   | "usage.updated"
@@ -464,6 +465,7 @@ const listeners: Record<Kind, Set<(p: unknown) => void>> = {
   desktopNotify: new Set(),
   serverUpdateAvailable: new Set(),
   serverUpdateProgress: new Set(),
+  serverUpdateFailed: new Set(),
   upgrade: new Set(),
   "delegate.updated": new Set(),
   "usage.updated": new Set(),
@@ -1737,6 +1739,8 @@ export const httpApi: Api = {
   // these while the update is in flight.
   onServerUpdateProgress: (cb) =>
     on<{ step: number; total: number; label: string }>("serverUpdateProgress", cb),
+
+  onServerUpdateFailed: (cb) => on<{ error: string }>("serverUpdateFailed", cb),
 
   // -- box upgrade gate (OpenCode V2 cutover C4, contract K3) --
   // GET /api/upgrade. 404 → null (a box that predates the API is never
