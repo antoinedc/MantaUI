@@ -11,7 +11,7 @@ import { errText } from "../agents/agentsView";
 import { getMantaPreload } from "../preloadAccess";
 import { useStore } from "../store";
 import type { PageFrameHandle } from "./PageFrame";
-import { getPageNotes, getSentLine, patchNote, putNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
+import { getPageNotes, getRetiredNumbers, getSentLine, patchNote, putNote, removeNote, subscribeNotes, type NoteVoice, type PageNote } from "./pageNotesStore";
 import { askKey, marksFor, nextNumber, noteGroups, noteKey, type Groups, type Spot } from "./pageNotesView";
 import type { FrameMessage, PinAnchor, Placement } from "./pagePins";
 
@@ -47,6 +47,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const spots = page?.feedback ?? NO_SPOTS;
   const notes = useSyncExternalStore(subscribeNotes, () => getPageNotes(lineage));
   const sentLine = useSyncExternalStore(subscribeNotes, () => getSentLine(lineage));
+  const retired = useSyncExternalStore(subscribeNotes, () => getRetiredNumbers(lineage));
 
   const [mode, setMode] = useState(false);
   const [placement, setPlacement] = useState<Record<string, Placement>>({});
@@ -87,7 +88,7 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     [],
   );
 
-  const marks = useMemo(() => marksFor({ notes, spots, shown }), [notes, spots, shown]);
+  const marks = useMemo(() => marksFor({ notes, spots, shown, retired }), [notes, spots, shown, retired]);
   const marksJson = JSON.stringify(marks);
   const marksRef = useRef(marks);
   marksRef.current = marks;
@@ -98,8 +99,8 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     if (reveal) setReveal(null);
   }, [frameRef, loaded, mode, marksJson, reveal]);
 
-  const live = useRef({ notes, spots, shown, attaching, mode, lineage });
-  live.current = { notes, spots, shown, attaching, mode, lineage };
+  const live = useRef({ notes, spots, shown, attaching, mode, lineage, retired });
+  live.current = { notes, spots, shown, attaching, mode, lineage, retired };
 
   const open = useCallback((e: Omit<Edit, "seq">) => {
     setEdit(made(e));
@@ -169,15 +170,22 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       if (!edit) return;
       const current = edit.note ? live.current.notes.find((n) => n.n === edit.note!.n) : undefined;
       const draft = current && !current.sent ? current : undefined;
-      const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor.id);
+      const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor.id, live.current.retired);
       putNote(live.current.lineage, { n, version: draft?.version ?? live.current.shown, anchor: edit.anchor, text, voices, sent: null });
       setEdit(null);
     },
     [edit],
   );
 
-  const groups: Groups = useMemo(() => noteGroups({ notes, spots, shown, latest, placement }), [notes, spots, shown, latest, placement]);
+  /** Take a note off the page and the list: its marker, its row and the counts follow from the store. */
+  const remove = useCallback((n: number) => {
+    removeNote(live.current.lineage, n);
+    setEdit((e) => (e?.note?.n === n ? null : e));
+    setAttaching((a) => (a === n ? null : a));
+  }, []);
+
+  const groups: Groups = useMemo(() => noteGroups({ notes, spots, shown, latest, placement, retired }), [notes, spots, shown, latest, placement, retired]);
   const drafts = useMemo(() => notes.filter((n) => !n.sent), [notes]);
 
-  return { lineage, shown, latest, spots, notes, mode, toggle, groups, drafts, sentLine, edit, closeEdit, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered };
+  return { lineage, shown, latest, spots, notes, retired, remove, mode, toggle, groups, drafts, sentLine, edit, closeEdit, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered };
 }

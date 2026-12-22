@@ -3,7 +3,7 @@
 //
 // Every spot and every marker is a button in the page's tab order (the frame draws them); a free pin needs a pointer, the note under the page covers the keyboard. The state lives in `usePagePins`.
 
-import { Check, MessageSquare, Mic } from "lucide-react";
+import { Check, List, MessageSquare, Mic } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { formatClock } from "../../shared/waveform.mjs";
 import { MicButton, RecordingRow } from "../ComposerParts";
@@ -54,9 +54,9 @@ function VoiceChip({ voices }: { voices: NoteVoice[] }) {
 // ---- Comment ------------------------------------------------------------------------------------------------------------------------------------------------------------
 export function CommentToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
   return (
-    <button type="button" className="wm-btn" aria-pressed={on} onClick={onToggle}>
+    <button type="button" className="wm-btn" title="Comment" aria-pressed={on} onClick={onToggle}>
       <MessageSquare size={14} aria-hidden="true" />
-      Comment
+      <span className="wm-blabel">Comment</span>
     </button>
   );
 }
@@ -72,7 +72,17 @@ export type NotesListProps = {
   onJumpNote: (n: number) => void;
   onJumpAsk: (id: string) => void;
   onAttach: (n: number) => void;
+  onRemove: (n: number) => void;
 };
+
+/** Remove a note from this view. A sent one says that the agent keeps it. */
+function RemoveNote({ note, onRemove }: { note: PageNote; onRemove: () => void }) {
+  return (
+    <button type="button" className="wm-pn-link wm-pn-rm" aria-label={`Remove note ${note.n}`} title={note.sent ? "Removes it from this view only: the agent already has it" : "Remove this note"} onClick={onRemove}>
+      Remove
+    </button>
+  );
+}
 
 /**
  * The Notes button (always in the bar, Comment on or off) with the number of notes, and the list it opens. The list is the page's own popover under the button: your notes in order, "Asked for feedback" (marked
@@ -80,14 +90,20 @@ export type NotesListProps = {
  */
 export function NotesButton({ props, trigger, popRef }: { props: NotesListProps; trigger: RefObject<HTMLButtonElement>; popRef: RefObject<HTMLDialogElement> }) {
   const id = useId();
-  const { groups, shown, latest, sentLine, onJumpNote, onJumpAsk, onAttach } = props;
+  const { groups, shown, latest, sentLine, onJumpNote, onJumpAsk, onAttach, onRemove } = props;
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // the pressed button goes with its row: focus stays in the list
+  const removeRow = (n: number) => {
+    onRemove(n);
+    closeRef.current?.focus();
+  };
   const [hideEarlier, setHideEarlier] = useState(false);
   const count = groups.yours.length;
   const toSend = groups.yours.filter((n) => !n.sent).length;
   const close = () => popRef.current?.hidePopover();
 
   const item = (note: PageNote, tone: "draft" | "sent" | "resolved", sub: string) => (
-    <li key={note.n}>
+    <li key={note.n} className="wm-pn-row">
       <button
         type="button"
         className="wm-pn-i"
@@ -103,13 +119,15 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
           <VoiceChip voices={note.voices} />
         </span>
       </button>
+      <RemoveNote note={note} onRemove={() => removeRow(note.n)} />
     </li>
   );
 
   return (
     <>
-      <button ref={trigger} type="button" className="wm-btn wm-pnotes-btn" aria-label={`Notes: ${count}`} {...({ popovertarget: id } as object)}>
-        Notes
+      <button ref={trigger} type="button" className="wm-btn wm-pnotes-btn" title="Notes" aria-label={`Notes: ${count}`} {...({ popovertarget: id } as object)}>
+        <List className="wm-nicon" size={14} aria-hidden="true" />
+        <span className="wm-blabel">Notes</span>
         <span className="wm-pn-cnum" data-zero={count === 0 || undefined}>
           {count}
         </span>
@@ -119,7 +137,7 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
           <b>Notes</b>
           <span className="wm-pn-c">{count === 0 ? "" : toSend > 0 ? `${toSend} to send` : "sent"}</span>
           <span className="wm-pspace" />
-          <button type="button" className="wm-inl-x" aria-label="Close notes" onClick={close}>
+          <button ref={closeRef} type="button" className="wm-inl-x" aria-label="Close notes" onClick={close}>
             ×
           </button>
         </div>
@@ -191,6 +209,7 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
                         Attach to a spot
                       </button>
                     </span>
+                    <RemoveNote note={n} onRemove={() => removeRow(n.n)} />
                   </li>
                 ))}
               </ul>
@@ -218,7 +237,7 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
  * The note at a spot: the agent's question for a marked spot, a box for the words, a microphone (a stored voice note: its transcript lands in the box and its audio goes with the note), and Add note. Mounted per
  * spot (the panel keys it), opened as a popover over the page at the spot; Esc or a click outside drops what was not added. A note that was already sent is shown, not changed.
  */
-export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSave, onClose }: {
+export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSave, onClose, onRemove }: {
   edit: Edit;
   number: number;
   ask: string | undefined;
@@ -227,6 +246,7 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
   frameRef: RefObject<PageFrameHandle>;
   onSave: (text: string, voices: NoteVoice[]) => void;
   onClose: () => void;
+  onRemove: (n: number) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -300,6 +320,11 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
           {edit.note?.text.trim() && <p className="wm-pnote-words">{edit.note.text.trim()}</p>}
           <VoiceChip voices={voices} />
           <p className="wm-pnote-meta">Sent on v{edit.note?.sent?.version}.</p>
+          {edit.note && (
+            <div className="wm-pnote-f">
+              <RemoveNote note={edit.note} onRemove={() => onRemove(edit.note!.n)} />
+            </div>
+          )}
         </>
       ) : (
         <>
@@ -332,6 +357,7 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
           </div>
           <div className="wm-pnote-f">
             {voice.voiceEnabled && <MicButton phase={take.phase} onStart={take.start} onStop={take.stop} onCancel={take.cancel} onSend={take.send} busy={voice.voiceProcessing} toggled />}
+            {edit.note && <RemoveNote note={edit.note} onRemove={() => onRemove(edit.note!.n)} />}
             <span className="wm-pspace" />
             <button type="button" className="wm-btn wm-btn-p" disabled={taking || transcribing} onClick={add}>
               {edit.note ? "Update note" : "Add note"}
