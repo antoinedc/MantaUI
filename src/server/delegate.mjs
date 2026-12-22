@@ -4733,7 +4733,12 @@ async function reclaimEndedTasks(deps) {
           if (!live || !awaitsCleanup(live)) return;
           if (live.worktree) {
             if (!(await pathExistsVia(deps, live.worktree))) return await forgetRemovedFolder(live, deps);
-            // git first: a folder with unsaved work is never asked of OpenCode, which would load it again
+            // a process in the folder, then git: a folder that can't go yet is never asked of OpenCode, which would load it again (and count as
+            // using it, so it would not be unloaded and the processes it started would never leave)
+            if (live.cleanupReason === "in-use" && typeof deps.heldPaths === "function" && (await folderHeld(live.worktree, deps))) {
+              cleanupRetryAt.set(live.id, clockOf(deps) + CLEANUP_RETRY_MS);
+              return;
+            }
             const refusal = live.cleanupReason === COMMANDS_RUNNING ? null : await gitWouldRefuse(live, deps);
             if (refusal) {
               cleanupRetryAt.set(live.id, clockOf(deps) + CLEANUP_RETRY_MS);

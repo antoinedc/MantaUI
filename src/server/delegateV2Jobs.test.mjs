@@ -6445,3 +6445,21 @@ test("B2 with brief 3: a cut-off round waiting to be resumed (result deferred) k
   await reconcileV2Jobs(w.deps);
   assert.deepEqual(w.calls.rmWorktree, []);
 });
+
+test("B2 a folder a process still sits in is not asked of OpenCode again (asking loads it and keeps those processes alive)", async () => {
+  const held = new Set([WT]);
+  const t = await endedWorld(() => []);
+  const { w, id } = t;
+  w.deps.pathExists = () => true;
+  w.deps.heldPaths = async () => ({ supported: true, paths: held });
+  await settleIt(t);
+  assert.equal(w.job(id).cleanupReason, "in-use");
+  w.shellReads.length = 0;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual(w.shellReads, []);
+  held.clear();
+  at(w, 12);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(id).cleanedUp, true);
+});
