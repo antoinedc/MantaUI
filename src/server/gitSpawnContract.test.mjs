@@ -7,7 +7,8 @@
 //   - a file that can spawn (it names `child_process`) passes `hardenGitArgs(...)` as the argv of every call whose program is
 //     "git" (`ctx.gitRun`, the injected runner below, excepted), and runs no git command line written as one string;
 //   - a file that can't spawn hands "git" to an injected runner, which is `tmux.run`: it hardens (pinned in tmux.test.mjs);
-//   - `simple-git` starts git out of this scan's sight, so importing it is a violation too.
+//   - `simple-git` starts git out of this scan's sight, so a file importing it passes `hardenGitArgs(...)` to every `.raw(`
+//     call, and has at least one (its other methods take no argv to harden).
 // What a text scan can't see: a program name held in a variable.
 
 import { test } from "node:test";
@@ -25,18 +26,18 @@ const ALLOWED = [
     has: '"ls-remote"',
     reason: "a fixed https://github.com URL, no repository folder, https the only protocol allowed",
   },
-  {
-    file: "knowledge/gitRunner.mjs",
-    has: "simple-git",
-    reason: "OPEN GAP, not a safe case: the knowledge runner is not hardened yet (filed in the tracker)",
-  },
 ];
 
 /** The git starts in `source` that nothing hardens, as `{ line, text }`. */
 export function unhardenedGit(source) {
   // whole-line comments are not code; blanked, not removed, so line numbers stay
   const code = source.replace(/^[ \t]*(\/\/|\/\*|\*).*$/gm, "");
-  const patterns = [/(?:\bfrom|\bimport\s*\(|\brequire\s*\()\s*["']simple-git["']/g];
+  const patterns = [];
+  if (/(?:\bfrom|\bimport\s*\(|\brequire\s*\()\s*["']simple-git["']/.test(code)) {
+    patterns.push(/\.raw\((?!\s*hardenGitArgs\()/g);
+    // nothing hardened at all: the import itself is the violation
+    if (!/\.raw\(\s*hardenGitArgs\(/.test(code)) patterns.push(/["']simple-git["']/g);
+  }
   if (code.includes("child_process")) {
     patterns.push(
       // program "git" (or a path to it) as the first argument, and an argv that isn't hardened
@@ -85,11 +86,13 @@ test("the git scan catches each way of starting git unhardened, and passes the h
   ];
   for (const code of caught) assert.equal(unhardenedGit(spawning + code).length, 1, code);
   assert.equal(unhardenedGit('await import("simple-git");').length, 1);
+  assert.equal(unhardenedGit('await import("simple-git"); git.raw(hardenGitArgs(a)); git.raw(a);').length, 1);
 
   const passed = [
     spawning + 'execFile("git", hardenGitArgs(args), cb);',
     spawning + 'spawn(\n  "git",\n  hardenGitArgs(args),\n);',
     spawning + '// execFile("git", args)\nthrow new Error("git timed out");',
+    'await import("simple-git"); git.raw(hardenGitArgs(args));',
     'await tmux.run("git", ["-C", dir, "status"]);',
     spawning + 'await ctx.gitRun("git", ["-C", dir, "remote"]);',
   ];

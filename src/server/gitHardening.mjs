@@ -5,15 +5,21 @@
 // is asked to run git, the long network helper (local.mjs), and the few modules that spawn git themselves.
 //
 // What this covers: hooks (`core.hooksPath` pointed at nothing), `core.fsmonitor`, and the diff programs of diff/log/show
-// (`--no-ext-diff --no-textconv`, which beat both `diff.external` and any `diff.<driver>.textconv`).
+// (`--no-ext-diff --no-textconv`, which beat both `diff.external` and any `diff.<driver>.textconv`), and blame's textconv.
 // What it does NOT cover (spec gap, listed in the hand-over): clean/smudge/process filters named in a repository's own settings
 // and attributes. A command-line `-c` can't switch off a filter by a name it doesn't know, and turning attributes off would
 // change what a checkout contains for projects that rely on a filter (git-lfs).
 
 export const HARDENED_GIT_CONFIG = Object.freeze(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]);
 
-// subcommands whose output goes through diff.external / textconv
-const DIFFING = new Set(["diff", "log", "show"]);
+// the switches for the subcommands whose output goes through diff.external / textconv (blame only has textconv)
+const NO_DIFF_PROGRAMS = ["--no-ext-diff", "--no-textconv"];
+const OFF_SWITCHES = new Map([
+  ["diff", NO_DIFF_PROGRAMS],
+  ["log", NO_DIFF_PROGRAMS],
+  ["show", NO_DIFF_PROGRAMS],
+  ["blame", ["--no-textconv"]],
+]);
 
 // options that take their value as the NEXT word (`--git-dir=X` is one word and needs no skipping)
 const VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
@@ -36,6 +42,6 @@ function subcommandIndex(args) {
 export function hardenGitArgs(args) {
   const argv = Array.isArray(args) ? [...args] : [];
   const at = subcommandIndex(argv);
-  if (at >= 0 && DIFFING.has(String(argv[at]))) argv.splice(at + 1, 0, "--no-ext-diff", "--no-textconv");
+  if (at >= 0) argv.splice(at + 1, 0, ...(OFF_SWITCHES.get(String(argv[at])) ?? []));
   return [...HARDENED_GIT_CONFIG, ...argv];
 }
