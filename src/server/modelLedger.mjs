@@ -965,11 +965,11 @@ export function extractEndpointRow(dataJson) {
  */
 const ENDPOINT_SUMMARY_TTL_MS = 60_000;
 const ENDPOINT_SUMMARY_STALE_MS = 60 * 60_000;
-const ENDPOINT_SUMMARY_BUCKET_MS = 15 * 60_000; // `since` drifts every call; one scan serves a bucket
+const ENDPOINT_SUMMARY_BUCKET_MS = 15 * 60_000; // window lengths are told apart to this precision; `since` itself moves with every call
 export const ENDPOINT_SCAN_BUDGET_MS = 240_000; // a 14-day scan measured ~90 s on the real 34 GB history
 export const ENDPOINT_CALLER_WAIT_MS = 8_000;
-const endpointSummaryCache = new Map(); // bucketed `since` → { t, summary }
-const endpointSummaryInFlight = new Map(); // bucketed `since` → promise
+const endpointSummaryCache = new Map(); // window length (in buckets) → { t, ttl, summary }
+const endpointSummaryInFlight = new Map(); // window length (in buckets) → promise
 
 /** Test-only: forget memoized endpoint summaries. Not runtime API. */
 export function _resetEndpointSummaryCache() {
@@ -978,9 +978,10 @@ export function _resetEndpointSummaryCache() {
 
 export async function endpointSummary({ sinceMs = 0, callerWaitMs = ENDPOINT_CALLER_WAIT_MS } = {}) {
   const since = num(sinceMs);
-  const key = Math.floor(since / ENDPOINT_SUMMARY_BUCKET_MS);
-  const hit = endpointSummaryCache.get(key);
   const now = Date.now();
+  // Keyed on the window's LENGTH, never its start: a rolling window keeps one memo and one running scan as the clock moves.
+  const key = Math.round((now - since) / ENDPOINT_SUMMARY_BUCKET_MS);
+  const hit = endpointSummaryCache.get(key);
   // A slow scan earns a longer freshness window: re-scanning every minute would keep a
   // worker thread permanently busy.
   if (hit && now - hit.t < hit.ttl) return hit.summary;
@@ -992,7 +993,7 @@ export async function endpointSummary({ sinceMs = 0, callerWaitMs = ENDPOINT_CAL
         if (summary && summary.supported === true) {
           const took = Date.now() - startedAt;
           endpointSummaryCache.set(key, { t: Date.now(), ttl: Math.min(ENDPOINT_SUMMARY_STALE_MS / 2, Math.max(ENDPOINT_SUMMARY_TTL_MS, 5 * took)), summary });
-          // Bound the cache: one entry per distinct window bucket, pruned on write.
+          // Bound the cache: one entry per distinct window length, pruned on write.
           if (endpointSummaryCache.size > 16) {
             const t = Date.now();
             for (const [k, v] of endpointSummaryCache) {
