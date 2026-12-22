@@ -4660,10 +4660,10 @@ test("AC-5.3 the pin is awaited for every delegate job, but without a knowledgeP
   assert.deepEqual(order, ["pin", "prompt"], "awaited: a slow pin can no longer lose the race");
 });
 
-test("AC-7.8 a restart between the record and the pin: the reconcile runs the same awaited pin; a failure RELEASES the launch — nothing is deleted, the slot is freed, the request can retry", async () => {
+test("AC-7.8 a restart between the record and the pin: the reconcile runs the same awaited pin; notes that can't be checked for 30 minutes RELEASE the launch — nothing is deleted, the slot is freed, the request can retry", async () => {
   const w = world();
   const abandoned = [];
-  w.deps.requestDelivery = { abandonReservation: (operationId, message) => abandoned.push({ operationId, message }), afterJobEnded: async () => {} };
+  w.deps.requestDelivery = { abandonReservation: (operationId, message, opts) => abandoned.push({ operationId, message, opts }), afterJobEnded: async () => {} };
   w.fail.create = netErr();
   await startJob(chatTask(), w.deps);
   const job = w.jobs[0];
@@ -4672,8 +4672,11 @@ test("AC-7.8 a restart between the record and the pin: the reconcile runs the sa
   w.sessions.set(job.childSessionID, { id: job.childSessionID, parentID: PARENT, directory: REPO });
   w.deps.pinKnowledgeSession = async () => { throw new Error("knowledge exploded"); };
   await reconcileV2Jobs(w.deps);
+  assert.deepEqual([w.job(job.id).status, abandoned.length], ["running", 0], "not a refusal yet: it is tried again");
+  at(w, 31);
+  await reconcileV2Jobs(w.deps);
   assert.equal(w.calls.send.length, 0, "nothing was sent to the task");
-  assert.equal(w.records.size, 0, "and no result message");
+  assert.equal(w.records.size, 1, "the chat gets the failed result");
   assert.deepEqual(w.calls.rmWorktree.concat(w.calls.del, w.calls.kill), [], "no worktree removed, no session deleted, no window closed");
   assert.ok(w.sessions.has(job.childSessionID));
   const kept = w.job(job.id);
@@ -5275,7 +5278,7 @@ test("tracker launch, composed: an approval given after the work stopped being w
 
 const operationsOf = (w, id) => {
   const abandoned = [];
-  w.deps.requestDelivery = { abandonReservation: (operationId, message) => abandoned.push({ operationId, message }), afterJobEnded: async () => {} };
+  w.deps.requestDelivery = { abandonReservation: (operationId, message, opts) => abandoned.push({ operationId, message, opts }), afterJobEnded: async () => {} };
   w.job(id).requestTracking = { operationId: "op_unconfirmed" };
   return abandoned;
 };
@@ -5293,26 +5296,290 @@ const assertReleasedKeepingEverything = (w, id) => {
 };
 const moveRanBeforeTheSend = (w, id) => { w.sessions.get(w.job(id).childSessionID).time = { idle: T0 - 1000 }; };
 
-test("settle: a lost create is RELEASED as never started after the grace — slot and request operation given back, nothing deleted", async () => {
+test("settle: a create that stays lost is sent again at each sweep, then released after 30 minutes — slot and request operation given back, the chat told once, nothing deleted", async () => {
   const w = world();
   w.fail.create = netErr();
   const res = await startJob(input(), w.deps);
   assert.equal(res.uncertain, true);
   const abandoned = operationsOf(w, res.job.id);
-  at(w, 2);
+  at(w, 29);
   await reconcileV2Jobs(w.deps);
-  assert.equal(w.jobs.length, 1, "inside the grace nothing is decided");
+  assert.equal(w.job(res.job.id).status, "running", "inside the window nothing is given up");
   assert.deepEqual(abandoned, []);
-  at(w, 4);
+  at(w, 31);
   await reconcileV2Jobs(w.deps);
   assertReleasedKeepingEverything(w, res.job.id);
   assert.equal(w.jobs.filter(countsTowardCap).length, 0, "the record no longer holds a running slot");
   assert.deepEqual(abandoned.map((a) => a.operationId), ["op_unconfirmed"]);
-  assert.match(abandoned[0].message, /never created|nothing was started/);
-  assert.equal(w.calls.create.length, 1, "never a second create");
+  assert.equal(abandoned[0].opts.resultSent, true, "the result tells the chat, so the next-turn notice doesn't");
+  assert.match(abandoned[0].message, /never created; nothing was started\. Retry it by its operation id \(op_unconfirmed\)/);
   await reconcileV2Jobs(w.deps);
+  await retryPendingDeliveries(w.deps);
   assert.equal(abandoned.length, 1, "settled once");
+  assert.equal(w.calls.synth.length, 1, "the chat is told once");
+  assert.equal(w.calls.synth[0].sid, PARENT);
+  assert.match(w.calls.synth[0].body.text, /failed[^]*never created/);
+  assert.equal(w.job(res.job.id).completionDelivery, "delivered");
 });
+
+// ---- a launch that got no answer is sent again (fix design 2026-12-22, brief 1) ----
+
+// `createChildSession` answering per `plan`, one entry per call: "lost" (no session, no answer), "lost-response" (the session IS
+// created, the answer is lost), an Error to throw, else it works.
+function scriptCreates(w, plan) {
+  const real = w.deps.createChildSession;
+  w.deps.createChildSession = async (i) => {
+    const step = plan.shift();
+    if (step instanceof Error) { w.calls.create.push(i); throw step; }
+    if (step === "lost") { w.calls.create.push(i); throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }); }
+    const out = await real(i);
+    if (step === "lost-response") throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+    return out;
+  };
+}
+const children = (w) => [...w.sessions.values()].filter((s) => s.parentID === PARENT);
+const sweepAt = async (w, ...minutes) => {
+  for (const m of minutes) { at(w, m); await reconcileV2Jobs(w.deps); }
+};
+const ranOnce = (w, id) => {
+  assert.equal(children(w).length, 1, "one session");
+  assert.equal(w.calls.send.length, 1, "one prompt");
+  assert.deepEqual([w.job(id).status, w.job(id).launchState], ["running", "running"]);
+  assert.deepEqual(w.calls.create.map((c) => c.id), w.calls.create.map(() => w.job(id).childSessionID), "never a new id");
+};
+
+test("lost create: sent once more at once, with the same input — one session, one prompt, the task runs; the error code is logged", async (t) => {
+  const warned = [];
+  t.mock.method(console, "warn", (...a) => void warned.push(a.join(" ")));
+  const w = world();
+  scriptCreates(w, ["lost"]);
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.ok, true);
+  assert.equal(res.uncertain, undefined);
+  assert.equal(w.calls.create.length, 2);
+  assert.deepEqual(w.calls.create[1], w.calls.create[0]);
+  ranOnce(w, res.job.id);
+  assert.ok(warned.some((l) => l.includes("ECONNRESET")), warned.join("\n"));
+});
+
+test("lost create: lost for 5 minutes, then answered — the next pass after it finishes the launch, with no 3 minute wait", async () => {
+  const w = world();
+  scriptCreates(w, ["lost", "lost", "lost", "lost"]);
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.uncertain, true);
+  await sweepAt(w, 0, 2);
+  assert.equal(w.calls.create.length, 4, "sent again at each sweep, the first one included");
+  assert.equal(w.calls.send.length + w.calls.window.length + w.calls.move.length, 0, "only the create is sent again");
+  await sweepAt(w, 5);
+  assert.equal(w.calls.send.length, 0, "the pass that created the session does nothing else");
+  await sweepAt(w, 5, 6);
+  ranOnce(w, res.job.id);
+  assert.equal(w.calls.synth.length, 0, "nothing to tell the chat");
+});
+
+test("lost create: the session was created and only the answers were lost — one session, one prompt, the task runs", async () => {
+  const once = world();
+  scriptCreates(once, ["lost-response"]);
+  ranOnce(once, (await startJob(input(), once.deps)).job.id);
+
+  const both = world();
+  scriptCreates(both, ["lost-response", "lost-response"]);
+  const res = await startJob(input(), both.deps);
+  assert.equal(res.uncertain, true);
+  await sweepAt(both, 1, 2);
+  assert.equal(both.calls.create.length, 2, "found: nothing to create again");
+  ranOnce(both, res.job.id);
+});
+
+test("lost create: OpenCode down for 5 minutes, then up — the task starts", async () => {
+  const w = world();
+  const refused = () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+  const { createChildSession, readSession } = w.deps;
+  const down = async () => { throw refused(); };
+  w.deps.createChildSession = down;
+  w.deps.readSession = down;
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.uncertain, true);
+  await sweepAt(w, 1, 4);
+  assert.equal(w.job(res.job.id).status, "running");
+  Object.assign(w.deps, { createChildSession, readSession });
+  await sweepAt(w, 5, 5.5);
+  ranOnce(w, res.job.id);
+});
+
+test("lost create: a definite refusal of the create sent again releases the launch and tells the chat", async () => {
+  const w = world();
+  scriptCreates(w, ["lost", "lost", httpErr(400, "bad agent")]);
+  const res = await startJob(input(), w.deps);
+  await sweepAt(w, 1);
+  assertReleasedKeepingEverything(w, res.job.id);
+  assert.match(w.job(res.job.id).error, /bad agent/);
+  assert.equal(w.calls.synth.length, 1);
+});
+
+test("lost create: a tracker task released as never started stays silent", async () => {
+  const w = world();
+  w.fail.create = netErr();
+  const res = await startJob(input({ tracker: TRACKER_REF }), w.deps);
+  await sweepAt(w, 31);
+  await retryPendingDeliveries(w.deps);
+  assert.equal(w.job(res.job.id).status, "failed");
+  assert.equal(w.job(res.job.id).completionDelivery, "not-needed");
+  assert.equal(w.calls.synth.length, 0);
+});
+
+test("lost create: stopped while the create was in flight — no second create, the session just made is deleted, nothing runs", async () => {
+  for (const step of ["lost-response", undefined]) {
+    const w = world();
+    scriptCreates(w, [step]);
+    const scripted = w.deps.createChildSession;
+    w.deps.createChildSession = async (i) => {
+      assert.equal((await stopJob(w.jobs[0].id, w.deps)).ok, true);
+      return scripted(i);
+    };
+    const res = await startJob(input(), w.deps);
+    assert.equal(res.ok, false);
+    assert.equal(w.calls.create.length, 1);
+    assert.equal(children(w).length, 0);
+    assert.equal(w.calls.send.length + w.calls.window.length, 0);
+    assert.equal(w.jobs[0].status, "stopped");
+  }
+});
+
+test("lost create: stopped while a sweep's create was in flight — the session just made is deleted, nothing runs", async () => {
+  const w = world();
+  scriptCreates(w, ["lost", "lost"]);
+  const res = await startJob(input(), w.deps);
+  const scripted = w.deps.createChildSession;
+  w.deps.createChildSession = async (i) => {
+    assert.equal((await stopJob(res.job.id, w.deps)).ok, true);
+    return scripted(i);
+  };
+  await sweepAt(w, 1, 2, 3);
+  assert.equal(children(w).length, 0);
+  assert.equal(w.calls.send.length + w.calls.window.length, 0);
+  assert.equal(w.job(res.job.id).status, "stopped");
+});
+
+// ---- a task the user stopped never runs (owner review of brief 1, finding 1) ----
+
+const refused = () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+
+for (const [what, plan, sessions] of [["the create never arrived", ["lost", "lost"], 0], ["the create landed and only its answer was lost", ["lost-response", "lost-response"], 1]]) {
+  test(`stop with OpenCode down before any prompt was sent (${what}): recorded at once, and nothing runs once it is back`, async () => {
+    const w = world();
+    scriptCreates(w, plan);
+    const id = (await startJob(input(), w.deps)).job.id;
+    const abort = w.deps.abortSession;
+    w.deps.abortSession = async () => { throw refused(); };
+    assert.deepEqual(await stopJob(id, w.deps), { ok: true });
+    w.deps.abortSession = abort;
+    await sweepAt(w, 1, 4, 5);
+    assert.equal(w.job(id).status, "stopped");
+    assert.equal(w.calls.send.length, 0, "no prompt");
+    assert.equal(children(w).length, sessions);
+    oneResult(w, id, "cancelled");
+  });
+}
+
+test("stop with OpenCode down once a prompt may have been sent: still refused", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  assert.equal(w.job(id).launchState, "uncertain");
+  w.deps.abortSession = async () => { throw refused(); };
+  const res = await stopJob(id, w.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /still running/);
+  assert.equal(w.job(id).status, "running");
+});
+
+// a lost create that landed, then a recovery pass that is waiting for the project's notes, about to send the opening prompt
+async function waitingForNotes() {
+  const w = world();
+  scriptCreates(w, ["lost-response", "lost-response"]);
+  const id = (await startJob(input(), w.deps)).job.id;
+  let asked;
+  const waiting = new Promise((r) => (asked = r));
+  let attach;
+  w.deps.pinKnowledgeSession = () => new Promise((r) => { attach = () => r({ slug: "widget" }); asked(); });
+  const pass = reconcileV2Jobs(w.deps);
+  await waiting;
+  return { w, id, attach, pass };
+}
+
+test("stop while a recovery pass attaches the notes: the stopped task gets no prompt", async () => {
+  const { w, id, attach, pass } = await waitingForNotes();
+  assert.deepEqual(await stopJob(id, w.deps), { ok: true });
+  attach();
+  await pass;
+  assert.equal(w.calls.send.length, 0, "no prompt");
+  assert.equal(w.job(id).status, "stopped");
+});
+
+test("stop still interrupting when the notes are attached: the prompt waits for the stop, and is not sent", async () => {
+  const { w, id, attach, pass } = await waitingForNotes();
+  let interrupted;
+  w.deps.abortSession = () => new Promise((r) => (interrupted = r));
+  const stop = stopJob(id, w.deps);
+  while (!interrupted) await new Promise((r) => setImmediate(r));
+  attach();
+  await new Promise((r) => setTimeout(r, 20));
+  interrupted();
+  assert.deepEqual(await stop, { ok: true });
+  await pass;
+  assert.equal(w.calls.send.length, 0, "no prompt");
+});
+
+// a record as a box restart leaves it, in the middle of a launch that asked for its project's notes
+async function cutOffMidLaunch(w, { sent }) {
+  const job = (await startJob(input({ knowledgeProject: "widget" }), { ...w.deps, pinKnowledgeSession: async () => ({ slug: "widget" }) })).job;
+  w.timelines.delete(job.childSessionID);
+  w.active.delete(job.childSessionID);
+  w.calls.send.length = 0;
+  Object.assign(w.job(job.id), sent ? { launchState: "submitting" } : { launchState: "creating", submittedAt: null });
+  w.sessions.get(job.childSessionID).time = { idle: T0 - 1000 };
+  return job.id;
+}
+
+for (const sent of [false, true]) {
+  test(`box restart mid-launch (${sent ? "about to send" : "creating"}) with notes not ready: the launch waits and starts once they can be checked`, async () => {
+    const w = world();
+    const id = await cutOffMidLaunch(w, { sent });
+    const answers = [async () => { throw new Error("couldn't check whether shared knowledge is on"); }, () => new Promise(() => {}), async () => null];
+    w.deps.pinTimeoutMs = 5;
+    let pins = 0;
+    w.deps.pinKnowledgeSession = () => (answers[pins++] ?? (async () => ({ slug: "widget" })))();
+    await sweepAt(w, 4, 5, 6);
+    assert.deepEqual([w.job(id).status, w.job(id).launchState], ["running", "uncertain"]);
+    assert.equal(w.calls.send.length, 0, "nothing is sent without the notes");
+    assert.deepEqual(w.calls.del, []);
+    await sweepAt(w, 7);
+    assert.equal(w.calls.send.length, 1);
+    assert.deepEqual([w.job(id).status, w.job(id).launchState], ["running", "running"]);
+  });
+
+  test(`box restart mid-launch (${sent ? "about to send" : "creating"}): notes still unchecked after 30 minutes release it`, async () => {
+    const w = world();
+    const id = await cutOffMidLaunch(w, { sent });
+    w.deps.pinKnowledgeSession = async () => { throw new Error("not ready"); };
+    await sweepAt(w, 4, 5, 6, 7, 8, 9, 10, 20, 29);
+    assert.equal(w.job(id).status, "running", "retried for the whole window, not a few times");
+    await sweepAt(w, 31);
+    assertReleasedKeepingEverything(w, id);
+    assert.equal(w.calls.synth.length, 1);
+  });
+
+  test(`box restart mid-launch (${sent ? "about to send" : "creating"}): a proven wrong project is still a refusal`, async () => {
+    const w = world();
+    const id = await cutOffMidLaunch(w, { sent });
+    w.deps.pinKnowledgeSession = async () => ({ slug: "another" });
+    await sweepAt(w, 4);
+    assertReleasedKeepingEverything(w, id);
+    assert.match(w.job(id).error, /notes/);
+    assert.equal(w.calls.send.length, 0);
+  });
+}
 
 test("settle: a create that landed late is not taken back — the existing recovery finishes the launch", async () => {
   const w = world();

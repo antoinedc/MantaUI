@@ -84,6 +84,11 @@ export function settleContext(handle, key, now = Date.now()) {
   handle.run(STATEMENTS.settle, now, key);
 }
 
+/** The artifact left Ready and may come back: its row goes, so a later raise writes it afresh. Safe on a key with no row. */
+export function dropContext(handle, key) {
+  handle.run(STATEMENTS.deleteByKey, key);
+}
+
 /**
  * @param {{ handle: { get, all, run }, ask: (prompt: string, gate: object) => Promise<object>,
  *   gather: (row: object) => Promise<object|null>|object|null, scanner: { redact: (text: string) => Promise<{text: string, unavailable?: boolean}> },

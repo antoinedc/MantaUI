@@ -1,0 +1,15 @@
+import { ensureBinary } from "./fetch-binary.mjs"; import { startSandbox } from "./sandbox.mjs"; import http from "node:http";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const block = (ms) => { const t = Date.now(); while (Date.now() - t < ms); };
+const sb = await startSandbox({ binary: await ensureBinary({ log() {} }), config: {} }); process.env.MANTA_OPENCODE_PASSWORD = sb.password;
+const oc = await import("../../src/server/opencode.mjs"); oc._setApiBase(sb.url);
+const post = (id) => oc._pooledOcRequest(sb.url + "/api/session", { method: "POST", headers: { authorization: sb.auth, "content-type": "application/json" }, body: JSON.stringify({ id, location: { directory: sb.projectDir } }) }).then(async (r) => { await r.text(); return "ok " + r.status; }, (e) => e.code ?? e.message);
+const state = async (id) => { for (let i = 0; i < 5; i++) try { return (await oc.readSession(id)).state; } catch { } return "?"; };
+const exists = (id) => new Promise((res) => http.get(sb.url + "/api/session/" + id, { agent: false, headers: { authorization: sb.auth } }, (r) => { r.resume(); res(r.statusCode); }));
+console.log("1. direct: idle 3 s, loop blocked n s, then POST at once, POST again through the pool");
+for (const n of [1, 2.5, 4, 8]) { await Promise.all(Array.from({ length: 10 }, () => oc.listActiveSessionIds())); await sleep(3000); block(n * 1000); const a = "ses_" + crypto.randomUUID(), r1 = post(a), r2 = await r1.then(() => post("ses_" + crypto.randomUUID())); console.log("  blocked", n, "s: first", await r1, "session after", await exists(a), "| second", r2); }
+console.log("2. through createSession, a loop that stalls at random, sockets idle about 5 s");
+const out = {}; let absent = 0, recovered = 0, total = 0; const end = Date.now() + 240000; let on = true;
+(async () => { while (on) { block(50 + Math.random() * 900); await sleep(Math.random() * 60); } })();
+while (Date.now() < end) { await Promise.all(Array.from({ length: 12 }, () => oc.listActiveSessionIds().catch(() => {}))); await sleep(4300 + Math.random() * 1200);
+  await Promise.all(Array.from({ length: 6 }, async () => { const id = "ses_" + crypto.randomUUID(); total++; try { await oc.createSession({ directory: sb.projectDir, id }); out.ok = (out.ok ?? 0) + 1; } catch (e) { const k = `${e.code ?? e.message} status=${e.status}`; out[k] = (out[k] ?? 0) + 1; if (await exists(id) === 404) absent++; const r = await new Promise((res) => { const q = http.request(sb.url + "/api/session", { method: "POST", agent: false, headers: { authorization: sb.auth, "content-type": "application/json" } }, (x) => { x.resume(); res(x.statusCode); }); q.on("error", (y) => res(y.code)); q.end(JSON.stringify({ id, location: { directory: sb.projectDir } })); }); if (r === 200) recovered++; } })); }
+on = false; console.log("  creates", total, JSON.stringify(out), "| lost ones absent (404):", absent, "| recovered by one retry on a fresh connection:", recovered); await sb.stop(); process.exit(0);

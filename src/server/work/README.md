@@ -47,9 +47,10 @@ Spec `docs/superpowers/specs/2026-12-18-work-modes-backend.md`. This folder hold
 - A task's or chat's question is first due 10 minutes after it is asked (`QUESTION_DELAY_MS`, measured: median time to an answer ~10 min, 13 of 21–44 a day settled by Manta), so one answered sooner costs no call. A job that ends or a question stored while the box is starting, before the request store exists, is kept in order (`earlyContext` in `index.mjs`) and applied the moment it does.
 - Not raised: a question the user gets back through "undo" (it has no row; its card shows the agent's own words), and a form nobody captured.
 
-## Automatic PR artifacts stay out of Ready
+## Automatic PR artifacts are Ready only when the merge is the person's
 
-- `pullArtifacts.mjs` keeps automatic PR links in the project's Artifacts and on their items, not in Ready, its counts or its pings. On boot, `wiring.mjs` marks any legacy `pull-request` rows still in Ready as seen regardless of PR state, without asking the forge, dismissing or deleting anything. A link deliberately sent through `deliver` follows its usual Ready rules.
+- `pullArtifacts.mjs`: a `pull-request` link is always in the project's Artifacts and on its item. It is in Ready (with its count and ping) only when the autonomy setting for `merge` is `ask` or `never` and its run was request-linked; at `auto` or `tell` Manta merges, so nothing waits on the person. Links sent through `deliver` follow their usual Ready rules.
+- `settleReady()` (at start, then every 10 minutes beside `catchUp`): `auto`/`tell` takes every waiting PR out of Ready (`for_user=0`, not marked seen); `ask`/`never` asks the forge about each unseen request-linked PR by its number on its run's branch and folder (`runLookup.branchOf`, `pullFinder`): open → into Ready and pinged, merged or closed → `book.seen`. At most `SETTLE_MAX` (20) forge questions per pass, the one checked longest ago first; a rate limit ends the pass; a forge failure is warned and the row stays as it is, as does a row with no run-table row or whose PR the forge doesn't list. An unreadable setting changes nothing until the next pass; a PR recorded meanwhile waits in Artifacts.
 
 ## Routine runs (S2)
 
