@@ -2,26 +2,20 @@
 // The replay of 2026-12-16: a chat cleanup ran `git worktree remove --force <wt>` over a running job's worktree.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitAddWorktree, gitRemoveWorktree } from "./local.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { initRepo } from "./fixtures/worktreeRepo.mjs";
 import { reconcileV2Jobs } from "./delegate.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, lockReasonOf, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
 
 async function withRepo(fn) {
   const dir = await mkdtemp(join(tmpdir(), "manta-wtlock-"));
   try {
-    const repo = join(dir, "repo");
-    await mkdir(repo);
-    const sh = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", encoding: "utf8" });
-    sh("init", "-b", "main");
-    await writeFile(join(repo, "a.txt"), "a");
-    sh("add", ".");
-    sh("commit", "-m", "init");
+    const { repo, sh } = await initRepo(dir);
     await fn({ repo, sh });
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -136,8 +130,9 @@ test("parseWorktreeLocks reads locked entries with and without a reason", () => 
   assert.deepEqual([...out.entries()], [["/wt/a", "manta job j1 running"], ["/wt/b", ""]]);
 });
 
-for (const [what, parts] of [["its folder", ["repo-task"]], ["its folder and the folders above it", ["gone", "deeper", "repo-task"]]]) {
-  test(`putting a job's worktree back after ${what} disappeared forgets no other missing worktree (an unmounted volume)`, async () => {
+// (with the folders above it gone too, its disk may not be mounted: it is not put back, tracker #242)
+for (const [what, parts, back] of [["its folder", ["repo-task"], true], ["its folder and the folders above it", ["gone", "deeper", "repo-task"], false]]) {
+  test(`${back ? "putting" : "not putting"} a job's worktree back after ${what} disappeared forgets no other missing worktree (an unmounted volume)`, async () => {
     await withRepo(async ({ repo, sh }) => {
       const path = join(repo, "..", ...parts);
       sh("worktree", "add", "-q", "--lock", "--reason", jobLockReason("job_r"), "-b", "job/r", path);
@@ -149,7 +144,8 @@ for (const [what, parts] of [["its folder", ["repo-task"]], ["its folder and the
 
       await reconcileV2Jobs({ load: async () => jobs, save: async (next) => { jobs = next; }, gitRun });
 
-      assert.equal(existsSync(path), true, "the job's worktree is back");
+      assert.equal(existsSync(path), back);
+      assert.ok(sh("worktree", "list", "--porcelain").includes(`/${parts.join("/")}\n`), "the job's own registration is there");
       assert.equal(await lockReasonOf(gitRun, repo, path), "manta job job_r running");
       assert.match(sh("worktree", "list", "--porcelain").toString(), /\/volume\/away\n/, "the other registration is still there");
     });

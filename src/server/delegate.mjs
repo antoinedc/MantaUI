@@ -35,7 +35,7 @@ import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { resolve as resolvePath } from "node:path";
+import { dirname, resolve as resolvePath } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
@@ -99,6 +99,7 @@ import {
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
 import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
+import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
@@ -5312,7 +5313,7 @@ async function settleUnadmitted(job, deps) {
  * Boot and every settle pass: make the worktree locks match the registry (see "The lock a running job's worktree carries").
  *   - a running (launched) job's worktree that is on disk and not locked gets Manta's lock (a lock that failed to be taken, a record from before locks);
  *   - a RUNNING job's worktree that is gone from disk (something removed it behind the run's back) is put back from the job's branch,
- *     locked, and the job says so (`restoreRemovedWorktree`);
+ *     locked, and the job says so (`restoreRemovedWorktree`); one whose disk may only be unmounted is left alone (`restoreWorktree`);
  *   - a worktree that carries Manta's lock but belongs to no running job (a crash between the end and the unlock) is unlocked.
  * One `git worktree list` per repository. Never throws: one repository's trouble is logged and the pass goes on.
  */
@@ -5368,6 +5369,7 @@ export async function reconcileWorktreeLocks(deps = {}) {
  * from the job's branch (locked, so the next cleanup meets the lock), and say so where the job is read: a milestone on the job (it is in the job's
  * progress and in its result) and one log line naming the path and the job. Only what was committed on the branch comes back: changes that
  * were not committed went with the directory, and the milestone says so. If the branch cannot be put back the failure is recorded once on the job.
+ * A worktree whose disk may not be mounted is noted once and looked at again every pass.
  */
 async function restoreRemovedWorktree(job, deps) {
   if (job.worktreeRestoreFailed) return; // already told; the record says why
@@ -5377,6 +5379,15 @@ async function restoreRemovedWorktree(job, deps) {
     if (!live || live.status !== "running" || live.worktreeRestoreFailed || !live.worktree || (await pathExistsVia(deps, live.worktree))) return;
     const at = (deps.now ?? (() => Date.now()))();
     const restored = await restoreWorktree(live, deps);
+    if (restored.unmounted) {
+      // not a failed restore: the folder is back as soon as the disk is, so nothing is recorded that would stop a later pass
+      if (live.worktreeUnavailableNotedAt) return;
+      console.warn(`[delegate] running job ${live.id}: ${restored.error}`);
+      const note = `Worktree not recreated, its disk may not be mounted: ${live.worktree}`;
+      const noted = await patchJob(live.id, (j) => ({ worktreeUnavailableNotedAt: at, jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }), deps, { onlyIf: (j) => j.status === "running" });
+      if (noted) deps.jobViews?.notify(noted.id);
+      return;
+    }
     if (!restored.ok) {
       const why = restored.error ?? "its branch or repository is not available";
       console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed and could not be restored: ${why}`);
@@ -5604,14 +5615,39 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
 // session is never deleted. Everything from the record write through its window step (and any
 // undo) runs inside `sessionResources(childSessionID)`.
 
+// A missing worktree folder that git still has registered may only be on a disk that is not mounted: its parent folder is gone too, or it sits
+// directly in MANTA_WORKTREE_ROOT, which can be there without its volume (the empty mount point). The same rule as the retention sweep's
+// (worktreeGc.mjs). Recreating it there would run on without its uncommitted work and hide the real folder.
+async function volumeInDoubt(worktree, deps) {
+  const parent = dirname(worktree);
+  if (!(await pathExistsVia(deps, parent))) return true;
+  let root;
+  try {
+    root = worktreeRootFromEnv(deps.env ?? process.env);
+  } catch {
+    return false; // a refused value: no worktree was ever made under it
+  }
+  return !!root && canonicalPath(parent) === canonicalPath(root);
+}
+
 // A `git worktree add` for a worktree a finished run's cleanup removed, or one removed behind a running job's back (its branch
 // survives). It is for a run that starts or is in progress, so the worktree comes back LOCKED. A removed directory keeps its locked
 // registration (that is what the lock is for) and git refuses to add over it: Manta's own lock is lifted and that one registration removed
 // first. Never `git worktree prune` here: it forgets every worktree whose folder is missing, including ones on a volume that is not mounted.
+// `unmounted: true` when the folder may still exist on a disk that is not mounted: nothing is touched.
 async function restoreWorktree(job, deps) {
   const dir = job.parentDirectory;
   if (!dir || !job.branch || !job.worktree || typeof deps.gitRun !== "function") return { ok: false };
   try {
+    const listed = parseWorktrees((await deps.gitRun(["-C", dir, "worktree", "list", "--porcelain"]))?.stdout ?? "");
+    const target = canonicalPath(job.worktree);
+    if (listed.some((w) => canonicalPath(w.path) === target) && (await volumeInDoubt(job.worktree, deps))) {
+      return {
+        ok: false,
+        unmounted: true,
+        error: `the worktree ${job.worktree} is missing and its disk may not be mounted, so it was not recreated. Mount the disk and try again. If the folder was deleted for good, run: git -C ${dir} worktree remove --force --force ${job.worktree}`,
+      };
+    }
     try {
       await unlockMantaWorktree(gitFor(deps), dir, job.worktree);
     } catch (e) {
@@ -5989,7 +6025,7 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
         const restored = await restoreWorktree(job, deps);
         if (!restored.ok) {
           await rollbackContinuation(job, deps, undo);
-          return { ok: false, status: 409, error: `that job's branch ${job.branch} no longer exists` };
+          return { ok: false, status: 409, error: restored.unmounted ? restored.error : `that job's branch ${job.branch} no longer exists` };
         }
         undo.worktreeRestored = true;
       } else {
@@ -6162,7 +6198,7 @@ async function recoverContinuation(job, deps) {
       if (live.worktree && !(await pathExistsVia(deps, live.worktree))) {
         const restored = await restoreWorktree(live, deps);
         if (!restored.ok) {
-          await finishV2Job(live, "failed", `its branch ${live.branch} no longer exists`, deps, held);
+          await finishV2Job(live, "failed", restored.unmounted ? restored.error : `its branch ${live.branch} no longer exists`, deps, held);
           return;
         }
       } else {
