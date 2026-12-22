@@ -59,3 +59,15 @@ test("git_fetch returns the copy's path and the command that brings it into the 
   answer(200, { ok: false, error: "fetch_failed", message: "Manta couldn't fetch the remote: boom" });
   await assert.rejects(() => tool("git_fetch").execute({}, CONTEXT), { message: "Manta couldn't fetch the remote: boom" });
 });
+
+test("git_merge sends the live call's identity with the number, commit and options, and reads back what the box says", async (t) => {
+  const { calls, tool, answer } = await load(t);
+  answer(200, { ok: true, status: "waiting", message: "Manta merges it once its required checks have passed." });
+  assert.equal(await tool("git_merge").execute({ number: 7, commit: "abc1234", whenChecksPass: true }, CONTEXT), "Manta merges it once its required checks have passed.");
+  assert.deepEqual(calls, [{ url: "http://manta.test/api/agent/merge", method: "POST", body: { sessionID: "ses_one", messageID: "msg_one", callID: "call_one", number: 7, commit: "abc1234", whenChecksPass: true } }]);
+  const props = tool("git_merge").input.properties;
+  assert.deepEqual(Object.keys(props).sort(), ["commit", "method", "number", "project", "whenChecksPass"], "no way to name a repository or to skip a check");
+  assert.deepEqual(tool("git_merge").input.required, ["number", "commit"]);
+  answer(200, { ok: false, error: "never", message: "Merging is turned off in the user's autonomy settings, so nothing was merged." });
+  await assert.rejects(() => tool("git_merge").execute({ number: 7, commit: "abc1234" }, CONTEXT), /turned off/);
+});

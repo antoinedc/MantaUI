@@ -10,6 +10,7 @@ import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { recordPluginLoad } from "./lib/loadProbe.ts";
 import { createDefaultLead } from "./lib/lead.ts";
+import { createDefaultMergeGuard } from "./lib/mergeGuard.ts";
 import { createDefaultRetiredGuard } from "./lib/retiredGuard.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { registerShellEnvStrip } from "./lib/shellEnv.ts";
@@ -96,6 +97,17 @@ export default Plugin.define({
       }
     });
 
+    // A raw forge merge command in a chat the lead leads is refused with the `git_merge` tool's name (lib/mergeGuard.ts). Registered after
+    // the tools, so the refusal never comes without the tool. Fail-open: with no hook the command runs as before.
+    try {
+      if (typeof ctx?.tool?.hook === "function") {
+        const mergeGuard = createDefaultMergeGuard();
+        await ctx.tool.hook("execute.before", (event: any) => mergeGuard.beforeExecute(event));
+      }
+    } catch (e) {
+      console.log(`[manta] merge_guard_error ${String((e as any)?.message ?? e)}: merge commands run unchecked`);
+    }
+
     // System-prompt additions, ONE `context` hook composing both appenders in a fixed order: the lead brief (Agents
     // Phase 2: Manta leads a chat the box says is led) first, then the shared-knowledge briefing (spec
     // 2026-11-16-shared-knowledge §7.1). Each fails open independently — never blocks the tools.
@@ -108,10 +120,12 @@ export default Plugin.define({
         const lead = createDefaultLead();
         const codeMode = createDefaultCodeMode(codeModeTrial);
         const retiredGuard = createDefaultRetiredGuard();
-        let briefing: { onContext(event: any): Promise<void> } | null = null;
+        let briefing: { onContext(event: any): Promise<void>; settled(sessionID: unknown): Promise<void> } | null = null;
         await ctx.session.hook("context", async (event: any) => {
           // First, and not caught: a handed-off chat woken by a late result ends here, before anything is asked or added (lib/retiredGuard.ts).
           await retiredGuard.onContext(event);
+          // a compaction that just ended is heard before anything is decided, so a reply never changes instructions between two of its requests
+          await briefing?.settled(event?.sessionID);
           const [, answered] = await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => false)]);
           codeMode.onContext(event, { answered: answered === true }); // after the scoping: it needs to know whether the box answered
           await briefing?.onContext(event).catch(() => {});

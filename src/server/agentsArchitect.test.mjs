@@ -67,6 +67,8 @@ const handoffFixture = (calls, world) =>
       },
       jobSessionState: async () => "none",
       delegateView: { assertWritable: async () => {} },
+      // '/repo' is no project's (what the real registry answers for such a folder): the chat in it has full reach
+      registry: { identify: async (d) => (d === "/repo" ? { slug: "box-0000000000", canonicalId: "box" } : null) },
     },
   });
 // the transcript in which the lead's running `agent_handoff` call `b` was made by `agentName` (null: no agent on the message)
@@ -2131,6 +2133,7 @@ async function sourcesFixture({ scanner, secretsStore = [] } = {}) {
       oc: { readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }), listMessages: async () => w.messages },
       delegate: { loadRecordsStrict: async () => [] },
       jobSessionState: async () => "none",
+      registry: { identify: async () => ({ slug: "box-0000000000", canonicalId: "box" }) }, // the chat's folder is no project's: full reach
       loadSecretsStrict: async () => {
         if (secretsStore === "throw") throw new Error("unreadable");
         return secretsStore;
@@ -3035,7 +3038,8 @@ test("the Architect's brief names the project its task is in (id and name) so a 
 
 test("a task started in a project carries that project in the Architect's brief (a handoff, and a user's @mention)", async () => {
   const calls = [];
-  const world = { msgs: [], directory: "/repo/shop" };
+  // Manta's own conversation: it needs no project to hand off, and this box's registry knows none for the task's folder
+  const world = { msgs: [], directory: "/h/.manta/agents/manta/home" };
   const f = await handoffFixture(calls, world);
   try {
     await f.engine.init();

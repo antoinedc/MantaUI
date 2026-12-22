@@ -321,3 +321,26 @@ test("repair via the wiring: a readable store naming the chain keeps the link; a
   assert.equal(absent.engine._state.links.X, undefined);
   assert.ok(absent.engine._state.repairs["taskChildLinks@2"]);
 });
+
+test("the successor inherits its predecessor's project before it exists to run; a failure to record it creates nothing", async () => {
+  const f = fakes({ configGet: async () => ({ handoffMode: "auto" }) });
+  f.p.inheritChatOrigin = async (...a) => void f.calls.push(["inherit", ...a]);
+  const { out } = await commitHandoff(f);
+  const kinds = f.calls.map((c) => c[0]);
+  assert.ok(kinds.indexOf("inherit") >= 0 && kinds.indexOf("inherit") < kinds.indexOf("createSession"), kinds.join());
+  assert.deepEqual(f.calls.find((c) => c[0] === "inherit").slice(1), ["ses_p", out.successorId, "/proj"]);
+
+  const g = fakes({ configGet: async () => ({ handoffMode: "auto" }), inheritChatOrigin: async () => { throw new Error("store unwritable"); } });
+  const engine = createProductionHandoff(g.p);
+  const rec = await engine.create({ sessionId: "ses_p", trigger: "agent", action: "suggest", body: FULL_BODY });
+  const failed = await engine.start(rec.id, { how: "clear", disposition: "send" });
+  assert.equal(failed.state, "failed");
+  assert.equal(g.calls.some((c) => c[0] === "createSession"), false);
+});
+
+test("index.mjs wires where a chat started into the agents engine, the handoff and the forge route", () => {
+  const src = readFileSync(join(SERVER, "index.mjs"), "utf-8");
+  assert.match(src, /chatOrigin: \(sessionID, directory\) => knowledgeEngine\.chatOrigin\(sessionID, directory\)/);
+  assert.match(src, /inheritChatOrigin: \(pred, succ, directory\) => knowledgeEngine\.inheritChatOrigin\(pred, succ, directory\)/);
+  assert.match(src, /forgeSaveRulesFromTool\(body, \{ scopeOf: agentsEngine\.forgeRulesScope/);
+});

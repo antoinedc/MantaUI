@@ -316,3 +316,31 @@ test("backfill: skips sessions created at/after the first-start boundary, intern
   assert.equal(state.kvGet("backfill.boundary"), "1000000");
   assert.ok(seen.every((b) => b === 1_000_000));
 });
+
+// ---- where a conversation started (projectScope.mjs) -----------------------------------------------------------------------------
+
+test("where a chat started is recorded at creation and never re-pinned; a child waits for its first run; helpers are skipped, routine runs are not", async () => {
+  const state = await memState();
+  const sessions = {
+    ses_chat: { directory: "/a" },
+    ses_job: { directory: "/b" },
+    ses_helper: { directory: "/a", metadata: { manta: { internal: true } } },
+    ses_run: { directory: "/a", metadata: { manta: { internal: true, routineId: "r1" } } },
+  };
+  const f = fakes({ sessions, dirs: { "/a": A, "/b": B } });
+  const m = f.map(state);
+  const startedIn = (id) => state.db.prepare("SELECT slug FROM session_origin WHERE session_id = ?").get(id)?.slug ?? null;
+
+  await m.observeOrigin({ type: "session.created", data: { sessionID: "ses_chat", location: { directory: "/a" } } });
+  await m.observeOrigin({ type: "session.created", data: { sessionID: "ses_job", parentID: "ses_chat", location: { directory: "/a" } } });
+  assert.equal(startedIn("ses_job"), null, "created under its parent: not yet in its own folder");
+  for (const id of ["ses_helper", "ses_run"]) await m.observeOrigin({ type: "session.created", data: { sessionID: id } });
+  assert.equal(startedIn("ses_helper"), null);
+  assert.equal(startedIn("ses_run"), A.slug);
+
+  sessions.ses_chat = { directory: "/b" }; // moved
+  await m.observeOrigin({ type: "session.execution.started", data: { sessionID: "ses_chat" } });
+  await m.observeOrigin({ type: "session.execution.started", data: { sessionID: "ses_job" } });
+  assert.equal(startedIn("ses_chat"), A.slug);
+  assert.equal(startedIn("ses_job"), B.slug);
+});

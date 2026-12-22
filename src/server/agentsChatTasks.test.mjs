@@ -13,6 +13,7 @@ import { createAgentsEngine, buildAgentChatBrief, CHAT_PROJECTS_PAGE, OWN_CHAT_O
 import { CAP_ERROR, rootJobOf } from "./delegate.mjs";
 import { createTaskQuestions } from "./taskQuestions.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
+import { movedRefusal } from "./projectScope.mjs";
 import { renderLearned } from "./agentLearning.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS, agentMarkdown as AGENT } from "./fixtures/agentProjectFixture.mjs";
 
@@ -224,6 +225,21 @@ test("AC-7.1 any other session â€” a project chat, Manta's chat, a routine run â
     }
     nothingCreated(f);
     assert.equal(OWN_CHAT_ONLY, "Only an agent's own conversation can start tasks this way");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a project chat that runs as the agent and was moved into the agent's own home can't start a task", async () => {
+  const f = await fixture();
+  try {
+    f.world.sessions.ses_moved = { id: "ses_moved", directory: f.folders[RONDA] };
+    await f.engine.jobScopeRefusal("ses_moved", "none"); // the box records where it started
+    f.world.sessions.ses_moved = { id: "ses_moved", directory: join(f.root, "dev", "home") };
+    const r = await f.engine.chatStart(startCall(f, { sessionID: "ses_moved", project: MANTAUI }));
+    refused(r, movedRefusal("Ronda"));
+    nothingCreated(f);
+    assert.equal((await f.engine.chatStart(startCall(f))).ok, true, "the agent's own conversation still does");
   } finally {
     await f.cleanup();
   }

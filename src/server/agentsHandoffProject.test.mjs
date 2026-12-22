@@ -14,6 +14,7 @@ import { validateEntry, projectPatterns } from "./projectActions.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
+import { scopeRefusal } from "./projectScope.mjs";
 import { renderLearned } from "./agentLearning.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, checkUntrackedLaunches, RONDA, MANTAUI, ATLAS } from "./fixtures/agentProjectFixture.mjs";
 
@@ -218,7 +219,9 @@ test("an unknown, unregistered, folderless or Manta-folder project is refused be
       [ATLAS, "Atlas has no folder on this box"],
     ]) {
       refused(await f.engine.handoff(hCall(f, { project })), text);
-      refused(await f.engine.handoff(hCall(f, { project }, PROJ_SES)), text);
+      // a project chat: a project the box knows is refused as another project's, an unknown id as unknown
+      const known = f.world.projects.get(project);
+      refused(await f.engine.handoff(hCall(f, { project }, PROJ_SES)), known ? scopeRefusal("MantaUI", known.displayName, "started") : sentence);
     }
     nothingStarted(f);
     assert.deepEqual(f.calls.reads.filter((p) => p.includes("/seats/") || p.includes(".learned")), [], "no seat and no learned rule was read");
@@ -257,23 +260,14 @@ test("a project chat naming its OWN project is the same as naming none (its fold
   }
 });
 
-test("a project chat handing off to ANOTHER project: it runs there with that project's context; the result returns to the asking chat", async () => {
+test("a project chat handing off to ANOTHER project is refused: nothing starts and nothing of that project is read", async () => {
   const f = await fixture();
   try {
     await writeMemory(f);
-    const r = await f.engine.handoff(hCall(f, { project: RONDA }, PROJ_SES));
-    assert.equal(r.ok, true, JSON.stringify(r));
-    const input = started(f)[0];
-    assert.equal(input.parentDirectory, f.folders[RONDA]);
-    assert.equal(input.parentSessionID, PROJ_SES);
-    assert.deepEqual(input.project, { slug: RONDA, name: "Ronda" });
-    assert.equal(input.startedFrom, "lead-handoff");
-    assert.equal(input.knowledgeProject, RONDA);
-    assert.equal(input.requestedBy, "manta", "Fleet reads 'asked by Manta' and the chat it was asked in");
-    assert.match(input.prompt, /RONDA-BRIEF/);
-    assert.match(input.prompt, /RONDA-RULE/);
-    assert.doesNotMatch(input.prompt, /MANTAUI-BRIEF|MANTAUI-RULE/, "nothing of the asking chat's own project");
-    assert.deepEqual(f.world.records[0].project, { slug: RONDA, name: "Ronda" });
+    f.calls.reads.length = 0;
+    refused(await f.engine.handoff(hCall(f, { project: RONDA }, PROJ_SES)), scopeRefusal("MantaUI", "Ronda", "started"));
+    nothingStarted(f);
+    assert.deepEqual(f.calls.reads.filter((p) => p.includes("/seats/") || p.includes(".learned")), []);
   } finally {
     await f.cleanup();
   }
@@ -380,7 +374,7 @@ test("continueJob of a task handed off in a project chat (no project stored) ref
     const first = await f.engine.handoff(hCall(f, {}, PROJ_SES));
     assert.equal(first.ok, true);
     f.world.records[0].status = "done";
-    refused(await f.engine.handoff(hCall(f, { continueJob: first.jobId, project: RONDA }, PROJ_SES)), "That task is in another project; continue it there or start a new task");
+    refused(await f.engine.handoff(hCall(f, { continueJob: first.jobId, project: RONDA }, PROJ_SES)), scopeRefusal("MantaUI", "Ronda", "started"));
     assert.equal(f.calls.continueJob.length, 0);
     assert.equal((await f.engine.handoff(hCall(f, { continueJob: first.jobId, project: MANTAUI }, PROJ_SES))).ok, true, "its own project is fine");
   } finally {
@@ -407,9 +401,10 @@ test("agent_projects answers for the lead, from its own conversation and from a 
       const r = await f.engine.chatProjects(pCall(f, sid));
       assert.equal(r.ok, true, JSON.stringify(r));
       assert.equal(r.seats, false);
-      assert.deepEqual(r.projects.map((p) => p.id).sort(), [MANTAUI, RONDA].sort());
+      // a project chat is listed its own project only
+      assert.deepEqual(r.projects.map((p) => p.id).sort(), sid === LEAD_SES ? [MANTAUI, RONDA].sort() : [MANTAUI]);
       assert.ok(r.projects.every((p) => p.seated === false && p.brief === ""), "a lead has no seats");
-      assert.equal(r.projects.find((p) => p.id === RONDA).folder, f.folders[RONDA]);
+      assert.equal(r.projects.find((p) => p.id === MANTAUI).folder, f.folders[MANTAUI]);
     }
   } finally {
     await f.cleanup();
@@ -460,13 +455,14 @@ test("agent_projects is still refused in a session nobody leads, and agent_start
   }
 });
 
-test("the lead's mechanics say: a task runs in this chat's project unless you name another; in your own conversation name one", async () => {
+test("the lead's mechanics say: a project chat's task runs in that project, problems elsewhere are told and not filed; in your own conversation name one", async () => {
   const f = await fixture();
   try {
     const brief = await f.engine.leadBrief(PROJ_SES);
     assert.equal(brief.status, "ok");
-    assert.match(brief.text, /runs in the project of this chat unless you name another with `project`/);
-    assert.match(brief.text, /in your own conversation you must name one/);
+    assert.match(brief.text, /A task from a project's chat runs in that project\./);
+    assert.match(brief.text, /tell the user in one line and don't file it there/);
+    assert.match(brief.text, /In your own conversation you must name one with `project`/);
     assert.match(brief.text, /agent_projects/);
   } finally {
     await f.cleanup();
@@ -571,12 +567,12 @@ async function realFixture(opts) {
   return Object.assign(f, { d: holder.d });
 }
 
-test("through the real delegate: a cross-project handoff takes the TARGET project's action rules, folder, worktree and pin — never the asking chat's", async () => {
+test("through the real delegate: a cross-project handoff takes the TARGET project's action rules, folder, worktree and pin — never the asking conversation's", async () => {
   let git;
   const f = await realFixture((ctx) => ({ git: (git = new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]])), pin: async () => ({ slug: RONDA }) }));
   try {
     await writeMemory(f);
-    const r = await f.engine.handoff(hCall(f, { project: RONDA }, PROJ_SES));
+    const r = await f.engine.handoff(hCall(f, { project: RONDA }));
     assert.equal(r.ok, true, JSON.stringify(r));
     const rec = f.d._rec;
     const job = f.d._jobs[0];
@@ -593,7 +589,7 @@ test("through the real delegate: a cross-project handoff takes the TARGET projec
     assert.equal(rec.addWorktree[0].cwd, f.folders[RONDA]);
     assert.equal(rec.move[0].directory, `/wt/${rec.addWorktree[0].name}`);
     assert.equal(job.parentDirectory, f.folders[RONDA]);
-    assert.equal(job.parentSessionID, PROJ_SES);
+    assert.equal(job.parentSessionID, LEAD_SES);
     assert.deepEqual([job.project, job.startedFrom, job.knowledgeProject, job.isolation], [{ slug: RONDA, name: "Ronda" }, "lead-handoff", RONDA, "worktree"]);
     assert.equal(rec.pin.length, 1);
     assert.equal(rec.send.length, 1);
@@ -607,7 +603,7 @@ test("through the real delegate: a knowledge-pin refusal removes the record, chi
   for (const pin of [async () => ({ slug: MANTAUI }), async () => null, async () => { throw new Error("knowledge exploded"); }]) {
     const f = await realFixture((ctx) => ({ git: new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]]), pin }));
     try {
-      const r = await f.engine.handoff(hCall(f, { project: RONDA }, PROJ_SES));
+      const r = await f.engine.handoff(hCall(f, { project: RONDA }));
       refused(r, "Couldn't attach Ronda's notes to the task; nothing was sent to it");
       const rec = f.d._rec;
       assert.equal(f.d._jobs.length, 0, "no job record is kept");
@@ -627,7 +623,7 @@ test("through the real delegate: a target folder that is not a git repository is
   const f = await realFixture((ctx) => ({ git: new Set([ctx.folders[MANTAUI]]), pin: async () => ({ slug: RONDA }) })); // Ronda is NOT a repository
   try {
     f.d._rec.asked.length = 0;
-    const r = await f.engine.handoff(hCall(f, { project: RONDA }, PROJ_SES));
+    const r = await f.engine.handoff(hCall(f, { project: RONDA }));
     assert.equal(r.ok, true, JSON.stringify(r));
     const rec = f.d._rec;
     const job = f.d._jobs[0];
@@ -694,7 +690,7 @@ test("the real handoff path: distinct work is started; the same TITLE with a dif
     assert.match(sameTitle.error, /give it a different title and brief/);
     // the same work in ANOTHER project is not a duplicate
     pinned.slug = RONDA;
-    assert.equal((await f.engine.handoff(hCall(f, { project: RONDA, title: "Fix the palette", brief: "Make the palette darker." }, PROJ_SES))).ok, true);
+    assert.equal((await f.engine.handoff(hCall(f, { project: RONDA, title: "Fix the palette", brief: "Make the palette darker." }))).ok, true);
   } finally { pinned.slug = MANTAUI; await f.cleanup(); }
 });
 

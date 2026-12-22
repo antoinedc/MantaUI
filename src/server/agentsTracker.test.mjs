@@ -21,6 +21,8 @@ import { agentProjectEngineDeps, makeAgentProjectFixture, projectRegistry, RONDA
 
 const PREMINT = { jobId: "job_11111111-aaaa", childSessionId: "ses_22222222-bbbb", launchMessageId: "msg_33333333-cccc", completionMessageId: "msg_44444444-dddd" };
 
+// what a caller bound in a Ronda chat, task or run is held to: Ronda only, with the box's project names for the refusal
+const IN_RONDA = { project: RONDA, names: new Map([[RONDA, "Ronda"]]) };
 async function fixture({ human = true, gate = null, hasItem = null, branchState = null, wanted = null, mantaTurn = null, oc = {}, extra = {} } = {}) {
   const base = await mkdtemp(join(tmpdir(), "agents-tracker-"));
   const root = join(base, "agents"), home = join(base, "home");
@@ -78,14 +80,14 @@ const seat = async (f, slug, project) => { await mkdir(join(f.root, slug, "seats
 
 test("a task the dispatcher started calls as a handler with rights for its one item", () => run(async (f) => {
   const { caller } = await f.host.caller("label", call(f, "label", "ses_dutyjob", { item: "itm_1", note: "done" }));
-  assert.deepEqual(caller, { kind: "duty", project: RONDA, itemId: "itm_1", labelId: "lbl_1", round: 1, id: "dev", jobId: "job_duty", filerKind: "agent", filerId: "dev", capKey: "job_duty_root" });
+  assert.deepEqual(caller, { kind: "duty", project: RONDA, scope: IN_RONDA, itemId: "itm_1", labelId: "lbl_1", round: 1, id: "dev", jobId: "job_duty", filerKind: "agent", filerId: "dev", capKey: "job_duty_root" });
 }));
 
 test("a handler's session whose job already ended still calls tracker_label as that handler, marked late; any other tool from it is not accepted", () => run(async (f) => {
   f.world.sessions.ses_latejob = { id: "ses_latejob", parentID: "ses_tracker", directory: "/wt/late", metadata: { manta: { internal: true } } };
   f.world.records.push({ id: "job_late", childSessionID: "ses_latejob", status: "done", agent: "agent-dev", rootJobId: "job_late_root", tracker: { itemId: "itm_2", labelId: "lbl_2", label: "L2", round: 3, dispatchId: "dsp_2", project: RONDA } });
   const { caller } = await f.host.caller("label", call(f, "label", "ses_latejob", { item: "itm_2", next: "L3", note: "verdict after the run" }));
-  assert.deepEqual(caller, { kind: "duty", late: true, project: RONDA, itemId: "itm_2", labelId: "lbl_2", round: 3, id: "dev", jobId: "job_late", filerKind: "agent", filerId: "dev", capKey: "job_late_root" });
+  assert.deepEqual(caller, { kind: "duty", late: true, project: RONDA, scope: IN_RONDA, itemId: "itm_2", labelId: "lbl_2", round: 3, id: "dev", jobId: "job_late", filerKind: "agent", filerId: "dev", capKey: "job_late_root" });
   // a late session may close its round and nothing else: filing, commenting or asking is refused as before
   assert.match((await f.host.caller("file", call(f, "file", "ses_latejob", { title: "t", why: "w" }))).refused, /isn't connected to the tracker/);
   // a session that never was a handler's gets nothing from this
@@ -133,17 +135,17 @@ test("the follow-up send treats OpenCode's 'already there' as delivered and any 
 
 test("any other task, a routine run and an agent's own conversation call as filers; a task's cap follows its root, a run's its run", () => run(async (f) => {
   const job = await f.host.caller("file", call(f, "file", "ses_job", { title: "t", why: "w" }));
-  assert.deepEqual(job.caller, { kind: "filer", project: RONDA, filerKind: "agent", filerId: "dev", jobId: "job_plain", capKey: "job_root" });
+  assert.deepEqual(job.caller, { kind: "filer", project: RONDA, scope: IN_RONDA, filerKind: "agent", filerId: "dev", jobId: "job_plain", capKey: "job_root" });
   const routine = await f.host.caller("file", call(f, "file", "ses_run", { title: "t", why: "w" }));
-  assert.deepEqual(routine.caller, { kind: "filer", project: RONDA, filerKind: "routine", filerId: "rt_1", runId: "run_1", capKey: "run_1" });
+  assert.deepEqual(routine.caller, { kind: "filer", project: RONDA, scope: IN_RONDA, filerKind: "routine", filerId: "rt_1", runId: "run_1", capKey: "run_1" });
 }));
 
 test("a lead's chat turn answering a message a person typed is the user's own call; any other turn of the lead is the project's lead, not a filer", () => run(async (f) => {
   const asked = await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "high" }, { agent: "build", parentID: "msg_user_7" }));
-  assert.deepEqual(asked.caller, { kind: "you", project: RONDA, id: "user", sourceMessageId: "msg_user_7", principal: "build" }, "the verified source message and assistant are kept");
+  assert.deepEqual(asked.caller, { kind: "you", project: RONDA, scope: IN_RONDA, id: "user", sourceMessageId: "msg_user_7", principal: "build" }, "the verified source message and assistant are kept");
   f.world.human = false; // a scheduled prompt, a peer's message: nobody typed this
   const scheduled = await f.host.caller("set", call(f, "set", "ses_lead", { item: "#1", priority: "high" }, { agent: "build" }));
-  assert.deepEqual(scheduled.caller, { kind: "lead", project: RONDA, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: "msg_user", principal: "build" });
+  assert.deepEqual(scheduled.caller, { kind: "lead", project: RONDA, scope: IN_RONDA, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: "msg_user", principal: "build" });
 }));
 
 test("a lead turn answering what Manta sent in the user's place (a settled question) is the project's lead with the lead's rights, never the user; a person's own answer is the user", async () => {
@@ -160,7 +162,7 @@ test("a lead turn answering what Manta sent in the user's place (a settled quest
 
 test("the user's words reach tracker_duty as the user's own call; any other turn is the lead's, which has no say over duties", () => run(async (f) => {
   const asked = await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build", parentID: "msg_user_9" }));
-  assert.deepEqual(asked.caller, { kind: "you", project: RONDA, id: "user", sourceMessageId: "msg_user_9", principal: "build" });
+  assert.deepEqual(asked.caller, { kind: "you", project: RONDA, scope: IN_RONDA, id: "user", sourceMessageId: "msg_user_9", principal: "build" });
   f.world.human = false;
   assert.equal((await f.host.caller("duty", call(f, "duty", "ses_lead", { duty: "chase", agent: "dev" }, { agent: "build" }))).caller.kind, "lead");
 }));
@@ -548,7 +550,7 @@ test("first use seats the seed's handlers through the ordinary seat-add, never o
 
 test("a lead's turn that answers the tracker's own question about a label may close that label, as that item's handler, and nothing wider", () => run(async (g) => {
   const answered = await g.host.caller("label", call(g, "label", "ses_lead", { item: "itm_5", note: "done" }, { agent: "build", parentID: "msg_tracker_question" }));
-  assert.deepEqual(answered.caller, { kind: "duty", project: RONDA, itemId: "itm_5", labelId: "lbl_5", round: 2, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: "msg_tracker_question", principal: "build" });
+  assert.deepEqual(answered.caller, { kind: "duty", project: RONDA, scope: IN_RONDA, itemId: "itm_5", labelId: "lbl_5", round: 2, id: "manta", filerKind: "agent", filerId: "manta", sourceMessageId: "msg_tracker_question", principal: "build" });
   // the same turn from another assistant, or any other turn, is not that
   const other = await g.host.caller("label", call(g, "label", "ses_lead", { item: "itm_5", note: "done" }, { agent: "agent-dev", parentID: "msg_tracker_question" }));
   assert.equal(other.caller.kind, "filer");
@@ -687,7 +689,7 @@ test("a caller that wants a fresh chat list never gets a pass that began before 
     let release;
     gate = new Promise((r) => (release = r));
     const background = f.engine.ledChatsByProject([RONDA]); // a pass starts and waits on its first read
-    await new Promise((r) => setTimeout(r, 20));
+    while (passes === 0) await new Promise((r) => setTimeout(r, 1)); // (on a loaded machine a fixed pause can end before the pass has listed the windows)
     // a newer chat is opened after that pass began
     at("ses_new", 2_000);
     world.tmuxProjects[0].windows.push({ index: 2, opencodeSessionId: "ses_new", paneCurrentPath: f.folders[RONDA] });
@@ -723,10 +725,12 @@ test("a handoff whose project can't be told is not refused over an item: the che
   const asked = [];
   await run(async (f) => {
     f.world.continued = [];
-    // a finished task that records no project, in a folder the registry doesn't know
-    f.world.records.push({ id: "job_orphan", childSessionID: "ses_orphan", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_lead", parentDirectory: join(f.base, "nowhere") });
-    const body = call(f, "handoff", "ses_lead", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_orphan", item: "#99" }, { agent: "build" });
-    f.world.messages.ses_lead.at(-1).parts[0].tool = "agent_handoff";
+    // a finished task that records no project, in a folder the registry doesn't know, continued from Manta's own conversation (a project's
+    // chat is refused such a task: it can't tell whose it is)
+    f.world.sessions.ses_manta = { id: "ses_manta", directory: join(f.root, "manta", "home") };
+    f.world.records.push({ id: "job_orphan", childSessionID: "ses_orphan", status: "done", agent: "agent-dev", requestedBy: "manta", parentSessionID: "ses_manta", parentDirectory: join(f.base, "nowhere") });
+    const body = call(f, "handoff", "ses_manta", { agent: "dev", title: "Fix round", brief: "Again", continueJob: "job_orphan", item: "#99" }, { agent: "build" });
+    f.world.messages.ses_manta.at(-1).parts[0].tool = "agent_handoff";
     const res = await f.engine.handoff(body);
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.deepEqual(asked, [], "no existence check without a project");
@@ -1255,4 +1259,25 @@ test("AC-B4: a tracker launch runs on the model the agent is pinned to and no ot
   assert.equal(await f.host.modelOf("dev"), "openai/gpt-6.2-sol");
   await f.host.launch({ ...spec, ids: { ...PREMINT, jobId: "job_other" } });
   assert.equal(f.world.started[1].model, "openai/gpt-6.2-sol", "the pin, exactly");
+}));
+
+test("mergeReach: the chat's kind and folder; a subagent reaches its chat; a specialist's chat is none; an unreadable session throws", () => run(async (f) => {
+  f.world.sessions.ses_conv = { id: "ses_conv", directory: join(f.root, "manta", "home") };
+  f.world.sessions.ses_spec = { id: "ses_spec", directory: join(f.root, "dev", "home") };
+  f.world.sessions.ses_sub = { id: "ses_sub", directory: f.folders[RONDA], parentID: "ses_lead" };
+  const directory = f.world.sessions.ses_lead.directory;
+  assert.deepEqual(await f.engine.mergeReach("ses_lead"), { kind: "project", project: RONDA, directory, viaSubagent: false });
+  assert.deepEqual(await f.engine.mergeReach("ses_sub"), { kind: "project", project: RONDA, directory, viaSubagent: true });
+  assert.equal((await f.engine.mergeReach("ses_conv")).kind, "manta");
+  assert.deepEqual(await f.engine.mergeReach("ses_spec"), { kind: "none" });
+  assert.deepEqual(await f.engine.mergeReach("ses_job"), { kind: "none" });
+}));
+
+test("mergeProjectRepositories: the repositories of the projects with a folder on this box", () => run(async (f) => {
+  const ronda = f.world.projects.get(RONDA);
+  f.world.projects.set(RONDA, { ...ronda, canonicalId: "github.com/acme/ronda", aliases: ["path:abc", "github.com/acme/ronda-old"] });
+  f.world.projects.set("gone-9", { slug: "gone-9", canonicalId: "github.com/acme/gone", aliases: [], paths: [join(f.root, "nowhere")] });
+  const repos = await f.engine.mergeProjectRepositories();
+  assert.ok(["github.com/acme/ronda", "github.com/acme/ronda-old"].every((r) => repos.includes(r)), JSON.stringify(repos));
+  assert.ok(!repos.includes("github.com/acme/gone"));
 }));

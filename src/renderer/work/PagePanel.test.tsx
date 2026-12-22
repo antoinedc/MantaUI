@@ -5,31 +5,20 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import type { ArtifactFeedbackTarget, ArtifactGet, ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactGet } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
-import { installDialogShim } from "./dialogShim";
-import { art } from "./homeFixtures";
 import { resetDraftsForTest } from "./pageDraftStore";
-import { closeArtifactPage, openArtifactPage } from "./pagePanelStore";
+import { resetExplorerStore, setSidebarHidden, toggleSidebarHidden, useSidebarHidden } from "../explorer/explorerStore";
+import { SIDEBAR_HIDDEN_KEY } from "../explorer/layout";
+import { NARROW_QUERY } from "../shell/WmNarrow";
+import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
+import { boxMocks, installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, TASK, type N } from "./pagePanelTestKit";
 
 const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
 vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
 
-beforeAll(() => {
-  installDialogShim();
-  // the browser's popover, as far as the panel uses it
-  Object.defineProperty(HTMLElement.prototype, "popover", { configurable: true, get: () => null, set: () => {} });
-  HTMLElement.prototype.hidePopover = vi.fn();
-  HTMLElement.prototype.showPopover = vi.fn();
-});
-
-const NOW = Date.now();
-type N = 1 | 2 | 3 | 4;
-const rowOf = (n: N, over: Partial<ArtifactRow> = {}): ArtifactRow =>
-  art({ id: `art_p${n}`, kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", createdAt: NOW - [20 * 60, 120, 25, 2][n - 1] * 60_000, ready: n === 3, ...over });
-const URLS = { 1: "https://box.test/artifact-pages/" + "1".repeat(64), 2: "https://box.test/artifact-pages/" + "2".repeat(64), 3: "https://box.test/artifact-pages/" + "3".repeat(64), 4: "https://box.test/artifact-pages/" + "4".repeat(64) } as const;
 const versions = (n = 3) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
 const got = (n: N, over: Partial<ArtifactGet> = {}, latest: N = 3): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
@@ -43,14 +32,16 @@ const pausedOnce = () => {
 /** A send that stays pending until `finish()` is called. */
 const pendingSend = () => {
   let finish: () => void = () => {};
-  const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok) => {
+  let fail: (e: Error) => void = () => {};
+  const sent = new Promise<{ ok: boolean; delivery: string; agent: string; agentName: string; number: number }>((ok, no) => {
     finish = () => ok({ ok: true, delivery: "steer", agent: "product-designer", agentName: "Product designer", number: 212 });
+    fail = no;
   });
-  return { send: () => sent, finish };
+  return { send: () => sent, finish, fail };
 };
-const TASK: ArtifactFeedbackTarget = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
 
 describe("the page panel", () => {
+  beforeAll(() => installPageShims());
   let h: Harness | null = null;
   let api: ReturnType<typeof installMockApi>["api"];
   let latestN: N = 3;
@@ -74,33 +65,17 @@ describe("the page panel", () => {
   const mountPanel = async (overrides: Record<string, unknown> = {}) => {
     ({ api } = installMockApi({
       artifactsGet: ({ id }: { id: string }) => Promise.resolve(got(Number(id.slice(-1)) as N, {}, latestN)),
-      onArtifactsChanged: (cb: (p: { project: string }) => void) => { heard.add(cb); return () => void heard.delete(cb); },
-      artifactsFeedbackTarget: () => Promise.resolve(TASK),
-      artifactsSendFeedback: () => Promise.resolve({ ok: true, delivery: "continue", agent: "product-designer", agentName: "Product designer", number: 212 }),
-      artifactsSharePage: () => Promise.resolve({ ok: true, url: "https://box.test/pages/share-0123", expiresAt: NOW + 7 * 86_400_000 }),
+      ...boxMocks(heard),
       ...overrides,
     }));
     h = mount(<PagePanel />);
     await h.flush();
   };
-  const show = async (row: ArtifactRow = rowOf(3)) => {
-    await act(async () => void openArtifactPage(row));
+  const show = opener(() => h!.flush());
+  const press = presser(async () => {
     await h!.flush();
     await h!.flush();
-  };
-  const dialog = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="wm-artifact-page"]')!;
-  const frame = () => dialog().querySelector<HTMLIFrameElement>("iframe")!;
-  const press = async (el: Element | null | undefined) => {
-    await act(async () => void (el as HTMLElement).click());
-    await h!.flush();
-    await h!.flush();
-  };
-  const byText = (scope: ParentNode, re: RegExp, sel = "button") => [...scope.querySelectorAll<HTMLElement>(sel)].find((b) => re.test(b.textContent ?? ""));
-  const type = async (el: HTMLTextAreaElement, value: string) =>
-    act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+  });
 
   it("opens FULLY EXPANDED over the main section with the page in a locked frame, never the small side panel first", async () => {
     await mountPanel();
@@ -114,7 +89,8 @@ describe("the page panel", () => {
     expect(frame().getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame().hasAttribute("srcdoc")).toBe(false);
     expect(api.calls.artifactsGet[0]).toEqual([{ id: "art_p3" }]);
-    expect(dialog().querySelector(".wm-sheet-sub")!.textContent).toBe("v3 · 25 min ago · from Product designer · task #212");
+    expect(dialog().querySelector(".wm-sheet-sub")).toBeNull();
+    expect(dialog().querySelector(".wm-pver-btn")!.getAttribute("title")).toBe("Made 25 min ago");
   });
 
   it("has no address field and no 'sandboxed' label anywhere", async () => {
@@ -151,7 +127,7 @@ describe("the page panel", () => {
     expect(frame().getAttribute("src")).toBe(URLS[2]);
     expect(dialog().querySelector(".wm-pold")!.textContent).toBe("You’re looking at v2. Feedback goes to the latest version, v3.");
     expect(dialog().querySelector(".wm-pver-btn")!.textContent).toBe("v2");
-    expect(dialog().querySelector(".wm-sheet-sub")!.textContent).toMatch(/^v2 · 2 h ago/);
+    expect(dialog().querySelector(".wm-pver-btn")!.getAttribute("title")).toBe("Made 2 h ago");
     await press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][0]);
     expect(frame().getAttribute("src")).toBe(URLS[3]);
     expect(dialog().querySelector(".wm-pold")).toBeNull();
@@ -394,4 +370,227 @@ describe("the page panel", () => {
     await press(dialog().querySelector('button[aria-label="Close"]'));
     expect(dialog().open).toBe(false);
   });
+
+  describe("the one-row head", () => {
+    it("says each thing once: the title (full in its tooltip) names the dialog and takes focus, no Page pill, no subtitle, the version only in its control", async () => {
+      await mountPanel();
+      await show();
+      const head = dialog().querySelector(".wm-sheet-head")!;
+      const heading = document.getElementById(dialog().getAttribute("aria-labelledby")!)!;
+      expect(heading.textContent).toBe("Onboarding checklist: mockup");
+      expect(heading.querySelector("[title]")!.getAttribute("title")).toBe("Onboarding checklist: mockup");
+      expect(document.activeElement).toBe(heading);
+      expect(head.querySelector(".wm-sheet-bar .wm-pbar")).not.toBeNull();
+      expect(head.querySelector(".wm-sheet-sub, .wm-pill")).toBeNull();
+      expect(head.textContent!.match(/v3/g)!.length, "in the control and its menu's line only").toBe(2);
+      expect([...head.querySelectorAll('button[aria-label="Collapse"], button[aria-label="Close"]')]).toHaveLength(2);
+    });
+  });
+
+  describe("the sidebar makes room", () => {
+    const hidden = () => document.querySelector("output")!.textContent;
+    function Sidebar() {
+      return <output>{useSidebarHidden() ? "hidden" : "shown"}</output>;
+    }
+    let writes: string[];
+    beforeEach(() => {
+      localStorage.clear();
+      resetExplorerStore();
+      writes = [];
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation((k) => void writes.push(k));
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+    const mountWithSidebar = async () => {
+      await mountPanel();
+      const panel = h!;
+      const side = mount(<Sidebar />);
+      h = { ...panel, unmount: () => { side.unmount(); panel.unmount(); } };
+    };
+    const close = () => press(dialog().querySelector('button[aria-label="Close"]'));
+
+    it("was showing: hidden while the page is open (also from page to page), back on close, and nothing is saved", async () => {
+      await mountWithSidebar();
+      expect(hidden()).toBe("shown");
+      await show();
+      expect(hidden()).toBe("hidden");
+      await show(rowOf(2, { id: "art_p2" }));
+      expect(hidden()).toBe("hidden");
+      await close();
+      expect(hidden()).toBe("shown");
+      expect(writes).not.toContain(SIDEBAR_HIDDEN_KEY);
+    });
+
+    it("collapsed to the side it comes back; expanded again it goes", async () => {
+      await mountWithSidebar();
+      await show();
+      await press(dialog().querySelector('button[aria-label="Collapse"]'));
+      expect(hidden()).toBe("shown");
+      await press(dialog().querySelector('button[aria-label="Expand"]'));
+      expect(hidden()).toBe("hidden");
+    });
+
+    it("was hidden by the person: still hidden after", async () => {
+      await mountWithSidebar();
+      await act(async () => void setSidebarHidden(true));
+      await show();
+      await close();
+      expect(hidden()).toBe("hidden");
+    });
+
+    it("the person's choice while the page is open wins: reopened then stays shown; hidden again stays hidden", async () => {
+      await mountWithSidebar();
+      await show();
+      await act(async () => void toggleSidebarHidden());
+      expect(hidden()).toBe("shown");
+      await close();
+      expect(hidden()).toBe("shown");
+      await show();
+      await act(async () => void toggleSidebarHidden());
+      await act(async () => void toggleSidebarHidden());
+      expect(hidden()).toBe("hidden");
+      await close();
+      expect(hidden()).toBe("hidden");
+    });
+
+    it("closed any way (the page closed from outside): it comes back", async () => {
+      await mountWithSidebar();
+      await show();
+      await act(async () => void closeArtifactPage());
+      expect(hidden()).toBe("shown");
+    });
+
+    it("the narrow layout has no sidebar to collapse: nothing happens", async () => {
+      vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === NARROW_QUERY, addEventListener() {}, removeEventListener() {} }));
+      await mountWithSidebar();
+      await show();
+      expect(hidden()).toBe("shown");
+    });
+  });
+
+  describe("sending", () => {
+    const sendBtn = () => dialog().querySelector<HTMLButtonElement>('.wm-pcomposer button[aria-label^="Send"]')!;
+    const typeNote = async (words: string) => {
+      const box = dialog().querySelector<HTMLTextAreaElement>(".wm-pcomposer textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, words);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+
+    it("the send button shows a spinner, is named Sending… and can't be pressed twice", async () => {
+      const { send, finish } = pendingSend();
+      await mountPanel({ artifactsSendFeedback: send });
+      await show();
+      await typeNote("Shorter.");
+      const btn = sendBtn();
+      expect(btn.getAttribute("aria-busy")).toBeNull();
+      await act(async () => {
+        btn.click();
+        btn.click();
+      });
+      await h!.flush();
+      expect(btn.getAttribute("aria-label")).toBe("Sending…");
+      expect(btn.getAttribute("aria-busy")).toBe("true");
+      expect(btn.disabled).toBe(true);
+      expect(btn.querySelector(".animate-spin.motion-reduce\\:animate-none")).not.toBeNull();
+      expect(api.calls.artifactsSendFeedback).toHaveLength(1);
+      await act(async () => void finish());
+      await h!.flush();
+      expect(sendBtn().getAttribute("aria-busy")).toBeNull();
+    });
+
+    /** Send "First" and keep it pending. The composer that sent is then replaced by the version menu, or by closing and reopening. */
+    const sendAndKeepPending = async () => {
+      const pending = pendingSend();
+      await mountPanel({ artifactsSendFeedback: pending.send });
+      await show();
+      await typeNote("First");
+      await press(sendBtn());
+      return pending;
+    };
+    const switchToV2 = () => press([...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")][1]);
+    const closeAndReopen = async () => {
+      await act(async () => closeArtifactPage());
+      await act(async () => void (await new Promise((r) => setTimeout(r, 400))));
+      await show();
+    };
+
+    for (const [how, replace] of [["a version switch", switchToV2], ["closing and reopening", closeAndReopen]] as const) {
+      it(`after ${how} the send in flight is still shown and can't be sent again; when it completes the button is free`, async () => {
+        const { finish } = await sendAndKeepPending();
+        await replace();
+        expect(sendBtn().getAttribute("aria-label")).toBe("Sending…");
+        expect(sendBtn().disabled).toBe(true);
+        await press(sendBtn());
+        await act(async () => void dialog().querySelector(".wm-pcomposer textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+        expect(api.calls.artifactsSendFeedback).toHaveLength(1);
+        await act(async () => void finish());
+        await h!.flush();
+        expect(sendBtn().getAttribute("aria-busy")).toBeNull();
+      });
+
+      it(`a send that fails after ${how} says so, keeps the words, and typing clears the line`, async () => {
+        const { fail } = await sendAndKeepPending();
+        await replace();
+        await act(async () => void fail(new Error("the box said no")));
+        await h!.flush();
+        expect(dialog().querySelector<HTMLTextAreaElement>(".wm-pcomposer textarea")!.value).toBe("First");
+        expect(dialog().querySelector(".wm-pcomposer")!.textContent).toContain("Couldn't send — the box said no");
+        expect(sendBtn().getAttribute("aria-busy")).toBeNull();
+        await typeNote("First, again");
+        expect(dialog().querySelector(".wm-pcomposer")!.textContent).not.toContain("Couldn't send");
+      });
+    }
+
+    it("still finding who made the page is not sending: disabled, no spinner", async () => {
+      await mountPanel({ artifactsFeedbackTarget: () => new Promise(() => {}) });
+      await show();
+      expect(sendBtn().disabled).toBe(true);
+      expect(sendBtn().getAttribute("aria-busy")).toBeNull();
+      expect(sendBtn().querySelector(".animate-spin")).toBeNull();
+    });
+  });
+
+  describe("room at the page's end for the floating composer", () => {
+    const posted: unknown[] = [];
+    const loadedFrame = async () => {
+      posted.length = 0;
+      Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get() { return (this as HTMLElement).classList.contains("wm-pfloat") ? 150 : 0; } });
+      await mountPanel();
+      await show();
+      vi.spyOn(frame().contentWindow!, "postMessage").mockImplementation(((m: unknown) => void posted.push(m)) as never);
+      await act(async () => void frame().dispatchEvent(new Event("load")));
+      await h!.flush();
+    };
+    const answer = async (data: unknown) => {
+      await act(async () => void window.dispatchEvent(new MessageEvent("message", { data, source: frame().contentWindow })));
+    };
+    const wait = () => act(async () => void (await new Promise((r) => setTimeout(r, 1700))));
+    const view = () => dialog().querySelector<HTMLElement>(".wm-pview")!;
+    afterEach(() => {
+      delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+      vi.restoreAllMocks();
+    });
+
+    it("asks the loaded page for the composer's height plus the blur's reach, and leaves the frame full height once it answers", async () => {
+      await loadedFrame();
+      expect(posted).toContainEqual({ mantaEndSpace: { px: 174 } });
+      await answer({ endSpace: 174 });
+      await wait();
+      expect(view().hasAttribute("data-noroom")).toBe(false);
+    });
+
+    it("a box without the script never answers (a malformed answer is none): the frame stops above the composer", async () => {
+      await loadedFrame();
+      await answer({ endSpace: "174" });
+      await answer({ endSpace: 174, more: 1 });
+      await wait();
+      expect(view().hasAttribute("data-noroom")).toBe(true);
+      expect(view().style.getPropertyValue("--wm-pfloat-h")).toBe("150px");
+    });
+  });
+
 });

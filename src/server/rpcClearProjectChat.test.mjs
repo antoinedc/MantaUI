@@ -78,3 +78,30 @@ test("the sidebar's facts are re-read after the thread changes and before the li
     assert.deepEqual(calls.filter((c) => c[0] === "facts" || c[0] === "refresh"), [["facts", "ses_new"], ["refresh"]]);
   });
 });
+
+/** A clear with the box's record of where chats started; `old` is what opencode says of the cleared session. */
+function inheritWorld(old) {
+  const calls = [];
+  const handlers = buildHandlers({
+    tmux: { listProjects: async () => [{ tmuxSession: "envie", windows: [{ index: 2, opencodeSessionId: "ses_old", owner: "user" }] }], restampSessionId: async () => calls.push(["restamp"]), stampOwner: async () => {} },
+    oc: { readSession: async () => old, createSession: async () => (calls.push(["create"]), { id: "ses_new" }), forkSession: async () => ({ id: "ses_fork" }) },
+    knowledge: { inheritChatOrigin: async (...a) => calls.push(["inherit", ...a]) },
+    syncState: { refreshNow: async () => {}, snapshot: () => ({ projects: [] }) },
+    local: { configGet: async () => ({ projects: [] }) },
+  });
+  return { calls, clear: () => handlers["opencode:clear-session"]({ sessionName: "envie", windowIndex: 2, cwd: "/moved/to", title: "" }) };
+}
+
+test("the chat that replaces a cleared one inherits the project the cleared one started in, before the window shows it", async () => {
+  const { calls, clear } = inheritWorld({ state: "found", session: { directory: "/moved/to" } });
+  await clear();
+  assert.deepEqual(calls, [["create"], ["inherit", "ses_old", "ses_new", "/moved/to"], ["restamp"]]);
+});
+
+test("a clear whose old chat can't be read fails and changes nothing; a deleted old chat clears", async () => {
+  const unknown = inheritWorld({ state: "unknown" });
+  await assert.rejects(unknown.clear(), /Couldn't read this chat, so it wasn't cleared/);
+  assert.deepEqual(unknown.calls, []);
+  const gone = inheritWorld({ state: "missing" });
+  assert.equal((await gone.clear()).newSessionId, "ses_new");
+});

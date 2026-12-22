@@ -537,3 +537,15 @@ test("§1 signal: every outcome and refusal is recorded with its session, and on
     w.cleanup();
   }
 });
+
+test("repositoryAt names the project's pinned repository from any of its folders, and refuses a re-pointed remote (merge through Manta)", async () => {
+  const w = world();
+  try {
+    assert.deepEqual(await w.publisher.repositoryAt(w.owner), { ok: true, remoteUrl: w.remote });
+    assert.deepEqual(await w.publisher.repositoryAt(join(w.root, "not-a-repo")), { ok: false, error: "not_a_git_project" });
+    sh(w.owner, "remote", "set-url", "origin", join(w.root, "elsewhere.git"));
+    assert.deepEqual(await w.publisher.repositoryAt(w.owner), { ok: false, error: "remote_changed" });
+  } finally {
+    w.cleanup();
+  }
+});
