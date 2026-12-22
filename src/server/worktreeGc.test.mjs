@@ -1253,3 +1253,39 @@ test("reclaimStaleWorktree: a failed removal leaves the record kept and rethrows
   );
   assert.equal(w.rec(j.id).cleanedUp, false);
 });
+
+// A marked folder somebody has since made their own stays, ignored files and all (owner review of B2)
+for (const [what, makeOwn] of [
+  ["moved with `git worktree move`", async (s, p) => {
+    const to = join(s.base, "repo-mine");
+    git(s.repo, "worktree", "move", p, to);
+    return to;
+  }],
+  ["copied and adopted with `git worktree repair`", async (s, p) => {
+    const to = join(s.base, "repo-copy");
+    execFileSync("cp", ["-a", p, to]);
+    await rm(p, { recursive: true, force: true });
+    git(s.repo, "worktree", "repair", to);
+    return to;
+  }],
+  ["switched to another branch", async (_s, p) => {
+    git(p, "switch", "-q", "-c", "mine");
+    return p;
+  }],
+]) {
+  test(`a marked folder with no record, ${what}, is somebody's own and stays`, async () => {
+    const s = await sandbox();
+    try {
+      const made = await marked(s, "task", "job_gone", { days: 0 });
+      const own = await makeOwn(s, made);
+      await age(own, 2);
+      await writeFile(join(s.repo, ".git", "info", "exclude"), ".env\n");
+      await writeFile(join(own, ".env"), "SECRET=1\n");
+      const r = await orphanSweep(world([]), s, { now: Date.now });
+      assert.equal(r.removed, 0, r.line);
+      assert.ok(existsSync(join(own, ".env")), r.line);
+    } finally {
+      await s.done();
+    }
+  });
+}

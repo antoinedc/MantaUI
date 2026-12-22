@@ -4637,8 +4637,7 @@ async function finishV2Cleanup(job, deps, { held = false } = {}) {
 // The caller holds sessionResources(job.childSessionID). The LIVE record decides: a run that a
 // successor superseded does nothing to the window / worktree the successor now owns.
 async function finishV2CleanupLocked(job, deps, { retry = false } = {}) {
-  const { load = loadJobs } = deps;
-  const live = ((await load()) ?? []).find((j) => j.id === job.id);
+  const live = ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id); // (the shared snapshot: a waiting task is looked at every pass)
   if (live?.supersededBy || live?.cleanedUp === true) return;
   if (job.requestTracking) {
     if (!deps.requestDelivery) throw new Error("Request evidence must be retained before job cleanup");
@@ -4658,7 +4657,12 @@ async function finishV2CleanupLocked(job, deps, { retry = false } = {}) {
     await patchJob(job.id, { cleanedUp: true }, deps);
     return;
   }
-  const keep = (reason) => patchJob(job.id, { cleanedUp: false, ...(reason ? { cleanupReason: reason } : {}) }, deps);
+  // (a record that already says so is not written again: every write is the whole job store)
+  const keep = async (reason) => {
+    const now = live ?? job;
+    if (now.cleanedUp === false && (!reason || now.cleanupReason === reason)) return;
+    await patchJob(job.id, { cleanedUp: false, ...(reason ? { cleanupReason: reason } : {}) }, deps);
+  };
   // never while the result is on its way, or a continuation is planned for it
   if (resultOnItsWay(live ?? job)) return void (await keep());
   // A command the job started may still be working in the worktree (and have to clean up after itself): the folder and window stay until the
@@ -4704,14 +4708,15 @@ async function personsWindow(job, deps) {
   return false;
 }
 
-/** The folder was removed by someone else and git no longer lists it: only the window and the record are left. Any doubt leaves it to the hourly sweep. */
+/** The folder was removed by someone else and git no longer lists it: only the window and the record are left, and both go (true). Any doubt keeps them (false). */
 async function forgetRemovedFolder(job, deps) {
-  if (typeof deps.gitRun !== "function" || (await volumeInDoubt(job.worktree, deps))) return;
+  if (typeof deps.gitRun !== "function" || (await volumeInDoubt(job.worktree, deps))) return false;
   const listed = parseWorktrees((await deps.gitRun(["-C", job.parentDirectory, "worktree", "list", "--porcelain"]))?.stdout ?? "");
   const target = canonicalPath(job.worktree);
-  if (listed.some((w) => canonicalPath(w.path) === target) || (await taskStillWorking(job, deps))) return;
+  if (listed.some((w) => canonicalPath(w.path) === target) || (await taskStillWorking(job, deps))) return false;
   await closeJobWindowLocked(job, deps);
   await patchJob(job.id, { cleanedUp: true }, deps);
+  return true;
 }
 
 let reclaiming = false;
@@ -4726,33 +4731,34 @@ async function reclaimEndedTasks(deps) {
   try {
     const canRemove = typeof deps.gitRemoveWorktree === "function";
     const due = ((await peekJobs(deps)) ?? []).filter((j) => awaitsCleanup(j) && (canRemove || !j.worktree) && (cleanupRetryAt.get(j.id) ?? 0) <= clockOf(deps));
+    const later = (id) => void cleanupRetryAt.set(id, clockOf(deps) + CLEANUP_RETRY_MS);
     await settlePool(due, async (job) => {
       try {
         await withSessionResources(job.childSessionID, async () => {
-          const live = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id);
+          const live = ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id);
           if (!live || !awaitsCleanup(live)) return;
           if (live.worktree) {
-            if (!(await pathExistsVia(deps, live.worktree))) return await forgetRemovedFolder(live, deps);
+            if (!(await pathExistsVia(deps, live.worktree))) return (await forgetRemovedFolder(live, deps)) ? undefined : later(live.id);
             // a folder that is no checkout any more (no `.git`) can't be removed by git: the hourly sweep says so once an hour, nothing to repeat here
             if (!(await pathExistsVia(deps, join(live.worktree, ".git")))) return;
             // a process in the folder, then git: a folder that can't go yet is never asked of OpenCode, which would load it again (and count as
             // using it, so it would not be unloaded and the processes it started would never leave)
             if (live.cleanupReason === "in-use" && typeof deps.heldPaths === "function" && (await folderHeld(live.worktree, deps))) {
-              cleanupRetryAt.set(live.id, clockOf(deps) + CLEANUP_RETRY_MS);
-              return;
+              return later(live.id);
             }
             const refusal = live.cleanupReason === COMMANDS_RUNNING ? null : await gitWouldRefuse(live, deps);
             if (refusal) {
-              cleanupRetryAt.set(live.id, clockOf(deps) + CLEANUP_RETRY_MS);
+              later(live.id);
               if (live.cleanupReason !== refusal) await patchJob(live.id, { cleanedUp: false, cleanupReason: refusal }, deps);
               return;
             }
             // a window a person opened keeps today's handling: the hourly sweep
-            if (await personsWindow(live, deps)) return void cleanupRetryAt.set(live.id, clockOf(deps) + CLEANUP_RETRY_MS);
+            if (await personsWindow(live, deps)) return later(live.id);
           }
           await finishV2CleanupLocked(live, deps, { retry: true });
         });
       } catch (e) {
+        later(job.id);
         console.warn(`[delegate] cleaning up after ${job.id} failed:`, e?.message ?? e);
       }
     });

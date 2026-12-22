@@ -6,7 +6,7 @@
 //   node scripts/opencode-v2/task-cleanup.e2e.mjs            (the main case waits 60 s for its command)
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureBinary } from "./fetch-binary.mjs";
@@ -158,6 +158,9 @@ try {
   check("the lead's result says a command is still running", results_.at(-1).text.includes("Still running when it ended: `sleep 60; echo gate`"), results_.at(-1).text);
   for (let i = 0; i < 4; i++) await pass();
   check("folder and window kept while the command runs", (await kept(a)) && windows.some((w) => w.session === j.childSessionID));
+  const written = statSync(jobsFile).mtimeMs;
+  for (let i = 0; i < 4; i++) await pass();
+  check("waiting for its command, four more passes don't rewrite the job store", statSync(jobsFile).mtimeMs === written && (await kept(a)));
   await until("folder of the 60 s task gone", () => gone(a), { ms: 120_000 });
   check("after the command ended and the task committed: folder and window gone", await gone(a));
   check("its branch stays, with the commit made after the end", branchExists(j.branch) && git(repo, "log", "--format=%s", "-1", j.branch).trim() === "done");
@@ -273,7 +276,26 @@ try {
   await until("routine run removed", () => gone(i));
   check("a routine run's folder and window go too", (await jobOf(i)).routine?.routineId === "r1" && (await gone(i)));
 
-  console.log("\n[9] what is left");
+  console.log("\n[9] the folder is already gone and OpenCode doesn't have it loaded → closed in one pass");
+  for (const session of ["present", "missing"]) {
+    const g = await start("sleep 4");
+    await ended(g);
+    j = await jobOf(g);
+    writeFileSync(join(j.worktree, "unsaved.txt"), "x\n");
+    await until("kept for its unsaved file", async () => (await jobOf(g)).cleanupReason === "dirty");
+    await oc.unloadLocation({ directory: j.worktree });
+    rmSync(j.worktree, { recursive: true, force: true });
+    git(repo, "worktree", "prune", "--expire=now");
+    if (session === "missing") await oc.deleteSessionRaw(j.childSessionID);
+    const asked = await fetch(`${sb.url}/api/shell?location%5Bdirectory%5D=${encodeURIComponent(j.worktree)}`, { headers: { authorization: sb.auth } });
+    check(`session ${session}: OpenCode answers 404 LocationNotFoundError for that folder`, asked.status === 404 && (await asked.text()).includes("LocationNotFoundError"), String(asked.status));
+    ctl.now = 6 * 60_000;
+    await pass();
+    ctl.now = 0;
+    check(`session ${session}: record and window closed by one pass`, (await jobOf(g)).cleanedUp === true && !windows.some((w) => w.session === j.childSessionID), JSON.stringify((await jobOf(g)).cleanupReason));
+  }
+
+  console.log("\n[10] what is left");
   const left = git(repo, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).length - 1;
   check("no task folder left", left === 0, git(repo, "worktree", "list"));
 } catch (err) {

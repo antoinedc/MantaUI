@@ -43,7 +43,7 @@
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
+import { parseWorktrees, worktreeRootFromEnv, WORKTREE_REMOVE_TIMEOUT_MS } from "./local.mjs";
 import { headIsReferenced } from "./gitState.mjs";
 import { canonicalPath, parseWorktreeLocks, readTaskMark } from "./worktreeLock.mjs";
 import { isWorktreeDirtyError } from "../shared/worktree.mjs";
@@ -60,7 +60,7 @@ export const WORKTREE_GC_MAX_RUN_MS = 10 * 60 * 1000;
 /** A run that could not read what it needs is tried again after this long (OpenCode slow to answer is the usual cause). */
 export const WORKTREE_GC_RETRY_MS = 5 * 60 * 1000;
 /** Removing a big tree (node_modules) is slow: git gets this long for one. */
-export const WORKTREE_GC_REMOVE_TIMEOUT_MS = 5 * 60 * 1000;
+export const WORKTREE_GC_REMOVE_TIMEOUT_MS = WORKTREE_REMOVE_TIMEOUT_MS;
 /** `git worktree prune` looks at most this many repositories per run. */
 export const WORKTREE_GC_MAX_PRUNE_REPOS = 100;
 

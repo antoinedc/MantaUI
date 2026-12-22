@@ -6493,3 +6493,76 @@ test("B2 a kept task with a person's window is not put to git again at every pas
   await reconcileV2Jobs(w.deps);
   assert.equal(asked, 1);
 });
+
+// ---- a missing folder, and a pass with nothing to do (owner review of B2) ----
+
+// an ended task kept for unsaved work whose folder then vanished, with git still listing it (`rm -rf`)
+const keptThenGone = async () => {
+  const t = await keptDirty();
+  t.w.deps.pathExists = (p) => p !== WT;
+  t.w.deps.env = {};
+  t.lists = 0;
+  const run = t.w.deps.gitRun;
+  t.w.deps.gitRun = async (args) => {
+    if (args.includes("list") && args.includes("--porcelain")) {
+      t.lists++;
+      return { stdout: `worktree ${REPO}\n\nworktree ${WT}\n` };
+    }
+    return run(args);
+  };
+  return t;
+};
+for (const [what, breakIt] of [
+  ["git still lists it", () => {}],
+  ["its command list cannot be read", (t) => (t.w.deps.listRunningShells = async () => { throw new Error("opencode 500"); })],
+  ["git cannot be asked", (t) => (t.w.deps.gitRun = async () => { t.lists++; throw new Error("git exited 128"); })],
+]) {
+  test(`B2 a missing folder that is kept because ${what} is asked about again after 5 minutes, not at every pass`, async () => {
+    const t = await keptThenGone();
+    breakIt(t);
+    const { w, id } = t;
+    let reads = 0;
+    const session = w.deps.readSession;
+    w.deps.readSession = async (sid) => (reads++, console.log("DBGR", sid, new Error().stack.split("\n").slice(2,6).join("|")), session(sid));
+    // what one pass asks: of git (worktree lists) and of OpenCode (session reads)
+    const pass = async () => {
+      const before = [t.lists, reads];
+      await reconcileV2Jobs(w.deps);
+      return [t.lists - before[0], reads - before[1]];
+    };
+    at(w, 6);
+    const tried = await pass();
+    for (let i = 0; i < 9; i++) assert.deepEqual(await pass(), [1, 0], "only the worktree-lock check's own list, once per repository");
+    assert.equal(w.job(id).cleanedUp, false);
+    at(w, 12);
+    assert.deepEqual(await pass(), tried);
+    assert.ok(tried[0] + tried[1] > 1);
+  });
+}
+
+test("B2 three tasks waiting for their commands: after the first pass, ten passes save nothing and publish nothing", async () => {
+  const shells = [];
+  const w = world();
+  w.deps.redactText = async (t) => t;
+  w.deps.listRunningShells = async () => shells;
+  w.deps.pathExists = () => true;
+  const ids = [];
+  for (const name of ["one", "two", "three"]) {
+    const id = await start(w, { name, prompt: `do ${name}` });
+    const child = w.job(id).childSessionID;
+    shells.push(shell({ id: `sh_${name}`, sessionID: child }));
+    w.say(child, "ok");
+    w.finish(child, "succeeded", T0 + 5);
+    ids.push(id);
+  }
+  await reconcileV2Jobs(w.deps);
+  await reconcileV2Jobs(w.deps);
+  for (const id of ids) assert.deepEqual([w.job(id).status, w.job(id).cleanupReason], ["done", "commands-running"]);
+  let saves = 0;
+  let published = 0;
+  const { save } = w.deps;
+  w.deps.save = async (j) => (saves++, save(j));
+  w.deps.publish = () => published++;
+  for (let i = 0; i < 10; i++) await reconcileV2Jobs(w.deps);
+  assert.deepEqual([saves, published], [0, 0]);
+});
