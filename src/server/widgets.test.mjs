@@ -723,6 +723,47 @@ for (const [who, act] of [["a person's input", (f) => f.input("pointerdown")], [
   });
 }
 
+// #220 review: a panel with a viewport-relative size (`max-height: 80vh`) is retargeted by the frame's resize while it opens, so it is seen as the frame's too. Opening it again is still the person's (Chrome: the card stopped short on the 2nd opening).
+test("a panel once retargeted by the frame's resize is the page's again when the person reopens it: open, close, open", () => {
+  const f = heightFrame({ content: 100 });
+  const panel = {};
+  /** The person presses, and a frame later the panel's transition starts. */
+  const press = () => {
+    f.env.now += 1000;
+    f.input("pointerdown");
+    f.env.now += 20;
+    f.transition("transitionrun", panel);
+  };
+  /** The app follows the height last told and the panel, sized by the viewport, is retargeted. */
+  const followed = () => {
+    f.env.innerHeight = f.posted.at(-1)[0].height;
+    f.frameResized();
+    f.transition("transitioncancel", panel);
+    f.transition("transitionrun", panel);
+  };
+  press(); // open
+  f.env.content = 200;
+  f.resize();
+  f.env.now += 300; // quiet again
+  followed();
+  f.env.content = 240;
+  f.transition("transitionend", panel);
+  press(); // close
+  f.env.content = 100;
+  f.transition("transitionend", panel);
+  assert.deepEqual(f.posted.at(-1), [{ height: 100 }, "*"]);
+  press(); // open again
+  f.env.content = 150;
+  f.resize();
+  f.env.now += 30;
+  followed();
+  f.env.content = 200;
+  f.resize();
+  f.env.content = 240;
+  f.transition("transitionend", panel);
+  assert.deepEqual(f.posted.at(-1), [{ height: 240 }, "*"], "as tall as the first time");
+});
+
 test("a chained reveal (the second panel opens on the first one's transitionend) is told to its final height", () => {
   const f = heightFrame({ content: 100 });
   f.env.innerHeight = 100;

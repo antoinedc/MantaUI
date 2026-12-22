@@ -32,6 +32,7 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     (a `100vh` wrapper with the default body margin) must not be told one step of growth for every key.
 //   - The quiet period alone lets a ratchet back in: a toggle's own `transitionend`, and every key, restart it, and the frame's retargeted transition is then claimed by nobody. So an (element, property) once claimed
 //     is remembered, and is claimed again when it starts within 250 ms of a height-only resize of the frame that came after the last input, quiet or not. A change to the document (a mutation) forgets them all.
+//     A remembered one that starts unclaimed with no resize in the last 250 ms was not started by the frame (a panel sized in `vh`, opened again): it is forgotten.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
 const HEIGHT_SOURCE = `
 (function () {
@@ -92,7 +93,11 @@ const HEIGHT_SOURCE = `
     if (!e.target) return;
     var quiet = turnAt && Date.now() - turnAt <= 250;
     var again = Date.now() - sizedAt <= 250 && sizedAt > inputAt && find(known, e) >= 0;
-    if (!quiet && !again) return;
+    if (!quiet && !again) {
+      var k = find(known, e);
+      if (k >= 0 && Date.now() - sizedAt > 250) known.splice(k, 1);
+      return;
+    }
     var c = { el: e.target, p: e.propertyName };
     if (find(known, e) < 0) known.push(c);
     if (find(claims, e) < 0) claims.push(c);
