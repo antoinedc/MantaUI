@@ -1,0 +1,73 @@
+// Probe for docs/reviews/2026-12-22-fix-design-db-read-lane.md. Not part of the suite (.txt): copy it to src/server/dbReadLane.probe.test.mjs and run
+//   npm run test:file -- src/server/dbReadLane.probe.test.mjs
+// Real dbOffload queue, real worker threads, a synthetic V2 database. P1 and P2 state what must hold: RED on 67e716102.
+// P3 is the design check: the same read on a SECOND instance of the module (its own workers) while the first one is held.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import * as shared from "./dbOffload.mjs";
+import * as reserved from "./dbOffload.mjs?instance=reserved";
+import { _resetDbHandle } from "./opencodeDb.mjs";
+import { WINDOW_TOKEN } from "./dbTasks.mjs";
+
+const IDS = Array.from({ length: 60 }, (_, i) => `ses_${i}`);
+async function withDb(fn) {
+  const dir = mkdtempSync(join(tmpdir(), "db-lane-"));
+  const path = join(dir, "opencode.db");
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, agent TEXT, title TEXT, metadata TEXT, time_created INTEGER, time_updated INTEGER);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
+    CREATE INDEX t ON session_message (time_created);`);
+  for (const id of IDS) db.prepare("INSERT INTO session_v2 VALUES (?,NULL,'/p',NULL,'t',NULL,1,1)").run(id);
+  for (let i = 0; i < 20; i++) db.prepare("INSERT INTO session_message VALUES (?,?,'assistant',?,?,?,'{}')").run(`m${i}`, "ses_0", i, i + 1, i + 1);
+  db.close();
+  const prev = process.env.MANTA_OPENCODE_DB;
+  process.env.MANTA_OPENCODE_DB = path;
+  _resetDbHandle();
+  try { return await fn(); } finally {
+    await shared._shutdownOffload();
+    await reserved._shutdownOffload();
+    if (prev === undefined) delete process.env.MANTA_OPENCODE_DB; else process.env.MANTA_OPENCODE_DB = prev;
+    _resetDbHandle();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+// a background scan: ONE native call of a few seconds (20^6 rows), like a scan window over cold pages
+const scan = () => shared.runDbTask("windowedRows", {
+  sql: `SELECT count(*) AS n FROM session_message a, session_message b, session_message c, session_message d, session_message e, session_message f WHERE 1=1 ${WINDOW_TOKEN}`,
+  col: "a.time_created", limit: 5, windowMessages: 100000 }, { timeoutMs: 120_000 }).then(() => performance.now());
+const timed = async (p) => { const t = performance.now(); const r = await p.then(() => "ok", (e) => e.code); return { r, ms: Math.round(performance.now() - t) }; };
+const read = (m, timeoutMs = 5000) => timed(m.runDbTask("sessionsById", { ids: IDS }, { timeoutMs }));
+
+test("P0: the read alone", async () => withDb(async () => {
+  await read(shared);
+  const a = await read(shared);
+  console.log("P0 alone:", a);
+  assert.equal(a.r, "ok");
+}));
+test("P1: a short read does not wait for the background scans", async () => withDb(async () => {
+  const t0 = performance.now();
+  const scans = [scan(), scan()];
+  const reads = await Promise.all(Array.from({ length: 13 }, () => read(shared, 60_000)));
+  const held = Math.round(Math.min(...(await Promise.all(scans))) - t0);
+  console.log("P1 scans hold both workers for", held, "ms; 13 reads:", reads.map((x) => x.ms).join(" "));
+  assert.ok(Math.max(...reads.map((x) => x.ms)) < 1000);
+}));
+test("P2: a read's time limit counts the time it waits in the queue", async () => withDb(async () => {
+  const scans = [scan(), scan()];
+  const a = await read(shared, 300);
+  console.log("P2 limit 300 ms:", a);
+  await Promise.all(scans);
+  assert.ok(a.ms < 1000);
+}));
+test("P3 (design): the same reads on workers the scans can't take", async () => withDb(async () => {
+  await reserved.runDbTask("sessionsById", { ids: IDS }, { timeoutMs: 5000 });
+  const scans = [scan(), scan()];
+  const reads = await Promise.all(Array.from({ length: 13 }, () => read(reserved)));
+  console.log("P3 13 reads:", reads.map((x) => x.ms).join(" "));
+  await Promise.all(scans);
+  assert.ok(Math.max(...reads.map((x) => x.ms)) < 1000);
+}));
