@@ -7,24 +7,24 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import type { ArtifactFeedbackTarget, ArtifactGet, ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactGet, ArtifactRow } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { useStore } from "../store";
 import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
-import { art } from "./homeFixtures";
 import { resetDraftsForTest } from "./pageDraftStore";
 import { getPageNotes, putNote, resetNotesForTest, type PageNote } from "./pageNotesStore";
-import { closeArtifactPage, openArtifactPage } from "./pagePanelStore";
+import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
+import { byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
 
-const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
-vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
 const voiceCalls = vi.hoisted(() => ({ args: [] as Array<Record<string, unknown>> }));
 vi.mock("../hooks/useLiteVoice", async (importOriginal) => {
   const real = await importOriginal<typeof import("../hooks/useLiteVoice")>();
   return { useLiteVoice: (args: Parameters<typeof real.useLiteVoice>[0]) => (voiceCalls.args.push(args as unknown as Record<string, unknown>), real.useLiteVoice(args)) };
 });
+const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
+vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
 
 let popoverShown: HTMLElement[] = [];
 beforeAll(() => {
@@ -35,19 +35,12 @@ beforeAll(() => {
   HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) { popoverShown.push(this); });
 });
 
-const NOW = Date.now();
-type N = 1 | 2 | 3 | 4;
-const rowOf = (n: N, over: Partial<ArtifactRow> = {}): ArtifactRow =>
-  art({ id: `art_p${n}`, kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", createdAt: NOW - [20 * 60, 120, 25, 2][n - 1] * 60_000, ready: false, ...over });
-const URLS = { 1: "https://box.test/artifact-pages/" + "1".repeat(64), 2: "https://box.test/artifact-pages/" + "2".repeat(64), 3: "https://box.test/artifact-pages/" + "3".repeat(64), 4: "https://box.test/artifact-pages/" + "4".repeat(64) } as const;
 const SPOTS = [{ id: "headline", ask: "Does this headline say what Envie does?" }, { id: "steps", ask: "Are these the right five steps?" }, { id: "cta" }];
 const versions = (n: number) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
 const got = (n: N, latest: N = 3, feedback = SPOTS): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
   page: { url: URLS[n], lineage: "lin_onboarding", version: n, latestId: `art_p${latest}`, versions: versions(latest), feedback },
 });
-const TASK: ArtifactFeedbackTarget = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
-const SENT = { ok: true, delivery: "continue", agent: "product-designer", agentName: "Product designer", number: 212 };
 
 const anchor = (over: Record<string, unknown> = {}) => ({ tag: "h1", path: "html > body:nth-of-type(1) > h1:nth-of-type(1)", text: "Get paid faster with Envie", quote: { exact: "Get paid faster with Envie", prefix: "", suffix: "" }, ox: 0.5, oy: 0.5, ...over });
 const pinMsg = (a: Record<string, unknown> = {}, at = { x: 120, y: 80 }) => ({ pin: { ...at, rect: { x: 10, y: 20, w: 300, h: 40 }, anchor: anchor(a) } });
@@ -90,22 +83,13 @@ describe("pinned feedback in the page panel", () => {
   const mountPanel = async (overrides: Record<string, unknown> = {}) => {
     ({ api } = installMockApi({
       artifactsGet: ({ id }: { id: string }) => Promise.resolve(got(Number(id.slice(-1)) as N, latestN, feedback)),
-      onArtifactsChanged: (cb: (p: { project: string }) => void) => { heard.add(cb); return () => void heard.delete(cb); },
-      artifactsFeedbackTarget: () => Promise.resolve(TASK),
-      artifactsSendFeedback: () => Promise.resolve(SENT),
-      artifactsSharePage: () => Promise.resolve({ ok: true, url: "https://box.test/pages/share-0123", expiresAt: NOW + 7 * 86_400_000 }),
+      ...boxMocks(heard),
       ...overrides,
     }));
     h = mount(<PagePanel />);
     await h.flush();
   };
-  const show = async (row: ArtifactRow = rowOf(3)) => {
-    await act(async () => void openArtifactPage(row));
-    await h!.flush();
-    await h!.flush();
-  };
-  const dialog = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="wm-artifact-page"]')!;
-  const frame = () => dialog().querySelector<HTMLIFrameElement>("iframe")!;
+  const show = opener(() => h!.flush());
   const flush = async () => {
     await h!.flush();
     await h!.flush();
@@ -125,16 +109,7 @@ describe("pinned feedback in the page panel", () => {
     await act(async () => void window.dispatchEvent(new MessageEvent("message", { data, source })));
     await flush();
   };
-  const press = async (el: Element | null | undefined) => {
-    await act(async () => void (el as HTMLElement).click());
-    await flush();
-  };
-  const type = async (el: HTMLTextAreaElement, value: string) =>
-    act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  const byText = (scope: ParentNode, re: RegExp, sel = "button") => [...scope.querySelectorAll<HTMLElement>(sel)].find((b) => re.test(b.textContent ?? ""));
+  const press = presser(flush);
   const comment = () => byText(dialog().querySelector(".wm-pbar")!, /^Comment$/)!;
   /** the note popover's recorder (the page's own composer has one too: only this one turned its shortcuts off) */
   const editorVoice = () => voiceCalls.args.filter((a) => a.keybinds === false).at(-1)!;

@@ -1,0 +1,47 @@
+// What the two PagePanel test files share (`PagePanel.test.tsx`, `PagePanel.pins.test.tsx`): the page's rows and addresses, and the hands that press and type in the panel.
+import { act } from "react";
+import type { ArtifactFeedbackTarget, ArtifactRow } from "../../shared/workTypes";
+import { art } from "./homeFixtures";
+import { openArtifactPage } from "./pagePanelStore";
+
+export const NOW = Date.now();
+export type N = 1 | 2 | 3 | 4;
+export const rowOf = (n: N, over: Partial<ArtifactRow> = {}): ArtifactRow =>
+  art({ id: `art_p${n}`, kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", createdAt: NOW - [20 * 60, 120, 25, 2][n - 1] * 60_000, ready: n === 3, ...over });
+const address = (n: N) => "https://box.test/artifact-pages/" + String(n).repeat(64);
+export const URLS = { 1: address(1), 2: address(2), 3: address(3), 4: address(4) } as const;
+
+export const dialog = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="wm-artifact-page"]')!;
+export const frame = () => dialog().querySelector<HTMLIFrameElement>("iframe")!;
+export const byText = (scope: ParentNode, re: RegExp, sel = "button") => [...scope.querySelectorAll<HTMLElement>(sel)].find((b) => re.test(b.textContent ?? ""));
+export const type = async (el: HTMLTextAreaElement, value: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+/** Press, then let what it started settle (`flush` is the file's own harness). */
+export const presser = (flush: () => Promise<void>) => async (el: Element | null | undefined) => {
+  await act(async () => void (el as HTMLElement).click());
+  await flush();
+};
+
+export const TASK: ArtifactFeedbackTarget = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
+export const SENT = { ok: true, delivery: "continue", agent: "product-designer", agentName: "Product designer", number: 212 };
+
+/** The box as both files stub it, beside `artifactsGet`; `heard` collects who listens for artifact changes. */
+export const boxMocks = (heard: Set<(p: { project: string }) => void>) => ({
+  onArtifactsChanged: (cb: (p: { project: string }) => void) => {
+    heard.add(cb);
+    return () => void heard.delete(cb);
+  },
+  artifactsFeedbackTarget: () => Promise.resolve(TASK),
+  artifactsSendFeedback: () => Promise.resolve(SENT),
+  artifactsSharePage: () => Promise.resolve({ ok: true, url: "https://box.test/pages/share-0123", expiresAt: NOW + 7 * 86_400_000 }),
+});
+
+/** Open a page in the panel, then let it settle. */
+export const opener = (flush: () => Promise<void>) => async (row: ArtifactRow = rowOf(3)) => {
+  await act(async () => void openArtifactPage(row));
+  await flush();
+  await flush();
+};

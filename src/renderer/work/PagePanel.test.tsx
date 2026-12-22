@@ -5,17 +5,17 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import type { ArtifactFeedbackTarget, ArtifactGet, ArtifactRow } from "../../shared/workTypes";
+import type { ArtifactGet } from "../../shared/workTypes";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
-import { art } from "./homeFixtures";
 import { resetDraftsForTest } from "./pageDraftStore";
 import { resetExplorerStore, setSidebarHidden, toggleSidebarHidden, useSidebarHidden } from "../explorer/explorerStore";
 import { SIDEBAR_HIDDEN_KEY } from "../explorer/layout";
 import { NARROW_QUERY } from "../shell/WmNarrow";
-import { closeArtifactPage, openArtifactPage } from "./pagePanelStore";
+import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
+import { byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, TASK, type N } from "./pagePanelTestKit";
 
 const tell = vi.hoisted(() => ({ project: vi.fn(() => Promise.resolve()), session: vi.fn(() => Promise.resolve()) }));
 vi.mock("./instruct", async (importOriginal) => ({ ...(await importOriginal<typeof import("./instruct")>()), tellProject: tell.project, tellSession: tell.session }));
@@ -28,11 +28,6 @@ beforeAll(() => {
   HTMLElement.prototype.showPopover = vi.fn();
 });
 
-const NOW = Date.now();
-type N = 1 | 2 | 3 | 4;
-const rowOf = (n: N, over: Partial<ArtifactRow> = {}): ArtifactRow =>
-  art({ id: `art_p${n}`, kind: "page", action: "open", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", createdAt: NOW - [20 * 60, 120, 25, 2][n - 1] * 60_000, ready: n === 3, ...over });
-const URLS = { 1: "https://box.test/artifact-pages/" + "1".repeat(64), 2: "https://box.test/artifact-pages/" + "2".repeat(64), 3: "https://box.test/artifact-pages/" + "3".repeat(64), 4: "https://box.test/artifact-pages/" + "4".repeat(64) } as const;
 const versions = (n = 3) => Array.from({ length: n }, (_, i) => n - i).map((v) => ({ id: `art_p${v}`, version: v, createdAt: rowOf(v as N).createdAt }));
 const got = (n: N, over: Partial<ArtifactGet> = {}, latest: N = 3): ArtifactGet => ({
   row: rowOf(n), context: null, availability: "available",
@@ -51,7 +46,6 @@ const pendingSend = () => {
   });
   return { send: () => sent, finish };
 };
-const TASK: ArtifactFeedbackTarget = { to: "task", running: false, agent: "product-designer", agentName: "Product designer", number: 212, project: "envie" };
 
 describe("the page panel", () => {
   let h: Harness | null = null;
@@ -77,33 +71,17 @@ describe("the page panel", () => {
   const mountPanel = async (overrides: Record<string, unknown> = {}) => {
     ({ api } = installMockApi({
       artifactsGet: ({ id }: { id: string }) => Promise.resolve(got(Number(id.slice(-1)) as N, {}, latestN)),
-      onArtifactsChanged: (cb: (p: { project: string }) => void) => { heard.add(cb); return () => void heard.delete(cb); },
-      artifactsFeedbackTarget: () => Promise.resolve(TASK),
-      artifactsSendFeedback: () => Promise.resolve({ ok: true, delivery: "continue", agent: "product-designer", agentName: "Product designer", number: 212 }),
-      artifactsSharePage: () => Promise.resolve({ ok: true, url: "https://box.test/pages/share-0123", expiresAt: NOW + 7 * 86_400_000 }),
+      ...boxMocks(heard),
       ...overrides,
     }));
     h = mount(<PagePanel />);
     await h.flush();
   };
-  const show = async (row: ArtifactRow = rowOf(3)) => {
-    await act(async () => void openArtifactPage(row));
+  const show = opener(() => h!.flush());
+  const press = presser(async () => {
     await h!.flush();
     await h!.flush();
-  };
-  const dialog = () => document.querySelector<HTMLDialogElement>('dialog[data-testid="wm-artifact-page"]')!;
-  const frame = () => dialog().querySelector<HTMLIFrameElement>("iframe")!;
-  const press = async (el: Element | null | undefined) => {
-    await act(async () => void (el as HTMLElement).click());
-    await h!.flush();
-    await h!.flush();
-  };
-  const byText = (scope: ParentNode, re: RegExp, sel = "button") => [...scope.querySelectorAll<HTMLElement>(sel)].find((b) => re.test(b.textContent ?? ""));
-  const type = async (el: HTMLTextAreaElement, value: string) =>
-    act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+  });
 
   it("opens FULLY EXPANDED over the main section with the page in a locked frame, never the small side panel first", async () => {
     await mountPanel();
