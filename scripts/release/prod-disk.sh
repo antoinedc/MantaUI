@@ -88,9 +88,11 @@ cmd_prune_desktop() {
     kept="$(printf '%s\n' "${versions[@]}" | sort -uV | tail -n "$keep")"
     local i
     for i in "${!names[@]}"; do
-      # No pipe: under pipefail, grep -q quitting early can SIGPIPE the writer,
-      # which would read as "not kept" and delete a current installer.
-      if grep -qxF -- "${versions[$i]}" <<<"$kept"; then
+      # Whole-line match inside bash. A failed test reads as "not kept" and
+      # deletes a current installer, so it must not be able to fail: no pipe
+      # (under pipefail, grep -q quitting early can SIGPIPE the writer) and no
+      # here-string (a temp file on bash <= 5.0, unwritable on a full disk).
+      if [[ $'\n'"$kept"$'\n' == *$'\n'"${versions[$i]}"$'\n'* ]]; then
         continue
       fi
       size="$(stat -c%s "$dir/${names[$i]}")"

@@ -123,6 +123,39 @@ test("prune keeps every listed version however long the keep list is", () => {
   }
 });
 
+// On bash <= 5.0 a here-string or here-document is a temp file; with nowhere to
+// write it, a membership test built on one fails and every installer reads as
+// "not on the keep list". BASH_COMPAT=50 gives newer bash the same behaviour,
+// and a zero file-size limit makes every file write fail while pipes still work.
+// The failing grep on PATH catches a test that leaves the shell again.
+test("prune keeps the right installers with no writable temp space and no grep", () => {
+  const dir = fresh();
+  const bin = fresh();
+  try {
+    writeFileSync(join(bin, "grep"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+    const files = [
+      "Manta UI-1.0.1-arm64.dmg",
+      "Manta UI-1.0.10-arm64.dmg",
+      "Manta UI-11.0.1-arm64.dmg",
+    ];
+    // 1.0.1 is a substring of the kept 11.0.1 and a prefix of 1.0.10.
+    touch(dir, files);
+    const r = spawnSync(
+      "bash",
+      ["-c", `trap '' XFSZ; ulimit -f 0; exec bash "$@"`, "bash", SCRIPT, "prune-desktop", "2", dir],
+      {
+        encoding: "utf-8",
+        env: { ...process.env, BASH_COMPAT: "50", TMPDIR: join(bin, "missing"), PATH: `${bin}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(ls(dir), files.slice(1).sort(), r.stdout + r.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
 test("prune with fewer versions than keep deletes nothing", () => {
   const dir = fresh();
   try {
