@@ -176,8 +176,18 @@ jobs:
       # devDeps are needed by pack.mjs for its vendored-node + staging steps.
       - run: npm ci
 
+      # pack.mjs uses it to make the vendored Node load its own libatomic.
+      - name: install patchelf
+        if: matrix.arch != 'darwin-arm64'
+        run: sudo apt-get update && sudo apt-get install -y patchelf
+
       - name: pack ${{ matrix.arch }}
         run: node scripts/release/pack.mjs --arch ${{ matrix.arch }}
+
+      # This runner has libatomic (and everything else), so only a stock image can tell whether a box can start it.
+      - name: check the packed Node starts on stock distros
+        if: matrix.arch != 'darwin-arm64'
+        run: bash scripts/release/check-bare-node.sh dist/manta-*.tar.gz
 
       - name: Upload tarball + manifest artifacts
         uses: actions/upload-artifact@v4
