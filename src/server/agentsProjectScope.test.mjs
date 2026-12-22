@@ -409,6 +409,18 @@ test("a chat that started in a worktree since removed works on its moved project
     assert.deepEqual(await works(f, chat, folder), [null, null]);
   }));
 
+test("what is left of a removed worktree is not the chat's own project: the rule for a moved folder needs both projects to have no remote", () =>
+  withFixture(async (f) => {
+    const chat = chatIn(f, "ses_leftover", f.folders.rondaWorktree);
+    await ran(f, chat);
+    assert.deepEqual(await works(f, chat, f.folders.ronda), [null, null]);
+    git(f.folders.ronda, "worktree", "remove", f.folders.rondaWorktree);
+    await mkdir(join(f.folders.rondaWorktree, "node_modules"), { recursive: true });
+    assert.equal(await f.engine.delegateScopeRefusal(chat), movedRefusal(started));
+    assert.deepEqual(await handoff(f, {}, chat), { ok: false, error: movedRefusal(started) });
+    assert.equal(f.calls.startJob.length, 0);
+  }));
+
 // ---- records from before a folder without git was a project (#1842) ------------------------------------------------------------
 
 /** The session map's row of that time: "no project", whatever folder the chat was in. */
