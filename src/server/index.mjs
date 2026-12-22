@@ -58,6 +58,7 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
+import { createAgentMerger } from "./agentMerge.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
@@ -103,7 +104,8 @@ import { startStatusPoller } from "./status.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
 import { createPendingAsks } from "./pendingAsks.mjs";
 import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
-import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting } from "./ocSource.mjs";
+import { createLocationUnloader, PASS_MS, UNLOAD_SOURCE } from "./locationUnload.mjs";
+import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting, currentOcSourceLabel } from "./ocSource.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -142,6 +144,7 @@ import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import { startWorktreeGc } from "./worktreeGc.mjs";
+import { startSnapshotGc } from "./snapshotGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -153,7 +156,7 @@ import { startServerUpdatePoller, createOpencodeUpdateForwarder } from "./server
 import { createCliDetector, upgradeCli } from "./cliUpdates.mjs";
 import { CLAUDE_AUTO_UPDATE_TICK_MS, createClaudeAutoUpdate } from "./claudeAutoUpdate.mjs";
 import { createClaudeCliVersionSync, startClaudeCliVersionSync } from "./claudeCliVersion.mjs";
-import { runServerSelfUpdate, restartOpencode, reloadOpencodeConfig } from "./opencodeAdmin.mjs";
+import { runServerSelfUpdate, restartOpencode, reloadOpencodeConfig, listLoadedLocationDirs } from "./opencodeAdmin.mjs";
 import { createBoxTimeZone, readRunningOpencodeTz, restartOpencodeService } from "./boxTimeZone.mjs";
 import { createOpencodeService } from "./upgradeV2Service.mjs";
 // `loadJobs` backs the tool-scan schedules surface (toolsGetSurfaces, W10/
@@ -244,6 +247,7 @@ import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine, liveJobIds, retryableEnd } from "./tracker/engine.mjs";
 import { createTrackerRoute } from "./tracker/routes.mjs";
+import { routineToolRefusal } from "./projectScope.mjs";
 import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
@@ -277,6 +281,7 @@ import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING
 import * as appControl from "./appControl.mjs";
 import { createBoxRead } from "./boxRead.mjs";
 import { removeLegacyCtoData, removeLegacyCtoAgents } from "./legacyCleanup.mjs";
+import { createScratchRetention } from "./scratchRetention.mjs";
 import { endpointAttempts, setOnProviderAttempt, attemptFromAssistantError } from "./endpointAttempts.mjs";
 import { runEphemeral, createEphemeralReaper, setDefaultResolveReaders, usableModelsNow, resolveModelForClass, KNOWLEDGE_TITLE_PREFIX } from "./backgroundModelRunner.mjs";
 import { searchMessages } from "./messageSearch.mjs";
@@ -343,7 +348,7 @@ import { putRegistry as pluginsPutRegistry, getRegistry as pluginsGetRegistry } 
 import {
   getRules as forgeGetRules,
   listRules as forgeListRules,
-  saveRules as forgeSaveRules,
+  saveRulesFromTool as forgeSaveRulesFromTool,
   forgeIngest,
 } from "./forgeRules.mjs";
 import { createRulesEngine, eventLinkRef } from "./forge/rules.mjs";
@@ -356,7 +361,7 @@ import {
 } from "./forge/poller.mjs";
 import { ensureCommentByTopic, pushSinkAction } from "./forge/sinks.mjs";
 import { parseRepoKey as forgeParseRepoKey } from "./forgeRules.mjs";
-import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest } from "./forge/index.mjs";
+import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest, forgeMergeGate, forgeMergeAt, forgeReachable, forgeSignedIn } from "./forge/index.mjs";
 import { resolveToken as forgeResolveToken } from "./forge/auth.mjs";
 import { moveSharedSignIn } from "./forge/signIn.mjs";
 import { detectForgeWithHosts } from "./forge/selfhost.mjs";
@@ -727,6 +732,7 @@ const handoffEngine = createProductionHandoff({
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
+  inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   onConversationReplaced: async (pred, succ) => {
     await requestsEngine?.successor(pred, succ);
     await agentsEngine.conversationReplaced(pred, succ);
@@ -1577,6 +1583,7 @@ const delegateEngine = createDelegateEngine({
   // every run of a project has an item (spec 2026-12-18-work-modes-backend §1.3): bound when its record is made, settled when it ends and by the 60 s sweep
   bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
   workSweep: (records) => runItemSink?.sweep(records),
+  dropRun: (jobId) => runItemSink?.dropRun(jobId),
   afterJobEnded: async (job) => {
     bus.publish({ kind: "agentFleet", payload: {} });
     try { runItemSink?.runEnded(job); } catch (e) { console.warn("[work] recording the end of a run failed (the sweep settles it):", e?.message ?? e); }
@@ -1918,6 +1925,20 @@ const { stop: stopWorktreeGc } = startWorktreeGc({
   }),
   projectFolders: async () => (await tmux.listProjects()).map((p) => p.defaultCwd),
   git: (args, opts) => gitRun(args, opts),
+});
+
+// Undo-copy GC (brief B1, src/server/snapshotGc.mjs): OpenCode's undo store of a folder that no longer exists is removed once it has been idle for
+// 24 h, unless OpenCode has the folder loaded, a task or busy session uses it, or its disk may not be mounted. A few minutes after boot, then
+// hourly; one `[snapshot-gc]` journal line per run; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopSnapshotGc } = startSnapshotGc({
+  git: (args) => gitRun(args),
+  loadedDirs: listLoadedLocationDirs,
+  activeAreas: createActiveAreas({
+    loadJobs: loadDelegateJobsShared,
+    listActiveSessionIds: oc.listActiveSessionIds,
+    sessionDirectory: oc.cachedSessionDirectory,
+  }),
 });
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateActivityPoller } = delegateEngine.startActivityPoller();
@@ -2866,6 +2887,28 @@ const stopPoolGauge = startGaugeSampler({
 });
 void stopPoolGauge;
 void stopLatencyReporter;
+
+// opencode keeps every folder it touched loaded for an hour and visits all of them on each event: unload the ones nothing uses (locationUnload.mjs).
+const locationUnloader = createLocationUnloader({
+  listLocations: () => oc.listLoadedLocations(),
+  unload: (ref) => oc.unloadLocation(ref),
+  defaultDirectory: () => oc.defaultLocationDirectory(),
+  listActiveSessionIds: () => oc.listActiveSessionIds({ strict: true }),
+  sessionFolder: async (sid) => {
+    const read = await oc.readSession(sid);
+    if (read.state === "unknown") throw new Error(`couldn't read session ${sid}`);
+    return read.state === "found" ? read.session.directory : null;
+  },
+  hasRunning: (ref) => oc.hasRunningProcess(ref),
+  hasPendingAsk: (ref) => oc.hasPendingAsk(ref),
+  sessionDirectory: (sid) => oc.cachedSessionDirectory(sid),
+  counts: latency,
+});
+// the unloader's own checks name the folders they read: those are not use
+oc.setOcFolderUseObserver((request) => {
+  if (currentOcSourceLabel() !== UNLOAD_SOURCE) return locationUnloader.noteRequest(request);
+});
+startPoller(() => locationUnloader.pass(), { intervalMs: PASS_MS, label: UNLOAD_SOURCE, immediate: false, skip: backoffWhileOcQueued(UNLOAD_SOURCE) });
 const cpuProfileDir = resolveProfileDir(process.env, await local.configGet());
 const stopBlockProfiler = startBlockProfiler({ dir: cpuProfileDir }); // also the on-demand capture: POST /api/diagnostics/cpu-profile
 
@@ -3016,11 +3059,14 @@ const topicInChat = (sessionId, topicId) => (topicsLeadRef.current ? topicsLeadR
 const pendingAsks = createPendingAsks({
   listQuestions: (sid, o) => oc.listQuestions(sid, o),
   listPermissions: (sid, o) => oc.listPermissions(sid, o),
-  sessionIds: async () => [...new Set([...Object.values(await agentsEngine.chats()), ...(await oc.listActiveSessionIds())])],
+  // Only sessions with a turn running (and those an ask is already held for): a pending question or approval holds its turn, so an idle one
+  // has none to read, and reading it would load its folder again every minute (locationUnload.mjs).
+  sessionIds: () => oc.listActiveSessionIds(),
   log: console,
 });
 const agentsEngine = createAgentsEngine({
   handoffClusters,
+  chatOrigin: (sessionID, directory) => knowledgeEngine.chatOrigin(sessionID, directory), // a chat's project is the one it started in
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerHasItem: ({ item, project }) => !!trackerEngine.workSeam.itemNamed(project, item), // a launch that names an item must name one of its project (the engine is built further down)
@@ -3282,6 +3328,9 @@ startPoller(() => agentLearning.runDue(), { intervalMs: 60_000, label: "agent-le
 // leftovers of a crashed trial (a session, a copy of a project, a block) are cleaned at boot; results are kept 30 days
 void agentTrials.recover().catch((e) => console.error("[agent-trials] boot cleanup failed:", e?.message ?? e));
 startPoller(() => agentTrials.sweep(), { intervalMs: 60 * 60_000, label: "agent-trials-sweep", immediate: false });
+// agents' scratch folder (/tmp/opencode): top-level entries with nothing touched inside for 24 h are deleted; first pass an hour after boot
+const scratchRetention = createScratchRetention();
+startPoller(() => scratchRetention.sweep(), { intervalMs: 60 * 60_000, label: "agent-scratch-retention", immediate: false });
 // held proposals whose round ended while nobody was looking (a stop, a crash, a restart) are released every minute; the
 // research store drops what is older than 30 days or over its cap every five
 startPoller(() => agentsEngine.reconcile(), { intervalMs: 60_000, label: "agents-reconcile", immediate: false });
@@ -3476,6 +3525,36 @@ settleCapturedRef.current = createCapturedSettler({
   settle: (id, decision) => taskQuestions.settle(id, decision),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
+// Merges go through Manta (agentMerge.mjs, the `git_merge` tool): the user's merge setting and the repository's required checks are
+// applied by the box. What waits (for checks, or for the user's yes) is kept in one small file and finished here, also after a restart.
+const AGENT_MERGES_PATH = statePath("agent-merges.json");
+const agentMerger = createAgentMerger({
+  store: {
+    // a file that is there and can't be read throws (nothing is saved over it); only a missing one is empty
+    read: async () => {
+      try {
+        return JSON.parse(await readFile(AGENT_MERGES_PATH, "utf-8"));
+      } catch (e) {
+        if (e?.code === "ENOENT") return null;
+        throw e;
+      }
+    },
+    write: (s) => writeJsonAtomic(AGENT_MERGES_PATH, JSON.stringify(s)),
+  },
+  reach: (sid) => agentsEngine.mergeReach(sid),
+  projectFolder: (project) => agentsEngine.mergeProjectFolder(project),
+  projectRepositories: () => agentsEngine.mergeProjectRepositories(),
+  repository: (directory) => agentPublisher.repositoryAt(directory),
+  policy: autonomyPolicy,
+  forge: { gate: forgeMergeGate, merge: forgeMergeAt, reachable: forgeReachable, signedIn: forgeSignedIn },
+  questions: { raise: (card) => taskQuestions.raise(card), withdraw: (id, why) => taskQuestions.withdraw(id, why) },
+  post: async (sid, text, id) => {
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Merge", metadata: { source: "merge" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+  },
+});
+taskQuestions.onBoxAnswer("merge", (question, reply) => agentMerger.answered(question, reply));
+startPoller(() => agentMerger.tick(), { intervalMs: 30_000, label: "agent-merges" });
 runItemSink = createRunBinder({
   seam: trackerEngine.workSeam,
   identify: async (directory) => (await knowledgeEngine.registry?.identify?.(directory)) ?? null,
@@ -4238,6 +4317,7 @@ foreignResume.start();
 // (every opencode request an event causes is counted under "event-pump" in `[latency] oc-req`, ocSource.mjs)
 const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump", () => {
   pendingAsks.observe(raw);
+  locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
@@ -5045,6 +5125,7 @@ const handleRequest = async (req, res) => {
   // POST   /api/routines/:id/run  → {run, alreadyQueued}
   // Consumer is the model (class-2 errors: raw 400/500 bodies); the desktop UI uses the
   // `routines:*` rpc channels instead. Engine: src/server/routines.mjs.
+  // Every write carries the calling `sessionID`: a project's chat changes its own project's routines only (403 {error}).
   if (path === "/api/routines" || path.startsWith("/api/routines/")) {
     try {
       const idMatch = path.match(/^\/api\/routines\/([0-9a-f]{8})(\/run)?$/);
@@ -5053,8 +5134,15 @@ const handleRequest = async (req, res) => {
         respondJson(res, 200, await routinesEngine.report(body ?? {}));
         return;
       }
+      // true when the call was refused (and answered)
+      const outside = async (call) => {
+        const error = await routineToolRefusal({ routines: routinesEngine, refusalOf: agentsEngine.routineScopeRefusal, ...call });
+        if (error) respondJson(res, 403, { error });
+        return !!error;
+      };
       if (path === "/api/routines" && req.method === "POST") {
         const body = (await readJsonBody(req)) ?? {};
+        if (await outside({ sessionID: body.sessionID, directory: body.directory, done: "scheduled" })) return;
         const routine = await routinesEngine.create(body, { runtimeSessionID: typeof body.sessionID === "string" ? body.sessionID : undefined });
         respondJson(res, 200, { routine });
         return;
@@ -5064,14 +5152,18 @@ const handleRequest = async (req, res) => {
         return;
       }
       if (idMatch && !idMatch[2] && req.method === "PATCH") {
-        respondJson(res, 200, { routine: await routinesEngine.update(idMatch[1], (await readJsonBody(req)) ?? {}) });
+        const { sessionID, ...patch } = (await readJsonBody(req)) ?? {};
+        if (await outside({ sessionID, id: idMatch[1], directory: patch.directory, done: "changed" })) return;
+        respondJson(res, 200, { routine: await routinesEngine.update(idMatch[1], patch) });
         return;
       }
       if (idMatch && !idMatch[2] && req.method === "DELETE") {
+        if (await outside({ sessionID: (await readJsonBody(req))?.sessionID, id: idMatch[1], done: "removed" })) return;
         respondJson(res, 200, await routinesEngine.remove(idMatch[1]));
         return;
       }
       if (idMatch && idMatch[2] && req.method === "POST") {
+        if (await outside({ sessionID: (await readJsonBody(req))?.sessionID, id: idMatch[1], done: "started" })) return;
         respondJson(res, 200, await routinesEngine.runNow(idMatch[1], { trigger: "ai" }));
         return;
       }
@@ -5508,6 +5600,12 @@ const handleRequest = async (req, res) => {
             return;
           }
           const body = await readJsonBody(req);
+          // a project's chat sends to its own project's tasks only (steering one, or another round)
+          const outside = await agentsEngine.jobScopeRefusal(body?.sessionID, id);
+          if (outside) {
+            respondJson(res, 403, { error: outside });
+            return;
+          }
           // a job that is still running is steered, not given another round
           const steered = await delegateSteerResponse(delegateEngine, id, body, { listMessages: (sid, opts) => oc.listMessages(sid, opts) });
           if (steered) {
@@ -5685,19 +5783,8 @@ const handleRequest = async (req, res) => {
           return;
         }
         const body = await readJsonBody(req);
-        const res2 = await forgeSaveRules(
-          { repo: body?.repo, yaml: body?.yaml },
-          { enabled: () => cfg?.forgeRulesEnabled === true },
-        );
-        if (res2.ok !== true) {
-          if (res2.errors) {
-            respondJson(res, 400, { errors: res2.errors });
-          } else {
-            respondJson(res, 400, { error: res2.error ?? "invalid rules" });
-          }
-          return;
-        }
-        respondJson(res, 200, { ok: true, repo: res2.repoKey, webhook: res2.webhook });
+        const saved = await forgeSaveRulesFromTool(body, { scopeOf: agentsEngine.forgeRulesScope, enabled: () => cfg?.forgeRulesEnabled === true });
+        respondJson(res, saved.status, saved.body);
         return;
       }
       if (req.method === "GET") {
@@ -5836,6 +5923,8 @@ const handleRequest = async (req, res) => {
   // POST /api/agent/publish  body {sessionID, messageID, callID, title?, body?} → {ok:true, branch, pushed, pr, note?} | {ok:false, error, message}
   // POST /api/agent/fetch    body {sessionID, messageID, callID}                → {ok:true, copyPath, updated} | {ok:false, error, message}
   // Called by the `git_publish` / `git_fetch` opencode tools; the calling chat is verified from its own running tool call.
+  // POST /api/agent/merge          body {sessionID, messageID, callID, number, commit, whenChecksPass?, project?, method?} → {ok, status?, error?, message}  (`git_merge`)
+  // POST /api/agent/merge-command  body {sessionID, command} → {refuse: string|null}  (the plugin, before a shell merge command runs)
   const agentGit = matchAgentGitPath(path);
   if (agentGit) {
     try {
@@ -5843,10 +5932,10 @@ const handleRequest = async (req, res) => {
         respondJson(res, 405, { error: "method not allowed" });
         return;
       }
-      const answer = await agentGitResponse(agentGit.action, await readJsonBody(req), { publisher: agentPublisher, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+      const answer = await agentGitResponse(agentGit.action, await readJsonBody(req), { publisher: agentPublisher, merger: agentMerger, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
       respondJson(res, answer.status, answer.body);
     } catch (e) {
-      // class-2 (BET-1460): git_publish / git_fetch opencode tools — relay the message to the model.
+      // class-2 (BET-1460): git_publish / git_fetch / git_merge opencode tools — relay the message to the model.
       respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
     }
     return;

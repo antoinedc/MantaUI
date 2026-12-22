@@ -277,6 +277,58 @@ test("the lead files into any project by id, from its own conversation or a chat
   await rejects(w.engine.file(dutyOf("x", "y"), { title: "Elsewhere", why: "w", project: P2 }), "NOT_ALLOWED", /own project only/);
 });
 
+// ---- a project's chat, tasks and routines change that project only (`caller.scope`, set by the box from the session's folder) ----
+const scoped = (caller) => ({ ...caller, scope: { project: P, names: new Map([[P, "One"], [P2, "Two"]]) } });
+const outside = (done) => new RegExp(`^This chat works on One only, so nothing was ${done} in Two\\. If something is broken there, tell the user in one line\\. If they want it changed, they can ask in Manta's own conversation or in a Two chat\\.$`);
+const itemsIn = (w, project) => w.store.trackerHandle().all("SELECT title, state_category, project_slug FROM item WHERE project_slug=? ORDER BY number", project);
+
+test("a project's chat, task or routine run files nothing in another project and moves nothing there", async (t) => {
+  const w = world(t, twoProjects);
+  const mine = await idOf(w, "Mine", you);
+  for (const caller of [you, lead, filer("a"), routine("run-1"), dutyOf(mine, "l")]) {
+    await rejects(w.engine.file(scoped(caller), { title: "Broken over there", why: "w", project: P2 }), "NOT_ALLOWED", outside("filed"));
+    await rejects(w.engine.set(scoped(caller), { item: mine, project: P2 }), "NOT_ALLOWED", outside("moved"));
+  }
+  assert.deepEqual(itemsIn(w, P2), [], "nothing was filed or moved there");
+  assert.equal(w.engine.item(mine).project, P);
+  // its own project, named or not, is as before
+  assert.equal((await w.engine.file(scoped(filer("a")), { title: "Here", why: "w", project: P })).item.project, P);
+  assert.equal((await w.engine.file(scoped(you), { title: "Here too", why: "w" })).item.project, P);
+});
+
+test("in a project's chat an id the box doesn't know is answered as unknown, and makes no project", async (t) => {
+  const w = world(t, twoProjects);
+  await rejects(w.engine.file(scoped(filer("a")), { title: "Typo", why: "w", project: "one" }), "INVALID", /No project with the id "one" on this box/);
+  assert.deepEqual(itemsIn(w, "one"), []);
+});
+
+test("a project's chat neither pulls in nor changes another project's item, even on the user's own words", async (t) => {
+  const w = world(t, twoProjects);
+  const theirs = (await w.engine.file({ ...you, project: P2 }, { title: "Theirs", why: "w" })).item.id;
+  const before = events(w, theirs).length;
+  for (const caller of [you, lead]) {
+    await rejects(w.engine.set(scoped(caller), { item: theirs, project: P }), "NOT_ALLOWED", outside("changed"));
+    await rejects(w.engine.set(scoped(caller), { item: theirs, state: "done", reason: "r" }), "NOT_ALLOWED", outside("changed"));
+    await rejects(w.engine.suggest(scoped(caller), { item: theirs, note: "n" }), "NOT_ALLOWED", outside("changed"));
+  }
+  await rejects(w.engine.comment(scoped(you), { item: theirs, text: "t" }), "NOT_ALLOWED", outside("changed"));
+  await rejects(w.engine.label(scoped(you), { item: theirs, add: ["L1"], note: "n" }), "NOT_ALLOWED", outside("changed"));
+  await rejects(w.engine.set(scoped(you), { item: "#1", project: P2, priority: "high" }), "NOT_ALLOWED", outside("moved"));
+  await rejects(w.engine.duty(scoped(you), { duty: "chase", project: P2, agent: "manta" }), "NOT_ALLOWED", outside("changed"));
+  assert.equal(events(w, theirs).length, before, "their item has no new event");
+  assert.deepEqual(itemsIn(w, P2).map((i) => i.state_category), ["open"]);
+  // reading stays free
+  assert.equal((await w.engine.read(scoped(you), { item: theirs })).item.title, "Theirs");
+  // the same words in Manta's own conversation (no scope) still work
+  assert.equal((await w.engine.set(you, { item: theirs, state: "done", reason: "r" })).item.state, "done");
+});
+
+test("a project's chat still places an item that has no project into its own", async (t) => {
+  const w = world(t, twoProjects);
+  const loose = (await w.engine.file({ ...you, project: null }, { title: "Nobody's", why: "w" })).item.id;
+  assert.equal((await w.engine.set(scoped(lead), { item: loose, project: P })).item.project, P);
+});
+
 test("a move keeps the item's id, events and links, renumbers it in the target project and records where it came from; the lead can move an item of any project by its id", async (t) => {
   const w = world(t, twoProjects);
   await w.engine.file(you, { title: "Already in the target", why: "w", project: P2 }); // the target's #1
@@ -1243,6 +1295,28 @@ test("a code version from a handler's task closes the label the rule names and a
   assert.equal(events(w, other, "code-version").length, 0);
 });
 
+for (const status of ["stopped", "failed"]) {
+  test(`a ${status} task that left a commit ${status === "stopped" ? "leaves no code version: its label stays and nothing launches" : "leaves its code version, as a finished one does"}`, async (t) => {
+    const { w, id } = await itemBuilding(t);
+    await w.engine.jobEnded(endJob(w, w.launches[0], { status, worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+    await w.engine.dispatchDue();
+    const stopped = status === "stopped";
+    assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), [stopped ? "L3" : "L4"]);
+    assert.equal(events(w, id, "code-version").length, stopped ? 0 : 1);
+    assert.equal(w.launches.length, stopped ? 1 : 2);
+  });
+}
+
+test("a stopped task whose label was closed just before the stop adds and launches nothing", async (t) => {
+  const { w, id } = await itemBuilding(t);
+  await w.engine.label(you, { item: id, remove: ["L3"], note: "n" });
+  await w.engine.jobEnded(endJob(w, w.launches[0], { status: "stopped", worktree: "/wt/x", baseSha: "a".repeat(40), endHead: "b".repeat(40) }));
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.engine.item(id).labels, []);
+  assert.equal(events(w, id, "code-version").length, 0);
+  assert.equal(w.launches.length, 1);
+});
+
 test("a label nobody can take is refused for a person, and for a rule it lands with the item held", async (t) => {
   const w = world(t);
   w.seats = new Set(["h1", "h2", "h3"]); // nobody holds L4
@@ -1391,11 +1465,17 @@ test("the sorter and the chaser tell the ask which answer they expect, so an unr
   assert.deepEqual(w.askOpts.at(-1), { kind: "chase" });
 });
 
+/** Two items due for the sorter, and what the model will answer for them. */
+async function sortedTwo(w, reply) {
+  const ids = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify(reply) });
+  return ids;
+}
+
 test("an entry that doesn't match the format is logged by item number, and the entries that do match still apply", async (t) => {
   const w = world(t);
-  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
-  w.now += SORT_DEBOUNCE_MS + 1;
-  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "high" }, { item: 2, priority: "urgent-ish" }, { priority: "low" }]) });
+  const [a, b] = await sortedTwo(w, [{ item: 1, priority: "high" }, { item: 2, priority: "urgent-ish" }, { priority: "low" }]);
   await w.engine.tick();
   assert.equal(w.engine.item(a).priority, "high");
   assert.equal(w.engine.item(b).priority, null);
@@ -1452,9 +1532,7 @@ test("the sorter can merge into an older item, drop with a reason, or ask the us
 
 test("the sorter can close an item as done with a reason: state done, the sorter as actor, one state-set event", async (t) => {
   const w = world(t);
-  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
-  w.now += SORT_DEBOUNCE_MS + 1;
-  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, close: { reason: "shipped in v1" } }]) });
+  const [a, b] = await sortedTwo(w, [{ item: 1, close: { reason: "shipped in v1" } }]);
   await w.engine.tick();
   assert.equal(w.engine.item(a).state, "done");
   assert.equal(events(w, a, "state-set").length, 1);

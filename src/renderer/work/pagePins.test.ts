@@ -2,7 +2,7 @@
 // so everything that is not what the script sends is nothing.
 
 import { describe, expect, it } from "vitest";
-import { pinMessageFromFrame, PIN_ID_MAX, PIN_PATH_MAX, PIN_QUOTE_MAX, PIN_TEXT_MAX } from "./pagePins";
+import { endSpaceFromFrame, pinMessageFromFrame, PIN_ID_MAX, PIN_PATH_MAX, PIN_QUOTE_MAX, PIN_TEXT_MAX } from "./pagePins";
 
 const anchor = (over: Record<string, unknown> = {}) => ({ tag: "h1", path: "html > body:nth-of-type(1) > h1:nth-of-type(1)", text: "Get paid faster", quote: { exact: "Get paid", prefix: "", suffix: " faster" }, ox: 0.5, oy: 0.25, ...over });
 const pin = (over: Record<string, unknown> = {}, a: Record<string, unknown> = {}) => ({ pin: { x: 120, y: 80, rect: { x: 10, y: 20, w: 300, h: 40 }, anchor: anchor(a), ...over } });
@@ -96,5 +96,13 @@ describe("anything else", () => {
     for (const bad of [null, undefined, 5, "pin", true, [], [{ pin: {} }], {}, { other: 1 }, { height: 120 }, { open: "https://x.test" }, { pin: null }, { pin: 5 }, { spot: null }, { placed: null }]) {
       expect(pinMessageFromFrame(bad), JSON.stringify(bad)).toBeNull();
     }
+  });
+});
+
+describe("endSpaceFromFrame: the page's answer about the room at its end", () => {
+  it("takes exactly { endSpace: a whole number from 0 to 1000 }", () => {
+    expect(endSpaceFromFrame({ endSpace: 0 })).toBe(0);
+    expect(endSpaceFromFrame({ endSpace: 1000 })).toBe(1000);
+    for (const bad of [null, "x", [], {}, { endSpace: -1 }, { endSpace: 1001 }, { endSpace: 1.5 }, { endSpace: "3" }, { endSpace: NaN }, { endSpace: 3, pin: 1 }]) expect(endSpaceFromFrame(bad), JSON.stringify(bad)).toBeNull();
   });
 });

@@ -146,7 +146,8 @@ test("a crash between the two renames of a full save leaves a live file that is 
   await setJobLabel("run1", "old label", {}, {});
   const staleLive = readFileSync(LIVE, "utf-8"); // the live file of save A
   const jobs = await loadJobs();
-  jobs.find((j) => j.id === "run1").jobProgress = { ...defaultJobProgress(), label: "saved by B" };
+  const i = jobs.findIndex((j) => j.id === "run1");
+  jobs[i] = { ...jobs[i], jobProgress: { ...defaultJobProgress(), label: "saved by B" } };
   await saveJobs(jobs); // save B: main (gen B) then live (gen B)
   writeFileSync(LIVE, staleLive); // the crash: B's main landed, B's live did not
   const seen = (await loadJobs()).find((j) => j.id === "run1");

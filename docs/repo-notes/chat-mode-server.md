@@ -170,3 +170,26 @@ deleted; do not reintroduce it.
 Manta only watches it: `src/server/modelRetryLog.mjs` (fed the raw V2 events in `pumpRest`) writes one `[model-retry] session=… kind=… provider=… model=… attempt=… status=… type=… wait=…s msg="…"` journal line per retry and ONE outcome line per incident: `recovered` (the step ended normally), `continued` (a new step took over after a drop), `gave-up` (the turn failed with that error) or `interrupted` (a Stop during the wait). It never aborts, resends or wakes anything. Grep the journal for `[model-retry]`.
 
 `scripts/opencode-v2/model-retry.e2e.mjs` pins the policy above on the real binary with a scripted provider (`mock-anthropic.mjs` `setFaults`) and checks the log lines and that the chat supervisor does not wake a chat opencode is still retrying (AC1–AC8). An opencode upgrade that changes the policy fails it: decide, don't paper over it. **Re-run `scripts/opencode-v2/model-retry.e2e.mjs` on every OpenCode pin bump** (not in `npm test`; about 4 min).
+
+## Idle folders are unloaded (`src/server/locationUnload.mjs`)
+
+opencode 2.0.30 keeps every folder it touched loaded for 60 minutes and visits all of them on each event. A poller (every 60 s) unloads the
+ones nothing uses; the module header has the rule. What to keep in mind when changing manta-server:
+
+- **A periodic read that loads or names a folder keeps it loaded for ever.** A session's form and permission reads load its folder; its
+  record, messages and inbox don't. A sweep asks only about sessions with a turn running (a pending ask holds its turn).
+- **Unloading kills what lives only in the folder**: a background command (its result never arrives), an opencode terminal, a pending
+  question or approval. Anything new that opencode keeps per folder needs a check in the unloader, proven in
+  `scripts/opencode-v2/location-unload.e2e.mjs` (run it and `location-unload-addons.e2e.mjs` on every opencode version bump).
+- **A prompt must never overtake an unload**: the last check and the unload go on the fast lane, and manta-server's own writes to that
+  folder wait for it (2 s at most). The wait is in `ocFetch`: a write that goes round it isn't held.
+- **The add-ons keep what they remember about a chat once per opencode process** (`globalThis`, bounded), never in module or setup
+  variables: OpenCode loads them afresh at every folder boot, and a chat that goes on after an unload must send the same bytes
+  (`scripts/opencode-v2/location-unload-addons.e2e.mjs`, about 6 min; `addon-memory.test.mjs`).
+- **But the box's answered brief and tool list are per add-on copy, on purpose**: a new copy (config reload, unload) asks again, so a changed
+  team list or rule reaches an open chat. Unchanged answer = same bytes; no answer = the last one.
+- **OpenCode 2.0.30 ends a compaction with `session.compaction.ended`** (there is no `session.compacted` on its stream). Every loaded folder's
+  copy hears it: what is shared is cleared, and the briefing reset sent, by the first one only.
+- `[location-unload] unloaded N: …` names the folders of a pass; one given up after 2 s has its own line (`givenUp=` on the gauge line).
+- The `[latency] gauge` line carries `loaded=` (at the last pass), `unloaded=` and `reloaded=` (in that minute).
+

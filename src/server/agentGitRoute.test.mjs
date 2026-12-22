@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 
-test("the two agent git paths match, nothing else does", () => {
+test("the agent git paths match, nothing else does", () => {
   assert.deepEqual(matchAgentGitPath("/api/agent/publish"), { action: "publish" });
   assert.deepEqual(matchAgentGitPath("/api/agent/fetch"), { action: "fetch" });
-  for (const p of ["/api/agent", "/api/agents/publish", "/api/agent/publish/x", "/api/agent/merge", "/api/agent/../publish", undefined]) assert.equal(matchAgentGitPath(p), null, String(p));
+  assert.deepEqual(matchAgentGitPath("/api/agent/merge"), { action: "merge" });
+  assert.deepEqual(matchAgentGitPath("/api/agent/merge-command"), { action: "merge-command" });
+  for (const p of ["/api/agent", "/api/agents/publish", "/api/agent/publish/x", "/api/agent/merges", "/api/agent/../publish", undefined]) assert.equal(matchAgentGitPath(p), null, String(p));
 });
 
 // the calling chat's transcript: one assistant message holding the running tool part
@@ -64,5 +66,24 @@ test("a missing session id is a 400, and a transcript that can't be read is a 50
 });
 
 test("an unknown action is a 404", async () => {
-  assert.equal((await agentGitResponse("merge", ids, { publisher: publisherSpy(), listMessages: async () => [] })).status, 404);
+  assert.equal((await agentGitResponse("delete", ids, { publisher: publisherSpy(), listMessages: async () => [] })).status, 404);
+});
+
+test("merge: a verified git_merge call reaches the merger with exactly what the tool was given; an unverified one merges nothing", async () => {
+  const calls = [];
+  const merger = { request: async (a) => (calls.push(a), { ok: true, status: "merged", message: "m" }) };
+  const input = { number: 7, commit: "abc1234", whenChecksPass: true, project: "p-1" };
+  const r = await agentGitResponse("merge", { ...ids, ...input, repository: "acme/other" }, { merger, listMessages: transcript({ tool: "git_merge", input }) });
+  assert.deepEqual(r, { status: 200, body: { ok: true, status: "merged", message: "m" } });
+  assert.deepEqual(calls, [{ sessionID: "ses_a", ...input }]);
+  const no = await agentGitResponse("merge", { ...ids, ...input, number: 8 }, { merger, listMessages: transcript({ tool: "git_merge", input }) });
+  assert.equal(no.status, 403);
+  assert.equal(calls.length, 1);
+});
+
+test("merge-command: the plugin asks what a shell command is refused with; only the session and the command reach the merger", async () => {
+  const merger = { commandRefusal: async (sid, command) => (command === "gh pr merge 1" ? `no, ${sid}` : null) };
+  assert.deepEqual(await agentGitResponse("merge-command", { sessionID: "ses_a", command: "gh pr merge 1" }, { merger }), { status: 200, body: { refuse: "no, ses_a" } });
+  assert.deepEqual(await agentGitResponse("merge-command", { sessionID: "ses_a", command: "ls" }, { merger }), { status: 200, body: { refuse: null } });
+  assert.equal((await agentGitResponse("merge-command", { command: "ls" }, { merger })).status, 400);
 });

@@ -72,10 +72,11 @@ export function createRequestHistory(max: number = MAX_REQUEST_HISTORY): Request
 }
 
 /**
- * The history of THIS PROCESS, at module level on purpose: a config edit hot-reloads OpenCode and runs the plugin's setup again, and a
- * session that has paused must not go back to 5 minutes because of it. Only a real process restart forgets it.
+ * The history of THIS PROCESS, on `globalThis` on purpose: OpenCode loads this plugin as a fresh module copy at every folder boot (a config
+ * edit, or a folder unloaded and used again), and a session that has paused must not go back to 5 minutes because of it. Only a real process
+ * restart forgets it.
  */
-const processHistory = createRequestHistory();
+const processHistory: RequestHistory = ((globalThis as any)[Symbol.for("manta.claude-max.request-history")] ??= createRequestHistory());
 
 // path -> last read, keyed on mtime so a request costs one stat, not a read + parse.
 const fileCache = new Map<string, { mtimeMs: number; value: StoredCacheTtl }>();
