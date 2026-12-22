@@ -139,7 +139,7 @@ import { createBoxWorkFeed } from "./work/feedWiring.mjs";
 import { createBoxHandedActions } from "./work/handedWiring.mjs";
 import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
-import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
+import { createActiveAreas, scanHeldPaths, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
 import { startWorktreeGc } from "./worktreeGc.mjs";
 import {
@@ -1601,6 +1601,8 @@ const delegateEngine = createDelegateEngine({
   // the engine removes only the worktrees of runs that ended: Manta's own lock on a running job's worktree is lifted for it
   gitRemoveWorktree: (input) => local.gitRemoveWorktree(input, { unlockManta: true }),
   gitRun: (args, opts) => gitRun(args, opts),
+  // a process still in a task's folder keeps it (the same /proc read the worktree sweep uses)
+  heldPaths: scanHeldPaths,
   // (`opts.signal`: the delegate engine's read limit aborts the request, so a timed-out transcript read does not keep its socket)
   listMessages: (sid, opts) => oc.listMessages(sid, opts),
   // The plain-language title of a new task, written once when it starts (the same one-shot, on the same writer, as auto-rename): the
