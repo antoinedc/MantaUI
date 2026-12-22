@@ -301,7 +301,7 @@ export function ChatPanel({
   // absent → the pill is not rendered.
   const [optSavingPct, setOptSavingPct] = useState<number | null>(null);
   // Fetch this conversation's optimizer savings once per switch into it. The
-  // summary is memoized server-side (60s), so this is cheap and bounded.
+  // summary is memoized server-side (10 min), so this is cheap and bounded.
   useEffect(() => {
     let alive = true;
     setOptSavingPct(null);

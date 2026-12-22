@@ -196,7 +196,7 @@ test("createOptimizerSummary returns { supported:false } when getDb resolves nul
   assert.deepEqual(await summary(), { supported: false });
 });
 
-test("createOptimizerSummary memoizes: two calls within 60s trigger one DB query", async () => {
+test("createOptimizerSummary memoizes: two calls within the TTL trigger one DB query", async () => {
   let prepares = 0;
   const getDb = async () => ({});
   const fetchRows = async () => {
@@ -212,6 +212,25 @@ test("createOptimizerSummary memoizes: two calls within 60s trigger one DB query
   assert.equal(first.supported, true);
   assert.equal(second, first); // same memoized object
   assert.equal(prepares, 1, "the DB query must run exactly once across memoized calls");
+});
+
+test("createOptimizerSummary keeps the summary 10 minutes: an ask 9 minutes later does not rebuild, 11 minutes later does", async () => {
+  _resetSummaryMemo();
+  const start = 1_000_000;
+  let t = start;
+  let builds = 0;
+  const summary = createOptimizerSummary({
+    getDb: async () => ({}),
+    fetchRows: async () => { builds += 1; return []; },
+    now: () => t,
+  });
+  await summary();
+  t = start + 9 * 60_000;
+  await summary();
+  assert.equal(builds, 1, "9 minutes after the build: kept");
+  t = start + 11 * 60_000;
+  await summary();
+  assert.equal(builds, 2, "11 minutes after the build: rebuilt");
 });
 
 test("createOptimizerSummary in-flight guard shares one build across concurrent calls", async () => {
