@@ -1,0 +1,25 @@
+abi=4 rules=9454 setup=373.5ms
+-- another project
+ok    refused  write a file  bash: line 1: /tmp/opencode/scope-probe/other/new: Permission denied
+ok    refused  inside a script file  /tmp/opencode/scope-probe/free/s.sh: 1: cannot create /tmp/opencode/scope-probe/other/s: Permission 
+ok    refused  from python  PermissionError: [Errno 13] Permission denied: '/tmp/opencode/scope-probe/other/f'
+ok    refused  through a symlink in own project  bash: line 1: /tmp/opencode/scope-probe/own/link/f: Permission denied
+ok    refused  git commit  fatal: Unable to create '/tmp/opencode/scope-probe/other/.git/index.lock': Permission denied
+ok    refused  git worktree add from it  fatal: cannot lock ref 'refs/heads/w': Unable to create '/tmp/opencode/scope-probe/other/.git/refs/h
+ok    refused  rm a file  rm: cannot remove '/tmp/opencode/scope-probe/other/f': Permission denied
+ok    refused  move the folder  mv: cannot move '/tmp/opencode/scope-probe/other' to '/tmp/opencode/scope-probe/free/other': Permiss
+ok    refused  background child  bash: line 1: /tmp/opencode/scope-probe/other/bg: Permission denied
+ok    refused  stand-in for Manta's own folder  bash: line 1: /tmp/opencode/scope-probe/state/x: Permission denied
+-- ordinary work
+ok    done     read another project  
+ok    done     git log of another project  
+ok    done     write in own project  
+ok    done     commit in own project  
+ok    done     own worktree in a shared folder  
+ok    done     /dev/null and a temp file  
+-- known gaps and costs
+ok    done     GAP clone another project into a free folder  
+ok    done     GAP through the user service manager  
+ok    refused  COST new entry beside a denied folder  mkdir: cannot create directory ‘/tmp/opencode/scope-probe/newfolder’: Permission denied
+f
+viasystemd

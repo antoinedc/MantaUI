@@ -400,6 +400,14 @@ function matchBash(pattern, command, segments) {
   return re.test(command.trim()) || segments.some((s) => re.test(s));
 }
 
+/** Which forge CLI's merge command a shell command holds (any part of a compound one): "gh", "glab", or null. */
+export function mergeCommandCli(command) {
+  const text = typeof command === "string" ? command : "";
+  const segments = commandSegments(text);
+  const hit = MERGE_PATTERNS.find(([pattern]) => matchBash(pattern, text, segments));
+  return hit ? hit[1].split(" ")[0] : null;
+}
+
 // Does a command (or one of its parts) end on a deny from the secrets-folder rules? The same rules, evaluated the way
 // OpenCode does (last match wins), so what the task is told is "blocked" is what the rules actually stop.
 function touchesProtectedSecret(command, segments, sessionID) {
