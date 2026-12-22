@@ -3298,7 +3298,10 @@ requestsEngine = createRequestsEngine({
   resolveScope: createScopeResolver({
     conversationKind: (sid) => agentsEngine.conversationKind(sid),
     readSession: (sid) => oc.readSession(sid),
-    identify: async (directory) => (await openedRegistry())?.identify(directory) ?? null,
+    identify: async (directory) => {
+      await openedRegistry();
+      return knowledgeEngine.registry?.identify(directory) ?? null;
+    },
   }),
   classifySession: (sid) => agentsEngine.classifySession(sid),
   resolveWriter: (sid) => summaryModel.resolveCheapWriter(sid),
