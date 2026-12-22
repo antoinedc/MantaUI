@@ -35,7 +35,7 @@ const check = (name, ok, detail = "") => {
   process.stdout.write(`[wm-inline-electron] ${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}\n`);
 };
 const info = (m) => process.stdout.write(`[wm-inline-electron] ${m}\n`);
-const IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64), grow: "1".repeat(64) };
+const IDS = { chart: "a".repeat(64), tall: "b".repeat(64), funnel: "c".repeat(64), vh: "d".repeat(64), vhChild: "e".repeat(64), churn: "f".repeat(64), grow: "1".repeat(64), wide: "2".repeat(64) };
 
 function bundle(entry, name) {
   const outfile = path.join(os.tmpdir(), `wm-inline-${process.pid}-${name}.cjs`);
@@ -67,6 +67,8 @@ const DOCS = {
   churn: `<!doctype html><html><head><meta charset="utf-8"><style>body { font: 14px system-ui }</style></head><body><div id="box" style="height:100px;background:#fde"></div><script>let n = 0; const t = setInterval(() => { document.getElementById("box").style.height = (100 + (n++ % 2) * 120) + "px"; if (n > 150) { clearInterval(t); document.getElementById("box").style.height = "180px"; } }, 16);</script></body></html>`,
   // an element animated by CSS alone (no script touches the DOM) from 100 px to 550 px over 350 ms, a second after load: the real content grows with no mutation
   grow: `<!doctype html><html><head><meta charset="utf-8"><style>body { margin: 0; font: 14px system-ui } #g { height: 100px; background: #dfe9ff; transition: height 350ms ease; } #g.open { height: 550px }</style></head><body><div id="g">grows</div><script>setTimeout(() => document.getElementById("g").classList.add("open"), 1000)</script></body></html>`,
+  // four metrics, the layout the widget_show text asks for: as many columns as the real width holds
+  wide: `<!doctype html><html><head><meta charset="utf-8"><style>body { margin: 0; padding: 12px; font: 14px system-ui } .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px } .tile { border: 1px solid #ddd; border-radius: 10px; padding: 10px } .tile b { display: block; font-size: 26px } .tile svg { display: block; width: 100%; height: 90px }</style></head><body><div class="grid">${[["Invoices", "71", "#3b6fe0"], ["Paid on time", "64 %", "#1f9d6b"], ["Days to pay", "12", "#c4781a"], ["Overdue", "5", "#c2463d"]].map(([t, v, c], i) => `<div class="tile">${t}<b>${v}</b><svg viewBox="0 0 200 90" preserveAspectRatio="none"><polyline fill="none" stroke="${c}" stroke-width="3" points="${[70, 55, 62, 40, 46, 22].map((y, x) => `${x * 40},${y + ((i * 11) % 17)}`).join(" ")}"/></svg></div>`).join("")}</div></body></html>`,
   funnel: doc("Signup funnel", `<div style="height:60px"><a id="ext" href="https://example.com/funnel">Open the funnel in the browser</a></div>${rows(13)}`),
 };
 
@@ -97,7 +99,7 @@ app.whenReady().then(async () => {
   BASE = `https://127.0.0.1:${server.address().port}`;
   widgetDocs.set(IDS.chart, Buffer.from(DOCS.chart.replaceAll("${BASE}", BASE)));
   widgetDocs.set(IDS.tall, Buffer.from(DOCS.tall.replaceAll("${BASE}", BASE)));
-  for (const k of ["vh", "vhChild", "churn", "grow"]) widgetDocs.set(IDS[k], Buffer.from(DOCS[k]));
+  for (const k of ["vh", "vhChild", "churn", "grow", "wide"]) widgetDocs.set(IDS[k], Buffer.from(DOCS[k]));
   await store.write(IDS.funnel, DOCS.funnel.replaceAll("${BASE}", BASE));
 
   for (const scheme of ["light", "dark"]) {
@@ -227,6 +229,45 @@ app.whenReady().then(async () => {
     await sleep(500);
     check(`${scheme}: chat: × returns to the chat`, !(await js(`document.querySelector('dialog[data-testid="wm-inline-view"]').open`)) && (await js(`document.querySelectorAll('section.wm-inl').length`)) === 2);
     await shot("chat-back");
+
+    // ======================================= WIDE: a snippet that asks for 1000 px =======================================
+    win.setSize(1400, 860);
+    await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&state=work-chat&wminline=${encodeURIComponent(BASE)}&wmwide=1` });
+    await until(`!!document.querySelector('[data-testid="wm-rail-project"][data-slug="envie"]')`, "the rail's Envie (wide)");
+    await js(`document.querySelector('[data-testid="wm-rail-project"][data-slug="envie"]').click()`);
+    await until(`!!document.querySelector('[data-testid="wm-project-bar"]')`, "the project page (wide)");
+    await js(`[...document.querySelectorAll('[data-testid="wm-project-bar"] nav button')].find((b) => /Conversation/.test(b.textContent)).click()`);
+    await until(`document.querySelectorAll('section.wm-inl[data-state="ready"]').length === 1`, "the wide snippet reported a height", 15000);
+    const layout = async () => {
+      await sleep(1200);
+      const app = await js(`(() => { const s = document.querySelector('section.wm-inl'); const b = s.querySelector('[data-testid="wm-inline-body"]'); return { window: window.innerWidth, column: s.parentElement.clientWidth, card: Math.round(s.getBoundingClientRect().width), body: Math.round(b.getBoundingClientRect().height), inner: Math.round(b.querySelector('.wm-inl-in').getBoundingClientRect().height), folded: s.hasAttribute('data-folded'), pageScroll: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()`);
+      const page = await frameFor(IDS.wide).executeJavaScript(`(() => { const t = [...document.querySelectorAll(".tile")].map((e) => e.getBoundingClientRect()); return { cols: new Set(t.map((r) => Math.round(r.left))).size, rows: new Set(t.map((r) => Math.round(r.top))).size, height: Math.ceil(document.documentElement.getBoundingClientRect().height), sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()`);
+      info(`${scheme}: wide: ${JSON.stringify({ ...app, ...page })}`);
+      return { ...app, ...page };
+    };
+    const fits = (l) => l.card === Math.min(1000, l.column) && Math.abs(l.inner - l.height) <= 2 && Math.abs(l.body - (l.folded ? 300 : l.height)) <= 2 && l.sideways <= 0 && l.pageScroll <= 0;
+    const wide = await layout();
+    check(`${scheme}: wide: in a wide window the card takes its 1000 px (or the column), four side by side or two by two, no sideways scroll`, fits(wide) && wide.card > 700 && (wide.cols === 4 || wide.cols === 2), JSON.stringify(wide));
+    await shot("wide-wide");
+    win.setSize(520, 860);
+    const narrow = await layout();
+    check(`${scheme}: wide: in a narrow window the card narrows with the column, the four stack, and the height is measured again`, fits(narrow) && narrow.card < 520 && narrow.cols === 1 && narrow.rows === 4 && narrow.height > wide.height && narrow.body === 300, JSON.stringify(narrow));
+    await shot("wide-narrow");
+    await pressIn(0, ".wm-inl-more button");
+    const narrowAll = await layout();
+    check(`${scheme}: wide: ...Show all there shows all four`, fits(narrowAll) && !narrowAll.folded, JSON.stringify(narrowAll));
+    await shot("wide-narrow-all");
+    win.setSize(1400, 860);
+    const again = await layout();
+    check(`${scheme}: wide: widened again, the height is measured again`, fits(again) && again.card === wide.card && Math.abs(again.height - wide.height) <= 2, JSON.stringify(again));
+    const explorerKey = `window.dispatchEvent(new KeyboardEvent("keydown", { key: "e", code: "KeyE", ctrlKey: true, bubbles: true, cancelable: true }))`;
+    await js(explorerKey);
+    const explorer = await layout();
+    check(`${scheme}: wide: with the Explorer open the card narrows with the column and the height is measured again`, fits(explorer) && explorer.column < again.column && explorer.height >= again.height, JSON.stringify(explorer));
+    await shot("wide-explorer");
+    await js(explorerKey);
+    await sleep(600);
+    win.setSize(1300, 860);
 
     // ======================================= STRESS: the height report must not chase its own tail =======================================
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&state=work-chat&wminline=${encodeURIComponent(BASE)}&wmstress=1` });
