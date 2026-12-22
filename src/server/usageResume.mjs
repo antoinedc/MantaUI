@@ -213,7 +213,7 @@ export function refusalAction(entry, { maxAttempts = MAX_RESUME_ATTEMPTS } = {})
  * @param {(input:{conversation:string})=>Promise<void>} [deps.bumpAttempts] wire to bumpStoppedAttempts
  * @param {(args:{sessionId:string, text:string, model?:object})=>Promise<unknown>} [deps.deliver]
  *   wire to promptDelivery.deliver — the shared defer-until-idle path.
- * @param {(adapterId:string)=>string|null} [deps.providerIDForAdapter]  adapter id -> opencode providerID
+ * @param {(adapterId:string)=>string|null|Promise<string|null>} [deps.providerIDForAdapter]  adapter id -> opencode providerID
  * @param {() => Promise<void>} [deps.forceRecheck]  forces the usage poller to tick once
  * @param {(evt:object)=>void} [deps.publish]  bus publish (usage-stopped.updated / .needs-attention)
  * @param {() => number} [deps.now]
@@ -296,7 +296,7 @@ export function createUsageResumeEngine({
     const entry = records.find((r) => r?.conversation === send.conversation);
     if (entry?.armed !== true) return;
     pendingResume.add(send.conversation);
-    const providerID = send.provider ? providerIDForAdapter(send.provider) : null;
+    const providerID = send.provider ? await providerIDForAdapter(send.provider) : null;
     const model =
       providerID && typeof send.model === "string" && send.model
         ? { providerID, modelID: send.model }

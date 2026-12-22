@@ -33,25 +33,54 @@
 # request already exists in ANY state — a closed PR is a human decision and is
 # never reopened as a new one.
 #
-# GOTCHA — `on: push` reads the workflow file from the PUSHED BRANCH, not from
-# `main`. A branch cut from a `main` that predates this file therefore does not
-# trigger it, and its push is silently ignored. That is not hypothetical: it hit
-# BET-556 within minutes of this workflow landing — the branch had been cut
-# beforehand, so its deliverable stranded exactly like BET-555's and had to be
-# carried by hand. It self-resolves as branches are cut from a `main` that
-# carries the file, but for any branch older than this workflow use the
-# `workflow_dispatch` input, which runs `main`'s copy:
+# WHY THIS IS NOT `on: push` (item #120)
+# --------------------------------------
+# `on: push` loads the workflow file and the checkout from the PUSHED BRANCH.
+# This job runs a script with `BUNDLE_PUSH_TOKEN` (an admin-owned PAT) in its
+# environment, so a push to `agent/anything` that edited the script — or the
+# workflow — would have received that token. The push now fires
+# `agent-branch-pr-signal.yml`, which holds no secret, and when it completes
+# GitHub starts THIS workflow via `workflow_run`. A `workflow_run` workflow is
+# always loaded from the default branch, and the checkout below pins the default
+# branch too, so the script that sees the token is main's, reviewed, copy.
+#
+# WHY THE JOB NAMES AN ENVIRONMENT (item #129)
+# --------------------------------------------
+# A repository secret is readable by ANY workflow file pushed to ANY branch (a
+# branch can add its own `on: push` workflow that prints it, or keep a pre-#120
+# copy of this file). An Environment secret is only given to a job that names
+# the Environment, and the Environment's deployment-branch rule refuses every
+# ref but `main`. So the job below names `bundle-push`, and the OWNER must do
+# this once in the repository settings, IN THIS ORDER:
+#
+#   1. Merge the change that adds `environment: bundle-push` below. (GitHub
+#      creates the Environment, unrestricted, the first time a job names it.)
+#   2. Settings > Environments > bundle-push > Deployment branches and tags:
+#      "Selected branches and tags", add the rule `main` only.
+#   3. Add the secret `BUNDLE_PUSH_TOKEN` to that Environment (same PAT value).
+#   4. DELETE the repository-level `BUNDLE_PUSH_TOKEN`. An Environment secret
+#      only adds a second copy; while the repo-level one exists, a branch's own
+#      workflow can still read it. Deleting it before step 1 lands would make
+#      this job fall back to GITHUB_TOKEN (PRs without CI).
+#
+# Do not add other secrets-bearing jobs for agent branches outside this
+# Environment; `scripts/agent-branch-pr-workflow.test.mjs` fails if a job reads
+# the token without naming an Environment, but it cannot see the settings.
+#
+# GOTCHA — the signal workflow is still `on: push`, so a branch cut from a `main`
+# that predates `agent-branch-pr-signal.yml` does not trigger it, and its push is
+# silently ignored (this hit BET-556 when the first version of this landed). It
+# self-resolves as branches are cut from a newer `main`; for an older branch use
+# the `workflow_dispatch` input, which runs `main`'s copy:
 #
 #   gh workflow run agent-branch-pr.yml -f branch=<branch>
-#
-# The same applies to any future branch-triggered workflow added here.
 name: Agent branch PR
 
 on:
-  push:
-    branches:
-      - "agent/**"
-      - "multica/**"
+  workflow_run:
+    # Must equal `name:` in agent-branch-pr-signal.yml.
+    workflows: ["Agent branch pushed"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       branch:
@@ -68,17 +97,29 @@ permissions:
 
 concurrency:
   # Two pushes in quick succession must not race into two pull requests.
-  group: agent-branch-pr-${{ inputs.branch || github.ref }}
+  group: agent-branch-pr-${{ inputs.branch || github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
   carry:
     name: Open a PR for a pushed agent branch
+    # A signal run that failed or was cancelled means no push worth acting on;
+    # a fork's push is never an agent branch of this repository.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    # The Environment that holds BUNDLE_PUSH_TOKEN (see the header). Its
+    # deployment branches are limited to `main` in the repository settings.
+    environment: bundle-push
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
+          # Always main's copy of the script, never the pushed branch's, even if
+          # a dispatch was started from a branch ref.
+          ref: ${{ github.event.repository.default_branch }}
           # The script compares the branch against origin/main, so it needs both
           # refs and their history — a shallow single-branch clone cannot.
           fetch-depth: 0
@@ -89,11 +130,15 @@ jobs:
           # failing outright if the PAT is ever rotated away; the PR it opens in
           # that case will lack checks, which the log makes explicit.
           GH_TOKEN: ${{ secrets.BUNDLE_PUSH_TOKEN || secrets.GITHUB_TOKEN }}
-          BRANCH: ${{ inputs.branch || github.ref_name }}
+          # Branch names are attacker-chosen text: they reach the shell only
+          # through env, never through `${{ }}` inside `run:`.
+          BRANCH: ${{ inputs.branch || github.event.workflow_run.head_branch }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          HAS_PAT: ${{ secrets.BUNDLE_PUSH_TOKEN != '' && 'true' || 'false' }}
         run: |
-          if [ -z "${{ secrets.BUNDLE_PUSH_TOKEN }}" ]; then
+          if [ "$HAS_PAT" != "true" ]; then
             echo "::warning::BUNDLE_PUSH_TOKEN is unset — a PR opened with GITHUB_TOKEN will not run CI and cannot be merged."
           fi
-          node scripts/agent-branch-pr.mjs \
-            --branch "$BRANCH" \
-            ${{ (inputs.dry_run && '--dry-run') || '' }}
+          args=(--branch "$BRANCH")
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          node scripts/agent-branch-pr.mjs "${args[@]}"

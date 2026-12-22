@@ -170,21 +170,74 @@ Spec `docs/superpowers/specs/2026-12-17-send-responsiveness.md` (step 2). manta-
   (2 ms sampling) and stops it when the stamp moves. A freeze of 2 s or more is logged as ONE `[cpu-profile] main thread frozen 5.2s …; top self time: fn file:line 41% | … ; file=<path>` line
   (top 10 by self time) and written as `cpu-<UTC>-<ms>ms.cpuprofile` (Chrome DevTools → Performance → Load profile). A freeze under 2 s, or a profile that is mostly idle (the machine
   slept), is discarded. Healthy process: one shared-memory read per 200 ms, no profiler, no disk.
-- **What starting the profiler costs, and why it is rationed.** Starting it is main-thread work: **about 0.5 s at a 470 MB heap** (Profiler.start ack 488–565 ms, Node 22, Freestyle; it grows
-  with the heap and code size). It runs inside a freeze that is already over 1.5 s, so it is at most one start per **5 minutes**, counted for every start, kept or thrown away. The cost is
-  measured (ack time minus V8's `profile.startTime`, i.e. the main thread's own time, not the wait for the interrupt) and **taken out of the freeze length** the line and the 2 s threshold use;
-  the line says `(starting the profiler cost 490ms, not counted)`. Inside a native-heavy freeze (JSON.parse, sync sqlite) V8 can also take up to ~0.9 s to serve the first command, so the
-  profile starts late into such a freeze. One limit of the data: a hot function V8 has already optimised and inlined is attributed to its caller.
-- **Where it writes, and the bounds** (`cpuProfile.mjs` `DEFAULT_LIMITS`): `MANTA_PROFILE_DIR`; else `cpu-profiles` inside `trialDir` of `~/.manta/config.json` (the existing big-disk
+- **No budget (owner decision 2026-12-20: "if we need a profile and if we need some tracing, we should be able to do it").** There is no cooldown, no start gap, no daily cap and no count
+  limit: every freeze of 2 s or more is profiled, however often. The price is paid and watched, not rationed: starting the profiler is main-thread work, **1.1–2.4 s on the prod box** (26 profiles
+  measured; about 0.5 s at a 470 MB heap in a test VM; it grows with the heap and code size), and it runs inside a freeze that is already over 1.5 s. The cost is measured (ack time minus V8's
+  `profile.startTime`, i.e. the main thread's own time, not the wait for the interrupt) and **taken out of the freeze length** the line and the 2 s threshold use; the line says `(starting the profiler
+  cost 490ms, not counted)`. When those costs add up to **more than 5% of an hour** (rolling hour), ONE `[cpu-profile] starting the profiler cost the main thread …s in the last hour` warning
+  line is logged per hour; nothing is ever refused for it. One episode at a time (a freeze is one episode). Inside a native-heavy freeze (JSON.parse, sync sqlite) V8 can also take up to ~0.9 s to
+  serve the first command, so the profile starts late into such a freeze (it samples only the tail). One limit of the data: a hot function V8 has already optimised and inlined is attributed to its caller.
+- **Where it writes, and the bounds — the disk's only** (`cpuProfile.mjs` `DEFAULT_LIMITS`): `MANTA_PROFILE_DIR`; else `cpu-profiles` inside `trialDir` of `~/.manta/config.json` (the existing big-disk
   setting, a folder for agent-trial copies; the prod box has it on the data volume); else `~/.manta/cpu-profiles`, which on the prod box is the 95%-full root disk. To pin it, set
   `Environment=MANTA_PROFILE_DIR=/mnt/HC_Volume_105783934/manta-cpu-profiles` in a service drop-in. **With under 5 GiB free there (or a directory that cannot be used) only the file is skipped**:
-  the profiler still samples and the `[cpu-profile]` line is logged, ending `file=not written (no room: free …)`. At most one kept profile per 30 min (a logged one counts) and 12 per 24 h
-  (counted from the files, so a restart loop cannot reset it; when the cap refuses a freeze ONE `[cpu-profile] a freeze was not profiled: the daily cap is reached` line says so); each file at most 8 MiB (over it: not written, the line still is); newest 12 kept. Typical file ≈ 0.5–2 MB; worst case 96 MB.
+  the profiler still samples and the `[cpu-profile]` line is logged, ending `file=not written (no room: free …)`. Each file at most 64 MiB (over it: not written, the line still is); after every write
+  the oldest files are deleted until the directory's profiles total at most **512 MiB** (the file just written always stays; the count no longer matters). Typical file ≈ 12–56 KB at 2 ms sampling.
   Directory 0700, files 0600. A profile holds function names, script paths and timings, no memory contents.
+- **On-demand capture** (`cpuProfileRoute.mjs`; box-token auth like every `/api` route; no UI, no opencode tool): `curl -sX POST -H "Authorization: Bearer $(jq -r .box_token ~/.manta/auth.json)"
+  -d '{"seconds":60}' http://127.0.0.1:8787/api/diagnostics/cpu-profile` waits `seconds` (1–300) and answers `{file, bytes, line}` (`intervalUs` 250–10000, default 1000: the 250–1000 µs captures are the
+  "short trace" of who ran, when and for how long). The watchdog worker owns the only inspector session, so the capture is taken there: it answers **409 `busy`** (with what is running) while a freeze
+  is being profiled or another capture is running, and a freeze that begins during a capture is NOT profiled twice, it is noted in the capture's line (`; 1 freeze during the capture (3.2s)`). The
+  capture's line is also in the journal. Starting and stopping the profiler cost the main thread time as above (the stop serialises the profile on the main thread; a 300 s capture at 250 µs is large,
+  and over 64 MiB it is not written, the line says so). `GET /api/diagnostics/cpu-profiles` → `{dir, files: [{name, size, mtime}]}`, newest first. Errors are 4xx/500 with the reason in `error`
+  (class 2). Run long captures from `127.0.0.1` on the box or over the tailnet: Cloudflare cuts a proxied request at about 125 s (unverified, one source), and a 524 does not mean the capture failed, it may still finish, so check `GET …/cpu-profiles` for the file. If the profiler's worker has stopped, a capture fails at once with 500 "the CPU profiler worker stopped"; every capture also has a deadline of its length + 60 s. `trace_events` is not used: it writes into the process's working directory (the root disk) and needs a start-up flag.
 - `MANTA_BLOCK_PROFILER=off` in the service environment starts neither the worker nor the heartbeat (an operator switch; there is no UI control).
 - Tests: `latencyStats.test.mjs`, `rpc.latency.test.mjs`, `startPoller.test.mjs`, `cpuProfile.test.mjs`, `blockWatchdog.test.mjs` (the decisions under a fake clock: start after 1.5 s,
-  5-minute gap, freeze length without the start cost, no room), `blockProfiler.test.mjs` (a real child freezes its own thread; the profile must name the function that did it),
+  three freezes in 30 s all profiled, freeze length without the start cost, no room, the 5% warning, capture / busy / freeze inside a capture), `cpuProfileRoute.test.mjs`, `blockProfiler.test.mjs` (a real child freezes its own thread; the profile must name the function that did it),
   `observability.wiring.test.mjs`.
+
+### Starting child processes: the spawn counter and the spawn helper (2026-12-20, brief B2)
+
+Why: 56% of sampled freeze time was inside `spawn`. On Linux Node 22 (libuv 1.51) starts a child with `fork()`, which copies the page tables on the calling thread, so the cost grows
+with the process: measured on Freestyle (Node 22.22.2, uv 1.51.0, 1.55 GiB resident) **`spawn("git", ["--version"])` blocks the caller 60 ms p50 / 75 ms p95 direct, 0.21 ms p50 / 0.58 ms p95
+through the helper** (`node scripts/bench-spawn-helper.mjs 1.5 40`, run it on a VM, not the dev box). 94% of the sampled spawn time came through the knowledge git runner (project identity).
+
+- **One seam, first import of `index.mjs`**: `src/server/spawnSeam.mjs` patches `child_process.spawn` / `execFile` (and counts `exec`) and calls `module.syncBuiltinESMExports()`, so every caller
+  (20 modules, simple-git) is covered without edits. It must stay the first import: modules bind `promisify(execFile)` when they load.
+- **Spawn counter** (`spawnCounter.mjs`): times the SYNCHRONOUS part of each start (what the event loop waits for) and prints once a minute
+  `[latency] spawn 60s | server/status.mjs:120 tmux n= p50= p95= max= sum= | …` (top 12 callers by total cost, one decimal). The caller is the first `src/` frame of the stack that is not a shared runner
+  (`tmux.mjs`, `gitExec.mjs`: they run commands for other modules) plus the program (never an argument); simple-git spawns from `node_modules`, so the knowledge git runner labels its calls (`knowledge/gitRunner.mjs git rev-parse`, `withSpawnSource`). Read it to see which
+  caller still spawns too often; with the helper active the per-call numbers should be < 2 ms.
+- **Spawn helper** (`spawnHelper.mjs`, one module; the same file run as `--helper` is the helper process, builtins only): forked at boot while the server is small (~50 MB), starts children on the
+  server's behalf. A private directory `<tmpdir>/manta-spawn-<serverpid>-XXXXXX` (0700) holds one Unix socket; each child gets its own connection (spawn request, stdin/stdout/stderr, kill, exit).
+  The pipe on the helper's stdin closing (the server died, however) makes it stop listening and **let its children finish** (output discarded, stdin closed; `KillMode=process` exists so a restart does not cut a
+  `git add` in half and leave `.git/index.lock`): a child still running after its own `timeout` (10 min ceiling when it has none) gets SIGTERM, 5 s later SIGKILL; the helper exits with its last child. Only on Linux with libuv < 1.53 (`needsHelper()`); libuv ≥ 1.53 spawns with
+  `posix_spawn` and the seam is then counter-only. `MANTA_SPAWN_HELPER=off` in the service environment disables it (operator switch, no UI).
+  - **Goes direct (unchanged)**: helper not ready or down, `shell`, `uid`/`gid`, `signal`, `argv0`, `stdio` other than pipe/ignore on the three standard streams, and a daemon (`detached` with nothing piped:
+    the self-update script and opencode itself must outlive the server). `exec` always goes direct (it passes `shell`).
+  - **Helper dies**: what it had started gets SIGTERM from the server (the caller sees exit signal SIGTERM); a call whose connection was refused is started directly, a call whose request may have reached
+    it fails with an `ESPAWNHELPER` error event (a second start could run it twice); calls go direct meanwhile, and the helper restarts after 1 s, 2 s, 4 s … (max 60 s; the delay restarts after a stable minute). Every change is a `[spawn-helper]` line in the journal.
+  - **Helper hangs** (frozen, not dead): no confirmation of a start within 2 s → declared down, SIGKILLed, restarted (`[spawn-helper] did not confirm a start …`); a kill or timeout the helper does not answer within 2 s
+    ends the call with that signal and the server signals the child itself.
+  - **Known differences**: `child.pid` is set at the `spawn` event, not synchronously (nothing in `src/` reads it earlier); stdout/stderr have flow control (the helper stops reading a child while the connection is backed up, the client stops reading the socket while a 128 KB stream buffer is full).
+  - Stale socket directories of dead servers are swept at the next boot; the directory is removed on `process.exit`.
+- **Fewer git runs**: the project identity resolver asks `git remote -v` once instead of `git remote` and then `git remote get-url <name>` (3 runs per folder instead of 4; same answer, insteadOf applied).
+  Its cache already serves an expired answer for an hour while one lookup renews it (`staleMs`).
+- Tests: `spawnCounter.test.mjs`, `spawnHelper.test.mjs` (real helper process, real children; run them on a Node 22 Linux: Node 26 has no need of the helper), `latencyStats.test.mjs`,
+  `knowledge/identity.test.mjs`.
+
+### Plugin loads and opencode's growth (B3)
+
+OpenCode boots a "location" per folder a request names and loads all three Manta plugins into it as a **fresh module copy** (~870 boots a day); the process grew ~5 MB per boot.
+Two things came out of it (`docs/reviews/2026-12-20-fix-design-backend-speed.md` §3, B3):
+
+- **Probe:** every plugin setup appends one JSON line to `~/.manta/plugin-loads.jsonl` (0600; rotated at 4 MB to `.jsonl.1`): `t, pid, plugin, loadSeq` (that plugin's setups in this process),
+  `moduleGen` (setups in this module copy: `1` on every line = every boot got a fresh copy), `directory`, `exitListeners`, `liveReaders` (event readers alive in the process), `rss`, `heapUsed`, and `heap`
+  (`bun:jsc` `heapStats`: `objectCount, heapSize, ModuleRecord, GlobalObject, FunctionExecutable`). The walk stops the whole process (1.2 s at a 1.3 GB heap, 4.6 s at 4.8 GB), so it runs at most hourly and only while `heapUsed` is under 1 GB; `MANTA_PLUGIN_PROBE_HEAP=1` allows it on a bigger heap. The code is `manta/lib/loadProbe.ts`; the other two plugins
+  import it from `../manta/lib/loadProbe.ts` (dynamic, so a missing file costs only the probe). Read: slope of `rss` against `loadSeq`, `exitListeners` over time, `heap` counts over time.
+- **Load-safe plugins:** a plugin keeps NOTHING process-wide in a module variable (the copy is new per boot, so it is a new one per boot, and anything registered process-wide from a copy pins that copy and its setup's
+  context). State a plugin needs process-wide lives once on `globalThis[Symbol.for("manta.<plugin>")]`: `manta-claude-max` has ONE fingerprint recorder and ONE `exit` listener per process
+  (`processFingerprinter`); the `manta` plugin keeps one WEAK entry per folder (`takeOverEventStream`, `manta.event-streams`) and a new setup for a folder releases the previous event reader of that folder. The reader is a plain `await iterator.next()` loop (a `Promise.race` against a long-lived promise leaks per event, per reader, and every reader takes every event).
+  A new plugin-level `process.on`, module-level registry or timer needs the same treatment. Tests: `plugin-load-probe.test.mjs`, `plugin-load-safe.test.mjs`.
 
 ### Verifying a deploy actually landed
 
@@ -198,7 +251,7 @@ curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/downloads/Manta-lat
 curl -s https://mantaui.com/releases/manta-latest.txt   # version= + file_/sha256_ per arch
 curl -s -o /dev/null -w "%{http_code}\n" https://mantaui.com/releases/manta-<version>-linux-x64.tar.gz
 curl -fsS https://gateway.mantaui.com/healthz    # gateway → {"ok":true}
-node /tmp/opencode/asc.mjs   # (on the box) — ASC build state for iOS (VALID = really uploaded)
+node scripts/release/asc.mjs   # (on the box) — ASC build state for iOS (VALID = really uploaded)
 ```
 For byte-parity, `sha256sum` the live file vs the repo copy (the web workflow
 already does this and fails red on drift).

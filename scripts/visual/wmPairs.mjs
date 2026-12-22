@@ -160,6 +160,17 @@ export async function runSpecPairs({ prefix, mockup, specs, report, browserCheck
   if (report.failures.length) throw new Error(`${report.failures.length} browser check(s) failed: ${report.failures.join("; ")}`);
 }
 
+/** The sidebar's Routines row, pressed (behind the ≡ drawer at 390 px): the Routines list is open. */
+export async function openRoutinesList(page) {
+  const menu = page.locator('.wm-top [aria-label="Menu"]');
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.locator("dialog.wm-drawer[open] nav.wm-side button", { hasText: /^Routines/ }).click();
+  } else {
+    await page.locator("nav.wm-side button", { hasText: /^Routines/ }).click();
+  }
+}
+
 /** The entry point of a script: a failure is printed and exits 1. */
 export function main(prefix, fn) {
   fn().catch((e) => {
@@ -187,4 +198,14 @@ export async function narrowChecks(browser, baseURL, scheme, check, opens, after
     if (after) await after(page, name);
     await ctx.close();
   }
+}
+
+/** The project's page, then its Conversation tab, so the conversation knows its project (`#n` links, status lines and the artifact card are live). `ready`: what to wait for in the conversation once it is up. */
+export async function openProjectChat(page, slug, ready = ['[data-testid="wm-steps"]']) {
+  await page.waitForSelector('[data-testid="wm-rail-project"]', { state: "visible", timeout: 30_000 });
+  await page.locator(`[data-testid="wm-rail-project"][data-slug="${slug}"]`).click();
+  await page.waitForSelector('[data-screen="wm-project"]', { state: "visible" });
+  await page.locator('[data-testid="wm-project-bar"] nav button', { hasText: "Conversation" }).click();
+  for (const sel of ready) await page.waitForSelector(sel, { state: "visible", timeout: 30_000 });
+  await page.mouse.move(0, 0);
 }

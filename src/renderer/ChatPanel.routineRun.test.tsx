@@ -71,11 +71,9 @@ describe("ChatPanel — routine run", () => {
     expect(text).toMatch(/Sends this report to the .+ chat/);
   });
 
-  it("offers no controls for a tmux window, the toolbar or the artifacts panel", async () => {
+  it("offers no controls for a tmux window or the toolbar", async () => {
     await open();
     expect(h!.container.querySelector('[aria-label="Session actions"]')).toBeNull();
-    expect(h!.container.querySelector('[aria-label="Show artifacts"]')).toBeNull();
-    expect(h!.container.querySelector('[aria-label="Hide artifacts"]')).toBeNull();
   });
 
   it("AC-7: no Follow up and no Keep in sidebar; the crumbs and the status line call the binding", async () => {

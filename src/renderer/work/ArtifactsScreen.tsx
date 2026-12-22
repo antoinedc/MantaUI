@@ -127,54 +127,55 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
           <b>Artifacts</b>
         </div>
       )}
-      <div className="wm-page">
-        <h1>Artifacts</h1>
-        {project && <p className="wm-lede">Everything the agents made for you in {project.name}: links, text to paste, files and reports. Each one links back to its task and to the message that asked for it.</p>}
-        {failed ? (
-          <div className="wm-card wm-sec">
-            <ReadState loading={false} error={read.error ?? "This box doesn’t answer that yet."} subject="artifacts" onRetry={() => void read.reload()} />
-          </div>
-        ) : shown == null ? (
-          <ReadState loading={read.loading} error={null} subject="artifacts" onRetry={() => void read.reload()} />
-        ) : (
-          !empty && (
-            <>
-              <div className="wm-fgroups" data-testid="wm-artifact-filters">
-                {!project && <FilterRow label="Project" chips={projectChips(shown.counts.byProject, projects, nameOf)} onPick={(v) => setProjects(v === "*" ? [] : toggled(projects, v))} />}
-                <FilterRow label="Type" chips={kindChips(shown.counts.byKind, kinds)} onPick={(v) => setKinds(v === "*" ? [] : toggled(kinds, v as ArtifactKind))}>
-                  {!project && userFiltered && (
-                    <button type="button" className="wm-btn wm-btn-ghost wm-fclear" onClick={clear}>
-                      Clear filters
-                    </button>
+      <div className="wm-scroll">
+        <div className="wm-page">
+          <h1>Artifacts</h1>
+          {project && <p className="wm-lede">Everything the agents made for you in {project.name}: links, text to paste, files and reports. Each one links back to its task and to the message that asked for it.</p>}
+          {failed ? (
+            <div className="wm-card wm-sec">
+              <ReadState loading={false} error={read.error ?? "This box doesn’t answer that yet."} subject="artifacts" onRetry={() => void read.reload()} />
+            </div>
+          ) : shown == null ? (
+            <ReadState loading={read.loading} error={null} subject="artifacts" onRetry={() => void read.reload()} />
+          ) : (
+            !empty && (
+              <>
+                <div className="wm-fgroups" data-testid="wm-artifact-filters">
+                  {!project && <FilterRow label="Project" chips={projectChips(shown.counts.byProject, projects, nameOf)} onPick={(v) => setProjects(v === "*" ? [] : toggled(projects, v))} />}
+                  <FilterRow label="Type" chips={kindChips(shown.counts.byKind, kinds)} onPick={(v) => setKinds(v === "*" ? [] : toggled(kinds, v as ArtifactKind))}>
+                    {!project && userFiltered && (
+                      <button type="button" className="wm-btn wm-btn-ghost wm-fclear" onClick={clear}>
+                        Clear filters
+                      </button>
+                    )}
+                  </FilterRow>
+                </div>
+                <div aria-busy={read.loading || moreBusy || undefined} data-testid="wm-artifact-list">
+                  {rows.length === 0 ? (
+                    <div className="wm-card">
+                      <p className="wm-fnone">{project ? "Nothing of this kind yet." : "No artifacts match these filters."}</p>
+                    </div>
+                  ) : project ? (
+                    <div className="wm-card">{rows.map(row)}</div>
+                  ) : (
+                    dayCards(rows, nowMs()).map((d) => (
+                      <section key={d.label} className="wm-card wm-dayc" aria-label={d.label} data-testid="wm-artifact-day">
+                        <h2 className="wm-dayh">{d.label}</h2>
+                        {d.rows.map(row)}
+                      </section>
+                    ))
                   )}
-                </FilterRow>
-              </div>
-              <div aria-busy={read.loading || moreBusy || undefined} data-testid="wm-artifact-list">
-                {rows.length === 0 ? (
-                  <div className="wm-card">
-                    <p className="wm-fnone">{project ? "Nothing of this kind yet." : "No artifacts match these filters."}</p>
-                  </div>
-                ) : project ? (
-                  <div className="wm-card">{rows.map(row)}</div>
-                ) : (
-                  dayCards(rows, nowMs()).map((d) => (
-                    <section key={d.label} className="wm-card wm-dayc" aria-label={d.label} data-testid="wm-artifact-day">
-                      <h2 className="wm-dayh">{d.label}</h2>
-                      {d.rows.map(row)}
-                    </section>
-                  ))
+                </div>
+                {cursor != null && <div ref={sentinel} className="wm-sentinel" aria-hidden="true" data-testid="wm-artifact-more" />}
+                {read.refreshError && (
+                  <p className="wm-err wm-fnote" role="alert">
+                    {read.refreshError}
+                  </p>
                 )}
-              </div>
-              {cursor != null && <div ref={sentinel} className="wm-sentinel" aria-hidden="true" data-testid="wm-artifact-more" />}
-              {read.refreshError && (
-                <p className="wm-err wm-fnote" role="alert">
-                  {read.refreshError}
-                </p>
-              )}
-              {project && rows.length > 0 && <p className="wm-fnote">Images, plans and links pasted in the conversation stay in the conversation’s Artifacts panel, as today.</p>}
-            </>
-          )
-        )}
+              </>
+            )
+          )}
+        </div>
       </div>
     </div>
   );

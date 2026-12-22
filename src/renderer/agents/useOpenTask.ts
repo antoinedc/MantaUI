@@ -64,10 +64,15 @@ export function useOpenTask(): { open: (jobId: string) => Promise<void>; openRow
   return { open, openRow, canOpen, busyId, error };
 }
 
-/** An agent's direct chat window: the box made (or found) it; re-list the tree (it may be new), select it, or throw why not. */
-export async function openChatWindow(tmuxSession: string, windowIndex: number): Promise<void> {
+/**
+ * An agent's direct chat window: the box made (or found) it; re-list the tree (it may be new), select it, or throw why not. `isCurrent` lets a caller whose request was overtaken (the person went
+ * elsewhere while the box was answering) stop it just before the window would be selected: then nothing is selected and the answer is false.
+ */
+export async function openChatWindow(tmuxSession: string, windowIndex: number, isCurrent: () => boolean = () => true): Promise<boolean> {
   await useStore.getState().refresh();
   const found = useStore.getState().projects.some((p) => p.tmuxSession === tmuxSession && p.windows.some((w) => w.index === windowIndex));
   if (!found) throw new Error("its chat window did not appear — try again");
+  if (!isCurrent()) return false;
   await useStore.getState().activateWindow(tmuxSession, windowIndex);
+  return true;
 }

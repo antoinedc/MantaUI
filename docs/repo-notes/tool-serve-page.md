@@ -69,3 +69,7 @@ generates on the box. Follows the same "MantaUI tools" pattern as the scheduler
   cleanup-sweep expiry, `pageResponseHeaders` CSP invariant). Pure logic
   only — no live HTTP.
 
+
+## Pages inside Manta: `deliver` kind `page` (HTML artifacts, step 1)
+
+`serve_page` and `/pages/<sub>` are unchanged (public, 24 h default, today's CSP). Mockups, charts and research write-ups an agent makes for the person now go through `deliver` (`kind: "page"` for HTML, `report` for text), which opens them inside Manta; the `serve_page` description says it is only for when the person asks for a public link. The app's **Share link** on a page is the one new writer of `/pages/<sub>`: the box copies the shown version's own file there through `registerPage` with a 7-day expiry (`src/server/work/pageShare.mjs`). Where pages are stored, served and shown: `src/renderer/work/README.md` § "Pages in Manta". `docs/opencode-tools/GUIDANCE.md` was not edited (the tool descriptions carry the rule; editing it needs the `GUIDANCE.history` regeneration).

@@ -7,13 +7,17 @@
 /* The work-modes Settings restyle and its neighbours (modals, gates): every selector starts with :root. */
 @import "./work/settingsWm.css";
 @import "./work/wmShell.css";
+@import "./work/wmChrome.css";
 @import "./work/wmProject.css";
 @import "./work/wmTeam.css";
 @import "./work/wmToasts.css";
 @import "./work/wmContextMenu.css";
 @import "./work/wmArtifacts.css";
+@import "./work/wmPage.css";
 @import "./work/wmSessions.css";
 @import "./work/wmSchedules.css";
+@import "./work/wmRoutineReport.css";
+@import "./work/wmRoutineSettings.css";
 @import "./work/workConversation.css";
 
 @tailwind base;
@@ -327,18 +331,6 @@ html, body, #root {
 @media (prefers-reduced-motion: reduce) {
   .manta-loader-ring-out,
   .manta-loader-ring-in { animation: none; }
-}
-
-/* Artifacts tab switch (links/images/files). The SELECTED highlight is a
-   sliding pill; switching sections glides it across the three equal-width
-   tabs via a transform transition. Short + calm, the same ease family as the
-   transcript, so a tab flip reads as the highlight gliding, not the content
-   swapping. */
-.manta-artifacts-tab-indicator {
-  transition: transform var(--motion-slow) var(--ease-out);
-}
-@media (prefers-reduced-motion: reduce) {
-  .manta-artifacts-tab-indicator { transition: none; }
 }
 
 /* Sidebar rail hover highlight (the gliding pill). ONE element per rail,

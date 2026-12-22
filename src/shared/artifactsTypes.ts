@@ -1,6 +1,5 @@
-// Wire shape of the box's `artifacts:list` channel (src/server/artifacts.mjs).
-// The box derives everything (links, files, images, hosted pages, outbox files,
-// plans, expiry state, counts); clients only render it.
+// Wire shape of one item of the box's `artifacts:list` channel (src/server/artifacts.mjs; the iOS app
+// decodes the same rows). The desktop uses it for the preview overlay and the inline media.
 
 export type ArtifactKind = "link" | "image" | "file" | "plan";
 export type ArtifactOrigin = "user" | "agent";
@@ -40,24 +39,4 @@ export type ArtifactItem = {
   isHosted: boolean; // true only for serve_page rows
   expiry: ArtifactExpiry | null;
   plan: ArtifactPlanInfo | null; // kind "plan" only
-};
-
-export type ArtifactCounts = { link: number; image: number; file: number; plan: number };
-
-// Which sources could not be read ("pages" | "outbox" | "directory") or were
-// hidden ("public-address": hosted pages omitted — the box has no public URL).
-export type ArtifactDegraded = "pages" | "outbox" | "directory" | "public-address";
-
-export type ArtifactsListResult = {
-  sessionId: string;
-  generatedAt: number; // box clock, ms
-  items: ArtifactItem[];
-  counts: ArtifactCounts;
-  degraded: ArtifactDegraded[];
-  /**
-   * The registry slug of the project this conversation belongs to, null when it belongs to none (Manta's own conversation, a chat opened by hand). Absent on an older box.
-   * The box records a conversation's sent files and hosted pages as the project's artifacts only when it has a project (work/artifactRecorder.mjs), so the panel lists them
-   * itself only when this is null.
-   */
-  project?: string | null;
 };

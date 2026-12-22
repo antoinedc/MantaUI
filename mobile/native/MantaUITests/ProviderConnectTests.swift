@@ -157,7 +157,8 @@ final class ProviderConnectTests: XCTestCase {
     }
 
     func testFocusAcceptsEveryAliasAndMovesTheSectionFirst() {
-        for alias in ["kimi", "kimi-for-coding"] {
+        // Kimi is ONE row: the alias, the row id and either region's own id all focus it.
+        for alias in ["kimi", "kimi-for-coding", "kimi-code-plan-global", "kimi-code-plan-cn"] {
             let plan = AccountsSectionPlan.build(statuses: statuses, seatProviders: [], endpoints: [], focus: alias)
             XCTAssertEqual(plan.subscriptions.first?.canonicalId, "kimi-for-coding", alias)
         }
@@ -175,6 +176,8 @@ final class ProviderConnectTests: XCTestCase {
         XCTAssertNil(AccountsSectionPlan.normalizeFocus("  "))
         XCTAssertEqual(AccountsSectionPlan.normalizeFocus("claude"), "anthropic")
         XCTAssertEqual(AccountsSectionPlan.normalizeFocus("kimi"), "kimi-for-coding")
+        XCTAssertEqual(AccountsSectionPlan.normalizeFocus("kimi-code-plan-global"), "kimi-for-coding")
+        XCTAssertEqual(AccountsSectionPlan.normalizeFocus("kimi-code-plan-cn"), "kimi-for-coding")
         XCTAssertEqual(AccountsSectionPlan.normalizeFocus("something"), "something")
     }
 

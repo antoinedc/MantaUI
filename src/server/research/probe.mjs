@@ -1,33 +1,38 @@
 // probe.mjs — the weekly source-health probe's logic (docs/specs/research-upgrade.md, PR 8): one generic query per built-in research source
 // (and the two fragile reads: an X post, a YouTube transcript) through the REAL transport, and a per-source verdict a person or a routine can act on.
-// The research sources are unofficial routes that can break without a release (Exa's free tier, fxtwitter, YouTube's InnerTube, Polymarket's and
+// The research sources are unofficial routes that can break without a release (Brave's credit, fxtwitter, YouTube's InnerTube, Polymarket's and
 // Bluesky's public APIs); this is how that shows up before an agent trips on it. The runner and the verdicts are pure: the engine and the clock are
 // injected, so the tests drive fakes. `createProbeEngine` builds the engine the CLI (scripts/research/probe-sources.mjs) runs: the REAL engine with
 // its own outside-query check on every request (the probe is not a way around it), nothing stored beyond a throwaway folder.
 //
-// Verdicts: `ok` (answered with results), `expected` (the status the check says to expect, e.g. Reddit's read is blocked by design),
+// Verdicts: `ok` (answered with results), `expected` (the status the check says to expect, e.g. Reddit's read is blocked by design, or a search that needs
+// the box's Brave key says `not-configured` while none is saved),
 // `degraded` (partial: an answer with a known gap), `empty` (answered but found nothing for a generic query: suspicious), `broken` (blocked,
 // rate-limited, not-configured, timeout, failed or refused). Anything but ok / expected needs attention.
 
 import { createResearchEngine } from "../research.mjs";
 import { loadSecretsStrict as loadBoxSecrets } from "../secrets.mjs";
 import { TRANSCRIPT_ROUTE } from "./sources/youtube.mjs";
+import { BRAVE_KEY } from "./reach.mjs";
 
 export const CHECK_TIMEOUT_MS = 60_000;
 
 /**
  * The engine the probe drives. No `outside` override: the engine builds its own outside-query check and runs it on every request, redirect hops and
- * provider-derived follow-ups included. Reads shared credentials from the box store only for the opt-in hosted checks. `hop` is injectable for tests.
+ * provider-derived follow-ups included. Reads the box's Brave key (Reddit and X search need it); the other shared credentials only for the opt-in
+ * hosted checks. `hop` is injectable for tests.
  */
 export function createProbeEngine({ root, hop, hosted = false, loadSecrets = loadBoxSecrets, log = { warn: (m) => console.error(m), info: () => {} } }) {
   return createResearchEngine({
     bind: async (b) => ({ childSessionID: b.sessionID || "probe" }),
     root,
     ...(hop ? { hop } : {}),
-    loadSecretsStrict: hosted ? async () => (await loadSecrets()).filter((s) => s.key !== "GITHUB_TOKEN") : async () => [],
+    loadSecretsStrict: async () => (await loadSecrets()).filter((s) => s.key === BRAVE_KEY || (hosted && s.key !== "GITHUB_TOKEN")),
     log,
   });
 }
+
+const NEEDS_BRAVE = "needs a Brave Search key saved as BRAVE_SEARCH_API_KEY in Settings → Secrets; none is saved on this box";
 
 /** The generic, public queries — nothing project-specific ever goes in this list (it goes out to the sources). */
 export const CHECKS = Object.freeze([
@@ -37,9 +42,9 @@ export const CHECKS = Object.freeze([
   { id: "github", kind: "search", source: "github", query: "static site generator" },
   { id: "packages", kind: "search", source: "packages", query: "react" },
   { id: "stackoverflow", kind: "search", source: "stackoverflow", query: "python list comprehension" },
-  { id: "reddit", kind: "search", source: "reddit", query: "best programming language to learn" },
+  { id: "reddit", kind: "search", source: "reddit", query: "best programming language to learn", alsoExpected: ["not-configured"], why: NEEDS_BRAVE },
   { id: "reddit (read a post)", kind: "fetch", url: "https://www.reddit.com/r/programming/comments/1abcdef/example_post/", expect: "blocked", why: "Reddit is never read directly; this makes no request" },
-  { id: "x", kind: "search", source: "x", query: "open source software" },
+  { id: "x", kind: "search", source: "x", query: "open source software", alsoExpected: ["not-configured"], why: NEEDS_BRAVE },
   { id: "x (read a post)", kind: "fetch", url: "https://x.com/elonmusk/status/1585841080431321088" },
   { id: "polymarket", kind: "search", source: "polymarket", query: "election" },
   { id: "youtube", kind: "search", source: "youtube", query: "python tutorial" },
@@ -64,6 +69,7 @@ const sentence = (text) => String(text ?? "").replace(/\s+/g, " ").trim().slice(
 export function judge(check, answer) {
   const status = answer?.status ?? (answer?.ok === true ? "ok" : "failed");
   const expected = check.expect ?? "ok";
+  const alsoExpected = check.alsoExpected ?? []; // statuses that are as good as `expected` (a source that needs a key says `not-configured` without one)
   if (answer?.ok === true) {
     if (check.route && answer.route !== check.route) return { status, verdict: "degraded", detail: `Expected ${check.route}, got ${answer.route ?? "unknown route"}. ${sentence(answer.note)}` };
     const count = Array.isArray(answer.results) ? answer.results.length : null;
@@ -74,7 +80,8 @@ export function judge(check, answer) {
     return { status, verdict: status === expected ? "expected" : "empty", detail: status === expected ? detail : `answered but found nothing: ${detail}` };
   }
   const detail = sentence(answer?.error);
-  return { status, verdict: status === expected ? "expected" : "broken", detail: status === expected && check.why ? `${check.why} (${detail})` : detail };
+  const isExpected = status === expected || alsoExpected.includes(status);
+  return { status, verdict: isExpected ? "expected" : "broken", detail: isExpected && check.why ? `${check.why} (${detail})` : detail };
 }
 
 /**

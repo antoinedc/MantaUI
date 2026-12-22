@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listPermissions, listQuestions, listQuestionForms, _setOcTransport, _resetSessionDirectoryCache, _resetGoneLocations } from "./opencode.mjs";
+import { listPermissions, listQuestions, listQuestionForms, _setOcTransport, _resetSessionDirectoryCache, _resetGoneLocations, moveSession } from "./opencode.mjs";
 import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
@@ -67,6 +67,33 @@ test("when the folder exists again (a resumed job's worktree) the session is rea
   rmSync(join(dir, ".."), { recursive: true, force: true });
 });
 
+test("a session moved to a new folder is read for real again, though its old folder is still gone", async () => {
+  const dir = gone();
+  const calls = await withV2(
+    { "GET /api/session/ses_moved/permission": () => notFound(dir)(), "POST /api/session/ses_moved/move": null },
+    async () => {
+      assert.deepEqual(await listPermissions("ses_moved"), []);
+      assert.deepEqual(await listPermissions("ses_moved"), []); // answered from memory: the old folder is gone
+      await moveSession("ses_moved", tmpdir());
+      await listPermissions("ses_moved"); // a real read: the session lives somewhere else now
+    },
+  );
+  assert.equal(only(calls, "GET", "/api/session/ses_moved/permission").length, 2, "1 (gone) + 1 (after the move)");
+});
+
+test("a refused move changes nothing: the session is still remembered as gone", async () => {
+  const dir = gone();
+  const calls = await withV2(
+    { "GET /api/session/ses_nomove/permission": () => notFound(dir)(), "POST /api/session/ses_nomove/move": () => new Response("refused", { status: 400 }) },
+    async () => {
+      await listPermissions("ses_nomove");
+      await assert.rejects(moveSession("ses_nomove", tmpdir()), (e) => e.status === 400);
+      await listPermissions("ses_nomove");
+    },
+  );
+  assert.equal(only(calls, "GET", "/api/session/ses_nomove/permission").length, 1);
+});
+
 test("other failures are not remembered: a 404 that is not LocationNotFound, a 500, a different session", async () => {
   const dir = gone();
   const calls = await withV2(
@@ -89,4 +116,38 @@ test("other failures are not remembered: a 404 that is not LocationNotFound, a 5
   assert.equal(only(calls, "GET", "/api/session/ses_500/permission").length, 3);
   assert.equal(only(calls, "GET", "/api/session/ses_ok/permission").length, 3, "a healthy session is read every time");
   assert.equal(only(calls, "GET", "/api/session/ses_gone/permission").length, 1);
+});
+
+// What the pending-asks index reads: "this session no longer exists" (a 404 on its own list, or its folder gone) is told apart, by the HTTP status, from "unknown" (5xx, network)
+test("a strict read of one session's list says `sessionGone` for a 404 (session not found, or a gone folder, also from memory) and not for a 5xx, a network error or a box-wide read", async () => {
+  const dir = gone();
+  const sessionGone = async (read) => {
+    try {
+      await read();
+    } catch (e) {
+      return e.sessionGone === true;
+    }
+    assert.fail("the strict read should have rejected");
+  };
+  await withV2(
+    {
+      "GET /api/session/ses_nf/permission": () => json({ _tag: "SessionNotFoundError", sessionID: "ses_nf" }, 404),
+      "GET /api/session/ses_nf/form": () => new Response("whatever, only the status is read", { status: 404 }),
+      "GET /api/session/ses_gone/permission": notFound(dir),
+      "GET /api/session/ses_500/permission": () => new Response("boom", { status: 500 }),
+      "GET /api/session/ses_net/permission": () => {
+        throw new TypeError("fetch failed");
+      },
+      "GET /api/permission": () => json({ _tag: "SessionNotFoundError" }, 404),
+    },
+    async () => {
+      assert.equal(await sessionGone(() => listPermissions("ses_nf", { strict: true })), true, "404 session not found");
+      assert.equal(await sessionGone(() => listQuestions("ses_nf", { strict: true })), true, "the status decides, not the text");
+      assert.equal(await sessionGone(() => listPermissions("ses_gone", { strict: true })), true, "gone folder, first read");
+      assert.equal(await sessionGone(() => listPermissions("ses_gone", { strict: true })), true, "gone folder, answered from memory");
+      assert.equal(await sessionGone(() => listPermissions("ses_500", { strict: true })), false, "5xx");
+      assert.equal(await sessionGone(() => listPermissions("ses_net", { strict: true })), false, "network error");
+      assert.equal(await sessionGone(() => listPermissions(undefined, { strict: true })), false, "a box-wide read has no session to be gone");
+    },
+  );
 });

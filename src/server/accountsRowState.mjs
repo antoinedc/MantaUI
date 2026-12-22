@@ -8,7 +8,8 @@
 // "No usage data" — a reading is real or absent, never a zero.
 
 import { providerStateLabel } from "../shared/providerHealthLabel.mjs";
-import { formatEndpointStateLine, worstEndpoint } from "./accountsCopy.mjs";
+import { formatEndpointStateLine, planHoldText, worstEndpoint } from "./accountsCopy.mjs";
+import { formatWait } from "../shared/formatDuration.mjs";
 
 export const LOW_BALANCE_DOLLARS = 5;
 
@@ -49,19 +50,22 @@ function normalizeHealth(entry) {
   const unauthorized = entry?.state === "unauthorized" && entry.source === "usage";
   const st = unauthorized || entry?.state === "out-of-credit" || entry?.state === "rate-limited" || entry?.state === "failing" ? entry.state : undefined;
   if (!st) return { health: "unknown" };
-  return {
-    health: st,
-    retryInMinutes: st === "rate-limited" && typeof entry.retryInMs === "number" ? Math.max(1, Math.ceil(entry.retryInMs / 60000)) : undefined,
-    healthMessage: unauthorized && typeof entry.message === "string" ? entry.message : undefined,
-  };
+  if (st === "unauthorized") return { health: st, healthMessage: typeof entry.message === "string" ? entry.message : undefined };
+  if (st !== "rate-limited") return { health: st };
+  const retryInMs = typeof entry.retryInMs === "number" ? entry.retryInMs : undefined;
+  // `hold`: the plan is used up until a stated reset (#98), not a short rate limit.
+  const hold = entry.hold && typeof entry.hold === "object" ? { window: typeof entry.hold.window === "string" ? entry.hold.window : null } : undefined;
+  return { health: st, retryInMs, hold };
 }
 
-/** `{text, tone}` for one row model `{health, retryInMinutes, connected, managedExternally, managedBy, reading, balance}`. */
+/** `{text, tone}` for one row model `{health, retryInMs, hold, connected, managedExternally, managedBy, reading, balance}`. */
 export function describeAccountState(r) {
   if (r.health === "out-of-credit") return { text: providerStateLabel("out-of-credit") ?? "Out of credit", tone: "danger" };
   if (r.health === "rate-limited") {
+    if (r.hold) return { text: planHoldText(r.hold.window, r.retryInMs), tone: "warn" };
     const base = providerStateLabel("rate-limited") ?? "Rate limited";
-    return { text: r.retryInMinutes ? `${base} · retry in ${r.retryInMinutes}m` : base, tone: "warn" };
+    const wait = formatWait(r.retryInMs);
+    return { text: wait ? `${base} · retry in ${wait}` : base, tone: "warn" };
   }
   // A key the provider refuses: its own sentence when it sent one (a 403), else the shared reconnect words.
   if (r.health === "unauthorized" && r.connected) {
@@ -109,8 +113,12 @@ export function buildAccountRowStates({ statuses = [], providers = [], snapshots
   const subIds = new Set(statuses.map((s) => s.id));
 
   for (const s of statuses) {
-    const snap = snapshots.find((u) => u.providerIDs?.includes(s.id));
-    const { health: h, retryInMinutes, healthMessage } = normalizeHealth(healthProviders[s.id]);
+    // A row that stands for several opencode providers (Kimi: one per region) lists them
+    // as `providerIDs`; its usage and health are keyed under whichever one holds the key.
+    const members = Array.isArray(s.providerIDs) && s.providerIDs.length > 0 ? s.providerIDs : [s.id];
+    const snap = snapshots.find((u) => members.some((m) => u.providerIDs?.includes(m)));
+    const memberWithHealth = members.find((m) => healthProviders[m]) ?? s.id;
+    const { health: h, retryInMs, hold, healthMessage } = normalizeHealth(healthProviders[memberWithHealth]);
     // A reader reporting "exhausted" refuses work — surfaced as out-of-credit even
     // before providerHealth sees a 402.
     const effective = snap?.exhausted === true ? "out-of-credit" : h;
@@ -122,7 +130,8 @@ export function buildAccountRowStates({ statuses = [], providers = [], snapshots
       reading: subscriptionReading(snap, nowMs),
       balance: typeof snap?.balance === "number" ? snap.balance : null,
       health: effective,
-      retryInMinutes,
+      retryInMs,
+      hold,
       healthMessage,
     };
     const state = describeAccountState(model);
@@ -131,8 +140,8 @@ export function buildAccountRowStates({ statuses = [], providers = [], snapshots
 
   for (const ep of providers) {
     if (subIds.has(ep.id)) continue;
-    const { health: h, retryInMinutes } = normalizeHealth(healthProviders[ep.id]);
-    const model = { className: "Custom", connected: ep.hasApiKey, reading: null, balance: null, health: h, retryInMinutes };
+    const { health: h, retryInMs, hold } = normalizeHealth(healthProviders[ep.id]);
+    const model = { className: "Custom", connected: ep.hasApiKey, reading: null, balance: null, health: h, retryInMs, hold };
     const state = describeAccountState(model);
     const enabled = Array.isArray(ep.enabledModels) ? ep.enabledModels.length : 0;
     const worst = worstEndpoint(endpoints, ep.id);

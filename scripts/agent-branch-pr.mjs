@@ -34,6 +34,11 @@
  * failure than the stranded branch it replaced. `BUNDLE_PUSH_TOKEN` (an
  * admin-owned PAT) is used instead so CI runs normally.
  *
+ * WHICH COPY RUNS
+ * --------------
+ * This script runs with that PAT in its environment, so CI must run main's copy,
+ * never a pushed branch's: see `.github/workflows/agent-branch-pr.yml` (item #120).
+ *
  * ISSUE LINKING
  * -------------
  * Multica links a PR to an issue by the key in its TITLE, so the key must be

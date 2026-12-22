@@ -3,8 +3,34 @@
    until the work-modes shell renders, i.e. never while the switch is off. Mockup tokens: --surface = --card, --line = --border-subtle, --brand = --accent, --bad = --danger. */
 
 /* ---- the top bar: breadcrumb and tabs ----------------------------------------------------------------------------------------------------------------------- */
-.wm-top-project { flex: none; position: relative; }
-.wm-top-project .wm-seg { margin-left: auto; }
+.wm-top-project { flex: none; position: relative; container: wm-bar / inline-size; }
+.wm-top-project .wm-seg { flex: 0 1 auto; min-width: 0; margin-left: auto; }
+
+/* ---- ONE bar on the Conversation and File explorer tabs (work/wmBarSlots.tsx) ---------------------------------------------------------------------------- */
+/* The left of the bar takes what the tabs and the controls leave: "Projects / Envie / <title>" and the branch chip. Nothing wraps: the title is cut with an ellipsis first (it is the one thing in the bar that
+   shrinks a lot), then, under 1080 px of bar, the meter gives up its number (it stays in the meter's tooltip and for a screen reader), then under 900 px "Projects /" goes, the tabs close up and the meter's bar is shorter; the tabs scroll
+   sideways before the lead shrinks below 9.25rem; the branch chip's name is cut too, after the title, so the chip is never pushed out of sight. The slots are `display: contents`: what a header draws into them is a flex item of the bar itself, in the bar's own order. */
+.wm-bar-slot { display: contents; }
+.wm-top-lead { flex: 1 1 0; min-width: 9.25rem; display: flex; align-items: center; gap: 10px; padding-block: 4px; overflow: hidden; }
+.wm-top-lead > *, .wm-bar-slot > * { flex: none; }
+.wm-top-lead > b { flex: none; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-top-lead .wm-bar-title { flex: 0 1000 auto; min-width: 2ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx2); }
+.wm-bar-sep { color: var(--tx3); }
+.wm-top-lead .wm-bar-branch { display: flex; align-items: center; gap: 10px; flex: 0 1 auto; min-width: 3rem; overflow: hidden; }
+.wm-bar-branch > * { min-width: 0; max-width: 100%; overflow: hidden; }
+.wm-bar-branch .truncate { flex-shrink: 1; min-width: 0; }
+.wm-bar-title .wm-bar-ico { display: inline; margin-inline-end: 6px; vertical-align: -2px; color: var(--tx3); }
+/* the controls keep their size and their order, and are never a drag handle */
+.wm-bar-controls { display: flex; align-items: center; flex: none; gap: 8px; -webkit-app-region: no-drag; }
+@container wm-bar (max-width: 1080px) {
+  .manta-ctx-pct { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@container wm-bar (max-width: 900px) {
+  .wm-top-project .wm-crumb { display: none; }
+  .wm-top-project .wm-seg button { padding: 4px 6px; }
+  /* the meter is a shorter bar (its number is already gone): the tabs and the title keep the room */
+  .wm-top-project .manta-ctx-bar { width: 2.5rem; }
+}
 .wm-seg {
   display: inline-flex;
   padding: 2px;
@@ -148,6 +174,14 @@
   cursor: pointer;
 }
 .wm-b-still { cursor: default; }
+/* what the person can do about a failed task: under its reason, in the row's text column (Earlier rows) and in the task panel */
+.wm-row.has-fail .wm-rl { grid-column: 2; grid-row: 1 / span 2; }
+.wm-fail { grid-column: 3 / 5; display: grid; gap: 6px; padding: 0 10px 8px; }
+.wm-fail-btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.wm-fail .wm-err { margin: 0; }
+.wm-panel-fail { display: grid; gap: 8px; padding: 12px 20px 0; }
+.wm-panel-fail .wm-fail { grid-column: auto; padding: 0; }
+.wm-panel-fail-line { margin: 0; color: var(--tx1); font: 550 13px/1.4 var(--font-sans); }
 button.wm-b:hover { background: var(--hover); }
 button.wm-b:hover .wm-t { color: var(--accent); }
 .wm-b:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -213,8 +247,8 @@ dialog.wm-sheet { font: 14px/1.5 var(--font-sans); font-variant-numeric: tabular
 .wm-act-panel { padding: 0; }
 .wm-act-panel .wm-row { grid-template-columns: 0 30px 1fr; }
 .wm-act-panel .wm-b { grid-column: 3; grid-template-columns: minmax(0, 1fr) auto; padding: 5px 8px; cursor: default; }
-[data-testid="wm-task-panel"] .wm-sheet-head { padding: 14px 20px 10px; }
-[data-testid="wm-task-panel"] .wm-sheet-title { margin: 6px 0 2px; font-size: 17px; }
+[data-testid="wm-task-panel"] .wm-sheet-head, [data-testid="wm-job-panel"] .wm-sheet-head { padding: 14px 20px 10px; }
+[data-testid="wm-task-panel"] .wm-sheet-title, [data-testid="wm-job-panel"] .wm-sheet-title { margin: 6px 0 2px; font-size: 17px; }
 .wm-act-panel .wm-t { font-weight: 500; color: var(--tx1); }
 /* the history: the label (what happened) is the line; who did it is secondary, the model muted and smaller, on the line under it */
 .wm-hl { display: grid; min-width: 0; gap: 1px; }
@@ -226,6 +260,10 @@ dialog.wm-sheet { font: 14px/1.5 var(--font-sans); font-variant-numeric: tabular
 .wm-acts .wm-btn { flex-direction: column; align-items: flex-start; gap: 0; padding: 8px 12px; text-align: left; }
 .wm-acts small { color: var(--tx3); font-size: 12px; font-weight: 400; }
 .wm-panel-err { margin: 12px 0 0; }
+/* the run's result under the facts (a chip's report, its autonomy lines, a start failure) */
+.wm-run-result { border-bottom: 1px solid var(--border-subtle); font-size: 13px; overflow-wrap: anywhere; }
+.wm-run-result p { margin: 6px 0 0; }
+.wm-run-note { color: var(--tx3); }
 
 /* ---- the narrow layout (≤ 760 px; round 9 §5): Activity drops the label column, the rail and the logos stay; the tabs scroll sideways; the instruct box is pinned to the bottom ------ */
 @media (max-width: 760px) {
@@ -233,7 +271,7 @@ dialog.wm-sheet { font: 14px/1.5 var(--font-sans); font-variant-numeric: tabular
   .wm-top-project .wm-crumb { display: none; }
   .wm-row { grid-template-columns: 0 26px 1fr; }
   .wm-row .wm-ph { visibility: hidden; overflow: hidden; padding: 0; }
-  .wm-b, .wm-esum { grid-column: 3; }
+  .wm-b, .wm-esum, .wm-fail { grid-column: 3; }
   .wm-r { font-size: 11.5px; }
   .wm-bar { padding: 10px 12px 14px; }
 }

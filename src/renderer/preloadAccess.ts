@@ -58,6 +58,10 @@ export interface MantaPreload {
   // detected by main's fs.watch. Only main can touch the OS filesystem.
   readLocalFile(path: string): Promise<ArrayBuffer>;
   openExternal(url: string): Promise<void>;
+  /** A link a page offered: the main process opens it only when it saw a real click on that link; `{ opened: false }` is a refusal. */
+  openPageLink(url: string): Promise<{ opened: boolean }>;
+  /** Comment mode of the open page panel is on or off: while it is on, the main process refuses every link a page asks to open. Rejects when the main process doesn't take it. */
+  setPageCommentMode(on: boolean): Promise<void>;
   revealInFolder(localPath: string): Promise<void>;
   // Windows: recolour the OS caption buttons (`#RRGGBB` both) so they follow
   // the theme and the header under them. Main no-ops off win32 and refuses

@@ -243,7 +243,7 @@ function startChild() {
   return { child, until, exited, output: () => out };
 }
 
-test("e2e: a send in flight when SIGTERM arrives is answered 200 (not 'Failed to fetch'), the late request gets a 503, then the process flushes and exits 143", async () => {
+test("e2e: a send in flight when SIGTERM arrives is answered 200 (not 'Failed to fetch'), the late request gets a 503, then the process flushes and ends", async () => {
   const c = startChild();
   try {
     const port = Number((await c.until(/port (\d+)/))[1]);
@@ -257,8 +257,8 @@ test("e2e: a send in flight when SIGTERM arrives is answered 200 (not 'Failed to
     const res = await send;
     assert.equal(res.status, 200);
     assert.deepEqual(JSON.parse(res.body), { ok: true, delivered: true });
-    const { code } = await c.exited;
-    assert.equal(code, 143);
+    const { signal } = await c.exited;
+    assert.equal(signal, "SIGKILL"); // shutdownFlush.mjs: not process.exit(), which can deadlock
     assert.match(c.output(), /flushed/);
   } finally {
     c.child.kill("SIGKILL");

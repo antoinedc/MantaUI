@@ -69,6 +69,7 @@ const sortEntry = {
     labels: { type: "array", maxItems: 5, items: { type: "string", maxLength: 80 } },
     mergeInto: { type: "integer", minimum: 1 },
     drop: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", minLength: 1, maxLength: 200 } } },
+    close: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", minLength: 1, maxLength: 200 } } },
     ask,
   },
 };
@@ -83,7 +84,17 @@ const chaseEntry = {
 };
 const ajv = new Ajv({ allErrors: false, strict: true });
 const schemaCheck = { sort: ajv.compile(sortEntry), chase: ajv.compile(chaseEntry), recheck: ajv.compile(recheckEntry), settle: ajv.compile(settleEntry) };
-const validators = { ...schemaCheck, sort: (e) => schemaCheck.sort(e) && !askRefused(e.ask), chase: (e) => schemaCheck.chase(e) && !askRefused(e.ask) };
+/** The first schema rule an entry breaks, in schema words only (`/<field> <keyword>`; a field name that isn't a plain word is shown as `?`), or null when the entry is fine. */
+function brokenRule(kind, entry) {
+  const check = schemaCheck[kind];
+  if (!check(entry)) {
+    const [err] = check.errors;
+    const field = err.keyword === "additionalProperties" ? err.params.additionalProperty : err.keyword === "required" ? err.params.missingProperty : null;
+    const word = field === null ? "" : `/${/^\w{1,40}$/.test(field) ? field : "?"}`;
+    return `${err.instancePath}${word || ""} ${err.keyword}`.trim();
+  }
+  return (kind === "sort" || kind === "chase") && askRefused(entry.ask) ? "/ask/recommended refused" : null;
+}
 
 const isList = (v) => Array.isArray(v) && v.every((e) => e && typeof e === "object" && !Array.isArray(e));
 const tryJson = (s) => { try { return { value: JSON.parse(s) }; } catch { return null; } };
@@ -122,20 +133,22 @@ export const replyExcerpt = (text, max = 200) => String(text ?? "").replace(/\s+
 
 /**
  * The JSON array in a model's reply: the reply itself, or the first list of objects inside it when the model wrapped it in prose or a
- * Markdown fence. Entries are validated one by one: a bad entry discards that item only (`bad` names it), the rest stand.
- * `{ ok:true, choices, bad }`, or `{ ok:false, why }` when the reply holds no list at all.
+ * Markdown fence. Entries are validated one by one: a bad entry discards that item only (`bad` names it, `rules` says the first schema rule it broke), the rest stand.
+ * `{ ok:true, choices, bad, rules }`, or `{ ok:false, why }` when the reply holds no list at all.
  */
 export function parseBatchReply(kind, text) {
   const found = findList(String(text ?? "").trim());
   if (!found) return { ok: false, why: "the reply was not JSON" };
   const value = found.list ?? found.whole;
   if (!Array.isArray(value)) return { ok: false, why: "the reply was not a list" };
-  const one = validators[kind];
-  const choices = [], bad = [];
+  const choices = [], bad = [], rules = [];
   for (const entry of value.slice(0, BATCH_MAX)) {
-    if (one(entry)) choices.push(entry); else bad.push(entry?.item ?? null);
+    const rule = brokenRule(kind, entry);
+    if (rule === null) { choices.push(entry); continue; }
+    bad.push(entry?.item ?? null);
+    rules.push({ item: entry?.item ?? null, rule });
   }
-  return { ok: true, choices, bad };
+  return { ok: true, choices, bad, rules };
 }
 
 /**
@@ -180,7 +193,7 @@ export function buildSortPrompt({ instructions, labels, owners, items, limits = 
     "An item with a \"stopped\" field was paused by the box, and the field says why: pick its next step, drop it, merge it, or ask the user.",
     ...(limits ? ["", limits] : []),
     "",
-    "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), or ask (reason scope, priority or user-visible, and text for the user).",
+    "For each item answer ONE of: a priority (with optionally an owner and labels to add), mergeInto (the number of an older item that is the same work), drop (with a one-line reason), close (the work is finished, for example a note says it shipped; with a one-line reason), or ask (reason scope, priority or user-visible, and text for the user).",
     ASK_RULE,
     "",
     "Items:",

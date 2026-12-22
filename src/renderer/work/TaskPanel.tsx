@@ -5,20 +5,23 @@
 //   Open <agent>'s session   only when a run of the task has a session: the same action as "Open session" on a run card (the box opens or re-creates the window, which is selected)
 //   Show where it started    only when the task came from a message: opens that conversation (the Conversation tab of the project)
 //
-// Nothing else is drawn (round 4 §3: no run log, no "move to another task"). A read that fails is one calm line with Retry; a slow one shows the loader inside the panel.
+// A failure that still stands adds its reason and Run again / Reconnect / Drop (`FailureActions`). Nothing else is drawn (round 4 §3: no run log, no "move to another task"). A read that fails is one calm line with Retry; a slow one shows the loader inside the panel.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { errText } from "../agents/agentsView";
 import { useOpenTask } from "../agents/useOpenTask";
+import { failureReason } from "../../shared/workWords.mjs";
 import { nowMs } from "../clock";
 import { useModelCatalog } from "../modelCatalog";
 import { useStore } from "../store";
 import { ReadState } from "./ReadState";
 import { Sheet } from "./Sheet";
 import { Pill } from "./StatusPill";
-import { StatusLogo } from "./StatusLogo";
+import { OpenSessionButton, PanelRows } from "./PanelParts";
+import { FailureActions } from "./FailureActions";
+import { RunResult } from "./runDetail";
 import { catalogueOf } from "./projectView";
-import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading } from "./taskPanelView";
+import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading, withRunModel } from "./taskPanelView";
 import { closeWorkItem, useWorkItemRef } from "./taskPanelStore";
 import { useWorkRead } from "./useWorkRead";
 
@@ -44,8 +47,10 @@ export function WorkTaskPanel({ onShowWhere }: {
   const heading = data ? taskHeading(data.item.number, data.item.title) : ref ? taskHeading(ref.number ?? (typeof ref.item === "number" ? ref.item : null), ref.title ?? "") || "Task" : "";
   const pill = data ? PILL[data.header.pill] : null;
   const agent = data ? agentOf(data) : null;
+  // opened from a chip: that run is the one in view (no session to open while it has none), whatever else the task has run
+  const focus = ref?.run ?? null;
   // an older or unpaired transport that cannot open a run's session gets no button for it
-  const run = data && typeof window.api.delegateOpenSession === "function" ? sessionRun(data) : null;
+  const run = data && typeof window.api.delegateOpenSession === "function" ? (focus ? (focus.canOpen && focus.jobId ? { jobId: focus.jobId } : null) : sessionRun(data)) : null;
   const subtitle = data ? startedLine(data, now) : null;
   // the Conversation tab it opens is a project's: only a task opened with its project can say where it started
   const from = ref?.project ? (data?.header.startedFrom ?? null) : null;
@@ -76,13 +81,19 @@ export function WorkTaskPanel({ onShowWhere }: {
   return (
     <Sheet open={ref != null} onClose={closeWorkItem} title={head.current.heading} header={head.current.pill ? <Pill tone={head.current.pill.tone} label={head.current.pill.label} /> : undefined} subtitle={head.current.subtitle} testId="wm-task-panel">
       {read.error != null ? (
-        <ReadState loading={false} error={read.error} subject="this task’s history" onRetry={() => void read.reload()} />
+        <>
+          <ReadState loading={false} error={read.error} subject="this task’s history" onRetry={() => void read.reload()} />
+          {focus && <RunResult run={focus} heading="This run" />}
+        </>
       ) : data == null ? (
-        <ReadState loading={read.loading} error={null} subject="this task’s history" onRetry={() => void read.reload()} />
+        <>
+          <ReadState loading={read.loading} error={null} subject="this task’s history" onRetry={() => void read.reload()} />
+          {focus && <RunResult run={focus} heading="This run" />}
+        </>
       ) : (
         <>
           <dl className="wm-kv">
-            {factsOf(data, now, catalogue).map((f) => (
+            {withRunModel(factsOf(data, now, catalogue), focus, catalogue).map((f) => (
               <div key={f.label} className="wm-kv-row">
                 <dt>{f.label}</dt>
                 <dd>
@@ -94,41 +105,20 @@ export function WorkTaskPanel({ onShowWhere }: {
               </div>
             ))}
           </dl>
+          {data.failure && (
+            <div className="wm-panel-fail" data-testid="wm-panel-failure">
+              <p className="wm-panel-fail-line">{failureReason(data.failure.endReason, { durationMs: data.failure.durationMs ?? null }) ?? "Didn’t finish"}</p>
+              <FailureActions project={ref?.project} item={data.item.id} number={data.item.number} title={data.item.title} actions={data.failure.actions} endReason={data.failure.endReason} model={data.failure.model} beforeReconnect={closeWorkItem} />
+            </div>
+          )}
+          {focus && <RunResult run={focus} heading="This run" />}
           <div className="wm-sb">
             <h2>History</h2>
-            <ol className="wm-act wm-act-panel">
-              {historyViews(data, now, catalogue).map((h, i, all) => (
-                <li key={h.key} className={`wm-row${i === 0 ? " first" : ""}${i === all.length - 1 ? " last" : ""}`}>
-                  <span />
-                  <span className="wm-rl">
-                    <span className="wm-dotbg">
-                      <StatusLogo state={h.logo} />
-                    </span>
-                  </span>
-                  <div className="wm-b wm-b-still">
-                    <span className="wm-hl">
-                      <span className="wm-t wm-clamp" title={h.label}>
-                        {h.label}
-                      </span>
-                      {(h.agent || h.model) && (
-                        <span className="wm-hw">
-                          {h.agent && <span className="wm-ha">{h.agent}</span>}
-                          {h.model && <span className="wm-hm">{h.model}</span>}
-                        </span>
-                      )}
-                    </span>
-                    <span className="wm-r">{h.time}</span>
-                  </div>
-                </li>
-              ))}
-            </ol>
+            <PanelRows rows={historyViews(data, now, catalogue)} />
             {(run || from) && (
               <div className="wm-acts">
                 {run && (
-                  <button type="button" className="wm-btn" disabled={busyId != null} aria-busy={busyId === run.jobId || undefined} onClick={() => void session()}>
-                    {`Open ${agent?.name ?? "the agent"}’s session`}
-                    <small>{data.header.pill === "running" ? "The agent’s own transcript for this step, live." : "The transcript of the run that did it, read-only."}</small>
-                  </button>
+                  <OpenSessionButton agent={focus?.agentName ?? agent?.name} live={(focus ? data.runs.find((r) => r.jobId === focus.jobId)?.live : undefined) ?? data.header.pill === "running"} disabled={busyId != null} busy={busyId === run.jobId} onClick={() => void session()} />
                 )}
                 {from && (
                   <button type="button" className="wm-btn" disabled={where.busy} aria-busy={where.busy || undefined} onClick={() => void showWhere()}>

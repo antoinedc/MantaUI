@@ -15,9 +15,9 @@ const BUILTIN: Record<string, { name: string; description: string }> = {
   packages: { name: "Packages (deps.dev)", description: "Versions, publish dates, licences, deprecation and advisories for npm, PyPI, Go, Maven, Cargo, NuGet and RubyGems" },
   stackoverflow: { name: "Stack Overflow", description: "How others solved a concrete error or pattern: accepted answers, scores, dates" },
   hn: { name: "Hacker News", description: "Practitioner discussion, launches, opinions on tools" },
-  reddit: { name: "Reddit", description: "Practitioner experience (searched through a third party, Exa)" },
+  reddit: { name: "Reddit", description: "Practitioner experience (searched through a third party, Brave Search; needs a key)" },
   arxiv: { name: "arXiv", description: "Research papers" },
-  x: { name: "X", description: "Announcements, practitioner threads (searched through a third party, Exa)" },
+  x: { name: "X", description: "Announcements, practitioner threads (searched through a third party, Brave Search; needs a key)" },
 };
 const MOVED = "Sources moved from the Architect are private; make one public here if you want";
 const SAMPLE = "[1] How we priced our seed round (and what we’d change) — 2026-10-02 · 41 replies\nWe raised on a post-money SAFE at a cap we picked from three comparable rounds in our batch. In hindsight the cap was too low, and the second tranche came at a very different price than the first one did, which changed how we hired.";

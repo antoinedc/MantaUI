@@ -69,6 +69,7 @@ paths = [
   '''src/main/download\.test\.ts''',
   '''src/server/local\.test\.mjs''',
   '''src/server/push\.test\.mjs''',
+  '''src/server/shutdownFlush\.test\.mjs''',                # pbkdf2 salt "0123456789abcdef" in the exit-deadlock repro, no key material (#229)
   '''src/server/devices\.test\.mjs''',
   '''src/server/gatewayRegister\.test\.mjs''',
   '''src/gateway/apns\.test\.mjs''',

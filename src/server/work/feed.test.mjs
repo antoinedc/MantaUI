@@ -9,6 +9,7 @@ import { feedFixture, T, MIN, HOUR, DAY, P } from "./feedFixture.mjs";
 import { input } from "./artifactFixture.mjs";
 import { WorkError, ACTIVITY_WINDOW_MS } from "./feed.mjs";
 import { createBoxWorkFeed } from "./feedWiring.mjs";
+import { createBoxHandedActions } from "./handedWiring.mjs";
 import { createWorkVersions } from "./versions.mjs";
 
 const you = { kind: "you", id: "user" };
@@ -154,6 +155,39 @@ test("A3.1 a kind with nothing in it is absent from the counts, and failedThenPa
   const { earlier } = await w.feed({ lastLooked: () => T - 3 * HOUR }).project({ project: P });
   assert.deepEqual(earlier.counts, { failed: 1 });
   assert.deepEqual(earlier.names, { kind: "failed", more: 0, items: [{ itemId: it.id, number: 1, title: "Only a failure" }] });
+}));
+
+test("Earlier: a failure a later run has started again (going, queued, or its item waiting to launch) is counted apart from one that passed or was left; a stopped later run starts nothing", withFixture(async (w) => {
+  const failure = (number, endReason = "the run was cut off — opencode stopped before it finished") => {
+    const it = w.item({ number, title: `Failure ${number}`, state: "active" });
+    w.run({ job: `f${number}`, item: it.id, status: "failed", createdAt: T - 5 * HOUR, endedAt: T - 3 * HOUR, endReason });
+    return it;
+  };
+  w.run({ job: "again-running", item: failure(1).id, status: "running", createdAt: T - 2 * HOUR });
+  w.run({ job: "again-queued", item: failure(2).id, status: "queued", createdAt: T - 2 * HOUR });
+  w.waiting({ item: failure(3).id });
+  const passed = failure(4);
+  w.run({ job: "again-queued-4", item: passed.id, status: "queued", createdAt: T - 2 * HOUR });
+  w.run({ job: "then-done-4", item: passed.id, status: "done", createdAt: T - 2 * HOUR, endedAt: T - HOUR });
+  failure(5); // nothing since
+  w.run({ job: "stopped-6", item: failure(6).id, status: "stopped", createdAt: T - 2 * HOUR, endedAt: T - HOUR });
+  const { earlier } = await w.feed({ lastLooked: () => T - 6 * HOUR }).project({ project: P });
+  assert.deepEqual(earlier.counts, { failed: 6, failedThenPassed: 1, failedRetried: 3 });
+}));
+
+test("a failed run's row says how long it went, and the task's result keeps its raw end reason, unless an agent's report speaks for it", withFixture(async (w) => {
+  const it = w.item({ number: 1, title: "Too long", state: "done" });
+  w.run({ job: "slow", item: it.id, status: "failed", createdAt: T - 6 * HOUR, startedAt: T - 6 * HOUR, endedAt: T - 2 * HOUR, endReason: "time-limit" });
+  w.run({ job: "fine", item: it.id, status: "done", kind: "task", createdAt: T - 6 * HOUR, startedAt: T - 6 * HOUR, endedAt: T - 5 * HOUR });
+  const feed = w.feed();
+  const rows = (await feed.activity({ project: P, limit: 100 })).rows.filter((r) => r.kind === "run-ended");
+  assert.deepEqual(rows.map((r) => [r.jobId, r.status, r.text, r.durationMs]), [["slow", "failed", "time-limit", 4 * HOUR], ["fine", "done", undefined, undefined]]);
+  const panel = await feed.item({ item: it.id });
+  assert.deepEqual(panel.history.filter((h) => h.kind === "run-ended").map((h) => [h.status, h.durationMs]), [["failed", 4 * HOUR], ["done", undefined]]);
+  assert.deepEqual(panel.result, { status: "failed", at: T - 2 * HOUR, text: "time-limit", endReason: "time-limit", durationMs: 4 * HOUR });
+  w.event({ item: it.id, kind: "handler-report", at: T - 2 * HOUR - MIN, data: { note: "Stopped at the migration" } });
+  const reported = await w.feed().item({ item: it.id });
+  assert.deepEqual(reported.result, { status: "failed", at: T - 2 * HOUR, text: "Stopped at the migration" }, "the agent's own words are not replaced by the end reason");
 }));
 
 test("A3.1 on a tie the largest kind follows the template's order; names say 'N more' from the count", withFixture(async (w) => {
@@ -374,7 +408,7 @@ test("work:activity says what each source is: kinds, item, agent, model, status,
     [T - 2 * HOUR - 30 * MIN, { kind: "answered", itemId: it.id, number: 7, title: "The panel", text: "Yes, do Y" }],
     [T - 3 * HOUR, { kind: "asked", itemId: it.id, number: 7, title: "The panel", text: "Should it also do Y?" }], // (the lead's hold and the one being checked are not asked of you)
     [T - 3 * HOUR, { kind: "run-started", ...task, jobId: "gone" }],
-    [T - 4 * HOUR, { kind: "run-ended", ...task, jobId: "bad", model: "m/bad", status: "failed", text: `${"x".repeat(139)}…` }],
+    [T - 4 * HOUR, { kind: "run-ended", ...task, jobId: "bad", model: "m/bad", status: "failed", durationMs: HOUR, text: `${"x".repeat(139)}…` }],
     [T - 5 * HOUR, { kind: "run-started", ...task, jobId: "bad", model: "m/bad" }],
     [T - 6 * HOUR, { kind: "run-ended", ...task, jobId: "ok", model: "m/ok", status: "done" }],
     [T - 7 * HOUR, { kind: "run-started", ...task, jobId: "ok", model: "m/ok" }],
@@ -598,5 +632,43 @@ test("A9.3 with the job store, the routines store and the opencode database made
     w.close();
     for (const p of trip) rmSync(p, { recursive: true, force: true });
     if (xdg === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = xdg;
+  }
+});
+
+test("A9.3 the production wiring of Resume's verdicts: a screen read touches neither the job store, the opencode session reader, the disk nor git; the box's poller does, and a reader that throws offers less", async () => {
+  const w = feedFixture();
+  try {
+    const it = w.item({ number: 1, title: "One", state: "active" });
+    w.run({ job: "jf", item: it.id, status: "failed", createdAt: T - HOUR, startedAt: T - HOUR, endedAt: T - 5 * MIN, endReason: "the run was cut off — opencode stopped before it finished" });
+    const record = { id: "jf", origin: "delegate", completionOwner: "manta", status: "failed", launchState: "running", childSessionID: "ses_jf", worktree: "/wt/x", branch: "fix-x", parentSessionID: "ses_chat" };
+    const calls = { jobs: 0, session: 0, disk: 0, git: 0 };
+    const changed = [];
+    const versions = createWorkVersions({ publish: () => {} });
+    let broken = false;
+    const handed = createBoxHandedActions({
+      handle: w.fx.handle, now: () => T, warn: () => {},
+      delegate: { loadRecordsStrict: async () => { calls.jobs++; if (broken) throw new Error("job store unreadable"); return [record]; }, continueJob: async () => ({ ok: true }) },
+      readSession: async () => { calls.session++; return { state: "found", session: { directory: "/wt/x" } }; },
+      pathExists: () => { calls.disk++; return true; }, samePath: (a, b) => a === b, branchOf: async () => { calls.git++; return "fix-x"; },
+      delivery: { canRedispatch: () => true, redispatch: async () => ({ ok: true }) },
+      touch: (projects) => { changed.push(projects); versions.touch(projects); },
+    });
+    const feed = createBoxWorkFeed({ store: w.fx.store, versions, artifacts: w.fx.book, liveLine: () => null, scheduledWork: async () => ({ routines: [] }), projectOfDirectory: async () => null, listAgents: async () => [], handed, now: () => T });
+    const actions = async () => [(await feed.activity({ project: P })).rows.find((r) => r.jobId === "jf").actions, (await feed.item({ item: it.id })).failure.actions];
+    await feed.project({ project: P });
+    assert.deepEqual(await actions(), [["run-again", "drop"], ["run-again", "drop"]], "not judged yet: no Resume, and no reader was asked");
+    assert.deepEqual(calls, { jobs: 0, session: 0, disk: 0, git: 0 });
+    await handed.refresh();
+    assert.deepEqual(calls, { jobs: 1, session: 1, disk: 1, git: 1 }, "the poller reads, once per failed run");
+    assert.deepEqual(changed, [[P]], "and the project's feed is told");
+    assert.deepEqual(await actions(), [["resume", "run-again", "drop"], ["resume", "run-again", "drop"]]);
+    assert.deepEqual(calls, { jobs: 1, session: 1, disk: 1, git: 1 }, "the screen reads are served from the verdict");
+    // a store that can't be read: the next judging says no, tells the project, and nothing throws
+    broken = true;
+    await handed.refresh();
+    assert.deepEqual(changed.at(-1), [P]);
+    assert.deepEqual(await actions(), [["run-again", "drop"], ["run-again", "drop"]]);
+  } finally {
+    w.close();
   }
 });

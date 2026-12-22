@@ -1,0 +1,318 @@
+// Owner-review probes for B2b, round 2 (tech lead, 2026-12-20). Not part of the product. Run: node review-probe.mjs <probe> [args]
+import { createRequire } from "node:module";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installSpawnHelper } from "./src/server/spawnHelper.mjs";
+
+const real = createRequire(import.meta.url)("node:child_process");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const probe = process.argv[2];
+const out = (o) => console.log(`PROBE ${probe} ${JSON.stringify(o)}`);
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const busy = (ms) => { const u = Date.now() + ms; while (Date.now() < u); };
+
+async function ready(opts = {}) {
+  const cp = { spawn: real.spawn, execFile: real.execFile };
+  const h = installSpawnHelper({ cp, log: (m) => console.error(m), ...opts });
+  while (h.status().state !== "ready") await sleep(20);
+  return { cp, h };
+}
+function makeRepo(dir, n) {
+  mkdirSync(`${dir}/repo/f`, { recursive: true });
+  execFileSync("git", ["init", "-q", `${dir}/repo`]);
+  for (let i = 0; i < n; i++) writeFileSync(`${dir}/repo/f/${i}.txt`, `x${i}\n`);
+}
+const gitRunning = (dir) => spawnSync("pgrep", ["-f", `${dir}/repo add`]).status === 0;
+
+if (probe === "hang") {
+  const { cp, h } = await ready();
+  const pid = h.helperPid();
+  process.kill(pid, "SIGSTOP");
+  const t0 = Date.now();
+  const r = {};
+  const a = new Promise((res) => cp.execFile("sleep", ["30"], { timeout: 1000 }, (e) => res({ ended: Date.now() - t0, err: e?.code ?? null, killed: e?.killed, signal: e?.signal })));
+  const b = new Promise((res) => {
+    const c = cp.spawn("true", [], { stdio: ["ignore", "pipe", "pipe"] });
+    c.on("close", (code) => res({ ended: Date.now() - t0, code }));
+    c.on("error", (e) => res({ ended: Date.now() - t0, err: e.code }));
+  });
+  r.execFileTimeout1s = await Promise.race([a, sleep(8000).then(() => "STILL PENDING after 8 s")]);
+  r.spawnTrue = await Promise.race([b, sleep(1000).then(() => "STILL PENDING after 9 s")]);
+  r.stateAfter = h.status();
+  r.frozenHelperAlive = alive(pid);
+  try { process.kill(pid, "SIGCONT"); } catch {}
+  while (h.status().state !== "ready") await sleep(50);
+  r.after = await new Promise((res) => cp.execFile("echo", ["back"], (e, so) => res(e ? e.code : so.trim())));
+  r.stateFinal = h.status();
+  out(r);
+  h.stop();
+  process.exit(0);
+}
+
+if (probe === "lost-no-listener") {
+  const { cp, h } = await ready();
+  const uncaught = [];
+  process.on("uncaughtException", (e) => uncaught.push(e.code ?? e.message));
+  process.kill(h.helperPid(), "SIGKILL");
+  busy(50);
+  let closed = 0;
+  for (let i = 0; i < 20; i++) cp.spawn("true", [], { stdio: ["ignore", "pipe", "pipe"] }).on("close", (c) => c === 0 && closed++);
+  await sleep(1500);
+  out({ spawned: 20, closedOk: closed, uncaughtErrors: uncaught.length, codes: [...new Set(uncaught)], status: h.status() });
+  h.stop();
+  process.exit(0);
+}
+
+if (probe === "connect-race") {
+  const { cp, h } = await ready();
+  process.kill(h.helperPid(), "SIGKILL");
+  busy(50);
+  const results = await Promise.all(Array.from({ length: 20 }, () => new Promise((res) => cp.execFile("true", [], (e) => res(e?.code ?? "ok")))));
+  const counts = {};
+  for (const r of results) counts[r] = (counts[r] ?? 0) + 1;
+  out({ results: counts, status: h.status() });
+  h.stop();
+  process.exit(0);
+}
+
+if (probe === "slow-reader") {
+  const mode = process.argv[3];
+  let cp = { spawn: real.spawn, execFile: real.execFile }, h = null;
+  if (mode === "helper") ({ cp, h } = await ready());
+  const helperRss = () => (h ? Number(execFileSync("ps", ["-o", "rss=", "-p", String(h.helperPid())]).toString().trim()) * 1024 : 0);
+  const rss0 = process.memoryUsage().rss, hr0 = helperRss();
+  const total = 400 * 2 ** 20;
+  const c = cp.spawn("head", ["-c", String(total), "/dev/zero"], { stdio: ["ignore", "pipe", "pipe"] });
+  c.stdout.pause();
+  await sleep(3000);
+  const rss1 = process.memoryUsage().rss, hr1 = helperRss();
+  // then read it all: every byte must arrive
+  let got = c.stdout.readableLength;
+  const t0 = Date.now();
+  await new Promise((res) => { c.stdout.on("data", (b) => (got += b.length)); c.on("close", res); c.stdout.resume(); });
+  out({ mode, callerRssGrowthMiB: Math.round((rss1 - rss0) / 2 ** 20), helperRssGrowthMiB: h ? Math.round((hr1 - hr0) / 2 ** 20) : null, bytesOk: got >= total, drainMs: Date.now() - t0 });
+  h?.stop();
+  process.exit(0);
+}
+
+if (probe === "freeze-no-condemn") {
+  // The SERVER freezes 3 s right after asking for a start (the helper is healthy): the helper must not be declared down.
+  const { cp, h } = await ready();
+  const p = new Promise((res) => cp.execFile("echo", ["ok"], (e, so) => res(e ? `err ${e.code}` : so.trim())));
+  busy(3000);
+  const r = await p;
+  // a long-running proxied call whose kill is answered late because the server froze after asking
+  const q = new Promise((res) => cp.execFile("sleep", ["30"], { timeout: 200 }, (e) => res({ signal: e?.signal, killed: e?.killed })));
+  await sleep(250);
+  busy(3000);
+  const r2 = await q;
+  out({ result: r, timeoutCall: r2, status: h.status() });
+  h.stop();
+  process.exit(0);
+}
+
+if (probe === "slow-sigterm") {
+  // A child that cleans up for 4 s after SIGTERM (as git can on a big index): when does a 500 ms timeout call end, and is the child still running then?
+  const mode = process.argv[3];
+  let cp = { spawn: real.spawn, execFile: real.execFile }, h = null;
+  if (mode === "helper") ({ cp, h } = await ready());
+  const dir = mkdtempSync(join(tmpdir(), "slowterm-"));
+  const t0 = Date.now();
+  const r = await new Promise((res) =>
+    cp.execFile("bash", ["-c", `touch ${dir}/lock; trap 'sleep 4; rm -f ${dir}/lock; exit 1' TERM; sleep 30 & wait`], { timeout: 500 }, (e) =>
+      res({ endedMs: Date.now() - t0, signal: e?.signal, code: e?.code, lockStillThereAtCallback: existsSync(`${dir}/lock`) })),
+  );
+  await sleep(5000);
+  r.lockAfter5s = existsSync(`${dir}/lock`);
+  r.status = h?.status();
+  out({ mode, ...r });
+  h?.stop();
+  process.exit(0);
+}
+
+if (probe === "mini-server") {
+  // A stand-in for manta-server: installs the helper (or not), starts the work, exits on SIGTERM like the real drain (process.exit).
+  const [mode, dir, what] = process.argv.slice(3);
+  let cp = { spawn: real.spawn, execFile: real.execFile }, h = null;
+  if (mode === "helper") ({ cp, h } = await ready());
+  process.on("SIGTERM", () => process.exit(0));
+  const once = what === "work-once" && existsSync(`${dir}/once`);
+  if (what === "work-once" && !once) writeFileSync(`${dir}/once`, "1");
+  if (what === "work" || (what === "work-once" && !once)) {
+    cp.spawn("sh", ["-c", `sleep 3 && touch ${dir}/mark`], { stdio: ["ignore", "pipe", "pipe"] }).on("error", () => {});
+    cp.execFile("git", ["-C", `${dir}/repo`, "add", "-A"], () => {});
+  } else if (what === "sleep") {
+    cp.spawn("sleep", ["5"], { stdio: ["ignore", "pipe", "pipe"] }).on("error", () => {});
+  } else if (what === "calls") {
+    // the NEW server: 30 git calls through its own helper while the old helper drains
+    const res = { ok: 0, err: 0 };
+    for (let i = 0; i < 30; i++) await new Promise((r) => cp.execFile("git", ["-C", `${dir}/repo2`, "status", "--short"], (e) => (e ? res.err++ : res.ok++, r())));
+    console.log(`CALLS ${JSON.stringify({ ...res, status: h?.status(), helperPid: h?.helperPid() })}`);
+  }
+  console.log(`STARTED ${h?.helperPid() ?? 0}`);
+  await sleep(600_000);
+}
+
+function startMini(mode, dir, what, stderr = "inherit") {
+  const child = real.spawn(process.execPath, [process.argv[1], "mini-server", mode, dir, what], { stdio: ["ignore", "pipe", stderr] });
+  let buf = "";
+  const started = new Promise((r) => child.stdout.on("data", (b) => { buf += b; const m = /STARTED (\d+)/.exec(buf); if (m) r(Number(m[1])); }));
+  return { child, started, text: () => buf };
+}
+
+if (probe === "server-dies") {
+  // The server is killed (SIGKILL = crash) or stopped (SIGTERM = restart / self-update path) while a git add and a late child run.
+  const sig = process.argv[3] ?? "SIGKILL";
+  const res = {};
+  for (const mode of ["direct", "helper"]) {
+    const dir = mkdtempSync(join(tmpdir(), `probe-${mode}-`));
+    makeRepo(dir, 60000);
+    const s = startMini(mode, dir, "work");
+    const helperPid = await s.started;
+    await sleep(150);
+    const gitInFlight = gitRunning(dir);
+    s.child.kill(sig);
+    await sleep(4000);
+    for (let i = 0; i < 120 && gitRunning(dir); i++) await sleep(500);
+    const t = Date.now();
+    while (helperPid && alive(helperPid) && Date.now() - t < 5000) await sleep(100);
+    res[mode] = { gitInFlightAtKill: gitInFlight, lateChildFinished: existsSync(`${dir}/mark`), staleIndexLock: existsSync(`${dir}/repo/.git/index.lock`), helperGoneAfterChildren: helperPid ? !alive(helperPid) : null };
+  }
+  out({ signal: sig, ...res });
+  process.exit(0);
+}
+
+if (probe === "restart-coexist") {
+  // Restart without systemd: old server SIGTERMed while its git add runs, the new server starts AT ONCE in the same TMPDIR (its boot sweep
+  // runs while the old helper drains), makes 30 git calls through its own helper. Both must work; old helper exits after its children.
+  const dir = mkdtempSync(join(tmpdir(), "coexist-"));
+  makeRepo(dir, 100000);
+  mkdirSync(`${dir}/repo2`); execFileSync("git", ["init", "-q", `${dir}/repo2`]);
+  const a = startMini("helper", dir, "work");
+  const oldHelper = await a.started;
+  await sleep(150);
+  const gitInFlight = gitRunning(dir);
+  a.child.kill("SIGTERM");
+  await new Promise((r) => a.child.on("exit", r));
+  const b = startMini("helper", dir, "calls");
+  const newHelper = await b.started;
+  const calls = JSON.parse(/CALLS (.*)/.exec(b.text())[1]);
+  const oldHelperAliveDuringNew = alive(oldHelper);
+  for (let i = 0; i < 120 && gitRunning(dir); i++) await sleep(500);
+  await sleep(4000);
+  const t = Date.now();
+  while (alive(oldHelper) && Date.now() - t < 5000) await sleep(100);
+  const dirs = readdirSync(tmpdir()).filter((n) => n.startsWith("manta-spawn-"));
+  out({ gitInFlight, oldHelper, newHelper, oldHelperAliveDuringNew, calls, mark: existsSync(`${dir}/mark`), staleIndexLock: existsSync(`${dir}/repo/.git/index.lock`), oldHelperGone: !alive(oldHelper), newHelperAlive: alive(newHelper), socketDirs: dirs.length });
+  b.child.kill("SIGTERM");
+  process.exit(0);
+}
+
+if (probe === "stderr-hold") {
+  // Who waits for the server's stderr to close? A parent that pipes it (a script, a test) sees EOF only when the helper has ended.
+  const res = {};
+  for (const mode of ["direct", "helper"]) {
+    const dir = mkdtempSync(join(tmpdir(), "stderr-"));
+    const s = startMini(mode, dir, "sleep", "pipe");
+    s.child.stderr.resume();
+    await s.started;
+    const t0 = Date.now();
+    const eof = new Promise((r) => s.child.stderr.on("end", () => r(Date.now() - t0)));
+    s.child.kill("SIGKILL");
+    res[mode] = { stderrEofAfterMs: await Promise.race([eof, sleep(15000).then(() => "none in 15 s")]) };
+  }
+  out(res);
+  process.exit(0);
+}
+
+if (probe === "freeze-after-connect") {
+  // Same 3 s freeze, but 50 ms after the call (the request has been written to the helper): is the helper condemned?
+  const { cp, h } = await ready();
+  const runs = [];
+  for (const gap of [0, 50]) {
+    const before = h.status().restarts;
+    while (h.status().state !== "ready") await sleep(50);
+    const inflight = cp.spawn("sleep", ["4"], { stdio: ["ignore", "pipe", "pipe"] });
+    const inflightEnd = new Promise((r) => { inflight.on("close", (c, s) => r({ code: c, signal: s })); inflight.on("error", (e) => r({ err: e.code })); });
+    await sleep(100);
+    const p = new Promise((res) => cp.execFile("echo", ["ok"], (e, so) => res(e ? `err ${e.code}` : so.trim())));
+    if (gap) await sleep(gap);
+    busy(3000);
+    const r = await p;
+    runs.push({ freezeAfterCallMs: gap, result: r, restartsAdded: h.status().restarts - before, alreadyRunningSleep4: await inflightEnd });
+    await sleep(2500);
+  }
+  out({ runs });
+  h.stop();
+  process.exit(0);
+}
+
+if (probe === "stderr-hold2") {
+  const dir = mkdtempSync(join(tmpdir(), "stderr2-"));
+  const s = startMini("helper", dir, "sleep", "pipe");
+  s.child.stderr.resume();
+  const helperPid = await s.started;
+  if (process.argv[3] !== "nowait") await sleep(300);
+  const t0 = Date.now();
+  const eof = new Promise((r) => s.child.stderr.on("end", () => r(Date.now() - t0)));
+  s.child.kill("SIGKILL");
+  await sleep(100);
+  const fd2 = (() => { try { return execFileSync("readlink", [`/proc/${helperPid}/fd/2`]).toString().trim(); } catch (e) { return String(e.message).slice(0, 80); } })();
+  const sleepRunning = spawnSync("pgrep", ["-x", "sleep"]).status === 0;
+  out({ eofMs: await Promise.race([eof, sleep(15000).then(() => "none in 15 s")]), helperAliveAfterKill: alive(helperPid), helperFd2: fd2, sleepRunning });
+  process.exit(0);
+}
+
+if (probe === "hang-after-start") {
+  // Round 3 regression check: the helper freezes AFTER confirming the start; a 1 s timeout's kill is then never acknowledged.
+  // The call must still end at ~timeout + grace, and the child must be killed from the server side.
+  const { cp, h } = await ready();
+  const t0 = Date.now();
+  let childPid = null;
+  const p = new Promise((res) => {
+    const c = cp.execFile("sleep", ["30"], { timeout: 1000 }, (e) => res({ endedMs: Date.now() - t0, signal: e?.signal, killed: e?.killed }));
+    c.on("spawn", () => (childPid = c.pid));
+  });
+  await sleep(300);
+  const hp = h.helperPid();
+  process.kill(hp, "SIGSTOP");
+  const r = await Promise.race([p, sleep(8000).then(() => "STILL PENDING after 8 s")]);
+  await sleep(200);
+  r.childAliveAfter = childPid ? alive(childPid) : "no pid";
+  try { process.kill(hp, "SIGCONT"); } catch {}
+  out(r);
+  h.stop();
+  process.exit(0);
+}
+
+if (probe === "orphan-pipe") {
+  // A timed-out command whose own child (like ssh under a hung `git ls-remote`) outlives it and holds the output pipe.
+  const mode = process.argv[3];
+  let cp = { spawn: real.spawn, execFile: real.execFile }, h = null;
+  if (mode === "helper") ({ cp, h } = await ready());
+  const res = {};
+  for (const [name, script] of [["orphanHoldsPipe", "sleep 20 & wait"], ["noOrphanSlowTrap", "trap 'sleep 2; exit 1' TERM; while :; do sleep 0.1; done"]]) {
+    const t0 = Date.now();
+    res[name] = await new Promise((r) => cp.execFile("bash", ["-c", script], { timeout: 500 }, (e) => r({ endedMs: Date.now() - t0, signal: e?.signal, code: e?.code })));
+  }
+  out({ mode, ...res });
+  h?.stop();
+  spawnSync("pkill", ["-x", "sleep"]);
+  process.exit(0);
+}
+
+if (probe === "zombie") {
+  const { cp, h } = await ready();
+  let pid = null;
+  const p = new Promise((res) => { const c = cp.execFile("sleep", ["30"], { timeout: 1000 }, () => res()); c.on("spawn", () => (pid = c.pid)); });
+  await sleep(300);
+  const hp = h.helperPid();
+  process.kill(hp, "SIGSTOP");
+  await p; await sleep(200);
+  const st = (() => { try { return execFileSync("ps", ["-o", "stat=", "-p", String(pid)]).toString().trim(); } catch { return "gone"; } })();
+  out({ childState: st });
+  process.kill(hp, "SIGCONT");
+  h.stop(); process.exit(0);
+}

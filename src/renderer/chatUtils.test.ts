@@ -76,7 +76,6 @@ import {
   visibleAssistantParts,
   isRenderableMessage,
   windowPinId,
-  expiryLabel,
   parsePinId,
   fuzzySessionScore,
   shortModelName,
@@ -103,7 +102,6 @@ import {
   dispatchWidget,
   previewLanguage,
   previewOriginWord,
-  decodeDataUri,
   fetchTranscriptWithRetry,
   selectUsageSnapshot,
   providersFromExcludedKeys,
@@ -2598,27 +2596,6 @@ describe("artifact preview footer + metadata (BET-661)", () => {
   });
 });
 
-describe("decodeDataUri", () => {
-  it("decodes a base64 data URI into its mime + bytes", () => {
-    const r = decodeDataUri("data:image/png;base64,aGk="); // base64("hi")
-    expect(r).not.toBeNull();
-    expect(r!.mime).toBe("image/png");
-    expect(Array.from(r!.data)).toEqual([0x68, 0x69]); // "hi"
-  });
-  it("decodes a url-encoded (non-base64) data URI", () => {
-    const r = decodeDataUri("data:text/plain,hello%20world");
-    expect(r!.mime).toBe("text/plain");
-    expect(Array.from(r!.data)).toEqual(Array.from(new TextEncoder().encode("hello world")));
-  });
-  it("returns null for a non-data URI", () => {
-    expect(decodeDataUri("/home/dev/shot.png")).toBeNull();
-    expect(decodeDataUri("https://example.com/x.png")).toBeNull();
-  });
-  it("returns null for a malformed data URI", () => {
-    expect(decodeDataUri("data:image/png")).toBeNull();
-  });
-});
-
 describe("transcript initial-fetch timeout + retry", () => {
   it("resolves on the first attempt without touching the retry path", async () => {
     const fetchOnce = vi.fn(() => Promise.resolve(["a"]));
@@ -2787,7 +2764,7 @@ describe("selectUsageSnapshot", () => {
 
   it("returns null when no snapshot covers the providerID", () => {
     const anthropic = usageSnapshot({ providerIDs: ["anthropic"] });
-    expect(selectUsageSnapshot([anthropic], "kimi-for-coding")).toBeNull();
+    expect(selectUsageSnapshot([anthropic], "kimi-code-plan-cn")).toBeNull();
   });
 
   it("returns null for an empty snapshot array", () => {
@@ -4399,9 +4376,8 @@ describe("detectTypeaheadTrigger", () => {
 });
 
 describe("isKeyOnlyAuthProvider", () => {
-  it("is true for the API-key providers (Kimi, OpenCode Go) and false for the seat providers and anything else", () => {
-    expect(isKeyOnlyAuthProvider("kimi-for-coding")).toBe(true);
-    expect(isKeyOnlyAuthProvider("opencode-go")).toBe(true);
+  it("is true for the API-key providers (the Kimi row and both of its regions, OpenCode Go) and false for the seat providers and anything else", () => {
+    for (const v of ["kimi-for-coding", "kimi-code-plan-cn", "kimi-code-plan-global", "opencode-go"]) expect(isKeyOnlyAuthProvider(v)).toBe(true);
     for (const v of ["anthropic", "openai", "opencode", "", null, undefined]) expect(isKeyOnlyAuthProvider(v)).toBe(false);
   });
 });
@@ -4412,7 +4388,7 @@ describe("authProviderSeatId", () => {
     expect(authProviderSeatId("openai")).toBe("codex");
   });
   it("has no seat panel for Kimi or anything else", () => {
-    for (const v of ["kimi-for-coding", "opencode-go", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
+    for (const v of ["kimi-code-plan-cn", "kimi-code-plan-global", "opencode-go", "", "foo", null, undefined]) expect(authProviderSeatId(v)).toBeUndefined();
   });
 });
 
@@ -4684,34 +4660,5 @@ describe("uncertainChatSendCopy", () => {
     expect(uncertainChatSendCopy(new TypeError("Failed to fetch"))).toBe("Couldn't confirm this was sent — check pending messages");
     expect(uncertainChatSendCopy(new DOMException("deadline", "TimeoutError"))).toBe("Couldn't confirm this was sent — check pending messages");
     expect(uncertainChatSendCopy(new Error("Permission denied"))).toBeNull();
-  });
-});
-
-// ===== expiryLabel =====
-
-describe("expiryLabel", () => {
-  const NOW = 1_700_000_000_000;
-  const HOUR = 3_600_000;
-
-  it("returns empty for null / non-finite / NaN expiry", () => {
-    expect(expiryLabel(null, NOW)).toBe("");
-    expect(expiryLabel(undefined, NOW)).toBe("");
-    expect(expiryLabel(NaN, NOW)).toBe("");
-  });
-
-  it("returns empty when already expired", () => {
-    expect(expiryLabel(NOW, NOW)).toBe("");
-    expect(expiryLabel(NOW - 1000, NOW)).toBe("");
-  });
-
-  it("floors to whole hours, never below 1h", () => {
-    expect(expiryLabel(NOW + 23 * HOUR, NOW)).toBe("23h");
-    expect(expiryLabel(NOW + 2 * HOUR, NOW)).toBe("2h");
-    expect(expiryLabel(NOW + 30 * 60 * 1000, NOW)).toBe("1h");
-    expect(expiryLabel(NOW + 100 * 1000, NOW)).toBe("1h");
-  });
-
-  it("floors a fractional remaining hour to the whole hour", () => {
-    expect(expiryLabel(NOW + (23 * HOUR + 30 * 60 * 1000), NOW)).toBe("23h");
   });
 });

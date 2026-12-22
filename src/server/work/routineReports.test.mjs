@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, existsSync, writeFileSync, rmSync, readdirSync
 import { join } from "node:path";
 import { openFixture, input } from "./artifactFixture.mjs";
 import { createRunLookup } from "./runLookup.mjs";
-import { artifactVerdict, bodyOf, createRoutineReports, isAlreadyOpen, readRunOnSeen } from "./routineReports.mjs";
+import { artifactVerdict, bodyOf, createRoutineReports, isAlreadyOpen, readRunOnSeen, seeReportsOfRuns } from "./routineReports.mjs";
 
 const T0 = 1_800_000_000_000;
 
@@ -192,4 +192,57 @@ test("P8 a run that can't be marked read is warned about; opening the report sti
     assert.equal(warned.length, 1);
     assert.match(warned[0], /couldn't mark a run read.*the store is locked/);
   } finally { r.close(); }
+});
+
+test("watch: a run that didn't escalate makes no artifact and writes no file; one that tripped its threshold or reached its conclusion does; a digest ignores the word", async () => {
+  const r = rig();
+  try {
+    const watch = { ...r.routine, reportKind: "watch" };
+    const flagged = (escalate) => r.run({ report: { outcome: "findings", title: "T", summary: "", body: "b", ...(escalate ? { escalate } : {}) } });
+    assert.deepEqual(await r.reports.deliver({ run: flagged(), routine: watch, project: "envie" }), { status: "skipped", reason: "watch-not-escalated" });
+    assert.deepEqual(await r.reports.deliver({ run: flagged("urgent"), routine: watch, project: "envie" }), { status: "skipped", reason: "watch-not-escalated" }, "only the two words count");
+    assert.deepEqual(r.files(), []);
+    assert.equal(r.fx.book.all().rows.length, 0);
+    assert.equal((await r.reports.deliver({ run: flagged("threshold"), routine: watch, project: "envie" })).status, "recorded");
+    assert.equal((await r.reports.deliver({ run: r.run({ id: "run00000002", report: { outcome: "findings", title: "Done", summary: "", body: "c", escalate: "conclusion" } }), routine: watch, project: "envie" })).status, "recorded");
+    assert.equal((await r.reports.deliver({ run: r.run({ id: "run00000003" }), routine: { ...r.routine, reportKind: "digest" }, project: "envie" })).status, "recorded");
+    assert.equal(artifactVerdict(r.run(), { reportKind: "watch" }).reason, "watch-not-escalated");
+    assert.equal(artifactVerdict(r.run()).ok, true, "no routine given: judged as a digest's");
+  } finally { r.close(); }
+});
+
+test("watch: escalated runs of one routine are still ONE Ready item (the newest), and a nothing run never makes one", async () => {
+  const r = rig();
+  try {
+    const watch = { ...r.routine, reportKind: "watch" };
+    const run = (id, endedAt, title, escalate, outcome = "findings") => r.run({ id, endedAt, report: { outcome, title, summary: "", body: "x", ...(escalate ? { escalate } : {}) } });
+    await r.reports.deliver({ run: run("run00000001", T0 - 7_200_000, "Threshold", "threshold"), routine: watch, project: "envie" });
+    await r.reports.deliver({ run: run("run00000002", T0 - 3_600_000, "Quiet day"), routine: watch, project: "envie" });
+    assert.deepEqual(r.fx.book.ready({ project: "envie" }).rows.map((x) => x.title), ["Threshold"], "a quiet run changes nothing");
+    await r.reports.deliver({ run: run("run00000003", T0 - 1_800_000, "Conclusion", "conclusion"), routine: watch, project: "envie" });
+    await r.reports.deliver({ run: run("run00000004", T0 - 600_000, "All clear", "conclusion", "nothing"), routine: watch, project: "envie" });
+    assert.deepEqual(r.fx.book.ready({ project: "envie" }).rows.map((x) => x.title), ["Conclusion"]);
+    assert.equal(r.fx.book.readyCounts().total, 1);
+  } finally { r.close(); }
+});
+
+test("a run that was read has its report in Ready set seen: each revision's artifact, once, and a run with none changes nothing", async () => {
+  const told = [];
+  const r = rig({ onSeen: (e) => told.push(e.payload.runId) });
+  try {
+    const first = await r.reports.deliver({ run: r.run(), routine: r.routine, project: "envie" });
+    assert.equal(r.fx.book.ready({ project: "envie" }).counts.total, 1);
+    r.reports.seeReports([{ id: "run00000001", rev: 1 }, { id: "run00000099", rev: 0 }, { id: "run00000098", rev: 2 }]);
+    assert.equal(r.fx.book.ready({ project: "envie" }).counts.total, 0, "no longer Ready");
+    assert.equal(typeof (await r.fx.book.get({ id: first.id })).row.seenAt, "number");
+    // asking again tells the producer nothing more (the artifact changed once)
+    r.reports.seeReports([{ id: "run00000001", rev: 1 }]);
+    assert.deepEqual(told, ["run00000001"]);
+  } finally { r.close(); }
+});
+
+test("seeReportsOfRuns asks the book for the source key of every revision up to the newest handed over", () => {
+  const keys = [];
+  seeReportsOfRuns({ seenBySourceKey: (k) => keys.push(k) }, [{ id: "r1", rev: 3 }, { id: "r2", rev: 0 }]);
+  assert.deepEqual(keys, ["routine-run:r1:1", "routine-run:r1:2", "routine-run:r1:3"]);
 });

@@ -96,7 +96,8 @@ export const demoAppConfig: AppConfig = {
   skillRegistryUrls: ["https://example.com/manta-skills-extra.json"],
   cacheTtl: "1h",
   launcherFlags: {},
-  groqApiKey: "",
+  // `&wmvoice`: voice is on (a key is set), so the mic of a composer and of a page's note popover is drawn; nothing is sent anywhere (the demo has no recorder to speak into)
+  groqApiKey: typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmvoice") ? "demo-key" : "",
   voiceTranscriptionModel: "",
   shareAnalytics: false,
   pluginsEnabled: false,
@@ -667,7 +668,7 @@ export const demoMessages: OpencodeMessage[] = [
   },
 ];
 
-// Hosted pages the artifacts panel's Links tab renders. sessionID matches the
+// Hosted pages the demo's serve-page list returns. sessionID matches the
 // active demo session so deriveArtifacts includes them. Expiry anchors to the
 // capture's real "now" (evaluated at module load) — NOT DEMO_T0 — because the
 // panel computes pageState(expiresAt, Date.now()) against the LIVE clock, and a

@@ -18,12 +18,13 @@
          channel (httpApi `voiceFetchNote`) and handed to the player as an
          object URL, so blob: here is our own already-authorised bytes — never a
          remote origin, and never a `?token=` URL. -->
-    <!-- BET-1324: `frame-src https:` is added so the desktop widget renderer can
-         frame a URL served by the box (https://<box_id>.boxes.mantaui.com). The
-         box origin is per-install and cannot be enumerated in a static CSP, so we
-         permit https: for frame-src ONLY — default-src, script-src and
+    <!-- BET-1324: `frame-src` is what lets the desktop render a page or widget the box serves (https://<box_id>.boxes.mantaui.com, or the http://<tailnet address>:<port> of a Tailscale
+         install, which the installer supports). The box origin is per-install and can't be enumerated in a static CSP, and the document's policy can't be changed once it has loaded (a box paired during
+         first run would stay blocked until a restart), so the policy allows the two schemes and the EXACT origin is enforced where it can be kept current: the main process refuses every sub-frame
+         navigation, the first load included, that is not a page or widget address of the paired box's origin and a direct child of the app (`will-frame-navigate`, src/main/windowSecurity.ts
+         `shouldAllowFrameNavigation`, pinned by windowSecurity.test.ts and by scripts/visual/wm-pages-electron.cjs against an http box and another http origin). default-src, script-src and
          connect-src are deliberately not widened. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' ws: http: https:; frame-src https:;" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' ws: http: https:; frame-src https: http:;" />
     <!-- BET-559: the PWA (manifest, apple-touch-icon, install meta, home-screen
          decoration) was the web-mobile-client surface and is retired with it.
          The renderer is the desktop Electron app — none of these PWA bits apply. -->

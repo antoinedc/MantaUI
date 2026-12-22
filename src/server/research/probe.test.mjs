@@ -35,7 +35,7 @@ test("every built-in source except the web has a check, and the two fragile read
 
 test("judge: results are ok; partial is degraded; nothing found is `empty` (suspicious for a generic query); every failure status is broken", () => {
   assert.deepEqual(judge(search, { ok: true, status: "ok", results: [{ title: "A" }, { title: "B" }] }), { status: "ok", verdict: "ok", detail: "2 results; first: A" });
-  const partial = judge(search, { ok: true, status: "partial", results: [], note: "Exa couldn't limit this search to x.com" });
+  const partial = judge(search, { ok: true, status: "partial", results: [], note: "Brave Search couldn't limit this search to x.com" });
   assert.deepEqual([partial.status, partial.verdict], ["partial", "degraded"]);
   assert.match(partial.detail, /couldn't limit/);
   const empty = judge(search, { ok: true, status: "empty", results: [] });
@@ -115,6 +115,47 @@ test("the probe's engine runs the REAL outside-query check on every hop: a redir
     assert.deepEqual(seen, [`https://hn.algolia.com/api/v1/search?query=${encodeURIComponent("retrieval augmented generation")}&tags=story&hitsPerPage=10`], "only the first request went out");
     assert.equal(r.status, "refused");
     assert.equal(r.verdict, "broken");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("reddit and x searches need the box's Brave key: with none, `not-configured` is expected (not broken) and nothing is requested; with one, they search and are judged on their answer", async () => {
+  for (const id of ["reddit", "x"]) {
+    const check = CHECKS.find((c) => c.id === id);
+    assert.deepEqual(check.alsoExpected, ["not-configured"], id);
+    assert.match(check.why, /Brave Search key.*BRAVE_SEARCH_API_KEY/);
+    const unset = judge(check, { ok: false, status: "not-configured", error: "Reddit search needs a Brave Search key saved as BRAVE_SEARCH_API_KEY in Settings → Secrets" });
+    assert.deepEqual([unset.verdict, unset.status], ["expected", "not-configured"]);
+    assert.match(unset.detail, /BRAVE_SEARCH_API_KEY/);
+    assert.equal(judge(check, { ok: true, status: "ok", results: [{ title: "A post" }] }).verdict, "ok", "an answer with a key is plain ok");
+    assert.equal(judge(check, { ok: true, status: "partial", results: [], note: "thin" }).verdict, "degraded");
+    assert.equal(judge(check, { ok: false, status: "blocked", error: "Brave Search refused the key" }).verdict, "broken", "a refused key needs attention");
+    assert.equal(judge(check, { ok: false, status: "rate-limited", error: "credit" }).verdict, "broken");
+  }
+  assert.equal(judge({ ...search, alsoExpected: ["not-configured"] }, { ok: false, status: "failed", error: "x" }).verdict, "broken", "only the named status is also expected");
+});
+
+test("the probe's engine hands the Brave key to Reddit and X (and no other stored secret); without it nothing goes out", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "probe-test-"));
+  try {
+    const stored = [{ key: "BRAVE_SEARCH_API_KEY", scope: "shared", value: "BSA-probe-key-123456" }, { key: "OTHER_TOKEN", scope: "shared", value: "other-token-value-987654" }];
+    const seen = [];
+    const hop = async (req) => {
+      seen.push(req);
+      return reply(200, { "content-type": "application/json" }, JSON.stringify({ query: { search_operators: { applied: true } }, web: { results: [{ title: "A post", url: "https://www.reddit.com/r/x/comments/abc123/a/", description: "d" }] } }));
+    };
+    const withKey = createProbeEngine({ root: join(dir, "a"), hop, loadSecrets: async () => stored, log: { warn: () => {}, info: () => {} } });
+    const [r] = await runProbe({ engine: withKey, checks: CHECKS.filter((c) => c.id === "reddit") });
+    assert.deepEqual([r.status, r.verdict], ["ok", "ok"], r.detail);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].headers["X-Subscription-Token"], "BSA-probe-key-123456");
+
+    seen.length = 0;
+    const without = createProbeEngine({ root: join(dir, "b"), hop, loadSecrets: async () => stored.slice(1), log: { warn: () => {}, info: () => {} } });
+    const results = await runProbe({ engine: without, checks: CHECKS.filter((c) => c.source === "reddit" && c.kind === "search" || c.id === "x") });
+    assert.deepEqual(results.map((x) => [x.id, x.status, x.verdict]), [["reddit", "not-configured", "expected"], ["x", "not-configured", "expected"]]);
+    assert.equal(seen.length, 0, "zero outside calls");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

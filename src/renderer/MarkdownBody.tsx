@@ -171,6 +171,26 @@ function MdAnchor({ href, children }: { node?: unknown } & React.AnchorHTMLAttri
   );
 }
 
+/**
+ * Where a table is wider than its column it scrolls sideways; a page that is READ (a routine's report) makes that scroller reachable by keyboard too: focusable, named, a region (guide
+ * `responsive-table`; Chromium before 130, which the desktop's Electron is, doesn't focus a scroller by itself). Chat keeps its tables as they were.
+ */
+export const MarkdownTablesFocusable = createContext(false);
+/**
+ * A report read in the Read panel (an agent's words, not the person's own file): an image in it is never an image element. A remote image is a link showing its alt text (the address when it has none), and a relative,
+ * data: or any other image is its alt text alone: the report's author can neither load a picture from an address nor make the panel fetch one.
+ */
+export const MarkdownImagesAsLinks = createContext(false);
+
+function MdTable({ children }: { node?: unknown; children?: React.ReactNode }) {
+  const focusable = useContext(MarkdownTablesFocusable);
+  return (
+    <div className="overflow-x-auto max-w-full" style={{ marginTop: "14px", marginBottom: "14px" }} {...(focusable ? { tabIndex: 0, role: "region", "aria-label": "Table" } : {})}>
+      <table className="text-prose border-collapse">{children}</table>
+    </div>
+  );
+}
+
 const IMG_CLASS = "max-w-full rounded-xs";
 const IMG_STYLE = { border: "1px solid var(--border-subtle)" };
 
@@ -192,7 +212,12 @@ function RelativeImage({ src, alt, resolve }: { src: string; alt: string; resolv
 
 function MdImage({ src, alt }: { node?: unknown } & React.ImgHTMLAttributes<HTMLImageElement>) {
   const file = useContext(MdFileContext);
+  const asLinks = useContext(MarkdownImagesAsLinks);
   const url = typeof src === "string" ? src : undefined;
+  if (asLinks) {
+    if (url && /^https?:/i.test(url)) return <ExternalLink href={url}>{alt || url}</ExternalLink>;
+    return <>{alt || "image"}</>;
+  }
   if (!file) return <img src={url} alt={alt ?? ""} className={IMG_CLASS} style={IMG_STYLE} />;
   // The box's files only: an external image is never loaded (CSP blocks it
   // anyway), it is a link showing its alt text.
@@ -309,11 +334,7 @@ const MD_COMPONENTS: MarkdownComponents = {
   // butted straight against the paragraph before and after it reads as cramped,
   // and the container gap alone can't open it up without moving every other
   // block too.
-  table: ({ children }) => (
-    <div className="overflow-x-auto max-w-full" style={{ marginTop: "14px", marginBottom: "14px" }}>
-      <table className="text-prose border-collapse">{children}</table>
-    </div>
-  ),
+  table: MdTable,
   // A GFM table is REQUIRED to have a header row — the `|---|---|` delimiter
   // line is what makes the block a table at all — so the common "just give me a
   // grid of labelled rows" markdown (`|  |  |` on the first line) does not
@@ -487,7 +508,7 @@ const PRISM_SUPPORTED: ReadonlySet<string> = new Set<Language>([
 const CODEBLOCK_MAX_CHARS = 30_000;
 const CODEBLOCK_MAX_LINES = 2_000;
 
-export const CodeBlock = memo(function CodeBlock({ lang, body }: { lang?: string; body: string }) {
+export const CodeBlock = memo(function CodeBlock({ lang, body, wrap = false }: { lang?: string; body: string; /** Long lines wrap inside the block instead of scrolling sideways (a prose file read in a column). */ wrap?: boolean }) {
   // Trim a single trailing newline that almost always precedes the closing fence.
   const cleaned = body.replace(/\n$/, "");
   const normalized = (lang ?? "").toLowerCase();
@@ -525,7 +546,7 @@ export const CodeBlock = memo(function CodeBlock({ lang, body }: { lang?: string
       />
       {tooLarge ? (
         <pre
-          className="px-2 py-2 pr-8 text-code font-mono overflow-x-auto max-w-full whitespace-pre"
+          className={`px-2 py-2 pr-8 text-code font-mono overflow-x-auto max-w-full ${wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}
           style={{ background: "transparent" }}
         >
           <code>{cleaned}</code>
@@ -538,7 +559,7 @@ export const CodeBlock = memo(function CodeBlock({ lang, body }: { lang?: string
         >
           {({ tokens, getLineProps, getTokenProps }) => (
             <pre
-              className="px-2 py-2 pr-8 text-code font-mono overflow-x-auto max-w-full whitespace-pre"
+              className={`px-2 py-2 pr-8 text-code font-mono overflow-x-auto max-w-full ${wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}
               // The Prism theme's default bg would override bg-bg-soft — disable
               // it in both themes so the card surface shows through.
               style={{ background: "transparent" }}

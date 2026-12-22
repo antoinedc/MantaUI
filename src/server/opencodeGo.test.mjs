@@ -143,13 +143,13 @@ test("opencode-go adapter: no stored key → inactive, and fetch never calls the
   assert.equal(called, 0);
 });
 
-test("opencode-go adapter: ids — adapter id and opencode provider id are both \"opencode-go\" and map both ways", () => {
+test("opencode-go adapter: ids — adapter id and opencode provider id are both \"opencode-go\" and map both ways", async () => {
   assert.equal(opencodeGoAdapter.id, "opencode-go");
   assert.deepEqual(opencodeGoAdapter.providerIDs, ["opencode-go"]);
   assert.equal(opencodeGoAdapter.reportsHealth, true, "Go reports its 401 / 403 to the account health");
   assert.equal(kimiAdapter.reportsHealth, undefined, "Kimi does not (its usage endpoint's 403 is not a model refusal)");
   assert.equal(adapterForProviderID("opencode-go"), "opencode-go");
-  assert.equal(providerIDForAdapter("opencode-go"), "opencode-go");
+  assert.equal(await providerIDForAdapter("opencode-go"), "opencode-go");
 });
 
 test("opencode-go poller: a failed read keeps the last reading (carried forward) — it never becomes 0% or vanishes", async () => {

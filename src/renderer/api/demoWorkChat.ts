@@ -3,8 +3,9 @@
 // Tool calls are real opencode parts; the box's own annotation (`viewed` in demoApi) turns them into runs, so the "N steps" line is computed exactly as live.
 
 import type { DelegateJob, OpencodeMessage, OpencodePart } from "../../shared/types";
-import type { ActivityRow, ArtifactRow } from "../../shared/workTypes";
+import type { ActivityRow, ArtifactRow, WorkItem } from "../../shared/workTypes";
 import { demoActiveSessionId, demoState } from "./demoFixture.js";
+import { DEMO_INLINE_IDS, WM_INLINE, WM_INLINE_STRESS } from "./demoWork.js";
 
 // Dec 18 2026, local: the mockup's "today". The clock stamps on the step rows are local time.
 const at = (h: number, m: number): number => new Date(2026, 11, 18, h, m).getTime();
@@ -67,6 +68,42 @@ export function workChatTranscript(): OpencodeMessage[] {
     user("wc_u4", "also mac is now up", at(9, 51)),
     // the reply that delivers the notes: the artifact below was made while it was running (work/artifactMatch.ts)
     reply("wc_a4", [text("wc_a4", "Thanks. The iOS build ran on it at 09:54 and passed. The tester notes for this build are ready.")], at(9, 58) - 3_000),
+    ...inlineSnippets(),
+  ];
+}
+
+/** `?wminline=<address>`: two inline HTML snippets at the end of the conversation, as the live `widget_show` tool leaves them in a transcript (the box finds them there: `canonicalWidgetEntries`). */
+function inlineSnippets(): OpencodeMessage[] {
+  if (!WM_INLINE) return [];
+  const call = (mid: string, id: string, title: string, width: number, height: number, t: number): OpencodePart =>
+    tool(mid, "widget_show", { html: "<html></html>", title, width, height }, t, `Widget registered at ${WM_INLINE}/widgets/${id}.`);
+  if (WM_INLINE_STRESS) {
+    return [
+      user("wc_u5", "show me the three odd ones", at(10, 4)),
+      reply(
+        "wc_a5",
+        [
+          call("wc_a5", DEMO_INLINE_IDS.vh, "Viewport-tall body", 520, 120, at(10, 5)),
+          call("wc_a5", DEMO_INLINE_IDS.vhChild, "Viewport-tall box", 520, 120, at(10, 5) + 1000),
+          call("wc_a5", DEMO_INLINE_IDS.churn, "Never stops changing", 520, 120, at(10, 5) + 2000),
+          call("wc_a5", DEMO_INLINE_IDS.grow, "Grows by CSS", 520, 120, at(10, 5) + 3000),
+        ],
+        at(10, 5),
+      ),
+    ];
+  }
+  return [
+    user("wc_u5", "how did invoice volume move this month? and show me the long list of weekly numbers", at(10, 4)),
+    reply(
+      "wc_a5",
+      [
+        text("wc_a5", "Invoices are up 46 % since early November; last week was the best yet (71)."),
+        call("wc_a5", DEMO_INLINE_IDS.chart, "Invoices per week", 520, 200, at(10, 5)),
+        text("wc_a5", "And the whole list, which is long:"),
+        call("wc_a5", DEMO_INLINE_IDS.tall, "Weekly numbers", 520, 200, at(10, 6)),
+      ],
+      at(10, 5),
+    ),
   ];
 }
 
@@ -81,7 +118,7 @@ const TASKS = [
 
 /** The three tasks of the first reply: two running, the review finished (its result is in the transcript). */
 export function workChatJobs(): DelegateJob[] {
-  return TASKS.map(
+  return [...TASKS.map(
     (t) =>
       ({
         id: t.id,
@@ -115,7 +152,87 @@ export function workChatJobs(): DelegateJob[] {
         startedFrom: "agent-chat",
         project: { slug: "envie", name: "Envie" },
       }) as unknown as DelegateJob,
-  );
+  ), workChatLooseJob()];
+}
+
+/**
+ * A run the box lists under no task: its chip opens the job's own panel (work/JobPanel). It reports a checklist, so the panel shows steps.
+ * Not in TASKS, so the feed has no row for it.
+ */
+export function workChatLooseJob(): DelegateJob {
+  const startedAt = at(9, 44);
+  const items = [
+    { text: "Read the sitemap", status: "done" },
+    { text: "Rebuild the index", status: "current" },
+    { text: "Compare the result counts", status: "pending" },
+  ] as const;
+  return {
+    id: "job_wc_loose",
+    name: "reindex-the-search",
+    title: "Reindex the search",
+    prompt: "",
+    model: null,
+    modelUsed: MODEL.sonnet,
+    agent: "agent-dev",
+    agentName: "Dev",
+    parentSessionID: demoActiveSessionId,
+    parentDirectory: "/home/dev/projects/envie",
+    childSessionID: "ses_wc_loose",
+    tmuxSession: null,
+    windowIndex: null,
+    worktree: null,
+    branch: null,
+    baseSha: null,
+    status: "running",
+    activity: null,
+    createdAt: startedAt,
+    startedAt,
+    finishedAt: null,
+    result: null,
+    error: null,
+    filesChanged: null,
+    origin: "delegate",
+    engine: "v2",
+    completionOwner: "manta",
+    launchState: "running",
+    attempt: 1,
+    project: { slug: "envie", name: "Envie" },
+    view: {
+      rev: { epoch: 1, n: 1 },
+      asOf: startedAt,
+      state: "working",
+      headline: "Rebuilding the index",
+      headlineSource: "model",
+      steps: { done: 1, total: 3, current: "Rebuild the index", items: [...items], source: "checklist", planRevision: 1, grewAt: null },
+      bar: null,
+      live: null,
+      startedAt,
+      endedAt: null,
+      lastProgressAt: null,
+      ceilingAt: null,
+      milestones: [],
+      files: null,
+      usage: null,
+      model: MODEL.sonnet,
+    },
+  } as unknown as DelegateJob;
+}
+
+/** What the box would answer for the three tasks' own panels (`work:item`): the run of each, so "Open session" has the run to open. */
+export function workChatItem(n: number): WorkItem | null {
+  const t = TASKS.find((x) => x.n === n);
+  if (!t) return null;
+  const running = n !== 212;
+  const started = { at: t.at, kind: "run-started", agent: t.agent, agentName: t.agentName, model: t.model, text: t.title };
+  return {
+    item: { id: t.itemId, number: t.n, title: t.title, state: running ? "active" : "done", priority: "normal" },
+    header: { pill: running ? "running" : "done" },
+    now: running ? { itemId: t.itemId, number: t.n, title: t.title, runs: 1, agent: t.agent, agentName: t.agentName, model: t.model, startedAt: t.at, line: "Working through the change", step: null, jobId: t.id, sessionId: `ses_wc_${t.n}` } : null,
+    result: running ? null : { status: "done", at: at(9, 36), text: "The change is sound" },
+    history: running ? [started] : [{ at: at(9, 36), kind: "run-ended", agent: t.agent, agentName: t.agentName, model: t.model, status: "done", text: "The change is sound" }, started],
+    artifacts: [],
+    runs: [{ jobId: t.id, sessionId: `ses_wc_${t.n}`, status: running ? "running" : "done", live: running }],
+  };
 }
 
 /** The finished review's result, which reached the conversation after the reply that started it. */

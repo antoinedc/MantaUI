@@ -34,14 +34,14 @@
 // is the single install point).
 
 import type { Api } from "../../shared/api.js";
-import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, WorktreeInfo, DirListing } from "../../shared/types.js";
+import type { AvailableLauncher, OpencodeMessage, OutboxFile, ServedPageMeta, ServerUpdateCheck, WorktreeInfo, DirListing } from "../../shared/types.js";
 import { DEMO_T0, demoActiveSessionId, demoFsListDirs, demoGitListWorktrees, demoState } from "./demoFixture.js";
-import { demoArtifactsList } from "./demoArtifacts.js";
 import { WM_STATE, demoWmNeedsApi, demoWorkApi } from "./demoWork.js";
 import { demoOnDesktopNotify } from "./demoPings.js";
 import { WM_TEAM, demoWmTeamApi } from "./demoTeam.js";
 import { WM_SESSIONS, demoEnvieSessionList, demoEnvieWorkspace, demoSessionMessages, demoWmModels, demoWmSessionsApi } from "./demoSessions.js";
 import { WM_SCHEDULES, demoWmSchedulesApi } from "./demoSchedules.js";
+import { AGENT_CHAT_SESSIONS, WM_AGENT_CHAT, demoAgentChatApi, demoAgentChatSessionList, demoAgentsTmux } from "./demoAgentChat.js";
 import { annotateView } from "../../server/transcriptView.mjs";
 import { pickDemoState, type DemoState } from "../demoLayout.js";
 import { useStore } from "../store.js";
@@ -65,7 +65,7 @@ import {
 import { demoBackgroundJobs } from "./demoBackground.js";
 import { bgMessagesQuestion, bgMessagesSchedules, bgMessagesTranscript, pickBackgroundMessagesVariant } from "./demoBackgroundMessages.js";
 import { demoAgentsApi } from "./demoAgents.js";
-import { workChatActivity, workChatArtifacts, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
+import { workChatActivity, workChatArtifacts, workChatItem, workChatJobs, workChatTranscript } from "./demoWorkChat.js";
 import { createDemoResearchApi } from "./demoResearch.js";
 import {
   ROUTINES_ACTIVE_SESSION,
@@ -397,7 +397,7 @@ const syncSnapshot = (): Promise<{
     gen: "demo",
     seq: 1,
     changed: {
-      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : demoState.projects,
+      projects: DEMO_STATE === "empty" ? [] : IS_ROUTINES ? routinesProjects : IS_EXPLORER ? explorerProjects : WM_SESSIONS ? [...demoState.projects, demoEnvieWorkspace] : WM_AGENT_CHAT ? [...demoState.projects, demoAgentsTmux] : demoState.projects,
       config: demoState.config,
       stale: false,
     },
@@ -430,7 +430,7 @@ const onStatusEvent = (
 // pending-ask channels may omit it, and `opencodeMessages`' signature makes
 // it required, so unifying the two shapes cannot change behaviour.
 const forActiveSession = <T>(sessionId: string | undefined, value: T[]): Promise<T[]> =>
-  Promise.resolve(!sessionId || sessionId === demoState.activeSessionId ? value : []);
+  Promise.resolve(!sessionId || sessionId === demoState.activeSessionId || (WM_AGENT_CHAT && AGENT_CHAT_SESSIONS.has(sessionId)) ? value : []);
 
 const isStream = DEMO_STATE === "stream";
 
@@ -474,8 +474,15 @@ const routinesTranscript = (sessionId: string): OpencodeMessage[] => {
   return [];
 };
 
+// `&wmload=hang|fail` (with `&wmagents`): the lead's and Dev's transcript never arrives ("Connecting to session…") or is refused ("Couldn't load session"), so the window-chrome check
+// (`scripts/visual/wm-chrome-electron.cjs`) can see the two views a conversation has before it has a transcript.
+const WM_LOAD = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("wmload") : null;
 const opencodeMessages = (sessionId: string, opts?: { limit?: number; view?: boolean }) =>
-  WM_SESSIONS && demoSessionMessages(sessionId)
+  WM_LOAD && WM_AGENT_CHAT && AGENT_CHAT_SESSIONS.has(sessionId)
+    ? WM_LOAD === "fail"
+      ? Promise.reject(new Error("demo: the transcript was refused"))
+      : new Promise<never>(() => {})
+    : WM_SESSIONS && demoSessionMessages(sessionId)
     ? Promise.resolve(((list) => (opts?.view ? viewed(list) : list))(demoSessionMessages(sessionId)!))
     : IS_WORKCHAT
     ? forActiveSession(sessionId, ((list) => (opts?.view ? viewed(list) : list))(workChatTranscript()))
@@ -525,7 +532,7 @@ const opencodeVcsBranch = (_directory?: string): Promise<string | null> =>
 // carries `time.updated` for each session; the renderer stamps that onto
 // the sidebar's age label so even idle windows show a sensible elapsed.
 const opencodeListSessions = (_directory?: string): Promise<typeof demoState.sessions> =>
-  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : demoState.sessions);
+  Promise.resolve(IS_ROUTINES ? routinesSessionList : IS_EXPLORER ? explorerSessionList : WM_SESSIONS ? [...demoState.sessions, ...demoEnvieSessionList] : WM_AGENT_CHAT ? [...demoState.sessions, ...demoAgentChatSessionList] : demoState.sessions);
 
 const opencodeModels = (): Promise<typeof demoState.models> =>
   Promise.resolve(IS_ROUTINES ? [...demoState.models, ...routinesExtraModels] : WM_SESSIONS || WM_STATE === "live" ? [...demoState.models, ...demoWmModels] : demoState.models);
@@ -570,13 +577,10 @@ const launchersList = (): Promise<AvailableLauncher[]> =>
 // panel's Links tab renders live/soon/expired state pills in the demo capture.
 const servePageList = (): Promise<ServedPageMeta[]> => Promise.resolve(demoState.pages);
 
-// Outbox mailbox listing for the artifacts panel's Files tab — empty in demo
+// Outbox mailbox listing — empty in demo
 // captures (the demo has no ~/.manta-outbox), so the Proxy fallback would also
 // have resolved a no-op; keep it explicit for parity with servePageList.
 const outboxList = (): Promise<OutboxFile[]> => Promise.resolve([]);
-
-const artifactsList = ({ sessionId }: { sessionId: string }) =>
-  Promise.resolve(demoArtifactsList(DEMO_STATE, sessionId, demoState));
 
 // Folder picker listing (BET-562). Without these the Proxy fallback resolves
 // null and the picker's folder list renders a raw "Cannot read properties of
@@ -607,7 +611,7 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 // server are the aligned default unless the demo state needs a specific version
 // pair to drive a banner — the renderer reads these in an effect and derives
 // the mismatch/skew/behind state from them:
-//   - "version-skew"  → minClient raised above the client (0.0.13), which is
+//   - "version-skew"  → minClient raised above the client (1.0.0 here), which is
 //                       what drives App.tsx's non-dismissible skew banner.
 //   - "incompatible"  → the box on a different major (1.0.0) than the desktop
 //                       (0.0.13), which drives the wire-contract card.
@@ -618,13 +622,20 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 // The wire major is 1 (DEFAULT_COMPATIBILITY_MATRIX), so the 0.0.13 pair reads "incompatible" and
 // raises the blocking banner over the screen under review. The explorer rows are captured without it.
 const EXPLORER_DEMO_VERSION = "1.0.0";
+// The update rows (window chrome) are captured over a window that has no wire-contract card of its own: those three states run on an aligned 1.0.0 pair, and "version-skew" raises minClient above it.
+// `&wmtools` is the box's CLI tools having updates (Claude Code and Codex): "2 updates available · Claude Code, Codex" with "Update all", over any state.
+const WM_TOOLS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmtools");
+// `&wmctx` gives every conversation a context reading (10 % of a 90 000-token window), so the meter is drawn in the header or the project's one bar (scripts/visual/wm-chrome-electron.cjs). Without it the demo has none.
+const WM_CTX = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmctx");
+const IS_UPDATE_ROW = DEMO_STATE === "update-available" || DEMO_STATE === "update-failed" || DEMO_STATE === "version-skew" || WM_TOOLS;
+const ALIGNED_DEMO_VERSION = IS_EXPLORER || IS_UPDATE_ROW;
 const getClientVersion = (): Promise<{ version: string }> =>
-  Promise.resolve({ version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : "0.0.13" });
+  Promise.resolve({ version: ALIGNED_DEMO_VERSION ? EXPLORER_DEMO_VERSION : "0.0.13" });
 
 const getServerVersion = (): Promise<{ version: string; minClient: string; opencodeVersion: string; capabilities?: string[] }> =>
   Promise.resolve({
-    version: IS_EXPLORER ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
-    minClient: DEMO_STATE === "version-skew" ? "0.1.0" : "0.0.0",
+    version: ALIGNED_DEMO_VERSION ? EXPLORER_DEMO_VERSION : DEMO_STATE === "incompatible" ? "1.0.0" : DEMO_STATE === "server-update" ? "0.0.10" : "0.0.13",
+    minClient: DEMO_STATE === "version-skew" ? "1.1.0" : "0.0.0",
     opencodeVersion: "0.0.0",
     // The demo box groups tool calls into runs (viewed() above).
     capabilities: ["transcript-runs-1", "work-reads-1", "needs-context-1"],
@@ -679,6 +690,23 @@ const onAutoUpdateError = (cb: (info: { message: string; raw: string }) => void)
   return () => {};
 };
 
+// A newer box release, served by the "update-available" state only (the update row and, once the person confirms, its in-progress row). Every other state keeps the Proxy fallback (null:
+// "couldn't check", which is no update).
+const demoCli = (id: "claude" | "codex", label: string, current: string, latest: string) =>
+  ({ id, label, current, latest, available: true, ok: true, manual: false, disruption: "none" as const });
+const serverUpdateCheck = (): Promise<ServerUpdateCheck> =>
+  Promise.resolve(
+    WM_TOOLS
+      ? { available: false, ok: true, targets: [demoCli("claude", "Claude Code", "2.1.0", "2.1.4"), demoCli("codex", "Codex", "0.50.0", "0.52.1")] }
+      : { available: true, version: "1.0.1", ok: true },
+  );
+const serverUpdateApply = (): Promise<{ ok: boolean }> => Promise.resolve({ ok: true });
+// The box's own poller tells the window about the release (the demo has no connection state that triggers the on-connect check): one event, as the window opens.
+const onServerUpdateAvailable = (cb: (info: { version: string; notesUrl?: string | null }) => void): (() => void) => {
+  const t = setTimeout(() => cb({ version: "1.0.1" }), 0);
+  return () => clearTimeout(t);
+};
+
 // Subscription provider auth (BET-308 / BET-309). Demo returns the three
 // disconnected rows so the connect-card UI still renders the registry
 // correctly; the `start` / `code` / `key` / `disconnect` actions are
@@ -721,7 +749,7 @@ export const explicitMethods = {
   onStatusEvent,
   opencodeMessages,
   opencodeMessage,
-  opencodeContext: () => Promise.resolve(null),
+  opencodeContext: () => Promise.resolve(WM_CTX ? { freshInput: 9000, cacheRead: 0, cacheWrite: 0, totalInput: 9000, pct: 10, hasLimit: true, segments: [{ kind: "fresh" as const, pct: 10 }], limit: 90000, model: null, basis: null } : null),
   opencodeCache: () => Promise.resolve(null),
   opencodePermissions,
   opencodeQuestions,
@@ -737,7 +765,6 @@ export const explicitMethods = {
   launchersSetFlag: () => Promise.reject(new Error("Not available in the demo.")),
   servePageList,
   outboxList,
-  artifactsList,
   fsListDirs,
   fsResolvePaths,
   fsList,
@@ -749,6 +776,7 @@ export const explicitMethods = {
   getServerVersion,
   apiVersion: getServerVersion,
   onAutoUpdateError,
+  ...(DEMO_STATE === "update-available" || WM_TOOLS ? { serverUpdateCheck, serverUpdateApply, onServerUpdateAvailable } : {}),
   opencodeProviderAuth,
   claudeLoginCancel,
   routinesSummary: routinesStore.summary,
@@ -784,6 +812,8 @@ export const explicitMethods = {
         artifactsGet: () => Promise.resolve({ row: workChatArtifacts()[0], body: "What changed: …", context: null, availability: "available" as const }),
         // "Show where it started" lands in this conversation: #210 began with the user's message about PostHog
         workItem: async (input: { item: string | number; project?: string }) => {
+          const own = workChatItem(Number(String(input.item).replace(/^itm_/, "")));
+          if (own) return own;
           const r = await demoWorkApi.workItem(input);
           const from = r.header.startedFrom;
           return from ? { ...r, header: { ...r.header, startedFrom: { ...from, sessionId: demoActiveSessionId, messageId: "wc_u3" } } } : r;
@@ -798,6 +828,8 @@ export const explicitMethods = {
   ...(WM_SESSIONS ? demoWmSessionsApi : {}),
   // the work-modes Schedules (`&wmschedules`): the mockup's thirteen schedules, three of them failed
   ...(WM_SCHEDULES ? demoWmSchedulesApi : {}),
+  // the agents' own conversations (`&wmagents`): Manta's and Dev's, opened from the rail and the palette
+  ...(WM_AGENT_CHAT ? demoAgentChatApi : {}),
   ...(IS_AGENTS ? demoAgentsApi : {}),
   ...(IS_RESEARCH ? createDemoResearchApi(typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("variant")) : {}),
 } as const;

@@ -33,7 +33,7 @@ import { assistantCompletion, classifyModelErrorCode } from "./runOutcome.mjs";
 import { endpointKey } from "../shared/endpointKey.mjs";
 import { createCommandCorrelator, createOriginStore, mintPromptId, stampCommandOrigins } from "./commandOrigins.mjs";
 import { stampPromptOrigins } from "./promptOriginWire.mjs";
-import { endpointAttempts, newAttemptId } from "./endpointAttempts.mjs";
+import { endpointAttempts, newAttemptId, quotaFieldFromError } from "./endpointAttempts.mjs";
 import { parseRetryAfterMs } from "./usageAdapters/httpError.mjs";
 import { readCodexExpiry, refreshCodexSeat, shouldRefreshCodexAhead } from "./codexRefresh.mjs";
 import { createLiveCodexRefresher as createLiveCodexRefresherCore } from "./codexLiveRefresh.mjs";
@@ -51,6 +51,7 @@ import {
   restoreFromBackup,
 } from "./claudeAuth.mjs";
 import { annotateView, annotateSingle } from "./transcriptView.mjs";
+import { hardenGitArgs } from "./gitHardening.mjs";
 // BET-418 §A removed the BET-380 background-job permission/question routing;
 // delegate.mjs ownership helpers (relatedSessionIds/jobNameForSession) are no
 // longer imported here.
@@ -165,6 +166,26 @@ export function mainPoolQueued() {
   return agentStats(ocAgent).queued;
 }
 
+// MAINTENANCE (historyShrink.mjs): while the box rebuilds its history file opencode is stopped on purpose. Every request that needs it is
+// refused with ONE fixed sentence (class 1: it can reach a user's screen; nothing of an underlying error is in it) as a 503, instead of a
+// connection error that would show as a generic failure. The rebuild's own calls to opencode do not go through ocFetch.
+let maintenanceMessage = null;
+
+/** An error an rpc answers as `503 {error: message}` (rpc.mjs `rpcStatus`). */
+export class MaintenanceError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "MaintenanceError";
+    this.rpcStatus = 503;
+    this.code = "history_compacting";
+  }
+}
+
+/** Refuse every request that needs opencode with `message` (null: stop refusing). */
+export function holdOpencodeRequests(message) {
+  maintenanceMessage = typeof message === "string" && message ? message : null;
+}
+
 // The transport ocFetch uses. Production = the pooled http.request impl below
 // (`pooledOcRequest`). Tests can swap in a `(url, init) => Promise<Response>`
 // stub via `_setOcTransport` so they intercept requests without a live server
@@ -199,6 +220,7 @@ export function _pooledOcRequest(url, init) {
 // technique the desktop's previous pooledRequest used (over the SSH forward);
 // here the same pattern goes straight to opencode on this box.
 async function ocFetch(url, init) {
+  if (maintenanceMessage) throw new MaintenanceError(maintenanceMessage);
   const authed = await withAuth(init);
   // The request's source (a poller, an rpc channel: ocSource.mjs) may have only so many requests in flight: the rest wait in its own queue,
   // not in the pool's. The slot is held until the response is finished (the real transport releases it when the body is done; a test stub
@@ -359,7 +381,7 @@ export function parseSseFrame(line) {
 
 const sessionDirectoryCache = new Map();
 
-function rememberSessionDirectory(sessionId, directory) {
+export function rememberSessionDirectory(sessionId, directory) {
   if (!sessionId || typeof directory !== "string" || directory.length === 0) return;
   sessionDirectoryCache.set(sessionId, directory);
 }
@@ -478,6 +500,7 @@ export async function moveSession(sessionId, directory, { signal } = {}) {
   const absDir = expandTilde(directory);
   await ocCall("moveSession", (c, o) => c.session.move({ sessionID: sessionId, directory: absDir }, o), { signal, ignoreBody: true });
   rememberSessionDirectory(sessionId, absDir);
+  goneLocations.delete(sessionId); // the session lives in the new folder now: a folder that was gone before the move says nothing about it
 }
 
 // Part types the native iOS client does not need. `slim` drops them from the wire.
@@ -1408,7 +1431,9 @@ export async function sessionExists(sessionId, { signal } = {}) {
  * @returns {Promise<{ state: "found", session: object } | { state: "missing" } | { state: "unknown" }>}
  */
 export async function readSession(sessionId, { signal } = {}) {
-  if (!sessionId) return { state: "missing" };
+  // Opencode refuses an id that does not start with "ses" as malformed (400), which reads as "unknown", so a stored id of
+  // that shape (a test fixture that leaked into a store) was re-asked forever. It can never name a session: "missing", no request.
+  if (typeof sessionId !== "string" || !sessionId.startsWith("ses")) return { state: "missing" };
   try {
     /** @type {{ state: "missing" } | { state: "unknown" } | undefined} */
     let refused;
@@ -1849,6 +1874,7 @@ export async function runSynchronousSession({
       httpStatus: extra.httpStatus ?? null, retryable: extra.retryable ?? null,
       finish: extra.finish ?? null,
       ...(probe ? { probe: true } : {}),
+      ...(extra.error ? quotaFieldFromError(extra.error, Date.now()) : {}),
     };
   }
 
@@ -1946,6 +1972,7 @@ export async function runSynchronousSession({
             httpStatus: typeof status === "number" ? status : null,
             retryable: typeof err?.data?.isRetryable === "boolean" ? err.data.isRetryable : null,
             finish: null,
+            error: err,
           });
           stage = "model";
           // W3/D6: the status bucket IS the code — bare "model-error" survives
@@ -2079,7 +2106,7 @@ async function fetchPendingList(read, label, { strict = false, signal, sessionId
   if (gone) {
     if (!existsSync(gone.directory)) {
       // still gone: opencode would answer the same 404, so it is not asked (the answer a strict reader gets is the one it got)
-      if (strict) throw plainError(label, gone.failure);
+      if (strict) throw readError(label, gone.failure, sessionId);
       return [];
     }
     goneLocations.delete(sessionId); // the folder is back (a resumed job's worktree): read for real again
@@ -2092,10 +2119,10 @@ async function fetchPendingList(read, label, { strict = false, signal, sessionId
         if (!goneLocations.has(sessionId)) console.warn(`opencode ${label}: the folder of ${sessionId} is gone (${directory}); its pending items are not asked for again until the folder exists`);
         goneLocations.set(sessionId, { directory, failure: { status: f.status, text: f.text } });
         while (goneLocations.size > GONE_LOCATIONS_MAX) goneLocations.delete(goneLocations.keys().next().value);
-        if (strict) throw plainError(label, f);
+        if (strict) throw readError(label, f, sessionId);
         return [];
       }
-      if (strict) throw plainError(label, f);
+      if (strict) throw readError(label, f, sessionId);
       console.warn(`opencode ${label}: non-OK ${f.status} (${f.text}); treating as no pending items`);
       return [];
     },
@@ -2113,6 +2140,12 @@ const GONE_LOCATIONS_MAX = 500;
 /** Test seam: forget every gone folder. */
 export function _resetGoneLocations() {
   goneLocations.clear();
+}
+/** The error a strict pending-items read throws. A 404 on one session's own list means the session (or its folder) no longer exists: `sessionGone`, so the reconcile can tell "gone" from "unknown". */
+function readError(label, f, sessionId) {
+  const err = /** @type {Error & { sessionGone?: boolean }} */ (plainError(label, f));
+  if (sessionId && f.status === 404) err.sessionGone = true;
+  return err;
 }
 /** The folder a 404 `LocationNotFoundError` names, or null for any other failure. */
 function locationNotFoundDirectory(f) {
@@ -2190,8 +2223,53 @@ async function findForm(requestId, sessionId) {
  * @param {{ requestId: string, answers: string[][], sessionId?: string }} opts
  */
 export async function replyQuestion({ requestId, answers, sessionId }) {
-  const { form, sessionId: sid } = await findForm(requestId, sessionId);
-  await ocCall("replyQuestion", (c, o) => c.session.form.reply({ sessionID: sid, formID: requestId, answer: formAnswerFromAnswers(form, answers) }, o), { ignoreBody: true });
+  let found;
+  try {
+    found = await findForm(requestId, sessionId);
+  } catch (e) {
+    // the form is gone (404 on its read, or absent from the list): it may be the same answer arriving twice
+    if ((e?.status === 404 || /no pending question/.test(String(e?.message))) && (await timelineHoldsAnswer(sessionId, answers))) return;
+    throw e;
+  }
+  const { form, sessionId: sid } = found;
+  try {
+    await ocCall("replyQuestion", (c, o) => c.session.form.reply({ sessionID: sid, formID: requestId, answer: formAnswerFromAnswers(form, answers) }, o), { ignoreBody: true });
+  } catch (e) {
+    // opencode says the form is already settled (409): the same answer again is no error
+    if (e?.status === 409 && (await timelineHoldsAnswer(sid, answers))) return;
+    throw e;
+  }
+}
+
+/** The labels of one question's answer as the form answer holds them (a typed clarification rides along joined with ", "). */
+const answerText = (a) => (Array.isArray(a) ? a.map(String).join(", ") : String(a ?? ""));
+
+/**
+ * Does the session's timeline show its NEWEST `question` tool call answered with exactly these answers? That is how a repeated reply of a
+ * form whose first reply landed is told from one for a form that was never answered: the box's in-memory reply memory (replyOnce.mjs)
+ * is gone after a restart, the timeline is not. Only the newest question call counts (an older identical answer proves nothing about this form).
+ * A timeline that can't be read answers false: the caller then throws the error it had.
+ * @param {string | undefined} sessionId
+ * @param {string[][]} answers
+ */
+async function timelineHoldsAnswer(sessionId, answers) {
+  if (!sessionId || !Array.isArray(answers)) return false;
+  let timeline;
+  try {
+    timeline = await readTimeline(sessionId, { limit: 40 });
+  } catch {
+    return false;
+  }
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const content = timeline[i]?.type === "assistant" && Array.isArray(timeline[i].content) ? timeline[i].content : [];
+    for (let j = content.length - 1; j >= 0; j--) {
+      const part = content[j];
+      if (part?.type !== "tool" || part.name !== "question") continue;
+      const held = part.state?.status === "completed" ? part.state.metadata?.answers : null;
+      return Array.isArray(held) && held.length === answers.length && held.every((a, k) => answerText(a) === answerText(answers[k]));
+    }
+  }
+  return false;
 }
 
 /** Reject (dismiss) a question without answering.
@@ -3067,7 +3145,7 @@ export async function getVcsBranch(directory) {
   return new Promise((resolve) => {
     const proc = cpSpawn(
       "git",
-      ["-C", directory, "branch", "--show-current"],
+      hardenGitArgs(["-C", directory, "branch", "--show-current"]),
       { stdio: ["ignore", "pipe", "pipe"] },
     );
     let stdout = "";

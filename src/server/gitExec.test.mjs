@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createGitRunner, DEFAULT_GIT_TIMEOUT_MS } from "./gitExec.mjs";
+import { HARDENED_GIT_CONFIG } from "./gitHardening.mjs";
 
 test("the default timeout is far above tmux's 10 s helper", () => {
   assert.ok(DEFAULT_GIT_TIMEOUT_MS >= 60_000);
@@ -15,7 +16,8 @@ test("runs git with the argv as given (no shell) and returns stdout", async () =
   const r = await git(["-C", "/a b; rm -rf /", "status"]);
   assert.equal(r.stdout, "out");
   assert.equal(calls[0].cmd, "git");
-  assert.deepEqual(calls[0].args, ["-C", "/a b; rm -rf /", "status"]);
+  // the caller's argv, untouched and last, behind the hardening settings (hooks and fsmonitor off)
+  assert.deepEqual(calls[0].args, [...HARDENED_GIT_CONFIG, "-C", "/a b; rm -rf /", "status"]);
   assert.equal(calls[0].opts.timeout, DEFAULT_GIT_TIMEOUT_MS);
   assert.ok(!calls[0].opts.shell);
 });
@@ -25,6 +27,18 @@ test("a per-call timeout wins over the default", async () => {
   const git = createGitRunner({ execFileImpl: (c, a, opts, cb) => { seen = opts.timeout; cb(null, "", ""); return { kill() {} }; } });
   await git(["clone", "a", "b"], { timeoutMs: 300_000 });
   assert.equal(seen, 300_000);
+});
+
+test("a per-call env is added on top of the server's environment for that call only", async () => {
+  const seen = [];
+  const git = createGitRunner({ execFileImpl: (c, a, opts, cb) => { seen.push(opts.env); cb(null, "", ""); return { kill() {} }; } });
+  await git(["fetch"], { env: { GIT_ASKPASS: "/tmp/askpass.sh", PATH: "/override" } });
+  await git(["status"]);
+  assert.equal(seen[0].GIT_ASKPASS, "/tmp/askpass.sh");
+  assert.equal(seen[0].PATH, "/override");
+  assert.equal(seen[0].HOME, process.env.HOME); // the rest of the server's environment is kept
+  assert.equal("GIT_ASKPASS" in seen[1], false);
+  assert.equal(seen[1].PATH, process.env.PATH);
 });
 
 test("a failing git names git and carries its stderr, never 'tmux'", async () => {

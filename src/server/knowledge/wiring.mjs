@@ -19,6 +19,7 @@ import { createCorrectionDetector, createUserMessageReader } from "./corrections
 import { createWeeklyNotice } from "./weeklyNotice.mjs";
 import { forgeFindOpenPullRequest, forgeGetPullRequest } from "../forge/index.mjs";
 import { createRepoWriter } from "./repoWriter.mjs";
+import { outwardProjectSlugs } from "./repoClones.mjs";
 import { createTrial } from "./trial.mjs";
 import { createSkills } from "./skills.mjs";
 import { createSkillLoadReader, createSingleMessageReader, createToolCallReader, createTrialResultReader, createUserRequestLister } from "./readers.mjs";
@@ -144,7 +145,7 @@ export function createSkillEvidence({ state, queue, store, settings, now = Date.
  * @param {object} d    collaborators from manta-server:
  *   runEphemeral, resolveModelForClass, configGet,
  *   oc {listMessages, createSession, sendPrompt, abortSession, deleteSessionRaw?}, local {gitAddWorktree, gitRemoveWorktree},
- *   runDbTask, isUserAuthored(messageID), getSession, summariesFor(sessionID) (the handoff
+ *   runDbTask, isUserAuthored(messageID), getSession, sessionState (optional three-state session lookup), summariesFor(sessionID) (the handoff
  *   engine's delivered summaries; optional), oc.listMessagesSince (optional: catch-up reads forward from the bookmark),
  *   forge {findOpenPullRequest, createPullRequest, updatePullRequest, repoAccess?, getPullRequest?}, resolveToken,
  *   fireNotify, skillsDir, remoteUrlFor?
@@ -175,6 +176,7 @@ export function createKnowledgeParts(ctx, d = {}) {
       scanner,
       isUserAuthored,
       getSession: d.getSession,
+      sessionState: d.sessionState,
       now,
       log,
     });
@@ -278,6 +280,8 @@ export function createKnowledgeParts(ctx, d = {}) {
       capture?.observeRaw(ev);
       trial?.observeRaw(ev);
     },
+    /** Remove the repository clones nothing uses any more (repoClones.mjs); null when there is no repository writer. */
+    collectRepoClones: () => layerDeps.repoWriter?.collectClones({ referenced: () => outwardProjectSlugs({ settings, registry }) }) ?? null,
     /** One maintenance pass; each step is isolated. */
     async maintain() {
       const steps = [

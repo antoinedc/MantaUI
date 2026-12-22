@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
 //
-// BET-1156: the inline-media preview removes the dead Attach affordance. The
-// ArtifactPreview header renders the Attach (Paperclip) button ONLY when the
-// caller passes a real `onAttach`; the inline-media preview passes null, so no
-// Attach button — while the Artifacts panel keeps passing one and keeps it.
+// The preview's header has Download, Expand and Close and no Attach: the conversation's Artifacts panel, the one place that
+// attached a previewed file, is gone.
 
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { mount, type Harness } from "./testHarness";
@@ -33,13 +31,12 @@ function preview(props: Partial<Parameters<typeof ArtifactPreview>[0]> = {}) {
       index={0}
       onClose={() => {}}
       onDownload={() => {}}
-      onAttach={() => {}}
       {...props}
     />,
   );
 }
 
-describe("ArtifactPreview Attach affordance (BET-1156)", () => {
+describe("ArtifactPreview header", () => {
   let h: Harness | null = null;
   afterEach(() => {
     h?.unmount();
@@ -47,18 +44,13 @@ describe("ArtifactPreview Attach affordance (BET-1156)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("hides the Attach button when onAttach is null", () => {
-    h = preview({ onAttach: null });
+  it("has no Attach button", () => {
+    h = preview();
     expect(h.container.querySelector('button[aria-label="Attach"]')).toBeNull();
   });
 
-  it("shows the Attach button when a real onAttach is provided", () => {
-    h = preview({ onAttach: () => {} });
-    expect(h.container.querySelector('button[aria-label="Attach"]')).toBeTruthy();
-  });
-
-  it("keeps the Download button in both cases", () => {
-    h = preview({ onAttach: null });
+  it("keeps the Download button", () => {
+    h = preview();
     expect(h.container.querySelector('button[aria-label="Download"]')).toBeTruthy();
   });
 });

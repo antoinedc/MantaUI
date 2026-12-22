@@ -108,9 +108,9 @@ export function basename(path: string): string {
   return i < 0 ? trimmed : trimmed.slice(i + 1);
 }
 
-/** The project label of a routine / run: the box's `projectName`, else the folder's basename. */
-export function projectLabel(r: { projectName: string | null; directory?: string }): string {
-  return r.projectName ?? (r.directory ? basename(r.directory) : "");
+/** The project label of a routine / run: the project registry's name (the box's `projectName`), else "No project". Never the folder's name: an agent's `home` folder is no project called "home". */
+export function projectLabel(r: { projectName: string | null }): string {
+  return r.projectName || NO_PROJECT_LABEL;
 }
 
 // ---- the routines list filters: search, project chips, hide disabled ----

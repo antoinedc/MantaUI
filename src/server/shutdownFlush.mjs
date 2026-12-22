@@ -1,11 +1,19 @@
 // shutdownFlush.mjs — flush write-behind state on SIGTERM / SIGINT, then exit.
 //
 // Installing a signal listener switches off Node's default "terminate", so the
-// handler must end the process itself. It does so with `process.exit(128 + n)`
-// rather than re-raising the signal: re-raising only terminates when ours is the
-// LAST listener, and any other listener (a library's, a later addition) would
-// silently turn a stop into a hang. Runs once however many signals arrive, and
-// the flush is capped so a stuck disk cannot hold a shutdown up.
+// handler must end the process itself. Re-raising the signal is not enough: it
+// only terminates when ours is the LAST listener, and any other listener (a
+// library's, a later addition) would silently turn a stop into a hang. Runs once
+// however many signals arrive, and the flush is capped so a stuck disk cannot
+// hold a shutdown up.
+//
+// It does NOT end with `process.exit()` either (`endProcess`): on Node 24 that
+// joins V8's background threads and can deadlock (nodejs/node#66171), until
+// systemd's stop timeout. `--no-maglev --no-concurrent-sparkplug` does not close
+// every path into it, so the process SIGKILLs itself, after the flush: nothing is
+// joined. SIGKILL rather than SIGTERM because systemd counts a SIGTERM death as
+// clean, and `Restart=on-failure` would then no longer restart after a plain
+// `kill`. Once every Node we ship has the fix, `process.exit` can come back.
 //
 // `target.drain` (optional, drain.mjs) runs FIRST: stop accepting, let the requests in flight finish, close the sockets.
 // It bounds itself (its own deadline) and only ever runs on these two signals, so a crash never waits on it.
@@ -14,10 +22,30 @@ export const SHUTDOWN_FLUSH_CAP_MS = 3_000;
 const EXIT_CODES = { SIGINT: 130, SIGTERM: 143 };
 
 /**
+ * End the process without Node's exit path: 'exit' listeners, then SIGKILL to itself. `code` reaches the listeners, and is the exit
+ * status only if the kill did not end the process (pid 1 ignores its own signals).
+ */
+export function endProcess(code, { proc = process } = {}) {
+  try {
+    proc.emit("exit", code);
+  } catch (e) {
+    console.warn("[shutdown] exit listener failed:", e?.message ?? e);
+  }
+  // So the journal's "status=9/KILL" after a stop is not read as the hang, or as the kernel's out-of-memory killer.
+  console.log("[shutdown] done; ending with SIGKILL on purpose (nodejs/node#66171)");
+  try {
+    proc.kill(proc.pid, "SIGKILL");
+  } catch (e) {
+    console.warn("[shutdown] could not kill own process:", e?.message ?? e);
+  }
+  proc.exit(code);
+}
+
+/**
  * @param {{flush: () => Promise<unknown>, drain?: () => Promise<unknown>}} target
  * @param {{proc?: {once: Function}, exit?: (code: number) => void, setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout, capMs?: number}} [deps]
  */
-export function installShutdownFlush(target, { proc = process, exit = (code) => process.exit(code), setTimer = setTimeout, clearTimer = clearTimeout, capMs = SHUTDOWN_FLUSH_CAP_MS } = {}) {
+export function installShutdownFlush(target, { proc = process, exit = endProcess, setTimer = setTimeout, clearTimer = clearTimeout, capMs = SHUTDOWN_FLUSH_CAP_MS } = {}) {
   let ran = false;
   for (const signal of Object.keys(EXIT_CODES)) {
     proc.once(signal, () => {

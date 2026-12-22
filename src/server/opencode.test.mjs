@@ -107,6 +107,7 @@ import { createPromptOrigins } from "./promptOrigins.mjs";
 import { buildHandlers, providerAuthStart } from "./rpc.mjs";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
+import { createExaKeySync } from "./exaKeySync.mjs";
 
 // ---------------------------------------------------------------------------
 // A tiny V2 router: `routes` maps "METHOD /path" (exact pathname) to a handler
@@ -372,6 +373,20 @@ test("readSession: 200 found (mapped), 404 missing, anything else unknown", asyn
     assert.deepEqual(r.session.metadata, { m: 1 });
   });
   assert.equal((await readSession("")).state, "missing");
+});
+
+test("readSession: an id that cannot be an opencode session (no `ses` prefix) is missing with no request; a ses_<uuid> id is still asked", async () => {
+  await withV2({}, async (calls) => {
+    for (const id of ["internal-error", "partial-complete", "7c9e6679-7425-40de-944b-e07fc1f90ae7", 42, null]) {
+      assert.equal((await readSession(id)).state, "missing", String(id));
+    }
+    assert.equal(calls.length, 0, "no request for an id opencode would refuse as malformed");
+  });
+  const id = "ses_7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const calls = await withV2({ [`GET /api/session/${id}`]: () => new Response("x", { status: 404 }) }, async () => {
+    assert.equal((await readSession(id)).state, "missing");
+  });
+  assert.equal(calls.length, 1);
 });
 
 test("sessionExists: direct lookup — 200 alive, 404 gone, 5xx/network assume alive; empty id → false with no request", async () => {
@@ -1948,6 +1963,71 @@ test("replyQuestion without a session finds the form in the global list; rejectQ
   });
 });
 
+// A form that was already answered (the first reply landed, its response was lost, the box restarted so the in-memory reply memory is gone): the
+// same answer again is a success when the session's timeline shows the question answered that way — send-responsiveness spec §4.2.
+const QUESTION_CALL = (id, answers, status = "completed") => ({
+  type: "tool",
+  id,
+  name: "question",
+  executed: false,
+  state: status === "completed" ? { status, input: { questions: [] }, content: [], metadata: { answers } } : { status, input: { questions: [] } },
+});
+const SENT_TIMELINE = (...assistants) => ({ "GET /api/session/ses_a/message": { data: [IDLE("msg_9"), ...assistants.reverse(), U("msg_1", "ask")], cursor: { next: null } } });
+
+test("replyQuestion: the form is gone and the timeline shows it answered with the same answer → success, no second reply", async () => {
+  const calls = await withV2(
+    { "GET /api/session/ses_a/form/frm_1": () => new Response("gone", { status: 404 }), ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Red"], ["S", "L"]])])) },
+    async () => {
+      await replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers: [["Red"], ["S", "L"]] });
+    },
+  );
+  assert.equal(only(calls, "POST", "/api/session/ses_a/form/frm_1/reply").length, 0);
+});
+
+test("replyQuestion: a typed clarification next to a picked option reads as the same answer the timeline holds (labels joined as the form answer joins them)", async () => {
+  await withV2(
+    { "GET /api/session/ses_a/form/frm_1": () => new Response("gone", { status: 404 }), ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Red, but darker"], []])])) },
+    async () => {
+      await replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers: [["Red", "but darker"], []] });
+    },
+  );
+});
+
+test("replyQuestion: a reply opencode refuses as already settled (409) is a success when the timeline shows the same answer", async () => {
+  await withV2(
+    { "GET /api/session/ses_a/form/frm_1": { data: FORM("frm_1") }, "POST /api/session/ses_a/form/frm_1/reply": () => new Response("settled", { status: 409 }), ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Red"], ["S"]])])) },
+    async () => {
+      await replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers: [["Red"], ["S"]] });
+    },
+  );
+});
+
+test("replyQuestion: the form is gone and the timeline does NOT show this answer (different answer, an unanswered or newer question, no question at all) → the error stands", async () => {
+  const gone = { "GET /api/session/ses_a/form/frm_1": () => new Response("gone", { status: 404 }) };
+  const ask = (answers) => replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers });
+  await withV2({ ...gone, ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Blue"]])])) }, async () => {
+    await assert.rejects(ask([["Red"]]), /getForm 404/, "answered differently");
+  });
+  await withV2({ ...gone, ...SENT_TIMELINE(A("msg_2", [QUESTION_CALL("toolu_q", [["Red"]])]), A("msg_3", [QUESTION_CALL("toolu_q2", null, "running")])) }, async () => {
+    await assert.rejects(ask([["Red"]]), /getForm 404/, "the newest question isn't an answered one: an older identical answer proves nothing");
+  });
+  await withV2({ ...gone, ...SENT_TIMELINE(A("msg_2", [{ type: "text", text: "hi" }])) }, async () => {
+    await assert.rejects(ask([["Red"]]), /getForm 404/, "no question in the timeline");
+  });
+  await withV2({ "GET /api/form": { data: [] } }, async () => {
+    await assert.rejects(replyQuestion({ requestId: "frm_1", answers: [["Red"]] }), /no pending question/, "without a session there is no timeline to read");
+  });
+});
+
+test("replyQuestion: when the timeline can't be read the original error is thrown, not a guess", async () => {
+  await withV2(
+    { "GET /api/session/ses_a/form/frm_1": () => new Response("gone", { status: 404 }), "GET /api/session/ses_a/message": () => new Response("x", { status: 500 }) },
+    async () => {
+      await assert.rejects(replyQuestion({ requestId: "frm_1", sessionId: "ses_a", answers: [["Red"]] }), /getForm 404/);
+    },
+  );
+});
+
 // ---------------------------------------------------------------------------
 // models / providers
 // ---------------------------------------------------------------------------
@@ -2734,6 +2814,48 @@ test("opencode-go connect: the key goes to opencode's credential store only, is 
   assert.ok(!JSON.stringify([results[0], results[2], results[3], results[4]]).includes(GO_KEY));
   // Only the credential store was touched: no opencode config write.
   assert.ok(!calls.some((c) => /config/i.test(c.path)), "no config write for a built-in provider");
+});
+
+test("Exa key sync (#211) through the real client: the secret becomes opencode's exa key, a repeat writes nothing, removal disconnects, no config write, no key in a log", async () => {
+  const EXA = "exa_FAKE_KEY_do_not_log_0123456789";
+  let secrets = [{ id: "s1", key: "EXA_API_KEY", value: EXA, scope: "shared" }];
+  /** opencode's credential store as the fake server holds it */
+  let creds = [];
+  const sync = createExaKeySync({
+    loadSecrets: () => secrets,
+    readKey: readProviderApiKey,
+    setKey: setProviderApiKey,
+    removeAuth: removeProviderAuth,
+  });
+  const routes = {
+    "POST /api/integration/exa/connect/key": () => {
+      creds = [{ id: "c9", integrationID: "exa", active: true, value: { type: "key", key: EXA } }];
+      return new Response(null, { status: 204 });
+    },
+    "GET /api/credential": () => json({ data: creds }),
+    "DELETE /api/credential/c9": () => {
+      creds = [];
+      return new Response(null, { status: 204 });
+    },
+  };
+  const results = [];
+  let calls;
+  const out = await captureOutput(async () => {
+    calls = await withV2(routes, async () => {
+      results.push(await sync.sync()); // stores it
+      results.push(await sync.sync()); // opencode already holds it
+      secrets = [];
+      results.push(await sync.sync()); // disconnects
+    });
+  });
+  assert.deepEqual(results, [{ ok: true }, { ok: true }, { ok: true }]);
+  const posts = only(calls, "POST", "/api/integration/exa/connect/key");
+  assert.equal(posts.length, 1, "the second sync finds the key already stored and writes nothing");
+  assert.deepEqual(posts[0].body, { key: EXA });
+  assert.equal(only(calls, "DELETE", "/api/credential/c9").length, 1);
+  assert.deepEqual(creds, []);
+  assert.ok(!calls.some((c) => /config/i.test(c.path)), "no opencode config write (the websearch provider is not changed)");
+  assert.ok(!out.includes(EXA), "the key must not be logged");
 });
 
 // ---------------------------------------------------------------------------

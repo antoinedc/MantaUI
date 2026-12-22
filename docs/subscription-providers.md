@@ -2,6 +2,47 @@
 
 Status: **spec / evaluation. Not implemented.** Written 2026-07-27.
 
+> **Update 2026-12-17 (opencode 2.0.30): Kimi is ONE row; the box picks the
+> region.** This spec predates opencode 2.x and names the Kimi provider
+> `kimi-for-coding`. 2.0.30 no longer has that provider
+> (`GET /api/integration/kimi-for-coding` → 404); Kimi For Coding is now one
+> integration per site — `kimi-code-plan-global` (kimi.ai) and
+> `kimi-code-plan-cn` (kimi.com) — and `kimi-for-coding` survives only as a
+> model id. A key works only on the site that issued it. The design:
+>
+> - **One row, no picker.** Accounts (desktop and iOS) shows a single "Kimi"
+>   row; the user pastes a key into it like any other provider. The row's wire
+>   id stays `kimi-for-coding` (every deployed client already sends it); it is
+>   no longer an opencode provider id — the registry row carries
+>   `regions: [kimi-code-plan-global, kimi-code-plan-cn]`.
+> - **Auto-detect on connect** (`src/server/kimiRegion.mjs`). opencode's
+>   `POST /api/integration/{id}/connect/key` answers 204 for *any* string (checked
+>   on 2.0.30 with a made-up key), so it cannot tell the regions apart. The box
+>   instead asks Kimi: `GET https://api.kimi.ai/coding/v1/usages` with the key,
+>   then — only if that returned 401/403 — `GET https://api.kimi.com/coding/v1/usages`.
+>   The first to answer 2xx is the region; the key is then stored with
+>   `connect/key` under that integration. kimi.ai goes first because Kimi is
+>   reported to accept some kimi.ai keys on api.kimi.com too, so kimi.com first
+>   could file a global key under the wrong region (the reverse is harmless).
+> - **Failure.** Both regions reject → one `unauthorized` error on the row
+>   ("That key didn't work. Try again."). A region that gives no verdict
+>   (5xx, 429, timeout, offline) is never read as "wrong key": the connect fails
+>   `unreachable`, and nothing is stored.
+> - **The stored region is opencode's credential store.** Connecting leaves
+>   exactly one Kimi credential (a credential left under the other region is
+>   removed once the new one is stored). Everything that needs the region reads
+>   which integration holds the key: the usage meter (`usageAdapters/kimi.mjs`),
+>   the "Keep going" resume (`providerIDForAdapter('kimi')`, async), the row's
+>   connected flag, usage and health (`providerIDs` on the status row), and the
+>   summary-model's subscription preference. Disconnect removes both regions.
+> - **Existing boxes need no migration.** Connecting under `kimi-for-coding`
+>   always failed on 2.0.30 (404), so nothing can be stored under it; a box
+>   that connected Kimi on an older opencode and then upgraded would hold its
+>   credential under a provider opencode no longer lists, i.e. it is already
+>   disconnected and shows "Connect".
+> - Session errors name the region's own provider id; the banner labels both
+>   "Kimi" and focuses the one row.
+
 Goal: let a user connect a **paid AI subscription** (Claude Max, ChatGPT
 Plus/Pro via Codex, Kimi For Coding, …) from inside MantaUI, with adding the
 Nth provider being a registry edit rather than a feature.

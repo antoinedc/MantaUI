@@ -7,7 +7,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { createAgentsEngine, checkDraft, parseAgentMd, parseTrackerDuties, buildCreateMd, editAgentMd } from "./agents.mjs";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { createAgentsEngine, defaultBranchTips, checkDraft, parseAgentMd, parseTrackerDuties, buildCreateMd, editAgentMd } from "./agents.mjs";
 import { CAP_ERROR } from "./delegate.mjs";
 import { createBackgroundBudget } from "./backgroundBudget.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -354,14 +355,20 @@ test("the landed check wants the RECORDED version in the verified default branch
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, { extra: { trackerLandedRecheckMs: 0 } }));
 
+/** A clone of a bare remote in `dir`, one commit on the verified default `main`, checked out on a new `topic` branch. */
+function cloneOnTopic(dir) {
+  const origin = join(dir, "origin.git"), repo = join(dir, "repo");
+  git(dir, "init", "-q", "--bare", "-b", "main", origin);
+  git(dir, "clone", "-q", origin, repo);
+  commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
+  git(repo, "checkout", "-qb", "topic");
+  return repo;
+}
+
 test("the remote's default branch is the one that counts when there is a remote", () => run(async (f) => {
   const dir = mkdtempSync(join(tmpdir(), "tracker-landed-remote-"));
   try {
-    const origin = join(dir, "origin.git"), repo = join(dir, "repo");
-    git(dir, "init", "-q", "--bare", "-b", "main", origin);
-    git(dir, "clone", "-q", origin, repo);
-    commit(repo, "a.txt", "one\n", "base"); git(repo, "branch", "-M", "main"); git(repo, "push", "-q", "-u", "origin", "main"); git(repo, "remote", "set-head", "origin", "main");
-    git(repo, "checkout", "-qb", "topic");
+    const repo = cloneOnTopic(dir);
     const tip = commit(repo, "t.txt", "t\n", "topic work");
     // local main has it, the remote's main does not: not landed where it counts
     git(repo, "checkout", "-q", "main"); git(repo, "merge", "-q", "--ff-only", "topic");
@@ -425,6 +432,101 @@ test("with answers kept (recheck > 0): an item with two versions is not closed o
     assert.equal(await landed(b), true, "B alone is landed");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, { extra: { trackerLandedRecheckMs: 60_000 } }));
+
+/** The git processes `fn` starts from this process (what the box pays for on its main thread), by their first words after the leading `-c <setting>` and `-C <dir>`. */
+async function gitSpawnsDuring(fn) {
+  const seen = [];
+  const onSpawn = ({ process: child }) => queueMicrotask(() => {
+    if (child.spawnfile !== "git") return;
+    let at = 1;
+    while (child.spawnargs[at] === "-c" || child.spawnargs[at] === "-C") at += 2;
+    seen.push(child.spawnargs.slice(at).join(" "));
+  });
+  subscribe("child_process", onSpawn);
+  try { await fn(); } finally { unsubscribe("child_process", onSpawn); }
+  return seen;
+}
+
+test("a commit found not landed is asked about once per default-branch TIP: the same tip costs one git call, a moved tip a full check, and landing on the new tip ships it", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-tip-"));
+  try {
+    const repo = cloneOnTopic(dir);
+    const work = commit(repo, "t.txt", "t\n", "topic work");
+    const other = commit(repo, "u.txt", "u\n", "more topic work");
+    git(repo, "checkout", "-q", "main");
+    const landed = (shas, pass) => f.host.landed(RONDA, shas.map((commitSha) => ({ directory: repo, branch: null, commitSha })), pass);
+    let answer;
+    const first = await gitSpawnsDuring(async () => { answer = await landed([work]); });
+    assert.equal(answer, false);
+    assert.ok(first.length > 1, `the first ask checks fully: ${first.join(" | ")}`);
+    const again = await gitSpawnsDuring(async () => { answer = await landed([work]); });
+    assert.equal(answer, false);
+    assert.equal(again.length, 1, `the same tip: only the tip is read (${again.join(" | ")})`);
+    // two items of one pass share the tip read: the second commit is checked fully, its repository's tip is not read again
+    const pass = { tips: new Map() };
+    const two = await gitSpawnsDuring(async () => { await landed([work], pass); await landed([other], pass); });
+    assert.equal(two.filter((a) => a.startsWith("for-each-ref")).length, 1, `one tip read for the pass (${two.join(" | ")})`);
+    assert.equal((await gitSpawnsDuring(() => landed([other]))).length, 1, "and the second commit's answer was kept too");
+    // the default branch moves (something else lands): the answer is asked again, in full
+    commit(repo, "v.txt", "v\n", "unrelated work on main"); git(repo, "push", "-q", "origin", "main");
+    const moved = await gitSpawnsDuring(async () => { answer = await landed([work]); });
+    assert.equal(answer, false);
+    assert.ok(moved.length > 1, `a moved tip is a full check: ${moved.join(" | ")}`);
+    // the work lands on the new tip: it ships
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge topic", "topic"); git(repo, "push", "-q", "origin", "main");
+    assert.equal(await landed([work]), true);
+    assert.equal(await landed([work, other]), true, "every version, kept for the one that landed first");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, { extra: { trackerLandedRecheckMs: 60_000 } }));
+
+test("an answer git didn't give (too slow) is never kept: it is neither 'landed' nor 'not landed', so the next ask reads git again (#60)", () => run(async (f) => {
+  const dir = mkdtempSync(join(tmpdir(), "tracker-landed-slow-"));
+  const bin = join(dir, "bin"), repo = join(dir, "repo");
+  const oldPath = process.env.PATH;
+  try {
+    mkdirSync(bin); mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    const base = commit(repo, "a.txt", "one\n", "base"); // already on the only main: landed
+    const landed = () => f.host.landed(RONDA, [{ directory: repo, branch: null, commitSha: base }]);
+    // a git that hangs on `merge-base` (the ancestor test): that call times out and gives no answer
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nfor a in "$@"; do [ "$a" = merge-base ] && exec sleep 30; done\nexec ${realGit} "$@"\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${oldPath}`;
+    assert.equal(await landed(), false, "no answer from git: not shipped");
+    process.env.PATH = oldPath;
+    assert.equal(await landed(), true, "git answers now: the missing answer was not kept as a 'no'");
+  } finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }); }
+}, { extra: { trackerLandedRecheckMs: 60_000 } }));
+
+test("the branch tips string comes from one git call and changes with each of the four tips a branch verdict depends on", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "branch-tips-"));
+  try {
+    const repo = cloneOnTopic(dir);
+    commit(repo, "t.txt", "t\n", "topic work");
+    const tips = () => defaultBranchTips({ directory: repo, branch: "topic" });
+    let before;
+    const spawned = await gitSpawnsDuring(async () => { before = await tips(); });
+    assert.equal(spawned.length, 1, "one git call");
+    assert.ok(before);
+    assert.equal(await tips(), before, "nothing moved: the same string");
+    git(repo, "push", "-q", "origin", "topic"); git(repo, "fetch", "-q");
+    const pushed = await tips();
+    assert.notEqual(pushed, before, "the pushed branch appeared");
+    commit(repo, "t2.txt", "t2\n", "more topic work");
+    const advanced = await tips();
+    assert.notEqual(advanced, pushed, "a commit on the branch");
+    git(repo, "checkout", "-q", "main");
+    const headMoved = await tips();
+    assert.notEqual(headMoved, advanced, "the checkout's HEAD moved");
+    commit(repo, "m.txt", "m\n", "main moves"); git(repo, "push", "-q", "origin", "main");
+    const defaultMoved = await tips();
+    assert.notEqual(defaultMoved, headMoved, "the remote's default branch moved");
+    git(repo, "branch", "-D", "topic");
+    assert.notEqual(await tips(), defaultMoved, "the branch is gone");
+    assert.equal(await defaultBranchTips({ directory: join(dir, "nowhere"), branch: "topic" }), null, "not a repository: no answer");
+    assert.equal(await defaultBranchTips({ directory: repo, branch: "--evil" }), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("first use seats the seed's handlers through the ordinary seat-add, never one the user removed, and leaves a seat that is there as it is", () => run(async (f) => {
   const project = "fresh-project-0123456789";
@@ -513,6 +615,66 @@ test("ledChatsByProject: 300 chat windows are read four at a time, callers that 
     live -= 1;
     return world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" };
   } } });
+});
+
+/**
+ * 300 chat windows, a mix the pass must tell apart: the project's own older chat, newer non-led sessions (a live task, a hidden internal one, another project's),
+ * a window whose session doesn't exist, and 296 chats elsewhere. Answers = what the three callers of the pass get: the project's chat, the newest anywhere, the sidebar's map.
+ */
+async function chatWindowsScenario(f) {
+  const { world } = f;
+  const at = (sid, dir, updated, extra = {}) => { world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated }, ...extra }; };
+  const windows = [];
+  const add = (sid, dir) => windows.push({ index: windows.length + 1, opencodeSessionId: sid, paneCurrentPath: dir });
+  at("ses_ronda_old", f.folders[RONDA], 500); add("ses_ronda_old", f.folders[RONDA]);
+  world.sessions.ses_job.time = { created: 1, updated: 99_999 }; add("ses_job", f.folders[RONDA]); // a live task: never led, however recent
+  world.sessions.ses_hidden.time = { created: 1, updated: 98_000 }; add("ses_hidden", f.folders[RONDA]); // an internal session
+  add("ses_nowhere", f.folders[RONDA]); // a window whose session is gone
+  for (let i = 0; i < 295; i++) { at(`ses_w${i}`, join(f.base, "elsewhere", String(i)), 1000 + i); add(`ses_w${i}`, f.folders[RONDA]); }
+  at("ses_w299", join(f.base, "elsewhere", "299"), 1299); add("ses_w299", f.folders[RONDA]);
+  world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows });
+  const ronda = await f.engine.openProjectChat({ project: RONDA });
+  const anywhere = await f.engine.openProjectChat({ project: null });
+  const byProject = await f.engine.ledChatsByProject([RONDA]);
+  return { ronda, anywhere, byProject, windows: windows.length };
+}
+const SCENARIO_ANSWERS = { ronda: { tmuxSession: "ws", windowIndex: 1 }, anywhere: { tmuxSession: "ws", windowIndex: 300 }, byProject: { [RONDA]: "ses_ronda_old" }, windows: 300 };
+
+test("the chat windows' pass with the one-read dep: 300 windows make no opencode session read and give the answers the per-window path gives; no warning either way", async () => {
+  let world = null, reads = 0, dbReads = 0;
+  const warns = [];
+  const oc = { readSession: async (sid) => { reads += 1; return world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" }; } };
+  const viaHttp = await run(async (f) => { world = f.world; return chatWindowsScenario(f); }, { oc, extra: { log: { warn: (m) => warns.push(m) } } });
+  const httpReads = reads;
+  assert.deepEqual(viaHttp, SCENARIO_ANSWERS);
+  assert.ok(httpReads >= 300, `the per-window path reads every window (saw ${httpReads})`);
+  reads = 0;
+  const readSessionRecords = async (ids) => { dbReads += 1; return Object.fromEntries(ids.filter((id) => world.sessions[id]).map((id) => [id, structuredClone(world.sessions[id])])); };
+  const viaDb = await run(async (f) => { world = f.world; return chatWindowsScenario(f); }, { oc, extra: { readSessionRecords, log: { warn: (m) => warns.push(m) } } });
+  assert.deepEqual(viaDb, viaHttp, "the same answers as the per-window path");
+  assert.equal(reads, 0, "no opencode session read at all");
+  assert.equal(dbReads, 2, "one database read per pass for all 300 windows (two fresh calls make two passes; the sidebar's call is answered from the last one)");
+  assert.deepEqual(warns, [], "nothing is logged, with the dep or without it");
+});
+
+test("the chat windows' pass when the database read rejects: one warning per pass, then the per-window path as before (four at a time), with the same answers", async () => {
+  let world = null;
+  const warns = [];
+  const s = { reads: 0, live: 0, peak: 0 };
+  const lookUp = (sid) => (world.sessions[sid] ? { state: "found", session: world.sessions[sid] } : { state: "missing" });
+  const oc = { readSession: async (sid) => {
+    s.reads += 1; s.live += 1; s.peak = Math.max(s.peak, s.live);
+    await new Promise((r) => setTimeout(r, 1));
+    s.live -= 1;
+    return lookUp(sid);
+  } };
+  const readSessionRecords = async () => { throw Object.assign(new Error("no readable opencode.db"), { code: "no_db" }); };
+  const got = await run(async (f) => { world = f.world; return chatWindowsScenario(f); }, { oc, extra: { readSessionRecords, log: { warn: (m) => warns.push(m) } } });
+  assert.deepEqual(got, SCENARIO_ANSWERS);
+  assert.ok(s.reads >= 300, `each window was read through opencode (saw ${s.reads})`);
+  assert.ok(s.peak <= 4, `at most 4 reads in flight (saw ${s.peak})`);
+  assert.equal(warns.filter((m) => m.includes("couldn't read the chat windows from opencode's database")).length, 2, "one warning per pass (the scenario makes two passes: its two fresh calls; the sidebar's call reuses the last)");
+  assert.equal(warns[0], "[agents] couldn't read the chat windows from opencode's database (no_db): reading each session");
 });
 
 test("a caller that wants a fresh chat list never gets a pass that began before its call: it waits, then shares one new pass with the other fresh callers", () => {
@@ -832,6 +994,22 @@ test("the notes ask is answered for a chat Manta leads, from its own project, an
   assert.deepEqual(await f.host.notesFor(""), { text: "" });
 }, { extra: { trackerTakeNotes: (project) => `notes for ${project}` } }));
 
+test("a project's chat is never a finished task's or routine run's window, however recent", () => run(async (f) => {
+  const at = (sid, updated, more = {}) => { f.world.sessions[sid] = { id: sid, directory: f.folders[RONDA], time: { created: 1, updated }, ...more }; };
+  at("ses_main", 1_000);
+  at("ses_task_done", 9_000, { parentID: "ses_main" });
+  at("ses_run", 8_000, { metadata: { manta: { internal: true, routineId: "rt_1", runId: "run_1" } } });
+  const windows = ["ses_main", "ses_task_done", "ses_run"].map((sid, i) => ({ index: i + 1, opencodeSessionId: sid, paneCurrentPath: f.folders[RONDA] }));
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows });
+  assert.equal(await f.engine.classifySession("ses_task_done"), "led", "a person may still continue in it");
+  assert.equal(await f.engine.classifySession("ses_run"), "led");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 1 });
+  assert.deepEqual(await f.engine.ledChatsByProject([RONDA]), { [RONDA]: "ses_main" });
+}, { extra: {
+  jobSessionState: async (sid) => (sid === "ses_task_done" ? "ended" : "none"),
+  routines: { runFacts: async () => ({ sessionID: "ses_run", ended: true }) },
+} }));
+
 test("Open conversation for a question Manta holds: the most recently ACTIVE chat Manta leads (not the highest window number); a project keeps to its own chats; with none, a new chat, also for an item with no project", () => run(async (f) => {
   const other = join(f.base, "projects", "atlas");
   const at = (sid, dir, updated) => { f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } }; };
@@ -860,6 +1038,65 @@ test("Open conversation for a question Manta holds: the most recently ACTIVE cha
   assert.equal(typeof loose.windowIndex, "number");
   assert.equal(f.world.newWindows.at(-1).cwd, f.world.home);
   await assert.rejects(f.engine.openProjectChat({ project: "no-such-project-0123456789" }), (e) => e.name === "AgentError");
+}));
+
+const sweeps = { n: 0, fail: false, left: [] };
+test("Needs you's open for a question in a chat with no window: that very conversation opens in a window of its project's workspace; an open one is reused; a task's session and a gone chat are refused with a sentence", () => run(async (f) => {
+  const dir = f.folders[RONDA];
+  f.world.sessions.ses_closed = { id: "ses_closed", directory: dir, time: { created: 1, updated: 5 } };
+  f.world.sessions.ses_other = { id: "ses_other", directory: dir, time: { created: 1, updated: 4 } };
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: dir, windows: [{ index: 1, opencodeSessionId: "ses_other", paneCurrentPath: dir }] });
+  const opened = await f.engine.openSessionChat({ sessionId: "ses_closed" });
+  assert.deepEqual(opened, { tmuxSession: "ws", windowIndex: 3 });
+  const made = f.world.newWindows.at(-1);
+  assert.equal(made.existingSessionId, "ses_closed", "the question's own conversation, not a new or another chat");
+  assert.equal(made.sessionName, "ws");
+  assert.equal(made.cwd, dir);
+  assert.equal(made.chatMode, true);
+  // a window that already carries it is the answer: nothing new is made
+  const before = f.world.newWindows.length;
+  assert.deepEqual(await f.engine.openSessionChat({ sessionId: "ses_other" }), { tmuxSession: "ws", windowIndex: 1 });
+  assert.equal(f.world.newWindows.length, before);
+  // a live task's session is not a chat to open
+  await assert.rejects(f.engine.openSessionChat({ sessionId: "ses_job" }), (e) => e.name === "AgentError" && /can't be opened|cannot be opened|isn't a conversation/.test(e.message));
+  // a conversation that is gone: a sentence, and the questions waiting on it are retired at once
+  await assert.rejects(f.engine.openSessionChat({ sessionId: "ses_deleted" }), (e) => e.name === "AgentError" && /no longer exists/.test(e.message));
+  assert.equal(sweeps.n, 1, "the gone chat's questions are retired now, not at the next minute");
+  await assert.rejects(f.engine.openSessionChat({}), (e) => e.name === "AgentError");
+}, { extra: { taskQuestions: { sweep: async () => { sweeps.n += 1; if (sweeps.fail) throw new Error("store unreadable"); }, listOpen: async () => sweeps.left } } }));
+
+test("Needs you's open refuses a session that is not a chat Manta leads even when a window already carries it (a live task, an internal session, a specialist's own conversation)", () => run(async (f) => {
+  const dir = f.folders[RONDA];
+  f.world.sessions.ses_specialist = { id: "ses_specialist", directory: join(f.root, "scout", "home"), time: { created: 1, updated: 3 } };
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: dir, windows: [
+    { index: 1, opencodeSessionId: "ses_job", paneCurrentPath: dir },
+    { index: 2, opencodeSessionId: "ses_hidden", paneCurrentPath: dir },
+    { index: 3, opencodeSessionId: "ses_specialist", paneCurrentPath: dir },
+    { index: 4, opencodeSessionId: "ses_lead", paneCurrentPath: dir },
+  ] });
+  for (const sid of ["ses_job", "ses_hidden", "ses_specialist"]) {
+    await assert.rejects(f.engine.openSessionChat({ sessionId: sid }), (e) => e.name === "AgentError" && /isn't a conversation that can be opened in a window/.test(e.message), `${sid} has a window and is refused`);
+  }
+  assert.deepEqual(await f.engine.openSessionChat({ sessionId: "ses_lead" }), { tmuxSession: "ws", windowIndex: 4 }, "a chat Manta leads that has a window is still opened");
+  assert.equal(f.world.newWindows.length, 0);
+}));
+
+test("Needs you's open for a gone chat says 'dropped' only when the stored questions confirm it; a failed sweep or a question still listed says so plainly", () => run(async (f) => {
+  const say = async () => (await f.engine.openSessionChat({ sessionId: "ses_deleted" }).then(() => null, (e) => e.message));
+  sweeps.fail = false; sweeps.left = [];
+  assert.equal(await say(), "That conversation no longer exists, so its question is dropped");
+  sweeps.left = [{ id: "sq_1", parentSessionID: "ses_deleted" }];
+  assert.match(await say(), /no longer exists, but its question is still listed here/);
+  assert.doesNotMatch(await say(), /dropped/);
+  sweeps.left = []; sweeps.fail = true;
+  const failed = await say();
+  assert.match(failed, /no longer exists, but the box couldn't drop its question just now/);
+  assert.doesNotMatch(failed, /dropped/);
+  sweeps.fail = false;
+}, { extra: { log: { warn: () => {} }, taskQuestions: { sweep: async () => { if (sweeps.fail) throw new Error("store unreadable"); }, listOpen: async () => sweeps.left } } }));
+
+test("Needs you's open for a gone chat on a box with no question store says only that it is gone", () => run(async (f) => {
+  await assert.rejects(f.engine.openSessionChat({ sessionId: "ses_deleted" }), (e) => e.message === "That conversation no longer exists.");
 }));
 
 /** A tmux whose new windows register themselves as chats of the fixture world (after `delayMs`, the moment a second lookup must not race). */

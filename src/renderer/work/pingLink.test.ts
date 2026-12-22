@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openArtifactContext } from "./artifactPanelStore";
 import { openWorkItem } from "./taskPanelStore";
 import { openPing, revealDecisionCard } from "./pingLink";
+import { setRoutineReportOpener } from "./routineReportStore";
 
 vi.mock("./artifactPanelStore", () => ({ openArtifactContext: vi.fn() }));
 vi.mock("./taskPanelStore", () => ({ openWorkItem: vi.fn() }));
@@ -48,6 +49,43 @@ describe("openPing", () => {
     expect(window.api.artifactsGet).toHaveBeenCalledWith({ id: "art_1" });
     expect(open).toHaveBeenCalledWith(row);
     expect(d.report).not.toHaveBeenCalled();
+  });
+
+  describe("a routine's report", () => {
+    const report = { ...row, kind: "report", source: "routine", action: "read", runId: "pulse53", routineId: "rondapuls" };
+    let opened: unknown[] = [];
+    let off: () => void = () => {};
+    beforeEach(() => {
+      opened = [];
+      off = setRoutineReportOpener((r) => opened.push(r));
+      (window.api as unknown as { artifactsGet: unknown; artifactsSeen: unknown }).artifactsGet = vi.fn(async () => ({ row: report, body: "x", context: null, availability: "available" }));
+      (window.api as unknown as { artifactsSeen: unknown }).artifactsSeen = vi.fn(async () => ({ ok: true, row: report }));
+    });
+    afterEach(() => off());
+
+    it("opens the run's page, not the Context panel, and has the box mark the row seen", async () => {
+      const d = deps();
+      await openPing({ kind: "artifact", id: "art_1" }, "ronda", d);
+      expect(opened).toEqual([{ routineId: "rondapuls", runId: "pulse53" }]);
+      expect(vi.mocked(openArtifactContext)).not.toHaveBeenCalled();
+      expect((window.api as unknown as { artifactsSeen: ReturnType<typeof vi.fn> }).artifactsSeen).toHaveBeenCalledWith({ id: "art_1" });
+      expect(d.report).not.toHaveBeenCalled();
+    });
+
+    it("a box that won't mark it seen: the page is open, and the person is told it stays in Ready", async () => {
+      (window.api as unknown as { artifactsSeen: unknown }).artifactsSeen = vi.fn(async () => { throw new Error("no route to the box"); });
+      const d = deps();
+      await openPing({ kind: "artifact", id: "art_1" }, "ronda", d);
+      expect(opened).toHaveLength(1);
+      expect(d.report).toHaveBeenCalledWith("The report is open, but it couldn’t be cleared from Ready: no route to the box.");
+    });
+
+    it("with nothing to open the page in, it is the Context panel, as before", async () => {
+      off();
+      const d = deps();
+      await openPing({ kind: "artifact", id: "art_1" }, "ronda", d);
+      expect(vi.mocked(openArtifactContext)).toHaveBeenCalledWith(report);
+    });
   });
 
   it("an artifact that can't be read says why, and opens nothing", async () => {

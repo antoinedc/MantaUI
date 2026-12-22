@@ -7,12 +7,15 @@
 //  - reads are memoized per store version, so an idle screen costs nothing;
 //  - nothing here opens delegate-jobs.json, routines.json or the opencode database.
 import { readFile, stat } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { raiseContext, settleContext } from "./contextText.mjs";
 import { artifactKey } from "./contextKeys.mjs";
+import { researchBlock, storedResearch } from "./researchLink.mjs";
 
-export const KINDS = Object.freeze(["text", "link", "file", "report"]);
-export const ACTION_OF_KIND = Object.freeze({ text: "copy", link: "open", file: "download", report: "read" });
+export const KINDS = Object.freeze(["text", "link", "file", "report", "page"]);
+export const ACTION_OF_KIND = Object.freeze({ text: "copy", link: "open", file: "download", report: "read", page: "open" });
+/** The newest versions of a page that `artifacts:get` lists (the same title delivered again): far more than anyone steps through. Numbers stay absolute (v1 is the oldest), whatever is listed. */
+export const VERSIONS_MAX = 200;
 export const RETENTION_MS = 90 * 24 * 3600 * 1000;
 export const READY_PER_PROJECT = 20;
 export const READY_PER_BOX = 50;
@@ -40,6 +43,9 @@ export const STATEMENTS = Object.freeze({
   insert: "INSERT INTO artifact (id,source_key,version_key,project_slug,item_id,request_id,job_id,session_id,kind,source,title,preview,payload,size,agent,agent_name,model,for_user,created_at,expires_at,seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   bySourceKey: "SELECT * FROM artifact WHERE source_key=?",
   byId: "SELECT * FROM artifact WHERE id=?",
+  versionCount: "SELECT COUNT(*) AS n FROM artifact WHERE version_key=?",
+  versionsNewest: "SELECT id, created_at FROM artifact WHERE version_key=? ORDER BY created_at DESC, id DESC LIMIT ?",
+  versionsBefore: "SELECT COUNT(*) AS n FROM artifact WHERE version_key=? AND (created_at<? OR (created_at=? AND id<?))",
   newerVersion: "SELECT id FROM artifact WHERE version_key=? AND created_at>? AND id<>? ORDER BY created_at DESC LIMIT 1",
   supersedeOlder: "UPDATE artifact SET superseded_by=? WHERE version_key=? AND id<>? AND superseded_by IS NULL AND created_at<=?",
   supersedeSelf: "UPDATE artifact SET superseded_by=? WHERE id=?",
@@ -47,21 +53,23 @@ export const STATEMENTS = Object.freeze({
   markDismissed: "UPDATE artifact SET dismissed_at=? WHERE id=? AND dismissed_at IS NULL",
   readyCounts: `SELECT project_slug, COUNT(*) AS n FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} GROUP BY project_slug`,
   readyKeys: `SELECT project_slug, id FROM artifact INDEXED BY artifact_ready WHERE ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
+  readyOfSource: `SELECT id, job_id, payload FROM artifact INDEXED BY artifact_ready WHERE source=? AND ${READY_SQL} LIMIT ?`,
   rowsByIds: "SELECT * FROM artifact WHERE id IN (SELECT value FROM json_each(?))",
   ofItem: "SELECT * FROM artifact WHERE item_id=? AND superseded_by IS NULL ORDER BY created_at DESC, id DESC LIMIT ?",
   readyOfProject: `SELECT * FROM artifact INDEXED BY artifact_ready WHERE project_slug=? AND ${READY_SQL} ORDER BY created_at DESC, id DESC LIMIT ?`,
   projectSlugs: "WITH RECURSIVE p(slug) AS (SELECT MIN(project_slug) FROM artifact UNION ALL SELECT (SELECT MIN(project_slug) FROM artifact WHERE project_slug>p.slug) FROM p WHERE slug IS NOT NULL) SELECT slug FROM p WHERE slug IS NOT NULL",
   chipCounts: "SELECT kind, COUNT(*) AS n FROM artifact INDEXED BY artifact_chips WHERE project_slug=? AND created_at>=? AND superseded_by IS NULL GROUP BY kind",
+  pagesOfRun: "SELECT * FROM artifact INDEXED BY artifact_project WHERE project_slug=? AND created_at>=? AND created_at<=? AND +kind='page' AND (session_id=? OR job_id=?) ORDER BY created_at DESC, id DESC LIMIT ?",
   jobsOfSourceSince: "SELECT job_id FROM artifact WHERE created_at>=? AND source=? AND job_id IS NOT NULL ORDER BY created_at DESC LIMIT ?",
   itemNumbers: "SELECT id, number FROM item WHERE id IN (SELECT value FROM json_each(?))",
-  pruneIds: `SELECT id FROM artifact WHERE created_at<? AND NOT (${READY_SQL}) ORDER BY created_at LIMIT ?`,
+  pruneIds: `SELECT id, kind, payload FROM artifact WHERE created_at<? AND NOT (${READY_SQL}) ORDER BY created_at LIMIT ?`,
   deleteById: "DELETE FROM artifact WHERE id=?",
   metaGet: "SELECT value FROM work_meta WHERE key=?",
   metaSet: "INSERT INTO work_meta(key,value,at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, at=excluded.at",
 });
 
 /** Statements allowed to scan: one named index whose size is bounded by design (it holds only the rows Ready counts). */
-export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready", readyKeys: "artifact_ready" });
+export const BOUNDED_SCANS = Object.freeze({ readyCounts: "artifact_ready", readyKeys: "artifact_ready", readyOfSource: "artifact_ready" });
 
 /**
  * The list page, built from the filters in play (project, 0–4 kinds, cursor, superseded); the plan test runs every shape this can produce.
@@ -77,11 +85,15 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return {}; } };
 
 /**
  * @param {{ handle: { get, all, run, tx }, now?: () => number, publish?: (evt: object) => void, projectName?: (slug: string) => string,
- *   bodyPath?: (id: string) => string, removeBody?: (id: string) => Promise<void>|void, setTimer?: typeof setTimeout, warn?: (...a) => void }} deps
+ *   bodyPath?: (id: string) => string, removeBody?: (id: string) => Promise<void>|void, setTimer?: typeof setTimeout, warn?: (...a) => void,
+ *   pageUrl?: (pageId: string) => string|null, hasPage?: (pageId: string) => Promise<boolean>, removePage?: (pageId: string) => Promise<void>|void }} deps
+ *   `pageUrl` / `hasPage` / `removePage` are the page store's (pageStore.mjs): the address the frame loads, whether the file is still there, and its removal with a pruned row.
+ *   `researchEntry({ project, id })` is the research library's exact read of one entry (or null) and `researchUsers({ id, exceptSlug })` the names of the agents that use it: a report's "Research library" block in `artifacts:get` is that entry as the library has it now (work/researchLink.mjs).
  *   `handle` is the request store's `trackerHandle()`: the same connection, so a write here and a link there can share a transaction.
  *   `contextOf(id)` is the context text of an artifact for its panel (`artifacts:get`): the engine's stored block, never a model call.
  */
-export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, onRecorded = () => {}, contextOf = null, onSeen = () => {} }) {
+export function createArtifactBook({ handle, now = Date.now, publish = () => {}, projectName = (s) => s, bodyPath = null, removeBody = null, setTimer = setTimeout, warn = console.warn, onChange = () => {}, onRecorded = () => {}, contextOf = null, onSeen = () => {},
+  pageUrl = () => null, hasPage = async () => false, removePage = null, researchEntry = null, researchUsers = null }) {
   let version = 0;
   const cache = { version: -1, entries: new Map() };
   const memo = (key, fn) => {
@@ -122,6 +134,14 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     // where it was made: the run that made it and the session that run (or Manta itself) was in. A conversation matches its own artifacts on these (UI build plan §1.1 S4).
     if (r.job_id) row.jobId = r.job_id;
     if (r.session_id) row.sessionId = r.session_id;
+    // a routine's report names its run and routine, so Read opens that run's page (the Schedules page with the run selected)
+    if (r.source === "routine" && typeof payload.runId === "string" && payload.runId) {
+      row.runId = payload.runId;
+      if (typeof payload.routineId === "string" && payload.routineId) row.routineId = payload.routineId;
+    }
+    // a research report: the library entry its task saved (the count is as it was when the report was delivered)
+    const research = storedResearch(r.kind, payload);
+    if (research) row.research = { sourceCount: research.sourceCount };
     if (r.preview) row.preview = r.preview;
     if (r.kind === "link" && typeof payload.url === "string") row.url = payload.url;
     if (r.size != null) row.size = r.size;
@@ -280,6 +300,11 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     return !!r && !!r.for_user && r.seen_at == null && r.dismissed_at == null && r.superseded_by == null;
   }
 
+  /** The Ready rows made by `source`, as `{ id, jobId, payload }` (at most `limit`): one walk of the partial Ready index, which holds only rows still waiting for the person. */
+  function readyOfSource(source, limit = 200) {
+    return handle.all(STATEMENTS.readyOfSource, source, Math.min(Math.max(1, limit | 0), 500)).map((r) => ({ id: r.id, jobId: r.job_id ?? null, payload: parse(r.payload) }));
+  }
+
   /** The newest artifacts of one item (the task panel): one lookup by `artifact_item`, at most `limit` rows, superseded ones left out. */
   function ofItem(itemId, limit = 10) {
     return wireAll(handle.all(STATEMENTS.ofItem, itemId, Math.min(Math.max(1, limit | 0), 50)));
@@ -291,6 +316,18 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     if (!r) throw new ArtifactError("not_found", "Artifact not found", 404);
     return r;
   };
+  /** One row as the lists show it (no body, no availability check); a refusal when it is not there. */
+  function rowOf(id) { return wireAll([found(id)])[0]; }
+  /** What the box needs to act on a page artifact (Share copies its file and records the link as made from it): the page store's id (the secret half of its address: never sent to a client) and who made it. */
+  function pageIdOf(id) {
+    const r = found(id);
+    const pageId = r.kind === "page" ? parse(r.payload).pageId : null;
+    if (typeof pageId !== "string") throw bad("This artifact is not a page");
+    return {
+      pageId, title: r.title,
+      made: { project: r.project_slug, itemId: r.item_id, requestId: r.request_id, jobId: r.job_id, sessionId: r.session_id, agent: r.agent, agentName: r.agent_name, model: r.model },
+    };
+  }
   /** Set seen once; repeated calls change nothing. Called after the primary action succeeded. */
   function seen(id) {
     const before = found(id);
@@ -302,6 +339,13 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       try { onSeen({ id, source: before.source, project: before.project_slug, payload: parse(before.payload) }); } catch (e) { warn("[artifacts] seen hook failed:", e?.message ?? e); }
     }
     return { ok: true, row: wireAll([handle.get(STATEMENTS.byId, id)])[0] };
+  }
+  /** Set seen the artifact recorded under this source key (once; none, or one already seen, changes nothing). Answers whether it was found. */
+  function seenBySourceKey(sourceKey) {
+    const row = handle.get(STATEMENTS.bySourceKey, sourceKey);
+    if (!row) return false;
+    if (row.seen_at == null) seen(row.id);
+    return true;
   }
   function dismiss(id) {
     const before = found(id);
@@ -329,7 +373,26 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       try { await stat(p); return "available"; } catch (e) { if (e?.code === "ENOENT") return "missing"; throw e; }
     }
     if (r.kind === "text" || r.kind === "report") return bodyPresent ? "available" : "missing";
+    if (r.kind === "page") { const id = parse(r.payload).pageId; return typeof id === "string" && await hasPage(id) ? "available" : "missing"; }
     return "available";
+  }
+  /**
+   * A page's address for the frame, its lineage, its number, the newest `VERSIONS_MAX` of its versions (newest first, absolutely numbered: v1 is the oldest row of the title) and the spots its agent marked for feedback.
+   * The versions of one title are the rows sharing its version key; none is deleted when a newer one supersedes it. `latestId` is the newest row whatever the cap, so feedback goes to the real latest producer.
+   * (A version number counts the rows that still exist: retention removes rows past 90 days.)
+   */
+  function pageOf(r, payload) {
+    const total = handle.get(STATEMENTS.versionCount, r.version_key).n;
+    const newest = handle.all(STATEMENTS.versionsNewest, r.version_key, VERSIONS_MAX);
+    const versions = newest.map((v, i) => ({ id: v.id, version: total - i, createdAt: v.created_at }));
+    const before = handle.get(STATEMENTS.versionsBefore, r.version_key, r.created_at, r.created_at, r.id).n;
+    return {
+      url: typeof payload.pageId === "string" ? pageUrl(payload.pageId) : null,
+      // `lineage` names the page across its versions (a hash of the version key, which also holds the project or task scope): the app keeps an unsent note under it, so a new version or another version of the same page keeps it and another page never gets it
+      lineage: createHash("sha256").update(r.version_key).digest("hex").slice(0, 24),
+      version: before + 1, latestId: versions[0]?.id ?? r.id, versions,
+      feedback: Array.isArray(payload.feedback) ? payload.feedback : [],
+    };
   }
   /**
    * The row, its body (text/report), and whether it can still be used. Opening a panel never starts a model call and never lists a store:
@@ -347,18 +410,39 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     const out = { row: wireAll([r])[0], availability, context: r.for_user && r.source !== "backfill" && contextOf ? contextOf(r.id) : null };
     if (body != null) out.body = body;
     if (r.kind === "file") out.file = { sessionId: r.session_id, name: payload.name ?? null, mime: payload.mime ?? null, path: typeof payload.path === "string" ? payload.path : null };
+    if (r.kind === "page") out.page = pageOf(r, payload);
+    const research = storedResearch(r.kind, payload);
+    if (research && researchEntry) out.research = await researchBlock(research, { entryById: researchEntry, usersOf: researchUsers ?? (async () => []), warn });
     return out;
   }
 
   /** Retention: rows older than 90 days go with their body files, unless they are still Ready. Bounded per pass. */
   async function prune() {
-    const ids = handle.all(STATEMENTS.pruneIds, now() - RETENTION_MS, PRUNE_BATCH).map((r) => r.id);
-    for (const id of ids) {
-      handle.run(STATEMENTS.deleteById, id);
-      try { await removeBody?.(id); } catch (e) { warn("[artifacts] couldn't remove a pruned body:", e?.code ?? e?.message ?? e); }
+    const rows = handle.all(STATEMENTS.pruneIds, now() - RETENTION_MS, PRUNE_BATCH);
+    const ids = rows.map((r) => r.id);
+    for (const r of rows) {
+      handle.run(STATEMENTS.deleteById, r.id);
+      try { await removeBody?.(r.id); } catch (e) { warn("[artifacts] couldn't remove a pruned body:", e?.code ?? e?.message ?? e); }
+      const pageId = r.kind === "page" ? parse(r.payload).pageId : null;
+      if (typeof pageId === "string") try { await removePage?.(pageId); } catch (e) { warn("[artifacts] couldn't remove a pruned page:", e?.code ?? e?.message ?? e); }
     }
     if (ids.length) version++;
     return ids.length;
+  }
+
+  /**
+   * The pages a routine run delivered while it ran (HTML artifacts step 2: the report page draws them in its card): the page artifacts of the run's session or job, in the run's project, made between
+   * `from` and `to`. Oldest first, at most `limit`. A page replaced by a newer one OF THE SAME RUN shows only the newer; one a LATER run replaced stays (an old run keeps its numbers: superseded rows stay
+   * readable). `url` is what the frame loads (null: this box has no address for pages). One indexed range of `artifact_project`, bounded.
+   * @returns {Array<{ id: string, title: string, createdAt: number, url: string|null }>}
+   */
+  function pagesOfRun({ project, sessionId = null, jobId = null, from, to, limit = 6 }) {
+    if (!(typeof project === "string" && SLUG_RE.test(project)) || !(sessionId || jobId) || !Number.isFinite(from) || !Number.isFinite(to)) return [];
+    const rows = handle.all(STATEMENTS.pagesOfRun, project, from, to, sessionId ?? "", jobId ?? "", 50);
+    const newestOfTitle = new Map();
+    for (const r of rows) if (!newestOfTitle.has(r.version_key)) newestOfTitle.set(r.version_key, r); // (newest first: the first of a title is its newest)
+    return [...newestOfTitle.values()].sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1)).slice(0, Math.max(1, limit | 0))
+      .map((r) => { const pageId = parse(r.payload).pageId; return { id: r.id, title: r.title, createdAt: r.created_at, url: typeof pageId === "string" ? pageUrl(pageId) : null }; });
   }
 
   /** The runs (job ids) that already have an artifact of `source` recorded since `since`: one range of `artifact_time`, at most `limit` rows. */
@@ -371,7 +455,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
     set: (key, value) => handle.run(STATEMENTS.metaSet, key, value, now()),
   };
 
-  return { record, ready, readyCounts, all, get, ofItem, isReady, seen, dismiss, prune, jobsWith, meta, version: () => version, _tx: handle.tx };
+  return { record, ready, readyCounts, readyOfSource, all, get, rowOf, pageIdOf, ofItem, isReady, seen, seenBySourceKey, dismiss, prune, pagesOfRun, jobsWith, meta, version: () => version, _tx: handle.tx };
 }
 
 const newestFirst = (a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);

@@ -31,12 +31,14 @@ test("devicesView tolerates old rows and non-arrays", () => {
 test("forgeCredentialSecondary: every branch", () => {
   assert.match(forgeCredentialSecondary({ login: "a", source: "cli", valid: false }), /gh auth login/);
   assert.match(forgeCredentialSecondary({ login: "a", source: "env", valid: false }), /MANTA_GITHUB_TOKEN environment variable/);
-  assert.equal(forgeCredentialSecondary({ login: "a", source: "stored", valid: false }), "GitHub rejected this sign-in. Disconnect, then connect again.");
+  assert.equal(forgeCredentialSecondary({ login: "a", source: "signin", valid: false }), "GitHub rejected this sign-in. Disconnect, then connect again.");
+  assert.equal(forgeCredentialSecondary({ login: "a", source: "shared", valid: false }), "GitHub rejected the shared secret GITHUB_TOKEN. Replace it in Secrets, or Disconnect.");
+  assert.equal(forgeCredentialSecondary({ login: "a", source: "shared", valid: null }), "@a · from the shared secret GITHUB_TOKEN (every agent can use it)");
   assert.equal(forgeCredentialSecondary({ login: "a", source: "cli", valid: true }), "@a · from the gh CLI on your server");
   assert.equal(forgeCredentialSecondary({ login: "a", source: "env", valid: null }), "@a · from the MANTA_GITHUB_TOKEN env var");
-  assert.equal(forgeCredentialSecondary({ login: "a", source: "stored", valid: true }), "@a · signed in on this server");
+  assert.equal(forgeCredentialSecondary({ login: "a", source: "signin", valid: true }), "@a · signed in on this server");
   assert.equal(forgeCredentialSecondary({ login: null, source: null, valid: null }), "connected");
-  assert.equal(forgeCredentialSecondary({ login: null, source: "stored", valid: true }), "signed in on this server");
+  assert.equal(forgeCredentialSecondary({ login: null, source: "signin", valid: true }), "signed in on this server");
 });
 
 test("describeUpdateTarget: rule order — an unanswerable check is never ok", () => {

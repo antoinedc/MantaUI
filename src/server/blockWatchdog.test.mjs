@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createWatchdog, START_AFTER_MS, START_GAP_MS } from "./blockWatchdog.mjs";
+import { createWatchdog, START_AFTER_MS } from "./blockWatchdog.mjs";
 
 const NS = 1_000_000n;
 const START_COST_MS = 600; // what starting the profiler costs the (fake) main thread: the clock jumps by this when the start command runs
@@ -20,7 +20,7 @@ const busyProfile = (startTimeUs) => ({
 
 const BASE_MS = 1000; // the fake clock starts here, so that no heartbeat is the 0n that means "not started"
 
-function harness({ verdict = { ok: true } } = {}) {
+function harness({ verdict = { ok: true }, startCostMs = START_COST_MS, sleep } = {}) {
   let now = 0n;
   const beat = new BigInt64Array(new SharedArrayBuffer(8));
   const sent = [];
@@ -31,7 +31,7 @@ function harness({ verdict = { ok: true } } = {}) {
     sent.push(method);
     if (method === "Profiler.start") {
       startRanAt = now; // V8 stamps profile.startTime here, when the command runs on the main thread
-      now += BigInt(START_COST_MS) * NS;
+      now += BigInt(startCostMs) * NS;
     }
     return method === "Profiler.stop" ? { profile: busyProfile(Number(startRanAt) / 1000) } : {};
   };
@@ -46,6 +46,7 @@ function harness({ verdict = { ok: true } } = {}) {
     post: (m) => posts.push(m),
     nowNs: () => now,
     nowMs: () => Number(now / NS),
+    sleep: (waitMs) => (sleep ? sleep(h, waitMs) : ((now += BigInt(waitMs) * NS), Promise.resolve())),
     may: async () => verdict,
     write: async ({ blockedMs }) => {
       writes.push(blockedMs);
@@ -53,6 +54,7 @@ function harness({ verdict = { ok: true } } = {}) {
     },
   });
   const h = {
+    wd,
     sent,
     posts,
     writes,
@@ -109,22 +111,17 @@ test("a freeze that is over the threshold only because of the start cost is thro
   assert.deepEqual(h.lines(), []);
 });
 
-test("every start, kept or thrown away, holds the next one off for 5 minutes", async () => {
-  assert.equal(START_GAP_MS, 5 * 60_000);
+test("no budget: three freezes ten seconds apart are all profiled, each with its own file and line", async () => {
   const h = harness();
-  h.beatAt(0);
-  await h.stuckUntil(1600);
-  await h.resumeAt(2300); // thrown away
-  assert.equal(h.starts(), 1);
-
-  h.beatAt(120_000); // two minutes later another freeze, past 1.5 s
-  await h.stuckUntil(121_800);
-  await h.resumeAt(123_000);
-  assert.equal(h.starts(), 1, "inside the 5-minute gap: no second start");
-
-  h.beatAt(301_000); // past 5 minutes after the first start (1.6 s)
-  await h.stuckUntil(302_800);
-  assert.equal(h.starts(), 2);
+  for (const t of [0, 10_000, 20_000]) {
+    h.beatAt(t);
+    await h.stuckUntil(t + 1600);
+    await h.resumeAt(t + 4000);
+  }
+  assert.equal(h.starts(), 3);
+  assert.equal(h.writes.length, 3);
+  assert.equal(h.lines().filter((l) => /^\[cpu-profile\] main thread frozen/.test(l)).length, 3);
+  assert.equal(h.lines().some((l) => /cap|cooldown|not profiled/.test(l)), false, h.lines().join("\n"));
 });
 
 test("with no room to write, the profiler still samples and the summary line is logged; only the file is skipped", async () => {
@@ -138,26 +135,93 @@ test("with no room to write, the profiler still samples and the summary line is 
   assert.match(h.lines()[0], /top self time: readWholeStore server\/store\.mjs:10 100%; file=not written \(no room: free 3072MB at \/profiles, needs 5120MB\)$/);
 });
 
-test("inside the cooldown the profiler is not even started, and nothing is logged", async () => {
-  const h = harness({ verdict: { ok: false, reason: "cooldown", detail: "x" } });
-  h.beatAt(0);
-  await h.stuckUntil(1600);
-  await h.resumeAt(4000);
-  assert.equal(h.starts(), 0);
-  assert.deepEqual(h.lines(), []);
+
+test("start cost above 5% of an hour earns ONE warning line an hour, and never a refusal", async () => {
+  const h = harness({ startCostMs: 2000 }); // 90 starts of 2 s = 180 s = 5% of an hour
+  const warnings = () => h.posts.filter((p) => p.level === "warn").map((p) => p.line);
+  let t = 0;
+  const freeze = async () => {
+    h.beatAt(t);
+    await h.stuckUntil(t + 1600);
+    await h.resumeAt(t + 4000);
+    t += 10_000;
+  };
+  for (let i = 0; i < 90; i++) await freeze();
+  assert.deepEqual(warnings(), [], "exactly 5% is not above it");
+  await freeze();
+  assert.equal(warnings().length, 1);
+  assert.match(warnings()[0], /^\[cpu-profile\] starting the profiler cost the main thread 182s in the last hour \(5\.1% of it; warning above 5%\); profiling is never refused for that$/);
+  for (let i = 0; i < 300; i++) await freeze(); // the rest of that hour, still over: no second line yet
+  assert.equal(warnings().length, 1);
+  assert.equal(h.starts(), 391, "every freeze was still profiled");
+  for (let i = 0; i < 100; i++) await freeze(); // past one hour since the first warning, costs still over 5%
+  assert.equal(warnings().length, 2);
 });
 
-test("past the daily cap the profiler is not started, and the refusal is logged ONCE (it used to be silent: no profile, no line saying why)", async () => {
-  const h = harness({ verdict: { ok: false, reason: "daily-cap", detail: "12 profiles in the last 24h" } });
+test("a capture of 2 s starts the profiler, waits, stops it, writes the file and answers with it", async () => {
+  const waited = [];
+  const h = harness({ sleep: async (hh, waitMs) => { waited.push(waitMs); } });
+  await h.wd.capture({ id: 7, seconds: 2, intervalUs: 500 });
+  assert.deepEqual(waited, [2000]);
+  assert.deepEqual(h.sent, ["Profiler.enable", "Profiler.setSamplingInterval", "Profiler.start", "Profiler.stop", "Profiler.disable"]);
+  const done = h.posts.find((p) => p.type === "captured");
+  assert.equal(done.id, 7);
+  assert.equal(done.file, "/profiles/cpu-x.cpuprofile");
+  assert.equal(done.bytes, 2048);
+  assert.deepEqual(h.writes, [2000]);
+  assert.match(done.line, /^\[cpu-profile\] capture 2s at 500µs \(starting the profiler cost 600ms\); sampled 3\.0s \(3000 samples, 0% idle\); top self time: readWholeStore server\/store\.mjs:10 100%; file=\/profiles\/cpu-x\.cpuprofile \(2KB\); no freeze during the capture$/);
+});
+
+test("a capture while a freeze is being profiled answers busy and starts nothing; so does a second capture", async () => {
+  const h = harness();
   h.beatAt(0);
-  await h.stuckUntil(1600);
-  await h.resumeAt(4000);
-  assert.equal(h.starts(), 0);
-  assert.equal(h.lines().length, 1);
-  assert.match(h.lines()[0], /^\[cpu-profile\] a freeze was not profiled: the daily cap is reached \(12 profiles in the last 24h\)/);
-  h.beatAt(301_000); // a second refused freeze, past the 5-minute gap: said once already
-  await h.stuckUntil(302_800);
-  await h.resumeAt(305_000);
-  assert.equal(h.starts(), 0);
-  assert.equal(h.lines().length, 1);
+  await h.stuckUntil(1600); // an episode is running
+  await h.wd.capture({ id: 1, seconds: 2, intervalUs: 1000 });
+  const busy = h.posts.find((p) => p.type === "captured");
+  assert.equal(busy.busy, true);
+  assert.equal(busy.current.kind, "freeze");
+  assert.equal(h.starts(), 1, "only the freeze's own start");
+
+  const second = harness({ sleep: async (hh) => { await hh.wd.capture({ id: 2, seconds: 1, intervalUs: 1000 }); } });
+  await second.wd.capture({ id: 1, seconds: 1, intervalUs: 1000 });
+  const answers = second.posts.filter((p) => p.type === "captured");
+  assert.equal(answers[0].id, 2);
+  assert.equal(answers[0].busy, true);
+  assert.equal(answers[0].current.kind, "capture");
+  assert.equal(answers[1].id, 1);
+  assert.ok(answers[1].file);
+  assert.equal(second.starts(), 1);
+});
+
+test("a freeze inside a capture is noted in the capture's line and not profiled a second time", async () => {
+  const h = harness({
+    sleep: async (hh) => {
+      hh.beatAt(10_000);
+      await hh.stuckUntil(11_700); // the heartbeat goes stale during the capture
+      await hh.resumeAt(13_200); // a 3.2 s freeze
+    },
+  });
+  await h.wd.capture({ id: 3, seconds: 20, intervalUs: 1000 });
+  assert.equal(h.starts(), 1, "the capture's own start only");
+  assert.equal(h.writes.length, 1, "one file: the capture's");
+  const done = h.posts.find((p) => p.type === "captured");
+  assert.match(done.line, /; 1 freeze during the capture \(3\.2s\)$/);
+  assert.deepEqual(h.lines().filter((l) => /main thread frozen/.test(l)), []);
+});
+
+test("a capture with no room for the file still samples and says why in its line; a profiler that will not start answers an error", async () => {
+  const h = harness({ verdict: { ok: false, reason: "no-room", detail: "free 3072MB at /profiles, needs 5120MB" } });
+  await h.wd.capture({ id: 4, seconds: 1, intervalUs: 1000 });
+  const done = h.posts.find((p) => p.type === "captured");
+  assert.equal(done.file, null);
+  assert.deepEqual(h.writes, []);
+  assert.match(done.line, /file=not written \(no room: free 3072MB at \/profiles, needs 5120MB\)/);
+
+  const posts = [];
+  const w = createWatchdog({
+    beat: new BigInt64Array(new SharedArrayBuffer(8)), dir: "/profiles", thresholdMs: 2000, maxWindowMs: 60_000, samplingIntervalUs: 2000, limits: {},
+    send: async () => { throw new Error("inspector gone"); }, post: (m) => posts.push(m), may: async () => ({ ok: true }), sleep: async () => {},
+  });
+  await w.capture({ id: 5, seconds: 1, intervalUs: 1000 });
+  assert.deepEqual(posts, [{ type: "captured", id: 5, error: "inspector gone" }]);
 });

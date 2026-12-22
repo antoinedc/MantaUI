@@ -818,3 +818,44 @@ test("merge: a task's limits say what a merge is without naming a branch, and th
   // the same text whatever the project is: nothing in it depends on a branch the project uses
   assert.equal(taskPromptSection(MODES.balanced), taskPromptSection({ ...MODES.balanced }));
 });
+
+// ---- best-effort guard (#74): other ways to read the opencode password out of a running process / unit ----
+
+test("env reads: /proc/<pid>/environ and systemd unit environment reads are blocked in a task's shell; ordinary commands are not", () => {
+  const rules = rulesFor();
+  for (const cmd of [
+    "cat /proc/1234/environ",
+    "cat /proc/self/environ",
+    "tr '\\0' '\\n' < /proc/$(pgrep -f opencode)/environ",
+    "strings /proc/${pid}/environ | grep PASSWORD",
+    "cd /repo && xargs -0 -n1 < /proc/$$/environ",
+    "systemctl --user show opencode-serve",
+    "systemctl --user show opencode-serve -p Environment",
+    "systemctl --user cat opencode-serve",
+    "systemctl show-environment",
+    "systemctl --user show-environment",
+    "sudo systemctl cat opencode-serve.service",
+  ]) {
+    assert.equal(verdict(rules, "bash", cmd), "deny", cmd);
+    const found = matchKinds(bashPart(cmd), { home: HOME });
+    assert.deepEqual(found, [{ kind: "protected", summary: "Manta settings or credentials" }], `matchKinds ${cmd}`);
+  }
+  for (const cmd of [
+    "cat /proc/cpuinfo",
+    "cat /proc/1234/status",
+    "ls /proc/1234",
+    "systemctl --user status opencode-serve",
+    "systemctl --user restart opencode-serve",
+    "systemctl --user is-active opencode-serve",
+    "journalctl --user -u opencode-serve",
+    "echo show cat",
+  ]) {
+    assert.equal(verdict(rules, "bash", cmd), "allow", cmd);
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), [], `matchKinds ${cmd}`);
+  }
+  // present for every task, whatever the policy, and for the Architect's no-secrets task too
+  for (const policy of [MODES.cautious, MODES.balanced, MODES.autonomous]) {
+    assert.equal(verdict(jobRules(policy, { home: HOME }), "bash", "cat /proc/42/environ"), "deny");
+  }
+  assert.equal(verdict(jobRules(MODES.balanced, { home: HOME, noSecrets: true }), "bash", "systemctl --user show x"), "deny");
+});

@@ -736,7 +736,7 @@ test("tick: credit and window-less snapshots are ignored; every plan window is t
     snaps: [
       claude([week(), five()]),
       { provider: "deepseek", providerIDs: ["deepseek"], kind: "credit", balance: 1, windows: [week()], fetchedAt: T0 },
-      { provider: "kimi", providerIDs: ["kimi-for-coding"], kind: "subscription", windows: [], fetchedAt: T0 },
+      { provider: "kimi", providerIDs: ["kimi-code-plan-cn", "kimi-code-plan-global"], kind: "subscription", windows: [], fetchedAt: T0 },
     ],
   });
   await r.b.tick();

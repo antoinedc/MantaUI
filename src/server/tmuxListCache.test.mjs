@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listProjects, run, _setRun, PROJECT_LIST_TTL_MS } from "./tmux.mjs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  listProjects, run, _setRun, PROJECT_LIST_TTL_MS, findWindowByName,
+  addOwnedSession, _resetOwnedSessionsCache, _setOwnedSessionsPath,
+} from "./tmux.mjs";
+import { chainFake } from "./fixtures/tmuxChainFake.mjs";
 
 const FS = "\t"; // the field separator parseSessions splits on (tmux.mjs)
 
@@ -9,7 +16,7 @@ function fakeTmux() {
   let windows = ["w1"];
   let gate = null;
   let failKill = false;
-  const impl = async (cmd, args) => {
+  const impl = chainFake(async (cmd, args) => {
     calls.push(args[0]);
     if (args[0] === "list-sessions") return { stdout: `proj${FS}0${FS}/tmp/proj\n`, stderr: "" };
     if (args[0] === "list-windows") return { stdout: windows.map((n, i) => `proj${FS}${i + 1}${FS}${n}${FS}0${FS}/tmp/proj${FS}${FS}${FS}${FS}`).join("\n") + "\n", stderr: "" };
@@ -21,8 +28,8 @@ function fakeTmux() {
     }
     if (args[0] === "new-window") { windows = [...windows, `w${windows.length + 1}`]; return { stdout: "", stderr: "" }; }
     return { stdout: "", stderr: "" };
-  };
-  return { impl, calls, hold: () => { let open; gate = new Promise((r) => { open = r; }); return open; }, failKill: () => { failKill = true; }, lists: () => calls.filter((c) => c === "list-windows").length };
+  });
+  return { impl, calls, hold: () => { let open; gate = new Promise((r) => { open = r; }); return open; }, failKill: () => { failKill = true; }, lists: () => calls.filter((c) => c === "list-windows").length, spawns: () => impl.spawns.length };
 }
 
 test("concurrent and back-to-back listings share one tmux listing", async (t) => {
@@ -116,4 +123,99 @@ test("the same when the change fails: a listing made while it ran is dropped whe
   release();
   await assert.rejects(killing, /kill failed/);
   assert.equal((await listProjects("/none"))[0].windows.length, 0);
+});
+
+// ---- one fork per listing (#59): spawning tmux from this large process costs ~12 ms of main-thread time each -----------
+
+test("one listing is one tmux spawn, not one per query", async (t) => {
+  const f = fakeTmux();
+  _setRun(f.impl);
+  t.after(() => _setRun(null));
+  const projects = await listProjects("/none");
+  assert.equal(f.spawns(), 1);
+  assert.equal(projects[0].tmuxSession, "proj");
+  assert.equal(projects[0].windows[0].name, "w1");
+});
+
+test("20 concurrent listings are one spawn", async (t) => {
+  const f = fakeTmux();
+  _setRun(f.impl);
+  t.after(() => _setRun(null));
+  await Promise.all(Array.from({ length: 20 }, () => listProjects("/none")));
+  assert.equal(f.spawns(), 1);
+});
+
+test("a window created while a listing is in flight: the next listing is a new spawn", async (t) => {
+  const f = fakeTmux();
+  _setRun(f.impl);
+  t.after(() => _setRun(null));
+  const inFlight = listProjects("/none");
+  await run("tmux", ["new-window", "-t", "proj"]);
+  const after = await listProjects("/none");
+  await inFlight;
+  assert.equal(after[0].windows.length, 2);
+  assert.equal(f.spawns(), 3, "listing + new-window + a fresh listing");
+});
+
+test("push's session label lookup and a project name lookup fired together share the one listing", async (t) => {
+  const f = fakeTmux();
+  _setRun(f.impl);
+  t.after(() => _setRun(null));
+  const [labels, byName] = await Promise.all([
+    listProjects("/none").then((ps) => ps.map((p) => p.tmuxSession)),
+    findWindowByName("w1", () => listProjects("/none")),
+  ]);
+  assert.deepEqual(labels, ["proj"]);
+  assert.equal(byName?.sessionName, "proj");
+  assert.equal(f.spawns(), 1);
+});
+
+test("the line that splits the two answers is new on every spawn", async (t) => {
+  const f = fakeTmux();
+  _setRun(f.impl);
+  t.after(() => _setRun(null));
+  await listProjects("/none");
+  await run("tmux", ["new-window", "-t", "proj"]);
+  await listProjects("/none");
+  const seps = f.impl.spawns.filter((a) => a[0] === "list-sessions").map((a) => a[a.indexOf("display-message") + 2]);
+  assert.equal(seps.length, 2);
+  assert.notEqual(seps[0], seps[1]);
+  assert.ok(!/[#\s]/.test(seps[0]), "it is a plain word: tmux would expand a # in it");
+});
+
+test("a session or window name that looks like the splitter cannot cut the listing in the wrong place", async (t) => {
+  const evil = "__MANTA_LIST_SEP__ @@ --- ###";
+  _setRun(chainFake(async (cmd, args) => {
+    if (args[0] === "list-sessions") return { stdout: `${evil}${FS}0${FS}/tmp/p\nplain${FS}0${FS}/tmp/q\n` };
+    if (args[0] === "list-windows") return { stdout: `${evil}${FS}1${FS}${evil}${FS}1${FS}/tmp/p${FS}${FS}${FS}${FS}\nplain${FS}2${FS}w${FS}0${FS}/tmp/q${FS}${FS}${FS}${FS}\n` };
+    return { stdout: "" };
+  }));
+  t.after(() => _setRun(null));
+  const ps = await listProjects("/none");
+  assert.deepEqual(ps.map((p) => p.tmuxSession), [evil, "plain"]);
+  assert.deepEqual(ps.map((p) => p.windows.map((w) => w.name)), [[evil], ["w"]]);
+});
+
+test("a listing whose two answers cannot be told apart is a fault, not an empty box", async (t) => {
+  _setRun(async () => ({ stdout: `proj${FS}0${FS}/tmp/proj\n`, stderr: "" }));
+  t.after(() => _setRun(null));
+  await assert.rejects(listProjects("/none"), /separator/i);
+});
+
+test("no tmux server is still an empty, swallowed listing: the ownership record is not pruned", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "tmux-list-noserver-"));
+  const path = join(dir, "tmux-sessions.json");
+  t.after(async () => { _setRun(null); _resetOwnedSessionsCache(); await rm(dir, { recursive: true, force: true }); });
+  _resetOwnedSessionsCache();
+  _setOwnedSessionsPath(path);
+  await addOwnedSession("alpha", { path });
+  _setRun(async () => { throw new Error("tmux exited 1: no server running on /tmp/tmux-1000/default"); });
+  assert.deepEqual(await listProjects("/none"), []);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")).sessions, ["alpha"]);
+});
+
+test("another tmux error is still thrown", async (t) => {
+  _setRun(async () => { throw new Error("tmux exited 1: lost server"); });
+  t.after(() => _setRun(null));
+  await assert.rejects(listProjects("/none"), /lost server/);
 });

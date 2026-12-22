@@ -41,8 +41,6 @@
   - button "Learn more"
   - button "Dismiss update"
   - text: infra / Deploy new billing service feat/orders-csv-export
-  - button "Show file explorer"
-  - button "Show artifacts"
   - button "Session actions"
   - text: /Check the App Store Connect review status for Envie 2\.4 \(\d+\)\. If it changed since the last check, say what changed; otherwise say it is unchanged\. Apple has started the review of 2\.4 \(\d+\)\. I’ll keep watching\. Cogitated for \d+[hmsp]+ also tell me the moment it’s approved Will do\. An approval will show here as soon as it lands\. Deliberated for \d+[hmsp]+ Background dev · Quote addresses on two lines · done/
   - button "Details"

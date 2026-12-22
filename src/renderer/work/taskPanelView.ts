@@ -3,6 +3,7 @@
 import type { ItemHistoryRow, ItemPill, WorkItem } from "../../shared/workTypes";
 import type { LogoState } from "./StatusLogo";
 import type { PillTone } from "./projectView";
+import { failureReason } from "../../shared/workWords.mjs";
 import { elapsedText, modelText, timeText } from "./projectView";
 
 export const PILL: Record<ItemPill, { tone: PillTone; label: string }> = {
@@ -38,7 +39,12 @@ export type Facts = Array<{ label: string; value: string; note?: string }>;
 export function factsOf(item: WorkItem, now: number, catalogue: Map<string, string>): Facts {
   const out: Facts = [];
   const pill = item.header.pill;
-  if (pill === "done" && item.result) out.push({ label: "Result", value: `${item.result.text ?? (item.result.status === "done" ? "Done" : item.result.status === "failed" ? "Didn’t finish" : "Stopped")} at ${timeText(item.result.at, now)}` });
+  if (pill === "done" && item.result) {
+    const r = item.result;
+    // a failure with no report of its own says why in one plain sentence; a report is the agent's own words and stays as it is
+    const text = r.status === "failed" && r.endReason ? failureReason(r.endReason, { durationMs: r.durationMs ?? null }) : r.text;
+    out.push({ label: "Result", value: `${text ?? (r.status === "done" ? "Done" : r.status === "failed" ? "Didn’t finish" : "Stopped")} at ${timeText(r.at, now)}` });
+  }
   else if (pill === "needs-you" && item.item.held?.text) out.push({ label: "Now", value: item.item.held.text });
   else if (item.now) out.push({ label: "Now", value: item.now.line ?? "Running" });
   const agent = agentOf(item);
@@ -49,6 +55,15 @@ export function factsOf(item: WorkItem, now: number, catalogue: Map<string, stri
   }
   if (item.now) out.push({ label: "Running for", value: elapsedText(now - item.now.startedAt) });
   return out;
+}
+
+/** The Model fact of the run a chip was pressed for, in place of the task's newest run's (a run whose model isn't known leaves the task's row as it was). */
+export function withRunModel(facts: Facts, run: { model: string | null; auto: boolean } | null, catalogue: Map<string, string>): Facts {
+  const value = run ? modelText(run.model, run.auto, catalogue) : null;
+  if (!value) return facts;
+  const at = facts.findIndex((f) => f.label === "Model");
+  if (at < 0) return [...facts, { label: "Model", value }];
+  return facts.map((f, i) => (i === at ? { ...f, value } : f));
 }
 
 /** One line of the history: what happened is the label; who did it (the agent) and on what (the model) are parts of their own, so the panel can weigh them differently. */
@@ -79,7 +94,7 @@ export function historyViews(item: Pick<WorkItem, "history" | "header">, now: nu
           break;
         case "run-ended":
           logo = END[h.status ?? "done"].logo;
-          text = h.text ?? END[h.status ?? "done"].word;
+          text = (h.status === "failed" ? failureReason(h.text, { durationMs: h.durationMs ?? null }) : h.text) ?? END[h.status ?? "done"].word;
           break;
         case "created":
           logo = "queued";

@@ -19,6 +19,7 @@ export const UPLOAD_DIRNAME = ".manta-uploads";
 export const OUTBOX_DIRNAME = ".manta-outbox";
 export const SECRETS_DIRNAME = ".manta-secrets";
 export const VOICE_DIRNAME = ".manta-voice";
+export const AGENT_REPOS_DIRNAME = ".manta-agent-repos";
 
 // ---------------------------------------------------------------------------
 // Where the state directories live — and how to redirect them
@@ -49,9 +50,31 @@ export const VOICE_DIRNAME = ".manta-voice";
 // This is NOT a general "configurable state dir" feature: production must keep
 // resolving to $HOME so a stray env var can't silently orphan a box's identity.
 // Treat it as a test-isolation seam.
+//
+// THE WALL (#168). The sandbox is an env var only the npm scripts set, so a bare
+// `node --test src/server/x.test.mjs` used to resolve every store to the live
+// `~/.manta` and wrote fixture ids into the real internal-sessions and
+// model-prefs stores. A test process with no sandbox therefore REFUSES to resolve
+// the state folder. A test is recognised by the env var node's test runner sets in
+// every test-file process, or by a `.test.mjs` / `.test.js` entry file; the box
+// server has neither.
+function isTestProcess() {
+  if (process.env.NODE_TEST_CONTEXT) return true;
+  const entry = process.argv[1];
+  return typeof entry === "string" && /\.test\.(mjs|js)$/.test(entry);
+}
+
 export function stateHome() {
   const override = process.env.MANTA_STATE_HOME;
-  return typeof override === "string" && override.trim() !== "" ? override : homedir();
+  if (typeof override === "string" && override.trim() !== "") return override;
+  if (isTestProcess()) {
+    throw new Error(
+      "A test is about to use the live box's state folder (~/.manta): MANTA_STATE_HOME is not set. " +
+        "Run a server test file with `npm run test:file -- <file>` " +
+        "(= node --import ./scripts/testSandbox.mjs --test <file>), or the suite with `npm test` / `npm run test:server`; never a bare `node --test`.",
+    );
+  }
+  return homedir();
 }
 
 // `<stateHome>/.manta/<...parts>` — the box's own state files.
@@ -78,6 +101,14 @@ export function secretsRoot() {
 // recording. Voice notes have their own 7-day TTL sweep (voiceNoteTtlHours).
 export function voiceRoot() {
   return join(stateHome(), VOICE_DIRNAME);
+}
+
+// Manta's own bare copies of the projects' repositories (agent publish / fetch, Ship push; #73 FR-015, #112 FR-112-1).
+// Deliberately OUTSIDE `~/.manta/`: agent commands may write the state folder (layer 1) or can't see it at all (layer 2),
+// but the copies must be readable by agents (`git fetch <copy>`) and never writable by them, because Manta runs its
+// credentialed fetch and push inside them. Only Manta's server writes here; both isolation layers grant it read-only.
+export function agentReposRoot() {
+  return join(stateHome(), AGENT_REPOS_DIRNAME);
 }
 
 // Leading `~` → os.homedir(); `~/foo` → `<homedir>/foo`. Other strings pass

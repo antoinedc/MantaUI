@@ -27,13 +27,14 @@ const TEAM = [{ slug: "h1", duties: ["handle L1"] }, { slug: "h3", duties: ["han
  */
 export function runWorld(t, { storeOverrides = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-work-"));
-  const w = { now: T0, seq: 0, branches: new Map(), gitCalls: [], folders: new Map(), launches: [], warnings: [], path: join(dir, "state.sqlite") };
+  const w = { now: T0, seq: 0, choices: [{ slug: P, name: "Proj" }],  branches: new Map(), gitCalls: [], folders: new Map(), launches: [], warnings: [], path: join(dir, "state.sqlite") };
   w.store = createRequestStore({ path: w.path, now: () => w.now, ...storeOverrides });
   w.engine = createTrackerEngine({
     requestStore: w.store, setup: async () => SETUP, capabilities: async () => TEAM, now: () => w.now, autoKick: false,
     ensureTrackerSession: async (project, existing) => existing ?? `ses_tracker_${project}`,
     launch: async (spec) => { w.launches.push(spec); return { ok: true }; },
     setTimer: () => ({ unref() {} }), clearTimer: () => {}, log: { warn: (m) => w.warnings.push(m) },
+    projectChoices: async () => w.choices,
     onChange: (info) => w.onChange?.(info), // (a test that watches the change hook sets `w.onChange`)
   });
   w.binder = createRunBinder({

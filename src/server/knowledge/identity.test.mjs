@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, rename, realpath, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { BOX_ID, SLUG_RE, createIdentityResolver, createProjectRegistry, emptyRegistry, normalizeRemote, parseMainWorktree, pickRemoteName, slugFor, slugName } from "./identity.mjs";
+import { BOX_ID, SLUG_RE, createIdentityResolver, createProjectRegistry, emptyRegistry, normalizeRemote, parseMainWorktree, parseRemotes, pickRemoteName, slugFor, slugName } from "./identity.mjs";
 import { execGitRunner, makeRepo, tmpDir } from "./testHelpers.mjs";
 
 const git = execGitRunner();
@@ -24,6 +24,25 @@ test("normalizeRemote: another host → host/path, host lowercased, scheme/crede
   assert.equal(normalizeRemote("file:///srv/git/repo.git"), null);
   assert.equal(normalizeRemote(""), null);
   assert.equal(normalizeRemote(undefined), null);
+});
+
+test("parseRemotes: names and each remote's FIRST fetch URL from `git remote -v`; push lines and junk add no URL", () => {
+  const out = ["origin\thttps://github.com/acme/w.git (fetch)", "origin\thttps://github.com/acme/w.git (push)", "origin\thttps://mirror.example/w.git (push)", "up stream\tx (fetch)", "upstream\tgit@github.com:o/w.git (fetch)", "pushonly\tp (push)", "junk"].join("\n");
+  const { names, fetchUrls } = parseRemotes(out);
+  assert.deepEqual([...new Set(names)], ["origin", "upstream", "pushonly"]);
+  assert.equal(fetchUrls.get("origin"), "https://github.com/acme/w.git");
+  assert.equal(fetchUrls.get("upstream"), "git@github.com:o/w.git");
+  assert.equal(fetchUrls.has("pushonly"), false);
+  assert.deepEqual(parseRemotes("").names, []);
+  assert.deepEqual(parseRemotes(undefined).names, []);
+});
+
+test("resolve: the remote's URL is read with insteadOf rewriting applied, as `remote get-url` gave it (one `remote -v` run, real git)", async () => {
+  const root = await makeRepo({ remote: "gh:acme/rewritten.git" });
+  await git.run(["config", "url.https://github.com/.insteadOf", "gh:"], { cwd: root });
+  const a = await resolver().resolve(root);
+  assert.equal(a.canonicalId, "github.com/acme/rewritten");
+  assert.equal(a.kind, "remote");
 });
 
 test("pickRemoteName: origin, else the alphabetically first", () => {
@@ -266,7 +285,7 @@ test("resolve: a git timeout or a dubious-ownership refusal is unresolved (null)
     assert.equal((await r.resolve(root)).canonicalId, "github.com/acme/widget");
   }
   // a later command failing is just as unresolved (never a wrong path:/box identity)
-  const g2 = scriptedGit((args) => (args[0] === "remote" && args[1] === undefined ? gitErr("spawn git ETIMEDOUT", "ETIMEDOUT") : null));
+  const g2 = scriptedGit((args) => (args[0] === "remote" && args[1] === "-v" ? gitErr("spawn git ETIMEDOUT", "ETIMEDOUT") : null));
   assert.equal(await createIdentityResolver({ git: g2, cacheMs: 0 }).resolve(root), null);
   const plain = await tmpDir("knowledge-plain-");
   const plainFolder = await createIdentityResolver({ git: scriptedGit(() => null), cacheMs: 0 }).resolve(plain);
@@ -319,6 +338,33 @@ test("registry loader drops hand-edited entries with malformed slugs", async () 
   const list = await reg.list();
   assert.deepEqual(list.map((p) => p.slug), [good]);
   assert.deepEqual(list[0].aliases, ["x"]);
+});
+
+test("registry.remove: takes one project out of the list and saves; the folder is untouched and identifying it registers the same project again; a failed save changes nothing", async () => {
+  const saved = [];
+  const reg = registry(saved);
+  const [one, two] = [await makeRepo({ remote: "https://github.com/acme/widget.git" }), await makeRepo({ remote: "https://github.com/acme/other.git" })];
+  const [a, b] = [await reg.identify(one), await reg.identify(two)];
+  assert.equal(await reg.remove("nope-0123456789"), null, "an unknown slug removes nothing");
+  const removed = await reg.remove(a.slug);
+  assert.equal(removed.slug, a.slug);
+  assert.deepEqual((await reg.list()).map((p) => p.slug), [b.slug]);
+  assert.equal(await reg.get(a.slug), null);
+  assert.equal(saved.at(-1), `Remove project ${a.slug}`);
+  assert.equal(await reg.lookup(one), null, "the folder no longer answers with the project");
+  assert.deepEqual(await reg.removedSlugs(), [a.slug]);
+  assert.equal(await reg.identify(one), null, "a background read of the folder doesn't list it again");
+  assert.deepEqual((await reg.list()).map((p) => p.slug), [b.slug]);
+  assert.equal((await reg.identify(one, { userOpened: true })).slug, a.slug, "a conversation the user opens in the folder lists the same project");
+  assert.deepEqual(await reg.removedSlugs(), []);
+  // a save that fails puts the project back and says so
+  let failing = false;
+  const flaky = createProjectRegistry({ resolver: resolver(), load: async () => emptyRegistry(), save: async () => { if (failing) throw new Error("disk full"); } });
+  const c = await flaky.identify(one);
+  failing = true;
+  await assert.rejects(flaky.remove(c.slug), /disk full/);
+  assert.equal((await flaky.get(c.slug))?.slug, c.slug);
+  assert.deepEqual(await flaky.removedSlugs(), [], "and it isn't listed as removed");
 });
 
 test("N7: a plain resolve (and a repeat identify of a known project) never runs rev-list; registration does, once", async () => {
@@ -381,8 +427,8 @@ test("resolve: a cold lookup asks git's three questions at once, and many askers
   const r = createIdentityResolver({ git: slow, cacheMs: 60_000 });
   const answers = await Promise.all([r.resolve(root), r.resolve(root), r.resolve(root)]);
   assert.ok(answers.every((a) => a.canonicalId === "github.com/acme/widget"));
-  assert.equal(calls, 4, "rev-parse, worktree list, remote, remote get-url: once, not once per asker");
-  assert.ok(peak >= 3, `the first three ran together (peak ${peak})`);
+  assert.equal(calls, 3, "rev-parse, worktree list, remote -v: once, not once per asker");
+  assert.equal(peak, 3, `all three git questions ran together (peak ${peak})`);
 });
 
 test("resolve (staleMs): an answer that expired a moment ago is returned at once while one lookup renews it; beyond the stale window the caller waits; with staleMs 0 nothing changes", async () => {

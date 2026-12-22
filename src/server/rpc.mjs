@@ -4,7 +4,9 @@
 import { BOX_CAPABILITIES } from "./boxCapabilities.mjs";
 import { buildRequestHandlers } from "./requests/routes.mjs";
 import { buildArtifactHandlers } from "./work/artifactRpc.mjs";
+import { createPageFeedback } from "./work/pageFeedback.mjs";
 import { buildFeedHandlers } from "./work/feedRpc.mjs";
+import { buildFailedActionHandlers } from "./work/failedActions.mjs";
 import { buildContextHandlers } from "./work/contextRpc.mjs";
 import { buildWorkStatusHandlers } from "./work/statusRpc.mjs";
 import { RequestError } from "./requests/errors.mjs";
@@ -42,7 +44,7 @@ import { formatEndpointStateLine, formatNoHealthyEndpointCopy, providerLinesFor 
 import { buildAccountRowStates } from "./accountsRowState.mjs";
 import { createLauncherFlagWriter, launchersView, resolveLauncherForSpawn } from "./launchersConfig.mjs";
 import { listJobs as scheduleListJobs, deleteJob as scheduleDeleteJob, createJob as scheduleCreateJob } from "./schedule.mjs";
-import { listSnapshots as usageListSnapshots, listSeatSnapshots as usageListSeatSnapshots, getUsageAlerts as getUsageAlertsImpl } from "./usage.mjs";
+import { listSnapshots as usageListSnapshots, listSeatSnapshots as usageListSeatSnapshots, getUsageAlerts as getUsageAlertsImpl, providerIDForAdapter as usageProviderIDForAdapter } from "./usage.mjs";
 import {
   listStopped as usageStoppedList,
   armStopped as usageStoppedArm,
@@ -66,7 +68,9 @@ import { resolveWorkspace } from "./peers.mjs";
 import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
+import { connectKimiKey, disconnectKimi, KIMI_ROW_ID } from "./kimiRegion.mjs";
 import { toDeliverModel } from "./delegate.mjs";
+import { shipPush } from "./shipPush.mjs";
 import { buildRoutingServices } from "./routingServices.mjs";
 import { restartOpencode, runServerSelfUpdate } from "./opencodeAdmin.mjs";
 import { pollClaudeLogin, claudeCliStatus, listRoutableModels } from "./opencode.mjs";
@@ -103,7 +107,7 @@ import { loadChangelog } from "./changelog.mjs";
 import { loadAuth } from "./auth.mjs";
 import { forgeDiffForCwd, forgeStatus, pullRequestForCwd, shipPullRequest, shipPreview, mergePullRequest, draftGetForCwd, draftCommentForCwd, draftSubmitForCwd, replyThreadForCwd, forgeInbox, forgeDeviceStart, forgeDevicePoll, forgeDeviceCancel, forgeListRepos, forgeCloneStart, forgeCloneStatus, forgeCloneCancel } from "./forge/index.mjs";
 import { listRules as forgeListRules, formatIssueRef, parseIssueRef } from "./forgeRules.mjs";
-import { clearStoredToken } from "./forge/auth.mjs";
+import { clearSignIn } from "./forge/auth.mjs";
 import { parseRules as parseForgeRules } from "../shared/forgeRules.mjs";
 import { resolveProjectCwd as sharedResolveProjectCwd } from "./projectCwd.mjs";
 import { createFiles } from "./files.mjs";
@@ -394,6 +398,9 @@ export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
     );
     return { action: "start", shape: "api-key" };
   }
+  // A row that stands for several opencode providers (Kimi) is key-only by
+  // construction: there is no single integration to ask for methods.
+  if (entry.regions) return { action: "start", shape: "api-key" };
   const auth = await oc.listProviderAuthMethods();
   const methods =
     auth?.ok && auth.methods && typeof auth.methods === "object"
@@ -602,6 +609,10 @@ export function buildHandlers({
   // only). Production index.mjs does not pass it → the default is used,
   // identical to before.
   restartOpencode: restartOpencodeImpl = restartOpencode,
+  // injectable so a test can see what forge:ship hands the forge (its push must be `shipPush`)
+  shipPullRequest: shipPullRequestImpl = shipPullRequest,
+  // The Kimi key check calls Kimi's own API (src/server/kimiRegion.mjs); injectable so tests never touch the network.
+  kimiFetch = fetch,
   checkServerUpdate = () => Promise.resolve({ available: false }),
   // Box-side CLI update detector (BET-1096). Null when not wired — the
   // `server:update-check` handler then returns the box verdict WITHOUT
@@ -634,12 +645,16 @@ export function buildHandlers({
   requests = null,
   // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
   artifactBook = null,
+  // Share link of a page (work/pageShare.mjs). Null when not wired (tests): `artifacts:share-page` then answers 503.
+  pageShare = null,
   // The registry slug of the project a session belongs to (work/wiring.mjs `projectOfSession`), or null. Not wired (tests): `artifacts:list` then says nothing about it, as an older box does.
   projectOfSession = null,
   // The work-modes context text engine (src/server/work/contextText.mjs): `needs:context` reads what it wrote. Null when not wired (tests): the channel answers 503.
   contextText = null,
   // The work-modes project feed (src/server/work/feed.mjs): `work:project`, `work:activity`, `work:item`. Null when not wired (tests): they answer 503.
   workFeed = null,
+  // What the person can do about a failed task (src/server/work/failedActions.mjs): `work:run-again`, `work:drop`. `{ engine, handle }`; null when not wired (tests): they answer 503.
+  workActions = null,
   // The work-modes status reads (src/server/work/statusRpc.mjs). Null when not wired (tests): its channels then answer 503.
   workStatus = null,
   // The box's shared Needs-you read (one computation per window, shared with the summaries and the status counts). Without it the engine's own is called.
@@ -674,6 +689,10 @@ export function buildHandlers({
   // `retry` for the Accounts "Try again" action. Null when not wired → the
   // accounts:retry channel answers a non-empty failure message, never a throw.
   providerHealth = null,
+  // #72: usage adapter id -> the opencode providerID holding its key (a region-split
+  // adapter, Kimi, answers the region that holds the key; null when none does).
+  // accounts:retry maps the Kimi row to it. Default: usage.mjs's own lookup.
+  providerIDForAdapter = usageProviderIDForAdapter,
   // BET-1335: the observe-mode masking counterfactual store (optimizer/
   // counterfactual.mjs), created + wired in index.mjs. Null when not wired →
   // the optimizer:summary degrades to empty counterfactual fields.
@@ -1281,13 +1300,14 @@ export function buildHandlers({
     // preload: ipcRenderer.invoke(IPC.forgeDisconnect) → no args
     // BET-942: Disconnect is now a PERSISTED opt-out, not a 60s-cache clear.
     // While the flag is set the credential ladder (auth.mjs resolveToken)
-    // resolves nothing regardless of env/CLI/secret — so the gh CLI is NOT
+    // resolves nothing regardless of env/CLI/sign-in/secret — so the gh CLI is NOT
     // logged out (not ours to touch) but the box ignores it. We also delete
-    // the shared GITHUB_TOKEN secret Manta's own device flow wrote (a missing
-    // secret is not an error). A successful device sign-in clears the flag.
+    // Manta's own device sign-in (a missing one is not an error); a shared
+    // secret the owner stored is never deleted. A successful device sign-in
+    // clears the flag.
     "forge:disconnect": async () => {
       await local.configUpdate({ forgeDisconnected: true });
-      await clearStoredToken();
+      await clearSignIn();
       return { ok: true };
     },
 
@@ -1303,9 +1323,11 @@ export function buildHandlers({
     // distinguished failure kind (sha_mismatch / cannot_merge / permission).
     "forge:ship": async (input) => {
       const cwd = typeof input === "object" && input !== null ? input.cwd : "";
-      const res = await shipPullRequest(
+      // the push runs from a Manta-owned copy, never with the checkout's own network settings (an agent may have written them)
+      const res = await shipPullRequestImpl(
         cwd,
         typeof input === "object" && input !== null ? input : {},
+        { gitPush: shipPush },
       );
       return res;
     },
@@ -2159,15 +2181,24 @@ export function buildHandlers({
         };
       }
       try {
-        const r = await providerHealth.retry(providerID);
+        // The Kimi row's id is a wire id, not a provider: health is keyed on the region
+        // provider that holds the key, so retrying the row id would clear nothing.
+        let target = providerID;
+        if (providerID === KIMI_ROW_ID) {
+          target = await providerIDForAdapter("kimi");
+          if (!target) {
+            return { ok: false, state: "unknown", message: "Kimi has no API key connected — connect Kimi first, then try again." };
+          }
+        }
+        const r = await providerHealth.retry(target);
         const cleared = r?.cleared === true;
         const state = typeof r?.state === "string" && r.state ? r.state : "unknown";
         return {
           ok: cleared,
           state,
           message: cleared
-            ? `${providerID} is back in the pool (out-of-credit flag cleared).`
-            : `${providerID} still reports out of credit — check the account.`,
+            ? `${target} is back in the pool (out-of-credit flag cleared).`
+            : `${target} still reports out of credit — check the account.`,
         };
       } catch (e) {
         return { ok: false, state: "error", message: `Retry failed: ${e?.message ?? "unknown error"}` };
@@ -2198,10 +2229,15 @@ export function buildHandlers({
             : undefined;
         // A state the usage read set (a Go key refused with 401 / 403) says so, with the provider's own sentence when it sent one.
         const fromUsage = state === "unauthorized" ? providerHealth.engine?.register?.accounts?.[providerID] : null;
+        // #108: a plan held until its stated reset names the limit, so the row can
+        // say "Weekly limit used up" instead of a bare rate limit. Only when held.
+        const hold = state === "rate-limited" && typeof providerHealth.holdOf === "function" ? providerHealth.holdOf(providerID) : null;
         out[providerID] =
           fromUsage?.source === "usage"
             ? { state, retryInMs, source: "usage", ...(fromUsage.reason?.message ? { message: fromUsage.reason.message } : {}) }
-            : { state, retryInMs };
+            : hold
+              ? { state, retryInMs, hold: { window: hold.window } }
+              : { state, retryInMs };
       }
       let endpoints = {};
       try {
@@ -2734,13 +2770,22 @@ export function buildHandlers({
         if (!key) {
           return { action: "key", ok: false, error: "bad_response" };
         }
-        const r = await oc.setProviderApiKey(id, key);
+        // Kimi: ONE row, no region picker — the box finds the region that accepts the key.
+        const r =
+          id === KIMI_ROW_ID
+            ? await connectKimiKey(key, {
+                setKey: (providerID, k) => oc.setProviderApiKey(providerID, k),
+                removeAuth: (providerID) => oc.removeProviderAuth(providerID),
+                authedIds: () => oc.readAuthedProviderIds(),
+                fetchImpl: kimiFetch,
+              })
+            : await oc.setProviderApiKey(id, key);
         if (r?.ok) nudgeSummaryModel();
         return { action: "key", ok: !!r?.ok, error: r?.ok ? undefined : r?.error };
       }
       if (action === "disconnect") {
         const id = String(req?.id ?? "");
-        const r = await oc.removeProviderAuth(id);
+        const r = id === KIMI_ROW_ID ? await disconnectKimi((providerID) => oc.removeProviderAuth(providerID)) : await oc.removeProviderAuth(id);
         if (!r?.ok) {
           return {
             action: "disconnect",
@@ -2843,11 +2888,13 @@ export function buildHandlers({
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
-    ...buildArtifactHandlers(artifactBook),
+    ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
     ...buildContextHandlers(contextText),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----
     ...buildFeedHandlers(workFeed),
+    // ---- a failed task's actions (work modes): Run again, Drop ----
+    ...buildFailedActionHandlers(workActions),
     // ---- the project status reads (work modes): each project's status and counts, the Home read, and the per-project "last looked" mark ----
     ...buildWorkStatusHandlers(workStatus),
 
@@ -2882,6 +2929,8 @@ export function buildHandlers({
     "agents:open-chat": (input) => agentsCall("open-chat", (a) => a.openChat(input)),
     // Needs you: a question Manta holds opens the project's most recent chat with Manta (else a new one there)
     "agents:open-project-chat": (input) => agentsCall("open-project-chat", (a) => a.openProjectChat(input)),
+    // Needs you: a question asked in a chat whose window was closed opens that very conversation in a window ({ sessionId } → { tmuxSession, windowIndex })
+    "agents:open-session-chat": (input) => agentsCall("open-session-chat", (a) => a.openSessionChat(input)),
     // profile redesign: Settings saved through the change flow, Clear conversation, which session is whose (the Team rows)
     "agents:settings-set": (input) => agentsCall("settings-set", (a) => a.settingsSet(input)),
     "agents:clear-chat": (input) => agentsCall("clear-chat", (a) => a.clearChat(input)),

@@ -34,7 +34,7 @@ page + profile line (slice 3) are separate.
   6+ words copied from a private answer of that session. Refusal sentence is fixed; recorded as `{kind, tool}` only; FAILS CLOSED
   ("Couldn't check this query for private material; try again"). Decisions: an IP-literal DESTINATION host is exempt from the private-address test
   (nothing is sent to a resolver), an internal host NAME as destination is not; a `home|Users|Volumes/<a>/<b>` run in a URL path counts as a home
-  directory. The check lives in the ONE chokepoint every research request goes through, the engine's wrapped `hop` (an AsyncLocalStorage context set by each tool): fetch redirect hops, every built-in adapter, non-private user URL sources, Exa, Jina and GitHub are all checked per request, redirect hops included, and a request made outside any tool context is checked by default; only a source marked private (it may receive private material) and Settings → Test skip it. GitHub / Exa / Jina are single-hop (a 3xx is an error, never followed). Settings →
+  directory. The check lives in the ONE chokepoint every research request goes through, the engine's wrapped `hop` (an AsyncLocalStorage context set by each tool): fetch redirect hops, every built-in adapter, non-private user URL sources, Brave, Jina and GitHub are all checked per request, redirect hops included, and a request made outside any tool context is checked by default; only a source marked private (it may receive private material) and Settings → Test skip it. GitHub / Brave / Jina are single-hop (a 3xx is an error, never followed). Settings →
   Test on a user source or a built-in is a person's own query and skips the check; Test on the `web` row runs it (as `research_search`, so a
   switched-off row can still be tried) and then OpenCode's own `POST /api/websearch` (`oc.webSearch`; the default provider; proven in the e2e). Turning the `web` source off is answered by the same check for
   `websearch` ("The source "web" is turned off in Settings → Research sources") — one mechanism for every session kind (Manta's own chat is not an
@@ -69,15 +69,26 @@ page + profile line (slice 3) are separate.
   - **Honest statuses** (`research/status.mjs`): a failed search / fetch answers `{ok:false, status, error}` with `blocked | rate-limited | not-configured |
     timeout | failed | refused` (HTTP mapped in ONE place: 401/403 blocked, 429 rate-limited, 408/504 timeout, else failed; the plugin prints
     `Not searched — <status>: …`); a success carries `ok | empty | partial`. `empty` = the source answered and nothing matched; `partial` = an answer with a
-    known gap, said in `note` (Exa couldn't apply `site:`, a lookup failed, undated results dropped from a window). Never turn a failure into `empty`.
+    known gap, said in `note` (Brave couldn't apply `site:` or returned nothing from the platform, a lookup failed, undated results dropped from a window). Never turn a failure into `empty`.
   - **`days` (1–365)** on `research_search` (it is a verified key of the binding, `ARCHITECT_TOOL_KEYS`, and part of the answer-cache key). Each adapter
     returns `applied` (`provider` / `filtered`); the engine answers `window:{days, applied}`, and `not-supported` for a source that can't (packages, user
     sources, Polymarket where `days` is the price-history span). Never silently ignore a window.
-  - **Reddit is read only through Exa** (the official API closed, direct reads are blocked): the engagement line `Posted by u/x in r/y · N points · M comments`
-    is parsed into `engagement` with `engagementAsOf:"crawl"`; each result's text (≤1,500 characters) is stored per call as a source of the CALLING session
-    (`sourceText` → `sourceId`; the answer cache holds the text, never another session's ids). `research_fetch` of a Reddit address is `blocked` with no request.
-  - **X is free routes only** (no paid X API; `X_BEARER_TOKEN` is deliberately not read): Exa finds posts, `research/fxtwitter.mjs` adds counts + date
-    (≤8 lookups per search, 4 at a time; a failed lookup → `partial`) and reads a single post (Jina is the fallback). A window is applied after the lookups.
+  - **Reddit and X are searched through Brave Search with the box's own key** (`reach.mjs` `braveSearch`, one helper for both; Exa dropped reddit.com and
+    x.com in Dec 2026, even with its structured domain filter, and the built-in websearch is the same Exa index, so no Reddit/X sentence recommends it).
+    The key is the shared secret `BRAVE_SEARCH_API_KEY` (Settings → Secrets; same seam as YouTube's `TRANSCRIPT_API_KEY`): with none, the answer is
+    `not-configured` BEFORE any request. GET `api.search.brave.com/res/v1/web/search` with `X-Subscription-Token`, `q = <query> site:reddit.com` /
+    `<query> (site:x.com OR site:twitter.com)`, `extra_snippets`, `result_filter=web`; `days` becomes `freshness=<from>to<today>` (`applied:"provider"`).
+    401/403 → `blocked` (key refused), 402/429 → `rate-limited` (monthly credit or rate limit), else the shared HTTP map. Off-site results are dropped; when
+    `query.search_operators.applied` is `false` or nothing in scope came back the answer is `partial` with a note, never a quiet `empty`. Brave's coverage
+    of Reddit and X is thinner than Google's and its terms on keeping results were only read through third-party summaries (see the fix design
+    `docs/reviews/2026-12-21-fix-design-reddit-x-search-route.md`, commit 7e212672a on `needs-tech-check-reddit-and-x`).
+    Reddit: engagement (`Posted by u/x in r/y · N points · M comments`, `engagementAsOf:"crawl"`) only when a snippet carries that line, never invented; each
+    result's text (title, address, description, extra snippets; ≤1,500 characters) is stored per call as a source of the CALLING session (`sourceText` →
+    `sourceId`; the answer cache holds the text, never another session's ids). `research_fetch` of a Reddit address is `blocked` with no request.
+    `scripts/research/probe-sources.mjs` reads only this key from the box store: no key → `expected` (not-configured), key → `ok` / `degraded`.
+  - **X is free of the paid X API** (`X_BEARER_TOKEN` is deliberately not read): Brave finds posts, `research/fxtwitter.mjs` adds counts + date
+    (≤8 lookups per search, 4 at a time; a failed lookup → `partial`) and reads a single post (Jina is the fallback). The window goes to Brave and is applied
+    again after the lookups on the post's own timestamp.
   - **YouTube** (`sources/youtube.mjs`): search and timestamped captions prefer TranscriptAPI (one credit per successful request), with the box's shared
     `TRANSCRIPT_API_KEY` from the existing server-side secrets store. Without it, or if the provider fails, the answer names the direct InnerTube fallback
     and why it was used. YouTube direct may block caption reads from the box. A confirmed no-captions answer is `empty`, not a fallback trigger.
@@ -85,6 +96,11 @@ page + profile line (slice 3) are separate.
     a longer one. The question and URL pass the outside-query check before Gemini is called using the shared `GOOGLE_AI_STUDIO_API_KEY`. Its stored answer
     is labelled as a model description, not a transcript. Polymarket (Gamma + CLOB) and Bluesky (`api.bsky.app`) are keyless. All three sources are on by
     default and in `BASE_SOURCE_IDS` (a user can't take the id).
+  - **Built-in `websearch` (the `web` source) and the Exa key** (`exaKeySync.mjs`, #211): OpenCode's websearch calls Exa keyless, a per-IP daily cap
+    (shared with the Reddit/X adapters while those still use Exa). A shared `EXA_API_KEY` in Secrets is stored as OpenCode's `exa` integration key
+    (`setProviderApiKey`, hot, no restart) ten seconds after boot and on every `secrets.updated`; removing the secret disconnects it. No such secret:
+    OpenCode is never called. It never writes `websearch:` in `opencode.jsonc`. A secret removed while the server was down leaves the old credential
+    until someone disconnects it by hand (the sync disconnects only a key this process saw it connect).
   - **A user source whose id a built-in later takes is renamed `<id>-mine`** on read and persisted at boot (`researchSources.mjs` `renameClashes`), with a notice.
   - **Probe**: `node scripts/research/probe-sources.mjs [--json] [--only a,b]` (`research/probe.mjs`) runs one generic query per source through the real
     transport and prints a verdict per source (`ok`, `expected` = blocked by design, `degraded`, `empty`, `broken`); exit 1 when any needs attention. Run it

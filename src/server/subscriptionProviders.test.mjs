@@ -283,10 +283,32 @@ describe("subscriptionStatuses", () => {
   });
 
   it("marks exactly the connected providers and leaves the others false", () => {
-    const rows = subscriptionStatuses(["anthropic", "kimi-for-coding"]);
+    const rows = subscriptionStatuses(["anthropic", "kimi-code-plan-global"]);
     assert.equal(rows.find((r) => r.id === "anthropic").connected, true);
     assert.equal(rows.find((r) => r.id === "openai").connected, false);
     assert.equal(rows.find((r) => r.id === "kimi-for-coding").connected, true);
+  });
+
+  // Kimi is ONE row standing for two opencode providers (BET-72): it is connected when
+  // EITHER region holds a credential; the retired id alone (not a real provider) is not a connection.
+  it("the one Kimi row is connected when either region is connected, and lists them as providerIDs", () => {
+    for (const region of ["kimi-code-plan-global", "kimi-code-plan-cn"]) {
+      const kimi = subscriptionStatuses([region]).find((r) => r.id === "kimi-for-coding");
+      assert.equal(kimi.connected, true, region);
+      assert.deepEqual(kimi.providerIDs, ["kimi-code-plan-global", "kimi-code-plan-cn"]);
+    }
+    assert.equal(subscriptionStatuses([]).find((r) => r.id === "kimi-for-coding").connected, false);
+    assert.equal(subscriptionStatuses(["kimi-for-coding"]).find((r) => r.id === "kimi-for-coding").connected, false);
+  });
+
+  it("there is exactly one Kimi row and no per-region row", () => {
+    assert.deepEqual(subscriptionStatuses([]).map((r) => r.id).filter((id) => /kimi/.test(id)), ["kimi-for-coding"]);
+    assert.equal(findSubscriptionProvider("kimi-code-plan-cn"), null);
+    assert.equal(findSubscriptionProvider("kimi-code-plan-global"), null);
+  });
+
+  it("a row that is its own opencode provider carries no providerIDs", () => {
+    assert.equal("providerIDs" in subscriptionStatuses([]).find((r) => r.id === "openai"), false);
   });
 
   it("tolerates a non-array connected (defensive — return all-disconnected)", () => {

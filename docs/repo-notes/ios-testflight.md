@@ -157,9 +157,12 @@ Codemagic; use its REST API. `x-auth-token: <CODEMAGIC_API_KEY>` on every call.
   tell), but the archive error only lives in the artifact `App.log`.
 - **Authoritative success signal**: the ASC API, NOT Codemagic's status. Query
   `GET https://api.appstoreconnect.apple.com/v1/builds?filter[app]=6792363427
-  &sort=-uploadedDate` (ES256 JWT signed with the ASC `.p8`; the box has a
-  working signer at `/tmp/opencode/asc.mjs` — reconstructs the PEM because the
-  Secrets card flattens the `.p8` newlines into spaces). `processingState:
+  &sort=-uploadedDate` (ES256 JWT signed with the ASC `.p8`; the signer is
+  `scripts/release/asc.mjs` — it reconstructs the PEM because the Secrets card
+  flattens the `.p8` newlines into spaces; `node scripts/release/asc.mjs` lists
+  the latest builds. Credentials: `ASC_KEY_ID`, `ASC_ISSUER_ID`,
+  `ASC_API_KEY_P8`, each as an env var or `<NAME>_FILE` — the path
+  `secret_provide` returns). `processingState:
   VALID` on a build = it's really in App Store Connect. During bring-up every
   Xcode-Cloud "Build N" number was a REJECTED upload, never an accepted build —
   so "did it actually land?" must be checked against ASC, not the CI status.

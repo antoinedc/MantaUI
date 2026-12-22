@@ -52,8 +52,7 @@ enabled — mirrors `src/main/index.ts` opencodeBusLoop. Config file is
 `/pty`, `/api/*`, `/push/*`) — `src/server/auth.mjs`, gate wired in
 `index.mjs`. Only `/auth/pair` (loopback-only mint), `/auth/claim`, and
 `/hook/<token>` are exempt. Token store: `~/.manta/auth.json` (0600).
-Devices pair via a 6-digit one-time code (`curl -s -X POST -H 'X-Manta-Pair: 1'
-http://127.0.0.1:8787/auth/pair` ON the box, then enter the code in the
+Devices pair via a 6-digit one-time code (`manta pair` ON the box, which sends the box token the route requires, then enter the code in the
 device's pairing screen); rollout runbook in `docs/auth-enforcement-rollout.md`.
 Escape hatch: `MANTA_AUTH_DISABLED=1` (temporary only). **GOTCHA — the
 MantaUI-native opencode tools (`docs/opencode-tools/*.ts`) must send this Bearer

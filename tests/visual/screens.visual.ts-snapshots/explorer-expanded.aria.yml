@@ -28,8 +28,6 @@
   - button "Settings…"
 - main:
   - text: manta / peek-range-fix fix/peek-range
-  - button "Hide file explorer"
-  - button "Show artifacts"
   - button "Session actions"
   - button "Read a file, edited a file"
   - text: The display route and the download route used different scopes.

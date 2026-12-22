@@ -100,13 +100,19 @@ async function writeJsonAtomicNow(path, data, { mode } = {}) {
   await lockForPath(path).runExclusive(async () => {
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${(tmpSeq++).toString(36)}`;
-    if (mode !== undefined) {
-      await writeFile(tmp, data, { mode });
-      await chmod(tmp, mode).catch(() => {});
-    } else {
-      await writeFile(tmp, data);
+    try {
+      if (mode !== undefined) {
+        await writeFile(tmp, data, { mode });
+        await chmod(tmp, mode).catch(() => {});
+      } else {
+        await writeFile(tmp, data);
+      }
+      await rename(tmp, path);
+    } catch (e) {
+      // A failed write (a full disk above all) must not leave its temp file: each attempt left one, for ever. The caller still gets the error.
+      await unlink(tmp).catch(() => {});
+      throw e;
     }
-    await rename(tmp, path);
   });
 }
 
@@ -116,9 +122,14 @@ async function writeJsonAtomicNow(path, data, { mode } = {}) {
  * are removed (a write in flight, ours or a racing one, is never that old), and a file that can't be removed is reported and skipped.
  * Returns how many were removed; never throws.
  */
-export async function removeStaleTempFiles(path, { olderThanMs = 10 * 60_000, now = Date.now } = {}) {
-  const dir = dirname(path);
+export async function removeStaleTempFiles(path, opts) {
   const prefix = `${basename(path)}.tmp-`;
+  return sweepStaleTempFiles(dirname(path), (name) => name.startsWith(prefix), opts);
+}
+
+// The one scan-and-delete loop behind both public sweeps: every file directly in `dir` whose name `matches` and that is older than
+// `olderThanMs`. Never throws; returns how many were removed.
+async function sweepStaleTempFiles(dir, matches, { olderThanMs = 10 * 60_000, now = Date.now } = {}) {
   let removed = 0;
   let names;
   try {
@@ -128,7 +139,7 @@ export async function removeStaleTempFiles(path, { olderThanMs = 10 * 60_000, no
     return 0;
   }
   for (const name of names) {
-    if (!name.startsWith(prefix)) continue;
+    if (!matches(name)) continue;
     const file = join(dir, name);
     try {
       const st = await stat(file);
@@ -140,6 +151,18 @@ export async function removeStaleTempFiles(path, { olderThanMs = 10 * 60_000, no
     }
   }
   return removed;
+}
+
+// `writeJsonAtomic`'s own temp naming: `<name>.tmp-<pid>-<ms>-<base36 counter>` (see `writeJsonAtomicNow`).
+const ATOMIC_TEMP_NAME = /^.+\.tmp-\d+-\d+-[0-9a-z]+$/;
+
+/**
+ * `removeStaleTempFiles` for every store in one folder at once: deletes each file directly in `dir` that carries `writeJsonAtomic`'s temp
+ * naming and is older than `olderThanMs`. For the state folder at boot, where the leftovers of a crash or a full disk of ANY store sit.
+ * Does not descend into folders. Returns how many were removed; never throws.
+ */
+export async function removeStaleTempFilesIn(dir, opts) {
+  return sweepStaleTempFiles(dir, (name) => ATOMIC_TEMP_NAME.test(name), opts);
 }
 
 /**

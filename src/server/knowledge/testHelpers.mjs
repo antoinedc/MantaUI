@@ -5,7 +5,7 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { openState } from "./state.mjs";
 
 export function execGitRunner(defaultCwd) {
@@ -125,7 +125,10 @@ export async function seededBareRemote(root, files) {
   await sg.run(["init", "-q", "-b", "main"]);
   for (const [n, c] of Object.entries(files)) {
     if (c && typeof c === "object" && c.link) await symlink(c.link, join(seed, n));
-    else await writeFile(join(seed, n), c);
+    else {
+      await mkdir(dirname(join(seed, n)), { recursive: true });
+      await writeFile(join(seed, n), c);
+    }
   }
   await sg.run(["add", "-A"]);
   await sg.run(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);

@@ -55,10 +55,14 @@ ladder (`src/server/forge/auth.mjs`), tried in order:
    explicit operator override.
 2. The `gh` CLI's own credential — `gh auth token` (`gh auth login` on the
    box). This is the default for a box that is already a dev machine.
-3. A stored secret in the box secrets vault under the key `GITHUB_TOKEN`
+3. GitHub only: **Connect GitHub** in Settings. Manta keeps that sign-in in its
+   own store, which no agent can ask for.
+4. A shared secret in the box secrets vault under the key `GITHUB_TOKEN`
    (`gitlab.token` for GitLab; the legacy `github.token` key still works).
+   **A shared secret goes to every agent** (the secret tool hands it out), so
+   prefer Connect GitHub for GitHub.
 
-All three are box-side only; the value never reaches the desktop or phone.
+All of these are box-side only to Manta; the value never reaches the desktop or phone.
 `forge_rules_save` will not register a webhook until one of these resolves.
 
 ## Where it lives

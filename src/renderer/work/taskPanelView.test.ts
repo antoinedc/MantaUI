@@ -4,9 +4,21 @@ import { describe, expect, it } from "vitest";
 import { NOW } from "./homeFixtures";
 import { ago, itemData, nowRow } from "./projectFixtures";
 import { catalogueOf, timeText } from "./projectView";
-import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading } from "./taskPanelView";
+import { PILL, agentOf, factsOf, historyViews, sessionRun, startedLine, taskHeading, withRunModel } from "./taskPanelView";
 
 const MODELS = catalogueOf([{ providerID: "anthropic", id: "claude-sonnet-5-5", name: "Sonnet 5.5" }]);
+
+describe("withRunModel", () => {
+  const facts = [{ label: "Who", value: "Dev" }, { label: "Model", value: "Opus 5.5", note: "ran on" }];
+  it("puts the pressed run's model in the Model row (its '(auto)' too) and keeps the row's note", () => {
+    expect(withRunModel(facts, { model: "anthropic/claude-sonnet-5-5", auto: true }, MODELS)).toEqual([facts[0], { label: "Model", value: "Sonnet 5.5 (auto)", note: "ran on" }]);
+  });
+  it("adds the row when the task has none, and leaves the task's row alone for a run with no known model or no run", () => {
+    expect(withRunModel([facts[0]], { model: "anthropic/claude-sonnet-5-5", auto: false }, MODELS)).toEqual([facts[0], { label: "Model", value: "Sonnet 5.5" }]);
+    expect(withRunModel(facts, { model: null, auto: false }, MODELS)).toBe(facts);
+    expect(withRunModel(facts, null, MODELS)).toBe(facts);
+  });
+});
 
 describe("taskPanelView", () => {
   it("the heading is '#n title'; the pill says where the task stands", () => {
@@ -49,6 +61,14 @@ describe("taskPanelView", () => {
     expect(v.map((x) => [x.label, x.agent, x.model, x.logo])).toEqual([["Added", null, null, "queued"], ["Design", "Product designer", "gpt-6.2-astra", "ok"], ["Build and tests", "Dev", "Sonnet 5.5", "run"]]);
     const finished = historyViews(itemData({ header: { pill: "done" } }), NOW, MODELS);
     expect(finished.some((x) => x.logo === "run")).toBe(false);
+  });
+
+  it("a failed run's history line and a failed task's Result say why in plain words; an agent's own report stays as written", () => {
+    const history = [{ at: 1, kind: "run-ended", status: "failed", text: "time-limit", durationMs: 4 * 3_600_000 }, { at: 2, kind: "run-ended", status: "failed", text: "never-started" }] as const;
+    expect(historyViews(itemData({ header: { pill: "done" }, history: [...history] }), NOW, MODELS).map((x) => x.label)).toEqual(["Ran out of time after 4 h", "Couldn’t start"]);
+    const result = (r: object) => factsOf(itemData({ header: { pill: "done" }, now: null, result: { status: "failed", at: ago(77), ...r } as never }), NOW, MODELS)[0].value;
+    expect(result({ text: "time-limit", endReason: "time-limit", durationMs: 4 * 3_600_000 })).toMatch(/^Ran out of time after 4 h at /);
+    expect(result({ text: "Stopped at the migration" })).toMatch(/^Stopped at the migration at /);
   });
 
   it("a failed or stopped run, an answer and a close have their own words and logos", () => {

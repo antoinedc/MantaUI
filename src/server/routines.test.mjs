@@ -7,9 +7,12 @@ import assert from "node:assert/strict";
 import { deepFreeze } from "./fileSnapshot.mjs";
 import { createStoreBackup } from "./jsonStore.mjs";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
+import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
+import { execGitRunner } from "./knowledge/testHelpers.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
 import { createRoutineReports, readRunOnSeen } from "./work/routineReports.mjs";
 import { ARTIFACT_WINDOW_MS, artifactPingOf, createPings } from "./work/pings.mjs";
@@ -26,6 +29,7 @@ import {
   missedSlots,
   nextOccurrence,
   resolveProjectName,
+  registryProjectName,
   notifyDecision,
   notifyTitle,
   unreadCandidates,
@@ -207,8 +211,10 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
   };
   let seq = 0;
   w.itemIds = { "#3": "itm_three", itm_three: "itm_three" }; // the tracker's items of the routine's project, by the ref a person gives
+  w.projectNameOf = null; // (directory) → the project a folder shows under (production: the project registry); null: none
   w.engine = createRoutinesEngine({
     itemIdOf: async ({ item }) => w.itemIds[item] ?? null,
+    projectNameOf: async (directory) => (w.projectNameOf ? w.projectNameOf(directory) : null),
     load: async () => {
       if (w.beforeLoad) await w.beforeLoad();
       return w.store ? JSON.parse(JSON.stringify(w.store)) : null;
@@ -222,6 +228,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
           loadShared: async () => {
             if (w.beforeLoad) await w.beforeLoad(); // the tests that watch or race the store's reads see these too
             w.sharedLoads++;
+            if (w.sharedOverride) return w.sharedOverride(); // a test that hands the engine a store of its own making
             return w.store ? deepFreeze(JSON.parse(JSON.stringify(w.store))) : null;
           },
         }
@@ -390,6 +397,22 @@ async function runningRoutine(extra = {}, opts = {}) {
 // ---------------------------------------------------------------------------
 // validation
 // ---------------------------------------------------------------------------
+
+test("routineNames: the name of each routine asked for; an id no routine has is left out", async () => {
+  const w = makeWorld();
+  const a = await w.make({ name: "Weekly disk audit: what Manta should garbage-collect" });
+  const b = await w.make({ name: "Other" });
+  assert.deepEqual(await w.engine.routineNames([a.id, "nope"]), { [a.id]: "Weekly disk audit: what Manta should garbage-collect" });
+  assert.deepEqual(await w.engine.routineNames([]), {});
+  await w.engine.update(a.id, { name: "Renamed" });
+  assert.deepEqual(await w.engine.routineNames([a.id, b.id]), { [a.id]: "Renamed", [b.id]: "Other" });
+});
+
+test("routineNames reads the routines of the shared parse and never the run history (it is asked on every Ready read)", async () => {
+  const w = makeWorld();
+  w.sharedOverride = () => ({ version: 1, routines: [{ id: "r1", name: "Weekly disk audit" }, { id: "r2", name: "Other" }], get runs() { throw new Error("the run history was read"); } });
+  assert.deepEqual(await w.engine.routineNames(["r1", "nope"]), { r1: "Weekly disk audit" });
+});
 
 test("validation: name, prompt, icon, directory, enums", async () => {
   const w = makeWorld();
@@ -1532,9 +1555,98 @@ test("projectName: the longest owning window cwd wins; a cwd equal to $HOME is i
   assert.equal(resolveProjectName([], "/x"), null);
 });
 
+// The project a routine shows under comes from the project registry, not from whichever tmux window sits in its folder (58 of 103 live routines showed under
+// "manta-agents", Manta's own workspace, because agent task windows sit in every project's folder).
+async function git(cwd, ...args) {
+  await execGitRunner().run(args, { cwd });
+}
+
+async function registryWorld() {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "routine-project-")));
+  const repo = async (name, remote) => {
+    const dir = join(base, name);
+    await mkdir(dir, { recursive: true });
+    await git(dir, "init", "-q", "-b", "main");
+    await git(dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+    await git(dir, "remote", "add", "origin", remote);
+    return dir;
+  };
+  const ronda = await repo("ronda", "https://github.com/acme/ronda.git");
+  const leasebot = await repo("leasebot-real", "https://github.com/acme/leasebot.git");
+  const boxHome = join(base, "home");
+  await mkdir(join(boxHome, ".manta", "agents", "dev", "home"), { recursive: true });
+  await mkdir(join(ronda, "apps", "web"), { recursive: true });
+  const worktree = join(base, "leasebot-wt");
+  await git(leasebot, "worktree", "add", "-q", "-b", "feature", worktree);
+  const link = join(base, "leasebot-link");
+  await symlink(leasebot, link);
+  const loose = join(base, "scratch");
+  await mkdir(loose);
+  let doc = emptyRegistry();
+  const registry = createProjectRegistry({
+    resolver: createIdentityResolver({ git: execGitRunner(), cacheMs: 0, home: boxHome, isBoxFolder: (d) => d.startsWith(`${boxHome}/.manta/`) }),
+    load: async () => doc,
+    save: async (d) => void (doc = JSON.parse(JSON.stringify(d))),
+  });
+  for (const dir of [ronda, leasebot, boxHome]) await registry.identify(dir);
+  return { base, ronda, leasebot, boxHome, worktree, link, loose, registry, cleanup: () => rm(base, { recursive: true, force: true }) };
+}
+
+test("project of a routine: the registry's project of its folder, whatever tmux windows sit in it", async () => {
+  const f = await registryWorld();
+  try {
+    const nameOf = registryProjectName(f.registry);
+    assert.equal(await nameOf(f.ronda), "ronda");
+    assert.equal(await nameOf(join(f.ronda, "apps", "web")), "ronda", "a folder inside the project");
+    assert.equal(await nameOf(f.link), "leasebot", "a symlink to the project's folder is that project");
+    assert.equal(await nameOf(f.worktree), "leasebot", "a linked worktree is its repository's project");
+    assert.equal(await nameOf(f.loose), null, "a folder no project owns is none");
+    assert.equal(await nameOf(join(f.base, "missing")), null, "a folder that is gone is none");
+    assert.equal(await nameOf(join(f.boxHome, ".manta", "agents", "dev", "home")), null, "an agent's home (Manta's own folders) is no project");
+    assert.equal(await nameOf(""), null);
+    assert.equal((await f.registry.list()).length, 3, "a read: nothing is registered by asking");
+
+    // through the engine: an agent task window sits in the ronda folder (as every project's folder has one) and the routine is still ronda's
+    const w = makeWorld();
+    w.dirs.add(f.ronda);
+    w.dirs.add(f.loose);
+    w.projects = [{ tmuxSession: "manta-agents", windows: [{ paneCurrentPath: f.ronda, name: "dev task", index: 3 }] }];
+    w.projectNameOf = nameOf;
+    const inRonda = await w.make({ name: "In ronda", directory: f.ronda });
+    await w.make({ name: "Loose", directory: f.loose });
+    const s = await w.engine.summary();
+    assert.deepEqual(s.routines.map((r) => [r.name, r.projectName]), [["In ronda", "ronda"], ["Loose", null]]);
+    assert.equal((await w.engine.get(inRonda.id)).routine.projectName, "ronda");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("project of a routine: the name is on the routine, its run and every answer that carries the routine; a lookup that fails says none and is logged", async () => {
+  const w = makeWorld();
+  w.projectNameOf = (d) => (d === "/proj" ? "Ronda" : null);
+  const r = await w.make({ name: "Digest", directory: "/proj" });
+  assert.equal(r.projectName, "Ronda", "create");
+  assert.equal((await w.engine.update(r.id, { name: "Digest 2" })).projectName, "Ronda", "update");
+  const { run } = await w.engine.runNow(r.id);
+  assert.equal(run.projectName, "Ronda", "a run records the project it started in");
+  assert.equal((await w.engine.runGet(run.id)).routine.projectName, "Ronda", "runGet");
+  const scheduled = await w.make({ name: "Scheduled", directory: "/proj" });
+  await w.tickAt(at(9, 0, 10));
+  assert.equal(w.runs(scheduled.id)[0].projectName, "Ronda", "a scheduled run too");
+
+  w.projectNameOf = () => {
+    throw new Error("the registry is not ready");
+  };
+  const s = await w.engine.summary();
+  assert.equal(s.routines[0].projectName, null);
+  assert.match(w.logs.join("\n"), /couldn't tell the project of \/proj: the registry is not ready/);
+});
+
 test("summary: counts, sections, ordering, and the wire shape hides server-only fields", async () => {
   const w = makeWorld({ concurrency: 1 });
   w.projects = [{ tmuxSession: "better-ui", windows: [{ paneCurrentPath: "/proj", name: "Chat", index: 1, opencodeSessionId: "ses_chat" }] }];
+  w.projectNameOf = (d) => (d === "/proj" ? "Better UI" : null);
   const a = await w.make({ name: "Beta" });
   w.t = at(8, 0, 1);
   const b = await w.make({ name: "alpha" });
@@ -1542,7 +1654,7 @@ test("summary: counts, sections, ordering, and the wire shape hides server-only 
   await w.tickAt(at(9, 0, 10));
   const s = await w.engine.summary();
   assert.deepEqual(s.routines.map((r) => r.name), ["alpha", "Beta"]);
-  assert.equal(s.routines[0].projectName, "better-ui");
+  assert.equal(s.routines[0].projectName, "Better UI");
   assert.equal(s.concurrency, 1);
   assert.equal(s.running.length, 1);
   assert.equal(s.waiting.length, 1);
@@ -1572,11 +1684,13 @@ test("read state: only done+findings / failed / timed_out are unread; opening a 
   let s = await w.engine.summary();
   assert.equal(s.unread, 1);
   assert.deepEqual(s.findings.map((x) => x.id), [f.id]);
+  assert.deepEqual(s.unreadBy, { [r.id]: w.run(f.id).endedAt }, "the routines with an unread run, and when the newest of them ended");
   const got = await w.engine.runGet(f.id);
   assert.equal(got.run.readAt != null, true, "opening marks it read");
   assert.equal(got.run.memoryAtStart !== undefined, true);
   s = await w.engine.summary();
   assert.equal(s.unread, 0);
+  assert.deepEqual(s.unreadBy, {});
 
   const g = await finishedRun(w, r, { outcome: "findings" });
   const h = await finishedRun(w, r, { outcome: "findings" });
@@ -1628,7 +1742,7 @@ test("runWire / routineWire strip server-only fields", () => {
   const run = runWire({ id: "r", abortReason: "timeout", erroredWith: "x", erroredAt: 1, queuedBehind: ["a"], submittedAt: 2, phaseSince: 3, memoryAtStart: "m", status: "done" });
   assert.deepEqual(run, { id: "r", memoryAtStart: "m", status: "done" });
   assert.equal(runWire({ memoryAtStart: "m" }, { memory: false }).memoryAtStart, "");
-  assert.deepEqual(routineWire({ id: "x", disabledBy: "orphan" }, "p"), { id: "x", projectName: "p" });
+  assert.deepEqual(routineWire({ id: "x", disabledBy: "orphan" }, "p"), { id: "x", projectName: "p", kind: "digest" });
 });
 
 test("missedSlots / nextOccurrence use box-local time", () => {
@@ -1826,7 +1940,7 @@ test("list (REST): id, name, cron, enabled, nextRunAt, lastRun summary", async (
   await w.report(run.sessionID);
   await w.settle(run.sessionID);
   const rows = await w.engine.list();
-  assert.deepEqual(rows, [{ id: r.id, name: "Digest", cron: "0 9 * * *", enabled: true, rollUp: false, nextRunAt: at(9, 0, 0, 31), lastRun: { status: "done", outcome: "findings", title: "Signups up 18%" } }]);
+  assert.deepEqual(rows, [{ id: r.id, name: "Digest", cron: "0 9 * * *", enabled: true, rollUp: false, kind: "digest", nextRunAt: at(9, 0, 0, 31), lastRun: { status: "done", outcome: "findings", title: "Signups up 18%" } }]);
 });
 
 test("create from a chat records createdFrom; an explicit null wins", async () => {
@@ -2512,7 +2626,7 @@ test("refresh: only the agents engine can make one — the charter is fixed, the
   const base = { name: "x", prompt: "y", directory: "/proj", cron: "0 9 * * *" };
   await assert.rejects(w.engine.create({ ...base, kind: "agent-refresh", agentSlug: "seo" }), /can't be made here/);
   await assert.rejects(w.engine.create({ ...base, agentSlug: "seo" }), /can't be made here/);
-  assert.equal((await w.engine.create({ ...base, kind: "prompt" })).kind, undefined, "an ordinary routine has no kind");
+  assert.equal((await w.engine.create({ ...base, kind: "prompt" })).kind, "digest", "an ordinary routine is a digest (the old `prompt` kind just means none was said)");
   await assert.rejects(w.engine.update(routine.id, { kind: "prompt" }), /kind can't be changed/);
   // the agent must be a valid specialist
   const make = (agentSlug) => w.engine.createInternal({ kind: "agent-refresh", agentSlug, name: "r", cron: "0 9 * * *", directory: "/proj" });
@@ -3036,6 +3150,39 @@ test("AC-10: an edit routine's task asks for its own worktree; the run shows the
   assert.deepEqual(done.worktree, { path: "/wt/routine-digest", branch: "job/routine-digest", baseSha: "abc" });
   assert.ok(done.notes.includes("Changes are on branch job/routine-digest"));
   assert.equal(w.git.removes.length, 0, "the job engine owns the worktree");
+});
+
+test("a run records the model its task ran on, and whether Auto chose it (the launch named none); the report page says it", async () => {
+  // named: the routine's own model is the launch's
+  const named = await jobRun({ model: { providerID: "anthropic", modelID: "opus" } });
+  await named.w.report(named.run.sessionID, { outcome: "findings" });
+  await named.w.endJob(named.run.id, { requestedModel: "anthropic/opus", launch: { model: { providerID: "anthropic", modelID: "opus" } } });
+  assert.equal(named.w.run(named.run.id).model, "anthropic/opus");
+  assert.equal(named.w.run(named.run.id).modelAuto, false);
+  assert.equal(runWire(named.w.run(named.run.id)).model, "anthropic/opus", "it is on the wire");
+
+  // no model named: the box's routing chose, and the job record says which
+  const auto = await jobRun();
+  await auto.w.report(auto.run.sessionID, { outcome: "findings" });
+  await auto.w.endJob(auto.run.id, { launch: { model: { providerID: "openai", modelID: "gpt-5" } } });
+  assert.equal(auto.w.run(auto.run.id).model, "openai/gpt-5");
+  assert.equal(auto.w.run(auto.run.id).modelAuto, true);
+
+  // a task that recorded no model leaves the run with none: the page says nothing rather than guess
+  const none = await jobRun();
+  await none.w.report(none.run.sessionID, { outcome: "findings" });
+  await none.w.endJob(none.run.id);
+  assert.equal("model" in none.w.run(none.run.id), false);
+});
+
+test("a run that is still going answers with its task's model when the page asks for it", async () => {
+  const { w, run } = await jobRun();
+  assert.equal((await w.engine.runGet(run.id)).run.model, undefined, "nothing recorded yet: nothing said");
+  w.jobsDb.get(run.jobId).launch = { model: { providerID: "openai", modelID: "gpt-5" } };
+  const live = (await w.engine.runGet(run.id)).run;
+  assert.equal(live.status, "running");
+  assert.equal(live.model, "openai/gpt-5");
+  assert.equal(live.modelAuto, true);
 });
 
 test("AC-2: a run with 3 new problems posts exactly one card, titled with the first and '(+2 more)', and the run stays unread (AC-6)", async () => {
@@ -3603,7 +3750,7 @@ test("S2 a late findings report after an 'all clear' first decision is news: the
 test("S2 the project a run recorded at its start is the one its report goes to, even when the lookup can't answer at its end", async () => {
   const { w, run } = await deliveryRun();
   assert.equal(w.run(run.id).projectSlug, "ronda");
-  assert.equal("projectSlug" in runWire(w.run(run.id)), false);
+  assert.equal(runWire(w.run(run.id)).projectSlug, "ronda", "the page opens the run's session in this project");
   delete w.projectOf["/proj"]; // the registry can't place the folder now (it answers "none" when it can't tell)
   await w.report(run.sessionID, { outcome: "findings" });
   await w.endJob(run.id);
@@ -3915,4 +4062,246 @@ test("S2 end to end on a real artifact book and request store: a filed report is
   } finally {
     fx.close();
   }
+});
+
+test("a run read anywhere (the page's run-get, a mark-read) has its report in Ready set seen; the other way round, opening the report reads the run, and the two don't chase each other", async () => {
+  for (const how of ["run-get", "mark-read"]) {
+    let readRun = null;
+    const fx = openFixture({ now: () => at(9, 5), onSeen: readRunOnSeen((ids) => readRun(ids)) });
+    try {
+      const reports = createRoutineReports({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), writeBody: async () => {}, removeBody: async () => {}, now: () => at(9, 5) });
+      const { w, run } = await jobRun({}, { delivery: { deliverReport: (a) => reports.deliver(a), onRunsRead: (runs) => reports.seeReports(runs) } });
+      readRun = (ids) => w.engine.markRead(ids);
+      await endWithItems(w, run, [item("a")]);
+      assert.equal(fx.book.ready({ project: "ronda" }).counts.total, 1, `${how}: a report is waiting in Ready`);
+      assert.equal(w.run(run.id).readAt, null);
+      if (how === "run-get") await w.engine.runGet(run.id);
+      else await w.engine.markRead([run.id]);
+      assert.notEqual(w.run(run.id).readAt, null, `${how}: the run is read`);
+      assert.equal(fx.book.ready({ project: "ronda" }).counts.total, 0, `${how}: and its report is no longer in Ready`);
+    } finally {
+      fx.close();
+    }
+  }
+});
+
+test("a report that can't be set seen never fails the read: the run is read, and the log says why", async () => {
+  const { w, run } = await jobRun({}, { delivery: { onRunsRead: async () => { throw new Error("the artifact record isn't ready yet"); } } });
+  await w.report(run.sessionID, { outcome: "findings", summary: "x" });
+  await w.endJob(run.id);
+  const got = await w.engine.runGet(run.id);
+  assert.notEqual(got.run.readAt, null);
+  assert.match(w.logs.join("\n"), /couldn't mark the report of a run seen.*isn't ready yet/);
+});
+
+// ---------------------------------------------------------------------------
+// kind: digest | watch (what the routine is for) and what reaches the person's Ready list
+// ---------------------------------------------------------------------------
+
+const baseInput = { name: "x", prompt: "y", directory: "/proj", cron: "0 9 * * *" };
+
+test("kind: a routine stored before the field existed reads as a digest, and so does one holding a value that is none of the two", async () => {
+  const w = makeWorld();
+  const old = { id: "aaaa1111", name: "Old", prompt: "p", icon: "calendar-clock", directory: "/proj", cron: "0 9 * * *", access: "read", model: null, notify: "findings", rollUp: false, enabled: true, destination: { type: "new-session" }, catchUpHours: 6, createdAt: 1, updatedAt: 1, createdFrom: null, nextRunAt: at(9), memoryUpdatedByRunId: null, agent: null };
+  w.store = { version: 1, routines: [old, { ...old, id: "bbbb2222", name: "Odd", reportKind: "weekly" }, { ...old, id: "cccc3333", name: "Seen", reportKind: "watch" }], runs: [] };
+  const s = await w.engine.summary();
+  assert.deepEqual(s.routines.map((r) => [r.id, r.kind]).sort(), [["aaaa1111", "digest"], ["bbbb2222", "digest"], ["cccc3333", "watch"]]);
+  assert.equal((await w.engine.get("aaaa1111")).routine.kind, "digest");
+  assert.deepEqual((await w.engine.list()).map((r) => [r.id, r.kind]).sort(), [["aaaa1111", "digest"], ["bbbb2222", "digest"], ["cccc3333", "watch"]]);
+  assert.equal("reportKind" in s.routines[0], false, "the stored name is not on the wire");
+});
+
+test("kind: create takes digest or watch (digest when omitted), update switches it and leaves it alone when absent, anything else is refused", async () => {
+  const w = makeWorld();
+  const a = await w.engine.create(baseInput);
+  assert.equal(a.kind, "digest");
+  const b = await w.engine.create({ ...baseInput, kind: "watch" });
+  assert.equal(b.kind, "watch");
+  assert.equal(w.routine(b.id).reportKind, "watch", "stored");
+  assert.equal((await w.engine.update(b.id, { name: "renamed" })).kind, "watch", "a patch without it keeps it");
+  assert.equal((await w.engine.update(b.id, { kind: "digest" })).kind, "digest");
+  assert.equal((await w.engine.update(a.id, { kind: "watch" })).kind, "watch");
+  assert.equal(w.routine(a.id).reportKind, "watch");
+  await assert.rejects(w.engine.create({ ...baseInput, kind: "weekly" }), /can't be made here/);
+  await assert.rejects(w.engine.update(a.id, { kind: "weekly" }), /use "digest" or "watch"/);
+  await assert.rejects(w.engine.update(a.id, { kind: null }), /use "digest" or "watch"/);
+  assert.equal(w.routine(a.id).reportKind, "watch", "a refused patch changes nothing");
+});
+
+test("kind: an agents-engine routine keeps its own marker on the wire and can't be switched", async () => {
+  const { w, routine } = await refreshWorld();
+  assert.equal(routine.kind, "agent-refresh");
+  await assert.rejects(w.engine.update(routine.id, { kind: "watch" }), /Only the schedule and on\/off/);
+});
+
+/** A watch run files its report (with `extra`) and its task ends: what was handed over as an artifact, and the routine's own notifications. */
+async function watchRun(extra, { notify = "findings", kind = "watch", report = {} } = {}) {
+  const { w, run } = await jobRun({ kind, notify }, { delivery: true });
+  await w.report(run.sessionID, { items: [item("a")], ...report, ...extra });
+  await w.endJob(run.id);
+  return { w, run };
+}
+
+test("watch: a run that doesn't escalate is not Ready and sends no ping, whatever the notify setting says; the run is still in the routine's history, unread", async () => {
+  for (const notify of ["findings", "always"]) {
+    const { w, run } = await watchRun({}, { notify });
+    assert.deepEqual(w.delivered, [], `${notify}: no artifact`);
+    assert.deepEqual(w.notes, [], `${notify}: no notification`);
+    assert.equal(w.run(run.id).report.title, "Signups up 18%", "the report is kept");
+    assert.equal(w.run(run.id).readAt, null, "and waits on the Schedules page");
+  }
+  const quiet = await watchRun({ outcome: "nothing", items: undefined }, { notify: "always" });
+  assert.deepEqual([quiet.w.delivered, quiet.w.notes], [[], []]);
+});
+
+test("watch: a run that says it tripped its threshold or reached its conclusion is Ready and pings as that artifact (once), by the notify setting", async () => {
+  for (const escalate of ["threshold", "conclusion"]) {
+    const { w, run } = await watchRun({ escalate });
+    assert.deepEqual(w.delivered.map((d) => [d.runId, d.routineId === w.run(run.id).routineId, d.ping]), [[run.id, true, true]], escalate);
+    assert.deepEqual(w.notes, [], `${escalate}: the artifact pings, the routine doesn't add a second one`);
+  }
+  const never = await watchRun({ escalate: "threshold" }, { notify: "never" });
+  assert.deepEqual(never.w.delivered.map((d) => d.ping), [false], "notify never: Ready, no ping");
+});
+
+test("watch: escalate is checked: an unknown word is refused, and so is escalate on a run with nothing to report (a conclusion is filed as findings)", async () => {
+  const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
+  await assert.rejects(w.report(run.sessionID, { escalate: "urgent" }), /escalate must be "threshold" or "conclusion"/);
+  await assert.rejects(w.report(run.sessionID, { outcome: "nothing", escalate: "conclusion" }), /escalate goes with outcome "findings"/);
+  assert.equal(w.run(run.id).report ?? null, null, "a refused report files nothing");
+  assert.equal(w.run(run.id).reportCount, 0);
+});
+
+test("digest: a findings run is Ready and pings as before, with or without escalate; a nothing run is never Ready", async () => {
+  const plain = await watchRun({}, { kind: "digest" });
+  assert.deepEqual(plain.w.delivered.map((d) => d.ping), [true]);
+  const flagged = await watchRun({ escalate: "threshold" }, { kind: "digest" });
+  assert.deepEqual(flagged.w.delivered.map((d) => d.ping), [true]);
+  const nothing = await watchRun({ outcome: "nothing", items: undefined }, { kind: "digest", notify: "always" });
+  assert.deepEqual(nothing.w.delivered, []);
+});
+
+test("watch: a failed run still follows the notify setting (the quiet rule is about reports)", async () => {
+  const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
+  await w.endJob(run.id, { status: "failed", error: "boom" });
+  assert.deepEqual(w.notes.map((n) => n.title), ["Digest · failed"]);
+});
+
+test("watch: the run prompt says the routine is a watch and explains escalate; a digest's prompt has none of it", () => {
+  const run = { seq: 3, trigger: "scheduled", queuedAt: at(9, 0), startedAt: at(9, 0), unreadPrompt: "" };
+  const watch = buildRunPrompt({ name: "Canary", prompt: "Escalate if errors exceed 2%; conclude after 7 days.", reportKind: "watch", openItems: [] }, "", run);
+  assert.match(watch, /## This routine is a watch/);
+  assert.match(watch, /NOT shown your report unless you escalate/);
+  assert.match(watch, /"threshold" when a limit/);
+  assert.match(watch, /"conclusion"\nwhen the end condition/);
+  assert.match(watch, /Without `escalate` your report is only kept in the routine's history/);
+  assert.match(watch, /- escalate: "threshold" or "conclusion" ONLY when/);
+  const digest = buildRunPrompt({ name: "Pulse", prompt: "Summarize.", reportKind: "digest", openItems: [] }, "", run);
+  assert.doesNotMatch(digest, /This routine is a watch|escalate/);
+  assert.doesNotMatch(buildRunPrompt({ name: "Old", prompt: "Summarize.", openItems: [] }, "", run), /escalate/);
+});
+
+test("watch: the 'your report replaces these' wording of the unread block is right for a watch (only if it escalates) and unchanged for a digest", () => {
+  const unread = [{ id: "r1", seq: 1, status: "done", endedAt: at(9, 0), report: { outcome: "findings", title: "Over the line", summary: "s", body: "b" }, reportRev: 1 }];
+  const digest = buildUnreadBlock(unread).text;
+  assert.match(digest, /Your report REPLACES these: the user will read only yours\./);
+  const watch = buildUnreadBlock(unread, { watch: true }).text;
+  assert.doesNotMatch(watch, /Your report REPLACES these/);
+  assert.match(watch, /If you escalate .* your report REPLACES these: the user will read only yours/);
+  assert.match(watch, /If you do not escalate, these stay unread for the user/);
+  assert.deepEqual(buildUnreadBlock(unread, { watch: true }).entries, buildUnreadBlock(unread).entries);
+});
+
+test("watch: a quiet run replaces no unread report (they stay unread); an escalated one does", async () => {
+  for (const [escalate, replaced] of [[undefined, false], ["threshold", true]]) {
+    const { w, r, run } = await jobRun({ kind: "watch", rollUp: true }, { delivery: true });
+    await w.report(run.sessionID, { escalate });
+    await w.endJob(run.id);
+    const second = await nextJobRun(w, r);
+    assert.equal(second.unreadAtStart.length, 1, "it was handed the unread report");
+    assert.match(second.unreadPrompt, /This routine is a watch/);
+    await w.report(second.sessionID, { ...(escalate ? { escalate } : {}) });
+    await w.endJob(second.id);
+    assert.equal(w.run(run.id).readAt === null, !replaced, `escalate ${escalate}: the first report is ${replaced ? "replaced" : "still unread"}`);
+    assert.equal(w.run(second.id).folds.length, replaced ? 1 : 0);
+  }
+});
+
+test("watch: a quiet run posts no findings card in the project chat and leaves the open problems alone; an escalated one posts as a digest's does; a digest still posts", async () => {
+  const quiet = await jobRun({ kind: "watch" }, { delivery: true });
+  const q = await endWithItems(quiet.w, quiet.run, [item("a")]);
+  assert.deepEqual(q.verdict, { post: false });
+  assert.deepEqual(quiet.w.run(quiet.run.id).delivery, { post: false, newItems: [], stillOpen: 0 });
+  assert.equal(quiet.w.run(quiet.run.id).sent?.length ?? 0, 0);
+  assert.deepEqual(quiet.w.routine(quiet.r.id).openItems ?? [], [], "what the chat was told is untouched");
+  const escalated = await jobRun({ kind: "watch" }, { delivery: true });
+  await escalated.w.report(escalated.run.sessionID, { items: [item("a")], escalate: "threshold" });
+  const job = await escalated.w.endJob(escalated.run.id);
+  assert.equal((await escalated.w.engine.routineResult({ ...job })).post, true);
+  const digest = await jobRun({ kind: "digest" }, { delivery: true });
+  assert.equal((await endWithItems(digest.w, digest.run, [item("a")])).verdict.post, true);
+});
+
+test("watch: a failed run and one that needs you are unchanged", async () => {
+  const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
+  const job = await w.endJob(run.id, { status: "failed", error: "boom" });
+  assert.deepEqual(await w.engine.routineResult({ ...job }), { post: false });
+  assert.deepEqual(w.notes.map((n) => n.title), ["Digest · failed"]);
+});
+
+test("watch: a done run whose task ended needing a decision is not quiet: card, Ready artifact and ping as a digest's would", async () => {
+  for (const outcome of ["findings", "nothing"]) {
+    const { w, run } = await jobRun({ kind: "watch" }, { delivery: true });
+    await w.report(run.sessionID, { outcome, items: undefined });
+    const job = await w.endJob(run.id, { endedBlocked: true });
+    assert.equal((await w.engine.routineResult({ ...job })).post, true, `${outcome}: the card posts`);
+    if (outcome === "findings") {
+      assert.deepEqual(w.delivered.map((d) => [d.runId, d.ping]), [[run.id, true]], "Ready, with its ping");
+      assert.deepEqual(w.notes, [], "the artifact is the ping");
+    }
+  }
+  // with notify "always" the blocked run's own notification is not silenced either (a nothing report: no artifact, so the routine pings)
+  const { w, run } = await jobRun({ kind: "watch", notify: "always" }, { delivery: true });
+  await w.report(run.sessionID, { outcome: "nothing", items: undefined });
+  await w.endJob(run.id, { endedBlocked: true });
+  assert.deepEqual(w.notes.map((n) => n.title), ["Digest · nothing new"]);
+  const quiet = await jobRun({ kind: "watch", notify: "always" }, { delivery: true });
+  await quiet.w.report(quiet.run.sessionID, { outcome: "nothing", items: undefined });
+  await quiet.w.endJob(quiet.run.id);
+  assert.deepEqual(quiet.w.notes, [], "the same run, not blocked: silent");
+  assert.equal("endedBlocked" in runWire(w.run(run.id)), false, "kept server-only");
+});
+
+// ---- HTML artifacts step 2: the pages a run delivered ride along with its report ------------------------------------------------------------------------
+test("pages: routines:run-get carries the pages the run delivered while it ran (its project, session and job, from its start to its end plus the late-report grace), as an additive `pages`", async () => {
+  const asked = [];
+  const page = { id: "art_1", title: "Signup funnel", createdAt: at(9, 2), url: "https://box.test/artifact-pages/" + "a".repeat(64) };
+  const { w, run } = await jobRun({}, { delivery: { pagesOfRun: async (a) => { asked.push(a); return [page]; } } });
+  await endWithItems(w, run, [item("a")]);
+  const got = await w.engine.runGet(run.id);
+  assert.deepEqual(got.pages, [page]);
+  assert.equal("pagesError" in got, false);
+  const ended = w.run(run.id);
+  assert.deepEqual(asked.at(-1), { project: "ronda", sessionId: ended.sessionID, jobId: ended.jobId, from: ended.startedAt, to: ended.endedAt + REPORT_GRACE_MS });
+  // the answer's other fields are as they were
+  assert.deepEqual(Object.keys(got).sort(), ["nextRunId", "pages", "prevRunId", "routine", "run"]);
+});
+
+test("pages: a run that is still going asks up to now; a box with no artifact record, or a run with no project, has no pages and says nothing", async () => {
+  const asked = [];
+  const live = await jobRun({}, { delivery: { pagesOfRun: async (a) => { asked.push(a); return []; } } });
+  await live.w.engine.runGet(live.run.id);
+  assert.equal(asked.at(-1).to, live.w.t + REPORT_GRACE_MS);
+  const none = await jobRun({}, {});
+  assert.deepEqual((await none.w.engine.runGet(none.run.id)).pages, []);
+});
+
+test("pages: a lookup that fails is logged and the report is still complete: `pages: []` with `pagesError` for the page to say so", async () => {
+  const { w, run } = await jobRun({}, { delivery: { pagesOfRun: async () => { throw new Error("the artifact record isn't ready yet"); } } });
+  await endWithItems(w, run, [item("a")]);
+  const got = await w.engine.runGet(run.id);
+  assert.deepEqual(got.pages, []);
+  assert.equal(got.pagesError, "The run's pages couldn't be read.");
+  assert.equal(got.run.report.title.length > 0, true, "the report is there");
+  assert.ok(w.logs.some((l) => /couldn.t read the pages a run delivered/.test(l)));
 });

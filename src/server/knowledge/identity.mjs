@@ -85,6 +85,22 @@ export function pickRemoteName(names) {
   return list.includes("origin") ? "origin" : list[0];
 }
 
+/**
+ * `git remote -v` → `{ names, fetchUrls }`: every remote's name, and each one's fetch URL (what `git remote get-url <name>` prints, with
+ * `url.<base>.insteadOf` rewriting applied). One run answers both questions the resolver used to ask in two.
+ */
+export function parseRemotes(verbose) {
+  const names = [];
+  const fetchUrls = new Map();
+  for (const line of String(verbose ?? "").split("\n")) {
+    const m = /^(\S+)\t(.*) \((fetch|push)\)$/.exec(line.trimEnd());
+    if (!m) continue;
+    names.push(m[1]);
+    if (m[3] === "fetch" && !fetchUrls.has(m[1])) fetchUrls.set(m[1], m[2]);
+  }
+  return { names, fetchUrls };
+}
+
 /** First `worktree <path>` of `git worktree list --porcelain` = the main worktree. */
 export function parseMainWorktree(porcelain) {
   for (const line of String(porcelain ?? "").split("\n")) {
@@ -162,11 +178,13 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
     // these folders are no project whatever git says about them (a home folder under version control is a dotfiles setup, not a project)
     if (await isBox(dir)) return { ...BOX_PROJECT };
     // the three questions are independent: asked together (a cold lookup used to wait for four git runs one after another, and
-    // the Fleet page asks about several folders at once); the answers are read in the same order as before
-    const [top, wtOut, names] = await Promise.all([
+    // the Fleet page asks about several folders at once); the answers are read in the same order as before. `remote -v` gives the
+    // remote names AND their URLs, so a repository with a remote costs three git runs, not four (each is a process start from a
+    // 1–2 GB server: docs/reviews/2026-12-20-fix-design-backend-speed.md B2).
+    const [top, wtOut, remotesOut] = await Promise.all([
       gitOut(dir, ["rev-parse", "--show-toplevel"]),
       gitOut(dir, ["worktree", "list", "--porcelain"]),
-      gitOut(dir, ["remote"]),
+      gitOut(dir, ["remote", "-v"]),
     ]);
     if (top === NOT_A_REPO) return plainFolderProject(dir);
     if (top === TRANSIENT || String(top).trim() === "") return TRANSIENT;
@@ -178,11 +196,12 @@ export function createIdentityResolver({ git, realpath = fsRealpath, isDirectory
     } catch {
       /* keep as reported */
     }
-    if (names === TRANSIENT || names === NOT_A_REPO) return TRANSIENT;
-    const remoteName = pickRemoteName(names.split("\n"));
+    if (remotesOut === TRANSIENT || remotesOut === NOT_A_REPO) return TRANSIENT;
+    const { names, fetchUrls } = parseRemotes(remotesOut);
+    const remoteName = pickRemoteName(names);
     if (remoteName) {
-      const url = await gitOut(dir, ["remote", "get-url", remoteName]);
-      if (url === TRANSIENT || url === NOT_A_REPO) return TRANSIENT;
+      const url = fetchUrls.get(remoteName);
+      if (url === undefined) return TRANSIENT; // a remote with no fetch URL line: git could not say (as a failing `remote get-url` was)
       const parsed = normalizeRemote(url);
       if (parsed) return withLazyRoot({ canonicalId: parsed.id, name: parsed.name, repoRoot: root, kind: "remote", pathId: `path:${root}` }, dir);
     }
@@ -253,6 +272,8 @@ export const emptyRegistry = () => ({ version: 1, projects: {} });
  * `{ version: 1, projects: { <slug>: { canonicalId, slug, displayName, aliases[], paths[] } } }`.
  * `paths` are the main-worktree real paths seen for the project; they are how a
  * changed id (a remote added later, a remote renamed) finds its project again.
+ * `removed: { <slug>: { canonicalId, aliases[], at } }` lists the projects the user's lead took out of the list (`remove`): `identify` registers none of them
+ * again for a background read (it answers null, "no project"), only for a conversation the user opens in its folder (`identify(dir, { userOpened: true })`).
  * deps: resolver, load() → doc, save(doc, message) (persists + commits).
  */
 export function createProjectRegistry({ resolver, load, save, now = Date.now } = {}) {
@@ -269,8 +290,16 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
         p.paths = Array.isArray(p.paths) ? p.paths.filter((a) => typeof a === "string") : [];
       }
     }
+    const removed = doc.removed && typeof doc.removed === "object" && !Array.isArray(doc.removed) ? doc.removed : {};
+    for (const [key, p] of Object.entries(removed)) {
+      if (!SLUG_RE.test(key) || !p || typeof p !== "object" || typeof p.canonicalId !== "string") delete removed[key];
+      else p.aliases = Array.isArray(p.aliases) ? p.aliases.filter((a) => typeof a === "string") : [];
+    }
+    doc.removed = removed;
     return doc;
   };
+  /** The removed project this identity belongs to (by canonical id, alias or the folder's path id), or null. */
+  const removedMatch = (d, r) => Object.entries(d.removed).find(([slug, p]) => [r.canonicalId, r.pathId].some((id) => id && (p.canonicalId === id || p.aliases.includes(id))) || slug === slugFor(r.canonicalId, r.name))?.[0] ?? null;
   const byId = (d, id) => Object.values(d.projects).find((p) => p.canonicalId === id || p.aliases.includes(id));
   const addUnique = (arr, v) => {
     if (v && !arr.includes(v)) arr.push(v);
@@ -287,6 +316,31 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
     async get(slug) {
       const p = (await ensure()).projects[slug];
       return p ? { ...p, aliases: [...p.aliases], paths: [...p.paths] } : null;
+    },
+    /**
+     * Takes a project out of the registry (the project list); returns the removed record, or null when there is none with that slug. It touches nothing else:
+     * not the folder, not the repository, not what is stored under the slug (tracker items, notes). The slug goes on the `removed` list: no background read
+     * (Fleet, Needs you, routines, the tracker's caller, a session's pin) registers it again; the next conversation the user opens in its folder
+     * (`identify(dir, { userOpened: true })`) does, with the same slug. A save that fails puts the record back and throws.
+     */
+    async remove(slug) {
+      const d = await ensure();
+      const p = d.projects[slug];
+      if (!p) return null;
+      delete d.projects[slug];
+      d.removed[slug] = { canonicalId: p.canonicalId, aliases: [...p.aliases], at: now() };
+      try {
+        await persist(`Remove project ${slug}`);
+      } catch (e) {
+        d.projects[slug] = p;
+        delete d.removed[slug];
+        throw e;
+      }
+      return { ...p, aliases: [...p.aliases], paths: [...p.paths] };
+    },
+    /** The slugs of the removed projects (the tracker stops sorting and launching for them). */
+    async removedSlugs() {
+      return Object.keys((await ensure()).removed);
     },
     async findById(id) {
       const p = byId(await ensure(), id);
@@ -307,18 +361,28 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
      * sight. `movedFrom` (an old directory) lets a caller that knows a
      * directory moved carry the project across the move. Returns
      * `{ slug, canonicalId, displayName, created, changed }` or null when the
-     * directory cannot be resolved.
+     * directory cannot be resolved, or belongs to a removed project and `userOpened`
+     * is not set: only a conversation the user opens there (`userOpened: true`) lists it again.
      */
-    async identify(directory, { movedFrom } = {}) {
+    async identify(directory, { movedFrom, userOpened = false } = {}) {
       const r = await resolver.resolve(directory);
       if (!r) return null;
       const d = await ensure();
       let project = byId(d, r.canonicalId);
-      // resolvers (and tests) may hand a ready `rootCommit`; the real one gives a lazy `rootCommitOf()`
-      const rootOf = async () => ("rootCommit" in r ? (r.rootCommit ?? null) : r.rootCommitOf ? ((await r.rootCommitOf()) ?? null) : null);
       let changed = false;
       let created = false;
       let message = "";
+      if (!project) {
+        const gone = removedMatch(d, r);
+        if (gone) {
+          if (!userOpened) return null;
+          delete d.removed[gone]; // saved with the registration below
+          changed = true;
+          message = `Register project ${gone} again`;
+        }
+      }
+      // resolvers (and tests) may hand a ready `rootCommit`; the real one gives a lazy `rootCommitOf()`
+      const rootOf = async () => ("rootCommit" in r ? (r.rootCommit ?? null) : r.rootCommitOf ? ((await r.rootCommitOf()) ?? null) : null);
 
       if (!project) {
         // The id changed (remote added/renamed, directory moved): find the project by the

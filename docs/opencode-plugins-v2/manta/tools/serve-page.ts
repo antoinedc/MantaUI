@@ -11,8 +11,11 @@ export const createTools = (call = serverCall) => ({
     name: "serve_page",
     description: [
       "Host a standalone HTML webpage on the box's own URL and return it.",
-      "Use when you generate a web page (design preview, demo, mockup,",
-      "interactive prototype) and want it accessible from anywhere —",
+      "ONLY for when the person asks for a public link to a page: a mockup,",
+      "chart, prototype or research write-up they should look at goes through",
+      "`deliver` (kind 'page' or 'report'), which opens it inside Manta;",
+      "do not use this tool for that. Use it to host a page that must be",
+      "accessible from anywhere —",
       "especially from the machine where the manta UI is running. The returned",
       "URL may be a public `https://` hostname OR a private tailnet `http://`",
       "address depending on how the box is reached — echo `result.url`",

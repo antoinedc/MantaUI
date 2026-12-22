@@ -21,8 +21,8 @@ description: How to research a domain for an agent: sources, tools, claims, the 
   (`/r/<sub>/comments/<id>…`, `/<user>/status/<id>`).
 - `research_read({sourceId, offset})` — reads further into a long source, including a user source's result.
 
-Searches for Reddit and X go through Exa's search service, and their pages are read through the Jina reader. Don't put
-anything private in those queries.
+Searches for Reddit and X go through Brave Search with the box's own key (without one the answer is `not-configured`), and
+X pages are read through the post reader or the Jina reader. Don't put anything private in those queries.
 
 ## The research library
 

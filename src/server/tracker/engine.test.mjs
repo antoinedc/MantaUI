@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, FILE_CAP_PER_PROJECT_DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine, liveJobIds } from "./engine.mjs";
+import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine, liveJobIds } from "./engine.mjs";
 import { parseSetup } from "./setup.mjs";
 import { effectivePolicy } from "../autonomy.mjs";
 
@@ -52,6 +52,7 @@ function world(t, extra = {}) {
       ask: async (prompt, opts) => { if (opts?.kind === "settle") { w.settleAsks.push(prompt); return w.settleResult(prompt); } w.asks.push(prompt); w.askOpts.push(opts); return w.askResult(prompt); },
       setTimer: (fn, ms) => { w.timers.push(ms); return { unref() {} }; }, clearTimer: () => {},
       log: { warn: (m) => w.warnings.push(m) },
+      projectChoices: async () => [{ slug: P, name: "Proj" }], // the box lists the world's own project (a placement or a move names projects it knows)
       ...extra, ...overrides,
     });
     return { store, engine };
@@ -78,6 +79,24 @@ async function itemBuilding(t, extra) {
   const id = await idOf(w);
   await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
   await w.engine.dispatchDue();
+  return { w, id };
+}
+/** Items at normal priority with a step open whose task has started, then a day and a bit on with no progress: due for the chaser. */
+async function stallItems(w, ids) {
+  for (const id of ids) { await w.engine.set(you, { item: id, priority: "normal" }); await w.engine.label(you, { item: id, add: ["L1"], note: "n" }); }
+  await w.engine.dispatchDue();
+  w.now += ACTIVE_MS + 1;
+}
+/** A world whose setup also has L6, a second one-at-a-time label, and one item. */
+async function worldWithSecondFlagged(t) {
+  const w = world(t, { setupData: { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] } });
+  return { w, id: await idOf(w) };
+}
+/** A world whose lead says to ask for the step only Manta handles, with an item at that step ("waiting on your OK"). */
+async function itemWaitingOnOk(t) {
+  const w = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
+  const id = await idOf(w);
+  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" });
   return { w, id };
 }
 const endJob = (w, spec, patch = {}) => ({ id: spec.ids.jobId, status: "done", tracker: spec.tracker, ...patch });
@@ -235,6 +254,137 @@ test("a lead's settling always carries a reason, and stays inside its own projec
   assert.deepEqual([w.engine.item(mine).state, w.engine.item(other).state], ["open", "open"]);
 });
 
+const P2 = "proj-2";
+const twoProjects = { projectChoices: async () => [{ slug: P, name: "One" }, { slug: P2, name: "Two" }] };
+const leadOfBox = { ...lead, project: "box-1" }; // Manta in its own conversation: a project of no folder of its own
+
+test("the lead files into any project by id, from its own conversation or a chat of another project; a task or a routine run only into its own; an id the box doesn't know is refused", async (t) => {
+  const w = world(t, twoProjects);
+  for (const caller of [leadOfBox, lead]) {
+    const r = await w.engine.file(caller, { title: `From ${caller.project}`, why: "the user asked for it", project: P2 });
+    assert.deepEqual({ project: r.item.project, filer: r.item.filer }, { project: P2, filer: { kind: "agent", id: "manta" } });
+  }
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item WHERE project_slug=?", P2).n, 2);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item WHERE project_slug=?", "box-1").n, 0, "nothing landed in the lead's own project");
+  // with no project named it is the caller's own, as before
+  assert.equal((await w.engine.file(leadOfBox, { title: "No project named", why: "w" })).item.project, "box-1");
+  // a mistyped id makes no project: nothing stored, nothing set up
+  await rejects(w.engine.file(leadOfBox, { title: "Typo", why: "w", project: "proj-3" }), "INVALID", /No project with the id "proj-3" on this box/);
+  assert.deepEqual([sql(w, "SELECT COUNT(*) AS n FROM item WHERE project_slug='proj-3'").n, sql(w, "SELECT COUNT(*) AS n FROM label WHERE project_slug='proj-3'").n], [0, 0]);
+  // a task and a routine run keep to their own project
+  await rejects(w.engine.file(filer("a"), { title: "Elsewhere", why: "w", project: P2 }), "NOT_ALLOWED", /own project only/);
+  await rejects(w.engine.file(routine("run-1"), { title: "Elsewhere", why: "w", project: P2 }), "NOT_ALLOWED", /own project only/);
+  await rejects(w.engine.file(dutyOf("x", "y"), { title: "Elsewhere", why: "w", project: P2 }), "NOT_ALLOWED", /own project only/);
+});
+
+test("a move keeps the item's id, events and links, renumbers it in the target project and records where it came from; the lead can move an item of any project by its id", async (t) => {
+  const w = world(t, twoProjects);
+  await w.engine.file(you, { title: "Already in the target", why: "w", project: P2 }); // the target's #1
+  const id = await idOf(w, "Wrong place", filer("author"));
+  await w.engine.comment(you, { item: id, text: "seen on a Friday" });
+  await w.engine.label(you, { item: id, add: ["L1"], note: "start" });
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item_link WHERE item_id=?", id).n, 1, "the filer's task is linked");
+  const before = events(w, id).length;
+  // a lead of ANOTHER project reaches the item by its id; a #number is read in the lead's own project
+  await rejects(w.engine.set(leadOfBox, { item: "#1", project: P2 }), "NOT_FOUND");
+  const r = await w.engine.set(leadOfBox, { item: id, project: P2 });
+  assert.deepEqual({ id: r.item.id, project: r.item.project, number: r.item.number, movedFrom: r.movedFrom }, { id, project: P2, number: 2, movedFrom: { project: P, number: 1 } });
+  // history kept, and one moved event says where it came from, who moved it and what happened to the open step
+  assert.ok(events(w, id).length > before);
+  assert.deepEqual(events(w, id, "commented").map((e) => JSON.parse(e.data).text), ["seen on a Friday"]);
+  assert.equal(events(w, id, "created").length, 1);
+  const moved = events(w, id, "moved");
+  assert.equal(moved.length, 1);
+  assert.deepEqual(JSON.parse(moved[0].data), { from: { project: P, number: 1 }, project: P2, number: 2, carried: ["L1"], dropped: [] });
+  assert.deepEqual(JSON.parse(moved[0].actor), { kind: "lead", id: "manta", principal: "build" });
+  assert.deepEqual([...new Set(events(w, id).map((e) => e.project_slug))], [P2], "the history follows the item");
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item_link WHERE item_id=?", id).n, 1, "its links are kept");
+  // the step: closed in the old project, open again in the new one with a launch of its own
+  assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L1"]);
+  assert.equal(sql(w, "SELECT l.project_slug AS p FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.item_id=? AND il.removed_at IS NULL", id).p, P2);
+  assert.deepEqual(w.engine.dispatchRows(id).map((d) => d.state).sort(), ["ended", "waiting"]);
+  assert.equal(sql(w, "SELECT l.project_slug AS p FROM dispatch d JOIN label l ON l.id=d.label_id WHERE d.item_id=? AND d.state='waiting'", id).p, P2);
+  // the target has the next number, and the source's #1 is free
+  assert.equal((await w.engine.read(you, { project: P })).items.length, 0);
+  assert.deepEqual((await w.engine.read(you, { project: P2 })).items.map((i) => i.number).sort(), [1, 2]);
+});
+
+test("a move to a project with no step of that name closes the step, says so, and leaves the item for the sorter; the project's own lead moves by #number", async (t) => {
+  const w = world(t, { ...twoProjects, capabilities: async (project) => (project === P ? teamFor(SETUP) : []) }); // the second project's team declares nothing
+  const id = await idOf(w, "Wrong place", you);
+  await w.engine.label(you, { item: id, add: ["L1"], note: "start" });
+  await w.engine.set(you, { item: id, priority: "high" });
+  const r = await w.engine.set(lead, { item: "#1", project: P2 }); // the lead's own project is P: #1 is this item
+  assert.equal(r.item.project, P2);
+  assert.deepEqual(JSON.parse(events(w, id, "moved")[0].data).dropped, ["L1"]);
+  assert.deepEqual(JSON.parse(events(w, id, "moved")[0].data).carried, []);
+  assert.deepEqual(w.engine.item(id).labels, [], "no step is open in the new project");
+  assert.ok(sql(w, "SELECT sort_due_at FROM item WHERE id=?", id).sort_due_at, "the sorter is due to look at it");
+  assert.deepEqual(w.engine.dispatchRows(id).map((d) => d.state), ["ended"], "no launch is left in the old project");
+});
+
+test("a move is refused for a caller that may not, into the same project, into an unknown one, onto an open twin and while a task works on the item; the item is unchanged", async (t) => {
+  const { w, id } = await itemBuilding(t, twoProjects);
+  const unchanged = () => assert.deepEqual([w.engine.item(id).project, w.engine.item(id).number], [P, 1]);
+  await rejects(w.engine.set(filer("a"), { item: id, project: P2 }), "NOT_ALLOWED", /Only the user or Manta can place or move an item to a project/);
+  await rejects(w.engine.set({ ...dutyOf(id, labelId(w, "L3")) }, { item: id, project: P2 }), "NOT_ALLOWED");
+  await rejects(w.engine.set(lead, { item: id, project: P2 }), "INVALID", /A task is working on #1 right now/); // L3's handler has started
+  await rejects(w.engine.set(you, { item: id, project: P2 }), "INVALID", /A task is working on #1 right now/);
+  unchanged();
+  w.jobs.get(w.launches[0].ids.jobId).status = "done";
+  await w.engine.jobEnded(endJob(w, w.launches[0]));
+  await rejects(w.engine.set(lead, { item: id, project: P }), "INVALID", /already in that project/);
+  await rejects(w.engine.set(lead, { item: id, project: "proj-3" }), "INVALID", /No project with the id "proj-3"/);
+  unchanged();
+  // an open item of the same wording in the target
+  const twin = await w.engine.file(you, { title: "Something is wrong", why: "again", project: P2 });
+  await rejects(w.engine.set(lead, { item: id, project: P2 }), "INVALID", /already has an open item like this one \(#1\)/);
+  await w.engine.set(you, { item: twin.item.id, state: "done" });
+  assert.equal((await w.engine.set(lead, { item: id, project: P2 })).item.number, 2, "with the twin closed it goes, after the twin's number");
+});
+
+test("an item number is never given twice: when the item with the highest number moves out, the next one filed in its old project gets a new number", async (t) => {
+  const w = world(t, twoProjects);
+  await idOf(w, "One");
+  const second = await idOf(w, "Two");
+  await w.engine.set(you, { item: second, project: P2 }); // #2 leaves P
+  assert.equal((await w.engine.file(you, { title: "Three", why: "w" })).item.number, 3, "not #2 again");
+  // moved back, it takes the next number too (never the one it held, never the one another item has)
+  assert.equal((await w.engine.set(you, { item: second, project: P })).item.number, 4);
+});
+
+test("a mistyped project id from the user's own chat makes no project: filing, moving and placing are refused with nothing stored", async (t) => {
+  const w = world(t, twoProjects);
+  const typo = /No project with the id "proj-3" on this box/;
+  await rejects(w.engine.file(you, { title: "Typo", why: "w", project: "proj-3" }), "INVALID", typo);
+  const id = await idOf(w);
+  await rejects(w.engine.set(you, { item: id, project: "proj-3" }), "INVALID", typo);
+  const loose = (await w.engine.file({ ...filer("a"), project: null }, { title: "Loose end", why: "no project known" })).item.id;
+  await rejects(w.engine.set({ ...you, project: null }, { item: loose, project: "proj-3" }), "INVALID", typo);
+  assert.deepEqual([sql(w, "SELECT COUNT(*) AS n FROM item WHERE project_slug='proj-3'").n, sql(w, "SELECT COUNT(*) AS n FROM label WHERE project_slug='proj-3'").n, w.engine.item(loose).project], [0, 0, null]);
+  // a project the box does list is fine for all three
+  assert.equal((await w.engine.file(you, { title: "Fine", why: "w", project: P2 })).item.project, P2);
+  assert.equal((await w.engine.set({ ...you, project: null }, { item: loose, project: P2 })).item.project, P2);
+});
+
+test("nothing is sorted, chased or launched for a project taken off the list; its items stay, and the work resumes when the project is listed again", async (t) => {
+  let removedNow = [];
+  const w = world(t, { removedProjects: async () => removedNow });
+  const id = await idOf(w);
+  await w.engine.set(you, { item: id, priority: "normal" });
+  await w.engine.label(you, { item: id, add: ["L1"], note: "go" });
+  removedNow = [P];
+  w.now += ACTIVE_MS + SORT_DEBOUNCE_MS + 1; // long enough for the sorter and the chaser to have wanted it
+  await idOf(w, "Another"); // due for the sorter
+  w.now += SORT_DEBOUNCE_MS + 1;
+  await w.engine.tick();
+  assert.deepEqual([w.launches.length, w.asks.length], [0, 0], "no task launched, no sorter or chaser call");
+  assert.equal(w.engine.item(id).state, "open", "the item is as it was");
+  removedNow = []; // listed again
+  await w.engine.tick();
+  assert.equal(w.launches.length, 1, "launched now");
+});
+
 test("a session can't close or clear an item it didn't file: another agent's item, a different agent, a routine run, an unplaced item", async (t) => {
   const w = world(t);
   const item = await idOf(w, "Author's item", filer("author"));
@@ -356,29 +506,13 @@ test("re-filing the same thing updates the existing item: one item, a seen-again
   assert.equal((await w.engine.file(routine("run-6"), { title: "Signup is slow", why: "again" })).deduped, false);
 });
 
-test("filing caps: three per job, none per routine run, thirty per project per day", async (t) => {
+test("no filing cap: a task and a routine run file as many items as they find, and a project takes more than thirty in a day", async (t) => {
   const w = world(t);
   const job = filer("job-1");
-  for (const n of [1, 2, 3]) await w.engine.file(job, { title: `Finding ${n}`, why: "w" });
-  await rejects(w.engine.file(job, { title: "Finding 4", why: "w" }), "FILE_CAP", /already filed 3 items; put the rest in your report/);
-  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 3, "nothing was stored for the refused one");
-  // a routine run is not limited per run: a fourth and more are filed
-  for (const n of [1, 2, 3, 4, 5, 6]) assert.equal((await w.engine.file(routine("run-1"), { title: `Routine finding ${n}`, why: "w" })).ok, true, `routine finding ${n}`);
-  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 9);
-  // thirty a day for the project
-  let n = 0;
-  while (sql(w, "SELECT COUNT(*) AS c FROM item").c < FILE_CAP_PER_PROJECT_DAY) await w.engine.file(filer(`job-${100 + n}`), { title: `Bulk ${n++}`, why: "w" });
-  await rejects(w.engine.file(filer("job-final"), { title: "One too many", why: "w" }), "FILE_CAP", /30 new items/);
-  w.now += 25 * HOUR;
-  assert.equal((await w.engine.file(filer("job-final"), { title: "One too many", why: "w" })).ok, true, "the day passed");
-});
-
-test("a routine run still stops at the thirty-per-project-per-day cap", async (t) => {
-  const w = world(t);
-  let n = 0;
-  while (sql(w, "SELECT COUNT(*) AS c FROM item").c < FILE_CAP_PER_PROJECT_DAY) await w.engine.file(routine("run-big"), { title: `Routine bulk ${n++}`, why: "w" });
-  assert.equal(n, FILE_CAP_PER_PROJECT_DAY, "one run filed all thirty");
-  await rejects(w.engine.file(routine("run-big"), { title: "Routine one too many", why: "w" }), "FILE_CAP", /30 new items/);
+  for (let n = 1; n <= 6; n++) assert.equal((await w.engine.file(job, { title: `Finding ${n}`, why: "w" })).ok, true, `task finding ${n}`);
+  for (let n = 1; n <= 6; n++) assert.equal((await w.engine.file(routine("run-1"), { title: `Routine finding ${n}`, why: "w" })).ok, true, `routine finding ${n}`);
+  for (let n = 1; n <= 30; n++) assert.equal((await w.engine.file(filer(`job-${100 + n}`), { title: `Bulk ${n}`, why: "w" })).ok, true, `bulk ${n}`);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item").n, 42, "all of them, in one day");
 });
 
 test("a label commits with its event and one launch row; a handler launches once even when the dispatcher runs concurrently", async (t) => {
@@ -1085,10 +1219,7 @@ test("a handler that is idle once its command ended, and still names nothing, ge
 
 test("a label with no label allowed after it has nothing to name: it is held at once, with the last report", async (t) => {
   const state = { nudges: [] };
-  const w = world(t, { nudge: async (n) => { state.nudges.push(n); }, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L3"], note: "n" }); // L3 lists no next label
-  await w.engine.dispatchDue();
+  const { w, id } = await itemBuilding(t, { nudge: async (n) => { state.nudges.push(n); }, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." }); // L3 lists no next label
   await w.engine.jobEnded(endJob(w, w.launches[0]));
   assert.equal(state.nudges.length, 0);
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
@@ -1161,9 +1292,7 @@ test("stalled items are chased as one batch per project; a budget refusal leaves
   const w = world(t);
   const ids = [];
   for (const n of [1, 2, 3]) ids.push(await idOf(w, `Stalled ${n}`));
-  for (const id of ids) { await w.engine.set(you, { item: id, priority: "normal" }); await w.engine.label(you, { item: id, add: ["L1"], note: "n" }); }
-  await w.engine.dispatchDue();
-  w.now += ACTIVE_MS + 1;
+  await stallItems(w, ids);
   w.askResult = () => ({ ok: false, code: "budget" });
   await w.engine.tick();
   assert.equal(w.asks.length, 1, "one call for all three");
@@ -1257,9 +1386,7 @@ test("the sorter and the chaser tell the ask which answer they expect, so an unr
   w.askResult = () => ({ ok: true, text: "[]" });
   await w.engine.tick();
   assert.deepEqual(w.askOpts, [{ kind: "sort" }]);
-  for (const id of ids) { await w.engine.set(you, { item: id, priority: "normal" }); await w.engine.label(you, { item: id, add: ["L1"], note: "n" }); }
-  await w.engine.dispatchDue();
-  w.now += ACTIVE_MS + 1;
+  await stallItems(w, ids);
   await w.engine.tick();
   assert.deepEqual(w.askOpts.at(-1), { kind: "chase" });
 });
@@ -1321,6 +1448,43 @@ test("the sorter can merge into an older item, drop with a reason, or ask the us
   assert.equal(w.engine.item(c).dropReason, "already fixed");
   assert.deepEqual([w.engine.item(d).held.reason, w.engine.item(d).held.text], ["scope", "Do you want all of it?"]);
   assert.equal(w.engine.item(a).state, "open");
+});
+
+test("the sorter can close an item as done with a reason: state done, the sorter as actor, one state-set event", async (t) => {
+  const w = world(t);
+  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, close: { reason: "shipped in v1" } }]) });
+  await w.engine.tick();
+  assert.equal(w.engine.item(a).state, "done");
+  assert.equal(events(w, a, "state-set").length, 1);
+  assert.equal(events(w, a, "state-set")[0].data, JSON.stringify({ state: "done", reason: "shipped in v1" }));
+  assert.equal(actorOfLast(w, a, "state-set").kind, "sorter");
+  assert.equal(w.engine.item(b).state, "open", "the other item is untouched");
+  assert.equal(sql(w, "SELECT sort_due_at FROM item WHERE id=?", a).sort_due_at, null);
+});
+
+test("a sorter entry with close and another choice is refused whole: one choice per item", async (t) => {
+  const w = world(t);
+  const a = await idOf(w, "Alpha");
+  await sortWith(w, [{ item: 1, priority: "high", close: { reason: "shipped" } }]);
+  assert.deepEqual([w.engine.item(a).state, w.engine.item(a).priority], ["open", null]);
+  assert.match(w.warnings.join("\n"), /a sorter choice for #1 was discarded: one choice per item/);
+});
+
+test("closing an item the box had paused for the sorter ends the hold with it", async (t) => {
+  const { w, id } = await itemHeldForNoNext(t);
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  await sortWith(w, [{ item: 1, close: { reason: "the work is finished" } }]);
+  assert.deepEqual([w.engine.item(id).state, w.engine.item(id).held], ["done", null]);
+  assert.deepEqual(waitsOf(w), []);
+});
+
+test("an entry the format refuses is logged with the first schema rule it broke", async (t) => {
+  const w = world(t);
+  await idOf(w, "Alpha");
+  await sortWith(w, [{ item: 1, state: "done" }]);
+  assert.match(w.warnings.join("\n"), /the sort batch for .*: 1 entries didn't match the format \(items #1\): #1 \/state additionalProperties/);
 });
 
 test("a dated item is hidden and wakes nothing until its date; then it is visible and due for sorting", async (t) => {
@@ -1469,9 +1633,7 @@ test("the actor of every event keeps the verified source message and the assista
 });
 
 test("two one-at-a-time labels queued before the same pass run one after the other; an unflagged label still launches beside them", async (t) => {
-  const seed = { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
-  const w = world(t, { setupData: seed });
-  const id = await idOf(w);
+  const { w, id } = await worldWithSecondFlagged(t);
   await w.engine.label(you, { item: id, add: ["L3", "L6", "L1"], note: "n" });
   await w.engine.dispatchDue();
   assert.deepEqual(w.launches.map((l) => l.label.name).sort(), ["L1", "L3"], "one flagged label and the unflagged one");
@@ -1484,9 +1646,7 @@ test("two one-at-a-time labels queued before the same pass run one after the oth
 });
 
 test("competing claimants that start from the same stale list cannot both win: one row, or two flagged rows of one item, goes to exactly one", async (t) => {
-  const seed = { ...SETUP, labels: [...SETUP.labels, { name: "L6", handlers: ["h6"], next: [], oneAtATime: true }] };
-  const w = world(t, { setupData: seed });
-  const id = await idOf(w);
+  const { w, id } = await worldWithSecondFlagged(t);
   await w.engine.label(you, { item: id, add: ["L3", "L6"], note: "n" });
   const [a, b] = w.engine.dispatchRows(id);
   const stale = [a.id, b.id]; // both listed as waiting before either is claimed
@@ -1607,7 +1767,7 @@ for (const [name, act, check] of [
   });
 }
 
-for (const [name, choice] of [["a drop", { item: 1, drop: { reason: "duplicate" } }], ["a question for the user", { item: 1, ask: { reason: "scope", text: "which part?" } }]]) {
+for (const [name, choice] of [["a drop", { item: 1, drop: { reason: "duplicate" } }], ["a close", { item: 1, close: { reason: "shipped" } }], ["a question for the user", { item: 1, ask: { reason: "scope", text: "which part?" } }]]) {
   test(`a sorter's late ${name} doesn't apply over an owner change made meanwhile`, async (t) => {
     const { w, id, answer } = await staleWorld(t);
     await w.engine.set(you, { item: id, owner: "h2" });
@@ -1763,6 +1923,25 @@ test("shipping asks the landed check with each version's branch and folder", asy
   await w.engine.tick();
   assert.deepEqual(seen.at(-1), [P, [{ commitSha: "b".repeat(40), branch: "agent/dev/x", directory: "/repo" }]]);
   assert.equal(w.engine.item(id).state, "active", "not landed: not done");
+});
+
+test("one sweep hands every item's landed check the same pass (so a repository's tip is read once); the next sweep gets a new one", async (t) => {
+  const passes = [];
+  const w = world(t, { landed: async (_project, _versions, pass) => { passes.push(pass); return false; } });
+  const ids = [await idOf(w, "First"), await idOf(w, "Second")];
+  for (const [n, id] of ids.entries()) {
+    await w.engine.label(you, { item: id, add: ["L3"], note: "n" });
+    await w.engine.dispatchDue();
+    await w.engine.jobEnded(endJob(w, w.launches[n], { worktree: `/wt/${n}`, baseSha: "a", endHead: String(n + 1).repeat(40), branch: `agent/dev/${n}`, parentDirectory: "/repo" }));
+    await w.engine.label(you, { item: id, remove: ["L4"], note: "ok" });
+  }
+  passes.length = 0;
+  await w.engine.tick();
+  assert.equal(passes.length, 2, "both items were asked");
+  assert.ok(passes[0]?.tips instanceof Map);
+  assert.equal(passes[0], passes[1], "one pass for the whole sweep");
+  await w.engine.tick();
+  assert.notEqual(passes[2], passes[0], "a new sweep reads the tips again");
 });
 
 test("seats are a project's own: the same agent can take a label in one project and not in another", async (t) => {
@@ -2459,6 +2638,16 @@ test("split: the parts add up to the open items, and a project that has had item
 // ---------------------------------------------------------------------------------------------------------------------------
 const dueAt = (w, id) => sql(w, "SELECT sort_due_at FROM item WHERE id=?", id).sort_due_at;
 const clearDue = (w, id) => w.store.trackerHandle().run("UPDATE item SET sort_due_at=NULL WHERE id=?", id);
+/** Opens a step on the item, lets a day pass with no progress, and has the chaser (not the sorter) answer with a scope question `text`. */
+async function chaserAsks(w, id, text) {
+  await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  clearDue(w, id);
+  w.now += ACTIVE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, ask: { reason: "scope", text } }]) });
+  await w.engine.tick();
+  assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
+}
 
 test("a handler's round that ends with no label added makes the item due for the sorter, which then picks a next step", async (t) => {
   const w = world(t);
@@ -2508,10 +2697,7 @@ test("a late close with no next label enrols the item when the round was not hel
 });
 
 test("a late close of a terminal round (no label allowed after it) enrols nothing and clears the item's pending sorter entry", async (t) => {
-  const w = world(t, { nudge: async () => {}, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L3"], note: "n" }); // L3 lists no next label
-  await w.engine.dispatchDue();
+  const { w, id } = await itemBuilding(t, { nudge: async () => {}, nudgeState: async () => "found", sessionWorking: async () => false, lastReport: async () => "Built it." }); // L3 lists no next label
   const spec = w.launches[0];
   await w.engine.jobEnded(endJob(w, spec));
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
@@ -3073,13 +3259,7 @@ test("A2: an answer to a question of another reason in between doesn't let the f
 test("A2: the chaser isn't allowed to ask the same answered question either; a different one stands", async (t) => {
   for (const [text, held] of [["Which part?", null], ["Is the deadline still Friday?", "Is the deadline still Friday?"]]) {
     const { w, id } = await itemAnswered(t);
-    await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
-    await w.engine.dispatchDue();
-    clearDue(w, id);
-    w.now += ACTIVE_MS + 1;
-    w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, ask: { reason: "scope", text } }]) });
-    await w.engine.tick();
-    assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
+    await chaserAsks(w, id, text);
     assert.equal(w.engine.item(id).held?.text ?? null, held);
   }
 });
@@ -3093,13 +3273,7 @@ test("A2: answering many other questions in 7 days doesn't let an answered one t
     }
     if (who === "sorter") await sortWith(w, [{ item: 1, ask: { reason: "scope", text: "Which part?" } }]);
     else {
-      await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
-      await w.engine.dispatchDue();
-      clearDue(w, id);
-      w.now += ACTIVE_MS + 1;
-      w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, ask: { reason: "scope", text: "Which part?" } }]) });
-      await w.engine.tick();
-      assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
+      await chaserAsks(w, id, "Which part?");
     }
     assert.equal(w.engine.item(id).held, null, `${who}: still the answered question`);
   }
@@ -3463,9 +3637,7 @@ test("AC-7: dismissing records it as the user's, makes the sorter due, and the s
 });
 
 test("AC-7: dismissing a question about a step only Manta handles closes the step with the note; dismissing a handler's question starts no new round and hands the item to the sorter", async (t) => {
-  const w = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" });
+  const { w, id } = await itemWaitingOnOk(t);
   assert.deepEqual(await w.engine.dismissWait(answerOf(w, id)), { ok: true, route: "manta-step" });
   assert.deepEqual(w.engine.item(id).labels, []);
   assert.equal(events(w, id, "label-removed").some((e) => JSON.parse(e.data).note === "dismissed by the user"), true);
@@ -3511,9 +3683,7 @@ test("AC-8: a question the facts lapsed says so", async (t) => {
 });
 
 test("AC-9: a question the box asked is kept on the list by the facts alone, at 24 and 48 hours, with no model call and an event each; at 72 hours nothing changes", async (t) => {
-  const w = world(t, { mantaDecision: async () => "ask", postToManta: async () => ({ ok: true }) });
-  const id = await idOf(w);
-  await w.engine.label(you, { item: id, add: ["L5"], note: "ready" }); // "waiting on your OK": the box's own question about an open step
+  const { w, id } = await itemWaitingOnOk(t); // "waiting on your OK": the box's own question about an open step
   const since = w.engine.item(id).held.since;
   const recheckAsks = () => w.askOpts.filter((o) => o?.kind === "recheck").length;
   await w.engine.tick();

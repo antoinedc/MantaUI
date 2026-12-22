@@ -1350,7 +1350,6 @@ export const httpApi: Api = {
   // Outbox mailbox listing, scoped to the active conversation — degrades to []
   // on a box without the channel.
   outboxList: (sessionId?: string) => rpcOptional(IPC.outboxList, [], sessionId),
-  artifactsList: (opts) => rpc(IPC.artifactsList, opts),
 
   // -- background delegation jobs (manta-server owned; in-process on mobile) --
   // list returns the full job records (the engine always returns an array;
@@ -1374,6 +1373,7 @@ export const httpApi: Api = {
   agentsDispatch: (input) => rpc(IPC.agentsDispatch, input),
   agentsOpenChat: (input) => rpc(IPC.agentsOpenChat, input),
   agentsOpenProjectChat: (input) => rpc(IPC.agentsOpenProjectChat, input),
+  agentsOpenSessionChat: (input) => rpc(IPC.agentsOpenSessionChat, input),
   agentsSettingsSet: (input) => rpc(IPC.agentsSettingsSet, input),
   agentsClearChat: (input) => rpc(IPC.agentsClearChat, input),
   agentsChats: () => rpc(IPC.agentsChats),
@@ -1429,6 +1429,9 @@ export const httpApi: Api = {
   workProject: (input) => rpc("work:project", input),
   workActivity: (input) => rpc("work:activity", input),
   workItem: (input) => rpc("work:item", input),
+  workRunAgain: (input) => rpc("work:run-again", input),
+  workResume: (input) => rpc("work:resume", input),
+  workDrop: (input) => rpc("work:drop", input),
   workLooked: (input) => rpc("work:looked", input),
   needsContext: (input) => rpc("needs:context", input),
   artifactsReady: (input) => rpc("artifacts:ready", input ?? {}),
@@ -1436,6 +1439,9 @@ export const httpApi: Api = {
   artifactsGet: (input) => rpc("artifacts:get", input),
   artifactsSeen: (input) => rpc("artifacts:seen", input),
   artifactsDismiss: (input) => rpc("artifacts:dismiss", input),
+  artifactsSharePage: (input) => rpc("artifacts:share-page", input),
+  artifactsFeedbackTarget: (input) => rpc("artifacts:feedback-target", input),
+  artifactsSendFeedback: (input) => rpc("artifacts:send-feedback", input),
   onWorkChanged: (cb) => on("work.changed", cb),
   onArtifactsChanged: (cb) => on("artifacts.changed", cb),
   onNeedsContext: (cb) => on("needs.context", cb),

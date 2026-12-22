@@ -135,6 +135,7 @@ request and carried unchanged by the rest of the reply, whatever its fetches wou
 - `manta/lib/lead.ts` (lead brief, tracker notes, running work, the one-reply autonomy fallback): one decision per (session, reply); a failed ask
   reuses the session's last text byte-identical, else adds nothing for the whole reply (no retry in the middle of it); the next reply asks again.
   The `cache: false` rule and the brief's per-session cache are unchanged. `session.created` prefetches the brief so the first request has it; only a non-empty prefetched brief is kept (an empty one is asked again at the first request). A failed ask with no earlier brief to reuse is retried once (≤ 500 ms) within the first request of the reply, then held.
+- `manta/lib/toolScope.ts` (the tool list, the FIRST block of the cached prompt): the same reply key (`lib/replyKey.ts`, shared with `lead.ts`; nothing else is shared). An "ask again" answer holds for the reply; a failed ask reuses the session's last applied list (tracker #151). Details: `agents-handoff-and-tasks.md`.
 - `manta/lib/briefing.ts` (knowledge briefing): a failed fetch is retried once (≤ 500 ms) within the first request, then means "missed for this start" like a timeout; a compaction starts afresh.
 - When the turns can't be counted (an event with no messages) each request decides for itself, as before.
 
@@ -151,9 +152,7 @@ and counts losses per section: run `runtime-scan.mjs` then `runtime-report.mjs s
 The same line now also carries (see the header of `fingerprint.ts` for the full list): `at` + `tool` (the first differing message's index, and whether it
 is a tool output: OpenCode pruning an old tool result), `out` (`{s, cr, cw, in}`: the response's cache result; the line is held until the response ends, at
 most 10 minutes / 128 lines; `out` is present on any line whose response ended or was cut, with null counts where the response said nothing, e.g. an
-aborted body or an OpenAI frame replaced by the next; a line whose end was never seen is written WITHOUT `out` at that age, on process exit and when the plugin is set up
-again in the same process, i.e. a reload; OpenCode has no dispose hook for a plugin, and a kill -9 / crash loses the up-to-128 lines still waiting), `eff`, `agent`, `proc` + `gen` (process id and plugin setup counter: a
-restart or reload), `cmp` (compactions since the previous primary line), `par` (same-session requests still waiting), `from` + `mv` (seat left and the
+aborted body or an OpenAI frame replaced by the next; a line whose end was never seen is written WITHOUT `out` at that age, on process exit (the plugin makes ONE recorder per process, shared by every location boot, with one `exit` listener: B3, `release-box-runtime`); OpenCode has no dispose hook for a plugin, and a kill -9 / crash loses the up-to-128 lines still waiting), `eff`, `agent`, `proc` + `gen` (process id and the count of recorders the process made: 1 in production, so a restart is the only `start` after earlier lines), `cmp` (compactions since the previous primary line), `par` (same-session requests still waiting), `from` + `mv` (seat left and the
 server's `moveReason`, or `limit` / `auth` after a 429 / 401), `inc` (OpenAI continuation frame). No per-message hash is written on the line: the
 per-message hashes live in the in-memory snapshot, the line only carries the verdict, so its size does not grow with the history.
 **OpenAI primary requests travel over a WebSocket** (OpenCode 2.0.30 `experimental.ws.send` / `experimental.ws.receive` hooks), which `http.request` never sees:

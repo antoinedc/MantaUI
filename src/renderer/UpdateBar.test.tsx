@@ -85,3 +85,36 @@ describe("UpdateBar", () => {
     expect(h.text()).not.toContain("80/100");
   });
 });
+
+// The update row's tone is a data attribute the stylesheet (wmChrome.css) paints: blue (default), red (failed), loud (the mandatory update). jsdom loads no stylesheet, so this is the markup half.
+describe("UpdateBar tone", () => {
+  let h: Harness | null = null;
+  afterEach(() => {
+    h?.unmount();
+    h = null;
+  });
+  const row = () => h!.container.firstElementChild as HTMLElement;
+
+  it("is the accent row by default, the danger row for a failed update, and the loud row for the mandatory one", () => {
+    h = mount(<UpdateBar text="x" actionLabel="Update" onAction={() => {}} onDismiss={() => {}} />);
+    expect(row().dataset.tone).toBe("accent");
+    h.unmount();
+    h = mount(<UpdateBar text="x" actionLabel="Download manually" onAction={() => {}} onDismiss={() => {}} tone="danger" />);
+    expect(row().dataset.tone).toBe("danger");
+    h.unmount();
+    h = mount(<UpdateBar text="x" actionLabel="Update" onAction={() => {}} dismissible={false} must />);
+    expect(row().dataset.tone).toBe("must");
+  });
+
+  it("the mandatory update has no dismiss button", () => {
+    h = mount(<UpdateBar text="x" actionLabel="Update" onAction={() => {}} onDismiss={() => {}} dismissible={false} must />);
+    expect(h.container.querySelector('[aria-label="Dismiss update"]')).toBeNull();
+    expect([...h.container.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Update"]);
+  });
+
+  it("the action and the dismiss opt out of the row's drag region", () => {
+    h = mount(<UpdateBar text="x" actionLabel="Update" onAction={() => {}} onDismiss={() => {}} />);
+    expect(row().className).toContain("titlebar-drag");
+    for (const b of row().querySelectorAll("button")) expect(b.className).toContain("titlebar-no-drag");
+  });
+});

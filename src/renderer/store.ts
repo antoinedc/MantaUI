@@ -3,7 +3,6 @@ import type {
   AgentFileReady,
   AppConfig,
   DelegateJob,
-  OpencodeMessage,
   Project,
   TmuxWindow,
   UsageSnapshot,
@@ -546,11 +545,6 @@ type State = {
   // renderer state. `lastLookedStopped` is the modal's last-closed stamp.
   usageStopped: StoppedRecord[];
   lastLookedStopped: number | null;
-  // BET-659: per-session live transcript, lifted from each ChatPanel so the
-  // Artifacts panel (mounted as a sibling of <main> in App.tsx) can derive
-  // artifacts WITHOUT a second opencodeMessages fetch. Keyed by sessionId,
-  // written by ChatPanel when its own transcript state changes.
-  chatMessages: Record<string, OpencodeMessage[]>;
   // Screenshots waiting to be attached — see PendingScreenshot. A LIST, not a
   // slot: taking three screenshots in a row must show three, and it never
   // expires on its own.
@@ -790,12 +784,6 @@ type State = {
   // the store so the rail row's title tooltip (the subagent count's home) can
   // carry it. Owning window resolved from `sessionId`; label null clears.
   setChatProgressLabel: (sessionId: string, label: string | null) => void;
-  // BET-659: reflect a chat-mode window's live transcript into the store so
-  // the Artifacts panel can derive artifacts from it. No-op when unchanged
-  // so keystroke re-renders of ChatPanel —
-  // which leave the `messages` reference stable — don't re-emit the whole
-  // array to every store subscriber.
-  setChatMessages: (sessionId: string, messages: OpencodeMessage[]) => void;
   // BET-1148: inline media placeholder state, keyed sessionId → messageID.
   // Fed by the single App-level `media` bus listener (App.tsx) via
   // `window.api.onMedia`; ChatPanel reads its own session's slice so the media
@@ -941,7 +929,6 @@ export const useStore = create<State>((set, get) => ({
   sessionSeats: {},
   usageStopped: [],
   lastLookedStopped: null,
-  chatMessages: {},
   inlineMedia: {},
   inlineWidgets: {},
   pendingScreenshots: [],
@@ -1592,12 +1579,6 @@ export const useStore = create<State>((set, get) => ({
           },
         },
       };
-    }),
-
-  setChatMessages: (sessionId, messages) =>
-    set((prev) => {
-      if (prev.chatMessages[sessionId] === messages) return prev;
-      return { chatMessages: { ...prev.chatMessages, [sessionId]: messages } };
     }),
 
   setMediaEntry: (sessionId, messageID, entry) =>

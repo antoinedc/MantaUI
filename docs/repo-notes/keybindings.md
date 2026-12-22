@@ -13,7 +13,6 @@ Window-scoped, in `App.tsx`. xterm-internal handlers (⌘C/V/F/K) live in
 | ⌘T          | New session in active project                |
 | ⌘1..9       | Jump to nth (project, window) in sidebar     |
 | ⌥⌘↑ / ⌥⌘↓ | Step prev/next session, wraps both ends     |
-| ⌘I          | Toggle the Artifacts panel (chat pane active only) |
 | ⌘,          | Open Settings                                |
 | ⇧⌘M         | Voice (chat composer): tap toggles recording on/off, hold is push-to-talk |
 | ⌘B          | Hide / show the left sidebar (app-wide, persisted) |

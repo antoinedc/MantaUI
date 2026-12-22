@@ -1,9 +1,10 @@
-// Where a ping leads (UI build plan row 25, P9): a decision to its card on Home, an artifact to its Context panel, a failure to the task's panel. The same for the toast's action and for a click on the OS
+// Where a ping leads (UI build plan row 25, P9): a decision to its card on Home, an artifact to its Context panel (a routine's report to its page), a failure to the task's panel. The same for the toast's action and for a click on the OS
 // banner. A link that can't be followed says why (a toast), never nothing.
 
 import type { PingTarget } from "../../shared/types";
 import { errText } from "../agents/agentsView";
 import { openArtifactContext } from "./artifactPanelStore";
+import { canOpenRoutineReport, openRoutineReport, routineReportOf } from "./routineReportStore";
 import { openWorkItem } from "./taskPanelStore";
 
 export type PingLinkDeps = {
@@ -42,7 +43,20 @@ export async function openPing(target: PingTarget | null, project: string | null
   }
   if (target.kind === "artifact") {
     try {
-      openArtifactContext((await window.api.artifactsGet({ id: target.id })).row);
+      const { row } = await window.api.artifactsGet({ id: target.id });
+      const report = routineReportOf(row);
+      if (report && canOpenRoutineReport()) {
+        // a routine's report is read on its page; having opened it, it is read, in Ready too
+        openRoutineReport(report);
+        try {
+          const seen = await window.api.artifactsSeen({ id: row.id });
+          if (!seen.ok) throw new Error("the box didn’t take it");
+        } catch (e) {
+          deps.report(`The report is open, but it couldn’t be cleared from Ready: ${errText(e).replace(/[.\s]+$/, "")}.`);
+        }
+        return;
+      }
+      openArtifactContext(row);
     } catch (e) {
       deps.report(`Couldn’t open the artifact: ${errText(e).replace(/[.\s]+$/, "")}.`);
     }

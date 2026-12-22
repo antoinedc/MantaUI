@@ -121,7 +121,7 @@ describe("ArtifactPreview (shared media path)", () => {
     plan: null,
   });
   const open = (a: Artifact) =>
-    mount(<ArtifactPreview artifacts={[a]} index={0} onClose={() => {}} onDownload={() => {}} onAttach={null} />);
+    mount(<ArtifactPreview artifacts={[a]} index={0} onClose={() => {}} onDownload={() => {}} />);
 
   it("shows an image through the shared MediaBody", async () => {
     h = open(art("pic.png", "image/png"));

@@ -1,0 +1,113 @@
+// signIn.mjs — Manta's own GitHub sign-in ("Connect GitHub", the device grant), kept where only manta-server reads it.
+//
+// It used to be saved as the SHARED secret GITHUB_TOKEN, and shared secrets are handed to every agent by the secret tool, so any agent
+// could push and open pull requests with the owner's full-repository token and skip Manta's publish rules (spec
+// docs/superpowers/specs/2026-12-19-github-signin-out-of-shared-secrets.md, tracker #119). This store is a separate owner-only file in the state
+// folder (statePath, so the test sandbox covers it): nothing lists it, no RPC returns it, the secret tool never sees it.
+//
+// File shape: { v: 1, github?: { token, savedAt }, sharedMoveDone?: true }. `sharedMoveDone` records the one-time move of an old
+// shared GITHUB_TOKEN into this store (moveSharedSignIn); it survives a Disconnect so the move never runs twice.
+
+import { readFile } from "node:fs/promises";
+import { statePath } from "../../shared/paths.mjs";
+import { createMutex, writeJsonAtomic } from "../jsonStore.mjs";
+import { loadSecretsStrict, deleteSecret } from "../secrets.mjs";
+
+const STORE_PATH = statePath("forge-signin.json");
+// GitHub's format for an OAuth-app token (the device sign-in is an OAuth app); a personal access token is ghp_ / github_pat_.
+export const SIGNIN_TOKEN_PREFIX = "gho_";
+
+const lock = createMutex();
+
+async function readDoc(path) {
+  let text;
+  try {
+    text = await readFile(path, "utf-8");
+  } catch (e) {
+    if (e?.code === "ENOENT") return {};
+    throw e;
+  }
+  let doc;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    throw new Error("the sign-in store isn't valid JSON"); // never the parser's message: it quotes the file's text
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("the sign-in store has an unexpected shape");
+  return doc;
+}
+
+const writeDoc = (path, doc) => writeJsonAtomic(path, JSON.stringify(doc, null, 2), { mode: 0o600 });
+
+/** Manta's own GitHub token, or null when there is none. Throws when the file exists but can't be read (callers say so, never treat it as "none"). */
+export async function readGithubSignIn({ path = STORE_PATH } = {}) {
+  const t = (await readDoc(path)).github?.token;
+  return typeof t === "string" && t ? t : null;
+}
+
+/** Store the token (replacing any earlier one), keeping the move marker. */
+export function saveGithubSignIn(token, { path = STORE_PATH, now = Date.now } = {}) {
+  if (typeof token !== "string" || !token) throw new Error("a sign-in token is required");
+  return lock.runExclusive(async () => writeDoc(path, { ...(await readDoc(path)), v: 1, github: { token, savedAt: now() } }));
+}
+
+/** Delete Manta's own token only. Returns whether there was one. */
+export function deleteGithubSignIn({ path = STORE_PATH } = {}) {
+  return lock.runExclusive(async () => {
+    const { github, ...rest } = await readDoc(path);
+    if (!github) return false;
+    await writeDoc(path, rest);
+    return true;
+  });
+}
+
+/** Whether the one-time move out of shared secrets has completed. */
+export async function sharedMoveDone({ path = STORE_PATH } = {}) {
+  return (await readDoc(path)).sharedMoveDone === true;
+}
+
+function markSharedMoveDone({ path = STORE_PATH } = {}) {
+  return lock.runExclusive(async () => writeDoc(path, { ...(await readDoc(path)), v: 1, sharedMoveDone: true }));
+}
+
+/**
+ * The one-time move (spec FR-004), run at server start until it has completed: a shared secret GITHUB_TOKEN that starts with `gho_` is
+ * Manta's own old sign-in. Order: (1) write it to this store, keeping a sign-in already stored here; (2) delete the shared entry (which also
+ * removes the secret tool's file for it); (3) record the move as done. Any failure stops there, keeps the shared entry, and the next start
+ * retries (a retry after step 1 finds the token already stored and only deletes). A shared value that isn't `gho_` is the owner's own and
+ * is left alone; the move is still recorded. Logs one line, never the value. Never throws.
+ *
+ * @returns {Promise<{ status: "already-done" | "moved" | "left-alone" | "failed", step?: string }>}
+ */
+export async function moveSharedSignIn({
+  path = STORE_PATH,
+  loadSecrets = loadSecretsStrict,
+  removeSecret = deleteSecret,
+  save = saveGithubSignIn,
+  log = console,
+} = {}) {
+  let step = "checking whether the move already ran";
+  try {
+    if (await sharedMoveDone({ path })) return { status: "already-done" };
+    step = "reading the shared secrets";
+    const entry = loadSecrets().find((s) => s?.scope === "shared" && s.key === "GITHUB_TOKEN");
+    if (typeof entry?.value !== "string" || !entry.value.startsWith(SIGNIN_TOKEN_PREFIX)) {
+      step = "recording that the move is done";
+      await markSharedMoveDone({ path });
+      log.info?.(`[forge] GitHub sign-in move: ${entry ? "the shared GITHUB_TOKEN isn't Manta's sign-in, left alone" : "nothing to move"}`);
+      return { status: "left-alone" };
+    }
+    step = "writing the sign-in to Manta's own store";
+    if (!(await readGithubSignIn({ path }))) await save(entry.value, { path });
+    step = "deleting the shared GITHUB_TOKEN";
+    const res = await removeSecret(entry.id);
+    if (res?.ok === false) throw new Error(res.error || "the secrets store refused the delete");
+    step = "recording that the move is done";
+    await markSharedMoveDone({ path });
+    log.info?.("[forge] GitHub sign-in move: moved out of shared secrets into Manta's own store");
+    return { status: "moved" };
+  } catch (e) {
+    log.warn?.(`[forge] GitHub sign-in move failed while ${step}: ${e?.message ?? e}; the shared secret stays and the move retries at the next start`);
+    return { status: "failed", step };
+  }
+}

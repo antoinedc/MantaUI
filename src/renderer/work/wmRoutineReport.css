@@ -1,0 +1,115 @@
+/* A routine run's report page (work modes; mockup `docs/superpowers/specs/work-modes/routines/proposal-c-report-page.html`, without its run list and About). Only `wm-` classes of work/RoutineReportPage.tsx
+   (and `.wm-run-row`, the Schedule page's run rows that open it), so nothing here matches anywhere else. The page, card, pill, button and top-bar recipes are those of wmShell.css and wmProject.css. */
+
+/* ---- the schedule page's run rows: each opens its report ------------------------------------------------------------------------------------------------ */
+button.wm-run-row {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 14px 18px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: none;
+  color: var(--tx1);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+button.wm-run-row:first-child { border-top: 0; }
+button.wm-run-row:hover { background: var(--hover); }
+button.wm-run-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button.wm-run-row small { display: block; overflow: hidden; color: var(--tx3); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.wm-card > button.wm-run-row:first-child { border-radius: 12px 12px 0 0; }
+.wm-card > button.wm-run-row:last-child { border-radius: 0 0 12px 12px; }
+
+/* ---- the page ------------------------------------------------------------------------------------------------------------------------------------------------ */
+.wm-top-rr { flex: none; }
+.wm-top-rr .wm-crumbs { flex: 0 1 auto; overflow: hidden; }
+.wm-top-rr .wm-crumbs b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-top-rr .wm-crumb { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--tx3); }
+.wm-top-rr .wm-top-bar { color: var(--tx3); }
+.wm-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--tx2);
+  font: 550 13px var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wm-back:hover { background: var(--hover); color: var(--tx1); }
+.wm-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.wm-rr-head, .wm-rr-col, .wm-rr-dock { box-sizing: border-box; width: 100%; max-width: 880px; margin-inline: auto; }
+.wm-rr-head { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 22px 32px 0; }
+.wm-rr-name { font: 620 15px var(--font-sans); }
+.wm-rr-sub { color: var(--tx3); font-size: 12.5px; }
+.wm-rr-btns { margin: 0 0 0 auto; }
+.wm-rr-col { display: flex; flex: 1 0 auto; flex-direction: column; min-width: 0; padding: 16px 32px 28px; }
+.wm-rr-card { padding: 26px 34px 30px; }
+.wm-rhd { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.wm-rwhen { color: var(--tx2); font: 550 13px var(--font-sans); }
+.wm-rtitle { max-width: var(--measure, 72ch); margin: 6px 0 0; font: 620 21px/1.3 var(--font-sans); letter-spacing: -0.012em; }
+.wm-rtitle:focus { outline: none; }
+.wm-rmeta { display: flex; flex-wrap: wrap; gap: 4px 0; margin-top: 6px; color: var(--tx3); font-size: 12.5px; }
+.wm-dot { color: var(--line2); white-space: pre; }
+.wm-rsum { max-width: var(--measure, 72ch); margin: 12px 0 0; color: var(--tx2); font-size: 15px; line-height: 1.55; }
+.wm-rsum.wm-bad { color: var(--danger); }
+.wm-callout { max-width: var(--measure, 72ch); margin: 14px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--sunk); color: var(--tx2); font-size: 13px; }
+.wm-linkb { padding: 0; border: 0; background: none; color: var(--accent); font: 550 inherit; font-size: inherit; cursor: pointer; }
+.wm-linkb:hover { text-decoration: underline; }
+.wm-linkb:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.wm-rstate { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 18px 0 0; color: var(--tx2); font-size: 14px; }
+
+/* the report itself: the app's markdown renderer, set to the reading measure. A table wider than the column scrolls sideways inside it (the renderer's own scroller, focusable here). */
+.wm-rmd { max-width: var(--measure, 72ch); margin-top: 18px; color: var(--tx1); font-size: 14.5px; line-height: 1.62; }
+.wm-rmd table { font-size: 13.5px; }
+.wm-rmd th { white-space: nowrap; }
+.wm-rmd [role="region"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+/* the problems the run listed: chips under the report, as the old view showed them (they only show) */
+.wm-problems { max-width: var(--measure, 72ch); margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
+.wm-problems-h { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 0 0 8px; color: var(--tx3); font: 600 12px var(--font-sans); }
+.wm-problems-h h2 { margin: 0; font: inherit; }
+.wm-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.wm-ichip { display: inline-flex; align-items: center; gap: 7px; box-sizing: border-box; max-width: 100%; min-height: 28px; padding: 3px 10px 3px 8px; border: 1px solid var(--border-subtle); border-radius: 99px; background: var(--card); color: var(--tx1); font-size: 12.5px; }
+.wm-ichip-st { flex: none; padding: 1px 6px; border-radius: 99px; font: 650 11px var(--font-sans); letter-spacing: 0.02em; text-transform: uppercase; }
+.wm-ichip-new .wm-ichip-st { background: var(--accent-bg); color: var(--accent); }
+.wm-ichip-still-open .wm-ichip-st { background: var(--wait-bg); color: var(--wait); }
+.wm-ichip-resolved .wm-ichip-st { background: var(--ok-bg); color: var(--ok); }
+.wm-ichip-resolved .wm-ichip-tt { color: var(--tx2); text-decoration: line-through; text-decoration-color: var(--tx3); }
+.wm-ichip-tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* "Sent to the Ronda chat · …" and the memory the run added */
+.wm-sent { display: inline-flex; align-items: center; gap: 8px; margin: 16px 0 0; padding: 0; border: 0; background: none; color: var(--tx3); font: inherit; font-size: 12.5px; }
+button.wm-sent { cursor: pointer; }
+button.wm-sent:hover { color: var(--tx1); }
+button.wm-sent:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.wm-sent.wm-bad { color: var(--danger); }
+.wm-mem { margin-top: 8px; color: var(--tx3); font-size: 12.5px; }
+.wm-mem summary { width: fit-content; cursor: pointer; }
+.wm-mem summary:hover { color: var(--tx1); }
+.wm-mem pre { max-height: 180px; margin: 8px 0 0; padding: 8px 10px; overflow: auto; border-radius: 8px; background: var(--sunk); color: var(--tx2); font: 12px/1.5 var(--font-mono); white-space: pre-wrap; }
+.wm-mem pre mark { background: color-mix(in srgb, var(--ok) 18%, transparent); color: inherit; }
+
+/* the composer, docked under the report: the old one (voice, attachments, "Sent to the … chat" line), sticky at the bottom of the page */
+.wm-rr-dock { position: sticky; bottom: 0; z-index: 2; padding: 0 32px 18px; background: linear-gradient(transparent, var(--canvas) 30%); }
+.wm-rr-dock .manta-routine-composer { border-top: 0; background: none; }
+
+@media (max-width: 760px) {
+  .wm-top-rr { height: auto; flex-wrap: wrap; row-gap: 4px; padding-block: 8px; }
+  .wm-rr-head, .wm-rr-col { padding-inline: 14px; }
+  .wm-rr-col { padding-top: 14px; }
+  .wm-rr-dock { padding-inline: 14px; }
+  .wm-rr-card { padding: 18px 18px 22px; }
+  .wm-rr-btns { margin-left: 0; }
+}
+
+/* a page of the run that couldn't be drawn: said, and the report text stands without it */
+.wm-rpage-fail { margin: 16px 0 4px; padding: 10px 14px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--card); color: var(--tx2); font-size: 13px; }

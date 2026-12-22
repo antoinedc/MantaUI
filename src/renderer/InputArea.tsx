@@ -158,6 +158,7 @@ export function InputArea({
   webhookCount = 0,
   metaHint,
   lite = false,
+  hideAttach = false,
   sendLabel,
   placeholder,
   voice,
@@ -251,6 +252,8 @@ export function InputArea({
   // trust row, slash highlight / background box, handoff mode or history keys, since all of those act on the current session. The text box,
   // voice, attachments and Send stay. The props only the full composer reads are inert here.
   lite?: boolean;
+  /** Lite only: no attach button (a composer whose message can only carry words: the note under a page goes to a task as text). */
+  hideAttach?: boolean;
   /** Lite only: what Send is called (its label and tooltip), and that it is offered with an empty box (the report goes alone). */
   sendLabel?: string;
   /** The text box's placeholder (the full composer's own when absent). */
@@ -770,7 +773,7 @@ export function InputArea({
                   toggled
                 />
               )}
-              <AttachButton onFiles={onAttachFiles} />
+              {!(lite && hideAttach) && <AttachButton onFiles={onAttachFiles} />}
             </span>
           )}
         </span>

@@ -12,6 +12,7 @@ import { installDialogShim } from "./dialogShim";
 import { installMockApi, mount, resetStore, type Harness, type MockApi } from "../testHarness";
 import { ArtifactPanels } from "./ArtifactPanels";
 import { closeArtifactRead } from "./artifactPanelStore";
+import { setRoutineReportOpener, type RoutineReportRef } from "./routineReportStore";
 import { LEAVE_MS, ReadySection } from "./ReadySection";
 import { art } from "./homeFixtures";
 
@@ -228,6 +229,95 @@ describe("ReadySection", () => {
       await settle();
       expect(row("art_report").querySelector('[role="alert"]')!.textContent).toBe("Couldn't load artifacts. Try again");
       expect(row("art_report").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(true);
+    });
+
+    describe("a routine's report: its page, not the panel", () => {
+      const ROUTINE = art({ id: "art_routine", kind: "report", action: "read", source: "routine", runId: "pulse53", routineId: "rondapuls", title: "Pulse Dec 20: a 3-week-old signup built 2 sites", createdAt: TEXT.createdAt - 4000 });
+      let opened: RoutineReportRef[] = [];
+      let off: () => void = () => {};
+      beforeEach(() => {
+        opened = [];
+        off = setRoutineReportOpener((r) => opened.push(r));
+      });
+      afterEach(() => off());
+
+      for (const [name, target] of [["Read", primary], ["the title", (id: string) => row(id).querySelector<HTMLElement>(".wm-atitle")!]] as const) {
+        it(`${name} opens the run's page (its run and routine), marks the row seen with the box, and opens no panel and reads no body`, async () => {
+          await open(read([ROUTINE]));
+          await press(target("art_routine"));
+          await settle();
+          expect(opened).toEqual([{ routineId: "rondapuls", runId: "pulse53" }]);
+          expect(seenCalls()).toEqual([[{ id: "art_routine" }]]);
+          expect(api.calls.artifactsGet ?? []).toHaveLength(0);
+          for (const panel of ["wm-artifact-read", "wm-artifact-context"]) expect(document.querySelector(`dialog[data-testid='${panel}']`)?.hasAttribute("open") ?? false).toBe(false);
+          expect(row("art_routine").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(false);
+        });
+      }
+
+      for (const [name, target] of [["Read", primary], ["the title", (id: string) => row(id).querySelector<HTMLElement>(".wm-atitle")!]] as const) {
+        it(`a box that won't mark it seen: ${name} doesn't open the page, the reason is shown and the row stays bold`, async () => {
+          await open(read([ROUTINE]), { artifactsSeen: () => Promise.reject(new Error("no route to the box")) });
+          await press(target("art_routine"));
+          await settle();
+          expect(opened).toEqual([]);
+          expect(row("art_routine").querySelector('[role="alert"]')!.textContent).toBe("no route to the box");
+          expect(row("art_routine").querySelector(".wm-atitle")!.classList.contains("unread")).toBe(true);
+        });
+      }
+
+      it("nothing to open it in: it says so, and marks nothing seen", async () => {
+        off();
+        await open(read([ROUTINE]));
+        await press(primary("art_routine"));
+        await settle();
+        expect(row("art_routine").querySelector('[role="alert"]')!.textContent).toBe("The report can’t be opened from here.");
+        expect(seenCalls()).toHaveLength(0);
+      });
+
+      describe("the row leads with the routine's name; its title and Read are one action", () => {
+        const NAMED = { ...ROUTINE, routineName: "Weekly disk audit: what Manta should garbage-collect", title: "Disk audit: root 95% full, opencode-v2.db +3 GB/week" };
+        const lead = (id: string) => row(id).querySelector<HTMLElement>(".wm-atitle")!;
+
+        it("the routine's name is the title, the report's own title is the second line, and the meta line still says who and when", async () => {
+          await open(read([NAMED]));
+          expect(lead("art_routine").textContent).toBe("Weekly disk audit: what Manta should garbage-collect");
+          expect(row("art_routine").querySelector(".wm-asub")!.textContent).toBe("Disk audit: root 95% full, opencode-v2.db +3 GB/week");
+          expect(row("art_routine").querySelector(".wm-am")!.textContent).toMatch(/^Dev with .* today at /);
+        });
+
+        it("two reports of one routine have different accessible names on the title and on Dismiss (the visible name stays the routine's)", async () => {
+          const OLDER = { ...NAMED, id: "art_routine_old", runId: "pulse52", title: "Disk audit: root 91% full", createdAt: NAMED.createdAt - 1000 };
+          await open(read([NAMED, OLDER]));
+          const names = (id: string) => [row(id).querySelector(".wm-atitle")!.getAttribute("aria-label"), row(id).querySelector(".wm-adis")!.getAttribute("aria-label")];
+          expect(names("art_routine")).toEqual([`${NAMED.routineName}: ${NAMED.title}`, `Dismiss ${NAMED.routineName}: ${NAMED.title}`]);
+          expect(names("art_routine_old")).toEqual([`${NAMED.routineName}: ${OLDER.title}`, `Dismiss ${NAMED.routineName}: ${OLDER.title}`]);
+          expect(lead("art_routine_old").textContent).toBe(NAMED.routineName);
+        });
+
+        it("a row the box gave no routine name leads with the report's title and has no second line", async () => {
+          await open(read([ROUTINE]));
+          expect(lead("art_routine").textContent).toBe(ROUTINE.title);
+          expect(row("art_routine").querySelector(".wm-asub")).toBeNull();
+        });
+
+        it("a report row that names no run (a box before this) keeps its own title, as the button of its Context", async () => {
+          await open(read([{ ...NAMED, runId: undefined, routineId: undefined }]));
+          expect(lead("art_routine").textContent).toBe(NAMED.title);
+          expect(row("art_routine").querySelector(".wm-asub")).toBeNull();
+          await press(lead("art_routine"));
+          await settle();
+          expect(opened).toEqual([]);
+          expect(seenCalls()).toHaveLength(0);
+        });
+      });
+
+      it("a report row that names no run (a box before this) still opens the panel", async () => {
+        await open(read([{ ...ROUTINE, runId: undefined, routineId: undefined }]), { artifactsGet: () => Promise.resolve({ row: ROUTINE, body: "Body of the pulse.", context: null, availability: "available" }) });
+        await press(primary("art_routine"));
+        await settle();
+        expect(opened).toEqual([]);
+        expect(document.querySelector("dialog[data-testid='wm-artifact-read']")!.textContent).toContain("Body of the pulse.");
+      });
     });
 
     it("if the action worked but the box wouldn't mark it seen, it says so and leaves the row bold", async () => {

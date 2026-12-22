@@ -37,6 +37,11 @@ afterEach(() => {
 const q = (sel: string) => h!.container.querySelector<HTMLElement>(sel);
 const qa = (sel: string) => [...h!.container.querySelectorAll<HTMLElement>(sel)];
 const press = (el: HTMLElement) => act(async () => void el.click());
+const type = (el: HTMLInputElement, text: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 const button = (name: RegExp, scope: ParentNode = h!.container) => [...scope.querySelectorAll<HTMLElement>("button")].find((b) => name.test(b.textContent ?? ""))!;
 const toasts = () => useStore.getState().appToasts.map((t) => String(t.message));
 
@@ -49,6 +54,8 @@ describe("the list", () => {
     return { api, onOpen, reload };
   };
   const groups = () => qa('[data-testid="wm-schedule-group"]');
+  const unreadNames = () => qa('[data-testid="wm-schedule-unread"] [data-testid="wm-schedule-row"] b').map((b) => b.textContent);
+  const search = () => q('input[type="search"]') as HTMLInputElement;
   const chip = (row: string, name: RegExp) => button(name, qa(".wm-frow").find((r) => r.querySelector(".wm-flab")!.textContent === row)!);
 
   it("is one card per project, a row per schedule: name, cadence in words with the next run, and the last outcome", async () => {
@@ -57,7 +64,7 @@ describe("the list", () => {
     expect(qa('[data-testid="wm-schedule-row"]')).toHaveLength(13);
     const pulse = qa('[data-testid="wm-schedule-row"]').find((r) => r.textContent!.includes("Daily Ronda pulse"))!;
     expect(pulse.querySelector("b")!.textContent).toBe("Daily Ronda pulse");
-    expect(pulse.querySelector("small")!.textContent).toBe("Every day at 9:00 · next Tomorrow 9:00");
+    expect(pulse.querySelector("small")!.textContent).toBe("Ronda · Every day at 9:00 · next Tomorrow 9:00"); // (unread: it is in the Unread card, which names the project)
     expect(pulse.querySelector(".wm-sr-out")!.textContent).toBe("Today: 1 signup, 32 edits by 2 workspaces");
   });
 
@@ -93,7 +100,61 @@ describe("the list", () => {
     await press(chip("Project", /^Team/));
     await press(chip("Last run", /^Failed/));
     expect(qa('[data-testid="wm-schedule-row"]')).toHaveLength(0);
-    expect(q('[data-testid="wm-schedule-list"]')!.textContent).toBe("No schedules match these filters.");
+    expect(q('[data-testid="wm-schedule-list"]')!.textContent).toBe("No routines match these filters.");
+  });
+
+  it("lists the routines with an unread run first, the newest unread run at the top, then the rest by project without repeating them", async () => {
+    await open();
+    expect(q('[data-testid="wm-schedule-list"] section')!.getAttribute("aria-label")).toBe("Unread");
+    expect(unreadNames()).toHaveLength(3);
+    expect(new Set(unreadNames())).toEqual(new Set(["Daily Ronda pulse", "Weekly disk audit", "ChatGPT extensions v1 reach and activation"]));
+    expect(qa('[data-testid="wm-schedule-row"]')).toHaveLength(13);
+    expect(groups().map((g) => [g.getAttribute("aria-label"), g.querySelectorAll("b").length])).toEqual([["Envie", 3], ["Leasebot", 2], ["MantaUI", 1], ["Ronda", 2], ["Team", 2]]);
+    expect(qa('[data-testid="wm-schedule-unread"] small').every((e) => /^(Ronda|MantaUI) · Every /.test(e.textContent!))).toBe(true);
+  });
+
+  it("the newest unread run decides the order, whatever the project or the name", async () => {
+    const f = schedulesFixture().summary;
+    await open({ summary: { ...f, unreadBy: { rondachat: 3000, rondapuls: 1000, leasebotq: 2000 }, unread: 3 } });
+    expect(unreadNames()).toEqual(["ChatGPT extensions v1 reach and activation", "Tenanture daily prod quality review", "Daily Ronda pulse"]);
+  });
+
+  it("a box that predates the per-routine unread times lists them from the unread runs it sends", async () => {
+    const { unreadBy: _gone, ...older } = schedulesFixture().summary;
+    void _gone;
+    const unreadRun = (routineId: string, endedAt: number) => run({ id: `u${routineId}${endedAt}`, routineId, endedAt, readAt: null });
+    await open({ summary: { ...older, findings: [unreadRun("mantadisk", 5000), unreadRun("rondapuls", 4000), unreadRun("rondapuls", 1000)] } });
+    expect(unreadNames()).toEqual(["Weekly disk audit", "Daily Ronda pulse"]);
+  });
+
+  it("no routine unread: no Unread card", async () => {
+    await open({ summary: { ...schedulesFixture().summary, unread: 0, unreadBy: {} } });
+    expect(q('[data-testid="wm-schedule-unread"]')).toBeNull();
+    expect(groups()).toHaveLength(5);
+  });
+
+  it("the search box narrows the list to the routines whose name or project matches, in the Unread card too", async () => {
+    await open();
+    expect(search().getAttribute("type")).toBe("search");
+    expect(q('[role="search"] label')!.textContent).toBe("Search");
+    await type(search(), "disk");
+    expect(qa('[data-testid="wm-schedule-row"]').map((r) => r.querySelector("b")!.textContent)).toEqual(["Weekly disk audit"]);
+    expect(groups()).toHaveLength(0); // the match is unread: it is in the Unread card
+    await type(search(), "  RONDA ");
+    expect(qa('[data-testid="wm-schedule-row"]')).toHaveLength(4); // by project, any case, trimmed
+    await type(search(), "nothing like it");
+    expect(q('[data-testid="wm-schedule-list"]')!.textContent).toBe("No routines match these filters.");
+    await type(search(), "");
+    expect(qa('[data-testid="wm-schedule-row"]')).toHaveLength(13);
+  });
+
+  it("the search box works with the chips: they narrow each other", async () => {
+    await open();
+    await press(chip("Last run", /^Failed/));
+    await type(search(), "ronda");
+    expect(qa('[data-testid="wm-schedule-row"]').map((r) => r.querySelector("b")!.textContent)).toEqual(["Follow-up PR fix live check (PR #657)", "Start a new website: 30-day check"]);
+    await type(search(), "rent matcher"); // a routine of another last-run state
+    expect(qa('[data-testid="wm-schedule-row"]')).toHaveLength(0);
   });
 
   it("a row opens that schedule", async () => {
@@ -102,34 +163,34 @@ describe("the list", () => {
     expect(onOpen).toHaveBeenCalledWith("mantadisk");
   });
 
-  it("New schedule types 'Every Monday at 9, ' into Manta's conversation, nothing sent", async () => {
+  it("New routine types 'Every Monday at 9, ' into Manta's conversation, nothing sent", async () => {
     await open();
-    await press(button(/New schedule/, q(".wm-top")!));
+    await press(button(/New routine/, q(".wm-top")!));
     expect(opens.typeIn).toHaveBeenCalledWith("manta", "Every Monday at 9, ");
   });
 
   it("when Manta's conversation can't be opened, the person is told", async () => {
     opens.typeIn.mockRejectedValue(new Error("opencode is not running"));
     await open();
-    await press(button(/New schedule/, q(".wm-top")!));
+    await press(button(/New routine/, q(".wm-top")!));
     expect(toasts().join(" ")).toContain("opencode is not running");
   });
 
-  it("E1: no way to open Manta's conversation, no New schedule", async () => {
+  it("E1: no way to open Manta's conversation, no New routine", async () => {
     await open({ absent: ["agentsOpenChat"] });
-    expect(button(/New schedule/, q(".wm-top")!)).toBeUndefined();
+    expect(button(/New routine/, q(".wm-top")!)).toBeUndefined();
   });
 
   it("with no schedule at all only the heading shows: no filters, no card", async () => {
     await open({ summary: { ...schedulesFixture().summary, routines: [], lastRuns: {} } });
-    expect(q("h1")!.textContent).toBe("Schedules");
+    expect(q("h1")!.textContent).toBe("Routines");
     expect(q('[data-testid="wm-schedule-filters"]')).toBeNull();
     expect(q('[data-testid="wm-schedule-list"]')).toBeNull();
   });
 
-  it("before the first answer it shows the loader (not an empty list); when the read failed, 'Couldn’t load schedules' with Retry", async () => {
+  it("before the first answer it shows the loader (not an empty list); when the read failed, 'Couldn’t load routines' with Retry", async () => {
     const { reload } = await open({ summary: null, error: "the box didn’t answer" });
-    expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load schedules.");
+    expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load routines.");
     await press(button(/^Retry/));
     expect(reload).toHaveBeenCalledTimes(1);
     expect(q('[data-testid="wm-schedule-list"]')).toBeNull();
@@ -144,14 +205,16 @@ describe("a schedule's page", () => {
     const detail: RoutineDetail = { routine: r, memory: "", runs: [], hasMore: false, stats: { runCount: 0, firstRunAt: null, avgTokens: null }, ...over.detail };
     const onChanged = vi.fn();
     const onBack = vi.fn();
+    const onOpenRun = vi.fn();
+    const onOpenSettings = vi.fn();
     const { api, bus } = installMockApi(
       { agentsList: () => Promise.resolve([lead]), routinesGet: over.get ?? (() => Promise.resolve(detail)), routinesUpdate: over.update ?? (() => Promise.resolve(r)), routinesRunNow: over.runNow ?? (() => Promise.resolve({ run: run(), alreadyQueued: false })) },
       { absent: over.absent },
     );
-    h = mount(<SchedulePage routineId="rtn00001" onBack={onBack} onChanged={onChanged} />);
+    h = mount(<SchedulePage routineId="rtn00001" onBack={onBack} onOpenRun={onOpenRun} onOpenSettings={onOpenSettings} onChanged={onChanged} />);
     await h.flush();
     await h.flush();
-    return { api, bus, onChanged, onBack, detail };
+    return { api, bus, onChanged, onBack, onOpenRun, onOpenSettings, detail };
   };
   const sw = () => q('input[role="switch"]') as HTMLInputElement | null;
 
@@ -160,7 +223,7 @@ describe("a schedule's page", () => {
     expect(q("h1")!.textContent).toBe("Weekly duplicate-merge review");
     expect(q(".wm-lede")!.textContent).toBe("Every Friday at 10:00 · Envie · tells you only when something changed");
     expect(q('[data-testid="wm-schedule-crumbs"] b')!.textContent).toBe("Weekly duplicate-merge review");
-    await press(button(/^Schedules/, q('[data-testid="wm-schedule-crumbs"]')!));
+    await press(button(/^Routines/, q('[data-testid="wm-schedule-crumbs"]')!));
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
@@ -181,6 +244,15 @@ describe("a schedule's page", () => {
     expect(q('[data-testid="wm-schedule-next"]')!.textContent).toMatch(/^Fri,? 25 Dec at 10:00 · next run$|^Fri,? Dec 25 at 10:00 · next run$/);
     // the next run comes after the runs
     expect(q('[data-testid="wm-schedule-runs"]')!.lastElementChild).toBe(q('[data-testid="wm-schedule-next"]'));
+  });
+
+  it("each run is a button that opens its report; the next run is not (nothing has happened yet)", async () => {
+    const { onOpenRun } = await open({ detail: { runs: [run({ id: "a", report: { outcome: "findings", title: "t", summary: "Two merges looked wrong.", body: "" } }), run({ id: "b", status: "failed", error: "boom" })] } });
+    const rows = qa('[data-testid="wm-schedule-run"]');
+    expect(rows.every((r) => r.tagName === "BUTTON")).toBe(true);
+    await press(rows[1]);
+    expect(onOpenRun).toHaveBeenLastCalledWith("b");
+    expect(q('[data-testid="wm-schedule-next"]')!.tagName).not.toBe("BUTTON");
   });
 
   it("a failed run is told in red, with the box's reason; the reminder of what a run can produce is there", async () => {
@@ -254,23 +326,17 @@ describe("a schedule's page", () => {
     });
   });
 
-  describe("A8.3 Change it…", () => {
-    it("types 'Change the schedule “<name>” to ' into Manta's conversation and sends nothing", async () => {
-      const { api } = await open();
+  describe("Change it…", () => {
+    it("opens the routine's settings page; it opens nothing in Manta's conversation and changes nothing itself", async () => {
+      const { api, onOpenSettings } = await open();
       await press(button(/^Change it…/));
-      expect(opens.typeIn).toHaveBeenCalledTimes(1);
-      expect(opens.typeIn).toHaveBeenCalledWith("manta", "Change the schedule “Weekly duplicate-merge review” to ");
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      expect(opens.typeIn).not.toHaveBeenCalled();
       expect(api.calls.routinesUpdate).toBeUndefined();
     });
-    it("when Manta's conversation can't be opened, the person is told", async () => {
-      opens.typeIn.mockRejectedValue(new Error("opencode is not running"));
-      await open();
-      await press(button(/^Change it…/));
-      expect(toasts().join(" ")).toContain("opencode is not running");
-    });
-    it("E1: no way to open Manta's conversation, no Change it…", async () => {
+    it("is there whether or not Manta's conversation can be opened (it is a page, not a message)", async () => {
       await open({ absent: ["agentsOpenChat"] });
-      expect(button(/^Change it…/)).toBeUndefined();
+      expect(button(/^Change it…/)).toBeTruthy();
       expect(button(/^Run now/)).toBeTruthy();
     });
   });
@@ -279,8 +345,8 @@ describe("a schedule's page", () => {
     it("a read that failed is 'Couldn’t load this schedule' with Retry, and the way back to Schedules stays", async () => {
       let fail = true;
       await open({ get: () => (fail ? Promise.reject(new Error("no such schedule")) : Promise.resolve({ routine: routine(), memory: "", runs: [], hasMore: false, stats: { runCount: 0, firstRunAt: null, avgTokens: null } })) });
-      expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load this schedule.");
-      expect(button(/^Schedules/, q('[data-testid="wm-schedule-crumbs"]')!)).toBeTruthy();
+      expect(q('[role="alert"]')!.textContent).toContain("Couldn’t load this routine.");
+      expect(button(/^Routines/, q('[data-testid="wm-schedule-crumbs"]')!)).toBeTruthy();
       fail = false;
       await press(button(/^Retry/));
       await h!.flush();
@@ -292,7 +358,7 @@ describe("a schedule's page", () => {
       const get = vi.fn(() => Promise.resolve({ routine: routine(), memory: "", runs: [], hasMore: false, stats: { runCount: 0, firstRunAt: null, avgTokens: null } }));
       let hint: () => void = () => {};
       installMockApi({ agentsList: () => Promise.resolve([lead]), routinesGet: get, onRoutinesUpdated: (cb: () => void) => ((hint = cb), () => {}) });
-      h = mount(<SchedulePage routineId="rtn00001" onBack={() => {}} onChanged={() => {}} />);
+      h = mount(<SchedulePage routineId="rtn00001" onBack={() => {}} onOpenRun={() => {}} onOpenSettings={() => {}} onChanged={() => {}} />);
       await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
       expect(get).toHaveBeenCalledTimes(1);
       await act(async () => void (await vi.advanceTimersByTimeAsync(10 * 60_000)));

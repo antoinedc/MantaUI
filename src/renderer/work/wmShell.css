@@ -3,10 +3,6 @@
    tokens.css (the mockup's --surface is --card, --line is --border-subtle, --brand is --accent, --bad is --danger). */
 
 /* ---- the rail ------------------------------------------------------------------------------------------------------------------------------------------------ */
-:root [data-testid="sidebar"] {
-  background: var(--sunk);
-  border-color: var(--border-subtle);
-}
 .wm-side {
   flex: 1;
   min-height: 0;
@@ -89,43 +85,34 @@
 .wm-update-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 
 /* ---- the page ------------------------------------------------------------------------------------------------------------------------------------------------ */
+/* A page is a column: its top bar (when it has one) above `.wm-scroll`, the one thing that scrolls (wmChrome.css). It paints nothing: the window's wash (`.wm-window`) shows through. */
 .wm-screen {
   position: relative;
+  display: flex;
+  flex-direction: column;
   height: 100%;
-  overflow: auto;
+  overflow: clip;
   min-width: 0;
-  background-color: var(--canvas);
-  background-image: radial-gradient(55% 340px at 28% 0%, color-mix(in srgb, var(--brand-2) 11%, transparent), transparent 70%);
-  background-repeat: no-repeat;
   color: var(--tx1);
   font: 14px/1.5 var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
+/* The top bar: transparent, no hairline, in flow above the scroller, and a drag region of the window (its buttons opt out: wmChrome.css). The left padding clears the macOS traffic lights while the
+   sidebar is hidden (`--pane-inset-x`, set by App; 0 otherwise, and 0 while a banner above owns that corner). */
 .wm-top {
-  position: sticky;
-  top: 0;
-  z-index: 3;
+  position: relative;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
   height: 52px;
-  padding: 0 32px;
-  background: color-mix(in srgb, var(--canvas) 86%, transparent);
-  backdrop-filter: blur(8px);
+  padding: 0 32px 0 max(32px, var(--pane-inset-x, 0px));
+  -webkit-app-region: drag;
   font-size: 13px;
   color: var(--tx3);
 }
-.wm-top::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: linear-gradient(90deg, var(--border-subtle), color-mix(in srgb, var(--accent) 35%, var(--border-subtle)) 50%, var(--border-subtle));
-}
 .wm-top b { color: var(--tx1); font-weight: 550; }
-.wm-page { max-width: 880px; margin: 0 auto; padding: 36px 32px 140px; }
+.wm-page { max-width: 880px; margin: 0 auto; padding: 8px 32px 140px; }
 .wm-page h1 {
   margin: 0;
   font-family: var(--font-sans);
@@ -276,6 +263,7 @@ button.wm-atitle {
 button.wm-atitle.unread { font-weight: 650; }
 button.wm-atitle:hover { color: var(--accent); text-decoration-color: currentColor; }
 button.wm-atitle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wm-asub { margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 1.4; color: var(--tx2); }
 .wm-am { margin-top: 3px; font-size: 12.5px; color: var(--tx3); }
 .wm-apv { max-width: 60ch; max-height: 5.4em; margin: 8px 0 0; padding: 8px 10px; overflow: hidden; border-radius: 8px; background: var(--sunk); color: var(--tx2); font-size: 13px; white-space: pre-line; }
 .wm-anote { margin: 4px 0 0; font-size: 12.5px; color: var(--tx3); }
@@ -346,8 +334,8 @@ button.wm-adis:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .wm-run { color: var(--accent); font-weight: 500; font-size: 12.5px; }
 
 @media (max-width: 760px) {
-  .wm-top { padding: 0 12px; }
-  .wm-page { padding: 20px 16px 120px; }
+  .wm-top { padding: 0 12px 0 max(12px, var(--pane-inset-x, 0px)); }
+  .wm-page { padding: 8px 16px 120px; }
   .wm-arow { grid-template-columns: 30px 1fr; }
   .wm-arow .wm-aact { grid-column: 2; justify-content: flex-start; }
   .wm-akind { width: 30px; height: 30px; }
@@ -382,9 +370,8 @@ button.wm-adis:focus-visible { outline: 2px solid var(--accent); outline-offset:
   align-items: center;
   flex: none;
   height: 44px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--canvas);
+  padding: 0 12px 0 max(12px, var(--pane-inset-x, 0px));
+  -webkit-app-region: drag;
 }
 dialog.wm-drawer {
   margin: 0;
