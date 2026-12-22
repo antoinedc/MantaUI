@@ -50,6 +50,11 @@ export function createLatencyRecorder({ windowMs = LATENCY_WINDOW_MS } = {}) {
   let kinds = new Map();
   /** @type {Map<string, {max:number,last:number}>} the window's levels (a queue depth): the highest value seen and the latest */
   let gauges = new Map();
+  /** @type {Map<string, number>} the window's plain numbers (`name=N` on the gauge line): a latest value (`set`) or a total (`add`) */
+  let counts = new Map();
+
+  const set = (name, value) => void counts.set(String(name), value);
+  const add = (name, n) => void counts.set(String(name), (counts.get(String(name)) ?? 0) + n);
 
   /** Record a level sampled now (e.g. requests waiting in a pool). The window keeps the highest and the latest value per name. */
   function gauge(name, value) {
@@ -108,9 +113,13 @@ export function createLatencyRecorder({ windowMs = LATENCY_WINDOW_MS } = {}) {
   function flush(log) {
     const levels = gauges;
     gauges = new Map();
-    // a window where every level stayed at zero says nothing: no line on a quiet box
-    if ([...levels.values()].some((g) => g.max > 0)) {
-      log(`[latency] gauge ${Math.round(windowMs / 1000)}s | ${[...levels].map(([name, g]) => `${name} max=${g.max} last=${g.last}`).join(" | ")}`);
+    const numbers = [...counts].map(([name, n]) => `${name}=${n}`).join(" ");
+    counts = new Map();
+    // a window where every level stayed at zero and nothing was counted says nothing: no line on a quiet box
+    if (numbers || [...levels.values()].some((g) => g.max > 0)) {
+      const parts = [...levels].map(([name, g]) => `${name} max=${g.max} last=${g.last}`);
+      if (numbers) parts.push(numbers);
+      log(`[latency] gauge ${Math.round(windowMs / 1000)}s | ${parts.join(" | ")}`);
     }
     const window = drain();
     for (const [kind, rows] of Object.entries(window)) {
@@ -128,7 +137,7 @@ export function createLatencyRecorder({ windowMs = LATENCY_WINDOW_MS } = {}) {
     }
   }
 
-  return { observe, time, gauge, drain, flush };
+  return { observe, time, gauge, set, add, drain, flush };
 }
 
 /** The process-wide recorder: startPoller, the rpc dispatcher and the http entry feed it; `startLatencyReporter` prints it. */
