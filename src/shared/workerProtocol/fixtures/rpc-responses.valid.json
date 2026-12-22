@@ -64,15 +64,17 @@
    "offset": 10
   }
  },
- "prepare": {
+ "tool.call": {
   "v": 1,
-  "type": "prepare",
-  "id": "01KCPWTZ00GGGGGGGGGGGGGGHX",
-  "re": "01KCPWTZ00GGGGGGGGGGGGGGHW",
+  "type": "tool.call",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGJ4",
+  "ack": 5,
+  "re": "01KCPWTZ00GGGGGGGGGGGGGGJ2",
   "body": {
-   "ok": true,
-   "lockHash": "h",
-   "log": ""
+   "status": 200,
+   "body": {
+    "ok": true
+   }
   }
  }
 }

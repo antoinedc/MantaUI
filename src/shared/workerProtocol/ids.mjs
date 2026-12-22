@@ -1,5 +1,8 @@
-// ULID generator with injectable clock and randomness. Monotonic: two ids made
+// ULID generator with injectable clock and randomness (default: the kernel's, never `Math.random`: machines started from one
+// memory snapshot share the state of a user-space generator and would mint the same ids). Monotonic: two ids made
 // with the same (or an earlier) clock reading still sort strictly after each other.
+
+import { randomFillSync } from "node:crypto";
 
 const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 export const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -18,9 +21,12 @@ function encodeTime(ms) {
   return out;
 }
 
+const strong = () => randomFillSync(new Uint32Array(1))[0] / 4294967296;
+
 /**
- * Generator with its own monotonic state.
- * @param {{ now?: (() => number) | number, random?: () => number }} [opts]
+ * Generator with its own monotonic state. `salt` (a worker passes its credential's hash) is mixed into every id, so two machines
+ * cloned from one snapshot can't collide even while OpenSSL's own generator still has the cloned state.
+ * @param {{ now?: (() => number) | number, random?: () => number, salt?: Uint8Array }} [opts]
  */
 export function createUlid(opts = {}) {
   let lastTime = -1;
@@ -28,7 +34,7 @@ export function createUlid(opts = {}) {
   let lastRand = [];
   return function next(o = {}) {
     const nowOpt = o.now ?? opts.now ?? Date.now;
-    const random = o.random ?? opts.random ?? Math.random;
+    const random = o.random ?? opts.random ?? strong;
     let t = typeof nowOpt === "function" ? nowOpt() : nowOpt;
     if (!Number.isInteger(t) || t < 0 || t > 281474976710655) throw new RangeError(`ulid: bad time ${t}`);
     if (t <= lastTime) {
@@ -46,7 +52,7 @@ export function createUlid(opts = {}) {
       if (i < 0) throw new RangeError("ulid: random part overflow within one millisecond");
     } else {
       lastTime = t;
-      lastRand = Array.from({ length: 16 }, () => Math.min(31, Math.floor(random() * 32)));
+      lastRand = Array.from({ length: 16 }, (_, i) => Math.min(31, Math.floor(random() * 32)) ^ ((opts.salt?.[i % opts.salt.length] ?? 0) & 31));
     }
     return encodeTime(t) + lastRand.map((x) => ALPHABET[x]).join("");
   };

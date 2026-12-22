@@ -1,5 +1,5 @@
 // Frame table, encode/decode/validate (Appendix A). Pure; no I/O.
-import { CLOSE, MAX_FRAME_BYTES, PROTOCOL } from "./constants.mjs";
+import { CLOSE, END_CODES, MAX_FRAME_BYTES, PROTOCOL, RPC_ERRORS } from "./constants.mjs";
 import { isUlid } from "./ids.mjs";
 
 export class FrameTooLarge extends Error {
@@ -56,19 +56,32 @@ const CRED_MODES = ["edge", "local"];
 const JOB_STATES = ["preparing", "launching", "running", "pausing", "stopping", "finishing"];
 const OUTCOMES = ["done", "failed", "stopped", "timed_out", "paused", "blocked"];
 const ids = { jobId: str, attempt: pint, epoch: pint };
-const gitShape = shape({ branch: nstr, baseSha: nstr, headSha: nstr, pushed: bool, commits: int });
+// `delivered`: the coordinator holds every commit up to headSha (the worker's upload was answered). Never "pushed to a forge":
+// a worker has no forge login; publishing stays the coordinator's (R1 D8).
+const gitShape = shape({ branch: nstr, baseSha: nstr, headSha: nstr, delivered: bool, commits: int });
+const commands = arrOf(shape({ id: str, command: str, startedAt: num }));
+const limitsShape = { ceilingMs: int, stallMs: int, waitMs: int, maxTokens: int, maxUsd: num };
+// Where the code comes from: "local" = a folder already on this machine (never cleaned up by the daemon unless it made it);
+// "bundle" = commits fetched from the coordinator over HTTPS; "remote" = clone from repoUrl with the machine's own login.
+const workdir = shape(
+  { source: oneOf("local", "bundle", "remote") },
+  { localPath: str, repoUrl: str, branch: str, baseSha: str, setup: str },
+);
 const offerParams = shape(
   {
     kind: oneOf("job"),
     convId: str,
-    project: any,
-    workdir: obj,
-    session: shape({ id: str, agent: str, model: any, ruleset: any, prompt: shape({ messageId: str, text: str }) }),
-    limits: shape({ ceilingMs: int, stallMs: int }, { maxTokens: int, maxUsd: num }),
+    projectId: str,
+    workdir,
+    // `id` is chosen by the coordinator: launching twice makes one session, and no two machines can pick the same one
+    session: shape({ id: str, agent: str, model: any, ruleset: any, prompt: shape({ messageId: str, text: str }) }, { title: str, parentId: str }),
+    limits: shape({ ceilingMs: int, stallMs: int }, limitsShape),
     credMode: oneOf(...CRED_MODES),
   },
   {
     env: obj,
+    // files the agent needs in its home (agent definition, brief, skills, instructions), by hash; fetched from HTTP.pack, never a secret
+    pack: arrOf(shape({ path: str, sha256: str, bytes: int })),
     continuation: shape({ previousAttempt: pint, previousWorkerId: str, branchHeadSha: nstr }),
   },
 );
@@ -95,7 +108,8 @@ const DEFS = {
       os: str,
       arch: str,
       capacity: shape({ slots: int, ptys: int }),
-      opencode: shape({ version: str }),
+      // `records`: the format of the message records this engine writes ("opencode-2.0"), stored with every part
+      opencode: shape({ version: str, records: str }),
       lastAck: int,
       runs: arrOf(shape({ jobId: str, attempt: pint, epoch: pint, state: str })),
       convs: arrOf(shape({ convId: str, sessionId: str, state: str })),
@@ -109,8 +123,10 @@ const DEFS = {
     desired: shape({ build: str, sha256: str, url: str }),
     accept: shape({ min: str, max: str }),
     timers: shape({ heartbeatMs: int, deadAfterMs: int, idleAfterMs: int }),
-    reconcile: arrOf(shape({ jobId: str, attempt: pint, epoch: pint, action: oneOf("continue", "start", "cancel", "withdraw") })),
+    reconcile: arrOf(shape({ jobId: str, attempt: pint, epoch: pint, action: oneOf("continue", "start", "cancel", "withdraw", "report") })),
   }),
+  // says nothing but `ack` (in the envelope): a worker that streams is never idle, so nothing else would ever carry it
+  ack: def("C2W", "", {}),
   refuse: def("C2W", "", { reason: oneOf("revoked", "version", "unknown") }),
   ping: def("both", "", {}, { t: num }),
   pong: def("both", "", {}, { t: num }),
@@ -121,7 +137,7 @@ const DEFS = {
   start: def("C2W", "", ids),
   withdraw: def("C2W", "", ids),
   "job.state": def("W2C", "d", { ...ids, state: oneOf(...JOB_STATES), at: num }),
-  "job.progress": def("W2C", "d", { ...ids, at: num, lastActivityAt: num }, { label: str, todos: arr, milestones: arr }),
+  "job.progress": def("W2C", "d", { ...ids, at: num, lastActivityAt: num }, { label: str, todos: arr, milestones: arr, waiting: commands }),
   "job.usage": def(
     "W2C",
     "d",
@@ -131,31 +147,49 @@ const DEFS = {
   "job.result": def(
     "W2C",
     "d",
-    { ...ids, outcome: oneOf(...OUTCOMES), resultText: str, git: gitShape, at: num },
-    { endReason: str },
+    { ...ids, outcome: oneOf(...OUTCOMES), endCode: oneOf(...END_CODES), resultText: str, git: gitShape, at: num },
+    // `complete` false: the conversation parts could not all be sent before the end; stoppedCommands: what was killed with the task
+    { endReason: str, complete: bool, stoppedCommands: commands },
   ),
   "job.cancel": def("C2W", "", { ...ids, mode: oneOf("stop", "pause") }, { reason: str }),
-  "job.limits": def("C2W", "", { ...ids, limits: obj }),
+  "job.limits": def("C2W", "", { ...ids, limits: shape({}, limitsShape) }),
   "conv.open": def(
     "C2W",
     "",
-    { convId: str, sessionId: str, projectId: str, workdir: obj, agent: str, model: any, ruleset: any },
+    { convId: str, sessionId: str, projectId: str, workdir, agent: str, model: any, ruleset: any },
     { env: obj },
   ),
   "conv.prompt": def("C2W", "", { convId: str, messageId: str, parts: arr }),
   "conv.abort": def("C2W", "", { convId: str }),
   "conv.answer": def("C2W", "", { convId: str, askId: str, answer: any }),
-  "conv.status": def("W2C", "d", { convId: str, state: oneOf("idle", "busy", "retry", "error"), at: num }, { detail: any }),
+  // send every finished part again (same ids and revisions, so storing them twice changes nothing): after the coordinator lost data
+  "conv.resync": def("C2W", "", { convId: str }),
+  "conv.status": def(
+    "W2C",
+    "d",
+    { convId: str, state: oneOf("idle", "busy", "retry", "error"), at: num },
+    { outcome: oneOf("succeeded", "failed", "interrupted"), running: commands, detail: any },
+  ),
   "conv.part": def(
     "W2C",
     "d",
-    { convId: str, sessionId: str, messageId: str, partId: str, rev: int, final: bool, part: any },
+    { convId: str, sessionId: str, messageId: str, messageSeq: int, partId: str, ordinal: int, rev: int, final: bool, part: any },
     { chunk: int, of: pint },
   ),
   "conv.ask": def("W2C", "d", { convId: str, askId: str, kind: oneOf("question", "permission"), body: any }),
   watch: def("C2W", "", { convIds: arrOf(str) }),
   unwatch: def("C2W", "", { convIds: arrOf(str) }),
-  "conv.delta": def("W2C", "e", { convId: str, partId: str, rev: int, text: str }),
+  // one event of the engine, as it came, while the conversation is watched; a lost one is healed by the next conv.part / conv.status
+  "conv.event": def("W2C", "e", { convId: str, event: obj }),
+  // an agent's Manta tool: run by the coordinator, for this conversation only, from its allowlist. Not answered before every D-frame up
+  // to `afterSeq` is applied (the coordinator checks the call against the stored conversation). Idempotent by callId.
+  "tool.call": def(
+    "W2C",
+    "r",
+    { callId: str, convId: str, afterSeq: int, method: oneOf("GET", "POST", "DELETE"), path: str },
+    { payload: any },
+    rpcResp({ status: int, body: any }),
+  ),
   exec: def(
     "C2W",
     "r",
@@ -179,13 +213,6 @@ const DEFS = {
   "pty.out": def("W2C", "e", { ptyId: str, offset: int, data: str }),
   "pty.attach": def("C2W", "r", { ptyId: str, fromOffset: int }, {}, rpcResp({ gap: bool }, { data: str, offset: int })),
   "worker.idle": def("W2C", "d", { idleSince: num }),
-  prepare: def(
-    "C2W",
-    "r",
-    { projectId: str, repoUrl: str, ref: str },
-    { installCmd: str },
-    rpcResp({ ok: bool }, { lockHash: str, log: str }),
-  ),
   revoke: def("C2W", "", {}, { reason: str }),
 };
 
@@ -237,6 +264,7 @@ export function validate(frame, opts = {}) {
     if (d.durable) {
       const e = pint(frame.seq);
       if (e) return bad(`${t}: durable frame needs seq, which ${e}`);
+      if (frame.prev !== undefined && (int(frame.prev) || frame.prev >= frame.seq)) return bad(`${t}: prev must be a seq before ${frame.seq}`);
     }
     if (d.dir === "C2W" && opts.requireAck && frame.ack === undefined) return bad(`${t}: ack is required on coordinator→worker frames`);
   }
@@ -246,7 +274,7 @@ export function validate(frame, opts = {}) {
 
   if (d.rpc && frame.re !== undefined) {
     // RPC response: either the documented result or an error.
-    if (typeof frame.body.error === "string") return { ok: true, frame };
+    if (frame.body.error !== undefined) return RPC_ERRORS.includes(frame.body.error) ? { ok: true, frame } : bad(`${t} response: error must be one of ${RPC_ERRORS.join("|")}`);
     const e = checkBody(frame.body, d.response.req, d.response.opt);
     return e ? bad(`${t} response: ${e}`) : { ok: true, frame };
   }
@@ -286,9 +314,10 @@ export function draft(type, body, extra = {}) {
 }
 
 /** Add the sender-owned envelope fields to a draft. Key order is fixed for stable fixtures. */
-export function stamp(d, { id, seq, ack, re } = {}) {
+export function stamp(d, { id, seq, prev, ack, re } = {}) {
   const out = { v: d.v, type: d.type, id };
   if (seq !== undefined) out.seq = seq;
+  if (prev !== undefined && prev !== seq - 1) out.prev = prev;
   if (ack !== undefined) out.ack = ack;
   if (re !== undefined) out.re = re;
   else if (d.re !== undefined) out.re = d.re;

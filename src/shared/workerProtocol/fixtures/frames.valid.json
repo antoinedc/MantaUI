@@ -22,7 +22,8 @@
     }
    ],
    "opencode": {
-    "version": "1.0.0"
+    "version": "2.0.30",
+    "records": "opencode-2.0"
    },
    "lastAck": 0,
    "runs": [
@@ -125,10 +126,10 @@
    "params": {
     "kind": "job",
     "convId": "conv-1",
-    "project": "proj-1",
     "workdir": {
-     "repoUrl": "https://example.com/r.git",
-     "branch": "main"
+     "source": "bundle",
+     "branch": "manta/job-1",
+     "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     "session": {
      "id": "ses-1",
@@ -144,7 +145,8 @@
      "ceilingMs": 3600000,
      "stallMs": 600000
     },
-    "credMode": "local"
+    "credMode": "local",
+    "projectId": "proj-1"
    }
   }
  },
@@ -258,10 +260,11 @@
     "branch": "manta/job-1",
     "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "pushed": true,
-    "commits": 3
+    "commits": 3,
+    "delivered": true
    },
-   "at": 1766000000000
+   "at": 1766000000000,
+   "endCode": "completed"
   }
  },
  "job.cancel": {
@@ -301,6 +304,7 @@
    "sessionId": "ses-1",
    "projectId": "proj-1",
    "workdir": {
+    "source": "local",
     "localPath": "/w/p"
    },
    "agent": "build",
@@ -370,7 +374,9 @@
    "part": {
     "type": "text",
     "text": "hello"
-   }
+   },
+   "messageSeq": 3,
+   "ordinal": 1
   }
  },
  "conv.ask": {
@@ -407,17 +413,6 @@
    "convIds": [
     "conv-1"
    ]
-  }
- },
- "conv.delta": {
-  "v": 1,
-  "type": "conv.delta",
-  "id": "01KCPWTZ00GGGGGGGGGGGGGGHA",
-  "body": {
-   "convId": "conv-1",
-   "partId": "prt-1",
-   "rev": 1,
-   "text": "he"
   }
  },
  "exec": {
@@ -531,17 +526,6 @@
    "idleSince": 1766000000000
   }
  },
- "prepare": {
-  "v": 1,
-  "type": "prepare",
-  "id": "01KCPWTZ00GGGGGGGGGGGGGGHW",
-  "ack": 5,
-  "body": {
-   "projectId": "proj-1",
-   "repoUrl": "https://example.com/r.git",
-   "ref": "main"
-  }
- },
  "revoke": {
   "v": 1,
   "type": "revoke",
@@ -549,6 +533,51 @@
   "ack": 5,
   "body": {
    "reason": "removed"
+  }
+ },
+ "conv.event": {
+  "v": 1,
+  "type": "conv.event",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGHA",
+  "body": {
+   "convId": "conv-1",
+   "event": {
+    "type": "session.text.delta",
+    "data": {
+     "delta": "he"
+    }
+   }
+  }
+ },
+ "ack": {
+  "v": 1,
+  "type": "ack",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGJ0",
+  "ack": 5,
+  "body": {}
+ },
+ "conv.resync": {
+  "v": 1,
+  "type": "conv.resync",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGJ1",
+  "ack": 5,
+  "body": {
+   "convId": "conv-1"
+  }
+ },
+ "tool.call": {
+  "v": 1,
+  "type": "tool.call",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGJ2",
+  "body": {
+   "callId": "call-1",
+   "convId": "conv-1",
+   "afterSeq": 8,
+   "method": "POST",
+   "path": "/api/progress",
+   "payload": {
+    "label": "x"
+   }
   }
  }
 }
