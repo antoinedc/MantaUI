@@ -60,6 +60,7 @@ export function createProductionHandoff(p) {
     getMode: async () => normalizeMode((await p.configGet())?.handoffMode),
     publish: p.publish,
     contextLimitFor: p.contextLimitFor,
+    inheritChatOrigin: p.inheritChatOrigin,
     oc: {
       readSession: (sid) => oc.readSession(sid),
       createSession: (input) => oc.createSession(input),

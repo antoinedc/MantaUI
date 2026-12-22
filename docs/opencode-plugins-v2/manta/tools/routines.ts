@@ -58,6 +58,7 @@ export const tools: ToolDef[] = [
       "'watch' for a check that informs a later decision (a shadow or canary period, 'check again in",
       "a week'), whose runs reach the user only when one trips a threshold or reaches its conclusion;",
       "for a watch, write the threshold and the end condition into `prompt`. If you omit it the routine is a digest.",
+      "From a project's chat, task or routine, a routine can be made, changed, run or deleted in that project only.",
     ].join(" "),
     input: input(
       {
@@ -142,9 +143,9 @@ export const tools: ToolDef[] = [
       },
       ["name", "prompt", "cron", "access", "kind", "notify", "icon", "enabled", "rollUp", "agent", "directory", "item"],
     ),
-    async execute(args) {
+    async execute(args, context) {
       const { id, ...patch } = args;
-      const result = await call("PATCH", `/api/routines/${encodeURIComponent(id)}`, patch);
+      const result = await call("PATCH", `/api/routines/${encodeURIComponent(id)}`, { ...patch, sessionID: context.sessionID });
       const r = result.routine;
       return `Routine "${r.name}" updated. ${r.enabled ? `Runs ${r.cron} (box time); next run ${when(r.nextRunAt)}.` : "It is paused."}`;
     },
@@ -154,8 +155,8 @@ export const tools: ToolDef[] = [
     description:
       "Run a routine now (it joins the queue and starts when a slot is free). If one is already waiting it is not queued twice.",
     input: input({ id: str("The routine id.") }),
-    async execute(args) {
-      const result = await call("POST", `/api/routines/${encodeURIComponent(args.id)}/run`);
+    async execute(args, context) {
+      const result = await call("POST", `/api/routines/${encodeURIComponent(args.id)}/run`, { sessionID: context.sessionID });
       return result.alreadyQueued
         ? "That routine is already waiting in line."
         : `Run #${result.run?.seq ?? "?"} ${result.run?.status === "running" ? "started" : "queued"}. Its result will appear on the Routines page.`;
@@ -165,8 +166,8 @@ export const tools: ToolDef[] = [
     name: "routine_delete",
     description: "Delete a routine and its run history. Ask the user first unless they clearly asked for it.",
     input: input({ id: str("The routine id.") }),
-    async execute(args) {
-      const result = await call("DELETE", `/api/routines/${encodeURIComponent(args.id)}`);
+    async execute(args, context) {
+      const result = await call("DELETE", `/api/routines/${encodeURIComponent(args.id)}`, { sessionID: context.sessionID });
       return result.deleted ? `Deleted routine ${args.id}.` : `No routine with id ${args.id}.`;
     },
   },

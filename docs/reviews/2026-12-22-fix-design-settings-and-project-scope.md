@@ -89,7 +89,7 @@ For what the box can't perform (deploy, send, delete, spend), it applies the com
 | Door | Rule for a project chat, its tasks and its routines | Strength |
 |---|---|---|
 | Handoff, fix round of a task | Own project only | **Guaranteed** (box tool) |
-| Tracker changes | Own items only. It may *file* in another project, or move its own item there | **Guaranteed** |
+| Tracker changes | Own project only: it files nothing elsewhere and moves nothing in or out (user, 22 Dec) | **Guaranteed** |
 | Remove a project; a routine in another folder | Own only | **Guaranteed** |
 | Change an agent | As today when the user typed the message being answered; refused on any other turn | **Guaranteed** |
 | Message to another project's chat | Allowed: it arrives as another chat's words, not the user's | - |
@@ -113,7 +113,7 @@ Measured here (kernel 6.8, Ubuntu 24.04) with a throwaway probe, `docs/reviews/e
 
 ### A problem in Manta found while working on a project
 
-The chat files it in that project's tracker (Manta's, if the box has it) and tells the user in one line. It can't start the work. The item says which project it came from. A defect follows that project's normal path. A request to change what users see is a product question, which the settle table already leaves to the user, so "stop sending pull requests to Ready" would have come back as one question, not as a change for everyone. On a box without Manta's repository, the chat just tells the user.
+The chat tells the user in one line. It files nothing there and starts nothing (user, 22 Dec: "Tell me only"). If the user wants it changed, they ask in Manta's own conversation or in a chat of that project.
 
 ### Changing another project on purpose
 
@@ -130,8 +130,8 @@ The user asks in Manta's own conversation, or in a chat of that project. The ref
 
 ## 5. Decisions for the user (recommendation first)
 
-1. **A project chat can never change another project, even if you ask it there.** You'd ask in Manta's own conversation or in that project's chat. Recommended. The alternative is a one-time "allow this" card.
-2. **A problem found in another project is filed there without asking you.** Defects then follow that project's normal path; anything that changes what users see comes to you as one question. Recommended.
+1. **A project chat can never change another project, even if you ask it there.** You'd ask in Manta's own conversation or in that project's chat. **Decided 22 Dec: always refuse; no override, no card.**
+2. **A problem found in another project is only told to you.** Nothing is filed there. **Decided 22 Dec: tell me only** (the recommendation was to file it).
 3. **Commands in a project's chat lose two things:** creating a new folder right beside another project's folder, and `sudo`. Recommended.
 4. **Merging through Manta doesn't skip required checks.** About half of the merge commands from project chats use that switch today, so some merges would wait for checks. Recommended.
 5. **Before logins leave the chats (#73), deploys need a way through Manta.** Your deploy setting says "do it and tell me", and the #73 plan would stop chats deploying. Recommended: hold that part of #73 until such a way is designed. The write lock doesn't depend on it.
@@ -144,10 +144,9 @@ Common to all: TDD; related tests while iterating, one full run on Freestyle at 
 
 ### Brief 1 (S): a project chat's tools work on its own project only
 - **Goal:** the box refuses, whatever the model asks.
-- **Build:** one helper in `agents.mjs` on top of `supervisedChat` / `classify`: Manta's own conversation (or a chat whose folder is no project) = full reach; a project chat = that project; unreadable = refuse, "try again". Use it in `launchHandoff` (a named `project`, and the stored project of `continueJob`), `projectRemove`, `chatProjects` (lists only its own), and routine create/update when `directory` belongs to another project. In the tracker, pass the scope on the caller so `find()` also limits `you`; keep filing elsewhere and moving an own item out; refuse pulling in or changing another project's item. `agent_change` from a project chat needs a turn the user typed (`isUserAuthored`).
-- **Refusal:** "This chat works on <own> only, so nothing was started in <other>. If something is broken there, file it with tracker_file and tell the user in one line. If the user wants it changed, they can ask in Manta's own conversation or in a <other> chat."
-- **Filed from elsewhere:** the item keeps the project it came from, and the sorter is told it. Rule for the sorter: a request to change what users see is an `ask` with `act.kind: product`, never a build step.
-- **Also:** correct the tool descriptions, `GUIDANCE.md` (with its history step) and the lead mechanics that say any project can be named.
+- **Build:** one helper in `agents.mjs` on top of `supervisedChat` / `classify`: Manta's own conversation (or a chat whose folder is no project) = full reach; a project chat, its tasks and its routines = that project; unreadable = refuse, "try again". Use it in `launchHandoff` (a named `project`, and the stored project of `continueJob`), `delegate_send`, `projectRemove`, `chatProjects` (lists only its own), and the routine tools when the routine is, or would go, in another project. In the tracker, pass the scope on the caller: nothing is filed in, moved into or changed in another project. `agent_change` from a project chat needs a turn the user typed (`isUserAuthored`).
+- **Refusal:** "This chat works on <own> only, so nothing was started in <other>. If something is broken there, tell the user in one line. If they want it changed, they can ask in Manta's own conversation or in a <other> chat." (the verb follows the tool)
+- **Also:** correct the tool descriptions, `GUIDANCE.md` (with its history step) and the lead mechanics that say any project can be named: report it to the user, don't file it.
 - **Out of bounds:** shell, file tools, a grant or override of any kind.
 - **Acceptance:** replay the 14 days of handoffs from a read-only copy: the 13 that name another project are refused; the 39 naming their own, the 2,303 naming none and the 449 from Manta's own conversation are unchanged. Independent case: Ronda's handoff of 19 Dec (#2022). Also a symlinked project folder, a second clone of the same repository, a worktree, an unreadable session.
 

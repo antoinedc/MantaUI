@@ -1007,8 +1007,9 @@ describe("agent_handoff tool", () => {
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.description, /Hand a piece of real work to one of your team's agents/);
     assert.match(tool.description, /do not guess it/);
-    // where the task runs: this chat's project unless another is named; in the lead's own conversation one must be named
-    assert.match(tool.description, /runs in the project of this chat unless you name another with `project`; in your own conversation you must name one/);
+    // where the task runs: a project chat's own project, never another; in the lead's own conversation one must be named
+    assert.match(tool.description, /A task from a project's chat runs in that project only: naming another is refused \(tell the user in one line; don't file it there\)/);
+    assert.match(tool.description, /Your own conversation has no project: name one with `project`/);
     assert.match(tool.description, /agent_projects/);
     assert.match(tool.input.properties.project.description, /id from agent_projects \(not its name\)/);
   });
@@ -1171,7 +1172,7 @@ describe("routine tools: agent", () => {
     assert.equal(calls[0].body.directory, "/work/proj");
     calls = server(routine);
     await update.execute({ id: "abcd1234", directory: "/home/dev/projects/envie" }, CTX);
-    assert.deepEqual(calls[0].body, { directory: "/home/dev/projects/envie" });
+    assert.deepEqual(calls[0].body, { directory: "/home/dev/projects/envie", sessionID: "ses_t1" });
     for (const t of [create, update]) {
       assert.equal(t.input.properties.directory.type, "string");
       assert.ok(!t.input.required.includes("directory"));
@@ -1181,13 +1182,21 @@ describe("routine tools: agent", () => {
   test("update passes the agent through, null included (null clears it)", async () => {
     let calls = server(routine);
     await update.execute({ id: "abcd1234", agent: null }, CTX);
-    assert.deepEqual(calls[0].body, { agent: null });
+    assert.deepEqual(calls[0].body, { agent: null, sessionID: "ses_t1" });
     calls = server(routine);
     await update.execute({ id: "abcd1234", agent: "dev", name: "N" }, CTX);
-    assert.deepEqual(calls[0].body, { agent: "dev", name: "N" });
+    assert.deepEqual(calls[0].body, { agent: "dev", name: "N", sessionID: "ses_t1" });
     calls = server(routine);
     await update.execute({ id: "abcd1234", name: "N" }, CTX);
-    assert.deepEqual(calls[0].body, { name: "N" }, "omitted = unchanged");
+    assert.deepEqual(calls[0].body, { name: "N", sessionID: "ses_t1" }, "omitted = unchanged");
+  });
+
+  test("run and delete say which session calls, so the box can refuse another project's routine", async () => {
+    for (const name of ["routine_run", "routine_delete"]) {
+      const calls = server({ deleted: true, run: { seq: 1, status: "queued" } });
+      await allTools.find((t) => t.name === name).execute({ id: "abcd1234" }, CTX);
+      assert.deepEqual(calls[0].body, { sessionID: "ses_t1" }, name);
+    }
   });
 });
 

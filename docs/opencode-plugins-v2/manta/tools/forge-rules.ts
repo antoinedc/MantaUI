@@ -2,12 +2,12 @@
 // forge_rules_get / forge_rules_list / forge_rules_docs. Thin registrars over
 // /api/forge-rules (manta-server owns the box-side rules store + validator).
 
-import { call } from "../lib/server.ts";
+import { call as serverCall } from "../lib/server.ts";
 import { input, noInput, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 
-export const tools: ToolDef[] = [
-  {
+export const createTools = (call = serverCall) => ({
+  forge_rules_save: {
     name: "forge_rules_save",
     description: [
       "Write (or replace) the box-side forge rules for a repository. Validates the",
@@ -17,6 +17,7 @@ export const tools: ToolDef[] = [
       "validator's errors VERBATIM with nothing written when the file is invalid.",
       "Rules live on the box (never in the repo) and are gated by one global",
       "toggle — call forge_rules_docs() for the grammar before authoring.",
+      "A project's chat can save rules for that project's own repository only.",
     ].join(" "),
     input: input({
       repo: str(
@@ -26,10 +27,11 @@ export const tools: ToolDef[] = [
         "Full rules YAML. Grammar: an `on:` block keyed by issue.labeled / checks.failed / review.requested, each with do: delegate | notify | inbox. See forge_rules_docs().",
       ),
     }),
-    async execute(args) {
+    async execute(args, context) {
       const r = await call("POST", "/api/forge-rules", {
         repo: args.repo,
         yaml: args.yaml,
+        sessionID: context.sessionID,
       });
       if (r.ok !== true) {
         const errs: Array<{ path?: string; message: string }> = r.errors ?? [];
@@ -50,7 +52,7 @@ export const tools: ToolDef[] = [
       return base;
     },
   },
-  {
+  forge_rules_get: {
     name: "forge_rules_get",
     description: [
       "Return the current box-side forge rules source for a repository, for",
@@ -68,7 +70,7 @@ export const tools: ToolDef[] = [
       return `Forge rules for ${args.repo}:\n\n${r.yaml}`;
     },
   },
-  {
+  forge_rules_list: {
     name: "forge_rules_list",
     description: [
       "List every repository with box-side forge rules, INCLUDING invalid ones",
@@ -96,7 +98,7 @@ export const tools: ToolDef[] = [
       ].join("\n");
     },
   },
-  {
+  forge_rules_docs: {
     name: "forge_rules_docs",
     description: [
       "Return the full forge-rules authoring guide — the grammar (three verbs, no",
@@ -110,4 +112,6 @@ export const tools: ToolDef[] = [
       return r.docs ?? "";
     },
   },
-];
+} satisfies Record<string, ToolDef>);
+
+export const tools: ToolDef[] = Object.values(createTools());

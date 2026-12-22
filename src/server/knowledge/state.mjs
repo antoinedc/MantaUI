@@ -69,6 +69,13 @@ const BASE_SCHEMA = [
     );
     `,
   ],
+  [
+    // the folder and project each conversation STARTED in (projectScope.mjs): written once, never re-pinned
+    "session-origin-1",
+    `
+    CREATE TABLE IF NOT EXISTS session_origin (session_id TEXT PRIMARY KEY, directory TEXT NOT NULL, slug TEXT, canonical_id TEXT);
+    `,
+  ],
 ];
 
 /**

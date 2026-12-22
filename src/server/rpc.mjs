@@ -2615,6 +2615,7 @@ export function buildHandlers({
     // we create a tmux window getting its index back, stamp it, then listProjects.
     "opencode:fork-session": async ({ sessionId, sessionName, windowName, cwd, messageID }) => {
       const forked = await oc.forkSession({ sessionId, messageID });
+      await knowledge?.inheritChatOrigin?.(sessionId, forked.id);
       const resolvedCwd = await resolveProjectCwd(sessionName, cwd);
       const windowIndex = await tmux.newWindowGetIndex(sessionName, windowName, resolvedCwd);
       await tmux.restampSessionId(sessionName, windowIndex, forked.id);
@@ -2638,7 +2639,15 @@ export function buildHandlers({
     "opencode:clear-session": async ({ sessionName, windowIndex, cwd, title }) => {
       const directory = await resolveProjectCwd(sessionName, cwd);
       const cleared = (await tmux.listProjects()).find((p) => p.tmuxSession === sessionName)?.windows?.find((w) => w.index === windowIndex);
+      // the new chat works on the project the cleared one started in, wherever that one was moved to since
+      let inherit = null;
+      if (cleared?.opencodeSessionId && knowledge?.inheritChatOrigin) {
+        const old = await oc.readSession(cleared.opencodeSessionId);
+        if (old.state !== "found" && old.state !== "missing") throw new Error("Couldn't read this chat, so it wasn't cleared. Try again");
+        inherit = (id) => knowledge.inheritChatOrigin(cleared.opencodeSessionId, id, old.session?.directory);
+      }
       const sess = await oc.createSession({ directory, title });
+      await inherit?.(sess.id);
       await tmux.restampSessionId(sessionName, windowIndex, sess.id);
       if (cleared?.opencodeSessionId) topics?.live?.onConversationReplaced?.(cleared.opencodeSessionId, sess.id);
       // a window opened only to look at a session is closed by the box once that session is done; the person just acted in this one
