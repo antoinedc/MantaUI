@@ -13,6 +13,8 @@
 //   - the repository is the pinned one of a project on this box (agentPublish.mjs), never one the model names: a project chat merges
 //     in its own and can name no other, also when its project can't be told; Manta's own conversation names a project by its id.
 //   - the merge is SHA-checked: the commit asked for (or approved), or nothing.
+//   - the target branch is held too: if it changes while a card or a wait is open, both end and the chat is told.
+//   - a wait ends after 6 hours, also when the pull request is only ready after that; a card that is gone is put up again.
 // It changes FR-017 of the agent-isolation spec (#73): any pull request of the chat's own repository, not only ones Manta opened.
 // A request that can't be done at the call (waiting for checks, or for the user) is kept in a small file, finished by `tick` (also
 // after a restart) and reported to the asking chat in ONE message.
@@ -70,12 +72,14 @@ function basisOf({ required, reported = [], partial }) {
   return partial ? `${rule} ${PARTIAL}` : rule;
 }
 
-/** How the pull request stands for merging the commit `sha`: merged | ready | wait (why) | fail (why). Pure. */
-function assess(gate, sha, now) {
+/** How the pull request stands for merging the commit `sha` into `base`: merged | ready | wait (why) | fail (why). Pure. */
+function assess(gate, sha, base, now) {
   const { pr, required, blocked, otherRule, partial } = gate;
   if (pr.state === "merged") return { verdict: "merged" };
   if (pr.state === "closed") return { verdict: "fail", why: "it is closed" };
   if (!pr.headSha.toLowerCase().startsWith(sha.toLowerCase())) return { verdict: "fail", why: `its head moved to ${pr.headSha.slice(0, 7)}; check the new commit, then ask again with it` };
+  // the forge's merge is checked against the commit only; GitHub and GitLab retarget stacked pull requests by themselves
+  if (pr.baseRef !== base) return { verdict: "fail", why: `its target branch changed from ${base} to ${pr.baseRef}; check what it would merge into, then ask again` };
   if (pr.draft) return { verdict: "fail", why: "it is a draft; mark it ready first" };
   if (blocked) return { verdict: "fail", why: blocked };
   const failed = required.filter((c) => c.state === "failed");
@@ -179,21 +183,24 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
 
   // ---- asking the user ----------------------------------------------------------------------------------------------
 
-  /** Keep the request and put up its card. `{ ok, error? }`; a card that can't be put up keeps nothing. */
-  async function ask(entry) {
+  /**
+   * Keep the request and see that its card is up, in `sessionID`'s chat unless the same card is still open somewhere.
+   * `{ ok, already?, error? }` (`already`: that card was up before); a card that can't be put up keeps nothing.
+   */
+  async function ask(entry, sessionID = entry.waiters[0]) {
     const asking = { ...entry, state: "asking", askedAt: now(), approved: false };
     await save(asking);
     let raised;
     try {
       raised = await questions.raise({
-        sessionID: entry.waiters[0],
+        sessionID,
         project: entry.project,
         question: `Merge ${nameOf(entry)} into ${entry.base}, at commit ${entry.sha.slice(0, 7)}?`,
         options: [
           { label: YES, description: entry.whenChecksPass ? "Manta merges it once its required checks have passed" : "Manta merges it now" },
           { label: NO, description: "Nothing is merged" },
         ],
-        box: { kind: "merge", key: entry.key },
+        box: { kind: "merge", key: entry.key, sha: entry.sha, base: entry.base },
       });
     } catch (e) {
       raised = { ok: false, error: errorText(e) };
@@ -202,8 +209,10 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       await drop(asking);
       return { ok: false, error: raised?.error ?? "the card couldn't be put up" };
     }
-    await save({ ...asking, questionId: raised.id });
-    return { ok: true };
+    const already = raised.id === entry.questionId;
+    // the same card keeps its 7 days
+    await save({ ...asking, askedAt: already ? entry.askedAt : asking.askedAt, questionId: raised.id });
+    return { ok: true, already };
   }
 
   async function withdraw(entry, why) {
@@ -264,7 +273,12 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     if (!read.ok) return refuse(read.error, `${read.message} Nothing was merged.`);
     const { gate } = read;
     let entry = await liveEntry(key);
-    const state = assess(gate, commit, now());
+    // a wait that outlived its 6 hours (the box was off) is over, its yes with it: this call starts afresh
+    if (entry?.state === "waiting" && now() - entry.createdAt > WAIT_LIMIT_MS) {
+      await finish(entry, notMerged(entry, "it wasn't merged within the 6 hours Manta waits"), sessionID);
+      entry = null;
+    }
+    const state = assess(gate, commit, entry?.base ?? gate.pr.baseRef, now());
     const fresh = {
       id: `${key}@${now()}`,
       key,
@@ -289,7 +303,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       return { ok: true, status: "merged", message: `${nameOf(fresh)} is already merged.` };
     }
     if (state.verdict === "fail") {
-      if (entry && assess(gate, entry.sha, now()).verdict === "fail") {
+      if (entry && assess(gate, entry.sha, entry.base, now()).verdict === "fail") {
         await withdraw(entry, "The pull request can't be merged any more.");
         await finish(entry, notMerged(entry, state.why), sessionID);
       }
@@ -310,14 +324,12 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     }
     const next = { ...(entry ?? fresh), basis: fresh.basis, waiters, whenChecksPass: whenChecksPass || entry?.whenChecksPass === true, method };
 
-    if (first === "ask" && !next.approved) {
-      if (entry?.state === "asking") {
-        await save({ ...next, state: "asking" });
-        return { ok: true, status: "asking", message: `The user was already asked about this pull request. ${ASKED(next)}` };
-      }
-      const asked = await ask(next);
-      return asked.ok ? { ok: true, status: "asking", message: ASKED(next) } : refuse("card", `Couldn't ask the user (${asked.error}), so nothing was merged.`);
-    }
+    const askHere = async () => {
+      const asked = await ask(next, sessionID);
+      if (!asked.ok) return refuse("card", `Couldn't ask the user (${asked.error}), so nothing was merged.`);
+      return { ok: true, status: "asking", message: `${asked.already ? "The user was already asked about this pull request. " : ""}${ASKED(next)}` };
+    };
+    if (first === "ask" && !next.approved) return askHere();
     if (whenChecksPass) {
       // the setting is no longer Ask: a card still up for it is moot
       if (entry) await withdraw(entry, "Your settings now allow the merge.");
@@ -331,10 +343,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
     const again = await level();
     if (again === null) return refuse("settings", NO_SETTINGS);
     if (again === "never") return refuse("never", NEVER);
-    if (again === "ask" && !next.approved) {
-      const asked = await ask(next);
-      return asked.ok ? { ok: true, status: "asking", message: ASKED(next) } : refuse("card", `Couldn't ask the user (${asked.error}), so nothing was merged.`);
-    }
+    if (again === "ask" && !next.approved) return askHere();
     const done = await forge.merge(remoteUrl, { number, sha: next.sha, method });
     if (!done.ok) return refuse(done.error, notMerged(next, done.message.replace(/\.$/, "")));
     if (entry) {
@@ -379,7 +388,7 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       if (expired) return finish(entry, notMerged(entry, `Manta couldn't read it for 6 hours (${read.message})`));
       return;
     }
-    const state = assess(read.gate, entry.sha, now());
+    const state = assess(read.gate, entry.sha, entry.base, now());
     // a merged pull request's checks aren't read again: keep what was true when Manta merged it
     const current = state.verdict === "merged" ? entry : { ...entry, basis: basisOf(read.gate) };
     // the setting is read just before anything is merged
@@ -393,6 +402,8 @@ export function createAgentMerger({ store, reach, projectFolder, projectReposito
       if (expired) return finish(current, notMerged(current, `after 6 hours, ${why}`));
       return;
     }
+    // ready too late (the box was off): neither the wait nor a yes reaches this far
+    if (expired) return finish(current, notMerged(current, "it was only ready after the 6 hours Manta waits"));
     if (lvl === "ask" && !current.approved) {
       const asked = await ask(current);
       if (!asked.ok) await finish(current, notMerged(current, `Manta couldn't ask the user (${asked.error})`));

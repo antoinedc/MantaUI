@@ -4,7 +4,12 @@
 // fake question card, fake chat: nothing here can merge anything.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createAgentMerger } from "./agentMerge.mjs";
+import { createTaskQuestions } from "./taskQuestions.mjs";
 
 const SHA = "a".repeat(40);
 const NEW_SHA = "b".repeat(40);
@@ -25,6 +30,7 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
     merged: [],
     cards: [],
     withdrawn: [],
+    answeredCards: [],
     posts: [],
     time: 1_000_000,
     saved: null,
@@ -56,7 +62,10 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
       signedIn: async () => w.signedIn !== false,
     },
     questions: {
+      // as taskQuestions.raise: the card already open for the same merge is that card
       raise: async (card) => {
+        const open = w.cards.findIndex((c, i) => isDeepStrictEqual(c.box, card.box) && ![...w.withdrawn, ...w.answeredCards].includes(`sq_${i + 1}`));
+        if (open >= 0) return { ok: true, id: `sq_${open + 1}` };
         w.cards.push(card);
         return { ok: true, id: `sq_${w.cards.length}` };
       },
@@ -77,7 +86,11 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
   };
   w.tick = () => w.engine.tick();
   /** The user presses an answer on the last card. */
-  w.answer = (label, extra = {}) => w.engine.answered({ id: `sq_${w.cards.length}`, box: w.cards.at(-1).box }, { answer: label === null ? null : [[label]], ...extra });
+  w.answer = (label, extra = {}) => {
+    const id = `sq_${w.cards.length}`;
+    w.answeredCards.push(id);
+    return w.engine.answered({ id, box: w.cards.at(-1).box }, { answer: label === null ? null : [[label]], ...extra });
+  };
   return w;
 }
 
@@ -225,10 +238,11 @@ test("the setting is read again just before merging: Never set while waiting ref
   await ask.flush();
   assert.equal(ask.merged.length, 1);
 
-  // at the call itself: changed between the check read and the merge
-  const late = world({ gate: async () => ((late.level = "never"), { ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...late.pr }, required: [], blocked: null } }) });
+  // at the call itself: changed between the check read and the merge (the pull request is old enough to be ready)
+  const late = world({ gate: async () => ((late.level = "never"), { ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...late.pr }, required: [], reported: [], updatedAt: late.updatedAt, blocked: null } }) });
   const r = await late.call();
   assert.equal(r.ok, false);
+  assert.equal(r.error, "never");
   assert.equal(late.merged.length, 0);
 
   // a yes on the card does not beat Never set since
@@ -604,4 +618,157 @@ test("Manta's own conversation: a merge command naming a repository that is no p
   ]) assert.equal(await refused(command), true, command);
   w.reach = { kind: "project", project: "widget-1", directory: "/p/widget", viaSubagent: false };
   assert.equal(await refused("gh pr merge 7 --repo acme/elsewhere"), true, "a project chat's command is judged as before");
+});
+
+// ---- review of PR #2153: the target branch, a card that is gone, the 6 hours ----------------------------------------------
+
+const SIX_HOURS = 6 * 3_600_000;
+
+test("a pull request the forge blocks is refused and says why, at the call and at the end of a wait", async () => {
+  const w = world();
+  w.blocked = "main merges through a merge queue";
+  const r = await w.call();
+  assert.equal(r.ok, false);
+  assert.match(r.message, /merge queue/);
+
+  const waiting = world();
+  waiting.required = [{ name: "ci", state: "pending" }];
+  await waiting.call({ whenChecksPass: true });
+  waiting.required = [{ name: "ci", state: "passed" }];
+  waiting.blocked = "main merges through a merge queue";
+  await waiting.tick();
+  assert.match(waiting.posts[0].text, /not merged.*merge queue/);
+  assert.equal(w.merged.length + waiting.merged.length, 0);
+});
+
+test("a yes for merging into one branch never merges into another, and the next card names the new one", async () => {
+  const w = world({ level: "ask" });
+  w.pr.baseRef = "feature-1";
+  await w.call();
+  w.pr.baseRef = "main";
+  await w.answer("Merge");
+  await w.tick();
+  assert.equal(w.merged.length, 0);
+  assert.equal(w.posts.length, 1);
+  assert.match(w.posts[0].text, /not merged.*target branch changed from feature-1 to main/);
+  await w.call();
+  assert.match(w.cards.at(-1).question, /into main/);
+  assert.equal(w.merged.length, 0);
+});
+
+test("a changed target branch ends a wait, on Auto and on Tell me", async () => {
+  for (const level of ["auto", "tell"]) {
+    const w = world({ level });
+    w.pr.baseRef = "feature-1";
+    w.required = [{ name: "ci", state: "pending" }];
+    await w.call({ whenChecksPass: true });
+    w.pr.baseRef = "main";
+    w.required = [{ name: "ci", state: "passed" }];
+    await w.tick();
+    assert.equal(w.merged.length, 0, level);
+    assert.match(w.posts[0].text, /target branch changed from feature-1 to main/);
+  }
+});
+
+test("asked again after the target branch changed: refused, the card is taken down and the other chat is told", async () => {
+  for (const level of ["ask", "auto"]) {
+    const w = world({ level });
+    w.pr.baseRef = "feature-1";
+    w.required = [{ name: "ci", state: "pending" }];
+    await w.call({ whenChecksPass: true });
+    w.pr.baseRef = "main";
+    w.required = [{ name: "ci", state: "passed" }];
+    const r = await w.call({ sessionID: "ses_second" });
+    assert.equal(r.ok, false, level);
+    assert.match(r.message, /target branch changed from feature-1 to main/);
+    assert.deepEqual(w.withdrawn, level === "ask" ? ["sq_1"] : []);
+    assert.deepEqual(w.posts.map((p) => p.sessionID), ["ses_lead"]);
+    assert.match(w.posts[0].text, /target branch changed/);
+    assert.equal(w.merged.length, 0);
+  }
+});
+
+/** A world with the real question store, so a card's life is the real one. */
+async function withQuestions(t, run) {
+  const root = await mkdtemp(join(tmpdir(), "merge-cards-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const w = world({ level: "ask" });
+  w.gone = new Set();
+  const tq = createTaskQuestions({ root, now: () => w.time, publish() {}, delegate: { loadRecords: async () => [], loadRecordsStrict: async () => [] }, oc: {}, sessions: { exists: async (s) => !w.gone.has(s) }, log: { warn() {}, info() {} } });
+  w.deps.questions = { raise: (card) => tq.raise(card), withdraw: (id, why) => tq.withdraw(id, why) };
+  w.engine = createAgentMerger(w.deps);
+  tq.onBoxAnswer("merge", (q, reply) => w.engine.answered(q, reply));
+  await run(w, tq);
+}
+
+test("a chat deleted with its card open: another chat gets a new card and its yes merges", async (t) => {
+  await withQuestions(t, async (w, tq) => {
+    await w.call();
+    w.gone.add("ses_lead");
+    w.time += 60_000;
+    await tq.sweep();
+    assert.equal((await tq.listOpen()).length, 0);
+    const r = await w.call({ sessionID: "ses_second" });
+    assert.equal(r.status, "asking");
+    assert.doesNotMatch(r.message, /already asked/);
+    const open = await tq.listOpen();
+    assert.deepEqual(open.map((q) => q.parentSessionID), ["ses_second"]);
+    await tq.answer(open[0].id, [["Merge"]]);
+    await tq.idle();
+    await w.flush();
+    assert.equal(w.merged.length, 1);
+    assert.ok(w.posts.some((p) => p.sessionID === "ses_second" && /Merged/.test(p.text)));
+  });
+});
+
+test("a card that was never stored is put up at the next call; one that was is not put up twice", async (t) => {
+  await withQuestions(t, async (w, tq) => {
+    // the box stops between keeping the request and storing its card: no card, no card id
+    await w.call();
+    await tq.withdraw((await tq.listOpen())[0].id, "test");
+    delete w.saved.merges[0].questionId;
+    assert.doesNotMatch((await w.call()).message, /already asked/);
+    assert.equal((await tq.listOpen()).length, 1);
+    // ... and between storing the card and keeping its id
+    delete w.saved.merges[0].questionId;
+    await w.call({ sessionID: "ses_second" });
+    const open = await tq.listOpen();
+    assert.equal(open.length, 1);
+    assert.match((await w.call()).message, /already asked/);
+    await tq.answer(open[0].id, [["Merge"]]);
+    await tq.idle();
+    await w.flush();
+    assert.equal(w.merged.length, 1);
+  });
+});
+
+test("a merge that only becomes ready after its 6 hours is not carried out, and the chat is told once", async () => {
+  for (const level of ["auto", "tell", "ask"]) {
+    const w = world({ level });
+    w.required = [{ name: "ci", state: "pending" }];
+    await w.call({ whenChecksPass: true });
+    if (level === "ask") await w.answer("Merge");
+    w.required = [{ name: "ci", state: "passed" }];
+    w.time += SIX_HOURS + 1;
+    await createAgentMerger(w.deps).tick();
+    await w.tick();
+    assert.equal(w.merged.length, 0, level);
+    assert.equal(w.posts.length, 1);
+    assert.match(w.posts[0].text, /not merged.*6 hours/);
+  }
+});
+
+test("asked again after the 6 hours: the old yes is not used, the other chat is told it ended, and the user is asked anew", async () => {
+  const w = world({ level: "ask" });
+  w.pr.mergeable = null;
+  await w.call({ whenChecksPass: true });
+  await w.answer("Merge");
+  w.pr.mergeable = true;
+  w.time += SIX_HOURS + 1;
+  const r = await w.call({ sessionID: "ses_second" });
+  assert.equal(r.status, "asking");
+  assert.equal(w.cards.length, 2);
+  assert.equal(w.merged.length, 0);
+  assert.deepEqual(w.posts.map((p) => p.sessionID), ["ses_lead"]);
+  assert.match(w.posts[0].text, /not merged.*6 hours/);
 });

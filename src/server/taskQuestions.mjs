@@ -27,6 +27,7 @@
 import fsPromises from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
@@ -568,7 +569,8 @@ export function createTaskQuestions({
 
   /**
    * A card the box itself puts up in a chat (the merge card, agentMerge.mjs): an ordinary open question of that chat, but the user's
-   * answer goes to the `onBoxAnswer` handler of `box.kind` (with `box`), and Manta never settles it.
+   * answer goes to the `onBoxAnswer` handler of `box.kind` (with `box`), and Manta never settles it. A card with the same `box` that is
+   * still open is that card: its id comes back and no second one is put up.
    * @returns {Promise<{ok: true, id: string} | {ok: false, error: string}>}
    */
   async function raise({ sessionID, project = null, question, options = [], box }) {
@@ -586,14 +588,18 @@ export function createTaskQuestions({
       pendingReply: false,
       box,
     };
+    let id;
     try {
-      await mutate((list) => {
+      id = await mutate((list) => {
+        const open = list.find((q) => q.state === "open" && isDeepStrictEqual(q.box, box));
+        if (open) return { write: false, result: open.id };
         list.push(rec);
-        return { write: true, result: null };
+        return { write: true, result: rec.id };
       });
     } catch (e) {
       return { ok: false, error: errorText(e) };
     }
+    if (id !== rec.id) return { ok: true, id };
     context?.raiseQuestion(wire(rec));
     hint(rec);
     return { ok: true, id: rec.id };
