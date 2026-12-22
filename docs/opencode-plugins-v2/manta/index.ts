@@ -11,6 +11,7 @@ import { installBriefing } from "./lib/briefing.ts";
 import { recordPluginLoad } from "./lib/loadProbe.ts";
 import { createDefaultLead } from "./lib/lead.ts";
 import { createDefaultMergeGuard } from "./lib/mergeGuard.ts";
+import { createDefaultRetiredGuard } from "./lib/retiredGuard.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { registerShellEnvStrip } from "./lib/shellEnv.ts";
 import { createShellWait } from "./lib/shellWait.ts";
@@ -118,8 +119,11 @@ export default Plugin.define({
       if (typeof ctx?.session?.hook === "function") {
         const lead = createDefaultLead();
         const codeMode = createDefaultCodeMode(codeModeTrial);
+        const retiredGuard = createDefaultRetiredGuard();
         let briefing: { onContext(event: any): Promise<void> } | null = null;
         await ctx.session.hook("context", async (event: any) => {
+          // First, and not caught: a handed-off chat woken by a late result ends here, before anything is asked or added (lib/retiredGuard.ts).
+          await retiredGuard.onContext(event);
           const [, answered] = await Promise.all([lead.onContext(event).catch(() => {}), toolScope.onContext(event).catch(() => false)]);
           codeMode.onContext(event, { answered: answered === true }); // after the scoping: it needs to know whether the box answered
           await briefing?.onContext(event).catch(() => {});
