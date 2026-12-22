@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createWorld, readyRecord, settle } from "./testWorld.mjs";
+import { createWorld, readyRecord, settle, standardWorld as standard } from "./testWorld.mjs";
 
 const OLD = "ses_old";
 const NEW = "ses_new";
@@ -353,23 +353,20 @@ const gate = () => {
   const p = new Promise((r) => (open = r));
   return { p, open };
 };
-/** ses_p with a window; an engine whose start parks inside the fence (after the successor is created, before the commit). */
-function fencedWorld() {
+/** ses_p with a window; an engine whose start parks at `step`, inside the fence (by default after the successor is created, before the commit). */
+function fencedWorld(step = "create") {
   const w = createWorld({ mode: "off" });
   w.addSession("ses_p");
   w.addWindow("proj", 3, "work", "ses_p");
   const release = gate();
   const reached = gate();
-  w.engine = w.build({ hooks: { step: async (n) => { if (n === "create") { reached.open(); await release.p; } } } });
+  w.engine = w.build({ hooks: { step: async (n) => { if (n === step) { reached.open(); await release.p; } } } });
   w.emit = (e) => w.engine.observeRaw(e);
   return { w, release: release.open, reached: reached.p };
 }
 
 test("a result that lands on the predecessor during the fence — and whose job settles before the commit — reaches the successor exactly once, after the commit", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, started } = await fencedHandoff();
   assert.ok(w.engine._state.fences.ses_p, "the fence is up");
 
   w.engine.observeRaw(enqueued("ses_p"));
@@ -398,15 +395,17 @@ test("a result that lands on the predecessor during the fence — and whose job 
   assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
 });
 
-/** A handoff held in its fence that will roll back: the successor refuses the first message. */
-async function rollingBackHandoff() {
-  const { w, release, reached } = fencedWorld();
+/** A handoff held in its fence. */
+async function fencedHandoff(prepare = () => {}, step = "create") {
+  const { w, release, reached } = fencedWorld(step);
   const r = await readyRecord(w);
-  w.failures.send.push({ status: 400 });
+  prepare(w);
   const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
   await reached;
   return { w, release, r, started };
 }
+/** A handoff held in its fence that will roll back: the successor refuses the first message. */
+const rollingBackHandoff = () => fencedHandoff((w) => w.failures.send.push({ status: 400 }));
 
 test("a rolled-back handoff drops what arrived during its fence: the predecessor stays live and already has it", async () => {
   const { w, release, r, started } = await rollingBackHandoff();
@@ -445,10 +444,7 @@ test("boot recovery: an arrival whose link now exists is relayed; one whose hand
 // ---- the backstop during a fence (a missed enqueue event) -------------------------------------------------
 
 test("the enqueue event was MISSED: the child settles during the fence, the backstop records the result, the commit relays it exactly once", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, started } = await fencedHandoff();
   // no observeRaw at all: opencode's stream missed the enqueue. The result sits in the predecessor's timeline.
   w.timelines.set("ses_p", [idle(), result()]);
   assert.equal(w.engine._state.arrivals.ses_p, undefined);
@@ -742,10 +738,7 @@ test("a shell command that finished before the handoff is not repeated in the su
 });
 
 test("a shell command that finishes during the handoff reaches the successor exactly once, after the commit", async () => {
-  const { w, release, reached } = fencedWorld();
-  const r = await readyRecord(w);
-  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
-  await reached;
+  const { w, release, started } = await fencedHandoff();
   w.engine.observeRaw(shellEnqueued("ses_p"));
   await settle();
   assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 0, "held for the commit");
@@ -772,4 +765,139 @@ test("after two handoffs in a row the shell result reaches the latest chat only"
   await settle();
   assert.equal(synthPosts(w, second.successorId).length, 1);
   assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
+});
+
+// ---- refusing the retired chat's own turn on a result (the plugin asks before the model request) ---------------
+
+const wake = (w, sessionId = OLD, messageId = INBOX) => w.engine.resultWake({ sessionId, messageId });
+
+test("resultWake: the request answering a result that woke a retired session is refused; every other request runs", async () => {
+  const w = world();
+  w.timelines.set(OLD, [idle(), result()]);
+  assert.equal(await wake(w), "refuse");
+  assert.equal(await wake(w, NEW), "run", "a live chat takes its own results");
+  // a turn somebody else is driving (a parent resuming an old subagent): the record before the message is not the end of a turn
+  w.timelines.set(OLD, [idle(), { id: "msg_u", type: "user", time: { created: 60 } }, result()]);
+  assert.equal(await wake(w), "run");
+  w.timelines.set(OLD, [idle(), result()]);
+  assert.equal(await wake(w, OLD, "msg_not_there"), "run");
+});
+
+test("resultWake: during a handoff's fence the answer is `wait`; once committed `refuse`", async () => {
+  const { w, release, started } = await fencedHandoff();
+  w.timelines.set("ses_p", [idle(), result()]);
+  assert.equal(await wake(w, "ses_p"), "wait");
+  release();
+  await started;
+  await settle();
+  assert.equal(await wake(w, "ses_p"), "refuse");
+});
+
+test("resultWake: a fence that rolls back answers `run`: the retired-to-be chat takes its result", async () => {
+  const { w, release, started } = await rollingBackHandoff();
+  w.timelines.set("ses_p", [idle(), result()]);
+  assert.equal(await wake(w, "ses_p"), "wait");
+  release();
+  await started;
+  await settle();
+  assert.equal(await wake(w, "ses_p"), "run");
+});
+
+// ---- shell results that arrived while the box wasn't listening -------------------------------------------------
+
+const HOUR = 3600_000;
+const lateShell = (id, created, extra = {}) => ({ id, type: "synthetic", time: { created }, text: `<shell id="sh_${id}" state="completed">\nok\n</shell>`, description: "sleep 1", metadata: { source: "shell", jobID: `sh_${id}`, state: "completed", ...extra } });
+
+/** OLD was handed off to NEW two hours ago; the record is what says when. */
+function handedOffEarlier() {
+  const w = world();
+  const at = w.clock - 2 * HOUR;
+  const disk = JSON.parse(w.disk.json);
+  disk.records = { hof_1: { id: "hof_1", state: "committed", how: "clear", fromSessionId: OLD, successorId: NEW, updatedAt: at, internal: { successorCreatedAt: at } } };
+  w.disk.json = JSON.stringify(disk);
+  w.engine = w.build();
+  return w;
+}
+
+test("relayMissedShellResults: a shell result that landed on a retired chat while nobody listened is relayed once", async () => {
+  const w = handedOffEarlier();
+  w.timelines.set(OLD, [idle(), lateShell("msg_missed", w.clock - 60_000)]);
+  await w.engine.relayMissedShellResults();
+  await w.engine.relayMissedShellResults();
+  const posts = synthPosts(w, NEW);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].args.metadata.relayedMessageId, "msg_missed");
+});
+
+test("relayMissedShellResults: results older than the gap it covers, the person's own `!` command and task results are left alone", async () => {
+  const w = handedOffEarlier();
+  w.timelines.set(OLD, [
+    lateShell("msg_before_handoff", w.clock - 3 * HOUR),
+    lateShell("msg_old", w.clock - 1.5 * HOUR),
+    { ...lateShell("msg_bang", w.clock - 60_000), metadata: { source: "shell" } },
+    { ...result("msg_task"), time: { created: w.clock - 60_000 } },
+  ]);
+  await w.engine.relayMissedShellResults();
+  assert.equal(synthPosts(w, NEW).length, 0);
+});
+
+test("handoffInFlight: from the writer starting until the commit or the failure", async () => {
+  const { w, release, started } = await rollingBackHandoff();
+  assert.equal(w.engine.handoffInFlight("ses_p"), true);
+  release();
+  await started;
+  assert.equal(w.engine.handoffInFlight("ses_p"), false);
+  const card = standard();
+  await readyRecord(card);
+  assert.equal(card.engine.handoffInFlight("ses_p"), false, "a card waiting for the user is not a handoff in flight");
+});
+
+// ---- the event stream drops while a handoff is starting -------------------------------------------------------
+
+for (const [when, step, scanBeforeCommit] of [
+  ["before the successor exists, and the stream is back before the commit", "create", true],
+  ["before the successor exists, and the stream is back after the commit", "create", false],
+  ["and the stream is back between the link and the end of the commit", "link", true],
+]) {
+  test(`a shell result nobody heard, ${when}: exactly one copy at the successor`, async () => {
+    const { w, release, started } = await fencedHandoff(undefined, step);
+    const fencedAt = Object.values(w.engine._state.records)[0].internal.fencedAt ?? w.clock;
+    w.timelines.set("ses_p", [idle(), lateShell("msg_before_fence", fencedAt - 100), lateShell("msg_missed", w.clock)]);
+    if (scanBeforeCommit) await w.engine.relayMissedShellResults(); // the reconnect
+    release();
+    const out = await started;
+    await settle();
+    if (!scanBeforeCommit) await w.engine.relayMissedShellResults(); // the only look: one reconnect, before or after
+    await w.engine.maintain();
+    const posts = synthPosts(w, out.successorId);
+    assert.deepEqual(posts.map((p) => p.args.metadata.relayedMessageId), ["msg_missed"]);
+    assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
+  });
+}
+
+test("a shell result nobody heard during a handoff that rolls back: nothing is relayed, and the old chat runs on it", async () => {
+  const { w, release, started } = await rollingBackHandoff();
+  w.timelines.set("ses_p", [idle(), lateShell("msg_missed", w.clock)]);
+  await w.engine.relayMissedShellResults();
+  assert.equal(await wake(w, "ses_p", "msg_missed"), "wait");
+  release();
+  await started;
+  await settle();
+  await w.engine.relayMissedShellResults();
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 0);
+  assert.deepEqual(w.engine._state.arrivals, {});
+  assert.equal(await wake(w, "ses_p", "msg_missed"), "run");
+});
+
+test("resultWake: a person's message that pastes a result's text is not refused", async () => {
+  const w = world();
+  w.timelines.set(OLD, [idle(), { id: INBOX, type: "user", time: { created: 100 }, text: result().text }]);
+  assert.equal(await wake(w), "run");
+});
+
+test("resultWake: a chat that is neither replaced nor being handed off is answered without reading anything", async () => {
+  const w = world();
+  w.beforeTimeline = () => new Promise(() => {});
+  assert.equal(await wake(w, NEW), "run");
+  assert.deepEqual(w.timelineReads, []);
 });
