@@ -328,20 +328,8 @@ test("part of a card already announced is settled: the rest is not announced aga
   assert.deepEqual(w.sent.map((p) => p.body), ["Send it?"]);
 });
 
-test("part of a card still waiting to be announced is settled: one notification, for what is left, opening its card", async () => {
-  const other = card("sq_0", ["Earlier one?"]);
-  const w = splitWorld();
-  await w.read(other);
-  await w.read(other, WHOLE_CARD); // (held: it follows a ping by seconds)
-  w.settling.add("question:sq_a");
-  await w.read(other);
-  w.settling.clear();
-  await w.read(other, REST_CARD);
-  await w.windowEnds();
-  assert.deepEqual(w.sent.map((p) => [p.body, p.target.key]), [["Earlier one?", "question:sq_0"], ["Which wording?", "question:sq_b"]]);
-});
-
-test("a card settled whole while still waiting to be announced pings nothing", async () => {
+// a second card, behind an earlier one that pinged seconds ago (so it is still held), taken off the list while its asker is told, then back as `left`
+async function settledWhileHeld(...left) {
   const other = card("sq_0", ["Earlier one?"]);
   const w = splitWorld();
   await w.read(other);
@@ -349,7 +337,17 @@ test("a card settled whole while still waiting to be announced pings nothing", a
   w.settling.add("question:sq_a");
   await w.read(other);
   w.settling.clear();
-  await w.read(other);
+  await w.read(other, ...left);
   await w.windowEnds();
-  assert.deepEqual(w.sent.map((p) => p.body), ["Earlier one?"]);
+  return w.sent;
+}
+
+test("part of a card still waiting to be announced is settled: one notification, for what is left, opening its card", async () => {
+  const sent = await settledWhileHeld(REST_CARD);
+  assert.deepEqual(sent.map((p) => [p.body, p.target.key]), [["Earlier one?", "question:sq_0"], ["Which wording?", "question:sq_b"]]);
+});
+
+test("a card settled whole while still waiting to be announced pings nothing", async () => {
+  const sent = await settledWhileHeld();
+  assert.deepEqual(sent.map((p) => p.body), ["Earlier one?"]);
 });
