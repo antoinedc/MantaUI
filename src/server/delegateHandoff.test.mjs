@@ -73,7 +73,7 @@ test("repointJobSessions: an adopted record's parent follows the successor, is p
   assert.equal(byId.d1.displayParentID, "ses_old", "the retired field is neither read nor rewritten");
   assert.deepEqual(published, ["d1"], "each changed record is published exactly once");
   assert.equal(await repointJobSessions({ fromSessionId: "ses_old", toSessionId: "ses_new" }, deps), 0, "second run changes nothing");
-  const listed = await listJobs({}, { load: s.load, readProgress: async () => null });
+  const listed = await listJobs({}, { load: s.load, readAllProgress: async () => ({}) });
   assert.ok(listed.every((j) => !("displayParentID" in j)), "a stored displayParentID never reaches the wire");
 });
 

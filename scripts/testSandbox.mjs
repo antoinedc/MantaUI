@@ -45,9 +45,45 @@
 // wants a specific sandbox (or a nested runner, like vitest.config.ts
 // injecting one home into its workers) keeps control.
 
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const SANDBOX_PREFIX = "manta-test-home-";
+/** How long a finished run's sandbox stays in the temp dir for inspection before the next run sweeps it. */
+export const SANDBOX_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Delete `manta-test-home-*` directories under `root` whose last change is older than `maxAgeMs`.
+ * Only real directories owned by this user are touched (a symlink or file with the prefix is skipped), and a
+ * sandbox a run is still writing to is recent, so it is kept. Returns the paths removed. A directory that
+ * cannot be removed is reported on stderr and skipped, so one bad entry doesn't stop the rest.
+ */
+export function sweepStaleSandboxes({ root = tmpdir(), maxAgeMs = SANDBOX_RETENTION_MS, now = Date.now() } = {}) {
+  let names;
+  try {
+    names = readdirSync(root);
+  } catch (e) {
+    if (e?.code === "ENOENT") return [];
+    throw e;
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  const removed = [];
+  for (const name of names) {
+    if (!name.startsWith(SANDBOX_PREFIX)) continue;
+    const path = join(root, name);
+    try {
+      const st = lstatSync(path);
+      if (!st.isDirectory() || (uid !== null && st.uid !== uid) || now - st.mtimeMs <= maxAgeMs) continue;
+      rmSync(path, { recursive: true, force: true });
+      removed.push(path);
+    } catch (e) {
+      if (e?.code === "ENOENT") continue; // a concurrent run's sweep got there first
+      process.stderr.write(`testSandbox: could not remove old sandbox ${path}: ${e?.message ?? e}\n`);
+    }
+  }
+  return removed;
+}
 
 const HOME_VAR = "MANTA_STATE_HOME";
 const OWNER_VAR = "MANTA_STATE_HOME_OWNER";
@@ -71,9 +107,11 @@ export function sandboxClaudeConfigDir(home) {
  * Idempotent: returns the already-chosen directory on subsequent calls in the
  * same process, so the two runners and any nested import agree on one location.
  *
- * The directory tree is intentionally NOT cleaned up: it lives under the OS
+ * The directory tree is NOT deleted when the run ends: it lives under the OS
  * temp dir, holds only bytes a test wrote, and keeping it makes a failing
- * test's leftovers inspectable. The OS reclaims it.
+ * test's leftovers inspectable. Retention instead: the next run that creates a
+ * fresh root first sweeps sandboxes older than SANDBOX_RETENTION_MS
+ * (`sweepStaleSandboxes`), so /tmp holds about a day of runs, not all of them.
  */
 export function sandboxStateHome() {
   const existing = process.env[HOME_VAR];
@@ -98,7 +136,13 @@ export function sandboxStateHome() {
     return dir;
   }
 
-  const dir = mkdtempSync(join(tmpdir(), "manta-test-home-"));
+  try {
+    sweepStaleSandboxes();
+  } catch (e) {
+    // Retention is housekeeping: a failed sweep must not stop the run, but it is said.
+    process.stderr.write(`testSandbox: could not sweep old sandboxes: ${e?.message ?? e}\n`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), SANDBOX_PREFIX));
   process.env[HOME_VAR] = dir;
   process.env[OWNER_VAR] = String(process.pid);
   process.env[CLAUDE_DIR_VAR] = sandboxClaudeConfigDir(dir);
