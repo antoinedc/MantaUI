@@ -114,8 +114,11 @@ function deps() {
 }
 
 const jobOf = async (id) => (await delegate.loadJobs(jobsFile)).find((j) => j.id === id);
-/** One settle pass, as the 30 s poller runs it. */
-const pass = () => delegate.reconcileV2Jobs(deps());
+/** The box's two timers: the settle pass, and the sweep's retry of a result not yet delivered. */
+const pass = async () => {
+  await delegate.retryPendingDeliveries(deps());
+  await delegate.reconcileV2Jobs(deps());
+};
 async function until(label, pred, { ms = 90_000, settle = true } = {}) {
   const t0 = Date.now();
   while (Date.now() - t0 < ms) {
@@ -123,7 +126,8 @@ async function until(label, pred, { ms = 90_000, settle = true } = {}) {
     if (await pred()) return true;
     await sleep(500);
   }
-  check(`(timeout) ${label}`, false);
+  const rows = (await delegate.loadJobs(jobsFile)).filter((j) => j.cleanedUp !== true).map((j) => [j.name, j.status, j.cleanedUp, j.cleanupReason, j.completionDelivery]);
+  check(`(timeout) ${label}`, false, JSON.stringify(rows));
   return false;
 }
 const shellsOf = async (job) => (await oc.listRunningShells({ directory: job.worktree })).filter((s) => s.sessionID === job.childSessionID && s.status === "running");

@@ -6380,11 +6380,11 @@ test("B2 a launch that never started is cleaned up once its session is proven ab
 test("B2 a follow-up sent while the folder is being removed waits, then gets the folder back", async () => {
   const { w, id } = await keptDirty();
   w.fail.dirty = false;
-  const exists = new Set([WT, REPO]);
+  const exists = new Set([WT, `${WT}/.git`, REPO]);
   w.deps.pathExists = (p) => exists.has(p);
   const git = w.deps.gitRun;
   w.deps.gitRun = async (args) => {
-    if (args.includes("add")) exists.add(WT);
+    if (args.includes("add")) exists.add(WT).add(`${WT}/.git`);
     return git(args);
   };
   let release;
@@ -6462,4 +6462,14 @@ test("B2 a folder a process still sits in is not asked of OpenCode again (asking
   at(w, 12);
   await reconcileV2Jobs(w.deps);
   assert.equal(w.job(id).cleanedUp, true);
+});
+
+test("B2 a leftover folder that is no checkout any more keeps its record as it is: nothing is asked or rewritten", async () => {
+  const { w, id } = await keptDirty();
+  w.fail.dirty = false;
+  w.deps.pathExists = (p) => !p.endsWith(".git");
+  w.shellReads.length = 0;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([w.shellReads, w.calls.rmWorktree, w.job(id).cleanupReason], [[], [], "dirty"]);
 });

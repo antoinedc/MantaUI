@@ -35,7 +35,7 @@ import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, resolve as resolvePath } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
@@ -2437,7 +2437,7 @@ async function gitWouldRefuse(job, deps) {
   const git = (args) => deps.gitRun(["-C", job.worktree, ...args]);
   try {
     if (!(await headIsReferenced(git))) return "unreferenced-commits";
-    const { stdout } = await git(["status", "--porcelain", "--untracked-files=normal"]);
+    const { stdout } = await deps.gitRun(["--no-optional-locks", "-C", job.worktree, "status", "--porcelain", "--untracked-files=normal"]); // (never takes the index lock an agent may want)
     return String(stdout ?? "").trim() ? "dirty" : null;
   } catch (e) {
     console.warn(`[delegate] couldn't ask git about the worktree of ${job.id}; keeping it:`, e?.message ?? e);
@@ -4733,6 +4733,8 @@ async function reclaimEndedTasks(deps) {
           if (!live || !awaitsCleanup(live)) return;
           if (live.worktree) {
             if (!(await pathExistsVia(deps, live.worktree))) return await forgetRemovedFolder(live, deps);
+            // a folder that is no checkout any more (no `.git`) can't be removed by git: the hourly sweep says so once an hour, nothing to repeat here
+            if (!(await pathExistsVia(deps, join(live.worktree, ".git")))) return;
             // a process in the folder, then git: a folder that can't go yet is never asked of OpenCode, which would load it again (and count as
             // using it, so it would not be unloaded and the processes it started would never leave)
             if (live.cleanupReason === "in-use" && typeof deps.heldPaths === "function" && (await folderHeld(live.worktree, deps))) {
