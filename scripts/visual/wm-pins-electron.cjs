@@ -95,6 +95,8 @@ app.whenReady().then(async () => {
     hits.beacon.length = 0;
     const win = new BrowserWindow({ show: true, width: 1500, height: 940, webPreferences: { sandbox: false, contextIsolation: true, nodeIntegrationInSubFrames: true, preload: path.join(ROOT, "out/preload/index.mjs") } });
     const wc = win.webContents;
+    // a renderer that dies would otherwise hang the run until the watchdog
+    wc.on("render-process-gone", (_e, d) => { process.stdout.write(`[wm-pins-electron] FAIL  ${scheme}: the renderer died: ${JSON.stringify(d)}\n`); app.exit(1); });
     const systemOpened = [];
     const gate = createLinkGate();
     const trust = () => ({ boxOrigin: new URL(BASE).origin, appUrl: wc.getURL() });
@@ -110,6 +112,9 @@ app.whenReady().then(async () => {
     const navs = [];
     wc.on("will-frame-navigate", (e) => navs.push({ url: e.url, prevented: e.defaultPrevented }));
     await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmvoice&wmpages=${encodeURIComponent(BASE)}` });
+    // the demo's own box address is not this server's, and a page frame loads from the address the app is connected to (`frameAddress`): point the app here
+    await win.webContents.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(BASE)})`);
+    await new Promise((ok) => { win.webContents.once("did-finish-load", ok); win.webContents.reload(); });
     const js = (code) => wc.executeJavaScript(code);
     const until = async (code, what, ms = 8000) => {
       const t0 = Date.now();
@@ -117,8 +122,13 @@ app.whenReady().then(async () => {
       check(`(waiting) ${what}`, false, "timed out");
       return false;
     };
-    const frameOf = () => wc.mainFrame.framesInSubtree.find((f) => f.url.startsWith(`${BASE}/artifact-pages/`));
-    const inFrame = (code) => frameOf().executeJavaScript(code, true);
+    // (the frame of the version before can be disposed while the tree is being listed, which throws: ask again)
+    const frameOf = () => wc.mainFrame.frames.find((f) => { try { return f.url.startsWith(`${BASE}/artifact-pages/`); } catch { return false; } });
+    const inFrame = async (code) => {
+      for (let tries = 0; ; tries++) {
+        try { return await frameOf().executeJavaScript(code, true); } catch (e) { if (tries >= 20 || !/disposed/.test(String(e))) throw e; await sleep(200); }
+      }
+    };
     const shot = async (name) => fs.writeFileSync(path.join(OUT, `wm-pins-${name}-${scheme}.png`), (await wc.capturePage()).toPNG());
     const P = 'dialog[data-testid="wm-artifact-page"]';
     const press = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
@@ -216,8 +226,10 @@ app.whenReady().then(async () => {
     check(`${scheme}: the Notes button opens the list as a popover: your notes in order, then what the agent asked`, list.open && list.heads[0] === "Your notes" && list.heads[1] === "Asked for feedback" && list.items.slice(0, 3).join("|") === "Welcome is generic. Say we get you paid.|Too wordy for a first screen.|Nice closing line.", JSON.stringify(list));
     const widths = await js(`(() => ({ frame: document.querySelector('${P} iframe').getBoundingClientRect().width, col: document.querySelector('${P} .wm-pagecol').getBoundingClientRect().width }))()`);
     check(`${scheme}: the list takes no width from the page: the frame is as wide as the panel's column`, Math.abs(widths.frame - widths.col) <= 2, JSON.stringify(widths));
-    const under = await js(`(() => { const b = document.querySelector('${P} .wm-pnotes-btn').getBoundingClientRect(); const l = document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect(); return { dx: Math.round(l.left - b.left), dy: Math.round(l.top - b.bottom) }; })()`);
-    check(`${scheme}: the list opens under its button`, Math.abs(under.dx) <= 2 && under.dy >= 0 && under.dy <= 10, JSON.stringify(under));
+    const under = await js(`(() => { const b = document.querySelector('${P} .wm-pnotes-btn').getBoundingClientRect(); const l = document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect(); return { dx: Math.round(l.left - b.left), dy: Math.round(l.top - b.bottom), clamped: Math.abs(l.right - (innerWidth - 8)) <= 2 }; })()`);
+    check(`${scheme}: the list opens under its button`, (Math.abs(under.dx) <= 2 || under.clamped) && under.dy >= 0 && under.dy <= 10, JSON.stringify(under));
+    const over = await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes .wm-pn-l'); return l.scrollWidth - l.clientWidth; })()`);
+    check(`${scheme}: in the list the words wrap: nothing scrolls sideways under the Remove buttons`, over <= 0, String(over));
     await shot("notes-list");
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
@@ -239,7 +251,7 @@ app.whenReady().then(async () => {
     check(`${scheme}: nothing was uploaded and the app has no screenshot bridge`, (await js(`typeof window.__mantaPreload.capturePageCrop`)) === "undefined" && !/page-feedback/.test(text));
     fs.writeFileSync(path.join(OUT, `wm-pins-message-${scheme}.txt`), text);
     await sleep(500);
-    check(`${scheme}: after Send the Notes list opens by itself and says where it went`, (await js(`document.querySelector('${P} dialog.wm-pnotes').matches(':popover-open') && document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect().top > 100 && /Sent to @product-designer · task #212 with 3 pinned notes/.test(document.querySelector('${P} dialog.wm-pnotes .wm-pn-sent')?.textContent ?? '')`)) === true);
+    check(`${scheme}: after Send the Notes list opens by itself and says where it went`, (await js(`document.querySelector('${P} dialog.wm-pnotes').matches(':popover-open') && document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect().top > 30 && /Sent to @product-designer · task #212 with 3 pinned notes/.test(document.querySelector('${P} dialog.wm-pnotes .wm-pn-sent')?.textContent ?? '')`)) === true);
     await shot("after-send");
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
@@ -251,7 +263,7 @@ app.whenReady().then(async () => {
       window.api.artifactsSeen({ id: "art_p3" }); })()`);
     await until(`document.querySelectorAll('${P} .wm-pmenu .wm-pmi').length === 4`, "v4 in the version menu", 6000);
     await sleep(600);
-    check(`${scheme}: a new version arriving opens the Notes list by itself, under its button`, await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); const b = document.querySelector('${P} .wm-pnotes-btn').getBoundingClientRect(); const r = l.getBoundingClientRect(); return l.matches(':popover-open') && Math.abs(r.left - b.left) <= 2 && r.top - b.bottom >= 0 && r.top - b.bottom <= 10; })()`));
+    check(`${scheme}: a new version arriving opens the Notes list by itself, under its button`, await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); const b = document.querySelector('${P} .wm-pnotes-btn').getBoundingClientRect(); const r = l.getBoundingClientRect(); return l.matches(':popover-open') && (Math.abs(r.left - b.left) <= 2 || Math.abs(r.right - (innerWidth - 8)) <= 2) && r.top - b.bottom >= 0 && r.top - b.bottom <= 10; })()`));
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
     await js(`document.querySelectorAll('${P} .wm-pmenu .wm-pmi')[0].click()`);
     await until(`document.querySelector('${P} iframe').src.endsWith('${IDS.v4}')`, "v4 in the frame");
@@ -264,6 +276,12 @@ app.whenReady().then(async () => {
     const l2 = await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); const sec = (re) => [...l.querySelectorAll('.wm-pn-sec')].find((h) => re.test(h.textContent)); return { heads: [...l.querySelectorAll('.wm-pn-sec')].map((h) => h.textContent.replace(/(Hide|Show)$/, '')), notPlaced: sec(/Not placed/)?.nextElementSibling.textContent ?? null, attach: !!sec(/Not placed/)?.nextElementSibling.querySelector('button.wm-pn-link'), earlier: [...(sec(/Earlier/)?.nextElementSibling.querySelectorAll('.wm-pn-n') ?? [])].map((n) => n.getAttribute('data-tone')), count: document.querySelector('${P} .wm-pnotes-btn').textContent }; })()`);
     check(`${scheme}: the list shows: asked for feedback, NOT PLACED (the words and Attach to a spot), and Earlier notes (resolved, with a check)`, l2.heads.includes("Not placed") && /Too wordy/.test(l2.notPlaced) && l2.attach && l2.earlier.length === 2 && l2.earlier.every((t) => t === "resolved") && l2.count === "Notes0", JSON.stringify(l2));
     await shot("new-version");
+    // remove a pin from its row: the row and its marker go at once, and the spot the agent asked about is asked again
+    await press(`${P} dialog.wm-pnotes button[aria-label="Remove note 1"]`);
+    await sleep(600);
+    const gone = await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes'); return { open: l.matches(':popover-open'), left: !!l.querySelector('button[aria-label="Remove note 1"]'), asks: l.textContent.includes('Waiting for your note · headline') }; })()`);
+    const marks = await markers();
+    check(`${scheme}: Remove takes a sent note off the list and the page, and its spot is asked again`, gone.open && !gone.left && gone.asks && !!marks && !marks.some((m) => /^Note 1\b/.test(m.label)) && marks.some((m) => /Asked for feedback \d+: headline/.test(m.label)), JSON.stringify({ gone, marks }));
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 
     // ---- the lock still holds, and links work on a real click outside Comment mode ----

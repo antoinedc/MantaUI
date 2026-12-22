@@ -18,15 +18,17 @@ export type PageNote = {
   /** Set once sent: the version it was sent about (the latest at the time). */
   sent: { version: number } | null;
 };
-type Entry = { notes: PageNote[]; sentLine: { text: string; version: number } | null };
+/** `offered`: the numbers that have gone into a send (whether or not it got through). `retired`: numbers of removed notes that the agent has, or may have: never given to another note. */
+type Entry = { notes: PageNote[]; sentLine: { text: string; version: number } | null; offered: Set<number>; retired: readonly number[] };
 
 const NONE: readonly PageNote[] = Object.freeze([]);
+const NO_NUMBERS: readonly number[] = Object.freeze([]);
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 const entry = (lineage: string): Entry => {
   let e = entries.get(lineage);
-  if (!e) entries.set(lineage, (e = { notes: [], sentLine: null }));
+  if (!e) entries.set(lineage, (e = { notes: [], sentLine: null, offered: new Set(), retired: NO_NUMBERS }));
   return e;
 };
 
@@ -50,6 +52,25 @@ export function patchNote(lineage: string, n: number, patch: Partial<Omit<PageNo
   const e = entries.get(lineage);
   if (!e || !e.notes.some((x) => x.n === n)) return;
   e.notes = e.notes.map((x) => (x.n === n ? { ...x, ...patch } : x));
+  emit();
+}
+
+/** The page's retired numbers (a store snapshot, like the notes). */
+export const getRetiredNumbers = (lineage: string): readonly number[] => entries.get(lineage)?.retired ?? NO_NUMBERS;
+
+/** These notes are going into a send. */
+export function markOffered(lineage: string, bundled: readonly PageNote[]): void {
+  const e = entries.get(lineage);
+  if (e) for (const n of bundled) e.offered.add(n.n);
+}
+
+/** Take a note off this view. The agent keeps what it was sent, so a number that went (or was going) out is retired. */
+export function removeNote(lineage: string, n: number): void {
+  const e = entries.get(lineage);
+  const note = e?.notes.find((x) => x.n === n);
+  if (!e || !note) return;
+  e.notes = e.notes.filter((x) => x !== note);
+  if (note.sent || e.offered.has(n)) e.retired = [...e.retired, n];
   emit();
 }
 

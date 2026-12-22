@@ -44,7 +44,8 @@ export type ExplorerSession = {
   history: { entries: FileTarget[]; index: number };
 };
 
-type AppState = { sidebarHidden: boolean; mdView: MdView };
+/** `sidebarHidden` is the person's saved choice; `sidebarAway` is a temporary hide (a page open over the whole main area), never saved. */
+type AppState = { sidebarHidden: boolean; sidebarAway: boolean; mdView: MdView };
 
 const HISTORY_LIMIT = 100;
 
@@ -104,6 +105,7 @@ function loadApp(): AppState {
   if (app) return app;
   app = {
     sidebarHidden: readStorage(SIDEBAR_HIDDEN_KEY) === "1",
+    sidebarAway: false,
     mdView: readStorage(MD_VIEW_KEY) === "source" ? "source" : "rendered",
   };
   return app;
@@ -201,8 +203,9 @@ export function useExplorerExpanded(sessionId: string | null): boolean {
   });
 }
 
+/** Whether the sidebar is hidden on screen: by the person's choice, or for the moment (`holdSidebarAway`). */
 export function useSidebarHidden(): boolean {
-  return useSyncExternalStore(subscribe, () => loadApp().sidebarHidden);
+  return useSyncExternalStore(subscribe, sidebarHiddenNow);
 }
 
 export function useMdView(): MdView {
@@ -258,14 +261,31 @@ export function toggleExplorer(sessionId: string): void {
 
 // --- sidebar / markdown preference -------------------------------------------------
 
+const sidebarHiddenNow = (): boolean => loadApp().sidebarHidden || loadApp().sidebarAway;
+
+/** The person's choice: saved, and it ends any temporary hide. */
 export function setSidebarHidden(hidden: boolean): void {
-  if (loadApp().sidebarHidden === hidden) return;
-  writeStorage(SIDEBAR_HIDDEN_KEY, hidden ? "1" : "0");
-  patchApp({ sidebarHidden: hidden });
+  const cur = loadApp();
+  if (cur.sidebarHidden === hidden && !cur.sidebarAway) return;
+  if (cur.sidebarHidden !== hidden) writeStorage(SIDEBAR_HIDDEN_KEY, hidden ? "1" : "0");
+  patchApp({ sidebarHidden: hidden, sidebarAway: false });
 }
 
 export function toggleSidebarHidden(): void {
-  setSidebarHidden(!loadApp().sidebarHidden);
+  setSidebarHidden(!sidebarHiddenNow());
+}
+
+let sidebarHolds = 0;
+
+/**
+ * Hide the sidebar for as long as something needs the room, without touching the person's saved choice. Returns the release. A choice the person makes meanwhile wins: it ends the hide, and the release changes
+ * nothing more.
+ */
+export function holdSidebarAway(): () => void {
+  if (sidebarHolds++ === 0) patchApp({ sidebarAway: true });
+  return () => {
+    if (--sidebarHolds === 0 && loadApp().sidebarAway) patchApp({ sidebarAway: false });
+  };
 }
 
 export function setMdView(v: MdView): void {
@@ -431,6 +451,7 @@ export function resetExplorerStore(): void {
   persistTimers.clear();
   sessions.clear();
   explorerWidths.clear();
+  sidebarHolds = 0;
   app = null;
   emit();
 }
