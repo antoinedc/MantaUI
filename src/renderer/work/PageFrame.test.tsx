@@ -12,6 +12,8 @@ import { useStore } from "../store";
 import { createRef } from "react";
 import type { FrameMessage } from "./pagePins";
 import { PageFrame, type PageFrameHandle } from "./PageFrame";
+import { frameAddress } from "./pageView";
+import { shouldAllowFrameNavigation } from "../../main/windowSecurity";
 
 const SRC = `https://box.example/artifact-pages/${"ab".repeat(32)}`;
 
@@ -59,6 +61,26 @@ describe("PageFrame", () => {
     expect(frame().hasAttribute("srcdoc")).toBe(false);
     expect(frame().getAttribute("sandbox")).not.toMatch(/same-origin|popups|top-navigation|forms|modals|downloads/);
     expect(frame().getAttribute("title")).toBe("Onboarding");
+  });
+
+  it("loads the page from the address the app is connected to, whichever of the box's addresses was written; the desktop's frame guard lets it through", async () => {
+    const connected = "https://paired.example";
+    useStore.setState({ serverUrl: `${connected}/` });
+    await mountFrame();
+    const loaded = frame().getAttribute("src")!;
+    expect(loaded).toBe(SRC.replace("https://box.example", connected));
+    const appUrl = "http://localhost:5173/";
+    const trust = { boxOrigin: connected, appUrl };
+    const asked = (url: string) => shouldAllowFrameNavigation({ url, isMainFrame: false, frame: { url: "", parent: { url: appUrl, parent: null } } }, trust);
+    expect(asked(loaded)).toBe(true);
+    expect(asked(SRC)).toBe(false);
+  });
+
+  it("only a box page's address is moved; with no known connection it stays as written", () => {
+    const widget = `https://box.example/widgets/${"cd".repeat(32)}`;
+    expect(frameAddress(widget, "http://100.64.0.1:8787")).toBe(`http://100.64.0.1:8787/widgets/${"cd".repeat(32)}`);
+    expect(frameAddress("https://elsewhere.example/a", "https://paired.example")).toBe("https://elsewhere.example/a");
+    expect(frameAddress(SRC, "")).toBe(SRC);
   });
 
   it("the source of the frame never says srcdoc or allow-same-origin (a rule of the page frame, pinned in the file itself)", () => {
