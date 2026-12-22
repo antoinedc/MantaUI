@@ -157,6 +157,13 @@ const PAGES = {
   // (conversations stay mounted behind the one on screen: `tagConversation` marks the visible header and transcript)
   chat: { bar: "[data-chrome-bar]", scroll: "[data-chrome-scroll]", heading: null },
 };
+/**
+ * Takes what a scroller shows out of the picture (`shown` false) and puts it back. A page's scroller is hidden. A transcript lies partly under its bar, and the bar's text is antialiased greyscale
+ * with a drawn layer under it and subpixel without one, so hiding it would change the bar's own pixels: its content is made all but invisible instead (still drawn; up to 2 levels are left of it).
+ */
+const showContent = (ctx, sel, shown) => ctx.js(`(() => { const s = document.querySelector(${JSON.stringify(sel)}); if (s.classList.contains("manta-transcript")) [...s.children].forEach((e) => { e.style.opacity = "${shown ? "" : "0.004"}"; }); else s.style.visibility = "${shown ? "" : "hidden"}"; })()`);
+/** the largest difference showContent leaves behind */
+const HIDDEN_NOISE = 2;
 /** resolves when `cond` (a JS expression) is true; fails loudly, with a screenshot and what is on screen, after `ms` (a wait with no end would hang the whole run) */
 async function waitFor(ctx, cond, what, ms = 10000) {
   const ok = await ctx.js(`new Promise((ok) => { const end = Date.now() + ${ms}; const t = setInterval(() => { if (${cond}) { clearInterval(t); ok(true); } else if (Date.now() > end) { clearInterval(t); ok(false); } }, 50); })`);
@@ -214,13 +221,13 @@ async function pageFade(ctx, scheme, name, page, tag) {
   const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bar.height) + (page === "chat" ? -5 : 5) };
   const withPage = await ctx.shot(region);
   await ctx.save(`chrome-${page}-scrolled-${scheme}-${tag}`);
-  await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = "hidden"`);
+  await showContent(ctx, p.scroll, false);
   await sleep(150);
   const without = await ctx.shot(region);
   let behind = 0;
   for (let y = 0; y < withPage.h; y++) for (let x = 0; x < withPage.w; x++) behind = Math.max(behind, maxDiff(withPage.at(x, y), without.at(x, y)));
-  check(`${scheme} ${name}: scrolled, nothing of the page shows behind the breadcrumb and tabs${page === "chat" ? " (all of the bar but its bottom 5 px)" : ", nor in the 5 px past the bar"}`, behind <= 1, `largest pixel difference from the page hidden: ${behind}`);
-  await ctx.js(`document.querySelector(${JSON.stringify(p.scroll)}).style.visibility = ""`);
+  check(`${scheme} ${name}: scrolled, nothing of the page shows behind the breadcrumb and tabs${page === "chat" ? " (all of the bar but its bottom 5 px)" : ", nor in the 5 px past the bar"}`, behind <= (under ? HIDDEN_NOISE : 1), `largest pixel difference from the page hidden: ${behind}`);
+  await showContent(ctx, p.scroll, true);
   await sleep(250); // the page has to be painted again before it is sampled
 
   // one fade height below the bar the page is fully back: the same ink as under a mask that is opaque everywhere. (Not "no mask": a masked layer draws its text in greyscale and an unmasked one with subpixel fringes, so
@@ -236,12 +243,19 @@ async function pageFade(ctx, scheme, name, page, tag) {
   check(`${scheme} ${name}: 66 px below the bar the page is fully visible (the same pixels as under an opaque mask)`, gap.max <= 1, `largest 8x8 block luminance difference ${gap.max.toFixed(2)}, mean ${gap.mean.toFixed(3)}`);
   // and inside the band it is partly there (the dissolve is a fade, not a cut)
   const band = { x: Math.floor(bar.x), y: Math.floor(bar.bottom) + 20, width: Math.floor(bar.width) - 14, height: 30 };
-  const opaqueBand = await ctx.shot(band);
-  await ctx.js(`document.querySelector(${sc0}).style.removeProperty("mask")`);
-  await sleep(250);
-  const maskedBand = await ctx.shot(band);
   let faded = 0;
-  for (let y = 0; y < maskedBand.h; y++) for (let x = 0; x < maskedBand.w; x++) faded = Math.max(faded, maxDiff(maskedBand.at(x, y), opaqueBand.at(x, y)));
+  // (in a conversation a gap between two messages can lie in the band: a few positions, until there is something in it)
+  for (const step of [0, 12, 24, 36]) {
+    await ctx.scrollTo(p.scroll, target - step);
+    await ctx.js(`document.querySelector(${sc0}).style.setProperty("mask", "linear-gradient(#000, #000)")`);
+    await sleep(250);
+    const opaqueBand = await ctx.shot(band);
+    await ctx.js(`document.querySelector(${sc0}).style.removeProperty("mask")`);
+    await sleep(250);
+    const maskedBand = await ctx.shot(band);
+    for (let y = 0; y < maskedBand.h; y++) for (let x = 0; x < maskedBand.w; x++) faded = Math.max(faded, maxDiff(maskedBand.at(x, y), opaqueBand.at(x, y)));
+    if (faded > 3) break;
+  }
   check(`${scheme} ${name}: 20–50 px below the bar the page is on its way back (the fade is there)`, faded > 3, `largest pixel difference from an opaque mask: ${faded}`);
   await ctx.scrollTo(p.scroll, 0);
 }
@@ -569,16 +583,18 @@ async function pageProbe(ctx, scheme, name, spec) {
   if (max >= 40) {
     // scrolled: nothing of the page behind the bar (and, where the page has the fade, the 8 px past it)
     await ctx.scrollTo('[data-chrome-scroller="1"]', target);
-    const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bottomOf(bar) - bar.y) + (sc.wm ? 5 : 0) };
+    // (a conversation's transcript reaches UNDERLAP px up under the bar: all of the bar but the last 5 of those)
+    const transcript = /manta-transcript/.test(sc.cls);
+    const region = { x: Math.floor(bar.x), y: Math.floor(bar.y), width: Math.floor(bar.width) - 14, height: Math.ceil(bottomOf(bar) - bar.y) + (sc.wm ? 5 : transcript ? -5 : 0) };
     const withPage = await ctx.shot(region);
-    await ctx.js(`document.querySelector('[data-chrome-scroller="1"]').style.visibility = "hidden"`);
+    await showContent(ctx, '[data-chrome-scroller="1"]', false);
     await sleep(200);
     const without = await ctx.shot(region);
-    await ctx.js(`document.querySelector('[data-chrome-scroller="1"]').style.visibility = ""`);
+    await showContent(ctx, '[data-chrome-scroller="1"]', true);
     await sleep(200);
     let behind = 0;
     for (let y = 0; y < withPage.h; y++) for (let x = 0; x < withPage.w; x++) behind = Math.max(behind, maxDiff(withPage.at(x, y), without.at(x, y)));
-    check(`${tag}: scrolled ${target} px, nothing of the page shows behind the bar`, behind <= 1, `largest pixel difference from the page hidden: ${behind}`);
+    check(`${tag}: scrolled ${target} px, nothing of the page shows behind the bar`, behind <= (transcript ? HIDDEN_NOISE : 1), `largest pixel difference from the page hidden: ${behind}`);
     await ctx.save(`chrome-page-${name.replace(/\W+/g, "-")}-${scheme}`);
   } else {
     check(`${tag}: the page scrolls only ${max} px in the demo (too little to scroll under the bar)`, true, "");
@@ -1197,17 +1213,16 @@ async function underBar(ctx, scheme, tag, barSel) {
   for (const step of [0, 7, 14, 21, 28, 35]) {
     await ctx.scrollTo("[data-chrome-scroll]", start + step);
     const withEdge = await ctx.shot(edge), withBehind = await ctx.shot(behind);
-    // the messages are made all but invisible, not hidden: they are still drawn, so the bar's text is antialiased the same way in both shots (greyscale where a layer lies under it, subpixel where none does)
-    await ctx.js(`document.querySelectorAll('[data-chrome-scroll] > div').forEach((e) => { e.style.opacity = "0.004"; })`);
+    await showContent(ctx, "[data-chrome-scroll]", false);
     await sleep(150);
     const noEdge = await ctx.shot(edge), noBehind = await ctx.shot(behind);
-    await ctx.js(`document.querySelectorAll('[data-chrome-scroll] > div').forEach((e) => { e.style.opacity = ""; })`);
+    await showContent(ctx, "[data-chrome-scroll]", true);
     await sleep(200);
     seenAtEdge = Math.max(seenAtEdge, diff(withEdge, noEdge));
     seenBehind = Math.max(seenBehind, diff(withBehind, noBehind));
   }
   check(`${tag}: scrolled, the messages are visible right up to the bar's bottom edge (2 px above to 5 px below it)`, seenAtEdge > 3, `largest difference from the transcript hidden ${seenAtEdge}`);
-  check(`${tag}: scrolled, no message shows behind the bar's text and tabs`, seenBehind <= 2, `largest difference ${seenBehind}`);
+  check(`${tag}: scrolled, no message shows behind the bar's text and tabs`, seenBehind <= HIDDEN_NOISE, `largest difference ${seenBehind}`);
 
   // something between the bar and the transcript: nothing overlaps it
   for (const cls of ["manta-connect-offer", "manta-routines-runbar"]) {
