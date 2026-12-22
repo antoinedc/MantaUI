@@ -296,7 +296,7 @@ export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
 // MANTA_WORKTREE_ROOT: an absolute directory that holds every new worktree, so a box can keep them off a small system disk
 // whatever disk each checkout lives on. Unset or blank = beside the repo (the default). A relative value is refused: it would
 // resolve against whatever directory the server happens to run in.
-function worktreeRootFromEnv(env) {
+export function worktreeRootFromEnv(env) {
   const raw = env?.MANTA_WORKTREE_ROOT;
   if (typeof raw !== "string" || !raw.trim()) return undefined;
   const root = raw.trim();

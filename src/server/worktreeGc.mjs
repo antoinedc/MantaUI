@@ -19,7 +19,7 @@
 // that did not mount, so the record stays (`parent-missing`) and the next run looks again.
 //
 // WHAT IT NEVER REMOVES. A folder that is not a linked worktree of a git repository (git itself must list it, and it must not be the repo's own
-// checkout); one that is not a sibling of that repository named `<repo>-…` (the shape `deriveWorktree` makes); a symlink; `/`, the home folder,
+// checkout); one that is not named `<repo>-…` directly beside that repository or in MANTA_WORKTREE_ROOT (where `gitAddWorktree` makes them); a symlink; `/`, the home folder,
 // the system temp folder, or any folder that contains a project folder; one a running task, a busy session or a live process (its working
 // directory or an open file, read from /proc) is in. If the running work, the project list or the process list cannot be read the run removes
 // nothing — it never guesses.
@@ -34,7 +34,7 @@
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { parseWorktrees } from "./local.mjs";
+import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { isWorktreeDirtyError } from "../shared/worktree.mjs";
 import { scanHeldPaths } from "./tempFolderGc.mjs";
 import { startPoller } from "./startPoller.mjs";
@@ -106,6 +106,7 @@ export async function sweepStaleWorktrees({
   home = homedir(),
   tmp = tmpdir(),
   fs = {},
+  env = process.env,
   log = (l) => console.log(l),
 } = {}) {
   const f = { lstat, realpath, stat, ...fs };
@@ -160,6 +161,13 @@ export async function sweepStaleWorktrees({
   for (const a of areas) if (typeof a === "string" && isAbsolute(a)) area.push(resolve(a), await realOf(a));
   const protectedPaths = [];
   for (const p of ["/", home, tmp, ...projects]) if (typeof p === "string" && isAbsolute(p)) protectedPaths.push(await realOf(p));
+  let worktreeRoot;
+  try {
+    const root = worktreeRootFromEnv(env);
+    if (root) worktreeRoot = await realOf(root);
+  } catch (e) {
+    firstError = e.message; // a refused value holds no worktrees; the ones beside their repo are still reclaimed
+  }
 
   for (const job of candidates) {
     if (now() > deadline || res.removed >= maxRemovals) {
@@ -198,7 +206,8 @@ export async function sweepStaleWorktrees({
       }
       const main = list[0]?.path;
       if (!main || list.slice(1).every((w) => w.path !== ctx.real)) return "not-a-worktree";
-      if (dirname(ctx.real) !== dirname(main) || !basename(ctx.real).startsWith(`${basename(main)}-`)) return "outside-root";
+      const parent = dirname(ctx.real);
+      if ((parent !== dirname(main) && parent !== worktreeRoot) || !basename(ctx.real).startsWith(`${basename(main)}-`)) return "outside-root";
       ctx.main = main;
       return null;
     };

@@ -314,6 +314,57 @@ test("only a sibling of its repository named <repo>-…: a worktree somewhere el
   }
 });
 
+// MANTA_WORKTREE_ROOT (tracker #228): new worktrees are `<root>/<repo>-…`, not beside the repo.
+test("with MANTA_WORKTREE_ROOT set, an old worktree under the root is removed, and so is a sibling made before it was set", async () => {
+  const s = await sandbox();
+  try {
+    const root = join(s.top, "wtroot");
+    const link = join(s.top, "wtroot-link"); // the root may be reached through a symlink
+    const underRoot = join(root, "repo-moved");
+    git(s.repo, "worktree", "add", "-q", "-b", "moved", underRoot);
+    await symlink(root, link);
+    const sibling = await s.addWorktree("before");
+    const w = world([job(underRoot, { parentDirectory: s.repo }), job(sibling)]);
+    const r = await sweep(w, { env: { MANTA_WORKTREE_ROOT: `${link}/` } });
+    assert.equal(r.removed, 2, r.line);
+    assert.equal(existsSync(underRoot), false);
+    assert.equal(existsSync(sibling), false);
+    assert.ok(branchesOf(s.repo).includes("moved"), "the branch stays");
+  } finally {
+    await s.done();
+  }
+});
+
+test("with MANTA_WORKTREE_ROOT set, only `<repo>-…` folders directly in the root are removed", async () => {
+  const s = await sandbox();
+  try {
+    const root = join(s.top, "wtroot");
+    const misnamed = join(root, "other-x");
+    const nested = join(root, "sub", "repo-nested");
+    const elsewhere = join(s.top, "notroot", "repo-x");
+    for (const [branch, path] of [["m", misnamed], ["n", nested], ["e", elsewhere]]) git(s.repo, "worktree", "add", "-q", "-b", branch, path);
+    const w = world([misnamed, nested, elsewhere].map((p) => job(p, { parentDirectory: s.repo })));
+    const r = await sweep(w, { env: { MANTA_WORKTREE_ROOT: root } });
+    assert.equal(r.removed, 0);
+    assert.equal(r.skipped["outside-root"], 3, r.line);
+    for (const p of [misnamed, nested, elsewhere]) assert.equal(existsSync(p), true);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a relative MANTA_WORKTREE_ROOT is reported in the log line; siblings are still removed", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("sib");
+    const r = await sweep(world([job(wt)]), { env: { MANTA_WORKTREE_ROOT: "worktrees" } });
+    assert.equal(r.removed, 1);
+    assert.match(r.line, /\[first error: MANTA_WORKTREE_ROOT must be an absolute path/);
+  } finally {
+    await s.done();
+  }
+});
+
 test("a symlink is never followed: the link is left and its target survives", async () => {
   const s = await sandbox();
   try {
