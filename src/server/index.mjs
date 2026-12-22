@@ -1709,7 +1709,8 @@ const delegateEngine = createDelegateEngine({
 streamInterp.onActivity(delegateEngine.observeActivity);
 // Agent screens §4 (src/server/taskQuestions.mjs): a specialist task's question that does not block the task. Handed to the delegate
 // engine BEFORE the first reconcile (the boot reconcile and the 60 s sweep settle what a restart left in flight).
-const questionProjectOf = createQuestionProjectOf(() => knowledgeEngine); // read at call time: the knowledge layer is built later
+const { promise: knowledgeLayer, resolve: knowledgeLayerBuilt } = Promise.withResolvers(); // the knowledge layer is built later, after a few awaits
+const questionProjectOf = createQuestionProjectOf(() => knowledgeLayer);
 const taskQuestions = createTaskQuestions({
   delegate: delegateEngine,
   oc,
@@ -2492,6 +2493,7 @@ const knowledgeEngine = createKnowledgeEngine({
   getPrices: backgroundPrices.get,
   fireNotify: (args) => push.fireNotify(args),
 });
+knowledgeLayerBuilt(knowledgeEngine);
 // The index file lives inside the store's folder: start indexing only once the store has written its .gitignore.
 knowledgeEngine
   .start()
