@@ -15,6 +15,7 @@ import { createDefaultMergeGuard } from "./lib/mergeGuard.ts";
 import { createDefaultRetiredGuard } from "./lib/retiredGuard.ts";
 import { createDefaultShellCap } from "./lib/shellCap.ts";
 import { registerShellEnvStrip } from "./lib/shellEnv.ts";
+import { installShellLockHooks } from "./lib/shellLock.ts";
 import { createShellWait } from "./lib/shellWait.ts";
 import { createDefaultToolScope } from "./lib/toolScope.ts";
 import { createDefaultCodeMode, trialEnabled } from "./lib/codemode.ts";
@@ -178,6 +179,14 @@ export default Plugin.define({
       }
     } catch {
       /* no shell cap for this instance */
+    }
+
+    // A project chat's commands can't write in other projects' folders or Manta's own (lib/shellLock.ts). Fail-open: a lock that can't
+    // be set up never leaves a chat unable to run a command.
+    try {
+      await installShellLockHooks(ctx);
+    } catch (e) {
+      console.log(`[manta] shell_lock_error ${String((e as any)?.message ?? e)}: commands run with no write lock`);
     }
   },
 });

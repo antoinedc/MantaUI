@@ -60,6 +60,7 @@ import { createAgentPublisher } from "./agentPublish.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
+import { installShellLock } from "./shellLockInstall.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
@@ -3622,7 +3623,8 @@ const workRealProjects = createRealProjects({
   workspaceFolders: async () => workspaceFoldersOf(await tmux.listProjects(), { agentsSession: AGENTS_TMUX_SESSION }),
   slugOfFolder: async (directory) => (await knowledgeEngine.registry?.lookup?.(directory))?.slug ?? null,
 });
-// Writing files stays in the chat's project (projectLock.mjs): the file tools ask before each write.
+// Writing files stays in the chat's project (projectLock.mjs): the file tools ask before each write, and the shell's write lock reads the
+// policy this writes before each command.
 const projectLock = createProjectLock({
   scope: (sid) => agentsEngine.projectScope(sid),
   realProjects: workRealProjects,
@@ -3636,7 +3638,13 @@ const projectLock = createProjectLock({
     return found?.state === "found" ? found.session.directory : "";
   },
   home: homedir(),
+  policyDir: statePath("shell-lock"),
 });
+startPoller(() => projectLock.sweep(), { intervalMs: 3_600_000, label: "shell-lock-sweep" });
+// the shell's write lock: put the launcher where the manta plugin looks for it, or say in the log that commands run as before
+void installShellLock({ mantaHome: join(dirname(fileURLToPath(import.meta.url)), "..", ".."), dir: statePath("shell-lock", "bin") })
+  .then((status) => console.log(`[shell-lock] ${status.message}`))
+  .catch((e) => console.warn(`[shell-lock] off: couldn't set it up, shell commands run as before: ${e?.message ?? e}`));
 const needsCounts = createNeedsCounts({ read: () => needsYouMemo.get(), onChange: (projects) => workVersions.touch(projects) });
 bus.subscribe((evt) => needsCounts.hint(evt?.kind));
 try { seedProjectMarks({ handle: requestsEngine.store.trackerHandle(), topicsPath: statePath("topics", "state.sqlite") }); } catch (e) { console.warn("[work] couldn't carry the topics' last-seen times over; it will try again at the next boot:", e?.message ?? e); }
@@ -5944,6 +5952,7 @@ const handleRequest = async (req, res) => {
 
   // ---------- Writing files stays in the chat's project (projectLock.mjs) ----------
   // POST /api/agent/write-check  body {sessionID, paths} → {refuse: string|null}       (the plugin, before edit / write / patch)
+  // POST /api/agent/shell-lock   body {sessionID}        → {locked, protect?, beside?} (the plugin, before a shell command)
   const lockCall = matchProjectLockPath(path);
   if (lockCall) {
     try {
@@ -5954,7 +5963,7 @@ const handleRequest = async (req, res) => {
       const answer = await projectLockResponse(lockCall.action, await readJsonBody(req), projectLock);
       respondJson(res, answer.status, answer.body);
     } catch (e) {
-      // class-2 (BET-1460): the manta plugin's hook; a failed write-check is a refused write.
+      // class-2 (BET-1460): the manta plugin's hooks; a failed write-check is a refused write, a failed shell-lock is logged.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;

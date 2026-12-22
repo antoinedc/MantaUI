@@ -38,6 +38,7 @@
 //     docs/opencode-plugins-v2/      the OpenCode V2 plugins (manta,
 //                                    manta-claude-max, manta-optimizer) —
 //                                    installed to ~/.config/opencode/plugins/
+//     vendor/shell-lock/             the shell write-lock launcher (Linux)
 //     vendor/opencode/               the PINNED OpenCode V2 binary + .sha256 +
 //                                    VERSION (scripts/opencode-v2/version.mjs),
 //                                    installed to ~/.opencode/bin/opencode
@@ -456,6 +457,14 @@ async function main() {
   log(`Staging pinned OpenCode V2 ${OPENCODE_V2_VERSION}…`);
   const oc = await stageOpencodeBinary(stageDir, args.arch).catch((e) => die(String(e?.message ?? e)));
   ok(`opencode ${oc.version} (${oc.platform}) sha256 ${oc.sha256.slice(0, 12)}…`);
+
+  // 2c. The shell's write-lock launcher (Linux only: Landlock), compiled here for this arch and static so it runs on any distribution.
+  if (args.arch !== "darwin-arm64") {
+    await mkdir(join(stageDir, "vendor", "shell-lock"), { recursive: true });
+    const cc = spawnSync("gcc", ["-O2", "-static", "-s", "-Wall", "-o", join(stageDir, "vendor", "shell-lock", "shell-lock"), join(REPO_ROOT, "src", "server", "shell-lock", "shell-lock.c")], { stdio: "inherit" });
+    if (cc.status !== 0) die("couldn't compile the shell write-lock launcher (needs gcc with the static C library)");
+    ok("shell-lock launcher compiled.");
+  }
 
   // 3. Vendored Node 24.19.0 — downloaded + sha256-verified + extracted under
   //    stage/runtime/node. Tarball is cached under .cache/ so re-packs skip the
