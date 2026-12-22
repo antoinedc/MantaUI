@@ -137,8 +137,9 @@ const DEGRADED = () => ({ supported: true, hits: [], groups: [], degraded: true 
 //   • legacy { query, sessionIds, … } — sessionIds[0] is the primary; the
 //     scope and caps come only from these arguments. deps.listProjects is used
 //     solely to label the groups and a failure there never changes the hits.
-// `deps` = { listProjects?: () => Promise<Project[]>, runDbTask? } (runDbTask
-// is a test seam).
+// `deps` = { listProjects?: () => Promise<Project[]>, lane?, runDbTask? }.
+// `lane` is the db worker lane (dbOffload): the app's own search passes "user",
+// box_read's search passes none (background). runDbTask is a test seam.
 export async function searchMessages(input = {}, deps = {}) {
   const {
     query,
@@ -200,7 +201,7 @@ export async function searchMessages(input = {}, deps = {}) {
       limit,
       perSessionLimit: Math.min(limit, Math.max(maxPrimary, maxPerSession) * 4),
       budgetMs: Math.min(Number.isFinite(budgetMs) ? budgetMs : SEARCH_BUDGET_MS, SEARCH_BUDGET_MS),
-    });
+    }, { lane: deps?.lane });
     const hits = buildHits(rows, q, {
       sessionIds: scope,
       primarySessionId: scope[0],

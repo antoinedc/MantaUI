@@ -186,7 +186,7 @@ export function createTopicsEngine(p) {
     await p.backgroundBudget?.record?.({ workType: TOPIC_WORK_TYPE, model, usage: { input: estimateTokens(instruction), output: estimateTokens(text) }, inLedger: false });
     return text;
   }
-  const history = (args) => p.runDbTask("topicHistory", args, { timeoutMs: 8_000 });
+  const history = (args) => p.runDbTask("topicHistory", args, { timeoutMs: 8_000, lane: "user" });
   const liveEngine = createTopicsLive({
     plansRetired: sortingRetired,
     store,
