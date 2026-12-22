@@ -9,6 +9,7 @@
 //   - the repository is the pinned one of a project on this box (agentPublish.mjs), never one the model names: a project chat merges
 //     in its own; Manta's own conversation names a project by its id.
 //   - the merge is SHA-checked: the commit asked for (or approved), or nothing.
+// It changes FR-017 of the agent-isolation spec (#73): any pull request of the chat's own repository, not only ones Manta opened.
 // A request that can't be done at the call (waiting for checks, or for the user) is kept in a small file, finished by `tick` (also
 // after a restart) and reported to the asking chat in ONE message.
 //
