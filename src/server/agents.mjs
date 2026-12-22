@@ -9869,6 +9869,37 @@ export function createAgentsEngine({
     return { kind: "project", project: await trackerProjectOf(c.session?.directory) };
   }
   /**
+   * Which chat is merging (agentMerge.mjs): `{ kind: "manta" }` Manta's own conversation, `{ kind: "project", project }` a chat Manta leads in a
+   * project's folder (`project` null when no registered project owns it), else `{ kind: "none" }`; with `directory`, and `viaSubagent` for a
+   * subagent of such a chat. Unlike `supervisedChat`, a project that can't be told THROWS: it must never read as "no project", which is wider.
+   */
+  async function mergeReach(sessionID) {
+    const lead = await leadEntry();
+    if (!lead) return { kind: "none" };
+    let c = await classify(sessionID, lead);
+    let viaSubagent = false;
+    for (let hops = 0; hops < 6 && c.why === NOT_LED_WHY.subagent; hops++) {
+      c = await classify(c.session.parentID, lead);
+      viaSubagent = true;
+    }
+    if (c.kind === "unknown") throw new Error(`couldn't tell whether ${sessionID} is a chat Manta leads`);
+    if (c.kind !== "led") return { kind: "none" };
+    const directory = typeof c.session?.directory === "string" ? c.session.directory : "";
+    const dir = directory ? resolvePath(directory) : "";
+    const rootDir = resolvePath(root);
+    if (dir === rootDir || dir.startsWith(`${rootDir}/`)) return { kind: "manta", project: null, directory, viaSubagent };
+    if (!directory || typeof registry?.identify !== "function") throw new Error(`couldn't tell the project of ${sessionID}`);
+    return { kind: "project", project: (await registry.identify(directory))?.slug ?? null, directory, viaSubagent };
+  }
+
+  /** The repositories (`host/owner/repo`) of the registered projects with a folder on this box: what `git_merge` can reach. */
+  async function mergeProjectRepositories() {
+    const all = (await registry?.list?.()) ?? [];
+    const each = await Promise.all(all.map(async (p) => ((await usableFolder(p)) ? [p.canonicalId, ...(p.aliases ?? [])] : [])));
+    return each.flat().filter((id) => typeof id === "string");
+  }
+
+  /**
    * Needs you's "Open conversation" for a question Manta holds: the most recently active chat Manta leads (in the project, when it is known),
    * else a new chat with Manta: in the project's folder (its own workspace when one is open, else the agents' one), or, for an item nobody
    * placed yet, in the box's home folder (the chat is where Manta places it). `{ tmuxSession, windowIndex }`, or an AgentError with a sentence.
@@ -10309,6 +10340,9 @@ export function createAgentsEngine({
     leadConversation,
     ledChatsByProject,
     supervisedChat,
+    mergeReach,
+    mergeProjectFolder: chatProject,
+    mergeProjectRepositories,
     checkup,
     checkupHighlights,
   };

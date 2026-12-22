@@ -26,6 +26,7 @@ import { readModalities, isDeprecated } from "../shared/modelGuide.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { createOcClient, statusError, plainError } from "./opencodeClient.mjs";
 import { currentLane } from "./ocLane.mjs";
+import { UNLOAD_TIMEOUT_MS } from "./locationUnload.mjs";
 import { acquireOcSlot } from "./ocSource.mjs";
 import { beginInternalSession } from "./internalSessions.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
@@ -219,8 +220,28 @@ export function _pooledOcRequest(url, init) {
 // `.status` / `.json()` / `.text()` unchanged. Same http.Agent-then-adapt
 // technique the desktop's previous pooledRequest used (over the SSH forward);
 // here the same pattern goes straight to opencode on this box.
+let folderUseObserver = null;
+
+/**
+ * Told of every request about to go to opencode: the idle-folder unloader reads which folder it names (locationUnload.mjs). It may answer
+ * `{ wait, done }`: the request is sent once `wait` settles (an unload of its folder), and `done` is called when opencode has answered.
+ */
+export function setOcFolderUseObserver(fn) {
+  folderUseObserver = fn;
+}
+
 async function ocFetch(url, init) {
   if (maintenanceMessage) throw new MaintenanceError(maintenanceMessage);
+  const use = folderUseObserver?.({ url: String(url), method: init?.method, body: init?.body });
+  try {
+    if (use?.wait) await use.wait;
+    return await sendToOpencode(url, init);
+  } finally {
+    use?.done();
+  }
+}
+
+async function sendToOpencode(url, init) {
   const authed = await withAuth(init);
   // The request's source (a poller, an rpc channel: ocSource.mjs) may have only so many requests in flight: the rest wait in its own queue,
   // not in the pool's. The slot is held until the response is finished (the real transport releases it when the body is done; a test stub
@@ -1132,22 +1153,30 @@ export async function setInboxDelivery(sessionId, inboxId, delivery, { signal } 
   await ocCall("setInboxDelivery", (c, o) => c.session.inbox.update({ sessionID: sessionId, inboxID: inboxId, delivery }, o), { signal, ignoreBody: true });
 }
 
-/** The set of sessions with a turn in flight: GET /api/session/active → `{[sessionId]: {type:"running"}}`. */
-async function readActive({ timeoutMs = 8000 } = {}) {
+/**
+ * The set of sessions with a turn in flight: GET /api/session/active → `{[sessionId]: {type:"running"}}`. An answer of another shape reads as
+ * nobody, except with `strict`: then it throws, for a caller that must not take "couldn't tell" for "nobody".
+ */
+async function readActive({ timeoutMs = 8000, strict = false } = {}) {
   const data = await ocCall("session/active", (c, o) => c.session.active(o), {
     signal: AbortSignal.timeout(timeoutMs),
     onHttpError: (f) => {
       throw plainError("session/active", f);
     },
   });
-  return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  const map = Boolean(data) && typeof data === "object" && !Array.isArray(data);
+  if (strict && !(map && Object.entries(data).every(([id, run]) => id.startsWith("ses_") && typeof run?.type === "string"))) {
+    throw new Error("opencode session/active: unexpected answer");
+  }
+  return map ? data : {};
 }
 
 /** Ids of every session with a turn in flight right now (GET /api/session/active). Throws on failure.
  *  `timeoutMs`: how long the read may take, queue wait included (default 8 s; a backstop sweep that has nobody waiting on it may allow more).
- *  @param {{ timeoutMs?: number }} [opts] */
-export async function listActiveSessionIds({ timeoutMs } = {}) {
-  return Object.keys(await readActive({ timeoutMs }));
+ *  `strict`: also throws on an answer that isn't the map of running sessions.
+ *  @param {{ timeoutMs?: number, strict?: boolean }} [opts] */
+export async function listActiveSessionIds({ timeoutMs, strict } = {}) {
+  return Object.keys(await readActive({ timeoutMs, strict }));
 }
 
 /**
@@ -1201,6 +1230,54 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
     sessionID: typeof s?.metadata?.sessionID === "string" ? s.metadata.sessionID : null,
     startedAt: Number.isFinite(s?.time?.started) ? s.time.started : null,
   }));
+}
+
+// ---- loaded folders ("locations"): what the idle-folder unloader reads and does (locationUnload.mjs) ----
+
+const locationInput = (ref) => ({ location: { directory: ref.directory, ...(ref.workspaceID ? { workspace: ref.workspaceID } : {}) } });
+
+/** One of the reads below: the body, or a throw carrying `status` (a caller never reads "nothing there" from a failure). */
+async function readStrict(label, read) {
+  return ocCall(label, read, { signal: AbortSignal.timeout(8000) });
+}
+
+async function readList(label, read) {
+  const body = await readStrict(label, read);
+  const list = Array.isArray(body) ? body : body?.data;
+  if (!Array.isArray(list)) throw new Error(`opencode ${label}: unexpected answer`);
+  return list;
+}
+
+/** The folders opencode has loaded, as its own references (`GET /api/debug/location`). */
+export async function listLoadedLocations() {
+  return readList("listLocations", (c, o) => c.debug.location.list(o));
+}
+
+/** Unload one folder (`DELETE /api/debug/location`), named by opencode's own reference. Short: our writes to the folder wait for it. */
+export async function unloadLocation(ref) {
+  await ocCall("unloadLocation", (c, o) => c.debug.location.evict(locationInput(ref), o), { signal: AbortSignal.timeout(UNLOAD_TIMEOUT_MS) });
+}
+
+/** The folder opencode answers for when a request names none. */
+export async function defaultLocationDirectory() {
+  const body = await readStrict("defaultLocation", (c, o) => c.location.get(undefined, o));
+  if (typeof body?.directory !== "string" || !body.directory) throw new Error("opencode defaultLocation: unexpected answer");
+  return body.directory;
+}
+
+/** Is a command (background ones included) or a terminal running in the folder? Unloading it would kill them. */
+export async function hasRunningProcess(ref) {
+  const shells = await readList("listShells", (c, o) => c.shell.list(locationInput(ref), o));
+  if (shells.length > 0) return true; // the list holds running commands only
+  const ptys = await readList("listPtys", (c, o) => c.pty.list(locationInput(ref), o));
+  return ptys.some((p) => p?.status !== "exited");
+}
+
+/** Does a question or a permission request wait in the folder? Unloading it would cancel them. */
+export async function hasPendingAsk(ref) {
+  const forms = await readList("listLocationForms", (c, o) => c.form.list(locationInput(ref), o));
+  if (forms.length > 0) return true;
+  return (await readList("listLocationPermissions", (c, o) => c.permission.request.list(locationInput(ref), o))).length > 0;
 }
 
 /** Ask opencode for a session's real status. Throws on non-2xx / network error

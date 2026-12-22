@@ -58,6 +58,7 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
+import { createAgentMerger } from "./agentMerge.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
@@ -103,7 +104,8 @@ import { startStatusPoller } from "./status.mjs";
 import { createStatusReconciler } from "./statusReconcile.mjs";
 import { createPendingAsks } from "./pendingAsks.mjs";
 import { backoffWhileOcQueued, PRIORITY_QUEUE_THRESHOLD } from "./ocBackoff.mjs";
-import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting } from "./ocSource.mjs";
+import { createLocationUnloader, PASS_MS, UNLOAD_SOURCE } from "./locationUnload.mjs";
+import { runAsOcSource, DEFAULT_POLLER_CAP, ocSourceWaiting, currentOcSourceLabel } from "./ocSource.mjs";
 import { createSyncState } from "./syncState.mjs";
 import { createTopologyPersister } from "./topology.mjs";
 import { createStreamInterpreter } from "./streamInterp.mjs";
@@ -358,7 +360,7 @@ import {
 } from "./forge/poller.mjs";
 import { ensureCommentByTopic, pushSinkAction } from "./forge/sinks.mjs";
 import { parseRepoKey as forgeParseRepoKey } from "./forgeRules.mjs";
-import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest } from "./forge/index.mjs";
+import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest, forgeMergeGate, forgeMergeAt, forgeReachable, forgeSignedIn } from "./forge/index.mjs";
 import { resolveToken as forgeResolveToken } from "./forge/auth.mjs";
 import { moveSharedSignIn } from "./forge/signIn.mjs";
 import { detectForgeWithHosts } from "./forge/selfhost.mjs";
@@ -2870,6 +2872,28 @@ const stopPoolGauge = startGaugeSampler({
 });
 void stopPoolGauge;
 void stopLatencyReporter;
+
+// opencode keeps every folder it touched loaded for an hour and visits all of them on each event: unload the ones nothing uses (locationUnload.mjs).
+const locationUnloader = createLocationUnloader({
+  listLocations: () => oc.listLoadedLocations(),
+  unload: (ref) => oc.unloadLocation(ref),
+  defaultDirectory: () => oc.defaultLocationDirectory(),
+  listActiveSessionIds: () => oc.listActiveSessionIds({ strict: true }),
+  sessionFolder: async (sid) => {
+    const read = await oc.readSession(sid);
+    if (read.state === "unknown") throw new Error(`couldn't read session ${sid}`);
+    return read.state === "found" ? read.session.directory : null;
+  },
+  hasRunning: (ref) => oc.hasRunningProcess(ref),
+  hasPendingAsk: (ref) => oc.hasPendingAsk(ref),
+  sessionDirectory: (sid) => oc.cachedSessionDirectory(sid),
+  counts: latency,
+});
+// the unloader's own checks name the folders they read: those are not use
+oc.setOcFolderUseObserver((request) => {
+  if (currentOcSourceLabel() !== UNLOAD_SOURCE) return locationUnloader.noteRequest(request);
+});
+startPoller(() => locationUnloader.pass(), { intervalMs: PASS_MS, label: UNLOAD_SOURCE, immediate: false, skip: backoffWhileOcQueued(UNLOAD_SOURCE) });
 const cpuProfileDir = resolveProfileDir(process.env, await local.configGet());
 const stopBlockProfiler = startBlockProfiler({ dir: cpuProfileDir }); // also the on-demand capture: POST /api/diagnostics/cpu-profile
 
@@ -3020,7 +3044,9 @@ const topicInChat = (sessionId, topicId) => (topicsLeadRef.current ? topicsLeadR
 const pendingAsks = createPendingAsks({
   listQuestions: (sid, o) => oc.listQuestions(sid, o),
   listPermissions: (sid, o) => oc.listPermissions(sid, o),
-  sessionIds: async () => [...new Set([...Object.values(await agentsEngine.chats()), ...(await oc.listActiveSessionIds())])],
+  // Only sessions with a turn running (and those an ask is already held for): a pending question or approval holds its turn, so an idle one
+  // has none to read, and reading it would load its folder again every minute (locationUnload.mjs).
+  sessionIds: () => oc.listActiveSessionIds(),
   log: console,
 });
 const agentsEngine = createAgentsEngine({
@@ -3484,6 +3510,36 @@ settleCapturedRef.current = createCapturedSettler({
   settle: (id, decision) => taskQuestions.settle(id, decision),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
+// Merges go through Manta (agentMerge.mjs, the `git_merge` tool): the user's merge setting and the repository's required checks are
+// applied by the box. What waits (for checks, or for the user's yes) is kept in one small file and finished here, also after a restart.
+const AGENT_MERGES_PATH = statePath("agent-merges.json");
+const agentMerger = createAgentMerger({
+  store: {
+    // a file that is there and can't be read throws (nothing is saved over it); only a missing one is empty
+    read: async () => {
+      try {
+        return JSON.parse(await readFile(AGENT_MERGES_PATH, "utf-8"));
+      } catch (e) {
+        if (e?.code === "ENOENT") return null;
+        throw e;
+      }
+    },
+    write: (s) => writeJsonAtomic(AGENT_MERGES_PATH, JSON.stringify(s)),
+  },
+  reach: (sid) => agentsEngine.mergeReach(sid),
+  projectFolder: (project) => agentsEngine.mergeProjectFolder(project),
+  projectRepositories: () => agentsEngine.mergeProjectRepositories(),
+  repository: (directory) => agentPublisher.repositoryAt(directory),
+  policy: autonomyPolicy,
+  forge: { gate: forgeMergeGate, merge: forgeMergeAt, reachable: forgeReachable, signedIn: forgeSignedIn },
+  questions: { raise: (card) => taskQuestions.raise(card), withdraw: (id, why) => taskQuestions.withdraw(id, why) },
+  post: async (sid, text, id) => {
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Merge", metadata: { source: "merge" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+  },
+});
+taskQuestions.onBoxAnswer("merge", (question, reply) => agentMerger.answered(question, reply));
+startPoller(() => agentMerger.tick(), { intervalMs: 30_000, label: "agent-merges" });
 runItemSink = createRunBinder({
   seam: trackerEngine.workSeam,
   identify: async (directory) => (await knowledgeEngine.registry?.identify?.(directory)) ?? null,
@@ -4246,6 +4302,7 @@ foreignResume.start();
 // (every opencode request an event causes is counted under "event-pump" in `[latency] oc-req`, ocSource.mjs)
 const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump", () => {
   pendingAsks.observe(raw);
+  locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
   requestsEngine.observeRaw(raw).catch((e) => console.warn("[requests] event bookkeeping failed:", e?.code ?? "unavailable"));
   // (installation.update-available no longer exists on V2; the forwarder stays
@@ -5851,6 +5908,8 @@ const handleRequest = async (req, res) => {
   // POST /api/agent/publish  body {sessionID, messageID, callID, title?, body?} → {ok:true, branch, pushed, pr, note?} | {ok:false, error, message}
   // POST /api/agent/fetch    body {sessionID, messageID, callID}                → {ok:true, copyPath, updated} | {ok:false, error, message}
   // Called by the `git_publish` / `git_fetch` opencode tools; the calling chat is verified from its own running tool call.
+  // POST /api/agent/merge          body {sessionID, messageID, callID, number, commit, whenChecksPass?, project?, method?} → {ok, status?, error?, message}  (`git_merge`)
+  // POST /api/agent/merge-command  body {sessionID, command} → {refuse: string|null}  (the plugin, before a shell merge command runs)
   const agentGit = matchAgentGitPath(path);
   if (agentGit) {
     try {
@@ -5858,10 +5917,10 @@ const handleRequest = async (req, res) => {
         respondJson(res, 405, { error: "method not allowed" });
         return;
       }
-      const answer = await agentGitResponse(agentGit.action, await readJsonBody(req), { publisher: agentPublisher, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+      const answer = await agentGitResponse(agentGit.action, await readJsonBody(req), { publisher: agentPublisher, merger: agentMerger, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
       respondJson(res, answer.status, answer.body);
     } catch (e) {
-      // class-2 (BET-1460): git_publish / git_fetch opencode tools — relay the message to the model.
+      // class-2 (BET-1460): git_publish / git_fetch / git_merge opencode tools — relay the message to the model.
       respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
     }
     return;

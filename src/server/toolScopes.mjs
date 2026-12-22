@@ -7,7 +7,7 @@
 // scripts/opencode-v2/tool-scope.test.mjs checks both lists agree.
 //
 //   architect  agent_propose, agent_trial, …   only an Architect round (the running job carrying the capability stamp)
-//   lead       agent_handoff, agent_change     only a chat the lead leads
+//   lead       agent_handoff, agent_change, git_merge     only a chat the lead leads
 //   ownChat    agent_start_task                only an agent's own conversation
 //
 // No agent's permission settings are involved: this is enforced per request, so no agent block changes.

@@ -27,6 +27,7 @@
 import fsPromises from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
@@ -76,7 +77,7 @@ const errorText = (e) => String(e?.message ?? e);
 
 // What leaves the box: the contract's fields only (the bookkeeping of a capture / delivery stays here).
 // eslint-disable-next-line no-unused-vars
-const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, ...q }) => structuredClone(q);
+const wire = ({ childSessionID, formID, pendingReply, fieldCount, sent, box, ...q }) => structuredClone(q);
 
 // a question the engine still owes something for: waiting for the user, being delivered, or answered but not yet sent
 const isLive = (q) => q.state === "open" || !!q.delivering || q.delivery === "continue-pending";
@@ -128,6 +129,8 @@ export function createTaskQuestions({
   log = console,
 } = {}) {
   const file = join(root, QUESTIONS_FILE);
+  // cards the box itself put up (`raise`): `kind` → who takes the user's answer
+  const boxHandlers = new Map();
   let cache = null; // the last list read or written, for the synchronous questions (hasOpen / openCountFor)
 
   function primeSync() {
@@ -266,7 +269,13 @@ export function createTaskQuestions({
    * Deliver the user's word (`text`; `parentText` for a subagent that has already ended) to where the question was asked, no lock held.
    * `{ failed:false, delivery }` | `{ failed:true, error }`.
    */
-  async function deliver(q, { text, parentText, messageID, steerOnly = false, origin = "user" }) {
+  async function deliver(q, { text, parentText, messageID, steerOnly = false, origin = "user", dismissed = false }) {
+    if (q.box) {
+      // a card the box put up: the answer is for the part of the box that asked, never a message in the chat
+      const handle = boxHandlers.get(q.box.kind);
+      if (!handle) return { failed: true, error: "Manta can't take that answer yet; try again in a moment." };
+      return handle(q, dismissed ? { dismissed: true } : { answer: q.answer });
+    }
     const kind = ownerKind(q);
     if (kind === "job") {
       return steerOnly ? sendToTaskSteerOnly(q.rootJobId, text, messageID) : sendToTask(q.rootJobId, text, messageID);
@@ -558,6 +567,57 @@ export function createTaskQuestions({
     return store(form, sessionBase(form, ctx), { reply: false, bypassLimit: true });
   }
 
+  /**
+   * A card the box itself puts up in a chat (the merge card, agentMerge.mjs): an ordinary open question of that chat, but the user's
+   * answer goes to the `onBoxAnswer` handler of `box.kind` (with `box`), and Manta never settles it. A card with the same `box` that is
+   * still open is that card: its id comes back and no second one is put up.
+   * @returns {Promise<{ok: true, id: string} | {ok: false, error: string}>}
+   */
+  async function raise({ sessionID, project = null, question, options = [], box }) {
+    const rec = {
+      id: mintQuestionId(),
+      ...sessionBase({ sessionID }, { kind: "chat", parentSessionID: sessionID, project, title: "" }),
+      questions: [{ question, options, multiple: false }],
+      state: "open",
+      askedAt: now(),
+      answeredAt: null,
+      answer: null,
+      delivery: null,
+      delivering: null,
+      error: null,
+      pendingReply: false,
+      box,
+    };
+    let id;
+    try {
+      id = await mutate((list) => {
+        const open = list.find((q) => q.state === "open" && isDeepStrictEqual(q.box, box));
+        if (open) return { write: false, result: open.id };
+        list.push(rec);
+        return { write: true, result: rec.id };
+      });
+    } catch (e) {
+      return { ok: false, error: errorText(e) };
+    }
+    if (id !== rec.id) return { ok: true, id };
+    context?.raiseQuestion(wire(rec));
+    hint(rec);
+    return { ok: true, id: rec.id };
+  }
+
+  /** Take down a card that no longer applies (the box put it up): it leaves the user's list, with the reason. */
+  async function withdraw(id, why) {
+    const gone = await mutate((list) => {
+      const q = list.find((x) => x.id === id);
+      if (!q || q.state !== "open" || q.delivering) return { write: false, result: null };
+      q.state = "lapsed";
+      q.lapsedAt = now();
+      q.error = why;
+      return { write: true, result: wire(q) };
+    });
+    if (gone) hint(gone);
+  }
+
   // ---------------------------------------------------------------------------------------------------------------------
   // answer / dismiss
   // ---------------------------------------------------------------------------------------------------------------------
@@ -711,6 +771,7 @@ export function createTaskQuestions({
         parentText: out.questions.map((q) => subagentDismissText(out.target.owner?.title, q)).join("\n"),
         messageID: mintMessageId(),
         steerOnly: ownerKind(out.target) === "job",
+        dismissed: true,
       });
       if (sent.failed && !/no longer exists/.test(sent.error)) warning = sent.error;
     } catch (e) {
@@ -735,7 +796,8 @@ export function createTaskQuestions({
     try {
       claim = await mutate((list) => {
         const q = list.find((x) => x.id === id);
-        if (!q || q.state !== "open" || q.delivering) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
+        // (a card the box put up is the user's to answer: that is why it asked)
+        if (!q || q.box || q.state !== "open" || q.delivering) return { write: false, result: { refusal: NO_SUCH_QUESTION } };
         const messageID = mintMessageId();
         q.delivering = { messageID, at: now() };
         return { write: true, result: { messageID, target: structuredClone(q) } };
@@ -1079,6 +1141,9 @@ export function createTaskQuestions({
     capture,
     captureSession,
     keepAborted,
+    raise,
+    withdraw,
+    onBoxAnswer: (kind, handle) => boxHandlers.set(kind, handle),
     pendingReplyFormIds,
     get,
     hasForm,

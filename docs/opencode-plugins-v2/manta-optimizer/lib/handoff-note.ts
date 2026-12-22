@@ -7,7 +7,7 @@
 // mode ≠ off and measuredAt < 10 min old, the request is not a server `generate`
 // call, and usage crossed 70% (once) or 90% (once) of the budget since it last
 // sat below 50%. Threshold state lives in plugin memory per (sessionID, budget);
-// a restart forgets it (at most one repeat). Fail open: any throw → no note.
+// an opencode restart forgets it (at most one repeat). Fail open: any throw → no note.
 
 import type { Policy } from "./mask.ts";
 
@@ -28,6 +28,8 @@ export interface HandoffPolicy {
 export interface HandoffNoteDeps {
   policies: { resolvePolicy(sessionID: string): { policy: Policy; authoritative: boolean } };
   now?: () => number;
+  /** Which thresholds were already said (the real plugin keeps ONE for the opencode process). */
+  state?: Map<string, { t70: boolean; t90: boolean }>;
 }
 
 function textOf(message: any): string {
@@ -55,7 +57,7 @@ export function renderHandoffNote(contextTokens: number, budget: number): string
 
 export function createHandoffNote(deps: HandoffNoteDeps) {
   const now = deps.now ?? (() => Date.now());
-  const state = new Map<string, { t70: boolean; t90: boolean }>();
+  const state = deps.state ?? new Map<string, { t70: boolean; t90: boolean }>();
 
   /** Append the note to `event.messages` when due. Returns whether it did. Never throws. */
   return function maybeAppendHandoffNote(event: any): boolean {
