@@ -41,6 +41,8 @@ const NOT_USE = new Set(["provider.updated", "model.updated", "location.shutdown
 
 const keyOf = (ref) => `${ref.directory}\0${ref.workspaceID ?? ""}`;
 const messageOf = (e) => (e instanceof Error ? e.message : String(e));
+/** The request ran out of time: opencode may still carry it out. */
+const timedOut = (e) => e?.name === "AbortError" || e?.name === "TimeoutError";
 
 /**
  * The folder one of our requests to opencode names, or null. A folder is named by the location/directory of the query or body. A session route
@@ -184,6 +186,7 @@ export function createLocationUnloader({
     counts.set("loaded", loaded.length);
     counts.add("reloaded", reloaded);
     counts.add("unloaded", 0);
+    counts.add("givenUp", 0);
 
     const candidates = loaded.filter((ref) => !heldUntil.has(keyOf(ref)) && idle(ref)).sort((a, b) => lastUse(a) - lastUse(b));
     if (candidates.length === 0) return;
@@ -223,16 +226,23 @@ export function createLocationUnloader({
         }
         // an event or a request arrived meanwhile (nothing is awaited between this and the hold)
         if (!idle(ref) || unnamedWrites > 0) return true;
+        let gaveUp = false;
         try {
           await unloadHeld(ref);
         } catch (e) {
-          failed(e, { route: true });
-          return false;
+          if (!timedOut(e)) {
+            failed(e, { route: true });
+            return false;
+          }
+          gaveUp = true;
+          log(`[location-unload] unload of ${ref.directory} given up after ${UNLOAD_TIMEOUT_MS / 1000} s, may still happen`);
         }
+        // one given up usually happens all the same: a folder back soon after counts as loaded again
         unloadedAt.set(keyOf(ref), now());
         seenAt.delete(keyOf(ref));
-        unloaded.push(ref.directory);
-        return true;
+        if (gaveUp) counts.add("givenUp", 1);
+        else unloaded.push(ref.directory);
+        return !gaveUp; // opencode is slow: the rest waits for the next pass
       });
       if (!complete) break;
     }

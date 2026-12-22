@@ -430,3 +430,19 @@ test("one line a pass names the folders unloaded", async () => {
   await b.quietFor(IDLE_MS);
   assert.deepEqual(b.logs, ["[location-unload] unloaded 2: /w/a, /w/b"]);
 });
+
+test("an unload given up is logged with its folder's name, counted apart, and held to the reload rule", async () => {
+  const b = box({
+    folders: ["/w/a", "/w/b"],
+    deps: {
+      unload: async () => {
+        throw Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+      },
+    },
+  });
+  await b.quietFor(IDLE_MS);
+  assert.deepEqual(b.logs, ["[location-unload] unload of /w/a given up after 2 s, may still happen"]);
+  assert.match(b.gauge(), /unloaded=0 givenUp=1/);
+  await b.pass(); // opencode carries it out late, or not: /w/a is listed again
+  assert.match(b.logs.join("\n"), /\/w\/a was loaded again soon after its unload/);
+});

@@ -11,7 +11,7 @@ import { IDENTITY, loadManta, pluginCtx, restoreFetchAfterEach, sleep } from "./
 const TOKEN = "ef56".repeat(8);
 const { tree, imp } = await loadManta(TOKEN);
 after(() => tree.cleanup());
-const { createBriefing, installBriefing } = await imp("lib/briefing.mjs");
+const { createBriefing, createBriefingMemory, installBriefing } = await imp("lib/briefing.mjs");
 const { allTools } = await imp("tools/index.mjs");
 const pluginDef = (await imp("index.mjs")).default;
 
@@ -245,7 +245,7 @@ describe("briefing delivery", () => {
     assert.equal(calls[0].query.assistantMessages, "3");
   });
 
-  test("a compaction resets only once it COMPLETED (session.compacted); the hook alone resets nothing", async () => {
+  test("a compaction resets only once it COMPLETED (session.compaction.ended); the hook alone resets nothing", async () => {
     const { b, calls } = versionedBriefing();
     b.setEventsLive(true);
     await b.onContext(ev([IDENTITY]));
@@ -451,7 +451,7 @@ describe("installBriefing / plugin entry wiring", () => {
     assert.equal(count(srv.calls, "POST /api/knowledge/briefing/reset"), 0, "the hook alone does not reset");
   });
 
-  test("session.compacted from the event stream posts the reset (compaction.failed resets nothing)", async () => {
+  test("session.compaction.ended from the event stream posts the reset (compaction.failed resets nothing)", async () => {
     const srv = fakeServer({
       "GET /api/knowledge/briefing": ok({ text: BRIEF, token: "tok1" }),
       "POST /api/knowledge/briefing/ack": ok({ ok: true }),
@@ -460,14 +460,54 @@ describe("installBriefing / plugin entry wiring", () => {
     globalThis.fetch = srv.fetchFn;
     const ctx = pluginCtx([
       { type: "session.compaction.failed", data: { sessionID: "ses_f" } },
-      { type: "session.compaction.ended", data: { sessionID: "ses_x" } }, // not the box's end-of-compaction event: ignored
-      { type: "session.compacted", data: { sessionID: "ses_a" } },
+      { type: "session.compacted", data: { sessionID: "ses_x" } }, // OpenCode 2.0.30 never sends this name: ignored
+      { type: "session.compaction.ended", data: { sessionID: "ses_a" } },
     ]);
     await installBriefing(ctx);
     await sleep(20);
     const resets = srv.calls.filter((c) => c.path.endsWith("/reset"));
     assert.deepEqual(resets.map((c) => c.body), [{ sessionID: "ses_a" }]);
     assert.equal(resets[0].headers.authorization, `Bearer ${TOKEN}`);
+  });
+
+  test("one compaction heard by many folders' copies resets the box once, and each copy waits for that reset", async () => {
+    let release;
+    const reset = new Promise((r) => (release = r));
+    const srv = fakeServer({ "POST /api/knowledge/briefing/reset": async () => (await reset, { body: { ok: true } }) });
+    const memory = createBriefingMemory();
+    const copies = [0, 1, 2].map(() => createBriefing({ fetch: srv.fetchFn, base: () => "http://manta.test", headers: () => ({}), directory: () => "/w", memory }));
+    for (const b of copies) b.setEventsLive(true);
+    const heard = copies.map((b) => b.onCompactionEnded("ses_once", "evt_once"));
+    await sleep(20);
+    assert.equal(count(srv.calls, "POST /api/knowledge/briefing/reset"), 1);
+    let asked = false;
+    void copies[2].onContext(ev([IDENTITY], { sessionID: "ses_once" })).then(() => (asked = true));
+    await sleep(20);
+    assert.equal(asked, false, "a copy that didn't send the reset still waits for it");
+    release();
+    await Promise.all(heard);
+    await sleep(20);
+    assert.equal(asked, true);
+  });
+
+  test("a request that follows a compaction waits for its end to be heard, at most a moment", async () => {
+    const { b } = versionedBriefing();
+    b.setEventsLive(true);
+    await b.onCompaction({ sessionID: "ses_a", system: [] });
+    let settled = false;
+    const waiting = b.settled("ses_a").then(() => (settled = true));
+    await sleep(20);
+    assert.equal(settled, false);
+    b.onCompactionFailed("ses_a");
+    await waiting;
+    await b.onCompaction({ sessionID: "ses_b", system: [] });
+    const t0 = Date.now();
+    const alive = setInterval(() => {}, 100); // the plugin's timer does not hold the process up; opencode does
+    await b.settled("ses_b"); // its end is never heard
+    clearInterval(alive);
+    assert.ok(Date.now() - t0 >= 900 && Date.now() - t0 < 3000);
+    await b.settled("ses_b");
+    assert.ok(Date.now() - t0 < 3000, "and it is not waited for again");
   });
 });
 

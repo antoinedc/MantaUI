@@ -5,11 +5,12 @@
 //                      blocks (manta-claude-max keeps its identity first), ack once
 //   later requests   → append the SAME text again (byte-stable for the prompt cache)
 //   compaction       → the `compaction` hook only NOTES that a compaction began; once it has COMPLETED
-//                      (the `session.compacted` event — the one the box itself treats as the end of a
-//                      compaction, streamInterp.mjs) → POST /briefing/reset and forget the cached
-//                      text (one fresh start allowed). A compaction that fails (`session.compaction.failed`)
-//                      resets nothing. Without the event stream the fallback is documented in onContext:
-//                      reset on the first request after the compaction hook ran.
+//                      (the `session.compaction.ended` event, what OpenCode 2.0.30 sends) → POST /briefing/reset
+//                      once, however many folders' copies hear it, and forget the cached text (one fresh start
+//                      allowed). The next request waits for that event (`settled`), so a message queued behind
+//                      the compaction never goes out with the old instructions. A compaction that fails
+//                      (`session.compaction.failed`) resets nothing. Without the event stream the fallback is
+//                      documented in onContext: reset on the first request after the compaction hook ran.
 //
 // A start gets its briefing at its first request or not at all: a timeout and a failed fetch both mean "missed for this start" (the next
 // compaction starts afresh), so the block never appears at request N+1 of a reply that request N lacked. A FAILED fetch (not a timeout)
@@ -26,6 +27,8 @@ export const BRIEFING_WAIT_MS = 1000;
 export const BRIEFING_RETRY_WAIT_MS = 500;
 const REQUEST_TIMEOUT_MS = 5000;
 const RESET_TIMEOUT_MS = 2000;
+/** The longest a request waits for the end of its session's compaction to be heard (it is published before the request is built). */
+export const COMPACTION_WAIT_MS = 1000;
 const MAX_TRACKED = 500;
 
 type FetchFn = (input: string, init?: Record<string, unknown>) => Promise<{ ok: boolean; status: number; json(): Promise<any> }>;
@@ -55,7 +58,7 @@ interface Applied {
 const TIMEOUT = Symbol("timeout");
 
 /** A set that keeps at most `max` members, forgetting the least recently used (no unbounded growth over a long-lived server). */
-function lruSet(max: number) {
+export function lruSet(max: number) {
   const m = new Map<string, true>();
   return {
     has(k: string): boolean {
@@ -91,12 +94,25 @@ export function processWide<T>(name: string, make: () => T): T {
   return ((globalThis as any)[Symbol.for(name)] ??= make()) as T;
 }
 
+/**
+ * One event reaches the copy of every loaded folder. What is kept once per process must be cleared by the first of them only: a later one would
+ * clear what a request has built since. True the first time `eventID` is seen (and always for an event without an id).
+ */
+export function firstToHear(seen: { has(k: string): boolean; add(k: string): void }, eventID: unknown): boolean {
+  if (typeof eventID !== "string" || !eventID) return true;
+  if (seen.has(eventID)) return false;
+  seen.add(eventID);
+  return true;
+}
+
 /** What a chat's briefing was, per session: the applied text, and the starts that got none. */
 export function createBriefingMemory() {
   return {
     applied: new Map<string, Applied>(),
     empty: lruSet(MAX_TRACKED), // the server deliberately answered "" — no briefing for this start
     missed: lruSet(MAX_TRACKED), // abandoned after waitMs — no briefing for this start
+    resets: new Map<string, Promise<unknown>>(), // reset POSTs still in flight, awaited before the next fetch (another folder's copy may have sent one)
+    compactions: lruSet(MAX_TRACKED), // ids of the `session.compaction.ended` events already acted on
   };
 }
 
@@ -130,10 +146,10 @@ export function createBriefing(deps: BriefingDeps) {
   const waitMs = deps.waitMs ?? BRIEFING_WAIT_MS;
   const requestTimeoutMs = deps.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
 
-  const { applied, empty, missed } = deps.memory ?? createBriefingMemory();
-  const compacting = lruSet(MAX_TRACKED); // a compaction began and has not ended/failed yet
-  const resets = new Map<string, Promise<unknown>>(); // reset POSTs still in flight, awaited before the next fetch
-  let eventsLive = false; // the plugin's event stream is subscribed, so `session.compacted` will be seen
+  const { applied, empty, missed, resets, compactions } = deps.memory ?? createBriefingMemory();
+  // a compaction of this folder's session began and has not ended/failed yet; `done` resolves when it has
+  const compacting = new Map<string, { done: Promise<void>; over(): void }>();
+  let eventsLive = false; // the plugin's event stream is subscribed, so `session.compaction.ended` will be seen
   const prefetches = new Map<string, { directory: string | undefined; promise: Promise<Fetched | null> }>();
   const pending = new Map<string, Promise<Applied | null>>();
   const acks = new Set<Promise<void>>();
@@ -227,13 +243,22 @@ export function createBriefing(deps: BriefingDeps) {
     return entry;
   }
 
+  function compactionOver(sessionID: string): void {
+    compacting.get(sessionID)?.over();
+    compacting.delete(sessionID);
+  }
+
+  function forgetCopy(sessionID: string): void {
+    prefetches.delete(sessionID);
+    pending.delete(sessionID);
+  }
+
   function forget(sessionID: string): void {
     applied.delete(sessionID);
     empty.delete(sessionID);
     missed.delete(sessionID);
-    compacting.delete(sessionID);
-    prefetches.delete(sessionID);
-    pending.delete(sessionID);
+    compactionOver(sessionID);
+    forgetCopy(sessionID);
   }
 
   async function finishCompaction(sessionID: string): Promise<void> {
@@ -271,7 +296,7 @@ export function createBriefing(deps: BriefingDeps) {
         const sessionID = event?.sessionID;
         const system = event?.system;
         if (typeof sessionID !== "string" || !sessionID || !Array.isArray(system)) return;
-        // Fallback when the event stream is not available (so `session.compacted` can never arrive): the first
+        // Fallback when the event stream is not available (so `session.compaction.ended` can never arrive): the first
         // request after the compaction hook ran is the earliest point we can call the compaction over. If that
         // compaction in fact failed this starts one extra briefing — harmless, and only without the stream.
         if (!eventsLive && compacting.has(sessionID)) await finishCompaction(sessionID);
@@ -303,16 +328,24 @@ export function createBriefing(deps: BriefingDeps) {
     async onCompaction(event: any): Promise<void> {
       try {
         const sessionID = event?.sessionID;
-        if (typeof sessionID === "string" && sessionID) compacting.add(sessionID);
+        if (typeof sessionID !== "string" || !sessionID) return;
+        let over = () => {};
+        const done = new Promise<void>((resolve) => (over = resolve));
+        remember(compacting, sessionID, { done, over });
       } catch {
         /* fail open */
       }
     },
 
-    /** `session.compacted`: the conversation WAS compacted — the next request may start a fresh briefing. */
-    async onCompactionEnded(sessionID: unknown): Promise<void> {
+    /** `session.compaction.ended`: the conversation WAS compacted — the next request may start a fresh briefing. */
+    async onCompactionEnded(sessionID: unknown, eventID?: unknown): Promise<void> {
       try {
-        if (typeof sessionID === "string" && sessionID) await finishCompaction(sessionID);
+        if (typeof sessionID !== "string" || !sessionID) return;
+        if (firstToHear(compactions, eventID)) await finishCompaction(sessionID);
+        else {
+          forgetCopy(sessionID);
+          compactionOver(sessionID);
+        }
       } catch {
         /* fail open */
       }
@@ -320,10 +353,21 @@ export function createBriefing(deps: BriefingDeps) {
 
     /** `session.compaction.failed`: nothing changed, nothing to reset. */
     onCompactionFailed(sessionID: unknown): void {
-      if (typeof sessionID === "string") compacting.delete(sessionID);
+      if (typeof sessionID === "string") compactionOver(sessionID);
     },
 
-    /** The plugin's event stream is up: `session.compacted` is authoritative from now on. */
+    /**
+     * Before a request of `sessionID` is built: when a compaction of it began and its end has not been heard yet, wait for it, so this request
+     * and every later one of the reply see the same instructions.
+     */
+    async settled(sessionID: unknown): Promise<void> {
+      if (typeof sessionID !== "string" || !eventsLive) return;
+      const running = compacting.get(sessionID);
+      if (!running) return;
+      if ((await raceTimeout(running.done, COMPACTION_WAIT_MS)) === TIMEOUT) compacting.delete(sessionID); // no end heard: don't wait again
+    },
+
+    /** The plugin's event stream is up: `session.compaction.ended` is authoritative from now on. */
     setEventsLive(live: boolean): void {
       eventsLive = live;
     },
@@ -466,8 +510,8 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
             }
           } else if (ev?.type === "session.deleted") {
             briefing.onSessionDeleted(ev?.data?.sessionID);
-          } else if (ev?.type === "session.compacted") {
-            void briefing.onCompactionEnded(ev?.data?.sessionID);
+          } else if (ev?.type === "session.compaction.ended") {
+            void briefing.onCompactionEnded(ev?.data?.sessionID, ev?.id);
           } else if (ev?.type === "session.compaction.failed") {
             briefing.onCompactionFailed(ev?.data?.sessionID);
           }
@@ -475,7 +519,7 @@ export async function installBriefing(ctx: any, overrides: Partial<BriefingDeps>
       } catch {
         /* stream unavailable — fail open */
       }
-      // The stream ended, was replaced by a newer setup of this folder, or never came up: `session.compacted` can no longer be relied on.
+      // The stream ended, was replaced by a newer setup of this folder, or never came up: `session.compaction.ended` can no longer be relied on.
       briefing.setEventsLive(false);
       readers.live--;
     })();

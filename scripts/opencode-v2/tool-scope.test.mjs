@@ -240,10 +240,10 @@ describe("the answer is asked for once and cached like the lead brief", () => {
     const srv = box({ body: { keep: [] } });
     const s = scoper(srv);
     await s.onContext(ev("ses_a"));
-    s.onEvent({ type: "session.compacted", data: { sessionID: "ses_other" } });
+    s.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_other" } });
     await s.onContext(ev("ses_a"));
     assert.equal(srv.calls.length, 1, "another session's compaction changes nothing here");
-    s.onEvent({ type: "session.compacted", data: { sessionID: "ses_a" } });
+    s.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_a" } });
     await s.onContext(ev("ses_a"));
     assert.equal(srv.calls.length, 2);
     s.onEvent({ type: "session.deleted", data: { sessionID: "ses_a" } });
@@ -293,7 +293,7 @@ describe("a failed question never changes the tool list of a session that has ha
     const s = scoper(srv);
     const LEAD_TOOLS = sorted([...ALL, ...OPENCODE_OWN].filter((n) => !scopeNames("architect", "ownChat").includes(n)));
     await s.onContext(reply("ses_a", 1));
-    s.onEvent({ type: "session.compacted", data: { sessionID: "ses_a" } });
+    s.onEvent({ type: "session.compaction.ended", data: { sessionID: "ses_a" } });
     const afterCompaction = reply("ses_a", 1);
     assert.equal(await s.onContext(afterCompaction), true);
     assert.deepEqual(kept(afterCompaction), LEAD_TOOLS);

@@ -36,10 +36,12 @@
 //                  the person writes in it) → nothing for this reply, nothing cached: the next reply asks again. A plain "" is cached.
 //                  a 503 that says the user's autonomy settings couldn't be read (`autonomy: "unreadable"`) → a fixed fallback block
 //                  for the whole reply: Manta must not act on rules it couldn't load (Agents Phase 3 §3). Nothing is cached.
-//                  A settings change reaches a chat on a new chat or after a compaction (the cache is per session).
+//                  A settings change reaches a chat on a new chat, after a compaction, or when OpenCode loads the add-on again (a config
+//                  reload, an unloaded folder): the answered brief is kept per add-on copy, so a new copy asks once — same answer, same
+//                  bytes; no answer, the last text. Everything else remembered here is kept once per opencode process.
 //   session.created  → the brief is fetched at once, so the first request already has it. Only a NON-EMPTY answer is kept: an empty one
 //                  (which the box also gives for "no lead found") is not remembered, so the chat isn't treated as never led.
-//   session.compacted / session.deleted → forget, so the next request refetches (a roster change shows up then). The last
+//   session.compaction.ended / session.deleted → forget, so the next request refetches (a roster change shows up then). The last
 //                  text is kept through a compaction (it is what a failed ask falls back to) and dropped by a deletion.
 //
 // The work tracker's one-line notes (spec 2026-12-07-work-item-tracker §11 Q1) ride in the box note of a chat that HAS a brief: the
@@ -52,7 +54,7 @@
 // reuses the session's last text byte-identical, else adds nothing, for the whole reply (never a retry in the middle of it).
 // Never throws, never delays a request beyond the timeout.
 
-import { append, processWide, remember } from "./briefing.ts";
+import { append, firstToHear, lruSet, processWide, remember } from "./briefing.ts";
 import { BOX_NOTE_START, replyKeyOf, userTexts, type UserText } from "./replyKey.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 
@@ -102,7 +104,7 @@ type Decision = { blocks: string[]; note: string };
 
 export function createLeadMemory() {
   return {
-    cache: new Map<string, string>(), // sessionID → the brief ("" = deliberately not led)
+    compactions: lruSet(MAX_TRACKED), // ids of the `session.compaction.ended` events already acted on
     // `key` = the reply: its user-turn number + a fingerprint of the message it answers (see userTexts)
     decided: new Map<string, { key: string } & Decision>(),
     // sessionID → (reply key → the box note that reply was decided with): put back on its message, unchanged, at every later request
@@ -120,7 +122,9 @@ export type LeadMemory = ReturnType<typeof createLeadMemory>;
 export function createLead(deps: LeadDeps) {
   const timeoutMs = deps.timeoutMs ?? LEAD_TIMEOUT_MS;
   const memory = deps.memory ?? createLeadMemory();
-  const { cache, decided, notes, lastBrief, lastNotes, lastWork, lastTopics } = memory;
+  const { decided, notes, lastBrief, lastNotes, lastWork, lastTopics } = memory;
+  // NOT in the memory: a new copy of the add-on asks the box again, so a changed team list or rule reaches a chat that is already open
+  const cache = new Map<string, string>(); // sessionID → the brief ("" = deliberately not led)
   const inflight = new Map<string, Promise<string | typeof FALLBACK | typeof UNCACHED | null>>();
   const deciding = new Map<string, { key: string; promise: Promise<Decision> }>();
 
@@ -280,11 +284,13 @@ export function createLead(deps: LeadDeps) {
     });
   }
 
-  function forget(sessionID: unknown, deleted = false): void {
+  /** `shared: false`: only what this copy holds (another copy already cleared the rest for the same event). */
+  function forget(sessionID: unknown, deleted = false, shared = true): void {
     if (typeof sessionID !== "string") return;
-    memory.forgets++;
     cache.delete(sessionID);
     inflight.delete(sessionID);
+    if (!shared) return;
+    memory.forgets++;
     decided.delete(sessionID);
     deciding.delete(sessionID);
     notes.delete(sessionID); // the history is rewritten (compacted) or gone (deleted): its notes no longer belong to it
@@ -331,7 +337,7 @@ export function createLead(deps: LeadDeps) {
 
     /** One event of the plugin's event stream. */
     onEvent(ev: any): void {
-      if (ev?.type === "session.compacted") forget(ev?.data?.sessionID);
+      if (ev?.type === "session.compaction.ended") forget(ev?.data?.sessionID, false, firstToHear(memory.compactions, ev?.id));
       else if (ev?.type === "session.deleted") forget(ev?.data?.sessionID, true);
     },
 

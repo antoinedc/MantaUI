@@ -24,12 +24,12 @@
 // A session that has never had an answer FAILS OPEN: a 503 (the box couldn't read a fact), any other status, a transport error, a timeout, a body
 // without a keep list: the request keeps EVERY tool, exactly as before this existed. A failure is remembered for a few seconds so a down box
 // doesn't add its timeout to every request. Never throws, never delays a request beyond the timeout, never touches a tool that isn't in a scoped group.
-// session.compacted → forget the answer and the reply's decision (the next request asks again; the last list stays for a failed ask);
+// session.compaction.ended → forget the answer and the reply's decision (the next request asks again; the last list stays for a failed ask);
 // session.deleted → forget everything, the last list too.
 //
 // A failed ask logs ONE content-free line per session per reply (no session text, no tool input): the reason, and what the request kept.
 
-import { processWide, remember } from "./briefing.ts";
+import { firstToHear, lruSet, processWide, remember } from "./briefing.ts";
 import { replyKeyOf, userTexts } from "./replyKey.ts";
 import { authHeaders, serverUrl } from "./server.ts";
 import { TOOL_SCOPES } from "../tools/scopes.ts";
@@ -75,7 +75,7 @@ const isTimeout = (e: any): boolean => e?.name === "TimeoutError" || e?.name ===
 /** What is remembered per chat (the real plugin keeps ONE for the opencode process: an unloaded folder forgets nothing). */
 export function createToolScopeMemory() {
   return {
-    cache: new Map<string, string[]>(), // sessionID → the tool names to remove ([] = keep everything), for an answer that may be remembered
+    compactions: lruSet(MAX_TRACKED), // ids of the `session.compaction.ended` events already acted on
     held: new Map<string, { key: string; drop: string[] }>(), // sessionID → the decision of the reply `key` (an "ask again" answer, or the last list after a failed ask)
     last: new Map<string, string[]>(), // sessionID → the list last applied from an answer: what a failed ask falls back to
     failedAt: new Map<string, number>(), // sessionID → when the last question failed (only sessions with no last list use it to skip asking)
@@ -89,7 +89,9 @@ export function createToolScope(deps: ToolScopeDeps) {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((m: string) => console.log(m));
   const memory = deps.memory ?? createToolScopeMemory();
-  const { cache, held, last, failedAt, loggedFor } = memory;
+  const { held, last, failedAt, loggedFor } = memory;
+  // NOT in the memory: a new copy of the add-on asks the box again (a changed tool set reaches an open chat)
+  const cache = new Map<string, string[]>(); // sessionID → the tool names to remove ([] = keep everything), for an answer that may be remembered
   const inflight = new Map<string, Promise<Asked>>();
 
   async function ask(sessionID: string): Promise<Asked> {
@@ -119,13 +121,15 @@ export function createToolScope(deps: ToolScopeDeps) {
     for (const n of names) delete tools[n];
   }
 
-  function forget(sessionID: unknown, deleted = false): void {
+  /** `shared: false`: only what this copy holds (another copy already cleared the rest for the same event). */
+  function forget(sessionID: unknown, deleted = false, shared = true): void {
     if (typeof sessionID !== "string") return;
-    memory.forgets++;
     cache.delete(sessionID);
+    inflight.delete(sessionID);
+    if (!shared) return;
+    memory.forgets++;
     held.delete(sessionID);
     failedAt.delete(sessionID);
-    inflight.delete(sessionID);
     if (deleted) {
       last.delete(sessionID);
       loggedFor.delete(sessionID);
@@ -219,7 +223,7 @@ export function createToolScope(deps: ToolScopeDeps) {
 
     /** One event of the plugin's event stream. */
     onEvent(ev: any): void {
-      if (ev?.type === "session.compacted") forget(ev?.data?.sessionID);
+      if (ev?.type === "session.compaction.ended") forget(ev?.data?.sessionID, false, firstToHear(memory.compactions, ev?.id));
       else if (ev?.type === "session.deleted") forget(ev?.data?.sessionID, true);
     },
 

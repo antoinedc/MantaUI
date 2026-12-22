@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Unloading a chat's folder must not change what the chat sends next: the REAL pinned OpenCode V2 binary (2.0.30) with the REAL Manta add-ons,
-// and a scripted model and box. Folder A is unloaded before the last turn, folder B is not; between the two turns the box's brief and tool
-// set change, so anything the add-ons forgot shows. A background session that had paused must also keep its 1-hour cache (the run waits 5.3
-// minutes for that pause). No API spend.
+// Unloading a chat's folder must not change what the chat sends next, unless the box's instructions changed: the REAL pinned OpenCode V2
+// binary (2.0.30) with the REAL Manta add-ons, and a scripted model and box. Folder A is unloaded (and later reloaded by a config reload),
+// folder B is left alone. Unchanged instructions: not a byte differs. A changed brief or tool set reaches the chat, its earlier messages
+// unchanged. A background session that had paused keeps its 1-hour cache (the run waits 5.3 minutes for that pause). Then a real compaction
+// with several folders loaded: the chat gets current instructions and a fresh briefing from its first request on, and the box is told to
+// reset once. No API spend.
 //
 //   node scripts/opencode-v2/location-unload-addons.e2e.mjs
 //
@@ -40,13 +42,29 @@ export default Plugin.define({
 `;
 
 let work = 0;
-let changed = false; // the box's brief and tool set after the unload
-const mock = await startMockAnthropic({ decideFn: () => ({ kind: "text", text: "ok" }) });
+let version = 1; // of the box's instructions: the lead brief, the tool set and the project briefing
+let resets = 0;
+const decideFn = (body) => {
+  const textOf = (m) => (typeof m.content === "string" ? m.content : (m.content ?? []).map((c) => c.text ?? "").join("\n"));
+  const last = body.messages.at(-1);
+  const asked = textOf(last);
+  // a compaction asks for a filled-in template: give its headings back
+  if (/template/i.test(asked) && /^#+ /m.test(asked)) {
+    const template = /<template>([^]*?)<\/template>/.exec(asked)?.[1] ?? asked.split("\n").filter((l) => /^#+ /.test(l)).map((l) => `${l}\n- none`).join("\n\n");
+    return { kind: "text", text: template.trim() };
+  }
+  const answered = Array.isArray(last.content) && last.content.some((c) => c.type === "tool_result");
+  const shell = body.tools?.find((x) => /^(shell|bash)$/.test(x.name))?.name;
+  if (shell && !answered && asked.includes("RUNSHELL")) return { kind: "tool", name: shell, input: { command: "echo ran", description: "e2e" } };
+  return { kind: "text", text: "ok" };
+};
+const mock = await startMockAnthropic({ decideFn });
 const { box } = await startLedBox({
-  "/api/agents/lead-brief": () => ({ text: changed ? "LEAD-BRIEF-CHANGED" : "LEAD-BRIEF" }),
+  "/api/agents/lead-brief": () => ({ text: `LEAD-BRIEF-V${version}.` }),
   "/api/agents/running-work": () => ({ text: `WORK GOING ON: ${++work}` }),
-  "/api/agents/tool-set": () => ({ keep: changed ? [] : ["lead"] }),
-  "/api/knowledge/briefing": () => ({ text: "PROJECT-BRIEFING", token: "t1" }),
+  "/api/agents/tool-set": () => ({ keep: version === 1 ? ["lead"] : [] }),
+  "/api/knowledge/briefing": () => ({ text: `BRIEFING-V${version}.`, token: `t${version}` }),
+  "/api/knowledge/briefing/reset": () => (resets++, { ok: true }),
   "/api/accounts/resolve": () => ({ seatId: null, live: true }),
 });
 const scratch = await mkdtemp(join(tmpdir(), "manta-unload-addons-"));
@@ -56,7 +74,7 @@ try {
   const url = `http://127.0.0.1:${box.address().port}`;
   sb = await startSandbox({
     binary: await ensureBinary({ log: (m) => console.log(`[binary] ${m}`) }),
-    dirs: ["chatA", "chatB", "jobA", "jobB"],
+    dirs: ["chatA", "chatB", "chatC", "jobA", "jobB"],
     config: { permission: { "*": "allow" } },
     plugins: [
       ...["manta", "manta-claude-max", "manta-optimizer"].map((name) => ({ src: join(PACK, name), name })),
@@ -71,14 +89,16 @@ try {
     return text ? JSON.parse(text) : null;
   };
   const session = async (dir, more = {}) => (await api("POST", "/api/session", { location: { directory: sb.dirs[dir] }, model: { providerID: "anthropic", id: "claude-haiku-4-5" }, ...more })).data.id;
-  /** One turn; returns the last tool-bearing request body it made the model see. */
-  const turn = async (tag, id, i) => {
-    await api("POST", `/api/session/${id}/prompt`, { text: `${tag} message ${i}` });
+  /** One turn; returns every tool-bearing request body it made the model see. */
+  const requests = async (tag, id, i, more = "") => {
+    const seen = mock.requests.length;
+    await api("POST", `/api/session/${id}/prompt`, { text: `${tag} message ${i}${more}` });
     await api("POST", `/api/experimental/session/${id}/wait`);
-    const mine = mock.requests.filter((x) => x.body.tools?.length && JSON.stringify(x.body.messages).includes(`${tag} message ${i}`));
+    const mine = mock.requests.slice(seen).filter((x) => x.body.tools?.length && JSON.stringify(x.body.messages).includes(`${tag} message ${i}`));
     if (!mine.length) throw new Error(`no request for ${tag} ${i}`);
-    return mine.at(-1).body;
+    return mine.map((x) => x.body);
   };
+  const turn = async (tag, id, i) => (await requests(tag, id, i)).at(-1);
   const strip = (x) => JSON.parse(JSON.stringify(x, (k, v) => (k === "cache_control" ? undefined : v)));
   const ttls = (body) => [...JSON.stringify(body).matchAll(/"cache_control":(\{[^}]*\})/g)].map((m) => JSON.parse(m[1]).ttl ?? "5m").join(",");
 
@@ -99,18 +119,65 @@ try {
   }
   check("set-up: the chat's requests carry a box note", JSON.stringify(last.A.messages).includes("WORK GOING ON"));
 
-  for (const dir of ["chatA", "jobA"]) await api("DELETE", `/api/debug/location?location[directory]=${encodeURIComponent(sb.dirs[dir])}`);
-  changed = true;
-  for (const [tag, id, before, what] of [["CHATA", chatA, last.A, "unloaded"], ["CHATB", chatB, last.B, "kept"]]) {
+  const unload = (dir) => api("DELETE", `/api/debug/location?location[directory]=${encodeURIComponent(sb.dirs[dir])}`);
+  /** How the request after `before` differs from it; `messages` is the first message already sent that changed (-1: none). */
+  const compare = (before, after) => {
     const a = strip(before);
-    const b = strip(await turn(tag, id, 4));
-    const first = a.messages.findIndex((m, k) => JSON.stringify(m) !== JSON.stringify(b.messages[k]));
-    check(`folder ${what}: no message already sent changed`, first === -1, `message ${first}: ${JSON.stringify(a.messages[first])} → ${JSON.stringify(b.messages[first])}`);
-    check(`folder ${what}: same system text, though the brief changed on the box`, JSON.stringify(a.system) === JSON.stringify(b.system));
-    check(`folder ${what}: same tools, though the tool set changed on the box`, JSON.stringify(a.tools) === JSON.stringify(b.tools));
-  }
+    const b = strip(after);
+    return {
+      messages: a.messages.findIndex((m, k) => JSON.stringify(m) !== JSON.stringify(b.messages[k])),
+      system: JSON.stringify(a.system) === JSON.stringify(b.system),
+      tools: JSON.stringify(a.tools) === JSON.stringify(b.tools),
+    };
+  };
+  const brief = (body) => [...new Set(JSON.stringify(body.system).match(/LEAD-BRIEF-V\d+/g))].join(",");
+
+  await unload("chatA");
+  await unload("jobA");
+  const a4 = await turn("CHATA", chatA, 4);
+  const b4 = await turn("CHATB", chatB, 4);
+  const same = compare(last.A, a4);
+  check("unchanged instructions, folder unloaded: no byte already sent changed", same.messages === -1 && same.system && same.tools, JSON.stringify(same));
+  const kept = compare(last.B, b4);
+  check("unchanged instructions, folder kept: no byte already sent changed", kept.messages === -1 && kept.system && kept.tools, JSON.stringify(kept));
   const afterA = ttls(await turn("JOBA", jobA, 3));
   check("folder unloaded: the background session keeps its 1-hour cache", /^1h(,1h)*$/.test(afterA), afterA);
+
+  version = 2;
+  await unload("chatA");
+  const a5 = await turn("CHATA", chatA, 5);
+  const changed = compare(a4, a5);
+  check("changed instructions, folder unloaded: the chat gets the new brief", brief(a5) === "LEAD-BRIEF-V2", brief(a5));
+  check("changed instructions, folder unloaded: the chat gets the new tool set", !changed.tools);
+  check("changed instructions, folder unloaded: earlier messages stay the same", changed.messages === -1, JSON.stringify(changed));
+
+  version = 3;
+  await api("POST", "/api/location/reload"); // what editing or adding an agent does
+  await new Promise((r) => setTimeout(r, 3000));
+  const a6 = await turn("CHATA", chatA, 6);
+  check("changed instructions, config reload: the chat gets the new brief", brief(a6) === "LEAD-BRIEF-V3", brief(a6));
+  check("changed instructions, config reload: earlier messages stay the same", compare(a5, a6).messages === -1);
+
+  // ---- a real compaction, with every folder of this run loaded again ----
+  for (const [i, dir] of ["chatB", "jobA", "jobB"].entries()) await turn(`OTHER${i}`, await session(dir), 1);
+  const long = " a long message about the project and its history.".repeat(2500);
+  const chatC = await session("chatC");
+  for (let round = 0; round < 2; round++) {
+    for (let i = 0; i < 4; i++) await requests("CHATC", chatC, `${round}-${i}`, long);
+    const old = version++;
+    const resetsBefore = resets;
+    await api("POST", `/api/session/${chatC}/compact`, {});
+    // round 0: the next message is queued behind the compaction; round 1: it is sent once the compaction is over
+    if (round === 1) await api("POST", `/api/experimental/session/${chatC}/wait`);
+    const after = await requests("CHATC", chatC, `${round}-after`, " RUNSHELL");
+    const records = (await api("GET", `/api/session/${chatC}/message?limit=50`)).data.filter((m) => m.type === "compaction");
+    const how = round ? "sent after it" : "queued behind it";
+    check(`set-up (${how}): opencode compacted the chat`, records.length === round + 1 && records.every((m) => m.status === "completed"), JSON.stringify(records.map((m) => [m.status, m.error])));
+    check(`set-up (${how}): the reply has two requests`, after.length === 2, after.length);
+    const told = after.map((b) => JSON.stringify(b.system).match(/(LEAD-BRIEF|BRIEFING)-V\d+/g)?.join(" "));
+    check(`after a compaction (${how}): current instructions and a fresh briefing from the first request`, told.every((x) => x === `LEAD-BRIEF-V${old + 1} BRIEFING-V${old + 1}`), told.join(" | "));
+    check(`after a compaction (${how}): the box is told to reset the briefing once`, resets - resetsBefore === 1, resets - resetsBefore);
+  }
 } finally {
   await sb?.stop();
   await mock.close();

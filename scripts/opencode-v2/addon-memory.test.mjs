@@ -31,10 +31,13 @@ const assistant = (text) => ({ role: "assistant", content: [{ type: "text", text
 const request = (sessionID, messages) => ({ sessionID, system: [IDENTITY], messages: structuredClone(messages), tools: { agent_handoff: {}, agent_propose: {}, shell: {} } });
 
 describe("a chat that goes on after its folder was unloaded", () => {
-  test("sends the same earlier messages, system text and tools, whatever the box says by then", async () => {
-    let box = { brief: "LEAD-BRIEF", work: "WORK GOING ON: 1", keep: ["lead"], briefing: { text: "PROJECT-BRIEFING", token: "t1" } };
+  const BOX = { brief: "LEAD-BRIEF", work: "WORK GOING ON: 1", keep: ["lead"], briefing: { text: "PROJECT-BRIEFING", token: "t1" } };
+  /** A chat's first reply in one copy of the add-on, then its second in the copy a folder reload makes, the box saying `later` by then. */
+  async function acrossReload(sessionID, later) {
+    let box = BOX;
     globalThis.fetch = async (url) => {
       const path = new URL(String(url)).pathname;
+      if (!box) throw new Error("the box can't answer");
       if (path === "/api/agents/lead-brief") return answer({ text: box.brief });
       if (path === "/api/agents/running-work") return answer({ text: box.work });
       if (path === "/api/agents/tool-set") return answer({ keep: box.keep });
@@ -42,17 +45,36 @@ describe("a chat that goes on after its folder was unloaded", () => {
       return answer({ text: "", ok: true });
     };
     const history = [user("first")];
-    const before = request("ses_unload", history);
+    const before = request(sessionID, history);
     await (await bootManta())(before);
     assert.match(before.messages[0].content[0].text, /WORK GOING ON: 1/);
-
-    box = { brief: "LEAD-BRIEF-CHANGED", work: "WORK GOING ON: 2", keep: [], briefing: { text: "", token: null } };
-    const next = request("ses_unload", [...history, assistant("ok"), user("second")]);
+    box = later;
+    const next = request(sessionID, [...history, assistant("ok"), user("second")]);
     await (await bootManta())(next);
     assert.deepEqual(next.messages[0], before.messages[0], "the message already sent is unchanged");
+    return { before, next };
+  }
+
+  test("sends the same earlier messages, system text and tools when the box says the same", async () => {
+    const { before, next } = await acrossReload("ses_same", { ...BOX, work: "WORK GOING ON: 2" });
     assert.deepEqual(next.system, before.system);
     assert.deepEqual(Object.keys(next.tools), Object.keys(before.tools));
     assert.match(next.messages[2].content[0].text, /WORK GOING ON: 2/, "the new message gets today's note");
+  });
+
+  test("is told a changed team list or rule, and gets a changed tool set", async () => {
+    const { before, next } = await acrossReload("ses_changed", { ...BOX, brief: "LEAD-BRIEF-ASK-FIRST", keep: [] });
+    assert.deepEqual(
+      next.system.map((b) => b.text),
+      before.system.map((b) => b.text.replace("LEAD-BRIEF", "LEAD-BRIEF-ASK-FIRST")),
+    );
+    assert.ok("agent_handoff" in before.tools && !("agent_handoff" in next.tools));
+  });
+
+  test("keeps what it knows when the box can't answer", async () => {
+    const { before, next } = await acrossReload("ses_down", null);
+    assert.deepEqual(next.system, before.system);
+    assert.deepEqual(Object.keys(next.tools), Object.keys(before.tools));
   });
 
   test("a background session that had paused keeps its 1-hour cache", async () => {
