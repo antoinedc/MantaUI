@@ -91,7 +91,8 @@ async function handoffTokens(oc) {
     },
   });
   const rec = await engine.create({ sessionId: "ses_a", trigger: "button" });
-  await written.promise;
+  const limit = setTimeout(() => written.reject(new Error(`the handoff is still ${engine.get(rec.id).state} after 10 s`)), 10_000);
+  await written.promise.finally(() => clearTimeout(limit));
   return saved.records[rec.id].contextTokens;
 }
 
