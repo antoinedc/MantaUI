@@ -4,23 +4,44 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { roundWorld, handedActionsOf, failedTask, CHILD, T0 } from "./fixtures/delegateRoundWorld.mjs";
 import {
-  settleV2Job, stopJob, sweepDelegateJobs, _resetLostRuns, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, MAX_RUNNING_JOBS, UNCERTAIN_RESEND_UNTIL_MS,
+  settleV2Job, stopJob, continueJob, sweepDelegateJobs, _resetLostRuns, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, MAX_RUNNING_JOBS, UNCERTAIN_RESEND_UNTIL_MS,
 } from "./delegate.mjs";
 
 beforeEach(() => _resetLostRuns());
 
-const shell = (id, input, state) => ({ type: "tool", id, name: "shell", time: { created: T0, ran: T0 }, state: { input, ...state } });
+const shell = (id, input, state, time = { created: T0, ran: T0, completed: T0 }) => ({ type: "tool", id, name: "shell", time, state: { input, ...state } });
+/** An assistant step; `finish: "error"` (or none) is one the restart cut. */
+const step = (at, content, finish = "tool-calls") => ({ type: "assistant", time: { created: T0 + at }, ...(finish ? { finish } : {}), content });
 const DONE = { status: "completed", metadata: { status: "completed", exit: 0 } };
 const BACKGROUNDED = (shellID) => ({ status: "completed", metadata: { status: "running", shellID } });
-/** The round's transcript as opencode 2.0.30 leaves it after a restart: one finished, one failed and one cut command, one background command whose result arrived, one whose never did. */
+const ABORTED = { status: "error", error: { type: "aborted", message: "Tool execution interrupted" } };
+/** How opencode 2.0.30 records a command a restart killed: these four (read off the box's own history) and "running". */
+const KILLED = {
+  "ended by a signal": { status: "completed", metadata: { status: "completed", signal: "SIGTERM" } },
+  cancelled: { status: "error", error: { type: "unknown", message: "Command cancelled" }, metadata: { shellID: "sh_x" } },
+  "shell not found": { status: "error", error: { type: "unknown", message: "Shell.NotFoundError" }, metadata: { shellID: "sh_x" } },
+  aborted: ABORTED,
+  "still running": { status: "running", metadata: {} },
+};
+const result = (shellID, at, extra = { exit: 0 }) => ({ type: "synthetic", time: { created: T0 + at }, metadata: { source: "shell", shellID, state: "completed", ...extra } });
+/** The round's transcript after a restart: finished and failed commands, an old interrupted one, background commands, and a last step with a cut command. */
 const HISTORY = [
   { type: "user", id: "msg_open_".padEnd(30, "0") },
-  { type: "assistant", content: [shell("t1", { command: "echo finished" }, DONE), shell("t2", { command: "exit 3" }, { status: "completed", metadata: { status: "completed", exit: 3 } })] },
-  { type: "assistant", content: [shell("t3", { command: "npm run build", background: true }, BACKGROUNDED("sh_done")), shell("t4", { command: "npm run watch-logs", background: true }, BACKGROUNDED("sh_cut"))] },
-  { type: "synthetic", metadata: { source: "shell", shellID: "sh_done", state: "completed", exit: 0 } },
-  { type: "assistant", content: [{ type: "tool", id: "t6", name: "shell", time: { created: T0 }, state: { status: "error", input: { command: "never-ran" }, error: { type: "aborted" } } }] },
-  { type: "assistant", content: [shell("t5", { command: "deploy --token=hunter2secret prod" }, { status: "error", error: { type: "aborted", message: "Tool execution interrupted" } })] },
+  step(1, [shell("t1", { command: "echo finished" }, DONE), shell("t2", { command: "exit 3" }, { status: "completed", metadata: { status: "completed", exit: 3 } }), shell("t7", { command: "old-interrupted" }, ABORTED)]),
+  step(2, [shell("t3", { command: "npm run build", background: true }, BACKGROUNDED("sh_done")), shell("t4", { command: "npm run watch-logs", background: true }, BACKGROUNDED("sh_cut"))]),
+  result("sh_done", 3),
+  step(4, [shell("t5", { command: "deploy --token=hunter2secret prod" }, KILLED["ended by a signal"]), shell("t8", { command: "echo ran-fine" }, DONE)]),
+  step(5, [shell("t6", { command: "never-ran" }, ABORTED, { created: T0, completed: T0 })], "error"),
 ];
+/** The commands the resume lists for a history. */
+const listed = async (history, inbox) => {
+  _resetLostRuns();
+  const w = cutWorld();
+  w.history = history;
+  if (inbox) w.deps.listInbox = async () => inbox;
+  await cutOff(w);
+  return w.calls.send[0].text.split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
+};
 
 /** A handed-over task running when opencode stopped: its session idle, no outcome, unchanged. `refuse` makes the sweep's judge see it. */
 function cutWorld(over = {}, opts = {}) {
@@ -71,17 +92,42 @@ test("the resume says opencode restarted, lists the killed commands redacted, an
   assert.match(text, /OpenCode restarted/);
   assert.match(text, /- npm run watch-logs/);
   assert.match(text, /- deploy --token=\[REDACTED\] prod/);
-  assert.doesNotMatch(text, /hunter2secret|echo finished|exit 3|npm run build|never-ran/);
-  assert.match(text, /Before running any of them again[\s\S]*partial output[\s\S]*sends, publishes or deploys[\s\S]*took effect/);
+  assert.doesNotMatch(text, /hunter2secret|echo finished|exit 3|npm run build|never-ran|old-interrupted|ran-fine/);
+  assert.match(text, /Before running a command again[\s\S]*partial output[\s\S]*sends, publishes or deploys[\s\S]*took effect/);
 });
 
-test("a background result still waiting in the inbox is not a killed command; one ended by a signal is", async () => {
+for (const [name, state] of Object.entries(KILLED)) {
+  test(`a command of the last step recorded as ${name} is listed`, async () => {
+    assert.deepEqual(await listed([step(1, [shell("t1", { command: "npm run e2e" }, state, { created: T0, ran: T0 })], "error")]), ["npm run e2e"]);
+  });
+}
+
+test("an ordinary failure or a refused permission is not a killed command", async () => {
+  assert.deepEqual(await listed([step(1, [
+    shell("t1", { command: "a" }, { status: "error", error: { type: "unknown", message: "Working directory does not exist: /x" } }),
+    shell("t2", { command: "b" }, { status: "error", error: { type: "permission.rejected", message: "Permission denied: shell" } }),
+  ])]), []);
+});
+
+test("a background result still waiting in the inbox is not a killed command; a kill result the agent had no turn about is", async () => {
+  const history = [HISTORY[0], HISTORY[2], result("sh_cut", 3, { signal: "SIGTERM" }), step(4, [], "error")];
+  const inbox = [{ type: "synthetic", payload: { metadata: { source: "shell", shellID: "sh_done", state: "completed", exit: 0 } } }];
+  assert.deepEqual(await listed(history, inbox), ["npm run watch-logs"]);
+  assert.deepEqual(await listed(history.filter((r) => r.type !== "synthetic"), [...inbox, { type: "synthetic", payload: result("sh_cut", 3, { signal: "SIGTERM" }) }]), ["npm run watch-logs"]);
+});
+
+test("a background kill the agent already had a turn about is not listed", async () => {
+  assert.deepEqual(await listed([HISTORY[0], HISTORY[2], result("sh_done", 3), result("sh_cut", 3, { signal: "SIGTERM" }), step(4, [{ type: "text", text: "noted" }], "stop")]), []);
+});
+
+test("with no killed command found, the resume says to check the last command and never that none was killed", async () => {
   const w = cutWorld();
-  w.history = HISTORY.filter((r) => r.type !== "synthetic").concat({ type: "synthetic", metadata: { source: "shell", shellID: "sh_cut", state: "completed", signal: "SIGTERM" } });
-  w.deps.listInbox = async () => [{ type: "synthetic", payload: { metadata: { source: "shell", shellID: "sh_done", state: "completed", exit: 0 } } }];
+  w.history = [step(1, [shell("t1", { command: "echo ok" }, DONE)])];
   await cutOff(w);
-  assert.match(w.calls.send[0].text, /- npm run watch-logs/);
-  assert.doesNotMatch(w.calls.send[0].text, /npm run build/);
+  const text = w.calls.send[0].text;
+  assert.match(text, /found no command of yours that was killed, but it can miss one/);
+  assert.match(text, /check what your last command did/i);
+  assert.doesNotMatch(text, /none of your|nothing (was|is)|no command (was|is)|on record as killed/i);
 });
 
 test("an unreadable history is said, and the task is still resumed", async () => {
@@ -106,6 +152,40 @@ test("a second cut fails as before and tells the chat; no third round", async ()
   assert.equal(w.job(round.id).completionDelivery, "delivered");
 });
 
+/** The cut run's idle session, as the judge sees it again. */
+const idleNow = (w) => { w.deps.listActiveIds = async () => []; w.sessions.get(CHILD).time = { updated: w.clock }; };
+/** The lead sends a fix round to the finished task, and opencode stops during it. */
+async function fixRoundCut(w, done) {
+  Object.assign(w.job(done), { status: "done", completionDelivery: "delivered", finishedAt: w.clock });
+  idleNow(w);
+  const { job } = await continueJob(done, { prompt: "Fix round", sessionID: "ses_parent" }, w.deps);
+  idleNow(w);
+  const before = w.rounds().length;
+  await cutOff(w, job.id);
+  return { round: job.id, resumed: w.rounds().length - before };
+}
+
+test("a fix round asked for after a resumed one finished is resumed once when cut; its own resume cut again is not", async () => {
+  const w = cutWorld();
+  await cutOff(w);
+  const { round, resumed } = await fixRoundCut(w, w.rounds()[0].id);
+  assert.equal(resumed, 1);
+  const again = w.job(w.job(round).supersededBy);
+  idleNow(w);
+  await cutOff(w, again.id);
+  assert.equal(w.job(again.id).supersededBy, undefined);
+  assert.equal(w.posted.length, 1);
+});
+
+test("a Stop that failed in an earlier round doesn't keep a later round from being resumed or end it as stopped", async () => {
+  const w = cutWorld();
+  const abort = w.deps.abortSession;
+  w.deps.abortSession = async () => { throw new Error("timeout"); };
+  await stopJob("fail0001", w.deps);
+  w.deps.abortSession = abort;
+  assert.equal((await fixRoundCut(w, "fail0001")).resumed, 1);
+});
+
 for (const [name, over] of [
   ["a tracker task", { tracker: { itemId: "itm_1", labelId: "l", label: "needs build", round: 1, dispatchId: "d", project: "p" } }],
   ["a routine run", { routine: { routineId: "r1", runId: "run1" } }],
@@ -123,14 +203,17 @@ for (const [name, over] of [
   });
 }
 
-test("never for a task the user tried to stop while opencode was down", async () => {
+test("a Stop pressed while opencode was down stands: the task ends stopped, the chat is told the user stopped it, nothing is resumed", async () => {
   const w = cutWorld();
   w.deps.abortSession = async () => { throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }); };
   assert.equal((await stopJob("fail0001", w.deps)).ok, false);
   await cutOff(w);
-  assert.equal(w.job("fail0001").status, "failed");
+  assert.equal(w.job("fail0001").status, "stopped");
+  assert.equal(w.job("fail0001").error, "stopped by user");
   assert.equal(w.rounds().length, 0);
   assert.equal(w.posted.length, 1);
+  assert.match(w.posted[0].body.text, /^\[background job "[^"]*" stopped\][\s\S]*Error: stopped by user/);
+  assert.doesNotMatch(w.posted[0].body.text, /cut off|continue this job/);
 });
 
 test("a task the user stopped or paused is never resumed", async () => {

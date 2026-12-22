@@ -4295,7 +4295,9 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       return null;
     }
     let outcome = { status, error };
-    if (interrupted) outcome = live.stopRequested ? { status: "stopped", error: "stopped by user" } : { status: "failed", error: error || "interrupted" };
+    // (a Stop pressed while opencode was down stands: the run it cut off ends as stopped)
+    const stopRequested = live.stopRequested || (lostRun && !!live.stopTried);
+    if (interrupted) outcome = stopRequested ? { status: "stopped", error: "stopped by user" } : { status: "failed", error: error || "interrupted" };
 
     const manta = completionOwnerOf(live) === "manta";
     // a task whose question was captured (the decision) ends "needs a decision" whatever it reported afterwards
@@ -4309,7 +4311,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     const next = {
       ...live,
       ...fold,
-      // the task's one automatic resume is spent on this round (written before the resume is asked for; later rounds inherit it)
+      // this round's one automatic resume is spent (written before the resume is asked for; only the box's own resume inherits it)
       ...(resume ? { autoResumedFrom: live.id } : {}),
       status: outcome.status,
       error: outcome.status === "done" ? null : (outcome.error ?? null),
@@ -4321,6 +4323,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       finishedAt: endedAt,
       endHead: endHead ?? undefined,
       pauseRequested: false,
+      stopRequested,
       endedBlocked,
       endReason: outcome.status === "failed" ? endReason : null,
       ...(actions ? { toldActions: actions.toldActions, blockedActions: actions.blockedActions, exceededActions: actions.exceededActions, selfReport: actions.selfReport } : {}),
@@ -4472,7 +4475,7 @@ async function settleDeferred(job, deps) {
 // ---- a task cut off because opencode stopped is resumed once (failed-tasks design, brief 3) ----
 
 // Only a task a conversation handed over: the tracker restarts its own, a routine runs again, and the Architect, a background command and an
-// opencode subagent are not resumed. Never one the user stopped, paused or tried to stop; never twice.
+// opencode subagent are not resumed. Never one the user stopped, paused or tried to stop; once per round someone asked for, never a second time.
 const resumesItself = (job) =>
   completionOwnerOf(job) === "manta" && job.origin === "delegate" && !job.autoResumedFrom && !trackerRefOf(job) && !job.routine && job.deliverResult !== false && !job.architect &&
   !job.stopRequested && !job.stopTried && !job.pauseRequested;
@@ -6191,12 +6194,15 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
       const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
-        requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc, ...inherited } = old;
+        requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
+        // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
+        autoResumedFrom, stopTried, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
       const roundModel = namedModel ?? toDeliverModel(old.launch?.model) ?? parseModelString(old.requestedModel ?? old.model);
       const job = {
         ...inherited,
+        ...(input?.boxResume === true ? { autoResumedFrom, stopTried } : {}),
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
         id: jobId ?? genId(),

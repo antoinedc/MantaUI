@@ -29,8 +29,8 @@ export function restartPrompt(cut) {
     ? "The box couldn't read which of your commands were killed: treat any command you ran last as possibly unfinished."
     : cut.length
       ? `These commands of yours were killed before they finished:\n${cut.map((c) => `- ${c}`).join("\n")}`
-      : "None of your shell commands is on record as killed.";
-  return `OpenCode restarted while you were working, so your run was cut off. The box resumes it now.\n\n${commands}\n\nBefore running any of them again: check for partial output (files, logs, git state), then check whether anything it sends, publishes or deploys already took effect. Then pick up where you left off, from your branch's current state. Don't start over and don't redo what is already done. When you finish, report as you normally do.`;
+      : "The box found no command of yours that was killed, but it can miss one: check what your last command did before going on.";
+  return `OpenCode restarted while you were working, so your run was cut off. The box resumes it now.\n\n${commands}\n\nBefore running a command again: check for partial output (files, logs, git state), then check whether anything it sends, publishes or deploys already took effect. Then pick up where you left off, from your branch's current state. Don't start over and don't redo what is already done. When you finish, report as you normally do.`;
 }
 
 /**
@@ -72,11 +72,11 @@ export function createHandedActions({ jobOf, readSession, pathExists, samePath, 
     }
     return { job };
   }
-  async function resume(jobId, { before, prompt } = {}) {
+  async function resume(jobId, { before, prompt, boxResume } = {}) {
     const seen = await inspect(jobId);
     if (!seen.job) throw new WorkError("conflict", seen.why, seen.unreadable ? 503 : 409);
     before?.();
-    const res = await continueJob(seen.job.id, { prompt: prompt ?? resumePrompt(seen.job), sessionID: seen.job.parentSessionID, requestedBy: "manta", queueIfFull: true });
+    const res = await continueJob(seen.job.id, { prompt: prompt ?? resumePrompt(seen.job), sessionID: seen.job.parentSessionID, requestedBy: "manta", queueIfFull: true, ...(boxResume ? { boxResume } : {}) });
     if (!res?.ok) throw new WorkError("conflict", `Couldn't resume it: ${String(res?.error ?? "the box refused")}`, res?.status >= 500 ? 503 : 409);
     return { queued: res.queued === true };
   }
@@ -116,7 +116,7 @@ export function createHandedActions({ jobOf, readSession, pathExists, samePath, 
     /** Picks the failed run up where it stopped. `before` is called right before the launch (it refuses a task that changed meanwhile). `{ queued }`. Refused with a sentence. */
     resume,
     /** The box's own Resume of a run cut off by a restart of OpenCode (`delegate.mjs`): the same, told which commands were killed. */
-    resumeAfterRestart: (jobId, cut) => resume(jobId, { prompt: restartPrompt(cut) }),
+    resumeAfterRestart: (jobId, cut) => resume(jobId, { prompt: restartPrompt(cut), boxResume: true }),
     /** Starts the failed run's hand-off again as a new run, for the task `item` (its id); `before` as for `resume`. `{ queued }`. Refused with a sentence. */
     async rerun({ jobId, item, before }) {
       before?.();

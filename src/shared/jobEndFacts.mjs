@@ -86,28 +86,43 @@ export function runningCommandsOf(shells, sessionId) {
   return out;
 }
 
+// How opencode records a foreground command its own stop killed, besides "running" and `aborted`: the command usually dies first, and is then
+// cancelled, not found, or "completed" with the signal.
+const KILLED_MESSAGES = new Set(["Command cancelled", "Shell.NotFoundError"]);
+const endedByItself = (st) =>
+  st.status === "completed" ? !st.metadata?.signal : !(st.status === "running" || st.error?.type === "aborted" || KILLED_MESSAGES.has(st.error?.message));
+
+const toolCallsOf = (record) => (Array.isArray(record?.content) ? record.content.filter((b) => b?.type === "tool") : []);
+
 /**
- * The shell calls of a session's history that have no normal end: what a stop of OpenCode killed. A foreground call still "running", or ended
- * `aborted`; a background call with no result (a result ended by a signal is not a normal end). A call that never ran is not listed.
+ * The shell calls of a session's history that opencode's stop killed, and that the agent has had no turn about. A foreground call: one of the last
+ * step that ran a tool, that did not end by itself. A background call: no result, or a kill result that arrived after the agent's last finished
+ * step. A call that never ran is not listed.
  * @param {object[]} assistant the session's raw assistant records
  * @param {object[]} results its raw synthetic records and pending inbox items (where a background command's result waits)
  * @returns {{ id: string, command: string }[]}
  */
 export function cutShellCallsOf(assistant, results) {
+  const steps = Array.isArray(assistant) ? assistant : [];
+  const lastStep = steps.findLast((r) => toolCallsOf(r).some((b) => b.time?.ran));
+  // (a step the stop cut has no finish: the agent has not had that turn)
+  const lastTurnAt = steps.findLast((r) => r?.finish && r.finish !== "error")?.time?.created;
   const ended = new Set();
   for (const r of Array.isArray(results) ? results : []) {
     const m = r?.metadata ?? r?.payload?.metadata;
-    if (m?.source === "shell" && m.shellID && !m.signal) ended.add(m.shellID);
+    if (m?.source !== "shell" || !m.shellID) continue;
+    // (an inbox item is still waiting for its turn)
+    if (!m.signal || (r.metadata && r.time?.created <= lastTurnAt)) ended.add(m.shellID);
   }
   const cut = [];
-  for (const record of Array.isArray(assistant) ? assistant : []) {
-    for (const b of Array.isArray(record?.content) ? record.content : []) {
-      if (b?.type !== "tool" || b.name !== "shell") continue;
+  for (const record of steps) {
+    for (const b of toolCallsOf(record)) {
+      if (b.name !== "shell" || !b.time?.ran) continue;
       const st = b.state ?? {};
-      const interrupted = st.status === "running" || (st.status === "error" && st.error?.type === "aborted" && !!b.time?.ran);
-      // moved to the background (asked for, or by OpenCode): the call "completed" while the command went on
+      // moved to the background (asked for, or by opencode): the call "completed" while the command went on
       const backgrounded = st.status === "completed" && st.metadata?.status === "running";
-      if (interrupted || (backgrounded && !ended.has(st.metadata?.shellID))) cut.push({ id: b.id, command: String(st.input?.command ?? "") });
+      const killed = backgrounded ? !ended.has(st.metadata.shellID) : record === lastStep && !endedByItself(st);
+      if (killed) cut.push({ id: b.id, command: String(st.input?.command ?? "") });
     }
   }
   return cut;
