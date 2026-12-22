@@ -2020,8 +2020,9 @@ export function createHandoffEngine(deps = {}) {
   }
 
   // ---- a background result that lands on a retired session ------------------------------------------
-  // opencode posts a background `task` subagent's result to the session id that launched it. After a handoff that is
-  // the retired predecessor: it would wake and answer on stale context while the live successor never hears of it.
+  // opencode posts a background `task` subagent's result, and a background shell command's, to the session id that
+  // launched it. After a handoff that is the retired predecessor: it would wake and answer on stale context while the
+  // live successor never hears of it.
   // The result is re-admitted at the live end and the retired session is kept from acting on its copy.
   //
   // Two things are tracked SEPARATELY and durably per relay id (`state.relays`): `admitted` (the copy is at the live end)
@@ -2031,7 +2032,9 @@ export function createHandoffEngine(deps = {}) {
   const relaying = new Map(); // relay id -> the in-flight relay
   /** Deterministic, so a retry — or the event and the backstop both seeing the result — admits once. */
   const relayMessageId = (sid, originalId) => `msg_${createHash("sha256").update(`${sid}\n${originalId}`).digest("hex").slice(0, 32)}`;
-  const isBackgroundResult = (r) => r?.type === "synthetic" && r.metadata?.source === "subagent";
+  // A background shell command's result carries a `jobID`; the person's own `!` command writes a `shell` record without one.
+  const isResultMetadata = (m) => m?.source === "subagent" || (m?.source === "shell" && typeof m.jobID === "string");
+  const isBackgroundResult = (r) => r?.type === "synthetic" && isResultMetadata(r.metadata);
 
   /**
    * Was the session's CURRENT execution started by this result? True only when the result arrived on an idle session
@@ -2347,7 +2350,7 @@ export function createHandoffEngine(deps = {}) {
       const inboxID = raw.data?.inboxID ?? item?.id;
       if (typeof sid !== "string" || typeof inboxID !== "string" || item?.type !== "synthetic") return;
       const p = item.payload && typeof item.payload === "object" ? item.payload : item; // V2 nests the body under `payload`
-      if (p.metadata?.source !== "subagent") return;
+      if (!isResultMetadata(p.metadata)) return;
       const rec = { id: inboxID, text: p.text, description: p.description, metadata: p.metadata };
       if (state.fences[sid]) return recordArrival(sid, rec); // its handoff is in flight: the commit relays it
       if (!successorOf(sid)) return; // a live session takes its own results
