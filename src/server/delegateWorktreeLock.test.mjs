@@ -355,7 +355,8 @@ test("reconcile: a removed worktree whose branch is gone is reported on the job 
   const after = w.job(job.id);
   assert.match(after.worktreeRestoreFailed, /invalid reference/);
   assert.equal(after.status, "running", "the job is not ended for it");
-  assert.match(after.jobProgress.milestones.map((m) => m.text).join("\n"), /could not be put back/);
+  // a directory that can't be reached is not a removed one: the note claims only that it is missing
+  assert.match(after.jobProgress.milestones.map((m) => m.text).join("\n"), /Worktree is missing and could not be put back: fatal: invalid reference/);
   assert.equal(lines.filter((m) => m.includes("could not be restored")).length, 1);
 });
 
