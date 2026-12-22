@@ -167,6 +167,7 @@ export function createHandoffEngine(deps = {}) {
     loadJobsStrict = loadJobs,
     // How long a cancel waits for opencode's own evidence (`inbox.cancelled` / `inbox.delivered`) before it is "unknown".
     cancelWaitMs = 1500,
+    resultReadGraceMs = 1000,
     // a replacement link was cut: the session graph must re-read its conversation nodes
     onLinksChanged = () => {},
   } = deps;
@@ -1394,6 +1395,7 @@ export function createHandoffEngine(deps = {}) {
     if (other && other !== OP_START) return "another operation is running on this conversation";
     if (state.fences[sid] && state.fences[sid].recordId !== rec.id) return "another handoff is starting on this conversation";
     state.fences[sid] = { successorId: rec.successorId, recordId: rec.id };
+    rec.internal.fencedAt = now();
     return null;
   }
 
@@ -2400,36 +2402,70 @@ export function createHandoffEngine(deps = {}) {
    * Asked by the plugin BEFORE the model request that answers a background result (lib/retiredGuard.ts). A retired session that
    * this result woke must not run it (`refuse`: no model request, so nothing can be acted on; the relay takes the result to the
    * live end). While its handoff is still starting the answer isn't known yet (`wait`: it commits, or rolls back and the session
-   * stays live). Everything else runs, including a retired session somebody else is driving. Throws when the timeline can't be read.
+   * stays live). Everything else runs, including a retired session somebody else is driving.
+   *
+   * A session that is neither is answered at once. For the others the timeline read can outlast the plugin's request timeout, which
+   * it would take for an unreachable box and run the request: a read not back within `resultReadGraceMs` (or one that failed, then
+   * retried by the next ask) is answered `wait`. The read carries on, and is kept until an ask has had its answer.
    * @returns {Promise<"run"|"refuse"|"wait">}
    */
+  const wakeReads = new Map(); // `${sessionId}\0${messageId}` -> Promise<boolean | null>: did this result wake it; null = unreadable
   async function resultWake({ sessionId, messageId } = {}) {
     const verdict = () => (successorOf(sessionId) ? "refuse" : state.fences[sessionId] ? "wait" : "run");
-    if (verdict() === "run") return "run";
-    if (!startedByResult(await oc.listRawTimeline(sessionId, { maxPages: 1 }), messageId)) return "run";
-    return verdict(); // on the state after the read: the handoff may have moved
+    const key = `${sessionId}\0${messageId}`;
+    if (verdict() === "run") {
+      wakeReads.delete(key); // a handoff that rolled back while its read was under way
+      return "run";
+    }
+    let read = wakeReads.get(key);
+    if (!read) {
+      read = oc.listRawTimeline(sessionId, { maxPages: 1 }).then(
+        // the person's own message pasting a result's text is not a result
+        (rows) => isBackgroundResult(rows.find((r) => r?.id === messageId)) && startedByResult(rows, messageId),
+        (e) => {
+          wakeReads.delete(key);
+          warn(`[handoff] reading what woke ${sessionId} failed:`, e?.message ?? e);
+          return null;
+        },
+      );
+      wakeReads.set(key, read);
+    }
+    let timer;
+    const woken = await Promise.race([read, new Promise((r) => (timer = setTimeout(r, resultReadGraceMs, null)))]);
+    clearTimeout(timer);
+    if (woken === null) return "wait";
+    const out = woken ? verdict() : "run"; // on the state after the read: the handoff may have moved
+    if (out !== "wait") wakeReads.delete(key);
+    return out;
   }
 
   /**
    * A background SHELL command's result has no second path (a task's has the delegate engine's), so one posted while this box
-   * wasn't listening would be lost. Called on every connect of the event stream: chats replaced in the last day are read for
-   * shell results of the last hour that landed after their handoff began. What was already relayed has its receipt.
+   * wasn't listening would be lost. Called on every connect of the event stream: chats replaced in the last day, or being replaced
+   * now, are read for shell results of the last hour that landed after their handoff fenced them. What lands on a chat still fenced
+   * is recorded as an arrival (the commit relays it, a rollback drops it). What was already relayed has its receipt.
    */
   async function relayMissedShellResults() {
     if (isPaused()) return; // setPaused(false) runs it
-    const recent = Object.values(state.records).filter(
-      (r) => r.state === "committed" && r.how === "clear" && now() - r.updatedAt <= MISSED_HANDOFF_AGE_MS && successorOf(r.fromSessionId),
+    const handedOff = Object.values(state.records).filter(
+      (r) =>
+        r.how === "clear" &&
+        (r.state === "starting" || (r.state === "committed" && now() - r.updatedAt <= MISSED_HANDOFF_AGE_MS)) &&
+        (state.fences[r.fromSessionId] || successorOf(r.fromSessionId)),
     );
-    for (const r of recent) {
-      const since = Math.max(now() - MISSED_RESULT_AGE_MS, r.internal?.successorCreatedAt ?? r.updatedAt);
+    for (const r of handedOff) {
+      const from = r.fromSessionId;
+      const since = Math.max(now() - MISSED_RESULT_AGE_MS, r.internal?.fencedAt ?? r.internal?.successorCreatedAt ?? r.updatedAt);
       try {
-        const rows = await oc.listRawTimeline(r.fromSessionId, { type: "synthetic", maxPages: 1 });
+        const rows = await oc.listRawTimeline(from, { type: "synthetic", maxPages: 1 });
         for (const rec of Array.isArray(rows) ? rows : []) {
           if (rec?.metadata?.source !== "shell" || !isBackgroundResult(rec) || !(rec.time?.created >= since)) continue;
-          await relayResult(r.fromSessionId, rec);
+          // decided on the state after the read: the handoff may have committed or rolled back meanwhile
+          if (successorOf(from)) await relayResult(from, rec);
+          else if (state.fences[from]) recordArrival(from, rec);
         }
       } catch (e) {
-        warn(`[handoff] looking for missed shell results on ${r.fromSessionId} failed:`, e?.message ?? e);
+        warn(`[handoff] looking for missed shell results on ${from} failed:`, e?.message ?? e);
       }
     }
   }

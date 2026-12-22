@@ -5,6 +5,7 @@
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { loadManta, pluginCtx, restoreFetchAfterEach } from "./manta-plugin-kit.mjs";
+import { createWorld } from "../../src/server/handoff/testWorld.mjs";
 
 const { tree, imp } = await loadManta("9a1b".repeat(8));
 after(() => tree.cleanup());
@@ -94,6 +95,55 @@ describe("the verdict", () => {
     await g.onContext(request(user(SHELL)));
     assert.equal(asked.length, 1);
   });
+});
+
+// ---- a slow box: the guard against the real engine ------------------------------------------------------------
+
+/** ses_old was handed off; the guard asks the real engine, and gives an ask 40 ms as the plugin gives it 5 s. `tick(n)` runs on the n-th pause. */
+function slowBox(tick = () => {}) {
+  const w = createWorld({ mode: "off" });
+  w.disk.json = JSON.stringify({ version: 1, records: {}, links: { ses_old: { replacedBy: "ses_new", branches: [] }, ses_new: { replaces: "ses_old", branches: [] } } });
+  w.timelines.set("ses_old", [{ id: "msg_idle", type: "idle" }, { id: "msg_r1", type: "synthetic", metadata: { source: "shell", jobID: "sh_1" } }]);
+  const engine = w.build({ resultReadGraceMs: 2 });
+  let clock = 0;
+  let pauses = 0;
+  const g = createRetiredGuard({
+    fetch: async (url) => {
+      const q = new URL(url).searchParams;
+      let timer;
+      const verdict = await Promise.race([
+        engine.resultWake({ sessionId: q.get("sessionID"), messageId: q.get("messageID") }),
+        new Promise((_, reject) => (timer = setTimeout(reject, 40, new Error("timed out")))),
+      ]).finally(() => clearTimeout(timer));
+      return { ok: true, status: 200, json: async () => ({ verdict }) };
+    },
+    base: () => "http://manta.test",
+    headers: () => ({}),
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+      tick(++pauses);
+    },
+    log: () => {},
+  });
+  return { w, g, elapsed: () => clock };
+}
+
+test("a replaced chat whose timeline takes longer to read than the box can be unreachable is still refused, on one read", async () => {
+  let release;
+  const read = new Promise((r) => (release = r));
+  const { w, g, elapsed } = slowBox((n) => n === 45 && release());
+  w.beforeTimeline = () => read;
+  await assert.rejects(g.onContext(request(user(SHELL))), /handed off/);
+  assert.ok(elapsed() > 30_000, `${elapsed()} ms`);
+  assert.equal(w.timelineReads.length, 1);
+});
+
+test("a replaced chat whose timeline keeps failing to read is never run", async () => {
+  const { w, g, elapsed } = slowBox();
+  w.failReads.add("ses_old");
+  await assert.rejects(g.onContext(request(user(SHELL))), /handed off/);
+  assert.ok(elapsed() >= 600_000, `${elapsed()} ms`);
 });
 
 test("the plugin's context hook refuses the retired chat's turn (the refusal is not swallowed)", async () => {

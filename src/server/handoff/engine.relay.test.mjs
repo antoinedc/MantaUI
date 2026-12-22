@@ -851,3 +851,68 @@ test("handoffInFlight: from the writer starting until the commit or the failure"
   await readyRecord(card);
   assert.equal(card.engine.handoffInFlight("ses_p"), false, "a card waiting for the user is not a handoff in flight");
 });
+
+// ---- the event stream drops while a handoff is starting -------------------------------------------------------
+
+/** A handoff of ses_p parked at `step`; the chat's one-chat timeline is what the box finds when its stream reconnects. */
+async function handoffParkedAt(step, prepare = () => {}) {
+  const w = createWorld({ mode: "off" });
+  w.addSession("ses_p");
+  w.addWindow("proj", 3, "work", "ses_p");
+  const release = gate();
+  const reached = gate();
+  w.engine = w.build({ hooks: { step: async (n) => { if (n === step) { reached.open(); await release.p; } } } });
+  const r = await readyRecord(w);
+  prepare(w);
+  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
+  await reached.p;
+  return { w, release: release.open, started, r };
+}
+
+for (const [when, step, scanBeforeCommit] of [
+  ["before the successor exists, and the stream is back before the commit", "create", true],
+  ["before the successor exists, and the stream is back after the commit", "create", false],
+  ["and the stream is back between the link and the end of the commit", "link", true],
+]) {
+  test(`a shell result nobody heard, ${when}: exactly one copy at the successor`, async () => {
+    const { w, release, started } = await handoffParkedAt(step);
+    const fencedAt = Object.values(w.engine._state.records)[0].internal.fencedAt ?? w.clock;
+    w.timelines.set("ses_p", [idle(), lateShell("msg_before_fence", fencedAt - 100), lateShell("msg_missed", w.clock)]);
+    if (scanBeforeCommit) await w.engine.relayMissedShellResults(); // the reconnect
+    release();
+    const out = await started;
+    await settle();
+    if (!scanBeforeCommit) await w.engine.relayMissedShellResults(); // the only look: one reconnect, before or after
+    await w.engine.maintain();
+    const posts = synthPosts(w, out.successorId);
+    assert.deepEqual(posts.map((p) => p.args.metadata.relayedMessageId), ["msg_missed"]);
+    assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
+  });
+}
+
+test("a shell result nobody heard during a handoff that rolls back: nothing is relayed, and the old chat runs on it", async () => {
+  const { w, release, started } = await handoffParkedAt("create", (w) => w.failures.send.push({ status: 400 }));
+  w.timelines.set("ses_p", [idle(), lateShell("msg_missed", w.clock)]);
+  await w.engine.relayMissedShellResults();
+  assert.equal(await wake(w, "ses_p", "msg_missed"), "wait");
+  release();
+  await started;
+  await settle();
+  await w.engine.relayMissedShellResults();
+  assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 0);
+  assert.deepEqual(w.engine._state.arrivals, {});
+  assert.equal(await wake(w, "ses_p", "msg_missed"), "run");
+});
+
+test("resultWake: a person's message that pastes a result's text is not refused", async () => {
+  const w = world();
+  w.timelines.set(OLD, [idle(), { id: INBOX, type: "user", time: { created: 100 }, text: result().text }]);
+  assert.equal(await wake(w), "run");
+});
+
+test("resultWake: a chat that is neither replaced nor being handed off is answered without reading anything", async () => {
+  const w = world();
+  w.beforeTimeline = () => new Promise(() => {});
+  assert.equal(await wake(w, NEW), "run");
+  assert.deepEqual(w.timelineReads, []);
+});

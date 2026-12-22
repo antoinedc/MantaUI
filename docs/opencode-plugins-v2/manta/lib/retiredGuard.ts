@@ -7,7 +7,8 @@
 // with this message, without calling the model (checked on 2.0.30: scripts/opencode-v2/shell-relay.e2e.mjs).
 //
 // Only such a request is asked about (the newest message is the result's envelope), so every other request costs nothing.
-// The box answers `run`, `refuse`, or `wait` (the handoff is still starting: held until it commits or rolls back).
+// The box answers `run`, `refuse`, or `wait` (the handoff is still starting, or the box is still reading what woke a replaced chat:
+// the request is held until it says which).
 // A box that can't be reached (restarting) is asked again for a while; then the request runs, as it did before this
 // existed, and the box's interrupt is what is left.
 

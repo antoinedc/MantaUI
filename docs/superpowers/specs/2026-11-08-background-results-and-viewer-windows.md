@@ -78,12 +78,14 @@ retired session `S`:
 3. **Refuse the turn (first line; the interrupt above is what is left):** before the model request that answers a
    background result, the `manta` plugin (`lib/retiredGuard.ts`) asks `GET /api/handoff/result-wake`. For a retired `S`
    that this result woke, it throws: OpenCode ends the turn as failed with no model request. While `S`'s handoff is still
-   starting the request is held until it commits or rolls back. A box that stays unreachable for 30 s lets the request run.
+   starting the request is held until it commits or rolls back, and so is one whose timeline read is slow or failing (the box
+   answers within a second either way). A box that stays unreachable for 30 s lets the request run.
    A handed-off chat is never supervised (that failed turn is not an incident).
 
 **Missed shell results.** A shell result has no second path (a task's has the backstop below). On every connect of the event
-stream the box reads the chats replaced in the last 24 h for shell results of the last hour that landed after their handoff
-began, and relays them (the deterministic id and receipts keep it exactly once).
+stream the box reads the chats replaced in the last 24 h, or being replaced, for shell results of the last hour that landed
+after their handoff began, and relays them (on a chat still being replaced: at the commit; the deterministic id and receipts
+keep it exactly once).
 
 **Detection (implementer must confirm against the pinned V2 binary in the sandbox harness,
 `scripts/opencode-v2/sandbox.mjs` — never the live `:4096`):** which raw event announces a synthetic arriving
