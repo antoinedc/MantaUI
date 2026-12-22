@@ -4173,8 +4173,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     return slugs.length ? agentsEngine.ledChatsByProject(slugs) : {};
   };
   chatSupervisor = createChatSupervisor({
-    // (a handed-off chat is never supervised: the failed turn its plugin guard leaves behind is not an incident to wake or report)
-    isSupervised: (sid) => (handoffEngine.successorOf(sid) ? null : agentsEngine.supervisedChat(sid)),
+    isSupervised: (sid) => agentsEngine.supervisedChat(sid),
     readLastEnd: (sid) => oc.readLastTurnEnd(sid),
     pendingWork: createPendingWork({
       loadJobs: loadSupervisorJobs,
@@ -4200,6 +4199,8 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
       classifyLimit: classifyLimitSignal,
       limitOf: (adapterId, seatId, modelID) => providerLimits.limitOf(adapterId, seatId, modelID),
     }),
+    // a handed-off chat is never revived (the failed turn its plugin guard leaves behind is not an incident), and one whose handoff is in flight is left alone until it commits or fails
+    handoffOf: (sid) => (handoffEngine.successorOf(sid) ? "replaced" : handoffEngine.handoffInFlight(sid) ? "in-flight" : null),
     // a chat the user armed in the usage-stopped list is woken by the usage-resume engine at the reset
     isResumeArmed: (sid) => loadStoppedState().records.some((r) => r?.conversation === sid && r.armed === true),
     mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,

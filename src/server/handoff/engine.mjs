@@ -1910,6 +1910,11 @@ export function createHandoffEngine(deps = {}) {
     return [...out];
   }
 
+  /** A handoff is replacing `sessionId` right now: its text is being written, or it is starting (the fence). A card doesn't count. */
+  function handoffInFlight(sessionId) {
+    return Boolean(state.fences[sessionId]) || recordsFor(sessionId).some((r) => (r.state === "generating" || r.state === "starting") && (r.how ?? r.internal.plan?.how) === "clear");
+  }
+
   /** The session that replaced `sessionId` (one step along its replacement link), or null. */
   function successorOf(sessionId) {
     return state.links[sessionId]?.replacedBy ?? null;
@@ -2818,6 +2823,7 @@ export function createHandoffEngine(deps = {}) {
     isSuccessor,
     chainOf,
     successorOf,
+    handoffInFlight,
     policyFor,
     summariesFor,
     // lifecycle

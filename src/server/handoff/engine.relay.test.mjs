@@ -850,3 +850,14 @@ test("relayMissedShellResults: results older than the gap it covers, the person'
   await w.engine.relayMissedShellResults();
   assert.equal(synthPosts(w, NEW).length, 0);
 });
+
+test("handoffInFlight: from the writer starting until the commit or the failure", async () => {
+  const { w, release, started } = await rollingBackHandoff();
+  assert.equal(w.engine.handoffInFlight("ses_p"), true);
+  release();
+  await started;
+  assert.equal(w.engine.handoffInFlight("ses_p"), false);
+  const card = standard();
+  await readyRecord(card);
+  assert.equal(card.engine.handoffInFlight("ses_p"), false, "a card waiting for the user is not a handoff in flight");
+});
