@@ -892,10 +892,8 @@ export const demoModels: OpencodeModel[] = [
 ];
 
 // AI-CLI TUI launchers the box reports (src/server/launcherRegistry.mjs,
-// filtered to the renderer-visible fields). TWO entries on purpose: `claude`
-// has a flag so it renders in Settings' "CLI launch options" card, `codex`
-// has none so it is filtered out of that card while still appearing in the
-// session menu — one fixture exercising both branches of the filter.
+// filtered to the renderer-visible fields). `claude` has a flag, so it renders
+// in Settings' "CLI launch options" card and in the session menu.
 export const demoLaunchers: AvailableLauncher[] = [
   {
     id: "claude",
@@ -909,7 +907,6 @@ export const demoLaunchers: AvailableLauncher[] = [
       },
     ],
   },
-  { id: "codex", label: "Codex", flags: [] },
 ];
 
 // =============================================================================

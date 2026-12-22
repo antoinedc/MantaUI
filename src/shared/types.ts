@@ -1156,6 +1156,7 @@ export type ServerUpdateCheck = {
 // `ok:false` means we could not determine the state — NEVER render that as
 // "up to date". `manual` (no safe upgrade command, or a dev build with no
 // updater) surfaces as a link, not a button.
+// "codex" and "kimi" are only reported by a box older than the client.
 export type UpdateTargetId =
   | "desktop"
   | "server"
@@ -1166,12 +1167,14 @@ export type UpdateTargetId =
 
 export type UpdateTarget = {
   id: UpdateTargetId;
-  label: string; // "Manta UI" | "The box" | "opencode" | "Claude Code" | "Codex" | "Kimi Code"
+  label: string; // "Manta UI" | "The box" | "opencode" | "Claude Code"
   current: string | null;
   latest: string | null;
   available: boolean; // an update exists AND we can apply it
   ok: boolean; // false = we could not determine. NEVER render as up to date.
   manual: boolean; // no safe upgrade command → link, not a button
+  /** A newer version exists and the box installs it by itself (Claude Code): `available` is false. */
+  auto?: boolean;
   manualUrl?: string;
   disruption: "none" | "reconnect" | "ends-turns" | "app-restart";
   /**

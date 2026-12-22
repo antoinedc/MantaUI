@@ -1,7 +1,7 @@
 // cliUpdates.mjs — box-side CLI catalog, installed-count and latest-version
 // probes (BET-1095, stage 1 of the unified-update epic).
 //
-// Answers, for each CLI in the catalog (opencode / claude / codex / kimi):
+// Answers, for each CLI in the catalog:
 //   * is it installed, and at what version?
 //   * what is the latest published version?
 //   * what command upgrades it (or should the UI show a manual link)?
@@ -162,8 +162,8 @@ function spawnStdout(cmd, args, { spawn, timeoutMs }) {
 /**
  * Spawn `<absPath> --version` and read the first dotted version out of stdout.
  *
- * Every CLI in the catalog prints something like `2.1.233 (Claude Code)` or
- * `codex-cli 0.147.0`; the regex covers both. Any throw, non-zero exit, or
+ * CLIs print something like `2.1.233 (Claude Code)` or `tool-cli 0.147.0`;
+ * the regex covers both. Any throw, non-zero exit, or
  * 10s timeout → returns null (never propagates).
  *
  * @param {string} absPath
@@ -428,7 +428,7 @@ export async function detectClis(deps = {}) {
  * Build a `{ detect() }` handle with a 5-minute result cache and an in-flight
  * join. Same shape as `createUpdateCheck` in serverUpdate.mjs: a concurrent
  * caller JOINS the in-flight promise rather than getting a stale early return.
- * Probing costs up to 4 process spawns plus 4 HTTPS requests, which is why the
+ * Probing costs process spawns plus an HTTPS request per CLI, which is why the
  * result is cached and why two callers within a probe must not double it.
  *
  * @param {object} [deps] passed through to `detectClis` per detect

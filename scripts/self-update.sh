@@ -94,6 +94,12 @@ if [ -n "$TO_SHA" ]; then
 fi
 PREV_RELEASE_FILE="$STATE_HOME/.manta/previous-release.json"
 
+# While this file names a live process, the server leaves Claude Code alone (its background update,
+# src/server/claudeAutoUpdate.mjs): no upgrade runs during a server update.
+UPDATE_PID_FILE="$STATE_HOME/.manta/self-update.pid"
+echo "$$" > "$UPDATE_PID_FILE"
+trap 'rm -f "$UPDATE_PID_FILE"' EXIT
+
 # --- Shared release helpers (arch + manifest + checksum + guidance sync) ------
 # Single copy lives at scripts/lib/release.sh (ships in the release tarball);
 # install.sh and self-update.sh both source it so they never drift.
@@ -177,7 +183,7 @@ if [ -n "${HOME:-}" ] && [ -x "$NODE_CMD" ] && [ -f "$MANTA_HOME/scripts/list-cl
 fi
 
 # --- Upgrade every installed AI CLI (BET-1097) --------------------------------
-# opencode, claude, codex, kimi are installed once (deliberately UNPINNED) and
+# opencode and claude are installed once (deliberately UNPINNED) and
 # otherwise frozen at install time, so every box drifts from whatever it was
 # installed with. The whole upgrade loop lives in node (scripts/upgrade-clis.mjs,
 # reusing the stage-1 catalog + detector — the ONE place that knows how to find
