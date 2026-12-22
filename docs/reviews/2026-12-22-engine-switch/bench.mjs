@@ -8,7 +8,7 @@ mkdirSync(R, { recursive: true }); if (O.record) mkdirSync(O.record, { recursive
 const run = (cmd, args, o = {}) => { const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], ...o }); kids.push(p); p.log = ""; for (const k of ["stdout", "stderr"]) p[k].on("data", (d) => { p.log = (p.log + d).slice(-5000); }); return p; };
 const finish = (e) => { if (e) out.err = String(e?.stack ?? e).slice(0, 1000) + " LOG " + (roots[0]?.log ?? "").slice(-600); console.log("RESULT " + JSON.stringify(out)); for (const k of kids) k.kill("SIGKILL"); rmSync(R, { recursive: true, force: true }); process.exit(0); };
 process.on("unhandledRejection", finish); process.on("uncaughtException", finish);
-const wt = (d) => { if (!existsSync(d)) execSync(`git -C /tmp/repo worktree add -q --detach ${d}`); else execSync(`git -C ${d} checkout -q . && git -C ${d} clean -fdq`); return d; };
+const wt = (d) => { rmSync(`/tmp/repo/.git/worktrees/${d.split('/').pop()}/index.lock`, { force: true }); if (!existsSync(d)) execSync(`git -C /tmp/repo worktree add -q --detach ${d}`); else execSync(`git -C ${d} checkout -q . && git -C ${d} clean -fdq`); return d; };
 // ---- accounting from /proc: the engine's own processes (total, and their busiest thread), and everything they start
 const parse = (f) => { try { const s = readFileSync(f, "utf8"), a = s.slice(s.lastIndexOf(")") + 2).split(" "); return { pp: +a[1], u: (+a[11] + +a[12]) / 100, c: (+a[13] + +a[14]) / 100 }; } catch { return null; } };
 const pss = (p) => { try { return +/^Pss:\s+(\d+)/m.exec(readFileSync(`/proc/${p}/smaps_rollup`, "utf8"))[1] / 1024; } catch { return 0; } };
@@ -35,7 +35,7 @@ else {
   boot = (w) => { const D = `${R}/d${O.sharedDb ? 0 : w}`; return run(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(ports[w])], { cwd: R, env: { ...env0, XDG_CONFIG_HOME: `${R}/xdg/config`, XDG_DATA_HOME: `${D}/data`, XDG_CACHE_HOME: `${R}/xdg/cache`, XDG_STATE_HOME: `${D}/state`, OPENCODE_PASSWORD: "p", OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1" } }); };
 }
 const ready = async (w) => { for (let i = 0; i < 1200; i++) { try { await api(w, "GET", isPi ? "/health" : "/api/plugin"); return; } catch { await sleep(25); } } throw Error("not ready " + roots[w]?.log); };
-const startAll = async () => { const t = Date.now(); roots = ports.map((_, w) => boot(w)); await Promise.all(ports.map((_, w) => ready(w))); return Date.now() - t; };
+const startAll = async () => { const t = Date.now(); roots = []; for (const w of ports.keys()) { roots.push(boot(w)); if (O.sharedDb) await ready(w); } await Promise.all(ports.map((_, w) => ready(w))); return Date.now() - t; };
 // one client per engine process, as manta-server is today; how old each piece of text is when it arrives
 const listen = async (w) => { while (!closing) { try { const r = await fetch(`http://127.0.0.1:${ports[w]}${isPi ? "/events" : "/api/event"}`, { headers: auth }); let buf = ""; const td = new TextDecoder();
   for await (const c of r.body) { bytes += c.length; buf += td.decode(c, { stream: true }); let k; while ((k = buf.indexOf("\n\n")) >= 0) { const e = buf.slice(0, k); buf = buf.slice(k + 2); events++; if (e.length < 1500 && /delta/.test(e)) { const x = /@(\d{13})@/.exec(e); if (x) ages.push(Date.now() - +x[1]); }

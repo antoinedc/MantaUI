@@ -61,3 +61,4 @@ createServer(async (q, r) => { const u = new URL(q.url, "http://x"); if (u.pathn
 // ---- resume after a kill: a conversation that was running is told so and goes on; what was queued is queued again
 let resumed = 0; const readyMs = performance.now() - t0; console.log("up", Math.round(readyMs));
 await Promise.all(store.interrupted(OWNER).map(async (sid) => { try { const queued = store.queue(sid), { session } = await open(sid); const p = later(sid, "restart-notice", "The server restarted while you were working. A command that was running was stopped and its result is lost. Check the state, then continue."); for (const m of queued) await (m.mode === "steer" ? session.steer(m.text) : session.followUp(m.text)); resumed++; await p; } catch (e) { console.error("resume", sid, e); } }));
+process.on("SIGTERM", () => process.exit(0));
