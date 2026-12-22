@@ -16,6 +16,9 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
     reach: { kind, project: kind === "project" ? project : null, directory: "/p/widget", viaSubagent: false },
     pr: { number: 7, title: "Add a", url: "https://github.com/acme/widget/pull/7", state: "open", draft: false, headSha: SHA, baseRef: "main", mergeable: true, mergeBlockedReason: null },
     required: [],
+    reported: [],
+    partial: false,
+    updatedAt: new Date(0).toISOString(),
     blocked: null,
     merged: [],
     cards: [],
@@ -38,7 +41,7 @@ function world({ level = "auto", kind = "project", project = "widget-1", gate: g
       return { merge: w.level };
     },
     forge: {
-      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), blocked: w.blocked } })),
+      gate: gateOver ?? (async () => ({ ok: true, repoKey: "github.com/acme/widget", gate: { pr: { ...w.pr }, required: w.required.map((r) => ({ ...r })), reported: w.reported?.map((r) => ({ ...r })), partial: w.partial, updatedAt: w.updatedAt, blocked: w.blocked } })),
       merge: async (target, input) => {
         if (w.mergeAnswer.ok) {
           w.merged.push({ target, ...input });
@@ -383,4 +386,92 @@ test("the raw merge command is refused in a led chat only when the tool can do t
 test("Never refuses the raw command too", async () => {
   const w = world({ level: "never" });
   assert.match(await w.engine.commandRefusal("ses_lead", "gh pr merge 7"), /turned off/);
+});
+
+// ---- a branch with no required checks goes by the checks reported on the commit ----------------------------------------
+
+const check = (name, state) => ({ name, state });
+
+test("nothing required, a check still running: refused, or waited for and merged once it passed, saying which rule applied", async () => {
+  const w = world();
+  w.reported = [check("CI", "pending"), check("lint", "passed")];
+  const now = await w.call();
+  assert.equal(now.ok, false);
+  assert.match(now.message, /no required checks.*CI \(still running\)/);
+  const r = await w.call({ whenChecksPass: true });
+  assert.equal(r.status, "waiting");
+  assert.match(r.message, /no required checks/);
+  await w.flush();
+  assert.equal(w.merged.length, 0);
+  w.reported = [check("CI", "passed"), check("lint", "passed")];
+  await w.tick();
+  assert.equal(w.merged.length, 1);
+  assert.match(w.posts.at(-1).text, /no required checks.*reported on this commit.*all passed: CI, lint/);
+});
+
+test("nothing required, a check that failed on the commit: refused and named, also with whenChecksPass", async () => {
+  const w = world();
+  w.reported = [check("CI", "failed"), check("lint", "passed")];
+  for (const whenChecksPass of [false, true]) {
+    const r = await w.call({ whenChecksPass });
+    assert.equal(r.ok, false);
+    assert.match(r.message, /no required checks.*CI \(failed\)/);
+  }
+  assert.equal(w.merged.length, 0);
+});
+
+test("nothing required, all passed: merged, and a sign-in that can't see other apps' checks is said", async () => {
+  const w = world();
+  w.reported = [check("CI", "passed")];
+  w.partial = true;
+  const r = await w.call();
+  assert.equal(r.status, "merged");
+  assert.match(r.message, /all passed: CI/);
+  assert.match(r.message, /another app/);
+});
+
+test("no check reported: pending for 2 minutes after the pull request last changed, then merged saying none ran", async () => {
+  const w = world();
+  w.time = Date.parse("2026-12-22T10:01:59Z");
+  w.updatedAt = "2026-12-22T10:00:00Z";
+  const early = await w.call();
+  assert.equal(early.ok, false);
+  assert.equal(early.error, "checks_pending");
+  assert.equal((await w.call({ whenChecksPass: true })).status, "waiting");
+  await w.flush();
+  assert.equal(w.merged.length, 0);
+  w.time = Date.parse("2026-12-22T10:02:00Z");
+  await w.tick();
+  assert.equal(w.merged.length, 1);
+  assert.match(w.posts.at(-1).text, /no check was reported on this commit, so none ran/);
+});
+
+test("no check reported and no time to go by: not merged", async () => {
+  const w = world();
+  w.updatedAt = undefined;
+  assert.equal((await w.call()).ok, false);
+  assert.equal(w.merged.length, 0);
+});
+
+test("a check that appears during the 2 minutes is waited for like any other", async () => {
+  const w = world();
+  w.updatedAt = new Date(w.time).toISOString();
+  await w.call({ whenChecksPass: true });
+  w.reported = [check("CI", "pending")];
+  w.time += 600_000;
+  await w.tick();
+  assert.equal(w.merged.length, 0);
+  w.reported = [check("CI", "failed")];
+  await w.tick();
+  assert.equal(w.merged.length, 0);
+  assert.match(w.posts.at(-1).text, /has not merged.*CI \(failed\)/);
+});
+
+test("with required checks, only they decide, and the answer says so", async () => {
+  const w = world();
+  w.required = [check("build", "passed")];
+  w.reported = undefined;
+  const r = await w.call();
+  assert.equal(r.status, "merged");
+  assert.match(r.message, /required checks had passed/);
 });

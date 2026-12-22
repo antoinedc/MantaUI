@@ -4,8 +4,10 @@
 // setting and the repository's required checks:
 //   - the setting is read at the call AND again just before the merge. Auto / Tell me merge; Ask puts up a question card and merges
 //     on the user's yes; Never refuses.
-//   - a required check that is pending, failed or not reported is never "passed", and nothing here can skip one. A repository that
-//     requires none can still merge.
+//   - a required check that is pending, failed or not reported is never "passed", and nothing here can skip one. A branch that
+//     requires none (a private repository on a free plan can't) goes by the checks reported on that exact commit: one still running
+//     is pending, one failed refuses, all passed merges. None reported is pending for 2 minutes after the pull request last
+//     changed (a push changes it), so checks that haven't appeared yet don't slip through; after that it merges, saying none ran.
 //   - the repository is the pinned one of a project on this box (agentPublish.mjs), never one the model names: a project chat merges
 //     in its own; Manta's own conversation names a project by its id.
 //   - the merge is SHA-checked: the commit asked for (or approved), or nothing.
@@ -23,6 +25,9 @@ import { normalizeRemote } from "./knowledge/identity.mjs";
 const WAIT_LIMIT_MS = 6 * 3_600_000; // "when checks pass" gives up after this
 const ASK_LIMIT_MS = 7 * 24 * 3_600_000; // as long as a question card lives
 const NOTIFY_LIMIT_MS = 24 * 3_600_000; // a result that can't be posted is kept this long
+const NO_CHECK_WAIT_MS = 2 * 60_000; // how long "no check reported" still counts as pending
+const NO_REQUIRED = "this branch has no required checks";
+const PARTIAL = "This GitHub sign-in can only read GitHub Actions runs and commit statuses, so a check posted by another app isn't seen.";
 const YES = "Merge";
 const NO = "Don't merge";
 
@@ -39,8 +44,31 @@ const errorText = (e) => String(e?.message ?? e);
 const refuse = (error, message) => ({ ok: false, error, message });
 const list = (checks) => checks.map((c) => `${c.name} (${{ pending: "still running", missing: "not reported yet", failed: "failed" }[c.state]})`).join(", ");
 
+/** With no required check: what the checks on the commit say (verdict and why), or null when they let it merge. */
+function byReported({ reported = [], updatedAt }, now) {
+  const failed = reported.filter((c) => c.state === "failed");
+  if (failed.length) return { verdict: "fail", why: `${NO_REQUIRED}, and checks on this commit did not pass: ${list(failed)}` };
+  const open = reported.filter((c) => c.state !== "passed");
+  if (open.length) return { verdict: "wait", why: `${NO_REQUIRED}, and checks on this commit haven't passed: ${list(open)}` };
+  // no time to go by counts as just pushed
+  if (!reported.length && !(now - Date.parse(updatedAt) >= NO_CHECK_WAIT_MS)) {
+    return { verdict: "wait", why: `${NO_REQUIRED}, and no check has been reported on this commit yet (the pull request changed less than 2 minutes ago)` };
+  }
+  return null;
+}
+
+/** Which rule let it merge, for the chat. */
+function basisOf({ required, reported = [], partial }) {
+  if (required.length) return "Its required checks had passed.";
+  const rule = reported.length
+    ? `This branch has no required checks, so Manta went by the checks reported on this commit, all passed: ${reported.map((c) => c.name).join(", ")}.`
+    : "This branch has no required checks and no check was reported on this commit, so none ran.";
+  return partial ? `${rule} ${PARTIAL}` : rule;
+}
+
 /** How the pull request stands for merging the commit `sha`: merged | ready | wait (why) | fail (why). Pure. */
-function assess({ pr, required, blocked }, sha) {
+function assess(gate, sha, now) {
+  const { pr, required, blocked, partial } = gate;
   if (pr.state === "merged") return { verdict: "merged" };
   if (pr.state === "closed") return { verdict: "fail", why: "it is closed" };
   if (!pr.headSha.toLowerCase().startsWith(sha.toLowerCase())) return { verdict: "fail", why: `its head moved to ${pr.headSha.slice(0, 7)}; check the new commit, then ask again with it` };
@@ -50,6 +78,8 @@ function assess({ pr, required, blocked }, sha) {
   if (failed.length) return { verdict: "fail", why: `required checks did not pass: ${list(failed)}` };
   const open = required.filter((c) => c.state !== "passed");
   if (open.length) return { verdict: "wait", why: `required checks haven't passed: ${list(open)}` };
+  const onCommit = required.length ? null : byReported(gate, now);
+  if (onCommit) return partial ? { ...onCommit, why: `${onCommit.why}. ${PARTIAL.slice(0, -1)}` } : onCommit;
   if (pr.mergeable === null) return { verdict: "wait", why: "the forge is still working out whether it can be merged" };
   if (pr.mergeable === false) return { verdict: "fail", why: pr.mergeBlockedReason ?? "the forge says it can't be merged (conflicts?)" };
   return { verdict: "ready" };
@@ -102,7 +132,7 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
   function mergedText(e, lvl) {
     return [
       `Merged ${nameOf(e)} into ${e.base} at ${e.sha.slice(0, 7)}.`,
-      e.required === 0 ? "This repository has no required checks for that branch, so none was waited for." : "",
+      e.basis,
       lvl === "tell" ? "The merge setting is Tell me: tell the user in one line." : "",
     ]
       .filter(Boolean)
@@ -226,7 +256,7 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
     if (!read.ok) return refuse(read.error, `${read.message} Nothing was merged.`);
     const { gate } = read;
     let entry = await liveEntry(key);
-    const state = assess(gate, commit);
+    const state = assess(gate, commit, now());
     const fresh = {
       id: `${key}@${now()}`,
       key,
@@ -238,7 +268,7 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
       base: gate.pr.baseRef,
       sha: gate.pr.headSha,
       method,
-      required: gate.required.length,
+      basis: basisOf(gate),
       whenChecksPass,
       waiters: [sessionID],
       state: "waiting",
@@ -251,7 +281,7 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
       return { ok: true, status: "merged", message: `${nameOf(fresh)} is already merged.` };
     }
     if (state.verdict === "fail") {
-      if (entry && assess(gate, entry.sha).verdict === "fail") {
+      if (entry && assess(gate, entry.sha, now()).verdict === "fail") {
         await withdraw(entry, "The pull request can't be merged any more.");
         await finish(entry, notMerged(entry, state.why), sessionID);
       }
@@ -270,7 +300,7 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
     if (state.verdict === "wait" && !whenChecksPass) {
       return refuse("checks_pending", `${notMerged(fresh, state.why)} Call git_merge again with whenChecksPass: true, and Manta merges once they pass.`);
     }
-    const next = { ...(entry ?? fresh), waiters, whenChecksPass: whenChecksPass || entry?.whenChecksPass === true, method };
+    const next = { ...(entry ?? fresh), basis: fresh.basis, waiters, whenChecksPass: whenChecksPass || entry?.whenChecksPass === true, method };
 
     if (first === "ask" && !next.approved) {
       if (entry?.state === "asking") {
@@ -286,7 +316,8 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
       await save({ ...next, state: "waiting" });
       schedule(passNow);
       const already = entry?.state === "waiting" ? "Manta is already waiting to merge it. " : "";
-      return { ok: true, status: "waiting", message: `${already}Manta merges ${nameOf(next)} once its required checks have passed, and posts one message here when it merged or couldn't. Don't merge or poll it yourself.` };
+      const rule = gate.required.length ? "its required checks have passed" : `the checks on that commit have passed (${NO_REQUIRED}, so those reported on it decide)`;
+      return { ok: true, status: "waiting", message: `${already}Manta merges ${nameOf(next)} once ${rule}, and posts one message here when it merged or couldn't. Don't merge or poll it yourself.` };
     }
 
     const again = await level();
@@ -340,8 +371,9 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
       if (expired) return finish(entry, notMerged(entry, `Manta couldn't read it for 6 hours (${read.message})`));
       return;
     }
-    const current = { ...entry, required: read.gate.required.length };
-    const state = assess(read.gate, entry.sha);
+    const state = assess(read.gate, entry.sha, now());
+    // a merged pull request's checks aren't read again: keep what was true when Manta merged it
+    const current = state.verdict === "merged" ? entry : { ...entry, basis: basisOf(read.gate) };
     // the setting is read just before anything is merged
     const lvl = await level();
     if (state.verdict === "merged") return finish(current, current.merging ? mergedText(current, lvl) : `${nameOf(current)} is already merged.`);
@@ -399,11 +431,11 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
       const sub = chat.viaSubagent ? " You can't from here: report back that the pull request is ready, and the chat that started you merges it." : "";
       if (chat.kind === "manta") {
         if (!(await forge.signedIn(cli === "gh" ? "github.com" : "gitlab.com"))) return null;
-        return `Not run: merge with the git_merge tool instead (project, number, commit, whenChecksPass). It follows the user's merge setting and waits for the required checks.${sub}`;
+        return `Not run: merge with the git_merge tool instead (project, number, commit, whenChecksPass). It follows the user's merge setting and waits for the checks.${sub}`;
       }
       const repo = await repository(chat.directory);
       if (!repo.ok || !(await forge.reachable(repo.remoteUrl))) return null;
-      return `Not run: merge with the git_merge tool instead (number, commit, whenChecksPass). It follows the user's merge setting and waits for the required checks. Run what comes after the merge (pull, deploy) once it has merged.${sub}`;
+      return `Not run: merge with the git_merge tool instead (number, commit, whenChecksPass). It follows the user's merge setting and waits for the checks. Run what comes after the merge (pull, deploy) once it has merged.${sub}`;
     } catch (e) {
       log.warn?.(`[agent-merge] couldn't check a merge command, so it runs: ${errorText(e)}`);
       return null;

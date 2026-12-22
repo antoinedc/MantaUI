@@ -23,6 +23,7 @@
 //   3. `mergeable` can be null (GitHub is still computing it). We do not
 //      coerce it to false — the shared type has three states for this reason.
 
+import YAML from "yaml";
 import { normalizePrState, repoKey, rollupChecks } from "../../shared/forge.mjs";
 import { listPlainComments, putMerge, qs, writePlainComment } from "./requestShared.mjs";
 
@@ -193,9 +194,23 @@ function deriveMergeBlockedReason(raw) {
 }
 
 // Normalise one raw check-run (`.check_runs[]`) into the shared ForgeCheckRun.
-// The state of one check run / commit status, for a REQUIRED check: only what GitHub counts as successful passes.
+// The state of one check run (or Actions run) / commit status for a merge: only what GitHub counts as successful passes.
 const checkRunState = (r) => (r.status !== "completed" ? "pending" : ["success", "neutral", "skipped"].includes(r.conclusion) ? "passed" : "failed");
 const commitStatusState = (s) => (s.state === "success" ? "passed" : s.state === "pending" ? "pending" : "failed");
+
+function checksUnreadable(permission) {
+  return Object.assign(new Error(`Manta can't read this commit's checks with this GitHub sign-in: it needs ${permission}.`), { kind: "checks_unreadable" });
+}
+
+// Does this workflow run on `event` only when a pull request is closed?
+function onlyOnClose(text, event) {
+  try {
+    const types = YAML.parse(text)?.on?.[event]?.types;
+    return [types ?? []].flat().join() === "closed";
+  } catch {
+    return false; // can't be told: its run counts
+  }
+}
 
 function normalizeCheckRun(c) {
   return {
@@ -482,9 +497,14 @@ export function createGithubAdapter(request, requestWrite, requestText = request
 
     /**
      * What a merge through Manta reads first (agentMerge.mjs): the pull request as it is now and the state of every check the forge
-     * REQUIRES of its base branch (rulesets and classic protection). Every read asks the forge (`ttl: 0`); one that fails, or is
-     * answered from memory, THROWS: "couldn't read" is never "nothing required".
-     * @returns {Promise<{ data: { pr: object, required: Array<{ name: string, state: "passed"|"pending"|"failed"|"missing" }>, blocked: string|null }, stale: false }>}
+     * REQUIRES of its base branch (rulesets and classic protection); when it requires none, the state of every check REPORTED on the
+     * head commit (`reported`). Every read asks the forge (`ttl: 0`); one that fails, or is answered from memory, THROWS: "couldn't
+     * read" is never "nothing required" or "nothing reported".
+     *
+     * Check runs can't be read by a fine-grained token (GitHub offers it no "Checks" permission). Then the reported checks are the
+     * GitHub Actions runs and commit statuses, and `partial` says that another app's check isn't seen.
+     * @returns {Promise<{ data: { pr: object, required: Array<{ name: string, state: "passed"|"pending"|"failed"|"missing" }>,
+     *   reported?: Array<{ name: string, state: "passed"|"pending"|"failed" }>, partial?: boolean, updatedAt: string, blocked: string|null }, stale: false }>}
      */
     async getMergeGate(repo, number) {
       const root = `${apiBase}${issuePath(repo)}`;
@@ -496,12 +516,67 @@ export function createGithubAdapter(request, requestWrite, requestText = request
       const pages = async (url, field) => {
         const all = [];
         for (let page = 1; ; page++) {
-          const data = await fresh(`${url}?per_page=100&page=${page}`);
+          const data = await fresh(`${url}${url.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
           const items = data?.[field];
           if (!Array.isArray(items)) throw new Error(`the forge's ${field} answer can't be read`);
           all.push(...items);
           if (items.length < 100 || all.length >= data.total_count) return all;
         }
+      };
+
+      // null = this sign-in may not read it; any other failure throws
+      const allowed = async (read) => {
+        try {
+          return await read();
+        } catch (e) {
+          if (e?.status !== 403) throw e;
+          return null;
+        }
+      };
+
+      // Without required checks: what is reported on exactly this commit, the latest run of each check.
+      const reportedOn = async (pr) => {
+        const actions = await allowed(() => pages(`${root}/actions/runs?head_sha=${pr.headSha}`, "workflow_runs"));
+        const checks = await allowed(() => pages(`${root}/commits/${pr.headSha}/check-runs`, "check_runs"));
+        if (!actions && !checks) throw checksUnreadable('"Actions: read"');
+        const statuses = await allowed(() => pages(`${root}/commits/${pr.headSha}/status`, "statuses"));
+        if (!statuses) throw checksUnreadable('"Commit statuses: read"');
+
+        const latest = new Map();
+        const keep = (key, item) => {
+          if (!(latest.get(key)?.id > item.id)) latest.set(key, item);
+        };
+        const closeOnly = new Map(); // `${event}\0${path}` → boolean
+        for (const run of actions ?? []) {
+          if (run.event === "pull_request" || run.event === "pull_request_target") {
+            const path = String(run.path).split("@")[0];
+            const key = `${run.event}\0${path}`;
+            if (!closeOnly.has(key)) {
+              // pull_request_target runs the base branch's copy of the workflow
+              const ref = run.event === "pull_request" ? pr.headSha : pr.baseRef;
+              let text = "";
+              try {
+                const file = await fresh(`${root}/contents/${path}?ref=${encodeURIComponent(ref)}`);
+                text = Buffer.from(file?.content ?? "", "base64").toString("utf8");
+              } catch (e) {
+                if (e?.status !== 404 && e?.status !== 403) throw e; // not readable there: its run counts
+              }
+              closeOnly.set(key, onlyOnClose(text, run.event));
+            }
+            if (closeOnly.get(key)) continue;
+          }
+          keep(`run\0${run.workflow_id}\0${run.event}`, { id: run.id, name: run.name, state: checkRunState(run) });
+        }
+        // an Actions job is counted through its run
+        const suites = new Set((actions ?? []).map((r) => r.check_suite_id));
+        for (const c of checks ?? []) {
+          if (!suites.has(c.check_suite?.id)) keep(`check\0${c.app?.id}\0${c.name}`, { id: c.id, name: c.name, state: checkRunState(c) });
+        }
+        const reported = [
+          ...[...latest.values()].map(({ name, state }) => ({ name, state })),
+          ...statuses.map((s) => ({ name: s.context, state: commitStatusState(s) })),
+        ];
+        return { reported, partial: !checks };
       };
 
       const raw = await fresh(`${root}/pulls/${number}`);
@@ -553,6 +628,9 @@ export function createGithubAdapter(request, requestWrite, requestText = request
         });
       }
 
+      const open = pr.state !== "merged" && pr.state !== "closed";
+      const commit = wanted.size === 0 && open ? await reportedOn(pr) : {};
+
       const has = (type) => rules.some((r) => r?.type === type);
       const blocked = has("merge_queue")
         ? `${pr.baseRef} merges through a merge queue, which Manta can't use; merge it on GitHub`
@@ -561,7 +639,7 @@ export function createGithubAdapter(request, requestWrite, requestText = request
           : raw.mergeable_state === "behind"
             ? `the branch must be up to date with ${pr.baseRef} first: update it, then try again`
             : null;
-      return { data: { pr, required, blocked }, stale: false };
+      return { data: { pr, required, ...commit, updatedAt: raw.updated_at, blocked }, stale: false };
     },
 
     /**

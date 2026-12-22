@@ -131,6 +131,13 @@ function normalizeMr(raw, { unresolvedThreads = 0 } = {}) {
   };
 }
 
+// One job, status or pipeline of a commit, for a merge: skipped and allowed-to-fail ones don't hold it back.
+function commitState({ status, allow_failure: optional }) {
+  if (status === "success" || status === "skipped") return "passed";
+  if (optional && ["failed", "canceled", "manual"].includes(status)) return "passed";
+  return status === "failed" || status === "canceled" ? "failed" : "pending";
+}
+
 // GitLab pipeline `status` values → the shared check vocabulary. `manual` and
 // `scheduled` have no GitHub analogue and must NOT read as failed (red) — they
 // map to a pending-ish `waiting` status so rollupChecks rolls them to yellow,
@@ -384,7 +391,8 @@ export function createGitlabAdapter(request, requestWrite, requestText = request
     },
 
     // What a merge through Manta reads first (agentMerge.mjs), fresh: GitLab's one "required check" is the head pipeline, required
-    // only when the project says "pipelines must succeed". A read that fails or is answered from memory throws.
+    // only when the project says "pipelines must succeed". Without it, `reported` is every job and status of the head commit plus
+    // the merge request's pipeline. A read that fails or is answered from memory throws.
     async getMergeGate(repo, number) {
       const root = `${apiBase}${projectPath(repo)}`;
       const fresh = async (url) => {
@@ -397,6 +405,25 @@ export function createGitlabAdapter(request, requestWrite, requestText = request
       if (typeof project?.only_allow_merge_if_pipeline_succeeds !== "boolean") throw new Error("the project's merge checks can't be read");
       const pr = normalizeMr(raw);
       const required = [];
+      let reported;
+      if (!project.only_allow_merge_if_pipeline_succeeds && pr.state !== "merged" && pr.state !== "closed") {
+        reported = [];
+        for (let page = 1; ; page++) {
+          // the latest of each name (GitLab's default)
+          const items = await fresh(`${root}/repository/commits/${pr.headSha}/statuses?per_page=100&page=${page}`);
+          if (!Array.isArray(items)) throw new Error("the commit's statuses can't be read");
+          reported.push(...items.map((s) => ({ name: s.name, state: commitState(s) })));
+          if (items.length < 100) break;
+        }
+        const pipeline = raw.head_pipeline;
+        if (pipeline) {
+          const state = commitState(pipeline);
+          // a merged-results pipeline has its own commit: it can hold the merge back, but never counts as passed
+          if (pipeline.sha === raw.sha || (pipeline.ref === `refs/merge-requests/${number}/merge` && state !== "passed")) {
+            reported.push({ name: "pipeline", state });
+          }
+        }
+      }
       if (project.only_allow_merge_if_pipeline_succeeds) {
         const status = raw.head_pipeline?.status;
         const state = !status
@@ -411,7 +438,7 @@ export function createGitlabAdapter(request, requestWrite, requestText = request
       // the pipeline's own statuses are judged above; every other refusal GitLab gives (conflicts, approvals, …) blocks
       const ci = ["ci_must_pass", "ci_still_running"].includes(raw.detailed_merge_status);
       const blocked = pr.mergeable === false && !ci ? (pr.mergeBlockedReason ?? "GitLab says it can't be merged") : null;
-      return { data: { pr: ci ? { ...pr, mergeable: true } : pr, required, blocked }, stale: false };
+      return { data: { pr: ci ? { ...pr, mergeable: true } : pr, required, reported, updatedAt: raw.updated_at, blocked }, stale: false };
     },
 
     // ---- Review writes (BET-793) -----------------------------------------

@@ -1,5 +1,5 @@
 // git_merge (V2 only) — a chat Manta leads merges THROUGH MANTA instead of with `gh pr merge` (src/server/agentMerge.mjs): the box applies
-// the user's merge setting and waits for the repository's required checks.
+// the user's merge setting and waits for the repository's required checks (with none required, the checks on the commit).
 // git_publish / git_fetch (V2 only; no V1 twin) — an agent publishes and fetches THROUGH MANTA instead of with `git push` / `git fetch`
 // (agent-isolation spec 2026-12-17, US-7, FR-015, FR-016). Thin registrars over POST /api/agent/publish and /api/agent/fetch: the box does
 // the git with the owner's credentials, from its own copy of the repository, under fixed branch rules. The calling session is the live
@@ -19,7 +19,8 @@ export const tools: ToolDef[] = [
     name: "git_merge",
     description: [
       "Merge a pull request (merge request) THROUGH MANTA. Use this instead of `gh pr merge` / `glab mr merge`. Manta applies the user's",
-      "merge setting (it may ask the user first, or refuse) and never merges while a required check is pending, failed or not reported;",
+      "merge setting (it may ask the user first, or refuse) and never merges while a required check is pending, failed or not reported",
+      "(a branch with none required goes by the checks reported on that commit: none may be running or failed);",
       "there is no way to skip one. It merges exactly the commit you name, and only in this chat's own repository (in Manta's own",
       "conversation: name the project). With whenChecksPass it returns at once and posts one message when it merged or couldn't; do",
       "what follows a merge (pull, deploy) only after it has merged. It never deletes a branch and never deploys.",
@@ -28,7 +29,7 @@ export const tools: ToolDef[] = [
       {
         number: posInt("The pull request's (merge request's) number."),
         commit: str("The head commit you checked: its id, at least 7 characters. A newer head is not merged."),
-        whenChecksPass: bool("Wait for the required checks, then merge. Default: merge now, or refuse while they haven't passed."),
+        whenChecksPass: bool("Wait for the checks, then merge. Default: merge now, or refuse while they haven't passed."),
         project: str("Only in Manta's own conversation: the id of the project whose pull request this is (agent_projects lists them)."),
         method: oneOf(["merge", "squash", "rebase"], "Default: merge. Use what the repository's own rules say."),
       },

@@ -16,16 +16,27 @@ const protectedClassic = (checks, contexts = []) => ({ protected: true, protecti
 const ruleChecks = (...checks) => [{ type: "required_status_checks", parameters: { required_status_checks: checks } }];
 const runsUrl = (page = 1) => `${GH}/commits/abc/check-runs?per_page=100&page=${page}`;
 const statusUrl = (page = 1) => `${GH}/commits/abc/status?per_page=100&page=${page}`;
+const actionsUrl = `${GH}/actions/runs?head_sha=abc&per_page=100&page=1`;
+const wfUrl = (path, ref = "abc") => `${GH}/contents/${path}?ref=${ref}`;
+const file = (text) => ({ encoding: "base64", content: Buffer.from(text).toString("base64") });
+const CI = ".github/workflows/ci.yml";
+let ids = 0;
+const flow = (name, conclusion = "success", { status = "completed", event = "push", workflow = name, suite, path = CI } = {}) => {
+  const id = ++ids;
+  return { id, workflow_id: workflow, name, event, path, status, conclusion: status === "completed" ? conclusion : null, check_suite_id: suite ?? id };
+};
+const forbidden = () => new GithubRequestError(403, "u");
 const run = (name, status = "completed", conclusion = "success", app = 15368) => ({ name, status, conclusion, app: { id: app } });
 
 /** A GitHub world: `pull`, `branch`, `rules` (value or Error), `runs`, `statuses`. */
-function gh({ pull = PULL, branch = unprotected, rules = [], runs = [], statuses = [], more = {} } = {}) {
+function gh({ pull = PULL, branch = unprotected, rules = [], runs = [], statuses = [], actions = [], more = {} } = {}) {
   const request = recordingRequest({
     [`${GH}/pulls/7`]: pull,
     [`${GH}/branches/main`]: branch,
     [`${GH}/rules/branches/main?per_page=100&page=1`]: rules,
     [runsUrl()]: { total_count: runs.length, check_runs: runs },
     [statusUrl()]: { total_count: statuses.length, statuses },
+    [actionsUrl]: { total_count: actions.length, workflow_runs: actions },
     ...more,
   });
   return { request, adapter: createGithubAdapter(request) };
@@ -98,10 +109,68 @@ test("GitHub: a branch that must be up to date, a merge queue and required workf
   assert.match((await read(gh({ rules: [{ type: "workflows" }], branch: { protected: true } }))).blocked, /workflows/);
 });
 
+const reported = (gate) => gate.reported.map((c) => `${c.name}:${c.state}`).sort();
+
+test("GitHub, nothing required: the checks reported on that exact commit are read; only success, neutral and skipped don't block", async () => {
+  const gate = await read(gh({
+    actions: [flow("ok"), flow("skip", "skipped"), flow("neutral", "neutral"), flow("queued", null, { status: "queued" }), flow("running", null, { status: "in_progress" }), flow("red", "failure"), flow("cancelled", "cancelled"), flow("slow", "timed_out")],
+    runs: [run("app-check", "completed", "success", 999)],
+    statuses: [{ context: "deploy", state: "failure" }],
+  }));
+  assert.deepEqual(reported(gate), ["app-check:passed", "cancelled:failed", "deploy:failed", "neutral:passed", "ok:passed", "queued:pending", "red:failed", "running:pending", "skip:passed", "slow:failed"]);
+  assert.equal(gate.partial, false);
+});
+
+test("GitHub, nothing required: only the latest run of a check counts", async () => {
+  const gate = await read(gh({
+    actions: [flow("CI", "success"), flow("CI", "failure"), flow("Lint", "cancelled"), flow("Lint", "success")].reverse(),
+    runs: [{ ...run("bot", "completed", "failure", 999), id: 1 }, { ...run("bot", "completed", "success", 999), id: 2 }],
+  }));
+  assert.deepEqual(reported(gate), ["CI:failed", "Lint:passed", "bot:passed"]);
+});
+
+test("GitHub, nothing required: a check run that belongs to an Actions run is counted once, as that run", async () => {
+  const gate = await read(gh({ actions: [flow("CI", "success", { suite: 50 })], runs: [{ ...run("test", "completed", "failure"), check_suite: { id: 50 } }] }));
+  assert.deepEqual(reported(gate), ["CI:passed"]);
+});
+
+test("GitHub, nothing required: a workflow that only runs once a pull request is closed is ignored", async () => {
+  const closing = ".github/workflows/close.yml";
+  const gate = await read(gh({
+    actions: [flow("CI", "success", { event: "pull_request" }), flow("Close", "failure", { event: "pull_request", path: closing, suite: 60 })],
+    runs: [{ ...run("close-job", "completed", "failure"), check_suite: { id: 60 } }],
+    more: { [wfUrl(CI)]: file("on:\n  pull_request:\n    branches: [main]\n"), [wfUrl(closing)]: file("on:\n  pull_request:\n    types: [closed]\n") },
+  }));
+  assert.deepEqual(reported(gate), ["CI:passed"]);
+  const unknown = await read(gh({ actions: [flow("Gone", "failure", { event: "pull_request" })], more: { [wfUrl(CI)]: new GithubRequestError(404, "u") } }));
+  assert.deepEqual(reported(unknown), ["Gone:failed"], "a workflow file that isn't there: the run counts");
+});
+
+test("GitHub, nothing required: a sign-in that can't read check runs goes by Actions runs and statuses and says so", async () => {
+  const w = gh({ actions: [flow("CI", "failure")], more: { [runsUrl()]: forbidden() } });
+  const gate = await read(w);
+  assert.deepEqual(reported(gate), ["CI:failed"]);
+  assert.equal(gate.partial, true);
+  const noActions = await read(gh({ runs: [run("test")], more: { [actionsUrl]: forbidden() } }));
+  assert.deepEqual(reported(noActions), ["test:passed"]);
+});
+
+test("GitHub, nothing required: checks that can't be read are a failure, never 'none reported', and the missing permission is named", async () => {
+  const neither = gh({ more: { [runsUrl()]: forbidden(), [actionsUrl]: forbidden() } });
+  await assert.rejects(read(neither), (e) => e.kind === "checks_unreadable" && /Actions: read/.test(e.message));
+  await assert.rejects(read(gh({ more: { [statusUrl()]: forbidden() } })), (e) => e.kind === "checks_unreadable" && /Commit statuses: read/.test(e.message));
+  for (const url of [runsUrl(), actionsUrl, statusUrl()]) await assert.rejects(read(gh({ more: { [url]: new GithubRequestError(502, "u") } })), url);
+});
+
+test("GitHub: the gate says when the pull request last changed", async () => {
+  assert.equal((await read(gh({ pull: { ...PULL, updated_at: "2026-12-22T10:00:00Z" } }))).updatedAt, "2026-12-22T10:00:00Z");
+});
+
 const GL = "https://gitlab.com/api/v4/projects/acme%2Fwidget";
 const MR = { iid: 7, title: "Add a", web_url: "https://gitlab.com/acme/widget/-/merge_requests/7", state: "opened", draft: false, sha: "abc", source_branch: "f", target_branch: "main", detailed_merge_status: "mergeable", head_pipeline: { sha: "abc", status: "success" } };
-function gl({ mr = {}, project = { only_allow_merge_if_pipeline_succeeds: true, allow_merge_on_skipped_pipeline: false } } = {}) {
-  const request = recordingRequest({ [`${GL}/merge_requests/7`]: { ...MR, ...mr }, [GL]: project });
+const glStatusUrl = `${GL}/repository/commits/abc/statuses?per_page=100&page=1`;
+function gl({ mr = {}, project = { only_allow_merge_if_pipeline_succeeds: true, allow_merge_on_skipped_pipeline: false }, statuses = [] } = {}) {
+  const request = recordingRequest({ [`${GL}/merge_requests/7`]: { ...MR, ...mr }, [GL]: project, [glStatusUrl]: statuses });
   return createGitlabAdapter(request);
 }
 const glGate = async (opts) => (await gl(opts).getMergeGate(REPO, 7)).data;
@@ -123,6 +192,19 @@ test("GitLab: without the setting nothing is required; a conflict blocks, a runn
   assert.equal(off.blocked, null);
   assert.match((await glGate({ mr: { detailed_merge_status: "conflict" } })).blocked, /conflicts/);
   assert.equal((await glGate({ mr: { detailed_merge_status: "checking" } })).pr.mergeable, null);
+});
+
+test("GitLab, nothing required: the jobs and statuses of that commit and its pipeline are reported", async () => {
+  const off = { only_allow_merge_if_pipeline_succeeds: false };
+  const gate = await glGate({
+    project: off,
+    mr: { head_pipeline: { sha: "abc", status: "running" } },
+    statuses: [{ name: "ok", status: "success" }, { name: "optional", status: "failed", allow_failure: true }, { name: "hand", status: "manual", allow_failure: true }, { name: "red", status: "canceled" }, { name: "wait", status: "pending" }],
+  });
+  assert.deepEqual(reported(gate), ["hand:passed", "ok:passed", "optional:passed", "pipeline:pending", "red:failed", "wait:pending"]);
+  assert.deepEqual(reported(await glGate({ project: off, mr: { head_pipeline: null } })), []);
+  const other = await glGate({ project: off, mr: { head_pipeline: { sha: "old", status: "success" } } });
+  assert.deepEqual(reported(other), [], "a pipeline of another commit never counts as passed");
 });
 
 test("GitLab: a squash merge asks GitLab to squash; a plain merge sends the commit only", async () => {

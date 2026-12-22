@@ -1514,8 +1514,9 @@ export async function forgeGetPullRequest(target, number, deps = {}) {
 }
 
 /**
- * What a merge through Manta reads first: the pull request as it is now, the state of every check the forge requires of it, and
- * any other reason the forge gives for not merging (adapter `getMergeGate`). A failed read is a failure, never "nothing required".
+ * What a merge through Manta reads first: the pull request as it is now, the state of every check the forge requires of it (or,
+ * with none required, of every check reported on its head commit), and any other reason the forge gives for not merging (adapter
+ * `getMergeGate`). A failed read is a failure, never "nothing required" or "nothing reported".
  *
  * @param {string | { remoteUrl?: string, repoKey?: string }} target
  * @param {number} number
@@ -1530,6 +1531,7 @@ export async function forgeMergeGate(target, number, deps = {}) {
     const { data } = await ctx.adapter.getMergeGate(ctx.repo, number);
     return { ok: true, repoKey: ctx.repoKey, gate: data };
   } catch (e) {
+    if (e?.kind === "checks_unreadable") return { ok: false, error: e.kind, message: e.message };
     return repoCallError(e);
   }
 }
