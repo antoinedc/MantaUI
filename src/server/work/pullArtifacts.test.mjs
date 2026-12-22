@@ -7,13 +7,14 @@ import { createRunLookup } from "./runLookup.mjs";
 import { createPullArtifacts, openPullFinder, pullFinder, leftCommits, CATCH_UP_MAX_BRANCHES, CATCH_UP_WINDOW_MS, REASK_MS, SETTLE_MAX } from "./pullArtifacts.mjs";
 import { ForgeRateLimitedError } from "../forge/index.mjs";
 import { createForgePulls } from "../topics/forgePulls.mjs";
+import { createGithubAdapter } from "../forge/github.mjs";
 import { artifactPingOf } from "./pings.mjs";
 
 const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
 
 /** A world: an item with a linked run per job id, a forge that answers from `prs` (branch → PR), and a clock. */
-function rig({ endedRuns = [], prs = {}, onRecorded, merge = "ask" } = {}) {
+function rig({ endedRuns = [], prs = {}, onRecorded, merge = "ask", findPull: realFindPull } = {}) {
   const fx = openFixture({ now: () => T0, onRecorded });
   const state = { now: T0, asked: [], prs: { ...prs }, runs: [...endedRuns], rateLimited: false, boom: new Set(), merge };
   const findOpenPull = async ({ directory, branch }) => {
@@ -33,7 +34,7 @@ function rig({ endedRuns = [], prs = {}, onRecorded, merge = "ask" } = {}) {
     return { ok: true, repo: "github.com/acme/app", pr: pr && pr.number === number ? pr : null };
   };
   const warned = [];
-  const pulls = createPullArtifacts({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), findOpenPull, findPull, mergeLevel: async () => { if (state.merge instanceof Error) throw state.merge; return state.merge; }, endedRuns: async () => state.runs, now: () => state.now, warn: (...a) => warned.push(a) });
+  const pulls = createPullArtifacts({ book: fx.book, runs: createRunLookup({ handle: fx.handle }), findOpenPull, findPull: realFindPull ?? findPull, mergeLevel: async () => { if (state.merge instanceof Error) throw state.merge; return state.merge; }, endedRuns: async () => state.runs, now: () => state.now, warn: (...a) => warned.push(a) });
   const item = fx.addItem({ project: "envie" });
   let n = 0;
   /** A run that ended `agoMs` ago leaving a commit on `branch` (a linked item, so its project is known); its run-table row says where it ran */
@@ -400,6 +401,23 @@ test("#206 an artifact of another source, or one already seen, is not asked abou
     assert.deepEqual([out.asked, r.state.askedPull.length], [0, 0]);
   } finally { r.close(); }
 });
+
+for (const merge of ["ask", "auto"]) {
+  test(`a draft PR closed without merging, as GitHub answers it, ${merge === "ask" ? "leaves Ready" : "never enters Ready or pings when merge changes from auto to ask"}`, async () => {
+    const adapter = createGithubAdapter(async () => ({ data: [{ number: 1, title: "PR 1", html_url: "u1", state: "closed", draft: true, head: { ref: "b" } }], stale: false }));
+    const findPull = pullFinder(createForgePulls({ remoteOf: async () => "x", resolveRepoTarget: async () => ({ repo: { owner: "acme", repo: "app" }, repoKey: "github.com/acme/app", adapter }) }));
+    const { pings, onRecorded } = pinged();
+    const r = rig({ merge, onRecorded, findPull });
+    try {
+      const id = await openPr(r, "b", 1);
+      const before = pings.length;
+      r.state.merge = "ask";
+      await r.pulls.settleReady();
+      assert.equal(isReady(r, id), false);
+      assert.equal(pings.length, before);
+    } finally { r.close(); }
+  });
+}
 
 // ---- the forge question ------------------------------------------------------------------------------------------------------------------------
 test("the PR-state finder is the shared forgePulls asked for every state, fresh, and picks the PR by its number", async () => {
