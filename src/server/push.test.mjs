@@ -1098,6 +1098,35 @@ test("sendApnsFanout: missing gateway_token in auth.json → warn + no request s
   }
 });
 
+test("sendApnsFanout: gateway base 'off' → no request, no warning", async () => {
+  _resetFanoutFakesForTest();
+  const warns = [];
+  const origWarn = console.warn;
+  console.warn = (...a) => warns.push(a.join(" "));
+  let fetchCalls = 0;
+  _setFanoutFakesForTest({
+    fetchImpl: async () => {
+      fetchCalls++;
+      return okJson({ results: [] });
+    },
+    loadApnsTokens: async () => [{ kind: "apns", token: "f1a1", registeredAt: 1 }],
+    removeApnsToken: async () => ({ ok: true, count: 0 }),
+    readBoxGatewayIdentity: async () => ({
+      box_id: FANOUT_BOX_ID,
+      gateway_token: FANOUT_GATEWAY_TOKEN,
+    }),
+    gatewayBase: "off",
+  });
+  try {
+    await sendApnsFanout({ kind: "done", title: "T", body: "B" });
+    assert.equal(fetchCalls, 0);
+    assert.deepEqual(warns, []);
+  } finally {
+    console.warn = origWarn;
+    _resetFanoutFakesForTest();
+  }
+});
+
 test("sendApnsFanout: empty token store → no request sent", async () => {
   _resetFanoutFakesForTest();
   let fetchCalls = 0;
