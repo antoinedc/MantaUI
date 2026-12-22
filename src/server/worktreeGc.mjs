@@ -20,7 +20,8 @@
 // The BRANCH is never touched: every commit survives. A worktree folder that is missing is only treated as already removed when its parent
 // folder exists; a missing parent too is a data volume that did not mount, so the record stays (`parent-missing`) and the next run looks
 // again. Nor is one missing directly in MANTA_WORKTREE_ROOT (`missing-under-root`, tracker #231): when that volume did not mount, the root can
-// still be there (the mount point itself, or recreated by a new job's `git worktree add`), so the folder's absence says nothing.
+// still be there (the mount point itself, or recreated by a new job's `git worktree add`), so the folder's absence says nothing. Unless git no longer lists it (tracker
+// #237): an unmounted worktree stays listed, so that one was removed and only its record is marked. Listed, or the repository can't be asked: kept.
 //
 // WHAT IT NEVER REMOVES. A folder that is not a linked worktree of a git repository (git itself must list it, and it must not be the repo's own
 // checkout); one that is not named `<repo>-…` directly beside that repository or in MANTA_WORKTREE_ROOT (where `gitAddWorktree` makes them); a symlink; `/`, the home folder,
@@ -80,6 +81,19 @@ async function readWorktreeRoot(env, realpathFn) {
   } catch (e) {
     return { error: e.message };
   }
+}
+
+/**
+ * True only when the repository that made the job's worktree answers and no longer lists it. False when git lists it, or when `parentDirectory`
+ * is not a repository whose name the worktree carries (another repository's list says nothing). Rejects when git can't be asked.
+ */
+async function gitForgot(git, { parentDirectory, worktree }) {
+  if (!parentDirectory) return false;
+  const top = (await git(["-C", parentDirectory, "rev-parse", "--show-toplevel"])).stdout.trim();
+  if (!basename(worktree).startsWith(`${basename(top)}-`)) return false;
+  const list = parseWorktrees((await git(["-C", parentDirectory, "worktree", "list", "--porcelain"])).stdout);
+  const path = canonicalPath(worktree); // git names real paths; the record may go through a symlinked root
+  return list.every((w) => canonicalPath(w.path) !== path);
 }
 
 /**
@@ -225,7 +239,15 @@ export async function sweepStaleWorktrees({
           if (isGone(pe)) return "parent-missing";
           throw pe;
         }
-        if (worktreeRoot && (await realOf(dirname(job.worktree))) === worktreeRoot) return "missing-under-root";
+        if (worktreeRoot && (await realOf(dirname(job.worktree))) === worktreeRoot) {
+          let forgot = false;
+          try {
+            forgot = await gitForgot(git, job);
+          } catch (ge) {
+            firstError ??= `${job.worktree}: ${ge?.message ?? ge}`;
+          }
+          if (!forgot) return "missing-under-root";
+        }
         ctx.gone = true;
         return null;
       }

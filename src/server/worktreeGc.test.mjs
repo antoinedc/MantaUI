@@ -432,6 +432,54 @@ test("the same holds when MANTA_WORKTREE_ROOT is a symlink to the volume", async
   }
 });
 
+// A worktree under the root that git no longer lists was removed, not unmounted (tracker #237): an unmounted one stays listed.
+for (const [how, linked] of [["the root itself", false], ["a symlink to the root", true]]) {
+  test(`a worktree removed with \`git worktree remove\` under MANTA_WORKTREE_ROOT (${how}) is closed out: window closed, record marked`, async () => {
+    const s = await sandbox();
+    try {
+      const real = join(s.top, "wtroot");
+      await mkdir(real);
+      const root = linked ? join(s.top, "wtroot-link") : real;
+      if (linked) await symlink(real, root);
+      const wt = join(root, "repo-removed");
+      git(s.repo, "worktree", "add", "-q", "-b", "removed", wt);
+      git(s.repo, "worktree", "remove", wt);
+      const j = job(wt, { parentDirectory: s.repo });
+      const w = world([j]);
+      const r = await sweep(w, { env: { MANTA_WORKTREE_ROOT: root } });
+      assert.equal(r.removed, 1, r.line);
+      assert.equal(w.rec(j.id).cleanedUp, true);
+      assert.deepEqual(w.state.killed, [{ sessionName: "proj", windowIndex: j.windowIndex }]);
+      assert.ok(branchesOf(s.repo).includes("removed"), "the branch stays");
+    } finally {
+      await s.done();
+    }
+  });
+}
+
+test("a worktree missing under MANTA_WORKTREE_ROOT is kept when its repository can't be asked: folder gone, not a repository, or another repository", async () => {
+  const s = await sandbox();
+  try {
+    const root = join(s.top, "wtroot");
+    await mkdir(root);
+    const plain = join(s.top, "plain");
+    await mkdir(plain);
+    const other = join(s.top, "other");
+    await mkdir(other);
+    git(other, "init", "-q");
+    const jobs = [join(s.top, "deleted-repo"), plain, other, undefined].map((parentDirectory, i) => job(join(root, `repo-${i}`), { parentDirectory }));
+    const w = world(jobs);
+    const r = await sweep(w, { env: { MANTA_WORKTREE_ROOT: root } });
+    assert.equal(r.removed, 0, r.line);
+    assert.equal(r.skipped["missing-under-root"], 4, r.line);
+    assert.match(r.line, /\[first error: .*repo-0: git exited/);
+    for (const j of jobs) assert.equal(w.rec(j.id).cleanedUp, false);
+    assert.deepEqual(w.state.killed, []);
+  } finally {
+    await s.done();
+  }
+});
+
 test("with MANTA_WORKTREE_ROOT set, a gone sibling of its repository is still marked and pruned", async () => {
   const s = await sandbox();
   try {
