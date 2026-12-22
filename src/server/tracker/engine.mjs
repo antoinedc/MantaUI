@@ -1487,8 +1487,9 @@ export function createTrackerEngine({
       const ended = event(i.id, "work-ended", actor, { label: lab.name, round: d.round, status: job.status, jobId: job.id, ...(job.status === "failed" ? { error: oneLine(job.error || job.endReason || "", 160) } : {}), ...(relaunch ? { relaunch: true, retry: tries + 1, in: RETRY_DELAYS_MS[tries] } : {}), ...(limited && open() ? { limit: limited.provider, until: limited.resetsAt } : {}) });
       // A code version is a commit the work left that its checkout didn't have when it started (the same fact the request path records):
       // the worktree's head moved off its base, or the first commit of a folder that had none. Only the handler of a one-at-a-time label
-      // makes the item's code version, so a parallel handler's commit never runs another label's rule.
-      const moved = job.endHead && (job.worktree ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
+      // makes the item's code version, so a parallel handler's commit never runs another label's rule. A task the user stopped delivered nothing:
+      // its commit stays on the job record, and no rule moves the item on.
+      const moved = job.status !== "stopped" && job.endHead && (job.worktree ? !!job.baseSha && job.endHead !== job.baseSha : job.startedBare === true);
       if (moved && lab.one_at_a_time) recordCodeVersion(itemRow(i.id), job.endHead, actor, { jobId: job.id, label: lab.name, branch: job.branch ?? null, directory: job.parentDirectory ?? null, endStatus: job.status }, seats, { labelId: lab.id, round: d.round });
       const stillOpen = open();
       if (stillOpen && limited) {

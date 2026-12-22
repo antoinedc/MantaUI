@@ -25,10 +25,10 @@ const TEAM = [{ slug: "h1", duties: ["handle L1"] }, { slug: "h3", duties: ["han
  * `w.job(over)` makes the record of a delegate job (the fields the binder reads); `w.bind(job, ctx)` binds it; `w.rows()` / `w.events(item, kind)` read
  * the store. `w.branches` maps a folder to `{ branch, isDefault }` for the "same branch" rule; `w.folders` maps a folder to its project.
  */
-export function runWorld(t, { storeOverrides = {} } = {}) {
+export function runWorld(t, { storeOverrides = {}, store = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "manta-work-"));
   const w = { now: T0, seq: 0, choices: [{ slug: P, name: "Proj" }],  branches: new Map(), gitCalls: [], folders: new Map(), launches: [], warnings: [], path: join(dir, "state.sqlite") };
-  w.store = createRequestStore({ path: w.path, now: () => w.now, ...storeOverrides });
+  w.store = store ?? createRequestStore({ path: w.path, now: () => w.now, ...storeOverrides });
   w.engine = createTrackerEngine({
     requestStore: w.store, setup: async () => SETUP, capabilities: async () => TEAM, now: () => w.now, autoKick: false,
     ensureTrackerSession: async (project, existing) => existing ?? `ses_tracker_${project}`,
