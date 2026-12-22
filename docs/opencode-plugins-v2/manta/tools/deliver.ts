@@ -18,6 +18,7 @@ export const createTools = (call = serverCall) => ({
       "256 KB, in `body`, markdown). kind 'link' is an https address in `url`. kind 'file' is a file inside this conversation's folder, in `path`",
       "(absolute or relative to the folder). kind 'page' is a standalone HTML document, an .html file inside this conversation's folder, in `path`",
       "(up to 5 MB): it opens inside Manta, in a locked frame with no network, so put everything inline (data, SVG, CSS; no CDN, no web fonts, no fetch).",
+      "Use the width: set comparisons side by side in a layout that adapts to it.",
       "Mockups, prototypes, charts and research write-ups go through this tool, as a 'page' (visual or interactive) or a 'report' (text); use `serve_page`",
       "only when the person asks for a public link. A research write-up (what you found, with its sources) is a 'report', or a 'page' when a table or chart says it better: never a loose .md file in the worktree",
       "and not only in the chat. If you researched it, call research_library_save first: when this task saved a library entry, the box links the report to it (the row reads 'Research · N sources', and the",

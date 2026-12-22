@@ -78,7 +78,8 @@ export const demoAppConfig: AppConfig = {
     { tmuxSession: "marketing", defaultCwd: "/home/dev/projects/marketing-site" },
     { tmuxSession: "infra", defaultCwd: "/home/dev/projects/infra" },
   ],
-  serverUrl: SERVER_URL,
+  // `?wminline=<address>`: the app is "paired" with the check's server, as a snippet is framed from the paired address (`pageView.frameAddress`)
+  serverUrl: (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("wminline")) || SERVER_URL,
   boxId: BOX_ID,
   boxToken: BOX_TOKEN,
   // Critical: leave false so the demo renders the actual permission card.
