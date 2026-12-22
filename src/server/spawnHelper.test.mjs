@@ -172,7 +172,7 @@ test("the environment is the caller's, not the helper's: an explicit env and the
   assert.equal(bytes(b.stdout).toString(), '"1"/tmp');
 });
 
-// The deadlock itself (nodejs/node#66171) shows in about 1 exit in 1000 under load, so what is pinned here is what prevents it
+// The deadlock itself (nodejs/node#66171) shows in about 1 exit in 1000 under load, so what is pinned here is what makes it rare
 test("the helper runs without V8's background compilers: with them its exit can deadlock, leaving it running for good", async (t) => {
   const { h } = await withHelper(t);
   const argv = readFileSync(`/proc/${h.helperPid()}/cmdline`, "utf8").split("\0");

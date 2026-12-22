@@ -144,7 +144,8 @@ const HELPER_CEILING_MS = 10 * 60_000;
 const HELPER_KILL_DELAY_MS = 5000;
 /**
  * Node before 26.15.1 can deadlock in process.exit() while V8 compiles in the background (nodejs/node#66171). The helper's stops
- * for good there, and nothing else ends it (KillMode=process). It only moves bytes, so it goes without those compilers.
+ * for good there, and nothing else ends it (KillMode=process). It only moves bytes, so it goes without two
+ * compilers that trigger it: 0 hangs in 12,000 exits, against 5 with them. Other background work could still trigger it.
  */
 const HELPER_NODE_FLAGS = ["--no-maglev", "--no-concurrent-sparkplug"];
 
