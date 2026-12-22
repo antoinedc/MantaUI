@@ -2981,6 +2981,11 @@ async function cancelQueuedJob(id, deps) {
     return job;
   });
   if (!removed) return null;
+  try {
+    deps.dropRun?.(id); // it never started: nothing of it stays on the item
+  } catch (e) {
+    console.warn(`[work] couldn't take the cancelled run ${id} off its item (the sweep will mark it lost):`, e?.message ?? e);
+  }
   if (removed.requestTracking?.operationId && deps.requestDelivery?.cancelQueued) {
     try {
       deps.requestDelivery.cancelQueued(removed.requestTracking.operationId, "The queued task was stopped before it started");
@@ -3093,7 +3098,8 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
         // opencode no longer has the session: nothing is left to interrupt, the stop stands. Any other failure means the turn may
         // still be running, so the job is NOT recorded as stopped (nothing delivered, the slot stays taken) and the caller is told:
         // the UI shows the error, the sweeper's pass tries again, a chat's `delegate_stop` relays it to the model.
-        if (e?.status !== 404) {
+        // A first launch whose opening prompt was never sent has no work to interrupt: the stop stands too (`submitCommand` then sends nothing).
+        if (e?.status !== 404 && !(isFirstLaunch(job) && job.submittedAt == null)) {
           console.warn(`[delegate] abortSession failed for ${id}; the job stays ${job.status}:`, e?.message ?? e);
           return { ok: false, interruptFailed: true, status: job.status, error: `couldn't interrupt the task's session (${e?.message ?? e}); it is still running. Try again` };
         }
@@ -3122,7 +3128,10 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
   }, { allowPaused: true });
   if (stopped?.stopped) {
     await unlockRunWorktree(stopped.stopped, deps);
-    await notifyJobEnded(stopped.stopped, deps);
+    // where the branch was when it stopped, as every other end records it: a later round makes a deleted branch again there (read outside the jobs lock)
+    const endHead = await readEndHead(stopped.stopped, deps);
+    const ended = (endHead && (await patchJob(id, { endHead }, deps))) || stopped.stopped;
+    await notifyJobEnded(ended, deps);
     if (stopped.deliver) await deliverJobResult(id, deps);
     await finishV2Cleanup(stopped.stopped, deps);
     return { ok: true };
@@ -3909,6 +3918,19 @@ async function bindRunFor(job, deps, ctx = {}) {
   } catch (e) {
     console.warn(`[work] couldn't stamp the item on ${job.id}:`, e?.message ?? e);
     return { ...job, ...stamp };
+  }
+}
+
+/**
+ * A run undone or cancelled before its prompt was sent leaves its item (`binder.dropRun`), so the failure it was to pick up stands again. A queued
+ * one being started right now keeps it: `endQueuedJob` ends that one `failed` itself, and that failure is the one that shows. Never breaks the undo.
+ */
+function dropRunOf(jobId, deps) {
+  if (startingQueued.has(jobId)) return;
+  try {
+    deps.dropRun?.(jobId);
+  } catch (e) {
+    console.warn(`[work] couldn't take the undone run ${jobId} off its item (the sweep will mark it lost):`, e?.message ?? e);
   }
 }
 
@@ -5603,6 +5625,9 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
       // worktree, so only NOW does it have its real directory — pin it to that project (forced: it wins over a
       // parent-/move-sourced mapping). Awaited before the opening prompt; only a job that names its project can be refused by it.
       await pinKnowledgeSession(deps, job);
+      // The pin takes a while: look again just before the send, so a task ended meanwhile gets no prompt. Under the jobs lock, which a stop
+      // holds while it interrupts.
+      if (!(await jobsLock.runExclusive(() => launchStillWanted(job, deps)))) return { ok: false, error: "the job was stopped before it started" };
       // A delegate job's opening prompt goes straight to the child (never through
       // promptDelivery, which swallows the failure this has to classify). The
       // persisted message id makes a retry after an unknown outcome admit once.
@@ -5824,6 +5849,7 @@ async function rollbackContinuation(job, deps, { createdWindow = null, worktreeR
     publish?.({ kind: "delegate.updated", payload: { id: job.id, status: "deleted" } });
     if (job.continues) publish?.({ kind: "delegate.updated", payload: { id: job.continues } });
   });
+  dropRunOf(job.id, deps);
 }
 
 // The window for a continuation: the one already stamped with the session, else a new one in the
@@ -6166,6 +6192,11 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
           return { ok: false, status: 409, error };
         }
         undo.worktreeRestored = true;
+        if (restored.recreatedAt) {
+          // the task is told: whatever was committed on the deleted branch after that commit isn't on the new one
+          const note = `Note: the branch ${job.branch} had been deleted. It was made again at commit ${restored.recreatedAt}; anything committed on it after that commit is not on it.`;
+          await patchJob(job.id, (j) => ({ launch: { ...j.launch, text: `${j.launch.text}\n\n${note}` } }), deps);
+        }
       } else {
         await lockRunWorktree(job, deps); // a kept worktree: the new round is in progress in it
       }
@@ -7320,6 +7351,7 @@ async function rollbackDelegateLaunch(job, deps, { childExists = true } = {}) {
     }
   }
   await removeJobRecord(job.id, deps);
+  dropRunOf(job.id, deps);
   return complete;
 }
 

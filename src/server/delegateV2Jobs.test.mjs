@@ -5461,6 +5461,76 @@ test("lost create: stopped while a sweep's create was in flight — the session 
   assert.equal(w.job(res.job.id).status, "stopped");
 });
 
+// ---- a task the user stopped never runs (owner review of brief 1, finding 1) ----
+
+const refused = () => Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+
+for (const [what, plan, sessions] of [["the create never arrived", ["lost", "lost"], 0], ["the create landed and only its answer was lost", ["lost-response", "lost-response"], 1]]) {
+  test(`stop with OpenCode down before any prompt was sent (${what}): recorded at once, and nothing runs once it is back`, async () => {
+    const w = world();
+    scriptCreates(w, plan);
+    const id = (await startJob(input(), w.deps)).job.id;
+    const abort = w.deps.abortSession;
+    w.deps.abortSession = async () => { throw refused(); };
+    assert.deepEqual(await stopJob(id, w.deps), { ok: true });
+    w.deps.abortSession = abort;
+    await sweepAt(w, 1, 4, 5);
+    assert.equal(w.job(id).status, "stopped");
+    assert.equal(w.calls.send.length, 0, "no prompt");
+    assert.equal(children(w).length, sessions);
+    oneResult(w, id, "cancelled");
+  });
+}
+
+test("stop with OpenCode down once a prompt may have been sent: still refused", async () => {
+  const w = world();
+  w.fail.send = netErr();
+  const id = (await startJob(input(), w.deps)).job.id;
+  assert.equal(w.job(id).launchState, "uncertain");
+  w.deps.abortSession = async () => { throw refused(); };
+  const res = await stopJob(id, w.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /still running/);
+  assert.equal(w.job(id).status, "running");
+});
+
+// a lost create that landed, then a recovery pass that is waiting for the project's notes, about to send the opening prompt
+async function waitingForNotes() {
+  const w = world();
+  scriptCreates(w, ["lost-response", "lost-response"]);
+  const id = (await startJob(input(), w.deps)).job.id;
+  let asked;
+  const waiting = new Promise((r) => (asked = r));
+  let attach;
+  w.deps.pinKnowledgeSession = () => new Promise((r) => { attach = () => r({ slug: "widget" }); asked(); });
+  const pass = reconcileV2Jobs(w.deps);
+  await waiting;
+  return { w, id, attach, pass };
+}
+
+test("stop while a recovery pass attaches the notes: the stopped task gets no prompt", async () => {
+  const { w, id, attach, pass } = await waitingForNotes();
+  assert.deepEqual(await stopJob(id, w.deps), { ok: true });
+  attach();
+  await pass;
+  assert.equal(w.calls.send.length, 0, "no prompt");
+  assert.equal(w.job(id).status, "stopped");
+});
+
+test("stop still interrupting when the notes are attached: the prompt waits for the stop, and is not sent", async () => {
+  const { w, id, attach, pass } = await waitingForNotes();
+  let interrupted;
+  w.deps.abortSession = () => new Promise((r) => (interrupted = r));
+  const stop = stopJob(id, w.deps);
+  while (!interrupted) await new Promise((r) => setImmediate(r));
+  attach();
+  await new Promise((r) => setTimeout(r, 20));
+  interrupted();
+  assert.deepEqual(await stop, { ok: true });
+  await pass;
+  assert.equal(w.calls.send.length, 0, "no prompt");
+});
+
 // a record as a box restart leaves it, in the middle of a launch that asked for its project's notes
 async function cutOffMidLaunch(w, { sent }) {
   const job = (await startJob(input({ knowledgeProject: "widget" }), { ...w.deps, pinKnowledgeSession: async () => ({ slug: "widget" }) })).job;

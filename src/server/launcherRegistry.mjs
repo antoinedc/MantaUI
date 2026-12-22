@@ -38,20 +38,6 @@ export const LAUNCHERS = [
       return args;
     },
   },
-  {
-    id: "codex",
-    label: "Codex",
-    bin: "codex",
-    flags: [],
-    buildArgs: () => [],
-  },
-  {
-    id: "kimi",
-    label: "Kimi Code",
-    bin: "kimi",
-    flags: [],
-    buildArgs: () => [],
-  },
   // BET-354: Claude OAuth login flow. Reuses the pty bus so the existing
   // pty:spawn / pty:write / pty:kill channels drive it transparently; the
   // connect card just listens to the same pty event stream and feeds the

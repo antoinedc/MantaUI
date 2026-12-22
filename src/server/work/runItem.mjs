@@ -18,6 +18,8 @@ export const SQL = Object.freeze({
   itemByDedupe: "SELECT * FROM item WHERE COALESCE(project_slug,'')=COALESCE(?,'') AND dedupe_key=? AND state_category IN ('open','active')",
   insertRun: "INSERT OR IGNORE INTO item_run(job_id,item_id,project_slug,kind,how,continues,agent,agent_name,model,title,branch,from_branch,directory,session_id,parent_session_id,routine_id,run_id,status,created_at,started_at,auto_routed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   linkJob: "INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'job',?)",
+  unlinkJob: "DELETE FROM item_link WHERE item_id=? AND kind='job' AND ref=?",
+  deleteRun: "DELETE FROM item_run WHERE job_id=?",
   linkRequest: "INSERT OR IGNORE INTO item_link(item_id,kind,ref) VALUES (?,'request',?)",
   activate: "UPDATE item SET state_category='active' WHERE id=? AND state_category='open'",
   seenAgain: "UPDATE item SET seen_again=seen_again+1 WHERE id=?",
@@ -230,6 +232,23 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
   }
 
   /**
+   * A run that was undone or cancelled before its prompt was sent never ran: its row and job link leave the item, so what stood before it (a
+   * failure) stands again, and R6 applies. The history is kept: `work-ended` (stopped) closes the `work-started` written at the bind. Idempotent.
+   */
+  function dropRun(jobId) {
+    const row = get(SQL.runOfJob, jobId);
+    if (!row) return { dropped: false };
+    seam.tx(() => {
+      run(SQL.deleteRun, jobId);
+      if (!row.item_id) return;
+      run(SQL.unlinkJob, row.item_id, jobId);
+      if (row.kind !== "tracker") seam.event(row.item_id, "work-ended", ACTOR, { jobId, status: "stopped", agent: row.agent, model: row.model });
+      settleItem(row.item_id);
+    }, { projects: [row.project_slug] });
+    return { dropped: true };
+  }
+
+  /**
    * The 60 s sweep over the job store's records: live rows whose record is over (or gone) are settled, and records that never got an item
    * (a store that was down, a restart between the save and the bind) are bound. Returns the stamps to write on the records.
    */
@@ -335,5 +354,5 @@ export function createRunBinder({ seam, identify = async () => null, branchOf = 
     }));
   }
 
-  return { bindRun, runEnded, sweep, backfill, plan, endedRuns };
+  return { bindRun, runEnded, dropRun, sweep, backfill, plan, endedRuns };
 }
