@@ -136,6 +136,8 @@ const HN_ITEM_PAGE = /^https:\/\/news\.ycombinator\.com\/item\?id=(\d{1,12})$/;
  * @param {(opts:object)=>Function} [deps.makeThrottle]  p-throttle-shaped, for the per-source throttles
  * @param {(req:{query:string,directory:string})=>Promise<object[]>} [deps.webSearch]  OpenCode's own web-search route (`POST /api/websearch`), for Settings → Test on the web row
  * @param {()=>Promise<object[]>} [deps.loadSecretsStrict]  the stored secrets, read strictly
+ * @param {()=>Promise<string|null>} [deps.githubToken]  the box's GitHub credential for the built-in github source, from the ONE forge lookup (forge/auth.mjs
+ *                                      resolveToken: env, gh, Manta's sign-in, shared secret; null when disconnected). Default: no token, so a probe or a test sends none
  * @param {Function} [deps.exec]        execFile-shaped, for command sources
  */
 export function createResearchEngine({
@@ -151,6 +153,7 @@ export function createResearchEngine({
   },
   makeThrottle = (opts) => pThrottle(opts),
   loadSecretsStrict = defaultLoadSecretsStrict,
+  githubToken = async () => null,
   exec = (file, args, opts) => execFileAsync(file, args, { ...opts, encoding: "utf8" }),
   extractPdf = extractPdfText,
   agentHome = statePath("agents", "architect", "home"),
@@ -554,7 +557,7 @@ export function createResearchEngine({
   const skillsFinder = createSkillsFinder({ toolsRoot, exec, fs, pathEnv, now, log });
 
   // what a source adapter (research/sources/) may use: every network call goes through `hop`, the outside-query chokepoint
-  const researchKit = { hop, now, makeThrottle, throttled, getResponse, getJson, parseJson, httpError, resolveSecrets, deadline: () => now() + FETCH_DEADLINE_MS };
+  const researchKit = { hop, now, makeThrottle, throttled, getResponse, getJson, parseJson, httpError, resolveSecrets, githubToken, deadline: () => now() + FETCH_DEADLINE_MS };
   const builtinSources = createBuiltinSources(researchKit);
 
   // ---- built-in sources: one answer cache (10 minutes, identical query) for every session ----
@@ -603,7 +606,7 @@ export function createResearchEngine({
         await assertOutside(b.child, "research_search", { query });
         answer = { ok: true, source, ...(await net(false, async () => {
           const found = await skillsFinder.find(query);
-          // SKILL.md files on GitHub (needs the shared GITHUB_TOKEN): the Architect's own lookup, not part of everyone's repository search
+          // SKILL.md files on GitHub (needs the box's GitHub connection): the Architect's own lookup, not part of everyone's repository search
           const files = await builtinSources.get("github").skillFiles(query);
           const note = [found.note, files.note].filter(Boolean).join(" ");
           // a failed code search is a known gap: the answer is `partial`, even when the index had no hit (never "nothing matched")

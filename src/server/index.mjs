@@ -354,6 +354,7 @@ import { ensureCommentByTopic, pushSinkAction } from "./forge/sinks.mjs";
 import { parseRepoKey as forgeParseRepoKey } from "./forgeRules.mjs";
 import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest } from "./forge/index.mjs";
 import { resolveToken as forgeResolveToken } from "./forge/auth.mjs";
+import { moveSharedSignIn } from "./forge/signIn.mjs";
 import { detectForgeWithHosts } from "./forge/selfhost.mjs";
 import { startForgeHealthCheck, healthCheckRepoHook } from "./forge/webhook.mjs";
 import { parseRules as parseForgeRules } from "../shared/forgeRules.mjs";
@@ -837,6 +838,9 @@ await boxTimeZone.start();
 // that copy has finished is the retired feature's data deleted.
 await migrateLegacyInternalSessions();
 await removeLegacyCtoData();
+// Manta's own GitHub sign-in used to be the shared secret GITHUB_TOKEN, which every agent can ask for: move it into Manta's private store,
+// once (never throws; a failure keeps the shared entry and retries at the next start). Tracker #119.
+await moveSharedSignIn();
 
 // Temp files of an interrupted atomic store write (a crash, or a full disk before writeJsonAtomic cleaned up after itself) are never
 // reused; remove the ones left in the state folder, any store's, once per boot. A file under 10 minutes old is kept (a write in flight).
@@ -2860,6 +2864,8 @@ const researchSources = createResearchSources({
 const researchEngine = createResearchEngine({
   bind: (b, tool) => agentsEngine.bindResearcher(b, tool),
   sourceList: () => researchSources.rows(),
+  // the GitHub source's token: the box's one forge lookup (honours Disconnect), never the shared secrets directly
+  githubToken: async () => (await forgeResolveToken("github.com"))?.token ?? null,
   // Settings → Test on the web row: OpenCode's own web-search route (never the tool, which the plugin guards)
   webSearch: (req) => oc.webSearch(req),
   // the folder of a task or chat, for the outside-query check: cache → opencode's own DB → HTTP only as the fallback
