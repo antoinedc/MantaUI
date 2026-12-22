@@ -7780,8 +7780,9 @@ async function retryRejections(deps) {
 
 /**
  * Rebuild a running job's liveness picture after a restart (spec A1 "Reconstruction"): the descendant tree, the tools
- * each session is running right now, and any ask still pending (rejected by the backstop). Bounded; a failure
- * leaves the job unreconstructed, so it is retried next sweep and never judged stalled meanwhile.
+ * each session is running right now, and any ask still pending: a permission is rejected by the backstop, a question is taken in
+ * as if it had just been asked (`handleQuestion`), unless the box already stored it (its own capture or reply retry finishes it).
+ * Bounded; a failed read leaves the job unreconstructed, so it is retried next sweep and never judged stalled meanwhile.
  */
 async function reconstructLiveness(job, deps) {
   const live = deps.liveness?.get(job.id);
@@ -7791,7 +7792,8 @@ async function reconstructLiveness(job, deps) {
   const read = await withBudget(async () => {
     const nodes = typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
     const running = [];
-    const asks = [];
+    const permissions = [];
+    const forms = [];
     for (const sid of [job.childSessionID, ...nodes.map((n) => n.id)]) {
       const messages = typeof readTail === "function" ? ((await readTail(sid)) ?? []) : [];
       const newest = [...messages].reverse().find((m) => m?.info?.role === "assistant");
@@ -7806,18 +7808,28 @@ async function reconstructLiveness(job, deps) {
           startedAt: Number(p.state?.time?.start),
         });
       }
-      for (const [kind, readAsks] of [["permission", deps.listPermissions], ["question", deps.listQuestions]]) {
-        if (typeof readAsks !== "function") continue;
-        for (const a of (await readAsks(sid)) ?? []) if (a?.id) asks.push({ kind, requestId: a.id, sessionId: sid });
+      if (typeof deps.listPermissions === "function") {
+        for (const a of (await deps.listPermissions(sid)) ?? []) if (a?.id) permissions.push({ kind: "permission", requestId: a.id, sessionId: sid });
+      }
+      if (typeof deps.listQuestionForms === "function") {
+        try {
+          for (const f of (await deps.listQuestionForms(sid)) ?? []) if (f?.id) forms.push(f);
+        } catch (e) {
+          if (!e?.sessionGone) throw e; // unknown is not "nothing pending": nobody else looks for a job's missed question
+        }
       }
     }
-    return { nodes, running, asks };
+    return { nodes, running, permissions, forms };
   }, RECONSTRUCT_BUDGET_MS);
   if (!read) return;
   // Applied first so the descendants are indexed: `ownsSession` is the same test the live backstop uses (a
   // slash-command job shares its parent's permissions, so its asks are never rejected).
   if (!deps.liveness.applyReconstruction(job.id, gen, { nodes: read.nodes, running: read.running })) return;
-  for (const ask of read.asks) if (deps.liveness.ownsSession(ask.sessionId)) await rejectAsk(ask, deps);
+  for (const ask of read.permissions) if (deps.liveness.ownsSession(ask.sessionId)) await rejectAsk(ask, deps);
+  for (const form of read.forms) {
+    if (!deps.liveness.ownsSession(form.sessionID) || (await deps.taskQuestions?.hasForm(form.id))) continue;
+    await handleQuestion(form, deps);
+  }
 }
 
 function stallMessage(verdict, headline) {

@@ -1642,6 +1642,8 @@ const delegateEngine = createDelegateEngine({
   // A run waiting on a person is never judged cut off (delegate.judgeLostRun).
   listPermissions: (sid, opts) => oc.listPermissions(sid, opts),
   listQuestions: (sid, opts) => oc.listQuestions(sid, opts),
+  // the raw forms, for a question found pending after a restart (capturing it needs its fields)
+  listQuestionForms: (sid) => oc.listQuestionForms(sid, { strict: true }),
   listChildSessions: (sid, opts) => oc.listChildSessions(sid, opts),
   // the commands a session started that are still running when its job ends (a fact on the job, never a reason to hold it)
   listRunningShells: (directory) => oc.listRunningShells({ directory }),

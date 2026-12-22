@@ -2354,7 +2354,7 @@ test("reconstruction rejects the asks it finds pending in the job's sessions (pe
   const child = w.job(id).childSessionID;
   w.deps.liveness.resetAll(w.jobs);
   w.deps.listPermissions = async () => [{ id: "per_9" }];
-  w.deps.listQuestions = async () => [{ id: "frm_9" }];
+  w.deps.listQuestionForms = async (sessionID) => [{ id: "frm_9", sessionID, metadata: { kind: "question" }, fields: [] }];
   const rejected = [];
   w.deps.rejectPermission = async (a) => rejected.push(["permission", a.requestId, a.sessionId]);
   w.deps.rejectQuestion = async (a) => rejected.push(["question", a.requestId, a.sessionId]);
@@ -2371,7 +2371,7 @@ test("reconstruction leaves a background slash-command job's pending asks alone 
   const child = w.job(id).childSessionID;
   w.deps.liveness.resetAll(w.jobs);
   w.deps.listPermissions = async (sid) => [{ id: `per_${sid}` }];
-  w.deps.listQuestions = async () => [];
+  w.deps.listQuestionForms = async () => [];
   const rejected = [];
   w.deps.rejectPermission = async (a) => rejected.push(a.sessionId);
   w.deps.rejectQuestion = async () => {};
@@ -3858,6 +3858,7 @@ test("deliverToTask steerOnly (a dismissal): steers a busy task, and for anythin
 // ---------------------------------------------------------------------------
 const OC_FAKE = (w) => ({
   replyQuestion: async (a) => {
+    await w.replyGate;
     if (w.fail.reply) throw w.fail.reply;
     w.calls.replied.push(a);
   },
@@ -3916,6 +3917,63 @@ test("question (non-blocking): the question is captured and answered with the pl
   assert.equal(j.status, "running");
   assert.equal(w.tq.hasOpen(id), true);
   assert.ok(j.jobProgress.milestones.some((m) => /^Asked you: Create @pricing-copy as its own agent\?/.test(m.text)), JSON.stringify(j.jobProgress.milestones));
+  await closeTq(w);
+});
+
+// a restart: the live picture is gone, and the sweep rebuilds it from reads (the form is still pending in opencode)
+const restartWithPending = (w, forms) => {
+  w.deps.liveness.resetAll(w.jobs);
+  w.deps.listQuestionForms = async (sid) => forms.filter((f) => f.sessionID === sid);
+  w.state.now += MIN;
+  return sweepDelegateJobs(w.deps);
+};
+
+test("question after a restart: a question still pending in a job's session is stored for the user, not rejected", async () => {
+  const { w, id, child } = await tqTask();
+  await restartWithPending(w, [FORM(child)]);
+  assert.deepEqual((await w.tq.listOpen()).map((q) => [q.jobId, q.sessionID]), [[id, child]]);
+  assert.deepEqual(w.calls.replied, [{ requestId: "frm_1", sessionId: child, answers: [[PLACEHOLDER_ANSWER]] }]);
+  assert.deepEqual(w.calls.rejected, []);
+  assert.deepEqual(w.calls.abort, []);
+  await closeTq(w);
+});
+
+test("question after a restart: a question being stored at that moment is left alone — not rejected, not stored twice", async () => {
+  const { w, child } = await tqTask();
+  let release;
+  w.replyGate = new Promise((resolve) => (release = resolve));
+  const storing = w.engine.handleQuestion(FORM(child));
+  while (!(await w.tq.hasForm("frm_1"))) await new Promise((resolve) => setImmediate(resolve));
+  await restartWithPending(w, [FORM(child)]);
+  assert.deepEqual(w.calls.rejected, []);
+  release();
+  assert.deepEqual(await storing, { captured: true });
+  assert.equal((await w.tq.listOpen()).length, 1);
+  assert.equal(w.calls.replied.length, 1);
+  await closeTq(w);
+});
+
+test("question after a restart: pending forms that can't be read leave the job to the next sweep; a session that is gone has none", async () => {
+  const { w, id, child } = await tqTask();
+  w.deps.liveness.resetAll(w.jobs);
+  w.deps.listQuestionForms = async () => {
+    throw new Error("opencode is starting");
+  };
+  w.state.now += MIN;
+  await sweepDelegateJobs(w.deps);
+  assert.equal(w.deps.liveness.get(id).reconstructedAt, null);
+  w.deps.listQuestionForms = async () => [FORM(child)];
+  w.state.now += MIN;
+  await sweepDelegateJobs(w.deps);
+  assert.equal((await w.tq.listOpen()).length, 1);
+
+  w.deps.liveness.resetAll(w.jobs);
+  w.deps.listQuestionForms = async () => {
+    throw Object.assign(new Error("not found"), { sessionGone: true });
+  };
+  w.state.now += MIN;
+  await sweepDelegateJobs(w.deps);
+  assert.notEqual(w.deps.liveness.get(id).reconstructedAt, null);
   await closeTq(w);
 });
 
