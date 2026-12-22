@@ -4262,27 +4262,27 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
     void agentTrials.handleQuestion(raw.data.form).catch((e) => console.warn("[agent-trials] handling a test run's question failed:", e?.message ?? e));
     return;
   }
-  if (raw?.type === "form.created" && isQuestionForm(raw.data?.form) && delegateEngine.ownsSession(raw.data.form.sessionID)) {
-    void delegateEngine
-      .handleQuestion(raw.data.form)
-      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
-    return;
-  }
-  // Any other session's question does not stop it either (spec 2026-12-15): it is stored, its form answered at once with a note, and the user's
-  // answer arrives later as a message. A capture that fails takes the old path: the form stays pending and is shown as before.
+  // Any other question does not stop its session either (spec 2026-12-15): a job's (its own session or one below it) is the job's; any other is
+  // stored, its form answered at once with a note, and the user's answer arrives later as a message. A capture that fails takes the old path: the
+  // form stays pending and is shown as before.
   if (raw?.type === "form.created" && isQuestionForm(raw.data?.form)) {
     const form = raw.data.form;
-    void captureChatQuestion(form)
-      .catch((e) => {
-        console.warn("[task-questions] capturing a chat's question failed (it stays pending):", e?.message ?? e);
-        return false;
-      })
-      .then((captured) => {
-        if (!captured) {
-          abortedQuestions.noteUncaptured(form); // if its turn dies with it unanswered, the question is stored then
-          pumpRest(raw); // the old path: shown as a pending question, exactly as before
-        }
-      });
+    const captureAsChat = () =>
+      captureChatQuestion(form)
+        .catch((e) => {
+          console.warn("[task-questions] capturing a chat's question failed (it stays pending):", e?.message ?? e);
+          return false;
+        })
+        .then((captured) => {
+          if (!captured) {
+            abortedQuestions.noteUncaptured(form); // if its turn dies with it unanswered, the question is stored then
+            pumpRest(raw); // the old path: shown as a pending question, exactly as before
+          }
+        });
+    void delegateEngine
+      .takeQuestion(form)
+      .then((taken) => (taken ? undefined : captureAsChat()))
+      .catch((e) => console.warn("[delegate] handling a background job's question failed:", e?.message ?? e));
     return;
   }
   pumpRest(raw);
