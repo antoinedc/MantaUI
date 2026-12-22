@@ -9,7 +9,7 @@
 
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -77,6 +77,51 @@ function run(sb, mantaHome, args = [], extraEnv = {}) {
 const prevFile = (sb) => join(sb.state, ".manta", "previous-release.json");
 const prev = (sb) => JSON.parse(readFileSync(prevFile(sb), "utf8"));
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { encoding: "utf8" }).trim();
+
+// ------------------------------------------------------------------ health check
+
+// A stand-in box server in its OWN process (run() is synchronous, so an in-process one could never
+// answer). Like the real one it refuses every request without a token with a 401.
+async function signInProtectedServer() {
+  const child = spawn(process.execPath, ["-e", `
+    const s = require("node:http").createServer((q, r) => { r.statusCode = 401; r.end(); });
+    s.listen(0, "127.0.0.1", () => console.log(s.address().port));
+  `], { stdio: ["ignore", "pipe", "inherit"] });
+  const port = await new Promise((resolve, reject) => {
+    child.stdout.once("data", (d) => resolve(String(d).trim()));
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`stand-in server exited ${code}`)));
+  });
+  return { port, stop: () => child.kill() };
+}
+
+describe("health check after the restart", () => {
+  // MANTA_HEALTH_URL="" makes the script build its own default URL from MANTA_PORT.
+  const onPort = (port) => ({ MANTA_HEALTH_URL: "", MANTA_PORT: port });
+
+  test("a server that answers 401 without a token is up: the update succeeds", async () => {
+    const server = await signInProtectedServer();
+    try {
+      const b = gitBox();
+      const r = run(b.sb, b.mantaHome, [], onPort(server.port));
+      assert.equal(r.code, 0, r.log);
+      assert.match(r.log, /server healthy at .*\/auth\/status \(attempt 1\)/);
+      assert.match(r.log, /self-update: complete/);
+    } finally {
+      server.stop();
+    }
+  });
+
+  test("a server that never answers fails the update loudly", async () => {
+    const server = await signInProtectedServer();
+    server.stop(); // frees the port: the connection is now refused
+    const b = gitBox();
+    const r = run(b.sb, b.mantaHome, [], onPort(server.port));
+    assert.notEqual(r.code, 0, r.log);
+    assert.match(r.log, /server did not become healthy/);
+    assert.doesNotMatch(r.log, /self-update: complete/);
+  });
+});
 
 // ------------------------------------------------------------------ git box
 

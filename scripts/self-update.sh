@@ -581,12 +581,15 @@ restart_server() {
 # LOUD failure (die with guidance), not a rollback: rolling the payload back in
 # place fights a self-replacing updater's two-hop hazard, so auto-restore is
 # deliberately out of scope here (see the header's "Two-hop note").
+#
+# ANY HTTP answer counts as up (no curl -f), as in the installer's waitForHealth:
+# /auth/status is sign-in protected, so a running server answers 401 here.
 wait_server_healthy() {
   local url="${MANTA_HEALTH_URL:-http://127.0.0.1:${MANTA_PORT:-8787}/auth/status}"
   local attempts="${SELF_UPDATE_HEALTH_ATTEMPTS:-40}"
   local i=1
   while [ "$i" -le "$attempts" ]; do
-    if curl -fsS --max-time 3 "$url" >/dev/null 2>&1; then
+    if curl -sS --max-time 3 "$url" >/dev/null 2>&1; then
       ok "self-update: server healthy at $url (attempt $i)"
       return 0
     fi
