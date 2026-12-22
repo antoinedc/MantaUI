@@ -8074,6 +8074,40 @@ export function createDelegateEngine(baseDeps) {
     .catch((e) => console.warn("[delegate] couldn't prime the live index of running jobs:", e?.message ?? e));
   const activeReconciler = createActiveSessionReconciler(deps);
 
+  /**
+   * Is this a running job's session, or one below it? Asks opencode for the parents of a session the live index doesn't know: after a restart or a stream
+   * reconnect it holds each job's own session only, until the next sweep rebuilds the tree. A chain that reaches a job is indexed.
+   */
+  async function claimSession(sessionId) {
+    await liveReady;
+    const chain = []; // [parent, child], nearest the asking session first
+    let id = sessionId;
+    while (liveness.jobIdOf(id) == null && chain.length < TREE_MAX_DEPTH) {
+      let rs = null;
+      try {
+        rs = await deps.readSession?.(id);
+      } catch (e) {
+        rs = { state: "unknown", error: e };
+      }
+      if (rs?.state === "unknown") console.warn(`[delegate] couldn't read ${id} to find the job above ${sessionId}:`, rs.error?.message ?? rs.error ?? "unknown");
+      const parent = rs?.state === "found" ? rs.session?.parentID : null;
+      if (!parent) break;
+      chain.push([parent, id]);
+      id = parent;
+    }
+    if (liveness.jobIdOf(id) != null) {
+      for (const [parentSessionId, childSessionId] of chain.reverse()) liveness.observe({ type: "child", parentSessionId, childSessionId });
+    }
+    return liveness.ownsSession(sessionId);
+  }
+
+  /** A question form that may be a job's: `false` — no job owns its session (the chat path's); `true` — handled as the job's. */
+  async function takeQuestion(form) {
+    if (!(await claimSession(form?.sessionID))) return false;
+    await handleQuestion(form, deps);
+    return true;
+  }
+
   async function adoptCandidate(childId) {
     const c = candidates.get(childId);
     if (!c) return;
@@ -8374,6 +8408,8 @@ export function createDelegateEngine(baseDeps) {
     },
     /** A question form raised in a Manta-owned job's session: captured as the decision for a specialist's own task, rejected otherwise. */
     handleQuestion: (form) => handleQuestion(form, deps),
+    /** The pump's entry for a question form: handled as a job's when its session is, or sits below, a running job's (`true`). */
+    takeQuestion,
     /** A running, Manta-owned `delegate` job's own session or one below it: no question or permission can wait there (A5). */
     ownsSession: (sessionId) => liveness.ownsSession(sessionId),
     /** The pump's backstop: answer a question / permission ask in an owned session with a rejection (queued for a retry on failure). */
