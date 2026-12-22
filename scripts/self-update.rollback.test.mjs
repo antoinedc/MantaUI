@@ -372,6 +372,25 @@ describe("packaged box: the new release's Node", () => {
     assert.doesNotMatch(existsSync(b.sb.calls) ? readFileSync(b.sb.calls, "utf8") : "", /restart/);
   });
 
+  test("a multi-line error from it is shown whole, on that last line", () => {
+    const b = packagedBox();
+    const errors = [
+      "node: /lib/x86_64-linux-gnu/libm.so.6: version `GLIBC_2.38' not found (required by node)",
+      "node: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by node)",
+    ];
+    publishLatest(b.host, {
+      version: "1.1.0",
+      sha: "d".repeat(40),
+      marker: "BROKEN",
+      node: `cat >&2 <<'EOF'\n${errors.join("\n")}\nEOF\nexit 1`,
+    });
+    const r = b.run();
+    assert.notEqual(r.code, 0, r.log);
+    const last = r.log.trim().split("\n").at(-1);
+    assert.ok(last.includes(`does not start on this machine: ${errors.join(" ")} (exit 1). Nothing was replaced.`), r.log);
+    assert.equal(b.marker(), "OLD");
+  });
+
   test("one that starts is tried inside the install folder (not the maybe-noexec temp dir), then installed", () => {
     const b = packagedBox();
     const ran = join(b.sb.root, "node-ran.log");
