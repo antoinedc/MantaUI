@@ -5477,10 +5477,9 @@ export async function settleLeftoverReservation(job, deps) {
 //  • after a short grace, the opening prompt is absent (clean reads, in the order inbox → user messages → active set, and the session itself readable):
 //      within RESEND_UNTIL the SAME prompt is sent again under its own message id (opencode admits an id once), so the work starts as the
 //      caller intended; later than that it is too late to start it unasked, and the launch is released.
-// RELEASING NEVER DELETES ANYTHING. No snapshot of three services can exclude a late admission, or someone typing into the job's window, so the
-// sweep never removes a session, a window or a worktree: the record stays (failed, `launchState: "never_started"`, kept from retention) and
-// still points at whatever exists; only the running slot, the "running" rows and the request operation (never_started, retryable by its id)
-// are given back. An unreadable source proves nothing: nothing here acts on a read that failed.
+// RELEASING ITSELF DELETES NOTHING: it ends the record (failed, `launchState: "never_started"`) and gives back the running slot, the "running"
+// rows and the request operation (never_started, retryable by its id). The session is never removed. Its window and clean worktree go like any
+// ended task's once the session is proven absent or idle (`reclaimEndedTasks`). An unreadable source proves nothing: nothing here acts on a read that failed.
 export const UNCERTAIN_GRACE_MS = 3 * 60_000;
 export const UNCERTAIN_RESEND_UNTIL_MS = 30 * 60_000;
 const UNCERTAIN_RESENDS_MAX = 4; // per process: a restart inside the window starts the count again (the same message id bounds what that costs)
