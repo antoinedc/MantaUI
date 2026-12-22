@@ -224,3 +224,12 @@ and worktree all belong to it.
   `scripts/opencode-v2/c1-smoke.mjs` — pure/IO-injected logic only, no live
   HTTP/tmux outside the smoke's sandbox.
 
+
+## Agent scratch folder retention (`src/server/scratchRetention.mjs`)
+
+Agents are told to keep scratch work in `<os temp>/opencode` (`/tmp/opencode` on Linux) and jobs are granted it above, so
+the folder grows without bound. `index.mjs` runs an hourly sweep (first pass an hour after boot): a **top-level** entry of that
+folder is deleted whole when nothing inside it (newest mtime/ctime, symlinks not followed) changed for 24 h; never per file.
+Kept: an entry that is a running process's working folder (Linux `/proc`). A linked worktree is also pruned in its repo. The
+pass only runs on a root that is a real folder owned by the server's user, stops walking after 60 s, and never throws.
+Anything an agent or a doc needs to keep (a script, a signer) must live in the repo or `~/.manta`, not in that folder.
