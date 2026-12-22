@@ -1424,6 +1424,25 @@ test("getSessionStatus / listActiveSessionIds / listSessionStatuses read GET /ap
   });
 });
 
+test("listActiveSessionIds: a caller that can afford to wait (a backstop sweep) sets how long the read may take, the 8 s default stays for everyone else", async () => {
+  const slow = (ms) => (url, init) =>
+    new Promise((resolve, reject) => {
+      const t = setTimeout(() => resolve(json({ data: { ses_a: { type: "running" } } })), ms);
+      init.signal.addEventListener("abort", () => {
+        clearTimeout(t);
+        reject(new Error("aborted"));
+      });
+    });
+  try {
+    _setOcTransport(slow(150));
+    await assert.rejects(listActiveSessionIds({ timeoutMs: 30 }), /abort/i);
+    assert.deepEqual(await listActiveSessionIds({ timeoutMs: 3000 }), ["ses_a"]);
+    assert.deepEqual(await listActiveSessionIds(), ["ses_a"], "no option: the read still works with the default bound");
+  } finally {
+    _setOcTransport(null);
+  }
+});
+
 test("listSessionStatuses narrows to sessions known to live in the directory; a directory is required; non-2xx throws", async () => {
   await withV2(
     { "POST /api/session": () => ({ data: SESSION({ id: "ses_a" }) }), "GET /api/session/active": { data: { ses_a: {}, ses_other: {} } } },
