@@ -150,3 +150,12 @@ test("wrong methods are 405", async () => {
   assert.equal((await call(mk(engineStub()), "DELETE", "/api/handoff")).rs.status, 405);
   assert.equal((await call(mk(engineStub()), "GET", `/api/handoff/${ID}/start`)).rs.status, 405);
 });
+
+test("GET /api/handoff/result-wake → the engine's verdict for that session and message", async () => {
+  const asked = [];
+  const e = engineStub({ resultWake: async (i) => (asked.push(i), "refuse") });
+  const { rs } = await call(mk(e), "GET", "/api/handoff/result-wake?sessionID=ses_a&messageID=msg_b");
+  assert.equal(rs.status, 200);
+  assert.deepEqual(rs.body, { verdict: "refuse" });
+  assert.deepEqual(asked, [{ sessionId: "ses_a", messageId: "msg_b" }]);
+});
