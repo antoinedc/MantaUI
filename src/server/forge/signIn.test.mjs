@@ -4,10 +4,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, stat, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, stat, rm, mkdir, chmod, readdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readGithubSignIn, saveGithubSignIn, deleteGithubSignIn, sharedMoveDone, moveSharedSignIn } from "./signIn.mjs";
+import { serverOnlyRoot, statePath, stateHome } from "../../shared/paths.mjs";
+import { readGithubSignIn, saveGithubSignIn, deleteGithubSignIn, sharedMoveDone, moveSharedSignIn, STORE_PATH } from "./signIn.mjs";
 
 async function scratch() {
   const dir = await mkdtemp(join(tmpdir(), "signin-test-"));
@@ -173,6 +174,51 @@ test("an unreadable secrets store fails the move (retry next start) instead of c
     const r = await moveSharedSignIn({ path: s.path, loadSecrets: () => { throw new Error("unreadable"); }, log: quiet() });
     assert.deepEqual(r, { status: "failed", step: "reading the shared secrets" });
     assert.equal(await sharedMoveDone({ path: s.path }), false);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+// Tracker #132 (isolation spec FR-002a, tech check Q-S1): layer 1 of the agent-command isolation grants the whole state folder, so the
+// sign-in lives in the server-only folder next to it, which layer 1 never grants.
+test("the sign-in store sits in the server-only folder, inside the sandboxed state home and outside the state folder", () => {
+  assert.equal(STORE_PATH, join(serverOnlyRoot(), "forge-signin.json"));
+  assert.ok(STORE_PATH.startsWith(`${stateHome()}/`), "the test sandbox covers it");
+  assert.ok(!STORE_PATH.startsWith(`${statePath()}/`), "not inside ~/.manta");
+});
+
+test("the folder that holds the sign-in is created owner-only (0700), and an existing looser one is tightened", async () => {
+  const s = await scratch();
+  try {
+    const dir = join(s.path, "..", "server-only");
+    await saveGithubSignIn("gho_new", { path: join(dir, "forge-signin.json") });
+    assert.equal((await stat(dir)).mode & 0o777, 0o700, "a new folder");
+    await chmod(dir, 0o755);
+    await saveGithubSignIn("gho_newer", { path: join(dir, "forge-signin.json") });
+    assert.equal((await stat(dir)).mode & 0o777, 0o700, "an existing folder with looser rights");
+    assert.equal(await readGithubSignIn({ path: join(dir, "forge-signin.json") }), "gho_newer");
+    await rm(dir, { recursive: true, force: true });
+  } finally {
+    await s.cleanup();
+  }
+});
+
+// The boot sweep of leftover temp files (#192) covers the state folder only, so the sign-in's own leftovers are removed here: the start
+// routine runs on every boot.
+test("a server start removes an old leftover temp file of an interrupted sign-in write, and keeps a fresh one", async () => {
+  const s = await scratch();
+  try {
+    await saveGithubSignIn("gho_kept", { path: s.path });
+    const stale = `${s.path}.tmp-1-1-0`;
+    await writeFile(stale, "leftover");
+    const old = new Date(Date.now() - 60 * 60_000);
+    await utimes(stale, old, old);
+    await writeFile(`${s.path}.tmp-1-2-0`, "a write in flight");
+    await moveSharedSignIn({ path: s.path, loadSecrets: () => [], log: {} });
+    const names = await readdir(join(s.path, ".."));
+    assert.ok(!names.includes("forge-signin.json.tmp-1-1-0"), "the old leftover is gone");
+    assert.ok(names.includes("forge-signin.json.tmp-1-2-0"), "a fresh one is kept");
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_kept");
   } finally {
     await s.cleanup();
   }

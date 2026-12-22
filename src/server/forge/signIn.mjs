@@ -2,18 +2,21 @@
 //
 // It used to be saved as the SHARED secret GITHUB_TOKEN, and shared secrets are handed to every agent by the secret tool, so any agent
 // could push and open pull requests with the owner's full-repository token and skip Manta's publish rules (spec
-// docs/superpowers/specs/2026-12-19-github-signin-out-of-shared-secrets.md, tracker #119). This store is a separate owner-only file in the state
-// folder (statePath, so the test sandbox covers it): nothing lists it, no RPC returns it, the secret tool never sees it.
+// docs/superpowers/specs/2026-12-19-github-signin-out-of-shared-secrets.md, tracker #119). This store is a separate owner-only file in the
+// server-only folder (serverOnlyRoot, 0700, so the test sandbox covers it): nothing lists it, no RPC returns it, the secret tool never sees it.
+// It is NOT in the state folder (~/.manta): the agent-command isolation grants that folder whole to the opencode service and can't hide one file
+// inside it (spec 2026-12-17 FR-002a, tracker #132). Its temp files (`writeJsonAtomic`) land beside it, so they stay out of that grant too.
 //
 // File shape: { v: 1, github?: { token, savedAt }, sharedMoveDone?: true }. `sharedMoveDone` records the one-time move of an old
 // shared GITHUB_TOKEN into this store (moveSharedSignIn); it survives a Disconnect so the move never runs twice.
 
-import { readFile } from "node:fs/promises";
-import { statePath } from "../../shared/paths.mjs";
-import { createMutex, writeJsonAtomic } from "../jsonStore.mjs";
+import { readFile, mkdir, chmod } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { serverOnlyRoot } from "../../shared/paths.mjs";
+import { createMutex, removeStaleTempFiles, writeJsonAtomic } from "../jsonStore.mjs";
 import { loadSecretsStrict, deleteSecret } from "../secrets.mjs";
 
-const STORE_PATH = statePath("forge-signin.json");
+export const STORE_PATH = join(serverOnlyRoot(), "forge-signin.json");
 // GitHub's format for an OAuth-app token (the device sign-in is an OAuth app); a personal access token is ghp_ / github_pat_.
 export const SIGNIN_TOKEN_PREFIX = "gho_";
 
@@ -37,7 +40,13 @@ async function readDoc(path) {
   return doc;
 }
 
-const writeDoc = (path, doc) => writeJsonAtomic(path, JSON.stringify(doc, null, 2), { mode: 0o600 });
+// The folder is owner-only too: created 0700, and an existing looser one is tightened (a failure to do so throws, like any failed write).
+async function writeDoc(path, doc) {
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
+  await writeJsonAtomic(path, JSON.stringify(doc, null, 2), { mode: 0o600 });
+}
 
 /** Manta's own GitHub token, or null when there is none. Throws when the file exists but can't be read (callers say so, never treat it as "none"). */
 export async function readGithubSignIn({ path = STORE_PATH } = {}) {
@@ -77,6 +86,8 @@ function markSharedMoveDone({ path = STORE_PATH } = {}) {
  * retries (a retry after step 1 finds the token already stored and only deletes). A shared value that isn't `gho_` is the owner's own and
  * is left alone; the move is still recorded. Logs one line, never the value. Never throws.
  *
+ * Every start also removes this store's old leftover temp files (they can hold the token): the state folder's boot sweep doesn't reach here.
+ *
  * @returns {Promise<{ status: "already-done" | "moved" | "left-alone" | "failed", step?: string }>}
  */
 export async function moveSharedSignIn({
@@ -86,6 +97,7 @@ export async function moveSharedSignIn({
   save = saveGithubSignIn,
   log = console,
 } = {}) {
+  await removeStaleTempFiles(path); // never throws
   let step = "checking whether the move already ran";
   try {
     if (await sharedMoveDone({ path })) return { status: "already-done" };
