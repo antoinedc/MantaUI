@@ -604,14 +604,6 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
   );
 }
 
-/**
- * The completion message delivered to the parent session. The Branch/Worktree
- * lines are omitted when there is no worktree. On failure `<result>` is
- * replaced by `Error: <error>`. A job that ended `done` while its model state was
- * `blocked` says "needs a decision" instead of "ended"; a job ended by the engine
- * (stalled / time limit) carries a `Reason:` line; milestones the job reported
- * are listed. Built from the record alone, so a retry (or `clearProgress`) can't change it.
- */
 // A failed result names its item, so the next attempt lands on it. A launch that never started has no session to continue.
 function failedItemLine(job) {
   const item = `#${job.item.number}`;
@@ -620,6 +612,14 @@ function failedItemLine(job) {
     : `Item: ${item}. To try again, continue this job (${job.id}), or name item ${item} on a new task.`;
 }
 
+/**
+ * The completion message delivered to the parent session. The Branch/Worktree
+ * lines are omitted when there is no worktree. On failure `<result>` is
+ * replaced by `Error: <error>`. A job that ended `done` while its model state was
+ * `blocked` says "needs a decision" instead of "ended"; a job ended by the engine
+ * (stalled / time limit) carries a `Reason:` line; milestones the job reported
+ * are listed. Built from the record alone, so a retry (or `clearProgress`) can't change it.
+ */
 export function buildCompletionText(job) {
   const name = job?.name ?? "";
   const status = job?.status ?? "done";
