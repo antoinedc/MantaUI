@@ -34,7 +34,8 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     (a `100vh` wrapper with the default body margin) must not be told one step of growth for every key.
 //   - The quiet period alone lets a ratchet back in: a toggle's own `transitionend`, and every key, restart it, and the frame's retargeted transition is then claimed by nobody. So an (element, property) once claimed
 //     is remembered, and is claimed again when it starts within 250 ms of a height-only resize of the frame that came after the last input or document change, quiet or not. An attribute set on the element or on a node around it
-//     (`.open .panel`) forgets it, as that change may start its next transition; any other change (a button's script opening or inserting a panel) does not. A remembered one that starts unclaimed, with no resize in the
+//     that starts a transition of that property (`.open .panel`: still pending when the change is observed, before any frame resize can answer it) forgets it, as that transition is the page's; one that starts none
+//     (`body.open .panel` leaves a viewport-tall wrapper alone) does not, and nor does any other change (a button's script opening or inserting a panel) does not. A remembered one that starts unclaimed, with no resize in the
 //     last 250 ms or none since the last input or change, was not started by the frame (a panel sized in `vh`, opened again, possibly after a loading line): it is forgotten.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
 const HEIGHT_SOURCE = `
@@ -118,8 +119,11 @@ const HEIGHT_SOURCE = `
     return true;
   }
   function over(e) { if (!ended(e)) seen(); }
+  function starts(c) {
+    return c.el.getAnimations().some(function (a) { return a.pending && a.transitionProperty === c.p; });
+  }
   function changes(records) {
-    known = known.filter(function (c) { return !records.some(function (r) { return r.type === "attributes" && r.target.contains(c.el); }); });
+    known = known.filter(function (c) { return !(records.some(function (r) { return r.type === "attributes" && r.target.contains(c.el); }) && starts(c)); });
     seen();
     actedAt = Date.now();
   }
