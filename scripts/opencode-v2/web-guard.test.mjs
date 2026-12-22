@@ -133,8 +133,8 @@ describe("plugin entry: the execute.before hook", () => {
   test("registers the guard as the first blocking `execute.before` hook; the default guard asks this box's manta-server and throws a refusal", async () => {
     const registered = [];
     await pluginDef.setup(ctxWith(async (name, fn) => void registered.push({ name, fn })));
-    // beside it: the shell-wait rule's `execute.before` (shell-wait.test.mjs) and the shell-output cap's `execute.after` (shell-cap.test.mjs)
-    assert.deepEqual(registered.map((r) => r.name).filter((name) => name.endsWith(".before")), ["execute.before", "execute.before"]);
+    // beside it: the shell-wait rule's and the merge guard's `execute.before` (shell-wait / merge-guard tests) and the shell-output cap's `execute.after` (shell-cap.test.mjs)
+    assert.deepEqual(registered.map((r) => r.name).filter((name) => name.endsWith(".before")), ["execute.before", "execute.before", "execute.before"]);
     const seen = [];
     globalThis.fetch = async (url, init) => {
       seen.push({ url: String(url), body: JSON.parse(init.body), headers: init.headers });

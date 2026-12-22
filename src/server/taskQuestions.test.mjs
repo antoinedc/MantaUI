@@ -1521,3 +1521,48 @@ test("a context that can't be queued never fails the question: it is stored, and
   assert.equal((await r.stored()).length, 1);
   assert.match(warnings.join("\n"), /couldn't queue the context of sq_.*store is locked/);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A card the box itself puts up (the merge card, fix design 2026-12-22 brief 3): the same card, but its answer goes to the
+// part of the box that asked, never into the chat as a message, and Manta never settles it.
+// ---------------------------------------------------------------------------------------------------------------------
+const BOXCARD = () => ({ sessionID: CHAT, project: "ronda", question: "Merge pull request #7?", options: [{ label: "Merge", description: "now" }, { label: "Don't merge", description: "" }], box: { kind: "merge", key: "k#7" } });
+
+test("a box card is the chat's open question; the answer and a dismissal go to the box, not into the chat; it is never settled", async () => {
+  const r = await rig({ jobs: [] });
+  const got = [];
+  r.tq.onBoxAnswer("merge", async (q, reply) => (got.push({ box: q.box, id: q.id, ...reply }), { failed: false, delivery: "box" }));
+  const raised = await r.tq.raise(BOXCARD());
+  assert.equal(raised.ok, true);
+  const [open] = await r.tq.listOpen({ sessionID: CHAT });
+  assert.equal(open.id, raised.id);
+  assert.deepEqual(open.owner, { kind: "chat" });
+  assert.equal(open.box, undefined, "box bookkeeping does not leave the box");
+  assert.equal(open.questions[0].question, "Merge pull request #7?");
+  assert.equal(open.questions[0].multiple, false);
+  assert.deepEqual(r.after, [], "no settle check");
+  assert.equal((await r.tq.settle(raised.id, { option: "Merge", kind: "merge", level: "auto", why: "" })).ok, false);
+
+  assert.equal((await r.answered(raised.id, [["Merge"]])).ok, true);
+  assert.deepEqual(got, [{ box: { kind: "merge", key: "k#7" }, id: raised.id, answer: [["Merge"]] }]);
+  assert.equal(r.sess.sent.length, 0);
+
+  const second = await r.tq.raise(BOXCARD());
+  await r.tq.dismiss(second.id);
+  assert.deepEqual(got[1], { box: { kind: "merge", key: "k#7" }, id: second.id, dismissed: true });
+  assert.equal(r.sess.sent.length, 0);
+  await r.cleanup();
+});
+
+test("a box card that can't be handled stays with the user with the reason; a withdrawn one leaves the list", async () => {
+  const r = await rig({ jobs: [] });
+  r.tq.onBoxAnswer("merge", async () => ({ failed: true, error: "That merge is no longer waiting for your answer." }));
+  const raised = await r.tq.raise(BOXCARD());
+  const res = await r.answered(raised.id, [["Merge"]]);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /no longer waiting/);
+  assert.equal((await r.tq.listOpen({ sessionID: CHAT })).length, 1);
+  await r.tq.withdraw(raised.id, "A newer commit was asked for.");
+  assert.deepEqual(await r.tq.listOpen({ sessionID: CHAT }), []);
+  await r.cleanup();
+});
