@@ -16,6 +16,7 @@ import { scopeRefusal } from "./projectScope.mjs";
 
 export const POLICY_MAX_AGE_MS = 24 * 3_600_000; // a policy file is rewritten before every command; an old one belongs to nothing
 export const PLAN_REUSE_MS = 5 * 60_000;
+export const PLAN_REFRESH_MS = 30_000; // a kept plan older than this is remade behind the command, not on every one
 const SESSION_RE = /^ses_[A-Za-z0-9_-]{1,120}$/;
 const MAX_LINKS = 40;
 // a folder a task made to work in under the temp dir is no project to keep others out of, and protecting it would refuse new temp files
@@ -224,7 +225,7 @@ export function createProjectLock({ scope, realProjects, projects, sessionDirect
     let p;
     if (kept && now() - kept.at < PLAN_REUSE_MS && (!kept.plan.lock || (await exists(policyFile(sessionID))))) {
       p = kept.plan;
-      refresh(sessionID).catch((e) => log.warn?.(`[project-lock] couldn't remake the write lock of ${sessionID}: ${e?.message ?? e}`));
+      if (now() - kept.at >= PLAN_REFRESH_MS) refresh(sessionID).catch((e) => log.warn?.(`[project-lock] couldn't remake the write lock of ${sessionID}: ${e?.message ?? e}`));
     } else p = await refresh(sessionID);
     return p.lock ? { locked: true, protect: p.protect.map((x) => x.path), beside: besideOf(p.protect) } : { locked: false };
   }

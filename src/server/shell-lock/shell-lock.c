@@ -19,6 +19,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,12 +78,16 @@ static int has_below(const char *path) {
     return 0;
 }
 
-static void grant(const char *path, uint64_t only) {
-    int fd = open(path, O_PATH | O_CLOEXEC | O_NOFOLLOW);
+// `name` under the folder `at`; `type` is what its listing said (DT_UNKNOWN: ask). A walk grants thousands of entries, so no extra syscall.
+static void grant_at(int at, const char *name, unsigned char type, uint64_t only) {
+    int fd = openat(at, name, O_PATH | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return; // gone, or unreachable: it stays refused
-    struct stat st;
-    if (fstat(fd, &st) == 0 && !S_ISLNK(st.st_mode)) {
-        struct path_beneath_attr rule = {.allowed_access = only ? only : (S_ISDIR(st.st_mode) ? dir_access : file_access), .parent_fd = fd};
+    if (type == DT_UNKNOWN) {
+        struct stat st;
+        type = fstat(fd, &st) != 0 || S_ISLNK(st.st_mode) ? DT_LNK : S_ISDIR(st.st_mode) ? DT_DIR : DT_REG;
+    }
+    if (type != DT_LNK) {
+        struct path_beneath_attr rule = {.allowed_access = only ? only : (type == DT_DIR ? dir_access : file_access), .parent_fd = fd};
         if (syscall(SYS_ADD_RULE, ruleset, 1, &rule, 0) != 0) failed_rules++;
     }
     close(fd);
@@ -90,13 +95,13 @@ static void grant(const char *path, uint64_t only) {
 
 static void walk(const char *dir, int writable);
 
-static void visit(const char *parent, const char *name, int writable) {
-    char *path;
-    if (asprintf(&path, "%s/%s", strcmp(parent, "/") == 0 ? "" : parent, name) < 0) { failed_rules++; return; }
+// `at` = the open folder `parent`, or AT_FDCWD with full paths
+static void visit(int at, const char *parent, const char *name, unsigned char type, int writable) {
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof path, "%s/%s", strcmp(parent, "/") == 0 ? "" : parent, name) >= (int)sizeof path) return; // stays refused
     int w = has_mark(path, OWN) ? 1 : has_mark(path, PROTECT) ? 0 : writable;
     if (has_below(path)) walk(path, w);
-    else if (w) grant(path, 0);
-    free(path);
+    else if (w) grant_at(at, at == AT_FDCWD ? path : name, type, 0);
 }
 
 // grant what may be written below `dir`, which holds a mark and so is not granted itself
@@ -107,13 +112,13 @@ static void walk(const char *dir, int writable) {
         static const char *top[] = {"bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "media", "mnt", "nix", "opt", "proc",
                                     "root", "run", "sbin", "snap", "srv", "sys", "tmp", "usr", "var", NULL};
         if (strcmp(dir, "/") == 0)
-            for (int i = 0; top[i]; i++) visit(dir, top[i], writable);
+            for (int i = 0; top[i]; i++) visit(AT_FDCWD, dir, top[i], DT_UNKNOWN, writable);
         return;
     }
     struct dirent *e;
     while ((e = readdir(d))) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0 || e->d_type == DT_LNK) continue;
-        visit(dir, e->d_name, writable);
+        visit(dirfd(d), dir, e->d_name, e->d_type, writable);
     }
     closedir(d);
 }
@@ -173,8 +178,8 @@ static void apply_lock(void) {
     walk("/", 1);
     for (int i = 0; i < nmarks; i++) {
         // an own folder under a parent that can't be listed is not met by the walk
-        if (marks[i].kind == OWN && !has_below(marks[i].path)) grant(marks[i].path, 0);
-        if (marks[i].kind == REMOVABLE) grant(marks[i].path, A_REMOVE_DIR);
+        if (marks[i].kind == OWN && !has_below(marks[i].path)) grant_at(AT_FDCWD, marks[i].path, DT_UNKNOWN, 0);
+        if (marks[i].kind == REMOVABLE) grant_at(AT_FDCWD, marks[i].path, DT_DIR, A_REMOVE_DIR);
     }
     if (failed_rules) not_applied("a folder couldn't be added");
     else if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || syscall(SYS_RESTRICT_SELF, ruleset, 0) != 0) not_applied(strerror(errno));

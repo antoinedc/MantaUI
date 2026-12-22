@@ -194,3 +194,14 @@ test("policies of sessions that ran nothing for a day are dropped", () =>
     await w.lock.sweep();
     assert.deepEqual(await readdir(w.policyDir), []);
   }));
+
+test("a plan just made is reused as it is; an older one answers at once and is remade behind the command", () =>
+  withWorld(async (w) => {
+    let reads = 0;
+    const lock = createProjectLock({ scope: async () => ((reads += 1), w.reach), realProjects: async () => [], projects: async () => w.records, sessionDirectory: async () => w.own, home: w.home, policyDir: w.policyDir, scratch: [], now: () => w.clock });
+    for (let i = 0; i < 5; i++) await lock.shellLock(CHAT);
+    assert.equal(reads, 1);
+    w.clock += 31_000;
+    await lock.shellLock(CHAT);
+    assert.equal(reads, 2);
+  }));
