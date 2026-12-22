@@ -646,7 +646,7 @@ test("a budget refusal at the start leaves the record queued with waitReason bud
   assert.equal(w.job(queued.id).waitReason, "budget");
   assert.equal(w.job(queued.id).waitDetail, "the daily budget is spent");
   noLaunch(w);
-  const [row] = await listJobs({ sessionID: PARENT }, { load: async () => structuredClone(w.jobs), readProgress: async () => null });
+  const [row] = await listJobs({ sessionID: PARENT }, { load: async () => structuredClone(w.jobs), readAllProgress: async () => ({}) });
   assert.equal(row.waiting, "Waiting for the background budget");
   Object.assign(gate, { ok: true, reason: undefined });
   assert.equal(await startQueued(w.deps), 1);
@@ -722,7 +722,7 @@ test("delegate_list rows say where a queued task stands: its place among all que
   const a = (await startJob(chatInput(), w.deps)).job;
   w.state.now += 5;
   const b = (await startJob(chatInput({ parentSessionID: "ses_third", taskBrief: "B", prompt: "B", name: "b" }), w.deps)).job;
-  const rows = await listJobs({ sessionID: "ses_third" }, { load: async () => structuredClone(w.jobs), readProgress: async () => null });
+  const rows = await listJobs({ sessionID: "ses_third" }, { load: async () => structuredClone(w.jobs), readAllProgress: async () => ({}) });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].id, b.id);
   assert.equal(rows[0].queuePosition, 2);
