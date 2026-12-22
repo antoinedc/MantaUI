@@ -5234,9 +5234,10 @@ export async function settleLeftoverReservation(job, deps) {
 // ---- an unconfirmed launch is settled, never left "unknown" -----------------------------------------------------------------------
 // A launch whose create or opening prompt got no answer is kept `uncertain`: nothing proves the request was NOT admitted. That proof never
 // arrived on its own (a lost create left the record "running" for 38 hours; an opening prompt that never landed did too), the record held one of
-// the box's running slots, and the caller, told "unconfirmed", started the same work again. So after a short grace the sweep decides:
-//  • the session was never created (a clean 404)         → the launch is released;
-//  • the opening prompt is absent (clean reads, in the order inbox → user messages → active set, and the session itself readable):
+// the box's running slots, and the caller, told "unconfirmed", started the same work again. So the sweep decides:
+//  • the session was never created (a clean 404)         → the create alone is sent again (same id, so one session) until RESEND_UNTIL,
+//      with no grace; then, or on a definite refusal, the launch is released;
+//  • after a short grace, the opening prompt is absent (clean reads, in the order inbox → user messages → active set, and the session itself readable):
 //      within RESEND_UNTIL the SAME prompt is sent again under its own message id (opencode admits an id once), so the work starts as the
 //      caller intended; later than that it is too late to start it unasked, and the launch is released.
 // RELEASING NEVER DELETES ANYTHING. No snapshot of three services can exclude a late admission, or someone typing into the job's window, so the
