@@ -34,7 +34,7 @@ async function world({ jobs, registry, trials } = {}) {
     oc: { listMessages: async () => w.messages },
     delegate: { loadRecordsStrict: async () => w.jobs },
     tmux: { listProjects: async () => [] },
-    ...(registry === undefined ? { registry: { identify: async (dir) => (dir === "/repo/site" ? { slug: "site" } : null) } } : { registry }),
+    ...(registry === undefined ? { registry: { identify: async (dir) => (dir === "/repo/site" ? { slug: "site" } : dir === "/repo" ? { slug: "box-0000000000", canonicalId: "box" } : null) } } : { registry }),
     ...(trials ? { trials } : {}),
   });
   return { w, engine, cleanup: () => rm(base, { recursive: true, force: true }) };
@@ -221,6 +221,7 @@ async function promptFixture() {
     tmux: { listProjects: async () => [] },
     jobSessionState: async () => "none",
     delegateView: { assertWritable: async () => {} },
+    registry: { identify: async () => ({ slug: "box-0000000000", canonicalId: "box" }) }, // the chat's folder is no project's: full reach
   });
   await engine.init();
   const hand = (agent, k) => {

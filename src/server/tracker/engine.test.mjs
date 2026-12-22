@@ -277,6 +277,52 @@ test("the lead files into any project by id, from its own conversation or a chat
   await rejects(w.engine.file(dutyOf("x", "y"), { title: "Elsewhere", why: "w", project: P2 }), "NOT_ALLOWED", /own project only/);
 });
 
+// ---- a project's chat, tasks and routines change that project only (`caller.scope`, set by the box from the session's folder) ----
+const scoped = (caller) => ({ ...caller, scope: { project: P, names: new Map([[P, "One"], [P2, "Two"]]) } });
+const outside = (done) => new RegExp(`^This chat works on One only, so nothing was ${done} in Two\\. If something is broken there, tell the user in one line\\. If they want it changed, they can ask in Manta's own conversation or in a Two chat\\.$`);
+const itemsIn = (w, project) => w.store.trackerHandle().all("SELECT title, state_category, project_slug FROM item WHERE project_slug=? ORDER BY number", project);
+
+test("a project's chat, task or routine run files nothing in another project and moves nothing there", async (t) => {
+  const w = world(t, twoProjects);
+  const mine = await idOf(w, "Mine", you);
+  for (const caller of [you, lead, filer("a"), routine("run-1"), dutyOf(mine, "l")]) {
+    await rejects(w.engine.file(scoped(caller), { title: "Broken over there", why: "w", project: P2 }), "NOT_ALLOWED", outside("filed"));
+    await rejects(w.engine.set(scoped(caller), { item: mine, project: P2 }), "NOT_ALLOWED", outside("moved"));
+  }
+  assert.deepEqual(itemsIn(w, P2), [], "nothing was filed or moved there");
+  assert.equal(w.engine.item(mine).project, P);
+  // its own project, named or not, is as before
+  assert.equal((await w.engine.file(scoped(filer("a")), { title: "Here", why: "w", project: P })).item.project, P);
+  assert.equal((await w.engine.file(scoped(you), { title: "Here too", why: "w" })).item.project, P);
+});
+
+test("a project's chat neither pulls in nor changes another project's item, even on the user's own words", async (t) => {
+  const w = world(t, twoProjects);
+  const theirs = (await w.engine.file({ ...you, project: P2 }, { title: "Theirs", why: "w" })).item.id;
+  const before = events(w, theirs).length;
+  for (const caller of [you, lead]) {
+    await rejects(w.engine.set(scoped(caller), { item: theirs, project: P }), "NOT_ALLOWED", outside("changed"));
+    await rejects(w.engine.set(scoped(caller), { item: theirs, state: "done", reason: "r" }), "NOT_ALLOWED", outside("changed"));
+    await rejects(w.engine.suggest(scoped(caller), { item: theirs, note: "n" }), "NOT_ALLOWED", outside("changed"));
+  }
+  await rejects(w.engine.comment(scoped(you), { item: theirs, text: "t" }), "NOT_ALLOWED", outside("changed"));
+  await rejects(w.engine.label(scoped(you), { item: theirs, add: ["L1"], note: "n" }), "NOT_ALLOWED", outside("changed"));
+  await rejects(w.engine.set(scoped(you), { item: "#1", project: P2, priority: "high" }), "NOT_ALLOWED", outside("moved"));
+  await rejects(w.engine.duty(scoped(you), { duty: "chase", project: P2, agent: "manta" }), "NOT_ALLOWED", outside("changed"));
+  assert.equal(events(w, theirs).length, before, "their item has no new event");
+  assert.deepEqual(itemsIn(w, P2).map((i) => i.state_category), ["open"]);
+  // reading stays free
+  assert.equal((await w.engine.read(scoped(you), { item: theirs })).item.title, "Theirs");
+  // the same words in Manta's own conversation (no scope) still work
+  assert.equal((await w.engine.set(you, { item: theirs, state: "done", reason: "r" })).item.state, "done");
+});
+
+test("a project's chat still places an item that has no project into its own", async (t) => {
+  const w = world(t, twoProjects);
+  const loose = (await w.engine.file({ ...you, project: null }, { title: "Nobody's", why: "w" })).item.id;
+  assert.equal((await w.engine.set(scoped(lead), { item: loose, project: P })).item.project, P);
+});
+
 test("a move keeps the item's id, events and links, renumbers it in the target project and records where it came from; the lead can move an item of any project by its id", async (t) => {
   const w = world(t, twoProjects);
   await w.engine.file(you, { title: "Already in the target", why: "w", project: P2 }); // the target's #1

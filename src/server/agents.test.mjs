@@ -232,6 +232,7 @@ async function fixture(extra = {}) {
       },
     },
     registry: { identify: (d) => world.identify(d) },
+    isUserAuthored: async () => true, // every agent_change here answers a message the user typed (a project chat needs that: agentsProjectScope.test.mjs)
     delegateView: {
       assertWritable: async (sid) => {
         calls.assertWritable.push(sid);

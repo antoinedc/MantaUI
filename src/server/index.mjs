@@ -243,6 +243,7 @@ import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine, liveJobIds, retryableEnd } from "./tracker/engine.mjs";
 import { createTrackerRoute } from "./tracker/routes.mjs";
+import { routineToolRefusal } from "./projectScope.mjs";
 import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
@@ -5036,6 +5037,7 @@ const handleRequest = async (req, res) => {
   // POST   /api/routines/:id/run  → {run, alreadyQueued}
   // Consumer is the model (class-2 errors: raw 400/500 bodies); the desktop UI uses the
   // `routines:*` rpc channels instead. Engine: src/server/routines.mjs.
+  // Every write carries the calling `sessionID`: a project's chat changes its own project's routines only (403 {error}).
   if (path === "/api/routines" || path.startsWith("/api/routines/")) {
     try {
       const idMatch = path.match(/^\/api\/routines\/([0-9a-f]{8})(\/run)?$/);
@@ -5044,8 +5046,15 @@ const handleRequest = async (req, res) => {
         respondJson(res, 200, await routinesEngine.report(body ?? {}));
         return;
       }
+      // true when the call was refused (and answered)
+      const outside = async (call) => {
+        const error = await routineToolRefusal({ routines: routinesEngine, refusalOf: agentsEngine.routineScopeRefusal, ...call });
+        if (error) respondJson(res, 403, { error });
+        return !!error;
+      };
       if (path === "/api/routines" && req.method === "POST") {
         const body = (await readJsonBody(req)) ?? {};
+        if (await outside({ sessionID: body.sessionID, directory: body.directory, done: "scheduled" })) return;
         const routine = await routinesEngine.create(body, { runtimeSessionID: typeof body.sessionID === "string" ? body.sessionID : undefined });
         respondJson(res, 200, { routine });
         return;
@@ -5055,14 +5064,18 @@ const handleRequest = async (req, res) => {
         return;
       }
       if (idMatch && !idMatch[2] && req.method === "PATCH") {
-        respondJson(res, 200, { routine: await routinesEngine.update(idMatch[1], (await readJsonBody(req)) ?? {}) });
+        const { sessionID, ...patch } = (await readJsonBody(req)) ?? {};
+        if (await outside({ sessionID, id: idMatch[1], directory: patch.directory, done: "changed" })) return;
+        respondJson(res, 200, { routine: await routinesEngine.update(idMatch[1], patch) });
         return;
       }
       if (idMatch && !idMatch[2] && req.method === "DELETE") {
+        if (await outside({ sessionID: (await readJsonBody(req))?.sessionID, id: idMatch[1], done: "removed" })) return;
         respondJson(res, 200, await routinesEngine.remove(idMatch[1]));
         return;
       }
       if (idMatch && idMatch[2] && req.method === "POST") {
+        if (await outside({ sessionID: (await readJsonBody(req))?.sessionID, id: idMatch[1], done: "started" })) return;
         respondJson(res, 200, await routinesEngine.runNow(idMatch[1], { trigger: "ai" }));
         return;
       }
@@ -5499,6 +5512,12 @@ const handleRequest = async (req, res) => {
             return;
           }
           const body = await readJsonBody(req);
+          // a project's chat sends to its own project's tasks only (steering one, or another round)
+          const outside = await agentsEngine.jobScopeRefusal(body?.sessionID, id);
+          if (outside) {
+            respondJson(res, 403, { error: outside });
+            return;
+          }
           // a job that is still running is steered, not given another round
           const steered = await delegateSteerResponse(delegateEngine, id, body, { listMessages: (sid, opts) => oc.listMessages(sid, opts) });
           if (steered) {
