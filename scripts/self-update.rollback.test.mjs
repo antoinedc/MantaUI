@@ -78,6 +78,17 @@ const prevFile = (sb) => join(sb.state, ".manta", "previous-release.json");
 const prev = (sb) => JSON.parse(readFileSync(prevFile(sb), "utf8"));
 const git = (cwd, ...a) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...a], { encoding: "utf8" }).trim();
 
+// ------------------------------------------------------------------ the background CLI update waits
+
+test("a running server update is visible as self-update.pid, and the file goes when it ends", () => {
+  const b = gitBox();
+  const seen = join(b.sb.root, "seen-pid");
+  writeFileSync(join(b.mantaHome, "scripts", "upgrade-clis.mjs"), `import { readFileSync, writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(seen)}, readFileSync(${JSON.stringify(join(b.sb.state, ".manta", "self-update.pid"))}, "utf8"));`);
+  const r = run(b.sb, b.mantaHome);
+  assert.match(readFileSync(seen, "utf8"), /^\d+\n$/, r.log);
+  assert.equal(existsSync(join(b.sb.state, ".manta", "self-update.pid")), false);
+});
+
 // ------------------------------------------------------------------ health check
 
 // A stand-in box server in its OWN process (run() is synchronous, so an in-process one could never
@@ -274,6 +285,14 @@ function packagedBox() {
 }
 
 describe("packaged box", () => {
+  test("the self-update.pid file also goes after a download-and-swap update", () => {
+    const b = packagedBox();
+    const r = b.run();
+    assert.equal(r.code, 0, r.log);
+    assert.equal(b.marker(), "NEW");
+    assert.equal(existsSync(join(b.sb.state, ".manta", "self-update.pid")), false);
+  });
+
   test("an update records the release it replaces (read from the OLD RELEASE.json, i.e. before the swap)", () => {
     const b = packagedBox();
     const r = b.run();

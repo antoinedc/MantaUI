@@ -151,6 +151,7 @@ import {
 } from "./voiceNotes.mjs";
 import { startServerUpdatePoller, createOpencodeUpdateForwarder } from "./serverUpdate.mjs";
 import { createCliDetector, upgradeCli } from "./cliUpdates.mjs";
+import { CLAUDE_AUTO_UPDATE_TICK_MS, createClaudeAutoUpdate } from "./claudeAutoUpdate.mjs";
 import { createClaudeCliVersionSync, startClaudeCliVersionSync } from "./claudeCliVersion.mjs";
 import { runServerSelfUpdate, restartOpencode, reloadOpencodeConfig } from "./opencodeAdmin.mjs";
 import { createBoxTimeZone, readRunningOpencodeTz, restartOpencodeService } from "./boxTimeZone.mjs";
@@ -3291,6 +3292,12 @@ startPoller(() => researchLibrary.sweepUsed(), { intervalMs: 5 * 60_000, label: 
 // Issue #1684: the live Claude Code version claim — manta-claude-max re-reads
 // this file per request, so a CLI update never needs an opencode restart.
 const claudeCliVersionSync = createClaudeCliVersionSync();
+// The box keeps Claude Code current by itself; its update row only shows after repeated failures.
+const cliDetector = createCliDetector({
+  onDetect: (targets) => void claudeCliVersionSync.record(targets.find((t) => t.id === "claude")?.current),
+});
+const claudeAutoUpdate = createClaudeAutoUpdate({ detector: cliDetector, record: claudeCliVersionSync.record });
+startPoller(() => claudeAutoUpdate.tick(), { intervalMs: CLAUDE_AUTO_UPDATE_TICK_MS, label: "claude-auto-update", immediate: false });
 const requestHint = () => fleetHint.observe({ kind: "progress.updated" });
 requestsEngine = createRequestsEngine({
   store: createRequestStore({ onCommit: requestHint }), oc, origins: promptOrigins,
@@ -3746,18 +3753,13 @@ rpcHandlers = buildHandlers({
   // a timeout + try/catch in the handler — a CLI probe can never break the
   // box-update check). 5-minute cached, in-flight-joining probe; no second
   // poller, no new channel, no second bus event kind.
-  cliDetector: createCliDetector({
-    onDetect: (targets) => void claudeCliVersionSync.record(targets.find((t) => t.id === "claude")?.current),
-  }),
-  // BET-1162: per-row single-CLI upgrade (the `server:cli-update` channel).
-  // Shares the SAME cached detector instance above (wired to the
-  // `server:update-check` probe) so a manual per-row upgrade reuses the fresh
-  // probe rather than spawning a second detector.
-  upgradeCli: async (cliId, deps) => {
-    const result = await upgradeCli(cliId, deps);
-    if (cliId === "claude" && result?.ok) void claudeCliVersionSync.record(result.after);
-    return result;
+  cliDetector: {
+    detect: async () => claudeAutoUpdate.present(await cliDetector.detect()),
+    invalidate: cliDetector.invalidate,
   },
+  // BET-1162: per-row single-CLI upgrade (the `server:cli-update` channel). A press on the Claude Code row
+  // goes through the background updater, so two upgrades never run at once.
+  upgradeCli: (cliId) => (cliId === "claude" ? claudeAutoUpdate.update() : upgradeCli(cliId)),
   // BET-834: voice-note metadata over /rpc (audio goes over REST). Oldest
   // first, filtered by session, no audio bytes.
   voiceNotes: {
