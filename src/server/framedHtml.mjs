@@ -31,14 +31,15 @@ export const LINK_SCRIPT = `<script>(function(){function a(e){while(e&&e.nodeTyp
 //     starts its transition without touching a node or an attribute, and the input is the only sign of it. Unlike a change it does not mark the document as changed: an input alone moves nothing, so a page sized to the viewport
 //     (a `100vh` wrapper with the default body margin) must not be told one step of growth for every key.
 //   - The quiet period alone lets a ratchet back in: a toggle's own `transitionend`, and every key, restart it, and the frame's retargeted transition is then claimed by nobody. So an (element, property) once claimed
-//     is remembered, and is claimed again when it starts within 250 ms of a height-only resize of the frame that came after the last input, quiet or not. A change to the document (a mutation) forgets them all.
-//     A remembered one that starts unclaimed with no resize in the last 250 ms was not started by the frame (a panel sized in `vh`, opened again): it is forgotten.
+//     is remembered, and is claimed again when it starts within 250 ms of a height-only resize of the frame that came after the last input or document change, quiet or not. An attribute set on the element or on a node around it
+//     (`.open .panel`) forgets it, as that change may start its next transition; any other change (a button's script opening or inserting a panel) does not. A remembered one that starts unclaimed, with no resize in the
+//     last 250 ms or none since the last input or change, was not started by the frame (a panel sized in `vh`, opened again, possibly after a loading line): it is forgotten.
 //   - Messages are coalesced to one per animation frame (with a timer as the fallback where frames are not run), and only a changed height is sent.
 const HEIGHT_SOURCE = `
 (function () {
   if (parent === window) return;
   var d = document.documentElement, last = -1, lastW = -1, meas = -1, measH = -1, dirty = true, waiting = 0;
-  var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false, known = [], sizedAt = 0, inputAt = 0;
+  var turnAt = 0, rw = window.innerWidth, rh = window.innerHeight, claims = [], seenAt = 0, settling = false, known = [], sizedAt = 0, actedAt = 0;
   function px(v) { v = parseFloat(v); return v > 0 ? v : 0; }
   function content() {
     var b = document.body;
@@ -79,7 +80,7 @@ const HEIGHT_SOURCE = `
     setTimeout(go, 100);
   }
   function seen() { turnAt = 0; seenAt = Date.now(); wake(true); }
-  function input() { turnAt = 0; seenAt = inputAt = Date.now(); }
+  function input() { turnAt = 0; seenAt = actedAt = Date.now(); }
   function resized() { wake(false); }
   function frameResized() {
     var only = window.innerWidth === rw && window.innerHeight !== rh;
@@ -92,10 +93,10 @@ const HEIGHT_SOURCE = `
   function started(e) {
     if (!e.target) return;
     var quiet = turnAt && Date.now() - turnAt <= 250;
-    var again = Date.now() - sizedAt <= 250 && sizedAt > inputAt && find(known, e) >= 0;
+    var again = Date.now() - sizedAt <= 250 && sizedAt > actedAt && find(known, e) >= 0;
     if (!quiet && !again) {
       var k = find(known, e);
-      if (k >= 0 && Date.now() - sizedAt > 250) known.splice(k, 1);
+      if (k >= 0 && (Date.now() - sizedAt > 250 || sizedAt <= actedAt)) known.splice(k, 1);
       return;
     }
     var c = { el: e.target, p: e.propertyName };
@@ -115,12 +116,17 @@ const HEIGHT_SOURCE = `
     return true;
   }
   function over(e) { if (!ended(e)) seen(); }
+  function changes(records) {
+    known = known.filter(function (c) { return !records.some(function (r) { return r.type === "attributes" && r.target.contains(c.el); }); });
+    seen();
+    actedAt = Date.now();
+  }
   if (window.ResizeObserver) {
     var ro = new ResizeObserver(resized);
     ro.observe(d);
     if (document.body) ro.observe(document.body);
   }
-  if (window.MutationObserver) new MutationObserver(function () { known = []; seen(); }).observe(d, { childList: true, subtree: true, attributes: true, characterData: true });
+  if (window.MutationObserver) new MutationObserver(changes).observe(d, { childList: true, subtree: true, attributes: true, characterData: true });
   window.addEventListener("load", seen);
   window.addEventListener("resize", frameResized);
   document.addEventListener("load", seen, true);

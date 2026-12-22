@@ -346,7 +346,8 @@ function heightFrame({ framed = true, width = 600, content = 120.4 } = {}) {
     transition: (type, target, prop) => { transition(type, target, prop); frame(); },
     // a person's input reaches the document (a pointer press, a key, a changed control): it changes nothing in the DOM itself
     input: (type) => { if (on[type]) on[type]({ target: box }); frame(); },
-    mutate: () => { observers.mutation([]); frame(); }, resize: () => { observers.resize([]); frame(); } };
+    // `changed`: the node the change was made on (an attribute set, or `childList`: a child added); none for a change to nodes the test doesn't follow
+    mutate: (changed, type = "attributes") => { observers.mutation(changed ? [{ type, target: changed }] : []); frame(); }, resize: () => { observers.resize([]); frame(); } };
 }
 
 /** The app resized the frame to the 240 we said and a viewport-relative box inside grew by its margin, twice (256, then 272); the only wake-up each time is a resize, no mutation. */
@@ -702,18 +703,88 @@ test("a transition already seen to be the frame's stays the frame's when the fra
   assert.deepEqual(f.posted.map(([m]) => m.height), [232, 300, 448], "the wrapper's growth is the frame's own: not told");
 });
 
+/** An element as the script sees one in a mutation record: it contains itself and the ones given. */
+const element = (...inside) => ({ contains(other) { return other === this || inside.includes(other); } });
+
+// #222: the same page, the panel opened by a button's script (a class set on the panel). That change forgot that the wrapper's transition was the frame's, and the card ratcheted (Chrome: ~1880 px instead of ~500).
+test("a transition seen to be the frame's stays the frame's after the page changes some other node (a button's script opens a panel)", () => {
+  const f = heightFrame({ content: 232 });
+  f.env.now += 1000;
+  f.env.innerHeight = 232;
+  f.frameResized();
+  const wrapper = element(), panel = element();
+  f.transition("transitionrun", wrapper);
+  f.env.content = 248;
+  f.transition("transitionend", wrapper);
+  f.env.now += 1000;
+  f.input("pointerdown");
+  f.env.content = 448;
+  f.mutate(panel); // the script sets the panel's class
+  assert.deepEqual(f.posted.at(-1), [{ height: 448 }, "*"], "the panel is told");
+  f.env.now += 20;
+  f.env.innerHeight = 448; // the app follows, and the wrapper transitions after it
+  f.frameResized();
+  f.transition("transitionrun", wrapper);
+  f.env.content = 560;
+  f.resize();
+  f.env.content = 664;
+  f.transition("transitionend", wrapper);
+  assert.deepEqual(f.posted.map(([m]) => m.height), [232, 448], "the wrapper's growth is the frame's own: not told");
+});
+
+test("a script that inserts the panel (a child added around the wrapper, no attribute set) does not forget that the wrapper's transition was the frame's", () => {
+  const f = heightFrame({ content: 232 });
+  f.env.now += 1000;
+  f.env.innerHeight = 232;
+  f.frameResized();
+  const wrapper = element(), body = element(wrapper);
+  f.transition("transitionrun", wrapper);
+  f.env.content = 248;
+  f.transition("transitionend", wrapper);
+  f.env.now += 1000;
+  f.input("pointerdown");
+  f.env.content = 448;
+  f.mutate(body, "childList");
+  f.env.now += 20;
+  f.env.innerHeight = 448;
+  f.frameResized();
+  f.transition("transitionrun", wrapper);
+  f.env.content = 664;
+  f.transition("transitionend", wrapper);
+  assert.deepEqual(f.posted.map(([m]) => m.height), [232, 448]);
+});
+
+// A change around the element may be what starts its next transition (`.open .panel`): it is forgotten, like one on the element itself (below).
+test("after a change on an ancestor, a transition on an element once seen as the frame's is the page's, even right after a frame resize", () => {
+  const f = heightFrame({ content: 100 });
+  f.env.now += 1000;
+  f.env.innerHeight = 140;
+  f.frameResized();
+  const el = element(), around = element(el);
+  f.transition("transitionrun", el);
+  f.transition("transitionend", el);
+  f.env.now += 30;
+  f.mutate(around);
+  f.transition("transitionrun", el);
+  f.env.content = 150;
+  f.resize();
+  f.env.content = 300;
+  f.transition("transitionend", el);
+  assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"]);
+});
+
 // The other side of the rule above: what the page or the person starts on that same element is still the page's.
-for (const [who, act] of [["a person's input", (f) => f.input("pointerdown")], ["a change to the document", (f) => { f.mutate(); }]]) {
+for (const [who, act] of [["a person's input", (f) => f.input("pointerdown")], ["a change on the element", (f, el) => { f.mutate(el); }]]) {
   test(`a transition ${who} starts on an element once seen as the frame's is the page's and is told to its final height`, () => {
     const f = heightFrame({ content: 100 });
     f.env.now += 1000;
     f.env.innerHeight = 140;
     f.frameResized();
-    const el = {};
+    const el = element();
     f.transition("transitionrun", el); // the frame's own
     f.transition("transitionend", el);
     f.env.now += 30;
-    act(f);
+    act(f, el);
     f.transition("transitionrun", el);
     f.env.content = 150;
     f.resize();
@@ -762,6 +833,40 @@ test("a panel once retargeted by the frame's resize is the page's again when the
   f.env.content = 240;
   f.transition("transitionend", panel);
   assert.deepEqual(f.posted.at(-1), [{ height: 240 }, "*"], "as tall as the first time");
+});
+
+// #222 review: a button that shows a loading line, then sets a class on itself to open a sibling panel. The change is neither on nor around the panel; only the press tells that the next transition is the person's.
+
+test("a vh-sized panel opened by a class on a sibling, with a loading line before each toggle, is told on the second opening too", () => {
+  const f = heightFrame({ content: 216 });
+  const panel = element(), button = element(), status = element();
+  const follow = () => { f.env.now += 20; f.env.innerHeight = f.posted.at(-1)[0].height; f.frameResized(); };
+  const toggle = (to) => {
+    f.env.now += 1000;
+    f.input("pointerdown");
+    f.env.content = 266;
+    f.mutate(status, "childList"); // "Loading"
+    follow();
+    f.env.now += 130;
+    f.env.content = 216;
+    f.mutate(button); // the loading line goes and the button's class is set
+    f.transition("transitionrun", panel);
+    follow();
+    f.transition("transitioncancel", panel);
+    f.transition("transitionrun", panel); // retargeted by the new frame height
+    f.env.content = to;
+    f.resize();
+    f.env.now += 300;
+    f.transition("transitionend", panel);
+  };
+  // the panel is once seen as the frame's
+  f.env.now += 1000;
+  f.env.innerHeight = 216;
+  f.frameResized();
+  f.transition("transitionrun", panel);
+  f.transition("transitionend", panel);
+  toggle(340);
+  assert.deepEqual(f.posted.at(-1), [{ height: 340 }, "*"]);
 });
 
 test("a chained reveal (the second panel opens on the first one's transitionend) is told to its final height", () => {
