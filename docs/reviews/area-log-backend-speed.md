@@ -14,6 +14,7 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
 | 2026-12-20 | B2 round 4 | process starts from a 1–2 GB server | merged | option 1 taken (F2 wait reverted), merged #2045 (ff3f7b418); F2+R3-1 filed as #188 | live check by the daily routine (helper not live on this box as of 2026-12-21: no `ready` line) |
 | 2026-12-21 | #188 killed command reported ended before it exits (F2/R3-1) | process starts from a 1–2 GB server | specced | `2026-12-21-fix-design-spawn-helper-killed-command-end.md`; base probes `evidence/b2/item-188/` (lock never removed through the helper, MEASURED) | lead launches @dev brief; on return @tech-lead owner review |
 | 2026-12-22 | Projects can't be opened for minutes after a restart | user reads queued behind background scans | specced | `2026-12-22-fix-design-db-read-lane.md`; probes `evidence/db-read-lane/` (P1, P2 red on 67e716102) | lead launches the @dev brief; on return @tech-lead owner review |
+| 2026-12-22 | Freezes ≥2 s (37.6/h) and slow screens, #270, #271 | finished work redone on every event; reads waiting on the wrong start-up signal | specced | `2026-12-22-fix-design-freezes-and-slow-screens.md`; evidence `evidence/freezes-2026-12-22/` (worst event 2.7 s → 0.07 s MEASURED on a prototype) | lead launches @dev B1, then B2 and B3; each branch back to @tech-lead for owner review |
 
 ## Cause groups
 - **Process starts from a 1–2 GB server** (fork copies page tables on the main thread; 56% of sampled freeze time): spawn helper — general (every
@@ -31,3 +32,6 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
 - **Probe cost**: the heap census costs ~1 s per GB of heap (MEASURED); limited to small heaps in round 2.
 - **User reads queued behind background scans** (1 item): the database workers are one queue for 10 ms reads and 240 s scans (MEASURED: wait = scan length). #2040 and #2043 moved
   user reads onto it; the B4 sign-off checked the query's cost and missed the shared queue. Review rule: when a read moves to a shared worker, check what else can hold that worker.
+- **Finished work redone on every event or minute** (4 items: tracking list 57% of freeze time, launch records 6%, usage summary 15%, model matching 8%): B1 and B2, general (cost no longer grows with history).
+  Review rule: a loop over history that calls a full view read must build that view once, and a store read must ask for what it uses.
+- **Reads waiting on the wrong start-up signal** (#271): Home waits for the knowledge warm-up instead of the project list. B3 covers every registry-only read in `index.mjs`, not Home alone.
