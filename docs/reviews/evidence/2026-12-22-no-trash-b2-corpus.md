@@ -1,5 +1,7 @@
 # Brief B2 corpus gate: this box's kept records under the old and new cleanup rules (2026-12-22, read-only)
 
+**Correction (2026-12-23, owner review).** The rows "folder already gone: window closed, record closed" were **not** true of the code replayed (`d8500fd3f8`): the replay assumed OpenCode answers an empty command list for a missing folder. The real one answers 404 `LocationNotFoundError` for a folder it doesn't have loaded, which was read as "still working" and asked again every 30 s. Fixed since; those rows hold for the fixed code, checked on real OpenCode 2.0.30 by `scripts/opencode-v2/task-cleanup.e2e.mjs` step 9 (session present and missing), not by a new replay of this box's records.
+
 Every ended record not cleaned up and not superseded, replayed with the branch's code: real job store (read once), real git, /proc and tmux (read only); session and command-list reads were assumed idle and empty (the live OpenCode was not asked), commands are seen through /proc. Nothing was removed.
 
 Still kept, and why: 8 have unsaved changes (B4's job); 2 folders are no git checkout any more (the hourly sweep reports them `not-a-worktree`; to be removed by hand); 1 has a result not yet delivered.
