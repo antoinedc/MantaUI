@@ -235,12 +235,15 @@ function classicRules(p) {
 // that can hold the pull request back. REST says neither that a review is missing nor whether conversations are resolved or classic
 // protection requires a deployment; GraphQL does.
 const REVIEW_QUERY = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  isMergeQueueEnabled
   reviewDecision
   latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state } }
   reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
   baseRef { branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount requiresCodeOwnerReviews requireLastPushApproval
     requiresConversationResolution requiresStrictStatusChecks requiresDeployments requiresCommitSignatures requiresLinearHistory lockBranch restrictsPushes } }
 } } }`;
+// The states GitHub reports for a pull request that may be merged as it is (MergeStateStatus: CLEAN, UNSTABLE, HAS_HOOKS).
+const MERGEABLE_STATES = new Set(["clean", "unstable", "has_hooks"]);
 // Ruleset rules that can't hold a merge back, or that the gate reads and verifies itself (checks, approvals, conversations).
 const VERIFIED_RULES = new Set(["pull_request", "required_status_checks", "deletion", "non_fast_forward", "creation", "copilot_code_review"]);
 const UNVERIFIED_SETTINGS = ["requiresDeployments", "requiresCommitSignatures", "requiresLinearHistory", "lockBranch", "restrictsPushes"];
@@ -267,6 +270,7 @@ function reviewCause(review, rules, classicOn) {
   const conversations = classic?.requiresConversationResolution || pulls.some((p) => p.required_review_thread_resolution);
   const onlyApproval =
     review?.reviewDecision === "REVIEW_REQUIRED" &&
+    typeof review.isMergeQueueEnabled === "boolean" &&
     approvals.length > 0 &&
     !changes &&
     reviews !== null &&
@@ -698,11 +702,13 @@ export function createGithubAdapter(request, requestWrite, requestText = request
         for (const c of rule.parameters?.required_status_checks ?? []) want(c?.context, c?.integration_id);
       }
 
-      let required = [];
-      if (wanted.size > 0) {
+      const open = pr.state !== "merged" && pr.state !== "closed";
+      // What the required checks say now; with none required, the checks reported on the commit.
+      const readChecks = async () => {
+        if (wanted.size === 0) return { required: [], ...(open ? await reportedOn(pr) : {}) };
         const runs = await pages(`${root}/commits/${pr.headSha}/check-runs`, "check_runs");
         const statuses = await pages(`${root}/commits/${pr.headSha}/status`, "statuses");
-        required = [...wanted.values()].map(({ context, app }) => {
+        const required = [...wanted.values()].map(({ context, app }) => {
           const found = [
             ...runs.filter((r) => r.name === context && (app === null || r.app?.id === app)).map(checkRunState),
             // a status carries no app, so it can't satisfy a context pinned to one
@@ -711,10 +717,9 @@ export function createGithubAdapter(request, requestWrite, requestText = request
           const state = found.length === 0 ? "missing" : found.includes("failed") ? "failed" : found.includes("pending") ? "pending" : "passed";
           return { name: context, state };
         });
-      }
-
-      const open = pr.state !== "merged" && pr.state !== "closed";
-      const commit = wanted.size === 0 && open ? await reportedOn(pr) : {};
+        return { required };
+      };
+      let checks = await readChecks();
 
       // null = the review state can't be told: GraphQL answered with errors, or this sign-in may not ask
       const reviewOf = async () => {
@@ -729,10 +734,16 @@ export function createGithubAdapter(request, requestWrite, requestText = request
       // doesn't say which rule it is, so every rule of the branch that could be is named.
       let otherRule = null;
       let approvalOnly = null;
-      let behind = raw.mergeable_state === "behind";
-      if (open && raw.mergeable_state === "blocked") {
+      let review = null;
+      let behind = false;
+      // the newest of GitHub's answers about the pull request's state
+      let state = raw.mergeable_state;
+      const classicOn = branch?.protection?.enabled === true;
+      if (open && state === "blocked") {
         const after = await fresh(`${root}/pulls/${number}`);
-        if (after.mergeable_state === "blocked") {
+        state = after.mergeable_state;
+        if (after.mergeable === null) pr.mergeable = null;
+        if (state === "blocked") {
           let named = otherRules(rules);
           if (!named.length && branch?.protected) {
             try {
@@ -741,7 +752,8 @@ export function createGithubAdapter(request, requestWrite, requestText = request
               if (e?.status !== 403 && e?.status !== 404) throw e; // only an admin's sign-in may read it
             }
           }
-          const cause = reviewCause(await reviewOf(), rules, branch?.protection?.enabled === true);
+          review = await reviewOf();
+          const cause = reviewCause(review, rules, classicOn);
           if (cause.changes) named = ["no changes requested by a reviewer", ...named];
           approvalOnly = cause.approvalOnly;
           otherRule = [...new Set(named)].join(", ") || approvalOnly?.rule || "a rule GitHub doesn't name to this sign-in";
@@ -751,18 +763,38 @@ export function createGithubAdapter(request, requestWrite, requestText = request
             if (!Number.isInteger(compared?.behind_by)) throw new Error("the forge's compare answer can't be read");
             behind = compared.behind_by > 0;
           }
-        } else if (after.mergeable === null) pr.mergeable = null;
+          // again, after the last "blocked": a check that turned red or started again in between counts
+          checks = await readChecks();
+        }
+      }
+
+      // Classic protection's merge queue is no rule REST reports, and an owner's merge would go past it: GraphQL says.
+      if (open && classicOn && !otherRule) {
+        review = await reviewOf();
+        if (typeof review?.isMergeQueueEnabled !== "boolean") {
+          throw Object.assign(new Error(`Manta couldn't read from GitHub whether ${pr.baseRef} uses a merge queue.`), { kind: "checks_unreadable" });
+        }
+      }
+
+      // Only these states are a yes; "blocked" is judged by what was found above, "unknown" is waited for.
+      if (open) {
+        behind ||= state === "behind";
+        if (state === "unknown") pr.mergeable = null;
+        else if (pr.mergeable === true && !behind && state !== "blocked" && !MERGEABLE_STATES.has(state)) {
+          pr.mergeable = false;
+          pr.mergeBlockedReason = `GitHub reports its merge state as "${state ?? "none"}", which Manta doesn't merge on`;
+        }
       }
 
       const has = (type) => rules.some((r) => r?.type === type);
-      const blocked = has("merge_queue")
+      const blocked = has("merge_queue") || review?.isMergeQueueEnabled === true
         ? `${pr.baseRef} merges through a merge queue, which Manta can't use; merge it on GitHub`
         : has("workflows")
           ? `${pr.baseRef} requires workflows Manta can't check; merge it on GitHub`
           : behind
             ? `the branch must be up to date with ${pr.baseRef} first: update it, then try again`
             : null;
-      return { data: { pr, required, ...commit, updatedAt: raw.updated_at, blocked, otherRule, approvalOnly }, stale: false };
+      return { data: { pr, ...checks, updatedAt: raw.updated_at, blocked, otherRule, approvalOnly }, stale: false };
     },
 
     /**

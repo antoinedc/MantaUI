@@ -39,7 +39,9 @@ function gh({ pull = PULL, branch = unprotected, rules = [], runs = [], statuses
     [actionsUrl]: { total_count: actions.length, workflow_runs: actions },
     ...more,
   });
-  return { request, adapter: createGithubAdapter(request) };
+  // the one GraphQL read an ordinary gate makes: whether classic protection has a merge queue
+  const write = async () => ({ data: { data: { repository: { pullRequest: { isMergeQueueEnabled: false } } } }, stale: false });
+  return { request, adapter: createGithubAdapter(request, write) };
 }
 const states = (gate) => Object.fromEntries(gate.required.map((r) => [r.name, r.state]));
 const read = async (w) => (await w.adapter.getMergeGate(REPO, 7)).data;
@@ -216,7 +218,7 @@ async function blockedGate({ rules = [approvalRule()], branch = { protected: tru
   const write = async (url, opts) => {
     sent.push({ url, ...opts });
     if (answer instanceof Error) throw answer;
-    const pullRequest = { reviewDecision: "REVIEW_REQUIRED", latestOpinionatedReviews: page([]), reviewThreads: page([]), baseRef: { branchProtectionRule: classic }, ...review };
+    const pullRequest = { isMergeQueueEnabled: false, reviewDecision: "REVIEW_REQUIRED", latestOpinionatedReviews: page([]), reviewThreads: page([]), baseRef: { branchProtectionRule: classic }, ...review };
     return { data: answer ?? { data: { repository: { pullRequest } } }, stale: false };
   };
   const gate = (await createGithubAdapter(world.request, write, world.request, apiBase).getMergeGate(REPO, 7)).data;
