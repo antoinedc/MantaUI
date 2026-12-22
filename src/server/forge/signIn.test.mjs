@@ -223,3 +223,88 @@ test("a server start removes an old leftover temp file of an interrupted sign-in
     await s.cleanup();
   }
 });
+
+// Tracker #324 (isolation spec FR-002a / FR-008): boxes that ran main before #132 still have the sign-in file in the state folder. No file of
+// it may be left there, and a sign-in or a completed shared-secrets move recorded in it is carried over first.
+async function boxWithOldFile(doc) {
+  const s = await scratch();
+  const oldDir = join(s.path, "..", "state");
+  await mkdir(oldDir);
+  const legacyPath = join(oldDir, "forge-signin.json");
+  await writeFile(legacyPath, JSON.stringify(doc), { mode: 0o600 });
+  return { ...s, legacyPath, oldDir };
+}
+
+// A shared gho_ secret that a box whose move already ran must leave alone.
+const startOn = (s, over = {}) => moveSharedSignIn({ path: s.path, legacyPath: s.legacyPath, loadSecrets: () => [shared("gho_later")], removeSecret: async () => assert.fail("the shared-secrets move ran twice"), log: quiet(), ...over });
+
+test("a server start removes a tokenless old sign-in file and keeps its record that the shared move ran", async () => {
+  const s = await boxWithOldFile({ v: 1, sharedMoveDone: true });
+  try {
+    assert.deepEqual(await startOn(s), { status: "already-done" });
+    assert.deepEqual(await readdir(s.oldDir), []);
+    assert.equal(await readGithubSignIn({ path: s.path }), null);
+    assert.equal(await sharedMoveDone({ path: s.path }), true);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("a sign-in in the old file moves to the new place, and no copy of it (temp files included) stays behind", async () => {
+  const s = await boxWithOldFile({ v: 1, github: { token: "gho_window", savedAt: 1 }, sharedMoveDone: true });
+  try {
+    await writeFile(`${s.legacyPath}.tmp-1-2-0`, "gho_window"); // fresh: the state folder's boot sweep would keep it
+    await startOn(s);
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_window");
+    assert.equal((await stat(s.path)).mode & 0o777, 0o600);
+    assert.deepEqual(await readdir(s.oldDir), []);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("a sign-in already in the new place wins over the old file's", async () => {
+  const s = await boxWithOldFile({ v: 1, github: { token: "gho_older", savedAt: 1 }, sharedMoveDone: true });
+  try {
+    await saveGithubSignIn("gho_current", { path: s.path });
+    await startOn(s);
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_current");
+    assert.deepEqual(await readdir(s.oldDir), []);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("when the new place can't be written, the old file stays, one line says why without the token, and the next start retries", async () => {
+  const s = await boxWithOldFile({ v: 1, github: { token: "gho_window", savedAt: 1 }, sharedMoveDone: true });
+  const log = quiet();
+  try {
+    const blocker = join(s.path, "..", "blocker");
+    await writeFile(blocker, "a file where the folder should be");
+    const r = await startOn(s, { path: join(blocker, "forge-signin.json"), log });
+    assert.equal(r.status, "failed");
+    assert.match(r.step, /old sign-in file/);
+    assert.equal(log.lines.length, 1);
+    assert.ok(!log.lines[0][1].includes("gho_window"));
+    assert.equal(await readGithubSignIn({ path: s.legacyPath }), "gho_window");
+    await startOn(s);
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_window");
+    assert.deepEqual(await readdir(s.oldDir), []);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("by default the old file is the one in the state folder", async () => {
+  const s = await scratch();
+  const legacyPath = statePath("forge-signin.json");
+  try {
+    await mkdir(statePath(), { recursive: true });
+    await writeFile(legacyPath, JSON.stringify({ v: 1, sharedMoveDone: true }));
+    await moveSharedSignIn({ path: s.path, loadSecrets: () => [], log: quiet() });
+    await assert.rejects(stat(legacyPath), { code: "ENOENT" });
+  } finally {
+    await rm(legacyPath, { force: true });
+    await s.cleanup();
+  }
+});
