@@ -397,6 +397,19 @@ else
     [ -f "$WORK/pkg/RELEASE.json" ] \
       || die "self-update: bad tarball — missing RELEASE.json"
 
+    # Try the incoming Node before it replaces the working one. From a copy beside the old runtime, not from $WORK:
+    # the temp dir may be mounted noexec, which would read as a Node that cannot start.
+    if [ -d "$WORK/pkg/runtime" ]; then
+      require_free_space "$WORK/pkg/runtime" "$MANTA_HOME"
+      rm -rf "$MANTA_HOME/runtime.new"
+      cp -R "$WORK/pkg/runtime" "$MANTA_HOME/runtime.new" || die "self-update: could not copy the new runtime to try it"
+      # A subshell so the trial copy is removed on failure too.
+      node_starts=1
+      (require_node_starts "$MANTA_HOME/runtime.new/node/bin/node") || node_starts=0
+      rm -rf "$MANTA_HOME/runtime.new"
+      [ "$node_starts" = "1" ] || exit 1
+    fi
+
     # Replace ONLY the paths the incoming release owns (`includes` in its
     # RELEASE.json — read from the INCOMING release, not the installed one, so a
     # box installed before a path joined the list still picks it up). This is a
