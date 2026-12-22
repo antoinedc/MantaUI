@@ -1,29 +1,31 @@
-// The page panel (HTML artifacts step 1; mockup `page-panel.html`, spec §4.A): a page opens FULLY EXPANDED over the main section (the shared `Sheet`, expanded, and not held to the text measure), and
-// the panel's own Collapse can shrink it to the side panel, which is then remembered for the session like any other panel. Under the head, the page bar: the version picker (`v3 ▾`, a popover listing the
-// versions; drawn only when there is more than one), and Share link at the right. An older version on screen says so in a band. Then the page in its locked frame (`PageFrame`), and the note
-// composer under it (`PageComposer`).
+// The page panel (HTML artifacts step 1; mockup `page-panel.html`, spec §4.A): a page opens FULLY EXPANDED over the main section (the shared `Sheet`, expanded, and not held to the text measure), the app's
+// sidebar hidden for the room, and the panel's own Collapse can shrink it to the side panel, which is then remembered for the session like any other panel. The head is ONE row: the title, the version (`v3 ▾`,
+// a popover listing the versions when there is more than one), the page's controls, Expand / Collapse and ×. An older version on screen says so in a band. Then the page in its locked frame (`PageFrame`), with
+// the note composer (`PageComposer`) floating over its foot; the frame is asked to leave that much room at its end (`usePageEndSpace`).
 //
-// Pinned feedback (step 4) is in the bar and on the page: the Comment toggle (aria-pressed), the Notes button with its count (always there, Comment on or off) and the list it opens (`PageNotes.tsx`), and the note
-// popover at a spot; `usePagePins` holds the state and talks to the page's frame. The composer under the page is the Send of the whole bundle.
+// Pinned feedback (step 4) is in the head and on the page: the Comment toggle (aria-pressed), the Notes button with its count (always there, Comment on or off) and the list it opens (`PageNotes.tsx`), and the note
+// popover at a spot; `usePagePins` holds the state and talks to the page's frame. The floating composer is the Send of the whole bundle.
 //
 // There is no address field and no "sandboxed" label (the lock is enforced, not labelled).
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, Share2 } from "lucide-react";
 import type { ArtifactGet, ArtifactRow } from "../../shared/workTypes";
 import { errText } from "../agents/agentsView";
 import { nowMs } from "../clock";
+import { useNarrow } from "../shell/WmNarrow";
 import { closeArtifactPage, usePageRow } from "./pagePanelStore";
 import { PageComposer } from "./PageComposer";
 import { PageFrame, type PageFrameHandle } from "./PageFrame";
 import { CommentToggle, hasPopover, NoteEditor, NotesButton, popoverOpen } from "./PageNotes";
 import { nextNumber } from "./pageNotesView";
 import { usePagePins } from "./usePagePins";
-import { agoText, pageSubtitle, sharedText, versionLabel } from "./pageView";
+import { agoText, sharedText, versionLabel } from "./pageView";
 import { ReadState } from "./ReadState";
 import { DelayedLoader } from "./DelayedLoader";
 import { Sheet } from "./Sheet";
-import { Pill } from "./StatusPill";
+import { usePageEndSpace } from "./usePageEndSpace";
 import { useWorkRead } from "./useWorkRead";
 
 /** A native popover (`popover="auto"`: top layer, light dismiss, Esc, focus back to its button) set under its button. Anchor positioning is newer than the desktop's Chromium (126), so the place is worked out when it opens. */
@@ -63,10 +65,13 @@ function VersionMenu({ page, shownId, onPick }: { page: NonNullable<ArtifactGet[
   const id = useId();
   const { trigger, pop } = usePopoverUnder();
   const now = nowMs();
-  if (page.versions.length < 2) return <span className="wm-pver">{versionLabel(page.version)}</span>;
+  // when the version on screen was made: said here (the tooltip, and the menu's lines) and nowhere else
+  const onScreen = page.versions.find((v) => v.id === shownId) ?? page.versions.find((v) => v.version === page.version);
+  const made = onScreen ? `Made ${agoText(onScreen.createdAt, now)}` : undefined;
+  if (page.versions.length < 2) return <span className="wm-pver" title={made}>{versionLabel(page.version)}</span>;
   return (
     <>
-      <button ref={trigger} type="button" className="wm-btn wm-pver-btn" aria-label={`Version ${versionLabel(page.version)}: choose another`} {...({ popovertarget: id } as object)}>
+      <button ref={trigger} type="button" className="wm-btn wm-pver-btn" title={made} aria-label={`Version ${versionLabel(page.version)}: choose another`} {...({ popovertarget: id } as object)}>
         {versionLabel(page.version)}
         <ChevronDown size={14} aria-hidden="true" />
       </button>
@@ -122,9 +127,9 @@ function ShareLink({ rowId, version }: { rowId: string; version: number }) {
 
   return (
     <>
-      <button ref={trigger} type="button" className="wm-btn" onClick={() => void start()} aria-busy={shared.state === "creating" || undefined} {...({ popovertarget: id } as object)}>
+      <button ref={trigger} type="button" className="wm-btn" title="Share link" onClick={() => void start()} aria-busy={shared.state === "creating" || undefined} {...({ popovertarget: id } as object)}>
         <Share2 size={14} aria-hidden="true" />
-        Share link
+        <span className="wm-blabel">Share link</span>
       </button>
       <div id={id} ref={pop} className="wm-pmenu wm-pshare" role="status" aria-label="Share link" {...({ popover: "auto" } as object)}>
         {shared.state === "creating" && <p>Creating the link…</p>}
@@ -155,7 +160,7 @@ const originOf = (url: string | null | undefined): string | null => {
   }
 };
 
-function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: string) => void; read: PageRead }) {
+function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id: string) => void; read: PageRead; /** the slot in the panel's head for the page's controls */ bar: HTMLElement | null }) {
   const [loaded, setLoaded] = useState(false);
   const data = read.data;
   const page = data?.page;
@@ -164,6 +169,8 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
 
   const frameRef = useRef<PageFrameHandle>(null);
   const pins = usePagePins({ page, frameRef, loaded });
+  const [float, setFloat] = useState<HTMLDivElement | null>(null);
+  const room = usePageEndSpace({ frameRef, float, loaded, src });
   const { trigger: notesTrigger, pop: notesPop } = usePopoverUnder<HTMLDialogElement>();
   const openNotes = useCallback(() => {
     const el = notesPop.current;
@@ -193,27 +200,30 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
   const hint = pins.attaching !== null ? `Click where note ${pins.attaching} belongs.` : "Click a dashed spot, or anywhere, to leave a note.";
   return (
     <div className="wm-pagecol">
-      <div className="wm-pbar">
-        {page && <VersionMenu page={page} shownId={shownId} onPick={onPick} />}
-        {pinned && (
-          <>
-            <CommentToggle on={pins.mode} onToggle={pins.toggle} />
-            <NotesButton
-              trigger={notesTrigger}
-              popRef={notesPop}
-              props={{ groups: pins.groups, hasSpots: pins.spots.length > 0, shown: pins.shown, latest: pins.latest, sentLine: pins.sentLine, onJumpNote: pins.jumpToNote, onJumpAsk: pins.jumpToAsk, onAttach: pins.attach }}
-            />
-          </>
+      {bar &&
+        createPortal(
+          <div className="wm-pbar">
+            {page && <VersionMenu page={page} shownId={shownId} onPick={onPick} />}
+            {pinned && (
+              <>
+                <CommentToggle on={pins.mode} onToggle={pins.toggle} />
+                <NotesButton
+                  trigger={notesTrigger}
+                  popRef={notesPop}
+                  props={{ groups: pins.groups, hasSpots: pins.spots.length > 0, shown: pins.shown, latest: pins.latest, sentLine: pins.sentLine, onJumpNote: pins.jumpToNote, onJumpAsk: pins.jumpToAsk, onAttach: pins.attach, onRemove: pins.remove }}
+                />
+              </>
+            )}
+            {page && hasPopover() && <ShareLink rowId={shownId} version={page.version} />}
+          </div>,
+          bar,
         )}
-        <span className="wm-pspace" />
-        {page && hasPopover() && <ShareLink rowId={shownId} version={page.version} />}
-      </div>
       {page && latest && page.version !== latest.version && (
         <p className="wm-pold" role="status">
           You’re looking at {versionLabel(page.version)}. Feedback goes to the latest version, {versionLabel(latest.version)}.
         </p>
       )}
-      <div className="wm-pview">
+      <div className="wm-pview" data-noroom={room.noRoom || undefined} style={room.noRoom ? ({ "--wm-pfloat-h": `${room.height}px` } as CSSProperties) : undefined}>
         {read.error != null ? (
           <ReadState loading={false} error={read.error} subject="this page" onRetry={() => void read.reload()} />
         ) : data == null ? (
@@ -225,7 +235,7 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
         ) : (
           src && (
             <>
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? pins.onFrame : undefined} linksOff={pins.mode} />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? pins.onFrame : undefined} onEndSpace={room.onApplied} linksOff={pins.mode} />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
@@ -234,32 +244,39 @@ function PageBody({ shownId, onPick, read }: { shownId: string; onPick: (id: str
             </>
           )
         )}
+        {page && latest && data && (
+          // the composer floats over the foot of the page; only the card takes the pointer
+          <div className="wm-pfloat" ref={setFloat}>
+            {pinned && pins.mode && (
+              <p className="wm-phint" role={pins.silent ? "alert" : "status"}>
+                {pins.silent ? "This page didn’t answer, so it can’t take pins." : hint}
+              </p>
+            )}
+            <div className="wm-pcard">
+              <div className="wm-pblur" aria-hidden="true" />
+              <PageComposer
+                row={data.row}
+                shown={page.version}
+                latest={latest}
+                lineage={page.lineage}
+                pins={{ drafts: pins.drafts, spots: pins.spots, audioBase: originOf(page.url), onSent: openNotes }}
+              />
+            </div>
+          </div>
+        )}
       </div>
-      {pinned && pins.mode && (
-        <p className="wm-phint" role={pins.silent ? "alert" : "status"}>
-          {pins.silent ? "This page didn’t answer, so it can’t take pins." : hint}
-        </p>
-      )}
       {pinned && edit && (
         <NoteEditor
           key={edit.seq}
           edit={edit}
-          number={edit.note?.n ?? nextNumber(pins.spots, pins.notes, edit.anchor.id)}
+          number={edit.note?.n ?? nextNumber(pins.spots, pins.notes, edit.anchor.id, pins.retired)}
           ask={edit.anchor.id !== undefined ? pins.spots.find((s) => s.id === edit.anchor.id)?.ask : undefined}
           asker={data?.row.agentName || data?.row.agent || "The agent"}
           sessionId={data?.row.sessionId ?? shownId}
           frameRef={frameRef}
           onSave={pins.saveEdit}
           onClose={pins.closeEdit}
-        />
-      )}
-      {page && latest && data && (
-        <PageComposer
-          row={data.row}
-          shown={page.version}
-          latest={latest}
-          lineage={page.lineage}
-          pins={{ drafts: pins.drafts, spots: pins.spots, audioBase: originOf(page.url), onSent: openNotes }}
+          onRemove={pins.remove}
         />
       )}
     </div>
@@ -277,13 +294,12 @@ export function PagePanel() {
   useEffect(() => setPicked(null), [opened?.id]);
   const shownId = picked ?? row?.id ?? "";
   const read = useWorkRead(opened ? () => window.api.artifactsGet({ id: shownId }) : null, shownId, { project: row?.project, artifacts: true });
-  const page = read.data?.page;
-  // the heading and subtitle stay while the panel slides out (its body does the same inside Sheet)
-  const sub = useRef("");
-  if (opened && row) sub.current = page ? pageSubtitle(page, read.data?.row ?? row, nowMs()) : [row.agentName || row.agent, row.number != null ? `task #${row.number}` : ""].filter(Boolean).join(" · ");
+  const [bar, setBar] = useState<HTMLElement | null>(null);
+  const title = row?.title ?? "";
+  const narrow = useNarrow();
   return (
-    <Sheet open={opened != null} onClose={closeArtifactPage} title={row?.title ?? ""} header={<Pill tone="idle" label="Page" />} subtitle={sub.current || undefined} testId="wm-artifact-page" wide>
-      {row ? <PageBody key={row.id} shownId={shownId} onPick={setPicked} read={read} /> : null}
+    <Sheet open={opened != null} onClose={closeArtifactPage} title={<span title={title}>{title}</span>} testId="wm-artifact-page" wide toolbar={setBar} tucksSidebar={!narrow}>
+      {row ? <PageBody key={row.id} shownId={shownId} onPick={setPicked} read={read} bar={bar} /> : null}
     </Sheet>
   );
 }

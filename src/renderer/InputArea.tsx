@@ -199,6 +199,7 @@ export function InputArea({
   onQueuePop,
   onPaste,
   sendBusy = false,
+  sending = false,
   sendHeld = false,
   onCancelHeldSend,
   slash,
@@ -323,6 +324,8 @@ export function InputArea({
   // True while a send into a running turn is in flight (the session composer's
   // steer path): the send button is disabled so a second click can't double up.
   sendBusy?: boolean;
+  // The send itself is going out (the composer under a page): the Send button shows a spinner, is named "Sending…" and can't be pressed. Not `sendBusy`, which also covers "not ready to send yet".
+  sending?: boolean;
   // A send is HELD until the session finishes catching up (session catch-up
   // spec B4): the Send button renders as the held variant (spinner) and a click
   // cancels the hold. Supplied only by the session composer.
@@ -637,9 +640,12 @@ export function InputArea({
               key="send"
               type="button"
               onClick={() => (sendHeld ? onCancelHeldSend?.() : submit())}
-              disabled={sendBusy && !sendHeld}
+              disabled={sending || (sendBusy && !sendHeld)}
+              aria-busy={sending || undefined}
               aria-label={
-                sendHeld
+                sending
+                  ? "Sending…"
+                  : sendHeld
                   ? "Waiting to send — click to cancel"
                   : bgActive
                     ? "Run in background"
@@ -648,7 +654,9 @@ export function InputArea({
                       : (lite && sendLabel) || "Send message"
               }
               title={
-                sendHeld
+                sending
+                  ? "Sending…"
+                  : sendHeld
                   ? "Waiting to send — click to cancel"
                   : bgActive
                     ? "Run in background (Enter)"
@@ -667,14 +675,18 @@ export function InputArea({
               className={
                 (bgActive
                   ? "h-7 px-2 rounded-sm text-meta font-semibold whitespace-nowrap border border-accent/45 bg-accent-bg text-accent-tx hover:bg-fill-hover disabled:opacity-50 "
-                  : sendHeld
-                    ? "w-7 h-7 rounded-sm grid place-items-center bg-raised text-accent-tx hover:bg-fill-hover "
+                  : sending
+                    ? "w-7 h-7 rounded-sm grid place-items-center bg-raised text-accent-tx cursor-default "
+                    : sendHeld
+                      ? "w-7 h-7 rounded-sm grid place-items-center bg-raised text-accent-tx hover:bg-fill-hover "
                     : "w-7 h-7 rounded-sm grid place-items-center bg-accent text-on-accent hover:bg-accent/90 disabled:opacity-50 ") +
                 "shrink-0 transition-colors " +
                 "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
               }
             >
-              {sendHeld ? (
+              {sending ? (
+                <span className={SPINNER_CLASS} aria-hidden="true" />
+              ) : sendHeld ? (
                 bgActive ? (
                   <span className="inline-flex items-center gap-1">
                     <span className={SPINNER_CLASS} aria-hidden="true" />
