@@ -1223,6 +1223,27 @@ test("boot: the poller reconciles before its first tick, and a failing reconcile
   assert.ok(order2.length >= 1);
 });
 
+test("boot: the poller does nothing until what the engine reads is ready, and nothing at all if stopped first", async () => {
+  const calls = [];
+  const engine = { onReconnect: async () => void calls.push("reconnect"), tick: async () => void calls.push("tick"), sweep: async () => {} };
+  let open;
+  const ready = new Promise((r) => (open = r));
+  const p = startRoutinesPoller(engine, { intervalMs: 5, sweepMs: 1_000_000, ready: () => ready });
+  const stopped = [];
+  const p2 = startRoutinesPoller(
+    { onReconnect: async () => void stopped.push("reconnect"), tick: async () => void stopped.push("tick"), sweep: async () => {} },
+    { intervalMs: 5, sweepMs: 1_000_000, ready: () => ready },
+  );
+  p2.stop(); // the upgrade pauses the pollers while the box is still starting
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(calls, []);
+  open();
+  await new Promise((r) => setTimeout(r, 40));
+  p.stop();
+  assert.deepEqual(calls.slice(0, 2), ["reconnect", "tick"]);
+  assert.deepEqual(stopped, []);
+});
+
 // ---------------------------------------------------------------------------
 // retention
 // ---------------------------------------------------------------------------
