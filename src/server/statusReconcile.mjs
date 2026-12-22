@@ -26,7 +26,7 @@ export const PERIODIC_SESSIONS_PER_PASS = 40;
  *   interp: { knownSessionIds: () => string[], getState: (sid: string) => any, revOf: (sid: string) => number,
  *             reconcile: (sid: string, a: object) => { changed: boolean, stale: boolean } },
  *   autoAllow?: () => Promise<boolean>,
- *   ownsSession?: (sid: string) => boolean,
+ *   ownsSession?: (sid: string) => boolean | Promise<boolean>,
  *   isAutoAnswered?: (permissionId: string) => boolean,
  *   log?: (...a: unknown[]) => void,
  *   warn?: (...a: unknown[]) => void,
@@ -96,8 +96,9 @@ export function createStatusReconciler(d) {
           log(`[status-reconcile] ${sid}: ask read failed, asks left as they are (${e?.message ?? e})`);
         }
       }
+      const owned = permissions?.length || questions?.length ? await d.ownsSession?.(sid) : false;
       const adopt = (kind, item) => {
-        if (d.ownsSession?.(sid)) return false; // a background job's asks are rejected, never shown
+        if (owned) return false; // a background job's asks are rejected, never shown
         if (kind !== "permission") return true;
         if (d.isAutoAnswered?.(item?.id)) return false;
         if (!autoAllow) return true;
