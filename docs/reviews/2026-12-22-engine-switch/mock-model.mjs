@@ -14,7 +14,7 @@ const handler = async (q, r) => {
   if (main) {
     s.step++; if (s.lastEnd) log.push({ id, step: s.step, load: s.load === true, gap: t0 - s.lastEnd - s.cmdMs, bytes: raw.length, at: t0 });
     if (s.step <= WARM) { kind = "tool"; n = 20; cmd = `head -c ${KB * 1024} /tmp/bench-src.txt`; s.cmdMs = 0; s.load = false; }
-    else { while (!go) await sleep(100); if (!stop) { kind = "tool"; n = TOKENS; load = s.load = true; s.cmdMs = SLEEP * 1000; cmd = `echo step ${s.step} >> bench-notes.txt; sleep ${SLEEP}; git status --short | head -5; head -c 3000 /tmp/bench-src.txt`; } }
+    else { while (!go) await sleep(100); if (!s.load && E.JITTER) await sleep(Math.random() * +E.JITTER); if (!stop) { kind = "tool"; n = TOKENS; load = s.load = true; s.cmdMs = SLEEP * 1000; cmd = `echo step ${s.step} >> bench-notes.txt; sleep ${SLEEP}; git status --short | head -5; head -c 3000 /tmp/bench-src.txt`; } }
   }
   const w = (t, d) => r.write(`event: ${t}\ndata: ${JSON.stringify({ type: t, ...d })}\n\n`), rid = `x${t0}${Math.random().toString(36).slice(2, 8)}`;
   if (!b.stream) return j({ id: rid, type: "message", role: "assistant", model: b.model, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 1 } });

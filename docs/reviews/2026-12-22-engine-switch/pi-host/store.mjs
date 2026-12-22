@@ -2,7 +2,7 @@
 // each entry is one row, written before Pi carries on. Pi's own storage is one JSONL file per session.
 import { DatabaseSync } from "node:sqlite";
 export function openStore(path) {
-  const db = new DatabaseSync(path); db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;
+  const db = new DatabaseSync(path); db.exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
     CREATE TABLE IF NOT EXISTS session(id TEXT PRIMARY KEY, dir TEXT, parent TEXT, model TEXT, thinking TEXT, status TEXT, owner TEXT, internal INT, created INT, updated INT);
     CREATE TABLE IF NOT EXISTS entry(session TEXT, seq INTEGER, id TEXT, type TEXT, at INT, json TEXT, PRIMARY KEY(session, seq)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS queued(session TEXT, mode TEXT, seq INT, text TEXT, PRIMARY KEY(session, mode, seq));`);
