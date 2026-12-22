@@ -3,7 +3,7 @@
 //
 // The manta-claude-max opencode plugin claims a Claude Code version to
 // Anthropic and re-reads this file per request, so a `claude update` (the
-// desktop About row, self-update, a manual update, Claude's own auto-update)
+// background update, the About row, self-update, a manual update, Claude's own auto-update)
 // reaches the running opencode WITHOUT restarting it — a restart would end
 // every in-flight chat turn. See "The box tells Anthropic which Claude Code
 // version it is" in AGENTS.md.

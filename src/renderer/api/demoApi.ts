@@ -623,7 +623,7 @@ const projectCreateScratch = (input: { root: string; name: string }): Promise<{ 
 // raises the blocking banner over the screen under review. The explorer rows are captured without it.
 const EXPLORER_DEMO_VERSION = "1.0.0";
 // The update rows (window chrome) are captured over a window that has no wire-contract card of its own: those three states run on an aligned 1.0.0 pair, and "version-skew" raises minClient above it.
-// `&wmtools` is the box's CLI tools having updates (Claude Code and Codex): "2 updates available · Claude Code, Codex" with "Update all", over any state.
+// `&wmtools` is a box tool having an update (Claude Code, whose background update keeps failing): "Claude Code has an update available" with "Update", over any state.
 const WM_TOOLS = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmtools");
 // `&wmctx` gives every conversation a context reading (10 % of a 90 000-token window), so the meter is drawn in the header or the project's one bar (scripts/visual/wm-chrome-electron.cjs). Without it the demo has none.
 const WM_CTX = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("wmctx");
@@ -692,12 +692,12 @@ const onAutoUpdateError = (cb: (info: { message: string; raw: string }) => void)
 
 // A newer box release, served by the "update-available" state only (the update row and, once the person confirms, its in-progress row). Every other state keeps the Proxy fallback (null:
 // "couldn't check", which is no update).
-const demoCli = (id: "claude" | "codex", label: string, current: string, latest: string) =>
+const demoCli = (id: "claude", label: string, current: string, latest: string) =>
   ({ id, label, current, latest, available: true, ok: true, manual: false, disruption: "none" as const });
 const serverUpdateCheck = (): Promise<ServerUpdateCheck> =>
   Promise.resolve(
     WM_TOOLS
-      ? { available: false, ok: true, targets: [demoCli("claude", "Claude Code", "2.1.0", "2.1.4"), demoCli("codex", "Codex", "0.50.0", "0.52.1")] }
+      ? { available: false, ok: true, targets: [demoCli("claude", "Claude Code", "2.1.0", "2.1.4")] }
       : { available: true, version: "1.0.1", ok: true },
   );
 const serverUpdateApply = (): Promise<{ ok: boolean }> => Promise.resolve({ ok: true });

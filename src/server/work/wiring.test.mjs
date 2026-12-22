@@ -86,36 +86,26 @@ test("W6 the composition carries the deliver writer always, and the PR artifacts
   try {
     assert.equal(typeof workFor(fx).work.deliver, "function");
     assert.equal(workFor(fx).work.pulls, null);
-    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [] }).work;
+    const full = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), findPull: async () => ({ ok: true, pr: null }), mergeLevel: async () => "auto", endedRuns: async () => [] }).work;
     assert.equal(typeof full.pulls.onRunEnded, "function");
     assert.equal(typeof full.pulls.catchUp, "function");
+    assert.equal(typeof full.pulls.settleReady, "function");
   } finally { fx.close(); }
 });
 
-test("on first boot, legacy PR rows leave Ready as seen without a forge lookup or affecting delivered links", () => {
-  const fx = openFixture();
-  try {
-    const itemId = fx.addItem();
-    const url = "https://github.com/acme/app/pull/12";
-    const legacy = ["open", "merged", "closed"].map((state) => fx.book.record(input({
-      itemId, kind: "link", source: "pull-request", payload: { url, pr: { state } },
-    })).row);
-    const delivered = fx.book.record(input({ kind: "link", source: "deliver", payload: { url } })).row;
-    assert.equal(fx.book.ready().counts.total, 4);
-
-    const { work } = workFor(fx); // No forge configured, and the old rows need not have run records.
-    assert.deepEqual(work.book.ready(), { rows: [delivered], counts: { byProject: { envie: 1 }, total: 1 } });
-    const saved = work.book.all({ projects: ["envie"] }).rows.filter((row) => row.source === "pull-request");
-    assert.equal(saved.length, legacy.length);
-    for (const before of legacy) {
-      const after = saved.find((row) => row.id === before.id);
-      assert.ok(after?.seenAt > 0);
-      assert.deepEqual(after, { ...before, ready: false, seenAt: after.seenAt });
-    }
-    assert.deepEqual(work.book.ofItem(itemId), saved);
-    const seenAgain = [];
-    const reread = workFor(fx, { onArtifactSeen: (row) => seenAgain.push(row.id) }).work.book;
-    assert.deepEqual(reread.ofItem(itemId), saved);
-    assert.deepEqual(seenAgain, []);
-  } finally { fx.close(); }
-});
+for (const [merge, leaves] of [["auto", true], ["ask", false]]) {
+  test(`at start with merge = ${merge}, PR rows already Ready ${leaves ? "leave Ready, not marked seen" : "stay as they are"}; delivered links are unaffected`, async () => {
+    const fx = openFixture();
+    try {
+      const itemId = fx.addItem();
+      const url = "https://github.com/acme/app/pull/12";
+      const old = fx.book.record(input({ itemId, kind: "link", source: "pull-request", payload: { url, pr: { number: 12, state: "open" } } })).row;
+      const delivered = fx.book.record(input({ kind: "link", source: "deliver", payload: { url } })).row;
+      const { work } = workFor(fx, { findOpenPull: async () => ({ ok: true, pr: null }), findPull: async () => ({ ok: true, pr: null }), endedRuns: async () => [], mergeLevel: async () => merge });
+      assert.equal(work.book.ready().counts.total, 2, "composing the box touches nothing: the setting decides, in the pass");
+      await work.pulls.settleReady();
+      assert.deepEqual(work.book.ready().rows.map((r) => r.id).sort(), (leaves ? [delivered.id] : [old.id, delivered.id]).sort());
+      assert.deepEqual(work.book.ofItem(itemId), [{ ...old, ready: !leaves }], "still in Artifacts, not seen");
+    } finally { fx.close(); }
+  });
+}
