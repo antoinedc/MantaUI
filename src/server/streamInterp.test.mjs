@@ -529,6 +529,15 @@ test("the live tail is capped at 20k chars per tool, with one truncation marker 
   assert.equal(subs(events, "toolEnded")[0].payload.truncated, true);
 });
 
+test("a shell opencode no longer knows is not polled for good: a few misses in a row end the tail, one miss doesn't", async () => {
+  let reads = 0;
+  const { interp, advance } = makeTimed({ fetchShellOutput: async ({ cursor }) => (++reads === 2 ? { output: "", cursor } : null) }); // miss, found, then gone (a restart killed it)
+  for (const e of called("toolu_1", "shell", {})) interp.interpret(e);
+  interp.interpret(ev("session.tool.progress", { assistantMessageID: MID, id: "toolu_1", metadata: { shellID: "sh_1" } }));
+  for (let i = 0; i < 40; i++) await advance(SHELL_POLL_MS);
+  assert.equal(reads, 7);
+});
+
 test("an interrupt stops the shell poll", async () => {
   const reads = [];
   const { interp, advance } = makeTimed({ fetchShellOutput: async ({ cursor }) => (reads.push(cursor), { output: "", cursor }) });

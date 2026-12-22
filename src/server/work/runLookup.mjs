@@ -13,7 +13,6 @@
 export const RUN_STATEMENTS = Object.freeze({
   hasRunTable: "SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='item_run'",
   runBySession: "SELECT job_id, item_id, project_slug, agent, agent_name, model FROM item_run WHERE session_id=?",
-  branchOfJob: "SELECT branch, directory FROM item_run WHERE job_id=?",
   attemptBySession: "SELECT a.request_id AS request_id, o.job_id AS job_id, r.project_slug AS project FROM attempt a JOIN operation o ON o.id=a.operation_id JOIN request r ON r.id=a.request_id WHERE a.session_id=?",
   dispatchBySession: "SELECT item_id, job_id FROM dispatch WHERE session_id=?",
   itemOfJob: "SELECT i.id AS id, i.number AS number, i.project_slug AS project FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND l.ref=? LIMIT 1",
@@ -62,12 +61,6 @@ export function createRunLookup({ handle }) {
         out.push({ id: r.id, requestId: r.request_id ?? null, kind: d.kind, label: d.label ?? null, messageId: d.producer?.messageId ?? null });
       }
       return out;
-    },
-    /** The branch a run worked on and the folder it started in (what the forge is asked about), from the run table; null when the run has no row or no branch. */
-    branchOf(jobId) {
-      if (typeof jobId !== "string" || !jobId || !hasRunTable()) return null;
-      const r = handle.get(RUN_STATEMENTS.branchOfJob, jobId);
-      return r?.branch && r.directory ? { branch: r.branch, directory: r.directory } : null;
     },
     /** `jobId` (optional): the run's own id when the caller has it (a run whose item was linked by job id, with no attempt or dispatch to say so). */
     producerOf(sessionId, { jobId: knownJobId = null } = {}) {
