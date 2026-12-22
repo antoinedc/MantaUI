@@ -29,9 +29,11 @@ function fakeBox({ current = "2.1.0", latest = "2.1.4", binary = "/home/u/.local
     // what the next upgrade does: "ok" installs `latest`, "fail" exits 1, "noop" exits 0 and changes nothing
     outcome: "ok",
     hold: null, // a promise the upgrade waits for before it exits
+    broken: false, // `claude --version` fails
+    missing: false, // no binary at all
   };
   const access = async (p) => {
-    if (p !== binary) throw new Error("ENOENT");
+    if (p !== binary || box.missing) throw new Error("ENOENT");
   };
   const spawn = (cmd, args) => {
     const child = new EventEmitter();
@@ -39,12 +41,14 @@ function fakeBox({ current = "2.1.0", latest = "2.1.4", binary = "/home/u/.local
     child.kill = () => {};
     queueMicrotask(async () => {
       if (args.includes("--version")) {
+        if (box.broken) return child.emit("close", 1);
         child.stdout.emit("data", `${box.current} (Claude Code)`);
         return child.emit("close", 0);
       }
-      box.upgrades.push([cmd, ...args]);
+      box.upgrades.push(args.slice(5)); // the command inside runUpgrade's time-limit shell
       await box.hold;
       if (box.outcome === "ok") box.current = box.latest;
+      if (box.outcome === "behind") box.current = "2.1.2";
       child.emit("close", box.outcome === "fail" ? 1 : 0);
     });
     return child;
@@ -62,6 +66,8 @@ function fakeBox({ current = "2.1.0", latest = "2.1.4", binary = "/home/u/.local
       serverUpdatePidPath: join(dir, "self-update.pid"),
       now: () => box.now,
       upgradeDeps: { access, spawn, env },
+      // the spare copy needs real files: claudeUpgradeProcess.test.mjs
+      spare: { around: (upgrade) => upgrade(), settle: async () => {}, unsettled: () => false },
       warn: () => {},
     });
     const row = async () => (auto.present(await fresh.detect())).find((t) => t.id === "claude");
@@ -189,4 +195,81 @@ test("a lock or pid file left by a dead process does not block", async () => {
   writeFileSync(join(box.dir, "self-update.pid"), "999999999\n");
   await box.create().tick();
   assert.equal(box.upgrades.length, 1);
+});
+
+test("a claude that stops reporting a version counts as failed, keeps the earlier failures and gets its row back", async () => {
+  const box = fakeBox();
+  box.outcome = "fail";
+  const auto = box.create();
+  for (let day = 0; day < 2; day++, box.now += DAY) await auto.tick();
+  box.broken = true;
+  await auto.tick();
+  assert.equal(box.upgrades.length, 2, "nothing to run on a broken binary");
+  const row = await auto.row();
+  assert.deepEqual([row.available, row.ok], [true, true]);
+  assert.equal((await auto.screen()).bar, "Claude Code has an update available");
+
+  box.broken = false;
+  box.current = box.latest; // repaired by hand: confirmed working and current
+  await auto.tick();
+  box.latest = "2.2.0";
+  assert.equal((await auto.row()).available, false, "quiet again");
+});
+
+test("broken on a box that never had a failure: the row is back after 3 days", async () => {
+  const box = fakeBox({ current: "2.1.4" });
+  const auto = box.create();
+  await auto.tick();
+  box.broken = true;
+  for (let day = 1; day <= 2; day++, box.now += DAY) {
+    await auto.tick();
+    box.now += 60 * 60 * 1000;
+    await auto.tick(); // the same day counts once
+    assert.equal((await auto.row()).available, false, `day ${day}`);
+  }
+  await auto.tick();
+  assert.equal((await auto.row()).available, true);
+});
+
+test("a claude that was there and is gone gets a row after 3 days, with the install link", async () => {
+  const box = fakeBox({ current: "2.1.4" });
+  let auto = box.create();
+  await auto.tick();
+  box.missing = true;
+  for (let day = 1; day <= 2; day++, box.now += DAY) await auto.tick();
+  assert.equal(await auto.row(), undefined);
+  auto = box.create(); // the server restarted
+  await auto.tick();
+  const { about } = await auto.screen();
+  assert.equal(about.text, "Update manually");
+  assert.equal((await auto.row()).manualUrl, "https://docs.claude.com/en/docs/claude-code/setup");
+
+  box.missing = false;
+  await auto.tick();
+  assert.equal((await auto.screen()).about.text, "Up to date");
+});
+
+test("a box that never had claude shows nothing", async () => {
+  const box = fakeBox();
+  box.missing = true;
+  const auto = box.create();
+  for (let day = 0; day < 4; day++, box.now += DAY) await auto.tick();
+  assert.equal(await auto.row(), undefined);
+});
+
+test("failures are kept while the latest version is unknown, and by an update that stays behind", async () => {
+  const box = fakeBox();
+  box.outcome = "fail";
+  const auto = box.create();
+  for (let day = 0; day < 3; day++, box.now += DAY) await auto.tick();
+  const latest = box.latest;
+  box.latest = null; // registry unreachable
+  await auto.tick();
+  box.latest = latest;
+  assert.equal((await auto.row()).available, true);
+
+  box.outcome = "behind";
+  await auto.update();
+  await auto.tick();
+  assert.equal((await auto.row()).available, true, "newer, but not current");
 });

@@ -418,10 +418,10 @@ test("runUpgrade: resolves on exit 0 with stdio inherit and the default timeout"
   const { stub, calls } = upgradeSpawnResult({ code: 0 });
   await runUpgrade(["claude", "update"], { spawn: stub });
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].cmd, "claude");
-  assert.deepEqual(calls[0].args, ["update"]);
+  assert.deepEqual(calls[0].args.slice(5), ["claude", "update"], "run inside the time-limit shell");
   assert.equal(calls[0].opts.stdio, "inherit", "streams child stdout/stderr through");
-  assert.equal(calls[0].opts.timeout, 10 * 60 * 1000, "10-minute per-CLI timeout");
+  assert.deepEqual(calls[0].args.slice(3, 5), ["600", "10"], "10-minute limit, 10 s between terminate and kill");
+  assert.equal(calls[0].opts.detached, true, "its own process group");
 });
 
 test("runUpgrade: rejects on a non-zero exit", async () => {
@@ -436,8 +436,8 @@ test("runUpgrade: rejects on a spawn error (ENOENT)", async () => {
 
 test("runUpgrade: enforces the injected timeout and honours an injected timeoutMs", async () => {
   const { stub, calls } = upgradeSpawnResult({ code: 0 });
-  await runUpgrade(["npm", "install", "-g", "x"], { spawn: stub, timeoutMs: 1234 });
-  assert.equal(calls[0].opts.timeout, 1234);
+  await runUpgrade(["npm", "install", "-g", "x"], { spawn: stub, timeoutMs: 120_000, graceMs: 3000 });
+  assert.deepEqual(calls[0].args.slice(3, 5), ["120", "3"]);
 });
 
 test("runUpgrade: propagates an injected env to the child", async () => {

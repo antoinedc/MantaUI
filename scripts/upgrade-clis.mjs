@@ -36,6 +36,7 @@ import { access as fsAccess } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { CLI_CATALOG } from "../src/shared/cliCatalog.mjs";
 import { acquirePidFile, claudeUpgradeLockPath } from "../src/server/claudeUpgradeLock.mjs";
+import { createClaudeSpare } from "../src/server/claudeSpare.mjs";
 import { detectClis, readVersion, resolveBinary, runUpgrade } from "../src/server/cliUpdates.mjs";
 
 // CLIs the release PINS (slice C3): opencode is the exact binary the release ships, installed by
@@ -94,7 +95,9 @@ async function main() {
 
       const before = r.current ?? null;
       try {
-        await runUpgrade(r.upgrade, { spawn: nodeSpawn });
+        const opts = { spawn: nodeSpawn, onSpawn: release?.handOver };
+        if (r.id === "claude") await createClaudeSpare().around(() => runUpgrade(r.upgrade, opts));
+        else await runUpgrade(r.upgrade, opts);
       } catch (e) {
         warn(`${r.label}: upgrade failed (${e.message}) — continuing`);
         continue;

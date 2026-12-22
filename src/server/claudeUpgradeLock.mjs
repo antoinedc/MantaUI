@@ -1,7 +1,8 @@
 // Cross-process "only one Claude Code upgrade at a time": the server's background update (claudeAutoUpdate.mjs)
-// and the CLI step of a server update (scripts/upgrade-clis.mjs) take the same pid file.
+// and the CLI step of a server update (scripts/upgrade-clis.mjs) take the same pid file. Once the updater is
+// spawned the file names the updater, which outlives a server restart or a killed server update.
 
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 
@@ -25,13 +26,22 @@ export function pidFileHeld(path) {
   }
 }
 
-/** Take the lock. Returns its release function, or null when another live process holds it. */
+/**
+ * Take the lock. Returns its release function, or null when another live process holds it.
+ * `release.handOver(pid)` names the process that now holds it.
+ */
 export function acquirePidFile(path) {
   mkdirSync(dirname(path), { recursive: true });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       writeFileSync(path, `${process.pid}\n`, { flag: "wx" });
-      return () => rmSync(path, { force: true });
+      const release = () => rmSync(path, { force: true });
+      release.handOver = (pid) => {
+        // Renamed into place: a reader never sees a half-written (so apparently unheld) lock.
+        writeFileSync(`${path}.tmp`, `${pid}\n`);
+        renameSync(`${path}.tmp`, path);
+      };
+      return release;
     } catch (e) {
       if (e?.code !== "EEXIST") throw e;
       if (pidFileHeld(path)) return null;

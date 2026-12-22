@@ -183,13 +183,36 @@ export async function readVersion(absPath, { spawn, timeoutMs = 10_000 }) {
 // runUpgrade
 // ---------------------------------------------------------------------------
 
+// Runs the command with a time limit that lives in its own process group: at the limit the whole group is
+// asked to stop, then killed, even if whoever started it (the server, a server update) is gone by then.
+// $1 = limit in seconds, $2 = grace in seconds, the rest is the command (same pid, it replaces the shell).
+const BOUNDED_RUN = `
+( trap '' TERM
+  n=0
+  while [ "$n" -lt "$1" ]; do sleep 1; kill -0 $$ || exit 0; n=$((n+1)); done
+  kill -TERM 0
+  sleep "$2"
+  kill -KILL 0 ) </dev/null >/dev/null 2>&1 &
+shift 2
+exec "$@"`;
+
+function killGroup(pid) {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // no process left in the group
+  }
+}
+
 /**
  * Run one upgrade command array (`["claude","update"]`,
  * `["npm","install","-g",…]`, or a `["sh","-c",…]` pipeline). Streams child
  * stdout/stderr through (stdio:"inherit") so the self-update log shows what the
- * vendor installer did. Resolves on exit 0, rejects otherwise — on ENOENT
- * (spawn throw / child `error`) and on any non-zero exit. Per-CLI timeout is
- * enforced by spawn's `timeout`.
+ * vendor installer did. Resolves on exit 0, rejects otherwise — on a spawn
+ * error, on any non-zero exit and when the time limit was reached.
+ *
+ * The command leads its own process group, which is terminated and then killed
+ * at the time limit (BOUNDED_RUN).
  *
  * This is the ONE shared upgrade-spawn implementation — consumed by both
  * `scripts/upgrade-clis.mjs` (the whole-box loop) and `upgradeCli`
@@ -201,21 +224,32 @@ export async function readVersion(absPath, { spawn, timeoutMs = 10_000 }) {
  * @param {(cmd:string, args:string[], opts:any) => import("node:child_process").ChildProcess} [deps.spawn]
  * @param {Record<string,string>} [deps.env]
  * @param {number} [deps.timeoutMs=10*60*1000]
+ * @param {number} [deps.graceMs=10*1000] - between terminate and kill
+ * @param {(pid:number) => void} [deps.onSpawn] - the running command's pid
  * @returns {Promise<void>}
  */
-export function runUpgrade(argv, { spawn = nodeSpawn, env, timeoutMs = 10 * 60 * 1000 } = {}) {
-  const [cmd, ...args] = argv;
+export function runUpgrade(argv, { spawn = nodeSpawn, env, timeoutMs = 10 * 60 * 1000, graceMs = 10_000, onSpawn } = {}) {
+  const [cmd] = argv;
+  const limit = Math.ceil(timeoutMs / 1000);
+  const bounds = [String(limit), String(Math.ceil(graceMs / 1000))];
   return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
     let child;
     try {
-      child = spawn(cmd, args, { stdio: "inherit", timeout: timeoutMs, env });
+      child = spawn("/bin/sh", ["-c", BOUNDED_RUN, "sh", ...bounds, ...argv], { stdio: "inherit", detached: true, env });
+      if (child.pid) onSpawn?.(child.pid);
     } catch (e) {
+      if (child?.pid) killGroup(child.pid);
       reject(e);
       return;
     }
     child.on("error", reject);
     child.on("close", (code) => {
-      if (code === 0) resolve();
+      if (Date.now() - startedAt >= limit * 1000) {
+        // The command may have stopped while something it started ignored the request.
+        if (child.pid) killGroup(child.pid);
+        reject(new Error(`${cmd} did not finish within ${limit} s and was stopped`));
+      } else if (code === 0) resolve();
       else reject(new Error(`${cmd} exited with code ${code}`));
     });
   });
