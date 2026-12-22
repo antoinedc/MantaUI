@@ -228,6 +228,8 @@ app.whenReady().then(async () => {
     check(`${scheme}: the list takes no width from the page: the frame is as wide as the panel's column`, Math.abs(widths.frame - widths.col) <= 2, JSON.stringify(widths));
     const under = await js(`(() => { const b = document.querySelector('${P} .wm-pnotes-btn').getBoundingClientRect(); const l = document.querySelector('${P} dialog.wm-pnotes').getBoundingClientRect(); return { dx: Math.round(l.left - b.left), dy: Math.round(l.top - b.bottom), clamped: Math.abs(l.right - (innerWidth - 8)) <= 2 }; })()`);
     check(`${scheme}: the list opens under its button`, (Math.abs(under.dx) <= 2 || under.clamped) && under.dy >= 0 && under.dy <= 10, JSON.stringify(under));
+    const over = await js(`(() => { const l = document.querySelector('${P} dialog.wm-pnotes .wm-pn-l'); return l.scrollWidth - l.clientWidth; })()`);
+    check(`${scheme}: in the list the words wrap: nothing scrolls sideways under the Remove buttons`, over <= 0, String(over));
     await shot("notes-list");
     await js(`document.querySelector('${P} dialog.wm-pnotes').hidePopover()`);
 

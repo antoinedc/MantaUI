@@ -27,7 +27,9 @@ dialog.wm-sheet:not([data-expanded]) .wm-pbar .wm-btn { position: relative; padd
 dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin-inline: 0; align-self: stretch; }
 
 .wm-pagecol { display: flex; flex-direction: column; min-width: 0; }
-.wm-pbar { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.wm-pbar { display: flex; align-items: center; gap: 6px; }
+/* (the controls only: the bar's popovers are its children too, and their words wrap) */
+.wm-pbar > .wm-btn, .wm-pbar > .wm-pver { white-space: nowrap; }
 .wm-pspace { flex: 1 1 auto; }
 .wm-pver { padding: 0 8px; color: var(--tx2); font: 550 13px var(--font-sans); }
 .wm-pver-btn { padding-inline: 10px; }
