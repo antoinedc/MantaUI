@@ -35,7 +35,8 @@ async function fixture({ level = "tell", changeLevel = "ask" } = {}) {
       return { ...MODES.balanced, learn_preference: w.level, agent_change: w.changeLevel };
     },
     publish: (p) => w.pubs.push(p),
-    registry: { identify: async (dir) => (projects[dir] ? { slug: projects[dir] } : null), list: async () => [] },
+    // what the real registry answers for a folder that is no project's: the chat in it has full reach
+    registry: { identify: async (dir) => (projects[dir] ? { slug: projects[dir] } : dir === "/repo" ? { slug: "box-0000000000", canonicalId: "box" } : null), list: async () => [] },
     oc: { listMessages: async () => w.messages, readSession: async () => ({ state: "found", session: { id: "ses_chat", directory: "/repo" } }) },
     jobSessionState: async () => "none",
     configGet: async () => ({ chatAutoAllow: true }),

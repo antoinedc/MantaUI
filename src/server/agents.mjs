@@ -29,7 +29,9 @@ import { DAY as CHECKUP_DAY, taskCounts, median, repeatedSentences, brokenRefere
 import { reviewScripts, reviewRoutineChange } from "./agentScriptReview.mjs";
 import { checkSkillOps, planSkills, existingSkillsOf, checkSkillSearch, checkSkillSearchFacts, parseSourceMd, SKILL_SEARCH_MISSING } from "./agentSkills.mjs";
 import { planLearned, parseLearned, renderLearned, checkRuleText, buildLearnedBlock, quoteHash, ruleHash, normalizeRule, ALL_SCOPE, LEARNED_ID_RE, wsNorm as learnedWsNorm } from "./agentLearning.mjs";
-import { statePath } from "../shared/paths.mjs";
+import { statePath, expandTilde } from "../shared/paths.mjs";
+import { movedRefusal, SCOPE_AFTER_UPDATE, SCOPE_UNREADABLE, scopeRefusal } from "./projectScope.mjs";
+import { classifyChildId } from "./knowledge/sessionMap.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { LEAD_SLUG, ARCHITECT_SLUG, ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS, TRIAL_BLOCK_RE, isTeamAgent } from "../shared/agentsShared.mjs";
 import { LEVEL_TITLES } from "../shared/autonomyShared.mjs";
@@ -142,6 +144,8 @@ export const AGENT_CHANGE_OFF = "Changing agents is turned off in your autonomy 
 export const LEARN_OFF = "Learning preferences is turned off in your autonomy settings";
 export const CHANGE_NOT_LEAD = "Only the lead can create or change agents";
 export const CHANGE_GONE = "This change is no longer available";
+export const changeNeedsUser = (project) =>
+  `This chat works on ${project} only, and an agent is shared by every project, so it is changed here only when the user asks for it in the message being answered. Nothing was changed. Tell the user in one line; they can ask here or in Manta's own conversation.`;
 const CHANGE_COULDNT_CHECK = "Couldn't check this chat; try again";
 const CHANGE_PLAN_MODE = "You're in plan mode: don't create or change agents now; propose the change instead";
 const MODELS_UNAVAILABLE = "Couldn't check the models; try again";
@@ -1104,7 +1108,8 @@ const MECHANICS = [
   "- Tasks you handed off are yours to manage, whatever part of this conversation started them (before a handoff or a clear too): `delegate_list` shows them, `delegate_stop` ends one (a queued one is simply taken away), and `delegate_send` sends a message to a running task to change what it does. Do it when the user asks; never tell them to use the sidebar for it.",
   "- When the user says a tracker item of this project is finished, superseded or cancelled, close or drop it yourself with `tracker_set` (state `done` or `dropped`, with a one-line reason); `tracker_label` with `remove` and a note closes one of its steps. Don't ask the sorter to do it with `tracker_suggest`. Priority, owner and merging stay with the sorter.",
   "- Name the item (`item`) on every handoff that continues known work; give new work a title that names the deliverable. Without an item the box uses the task you continue or its branch, else files one from your title.",
-  "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task runs in the project of this chat unless you name another with `project` (an id from `agent_projects`; in your own conversation you must name one). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
+  "- To send a fix round to a specialist's finished task (same branch), pass `continueJob: <jobId>`; it stays in its task's project. A task from a project's chat runs in that project. In your own conversation you must name one with `project` (an id from `agent_projects`). The task gets that project's folder and notes (in a git repository, its own branch), and its result comes back here.",
+  "- A project's chat works on that project only: Manta refuses to start, file or change anything in another one. Something broken or wanted elsewhere: tell the user in one line and don't file it there; if they want it changed, they can ask in your own conversation or in that project's chat.",
   "- Leave `model` empty on `agent_handoff` so the agent's own model is used. Set it (an approved \"provider/model\") when the user asks for a model, when a different model family helps independence (for example checking work another model wrote), or when the agent's own model hits a usage limit. A fix round keeps the model the task last ran on unless you set a new one.",
   `- When a result carries a "${DECISION_MARKER}" block (written by the server), that task ended because it needs the user's decision. Put it to the user yourself in one question call (all questions of that turn at once, recommended option first, using the block's options; state its "Concern:" plainly). Don't answer on the user's behalf or pick an option because you agree. Once the user answers, send the answer back to the same task with \`agent_handoff\` and \`continueJob: <jobId>\`. A teammate's own question appears to the user as a card in this chat; don't ask it again or answer it, since the server sends the answer to the task.`,
   "- In plan mode, propose code changes instead of handing them off.",
@@ -1367,6 +1372,8 @@ async function readJsonOptional(fs, path) {
  * @param {object} deps.delegate        { startJob, startJobWithApproval, continueJob, loadRecordsStrict }
  * @param {object} deps.tmux            { listProjects, newWindow, newSession }
  * @param {object} [deps.registry]      { identify(directory) → { slug } | null }
+ * @param {(sessionID:string, directory:string)=>Promise<{directory:string,slug:string|null,canonicalId:string|null}|null>} [deps.chatOrigin]  where a conversation
+ *   started, kept from the first time it is asked (knowledge/sessionMap.mjs `origin`). Unset (tests): kept in memory
  * @param {object} [deps.delegateView]  { assertWritable(sessionId) }
  * @param {(sessionId:string, opts?:{memoryOnly?:boolean})=>Promise<"live"|"ended"|"none"|null>} [deps.jobSessionState]    a Manta-owned job's child session: live (running / paused), ended, or none; throws on an unreadable store; `memoryOnly` answers "live" or null from memory alone
  * @param {(ids:string[], opts?:{title?:boolean})=>Promise<Record<string, object>>} [deps.readSessionRecords]    the session records of many sessions in ONE read of opencode's own database (id → the record `oc.readSession` gives, with its `title` when `opts.title`; an absent id is a session that does not exist); rejects when that store can't be read. Unset: each window is read through `oc.readSession`
@@ -1394,6 +1401,7 @@ export function createAgentsEngine({
   delegate,
   tmux,
   registry = null,
+  chatOrigin = null,
   delegateView = null,
   jobSessionState = null,
   readSessionRecords = null,
@@ -2686,6 +2694,210 @@ export function createAgentsEngine({
     return c.why === NOT_LED_WHY.agentChat ? "human" : "machine";
   }
 
+  // ---- which project a session's tools may change (projectScope.mjs) -----------------------------------------------------------------
+
+  // `unreadable`: nothing is changed, and `error` says why
+  const UNREADABLE_SCOPE = Object.freeze({ kind: "unreadable", error: SCOPE_UNREADABLE });
+  const FULL_SCOPE = Object.freeze({ kind: "all" });
+
+  async function projectLabel(slug) {
+    try {
+      const p = await registry?.get?.(slug);
+      return p ? projectNameOf(p) : slug;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the name of project ${slug}: ${e?.message ?? e}`);
+      return slug;
+    }
+  }
+
+  const isMantaFolder = (directory) => {
+    const dir = resolvePath(directory);
+    const rootDir = resolvePath(root);
+    return dir === rootDir || dir.startsWith(`${rootDir}/`) || autonomy.isInsideMantaFolders(dir, home);
+  };
+
+  /**
+   * The reach a folder gives: `all` for Manta's own folders and a folder that is no project's, else that `project` (the registry's identity, so
+   * a project's worktrees, clones and symlinks are one). `unreadable` whenever it can't be told (the registry answers null for a folder that
+   * is gone, one git didn't answer about and a removed project): never full reach on a guess.
+   */
+  async function folderScope(directory) {
+    if (typeof directory !== "string" || !directory) return UNREADABLE_SCOPE;
+    if (isMantaFolder(directory)) return FULL_SCOPE;
+    let found = null;
+    try {
+      found = await registry?.identify?.(directory);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't tell the project of ${directory}: ${e?.message ?? e}`);
+    }
+    if (!found?.slug) return UNREADABLE_SCOPE;
+    if (found.canonicalId === BOX_ID) return FULL_SCOPE;
+    return { kind: "project", project: found.slug, name: await projectLabel(found.slug) };
+  }
+
+  /** The reach a project recorded on a task or a conversation gives. */
+  async function recordedScope(slug) {
+    if (!slug) return UNREADABLE_SCOPE;
+    let record = null;
+    try {
+      record = await registry?.get?.(slug);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project ${slug}: ${e?.message ?? e}`);
+      return UNREADABLE_SCOPE;
+    }
+    if (record?.canonicalId === BOX_ID) return FULL_SCOPE;
+    return { kind: "project", project: slug, name: record ? projectNameOf(record) : slug };
+  }
+
+  const memoryOrigins = new Map();
+  const originOf =
+    chatOrigin ??
+    (async (sessionID, directory) => {
+      if (!memoryOrigins.has(sessionID)) {
+        const id = isMantaFolder(directory) ? null : await registry?.identify?.(directory);
+        memoryOrigins.set(sessionID, { directory, slug: id?.slug ?? null, canonicalId: id?.canonicalId ?? null });
+      }
+      return memoryOrigins.get(sessionID);
+    });
+
+  /**
+   * Is `project` what the chat's own folder leads to today? A project with no remote IS its folder's real path, so one moved to another
+   * disk (a link left behind) counts as a new project while the chat stayed put. Asked of the folder it started in and, for such a
+   * project, of the folders recorded for it (a chat whose starting worktree is gone).
+   */
+  async function ownFolderLeadsTo(origin, project) {
+    const record = origin.slug ? await registry?.get?.(origin.slug) : null;
+    const folders = [origin.directory, ...(record?.canonicalId?.startsWith("path:") ? record.paths : [])];
+    for (const folder of folders) {
+      if ((await folderScope(folder)).project === project) return true;
+    }
+    return false;
+  }
+
+  async function foundSession(sessionID) {
+    const rs = await oc.readSession(sessionID);
+    return rs?.state === "found" ? rs.session : null;
+  }
+
+  /**
+   * The reach of a session: a task's is the project on its job record; a chat's or a routine run's is the project it STARTED in, and
+   * nothing while it sits outside that one. A subagent works for the session that called it.
+   */
+  async function projectScope(sessionID) {
+    if (typeof sessionID !== "string" || !sessionID) return { kind: "unreadable", error: SCOPE_AFTER_UPDATE };
+    try {
+      const session = await foundSession(sessionID);
+      if (!session) return UNREADABLE_SCOPE;
+      let ownerID = sessionID;
+      let owner = session;
+      while (owner.parentID && classifyChildId(ownerID) === "task") {
+        ownerID = owner.parentID;
+        owner = await foundSession(ownerID);
+        if (!owner) return UNREADABLE_SCOPE;
+      }
+      const job = ((await delegate.loadRecordsStrict()) ?? []).findLast((j) => j.childSessionID === ownerID);
+      const recorded = job ? await storedProjectId(job) : null;
+      if (recorded) return recordedScope(recorded); // a record that names none: the folder rule below
+      const origin = await originOf(ownerID, owner.directory);
+      if (!origin?.directory) return UNREADABLE_SCOPE;
+      // Manta's own folders: full reach, wherever the conversation went since. A "no project" record (home, or a folder without git before
+      // those were projects) says nothing by itself: what the folder is today decides.
+      const started = isMantaFolder(origin.directory)
+        ? FULL_SCOPE
+        : origin.slug && origin.canonicalId !== BOX_ID
+          ? await recordedScope(origin.slug)
+          : await folderScope(origin.directory);
+      if (started.kind !== "project") return started;
+      const current = await folderScope(session.directory);
+      if (current.kind === "unreadable") return current;
+      if (current.project === started.project) return started;
+      if (current.kind === "project" && (await ownFolderLeadsTo(origin, current.project))) return current;
+      return { kind: "unreadable", error: movedRefusal(started.name) };
+    } catch (e) {
+      log.warn?.(`[agents] couldn't tell the project of session ${sessionID}: ${e?.message ?? e}`);
+      return UNREADABLE_SCOPE;
+    }
+  }
+
+  /** The refusal of a `delegate` call (it runs in the chat's folder), or null: a chat moved out of its project starts no work there. */
+  async function delegateScopeRefusal(sessionID) {
+    const scope = await projectScope(sessionID);
+    return scope.kind === "unreadable" ? scope.error : null;
+  }
+
+  /**
+   * Which repository a `forge_rules_save` call may write: `{ repo }` or `{ error }`. A project's chat, task or routine run saves rules for
+   * its own project's repository only (the registry's identity of it, under that key); Manta's own conversation names any.
+   */
+  async function forgeRulesScope({ sessionID, repo }) {
+    const scope = await projectScope(sessionID);
+    if (scope.kind === "unreadable") return { error: scope.error };
+    if (scope.kind === "all") return { repo };
+    let projects;
+    try {
+      projects = await registry.list();
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project list: ${e?.message ?? e}`);
+      return { error: SCOPE_UNREADABLE };
+    }
+    const wanted = String(repo ?? "").toLowerCase();
+    const named = projects.find((p) => !p.canonicalId.startsWith("path:") && p.canonicalId.toLowerCase() === wanted);
+    if (named?.slug === scope.project) return { repo: named.canonicalId };
+    return { error: scopeRefusal(scope.name, named ? projectNameOf(named) : String(repo ?? "").replace(/\s+/g, " ").slice(0, 80), "saved") };
+  }
+
+  /** The refusal of sending a task another message (`delegate_send`: a running one is steered, a finished one gets a fix round), or null. */
+  async function jobScopeRefusal(sessionID, jobId) {
+    const scope = await projectScope(sessionID);
+    if (scope.kind === "unreadable") return scope.error;
+    if (scope.kind === "all") return null;
+    let records;
+    try {
+      records = (await delegate.loadRecordsStrict()) ?? [];
+    } catch {
+      return "Couldn't read the task list; try again";
+    }
+    const job = records.find((j) => j.id === jobId);
+    if (!job) return null; // the delegate says it is gone
+    const project = await storedProjectId(job);
+    if (!project) return SCOPE_UNREADABLE;
+    return project === scope.project ? null : scopeRefusal(scope.name, await projectLabel(project), "started");
+  }
+
+  /** The refusal of a `routine_*` tool call whose routine is in `existing` and / or would go to `directory`, or null. */
+  async function routineScopeRefusal({ sessionID, existing = null, directory = null, done }) {
+    const scope = await projectScope(sessionID);
+    if (scope.kind === "unreadable") return scope.error;
+    if (scope.kind === "all") return null;
+    const folders = [];
+    if (existing) {
+      // a routine in Manta's own folders (or in no project) is Manta's, not this project's
+      if ((await folderScope(existing)).kind === "all") return scopeRefusal(scope.name, "Manta", done);
+      folders.push(existing);
+    }
+    if (typeof directory === "string" && directory.trim()) {
+      const wanted = expandTilde(directory.trim());
+      // a folder that isn't there is the routine engine's own refusal
+      if (await exists(fs, wanted)) folders.push(wanted);
+    }
+    for (const folder of folders) {
+      const target = await folderScope(folder);
+      if (target.kind === "unreadable") return SCOPE_UNREADABLE;
+      if (target.kind === "project" && target.project !== scope.project) return scopeRefusal(scope.name, target.name, done);
+    }
+    return null;
+  }
+
+  /** Did a person type the message this call's turn answers? (the prompt-origin record; unknown is no) */
+  async function typedByUser(verified, sessionID) {
+    try {
+      return typeof isUserAuthored === "function" && !!verified.turnId && (await isUserAuthored(verified.turnId, { sessionID })) === true;
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the origin of a message: ${e?.message ?? e}`);
+      return false;
+    }
+  }
+
   /** `{ status: "ok", text }` (empty when the chat is not led or there is no lead) or `{ status: "unknown" }` (retry; `reason: "autonomy"` when the settings couldn't be read). */
   async function leadBrief(sessionID) {
     // The plugin asks this on EVERY model request of a session whose answer can still change (a live job's or live routine run's session):
@@ -2994,9 +3206,21 @@ export function createAgentsEngine({
       }
     }
 
+    // A project's chat starts work in its own project only, whether it names one or continues a task.
+    const scope = await projectScope(b.sessionID);
+    if (scope.kind === "unreadable") return refuse(scope.error);
+    if (scope.kind === "project") {
+      const wanted = [b.project || scope.project, stored ? await storedProjectId(stored) : scope.project];
+      if (wanted.includes(null)) return refuse(SCOPE_UNREADABLE);
+      const other = wanted.find((p) => p !== scope.project);
+      // an id no project has (a name where an id goes, a typo) is unknown, not another project
+      if (other && other === b.project && !(await registry?.get?.(other))) return refuse(noProjectSentence);
+      if (other) return refuse(scopeRefusal(scope.name, await projectLabel(other), "started"));
+    }
+
     // Where the task runs is decoupled from where this chat lives: `project` (an id from agent_projects) names a project with a verified
     // folder on this box; none → this chat's own folder (a chat inside Manta's own folders has none: see below). A continuation keeps its
-    // stored task's project, and a `project` that disagrees with it is refused.
+    // stored task's project, and a `project` that disagrees with it is refused. Only a chat with full reach can name another project.
     let target = null; // { id, name, folder }
     if (stored) {
       if (b.project && (await storedProjectId(stored)) !== b.project) return refuse(`That task is in ${stored.project?.name || "another project"}; continue it there or start a new task`);
@@ -3420,7 +3644,13 @@ export function createAgentsEngine({
     if (bound.refused) return { ok: false, error: bound.refused };
     if (b.offset !== undefined && !(Number.isInteger(b.offset) && b.offset >= 0)) return { ok: false, error: "offset must be a whole number from 0" };
     const offset = b.offset ?? 0;
-    const list = await chatProjectList(bound.agent);
+    let list = await chatProjectList(bound.agent);
+    // a project's chat lists what it can hand work to: its own project
+    if (bound.lead) {
+      const scope = await projectScope(b.sessionID);
+      if (scope.kind === "unreadable") return { ok: false, error: scope.error };
+      if (scope.kind === "project") list = list.filter((p) => p.id === scope.project);
+    }
     const next = offset + CHAT_PROJECTS_PAGE;
     return { ok: true, agent: bound.slug, ...(bound.lead ? { seats: false } : {}), projects: list.slice(offset, next), total: list.length, offset, nextOffset: next < list.length ? next : null };
   }
@@ -3459,6 +3689,9 @@ export function createAgentsEngine({
     if (!record || record.slug !== slug) return refuse(noProjectSentence);
     if (record.canonicalId === BOX_ID) return refuse(PROJECT_REMOVE_BOX);
     const name = projectNameOf(record);
+    const scope = await projectScope(b.sessionID);
+    if (scope.kind === "unreadable") return refuse(scope.error);
+    if (scope.kind === "project" && scope.project !== slug) return refuse(scopeRefusal(scope.name, name, "removed"));
     let jobs;
     try {
       jobs = (await delegate.loadRecordsStrict()) ?? [];
@@ -3565,6 +3798,9 @@ export function createAgentsEngine({
     const again = await ownChat(b.sessionID);
     if (again.error) return refuse(again.error);
     if (again.slug !== bound.slug) return refuse(OWN_CHAT_ONLY);
+    // a project's chat moved into the agent's home runs "in" it, and is still not the agent's own conversation: it started elsewhere
+    const scope = await projectScope(b.sessionID);
+    if (scope.kind !== "all") return refuse(scope.error ?? OWN_CHAT_ONLY);
     return chatLaunch(b, bound, refuse);
   }
 
@@ -4498,6 +4734,11 @@ export function createAgentsEngine({
     const classified = await classify(b.sessionID, lead);
     if (classified.kind === "unknown") return refuse(CHANGE_COULDNT_CHECK);
     if (classified.kind === "not-led") return refuse(withWhy(CHANGE_NOT_LEAD, classified.why));
+
+    // an agent is shared by every project: from a project's chat, only the user's own message changes one
+    const scope = await projectScope(b.sessionID);
+    if (scope.kind === "unreadable") return refuse(scope.error);
+    if (scope.kind === "project" && !(await typedByUser(verified, b.sessionID))) return refuse(changeNeedsUser(scope.name));
 
     // 3. plan mode (an unknown mode counts as planning)
     if (!verified.callerAgent || isPlanName(verified.callerAgent)) return refuse(CHANGE_PLAN_MODE);
@@ -9297,6 +9538,20 @@ export function createAgentsEngine({
    */
   async function trackerCaller(op, input) {
     const b = input && typeof input === "object" ? input : {};
+    const bound = await bindTrackerCaller(op, b);
+    if (bound.refused) return bound;
+    const scope = await trackerScope(bound.caller, b.sessionID);
+    // reading is free: a session whose project can't be told is refused only what would change something
+    if (scope.kind === "unreadable") return op === "read" ? bound : { refused: scope.error };
+    if (scope.kind === "all") return bound;
+    const names = new Map((await registryProjects()).map((p) => [p.slug, p.name]));
+    return { caller: { ...bound.caller, scope: { project: scope.project, names } } };
+  }
+  /** A task's project is the one recorded on it (its folder may be gone by now); any other session's is where it started. */
+  async function trackerScope(caller, sessionID) {
+    return caller.jobId ? recordedScope(caller.project) : projectScope(sessionID);
+  }
+  async function bindTrackerCaller(op, b) {
     const verified = await verifyInvocation(b, trackerVerify(`tracker_${op}`));
     if (verified.refused) return { refused: verified.refused };
     let jobs;
@@ -9352,12 +9607,7 @@ export function createAgentsEngine({
     // The user's words need BOTH facts: this turn answers a message a person typed (the prompt-origin record, not a scheduled prompt or a
     // peer's), AND the assistant that made the call is the lead's own (Manta's primary agent): another assistant in the same chat, an
     // @-mentioned agent or a script's session is a filer however the turn began.
-    let human = false;
-    try {
-      human = typeof isUserAuthored === "function" && verified.turnId ? (await isUserAuthored(verified.turnId, { sessionID: b.sessionID })) === true : false;
-    } catch (e) {
-      log.warn?.(`[agents] couldn't read the origin of a message: ${e?.message ?? e}`);
-    }
+    const human = await typedByUser(verified, b.sessionID);
     const leadPrincipal = LEAD_PRINCIPALS.has(verified.callerAgent);
     if (human && leadPrincipal) return { caller: { kind: "you", project, id: "user", sourceMessageId: verified.turnId, principal: verified.callerAgent } };
     // The lead's own assistant on a turn nobody typed (a task's result, a scheduled prompt) is the lead of this project's chat: it settles that
@@ -9987,6 +10237,10 @@ export function createAgentsEngine({
     routineProjectOf,
     routineFolderOf,
     routineChat,
+    jobScopeRefusal,
+    routineScopeRefusal,
+    delegateScopeRefusal,
+    forgeRulesScope,
     clearChat,
     chats,
     conversations,

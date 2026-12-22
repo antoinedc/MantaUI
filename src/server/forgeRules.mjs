@@ -198,6 +198,18 @@ function formatErrors(errors) {
 // ---------------------------------------------------------------------------
 
 /**
+ * `POST /api/forge-rules`, the `forge_rules_save` tool: `{ status, body }`. `scopeOf` is the agents engine's `forgeRulesScope` — a
+ * project's chat saves rules for its own project's repository only; refused calls write nothing.
+ */
+export async function saveRulesFromTool(body, { scopeOf, ...deps }) {
+  const scoped = await scopeOf({ sessionID: body?.sessionID, repo: body?.repo });
+  if (scoped.error) return { status: 403, body: { error: scoped.error } };
+  const res = await saveRules({ repo: scoped.repo, yaml: body?.yaml }, deps);
+  if (res.ok === true) return { status: 200, body: { ok: true, repo: res.repoKey, webhook: res.webhook } };
+  return { status: 400, body: res.errors ? { errors: res.errors } : { error: res.error ?? "invalid rules" } };
+}
+
+/**
  * Save a repo's rules. Pure of the network path: validates first (fail loud,
  * write nothing on a validation error), writes the file, then registers the
  * per-repo webhook and hot-reloads. Returns:

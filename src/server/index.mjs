@@ -246,6 +246,7 @@ import { registerRequestArtifacts } from "./requests/artifactsIntegration.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine, liveJobIds, retryableEnd } from "./tracker/engine.mjs";
 import { createTrackerRoute } from "./tracker/routes.mjs";
+import { routineToolRefusal } from "./projectScope.mjs";
 import { createSetupReader } from "./tracker/setup.mjs";
 import { withInternalMarker } from "./internalSessionMarker.mjs";
 import { createRequestsRoute } from "./requests/routes.mjs";
@@ -346,7 +347,7 @@ import { putRegistry as pluginsPutRegistry, getRegistry as pluginsGetRegistry } 
 import {
   getRules as forgeGetRules,
   listRules as forgeListRules,
-  saveRules as forgeSaveRules,
+  saveRulesFromTool as forgeSaveRulesFromTool,
   forgeIngest,
 } from "./forgeRules.mjs";
 import { createRulesEngine, eventLinkRef } from "./forge/rules.mjs";
@@ -730,6 +731,7 @@ const handoffEngine = createProductionHandoff({
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
+  inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   onConversationReplaced: async (pred, succ) => {
     await requestsEngine?.successor(pred, succ);
     await agentsEngine.conversationReplaced(pred, succ);
@@ -3053,6 +3055,7 @@ const pendingAsks = createPendingAsks({
 });
 const agentsEngine = createAgentsEngine({
   handoffClusters,
+  chatOrigin: (sessionID, directory) => knowledgeEngine.chatOrigin(sessionID, directory), // a chat's project is the one it started in
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
   trackerHasItem: ({ item, project }) => !!trackerEngine.workSeam.itemNamed(project, item), // a launch that names an item must name one of its project (the engine is built further down)
@@ -5111,6 +5114,7 @@ const handleRequest = async (req, res) => {
   // POST   /api/routines/:id/run  → {run, alreadyQueued}
   // Consumer is the model (class-2 errors: raw 400/500 bodies); the desktop UI uses the
   // `routines:*` rpc channels instead. Engine: src/server/routines.mjs.
+  // Every write carries the calling `sessionID`: a project's chat changes its own project's routines only (403 {error}).
   if (path === "/api/routines" || path.startsWith("/api/routines/")) {
     try {
       const idMatch = path.match(/^\/api\/routines\/([0-9a-f]{8})(\/run)?$/);
@@ -5119,8 +5123,15 @@ const handleRequest = async (req, res) => {
         respondJson(res, 200, await routinesEngine.report(body ?? {}));
         return;
       }
+      // true when the call was refused (and answered)
+      const outside = async (call) => {
+        const error = await routineToolRefusal({ routines: routinesEngine, refusalOf: agentsEngine.routineScopeRefusal, ...call });
+        if (error) respondJson(res, 403, { error });
+        return !!error;
+      };
       if (path === "/api/routines" && req.method === "POST") {
         const body = (await readJsonBody(req)) ?? {};
+        if (await outside({ sessionID: body.sessionID, directory: body.directory, done: "scheduled" })) return;
         const routine = await routinesEngine.create(body, { runtimeSessionID: typeof body.sessionID === "string" ? body.sessionID : undefined });
         respondJson(res, 200, { routine });
         return;
@@ -5130,14 +5141,18 @@ const handleRequest = async (req, res) => {
         return;
       }
       if (idMatch && !idMatch[2] && req.method === "PATCH") {
-        respondJson(res, 200, { routine: await routinesEngine.update(idMatch[1], (await readJsonBody(req)) ?? {}) });
+        const { sessionID, ...patch } = (await readJsonBody(req)) ?? {};
+        if (await outside({ sessionID, id: idMatch[1], directory: patch.directory, done: "changed" })) return;
+        respondJson(res, 200, { routine: await routinesEngine.update(idMatch[1], patch) });
         return;
       }
       if (idMatch && !idMatch[2] && req.method === "DELETE") {
+        if (await outside({ sessionID: (await readJsonBody(req))?.sessionID, id: idMatch[1], done: "removed" })) return;
         respondJson(res, 200, await routinesEngine.remove(idMatch[1]));
         return;
       }
       if (idMatch && idMatch[2] && req.method === "POST") {
+        if (await outside({ sessionID: (await readJsonBody(req))?.sessionID, id: idMatch[1], done: "started" })) return;
         respondJson(res, 200, await routinesEngine.runNow(idMatch[1], { trigger: "ai" }));
         return;
       }
@@ -5574,6 +5589,12 @@ const handleRequest = async (req, res) => {
             return;
           }
           const body = await readJsonBody(req);
+          // a project's chat sends to its own project's tasks only (steering one, or another round)
+          const outside = await agentsEngine.jobScopeRefusal(body?.sessionID, id);
+          if (outside) {
+            respondJson(res, 403, { error: outside });
+            return;
+          }
           // a job that is still running is steered, not given another round
           const steered = await delegateSteerResponse(delegateEngine, id, body, { listMessages: (sid, opts) => oc.listMessages(sid, opts) });
           if (steered) {
@@ -5751,19 +5772,8 @@ const handleRequest = async (req, res) => {
           return;
         }
         const body = await readJsonBody(req);
-        const res2 = await forgeSaveRules(
-          { repo: body?.repo, yaml: body?.yaml },
-          { enabled: () => cfg?.forgeRulesEnabled === true },
-        );
-        if (res2.ok !== true) {
-          if (res2.errors) {
-            respondJson(res, 400, { errors: res2.errors });
-          } else {
-            respondJson(res, 400, { error: res2.error ?? "invalid rules" });
-          }
-          return;
-        }
-        respondJson(res, 200, { ok: true, repo: res2.repoKey, webhook: res2.webhook });
+        const saved = await forgeSaveRulesFromTool(body, { scopeOf: agentsEngine.forgeRulesScope, enabled: () => cfg?.forgeRulesEnabled === true });
+        respondJson(res, saved.status, saved.body);
         return;
       }
       if (req.method === "GET") {

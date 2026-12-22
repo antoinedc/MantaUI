@@ -424,3 +424,16 @@ test("the repository-clone clean-up runs on its own poller, and a tick the back-
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(runs, seen, "stopped with the engine");
 });
+
+test("where a chat started is recorded and carried to its successor even with shared knowledge off", async () => {
+  const sessions = {};
+  const { engine, repo } = await rig({ stored: { enabled: false }, sessions });
+  await engine.start();
+  await engine.observeRaw(started("ses_a"));
+  sessions.ses_a = { directory: "/somewhere/else" }; // moved
+  const origin = await engine.chatOrigin("ses_a", "/somewhere/else");
+  assert.equal(origin.directory, repo);
+  await engine.inheritChatOrigin("ses_a", "ses_b", "/somewhere/else");
+  assert.deepEqual(await engine.chatOrigin("ses_b", "/somewhere/else"), origin);
+  await engine.stop();
+});
