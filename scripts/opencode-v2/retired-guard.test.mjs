@@ -1,6 +1,6 @@
 // A chat that was handed off must not run the turn a late background result wakes it for (lib/retiredGuard.ts): before the model request
 // that answers a result, the plugin asks the box, and throws when the chat is retired (on OpenCode 2.0.30 that fails the turn with no model
-// request: retired-guard.e2e.mjs). Unit tests on the module and through the plugin's own hook. No network, no opencode binary.
+// request: shell-relay.e2e.mjs). Unit tests on the module and through the plugin's own hook. No network, no opencode binary.
 
 import { after, afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";

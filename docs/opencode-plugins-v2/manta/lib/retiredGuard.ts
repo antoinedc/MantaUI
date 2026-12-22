@@ -4,7 +4,7 @@
 // it. When that chat has been handed off, the box relays the result to the chat that continues it
 // (src/server/handoff/engine.mjs); interrupting the old chat's turn from outside is a race. So before the model request
 // that ANSWERS a result, the plugin asks the box, and throws for a retired chat: OpenCode then ends the turn as failed,
-// with this message, without calling the model (checked on 2.0.30: scripts/opencode-v2/retired-guard.e2e.mjs).
+// with this message, without calling the model (checked on 2.0.30: scripts/opencode-v2/shell-relay.e2e.mjs).
 //
 // Only such a request is asked about (the newest message is the result's envelope), so every other request costs nothing.
 // The box answers `run`, `refuse`, or `wait` (the handoff is still starting: held until it commits or rolls back).
