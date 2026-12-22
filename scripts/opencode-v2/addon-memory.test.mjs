@@ -93,6 +93,39 @@ describe("a chat that goes on after its folder was unloaded", () => {
     assert.equal(await policy(await boot())("ses_job_unload", "primary"), "1h");
   });
 
+  test("keeps the GPT-6.2 rewrite paused after the endpoint refused it (#35)", async () => {
+    const instructions = "SYSTEM-PROMPT";
+    const body = JSON.stringify({ model: "gpt-6.2-sol", instructions, input: [{ role: "user", content: "hi" }] });
+    let resends = 0;
+    globalThis.fetch = async (input) => {
+      if (input instanceof Request && input.url.startsWith("https://chatgpt.com/")) {
+        resends++;
+        return answer({});
+      }
+      return answer({ seatId: null, live: true });
+    };
+    /** A folder boot of `manta-claude-max`, then one Codex request through it; `status` is what the endpoint answers. */
+    const send = async (status) => {
+      const { tree } = await loadClaudeMax();
+      trees.push(tree);
+      const ctx = { ...pluginCtx(), provider: { transform: async () => {} } };
+      await (await import(pathToFileURL(join(tree.dir, "index.mjs")).href)).default.setup(ctx);
+      const event = {
+        sessionID: "ses_pause_unload",
+        model: { id: "gpt-6.2-sol" },
+        request: new Request("https://chatgpt.com/backend-api/codex/responses", { method: "POST", body }),
+      };
+      await ctx.hooks["http.request"].fn(event);
+      const sentBody = await event.request.clone().json();
+      event.response = new Response("{}", { status });
+      await ctx.hooks["http.response"].fn(event);
+      return sentBody;
+    };
+    assert.equal((await send(400)).input[0].role, "developer", "the first copy rewrites");
+    assert.equal(resends, 1);
+    assert.equal((await send(200)).instructions, instructions, "the next copy still has the rewrite paused");
+  });
+
   test("the context-budget note already said is not said again", async () => {
     globalThis.fetch = async (url) =>
       String(url).includes("/api/optimizer/policy")

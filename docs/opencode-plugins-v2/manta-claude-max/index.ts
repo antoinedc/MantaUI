@@ -25,7 +25,7 @@ import { SYSTEM_IDENTITY } from "./lib/body.ts";
 import { cliVersion } from "./lib/config.ts";
 import { createCredentialReader, liveClaudeCredentialsFile, seatsRootDir } from "./lib/creds.ts";
 import { createCacheTtlPolicy, createSessionFactsLookup } from "./lib/cachePolicy.ts";
-import { createExchange, createParentLookup } from "./lib/exchange.ts";
+import { createExchange, createParentLookup, logsWithoutDebug, processDeveloperPause } from "./lib/exchange.ts";
 import { processFingerprinter } from "./lib/fingerprint.ts";
 import { dropForeignReasoning } from "./lib/foreignReasoning.ts";
 import { createSeatResolver, serverBase } from "./lib/seats.ts";
@@ -33,7 +33,7 @@ import { createSeatResolver, serverBase } from "./lib/seats.ts";
 // Module level, so it closes over nothing of a setup: the process-wide fingerprinter keeps it for the life of the process.
 // Never logs a token — the exchange only ever passes sha12 fingerprints.
 const log = (tag: string, fields: Record<string, unknown>) => {
-  if (process.env.MANTA_CLAUDE_MAX_DEBUG === "1" || tag.endsWith("_error")) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
+  if (process.env.MANTA_CLAUDE_MAX_DEBUG === "1" || logsWithoutDebug(tag)) console.log(`[manta-claude-max] ${tag} ${JSON.stringify(fields)}`);
 };
 
 const IDENTITY_HOOK_KINDS = ["context", "compaction", "generate", "title"] as const;
@@ -76,6 +76,7 @@ export default Plugin.define({
       // 1-hour cache for conversations, OpenCode's own 5 minutes for background work (lib/cachePolicy.ts)
       cacheTtlFor: createCacheTtlPolicy({ facts: createSessionFactsLookup((sessionID) => ctx.session.get({ sessionID })) }),
       send: (request) => fetch(request),
+      developerPause: processDeveloperPause(), // outlives this copy of the plugin: a folder boot must not restart a refused rewrite
       log,
       fingerprint: fingerprints.record,
       fingerprintResult: fingerprints.result,
