@@ -45,6 +45,7 @@ function rig({ file = null, clock: sharedClock = null, chat = { kind: "project",
       return { delivered: true };
     },
     limitFor: () => state.limit,
+    handoffOf: (sid) => state.handoff?.[sid] ?? null,
     isResumeArmed: () => state.armed,
     mantaConversation: async () => state.mantaId,
     notify: (n) => notified.push(n),
@@ -752,5 +753,86 @@ describe("review 3: memory", () => {
     await r.sup.sweep();
     assert.equal(r.sup.snapshot(LEAD), null, "history");
     assert.ok(r.sup.snapshot(other), "its wake at the reset is still armed");
+  });
+});
+
+describe("a chat with a handoff (retired, or in flight)", () => {
+  /** The relay interrupts the chat on purpose: an interrupted turn with results still "waiting". */
+  const interrupted = (r) => r.turn(LEAD, { error: ABORTED, steps: 1 });
+  const nothingSent = (r) => {
+    assert.equal(r.delivered.length, 0);
+    assert.equal(r.notified.length, 0);
+  };
+
+  test("a retired chat interrupted by the relay is neither woken nor escalated", async () => {
+    const r = rig();
+    r.state.handoff = { [LEAD]: "replaced" };
+    await interrupted(r);
+    await r.clock.advance(2 * HOUR);
+    await r.sup.sweep();
+    await r.clock.advance(HOUR);
+    nothingSent(r);
+  });
+
+  test("a chat whose handoff is in flight is left alone; the commit retires it for good", async () => {
+    const r = rig();
+    r.state.handoff = { [LEAD]: "in-flight" };
+    await interrupted(r);
+    await r.clock.advance(10 * MIN);
+    await r.sup.sweep();
+    await r.clock.advance(10 * MIN);
+    nothingSent(r);
+    r.state.handoff = { [LEAD]: "replaced" };
+    await r.sup.sweep();
+    await r.clock.advance(HOUR);
+    nothingSent(r);
+  });
+
+  test("a handoff that fails puts supervision back", async () => {
+    const r = rig();
+    r.state.handoff = { [LEAD]: "in-flight" };
+    await interrupted(r);
+    await r.clock.advance(10 * MIN);
+    nothingSent(r);
+    r.state.handoff = {};
+    await r.sup.sweep();
+    await r.clock.advance(MIN);
+    assert.equal(r.toLead().length, 1);
+  });
+
+  for (const h of ["in-flight", "replaced"]) {
+    test(`a handoff that starts after the wake was armed (${h}): re-checked before the wake`, async () => {
+      const r = rig();
+      await r.turn(LEAD, { error: UNAVAILABLE });
+      r.state.handoff = { [LEAD]: h };
+      await r.clock.advance(2 * HOUR);
+      nothingSent(r);
+    });
+
+    test(`a handoff that commits while the box reads what is waiting (${h}): re-checked before the escalation`, async () => {
+      const r = rig();
+      r.state.onPending = () => (r.state.handoff = { [LEAD]: h });
+      await r.turn(LEAD, { error: AUTH_401 });
+      await r.clock.advance(MIN);
+      nothingSent(r);
+    });
+  }
+
+  test("a stuck chat whose handoff is in flight is not aborted", async () => {
+    const r = rig();
+    r.state.handoff = { [LEAD]: "in-flight" };
+    r.state.running.add(LEAD);
+    r.sup.observeEvent({ type: "session.status", properties: { sessionID: LEAD, status: { type: "busy" } } });
+    await r.clock.advance(HOUR);
+    await r.sup.sweep();
+    assert.deepEqual(r.aborted, []);
+  });
+
+  test("another chat that really stopped is still woken", async () => {
+    const r = rig();
+    r.state.handoff = { ses_other: "replaced" };
+    await r.turn(LEAD, { error: UNAVAILABLE });
+    await r.clock.advance(MIN);
+    assert.equal(r.toLead().length, 1);
   });
 });

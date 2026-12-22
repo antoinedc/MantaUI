@@ -4200,6 +4200,8 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
       classifyLimit: classifyLimitSignal,
       limitOf: (adapterId, seatId, modelID) => providerLimits.limitOf(adapterId, seatId, modelID),
     }),
+    // a handed-off chat is never revived (the failed turn its plugin guard leaves behind is not an incident), and one whose handoff is in flight is left alone until it commits or fails
+    handoffOf: (sid) => (handoffEngine.successorOf(sid) ? "replaced" : handoffEngine.handoffInFlight(sid) ? "in-flight" : null),
     // a chat the user armed in the usage-stopped list is woken by the usage-resume engine at the reset
     isResumeArmed: (sid) => loadStoppedState().records.some((r) => r?.conversation === sid && r.armed === true),
     mantaConversation: async () => (await agentsEngine.leadConversation())?.sessionId ?? null,
@@ -4300,6 +4302,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
     pendingAsks.connected(); // before the reconcile: a pass that started while the stream was down can't vouch for the index
     void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
+    // Shell results posted while nothing was listening, to a chat since handed off, have no other way to the chat that continues it.
+    handoffEngine.relayMissedShellResults().catch((e) => console.warn("[handoff] missed shell results failed:", e?.message ?? e));
     void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.
