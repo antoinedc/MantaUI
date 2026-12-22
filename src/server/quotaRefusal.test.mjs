@@ -97,3 +97,32 @@ test("an unparseable body is ignored, the message still decides", () => {
   const r = quotaRefusalOf(goError({ responseBody: "<html>502</html>" }));
   assert.deepEqual(r, { resetInMs: 2 * DAY + 22 * HOUR, window: "weekly" });
 });
+
+// #109 guard: for Claude, Codex and Kimi the METER holds the plan until its reset, per seat
+// and per model; the refusal text holds the whole account only for Go (whose refusal states
+// its reset; Go has a meter too since #1942 and the two agree). Claude and Codex seats share
+// one providerID, so an account hold from their refusals would park seats that still have room.
+test("a Claude, Codex or Kimi refusal never gives an account hold", async () => {
+  const { STOP_STRINGS } = await import("./usageStopper.mjs");
+  // A provider added to the stop wordings must be placed on one side of this guard on purpose.
+  assert.deepEqual(Object.keys(STOP_STRINGS).sort(), ["claude", "codex", "kimi", "opencode-go"]);
+  const wordings = Object.entries(STOP_STRINGS)
+    .filter(([provider]) => provider !== "opencode-go")
+    .flatMap(([provider, t]) => t.positive.map((p) => [provider, p.match]));
+  assert.deepEqual([...new Set(wordings.map(([p]) => p))].sort(), ["claude", "codex", "kimi"]);
+  const headers = [
+    {},
+    { "retry-after": "7200" },
+    { "x-codex-primary-reset-after-seconds": "222591" },
+    { "anthropic-ratelimit-unified-reset": "1798000000" },
+  ];
+  for (const [provider, match] of wordings) {
+    const messages = [match, `${match}. Resets in 2 days`, `You've reached ${match}`];
+    for (const message of messages) {
+      for (const responseHeaders of headers) {
+        const error = { name: "ApiError", data: { message, statusCode: 429, responseHeaders, responseBody: JSON.stringify({ error: { type: "usage_limit_reached", message } }) } };
+        assert.equal(quotaRefusalOf(error), null, `${provider}: ${message} ${JSON.stringify(responseHeaders)}`);
+      }
+    }
+  }
+});

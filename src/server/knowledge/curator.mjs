@@ -271,6 +271,20 @@ export function createCurator(kc) {
     }
   };
 
+  const commitPage = (tx, d, { rel, content, current, batchId, touched }) =>
+    wrapCommit(async () => {
+      const c = await tx.commit({
+        path: rel,
+        content,
+        message: describeDecision(d, { created: current === null }),
+        body: `${d.reason}\n\nRefs: ${d.evidence.map((e) => e.ref).join(" ")}`,
+        trailers: { "Manta-Decision": d.id, "Manta-Batch": batchId },
+      });
+      if (!c.changed) return { status: "dropped", reason: "The page already says this." };
+      touched.set(rel, c.sha);
+      return { status: "applied", sha: c.sha, rel, created: current === null };
+    });
+
   async function applyPage(tx, d, vctx, batchId, touched) {
     const rel = d.target.path;
     const current = await tx.read(rel);
@@ -294,18 +308,7 @@ export function createCurator(kc) {
     const b = checkBudgets(rel, built.source);
     if (!b.ok) return { status: "skipped", reason: b.reason };
     if (built.source === current) return { status: "dropped", reason: "The page already says this." };
-    return wrapCommit(async () => {
-      const c = await tx.commit({
-        path: rel,
-        content: built.source,
-        message: describeDecision(d, { created: current === null }),
-        body: `${d.reason}\n\nRefs: ${d.evidence.map((e) => e.ref).join(" ")}`,
-        trailers: { "Manta-Decision": d.id, "Manta-Batch": batchId },
-      });
-      if (!c.changed) return { status: "dropped", reason: "The page already says this." };
-      touched.set(rel, c.sha);
-      return { status: "applied", sha: c.sha, rel, created: current === null };
-    });
+    return commitPage(tx, d, { rel, content: built.source, current, batchId, touched });
   }
 
   async function applyActionsPage(tx, d, current, rel, batchId, touched) {
@@ -316,18 +319,7 @@ export function createCurator(kc) {
     } else proposed = parseActionsPage(d.content).entries;
     const ins = insertEntries(current, proposed);
     if (ins.added === 0) return { status: "dropped", reason: "Nothing new for the actions page." };
-    return wrapCommit(async () => {
-      const c = await tx.commit({
-        path: rel,
-        content: ins.source,
-        message: describeDecision(d, { created: current === null }),
-        body: `${d.reason}\n\nRefs: ${d.evidence.map((e) => e.ref).join(" ")}`,
-        trailers: { "Manta-Decision": d.id, "Manta-Batch": batchId },
-      });
-      if (!c.changed) return { status: "dropped", reason: "The page already says this." };
-      touched.set(rel, c.sha);
-      return { status: "applied", sha: c.sha, rel, created: current === null };
-    });
+    return commitPage(tx, d, { rel, content: ins.source, current, batchId, touched });
   }
 
   const bulletPathFor = (d, slug, sharing) => (d.type.startsWith("rule.") ? rules.path(slug) : feedsShared(sharing) ? PREFERENCES_PATH : `projects/${slug}/how-the-user-works-here.md`);
@@ -529,9 +521,12 @@ export function createCurator(kc) {
 
   async function reaskStale(stale, vctx, { slug, taskClass, workType }) {
     const pages = [];
+    const contents = new Map();
+    for (const s of stale) contents.set(s.rel, await store.read(s.rel));
+    const lastCommits = await store.lastCommitsFor(stale.filter((s) => contents.get(s.rel) !== null).map((s) => s.rel));
     for (const s of stale) {
-      const content = await store.read(s.rel);
-      const base = content === null ? null : await store.lastCommitFor(s.rel);
+      const content = contents.get(s.rel);
+      const base = content === null ? null : (lastCommits.get(s.rel) ?? null);
       vctx.bases.set(s.rel, base);
       pages.push({ path: s.rel, baseCommit: base, content: content === null ? null : clip(content, PAGE_CHARS) });
     }
@@ -607,9 +602,12 @@ export function createCurator(kc) {
     const bases = new Map();
     const pages = [];
     let used = 0;
+    const contents = new Map();
+    for (const p of paths) contents.set(p, await store.read(p));
+    const lastCommits = await store.lastCommitsFor(paths.filter((p) => contents.get(p) !== null)); // one git call for every page
     for (const p of paths) {
-      const content = await store.read(p);
-      const base = content === null ? null : await store.lastCommitFor(p);
+      const content = contents.get(p);
+      const base = content === null ? null : (lastCommits.get(p) ?? null);
       bases.set(p, base);
       // the runner drops a context block that doesn't fit its token budget, so the pages are budgeted here
       let shown = null;

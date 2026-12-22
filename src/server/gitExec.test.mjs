@@ -29,6 +29,18 @@ test("a per-call timeout wins over the default", async () => {
   assert.equal(seen, 300_000);
 });
 
+test("a per-call env is added on top of the server's environment for that call only", async () => {
+  const seen = [];
+  const git = createGitRunner({ execFileImpl: (c, a, opts, cb) => { seen.push(opts.env); cb(null, "", ""); return { kill() {} }; } });
+  await git(["fetch"], { env: { GIT_ASKPASS: "/tmp/askpass.sh", PATH: "/override" } });
+  await git(["status"]);
+  assert.equal(seen[0].GIT_ASKPASS, "/tmp/askpass.sh");
+  assert.equal(seen[0].PATH, "/override");
+  assert.equal(seen[0].HOME, process.env.HOME); // the rest of the server's environment is kept
+  assert.equal("GIT_ASKPASS" in seen[1], false);
+  assert.equal(seen[1].PATH, process.env.PATH);
+});
+
 test("a failing git names git and carries its stderr, never 'tmux'", async () => {
   const git = createGitRunner({
     execFileImpl: (c, a, o, cb) => { const e = new Error("Command failed"); e.code = 128; cb(e, "", "fatal: not a git repository\n"); return { kill() {} }; },

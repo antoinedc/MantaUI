@@ -1,5 +1,5 @@
 // The window chrome (approved mockup D, v4: docs/superpowers/specs/work-modes/chrome/d-b-colours-a-layout.html on branch wm-chrome-blend): one gradient wash behind the whole window, a
-// sidebar and top bar that paint nothing, a sidebar scrollbar that shows only on hover or keyboard focus, a page that scrolls under a transparent top bar, the update row restyled, and the
+// sidebar and top bar that paint nothing, a sidebar scrollbar that shows only on hover or keyboard focus, a page that dissolves under a transparent top bar, the update row restyled, and the
 // bar as a drag region. jsdom loads no stylesheet, so these read the CSS source: they pin the declarations. What the browser does with them (computed scrollbar colour, the pixels behind the
 // bar, the drag regions) is `scripts/visual/wm-chrome-electron.cjs`, in the Electron the desktop ships.
 
@@ -7,15 +7,56 @@ import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { contrastRatio, parseThemeVars } from "../../shared/contrast.mjs";
-import { decl, find, must, parse } from "./cssRules";
 
 const read = (rel: string) => readFileSync(resolve(process.cwd(), "src/renderer", rel), "utf8");
 const chrome = read("work/wmChrome.css");
 const shell = read("work/wmShell.css");
 const tokens = read("tokens.css");
 
+type Rule = { media: string | null; selector: string; body: string };
+
+/** Every rule of a stylesheet (one level of @media / @supports nesting; @keyframes and @property are kept as one rule each, selector = their prelude). */
+function parse(source: string): Rule[] {
+  const css = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const out: Rule[] = [];
+  const walk = (text: string, media: string | null) => {
+    let i = 0;
+    while (i < text.length) {
+      const open = text.indexOf("{", i);
+      if (open < 0) break;
+      const prelude = text.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      while (j < text.length && depth > 0) {
+        if (text[j] === "{") depth += 1;
+        else if (text[j] === "}") depth -= 1;
+        j += 1;
+      }
+      const body = text.slice(open + 1, j - 1);
+      if (/^@(media|supports)/.test(prelude)) walk(body, prelude);
+      else out.push({ media, selector: prelude.replace(/\s+/g, " "), body });
+      i = j;
+    }
+  };
+  walk(css, null);
+  return out;
+}
+
+const decl = (rule: Rule | undefined, prop: string): string | undefined => {
+  if (!rule) return undefined;
+  const m = new RegExp(`(?:^|[;\\s])${prop.replace(/[-]/g, "\\-")}\\s*:\\s*([^;]+)`).exec(rule.body);
+  return m?.[1].trim();
+};
+
 const chromeRules = parse(chrome);
 const shellRules = parse(shell);
+const find = (rules: Rule[], selector: string, media: string | null = null) => rules.find((r) => r.selector === selector && r.media === media);
+const must = (rules: Rule[], selector: string, media: string | null = null): Rule => {
+  const r = find(rules, selector, media);
+  if (!r) throw new Error(`no ${media ? `${media} ` : ""}${selector} rule`);
+  return r;
+};
+
 describe("B's colours: one wash, and nothing else paints", () => {
   it("the window root carries option C's wash: a cyan glow over the middle of the page, a small violet glow at the far top right, and the side-to-page ramp (260 px to 1000 px) over the page colour", () => {
     const root = must(chromeRules, ":root .wm-window");
@@ -145,22 +186,39 @@ describe("the top bar: transparent, a drag region, clear of the traffic lights",
   });
 });
 
-describe("the page scrolls under the bar with no mask (the glass, wmGlass.css, is what softens it)", () => {
-  it("the scroller is the one thing that scrolls, and the screen clips", () => {
+describe("the page dissolves under the bar, only once it has scrolled", () => {
+  // the page's scroller and a conversation's transcript dissolve the same way
+  const scroll = () => must(chromeRules, ":root :is(.wm-scroll, .manta-transcript)");
+
+  it("the scroller sits below the bar and is the one thing that scrolls", () => {
     const page = must(chromeRules, ":root .wm-scroll");
     expect(decl(page, "overflow")).toBe("auto");
     expect(decl(page, "flex")).toBe("1 1 auto");
     expect(decl(must(shellRules, ".wm-screen"), "overflow")).toBe("clip");
+    expect(decl(scroll(), "scroll-padding-block-start")).toBe("64px");
   });
 
-  it("design D's dissolve is gone from the page's scroller and the transcript: no mask, no --wm-tf, no fade animation (a backdrop-filter beside a masked scroller blurs nothing)", () => {
-    expect(parse(chrome).filter((r) => /--wm-tf|wm-top-fade/.test(r.selector + r.body))).toEqual([]);
-    for (const sheet of ["work/wmChrome.css", "work/wmShell.css", "work/workConversation.css", "work/wmGlass.css"]) {
-      for (const r of parse(read(sheet))) {
-        if (!/(^|[\s,>])(\.wm-scroll|\.manta-transcript)(?![\w-])/.test(r.selector) || /::|:has/.test(r.selector)) continue;
-        expect(decl(r, "mask") ?? decl(r, "mask-image") ?? decl(r, "-webkit-mask"), `${sheet}: ${r.selector}`).toBeUndefined();
-      }
-    }
+  it("is fully transparent for 8 px past the bar and fully back at 64 px (116 px from the bar's top), scaled by --wm-tf", () => {
+    const m = decl(scroll(), "--wm-m") ?? "";
+    expect(m).toMatch(/transparent calc\(var\(--wm-tf\) \* \.1429\)/);
+    expect(m).toMatch(/rgb\(0 0 0 \/ \.12\) calc\(var\(--wm-tf\) \* \.4286\)/);
+    expect(m).toMatch(/rgb\(0 0 0 \/ \.5\) calc\(var\(--wm-tf\) \* \.7857\)/);
+    expect(m).toMatch(/#000 calc\(var\(--wm-tf\) \* 1\.1429\)/);
+    // 0.1429 × 56 = 8 px, 1.1429 × 56 = 64 px
+    expect(0.1429 * 56).toBeCloseTo(8, 0);
+    expect(1.1429 * 56).toBeCloseTo(64, 0);
+  });
+
+  it("--wm-tf is 0 at the top of a page (nothing under the fade) and grows 0 → 56 px over the first 56 px of scroll", () => {
+    expect(chrome).toMatch(/@property --wm-tf\s*\{[^}]*syntax:\s*"<length>";[^}]*inherits:\s*false;[^}]*initial-value:\s*0px/);
+    expect(chrome).toMatch(/@keyframes wm-top-fade\s*\{\s*to\s*\{\s*--wm-tf:\s*56px/);
+    expect(decl(scroll(), "animation-timeline")).toBe("scroll(self block)");
+    expect(decl(scroll(), "animation-range")).toBe("0 56px");
+    expect(decl(scroll(), "animation")).toBe("wm-top-fade linear both");
+  });
+
+  it("the mask leaves the page's own scrollbar out (12 px at the right)", () => {
+    expect(decl(scroll(), "mask")).toBe("linear-gradient(#000, #000) right / 12px 100% no-repeat, var(--wm-m) left / calc(100% - 12px) 100% no-repeat");
   });
 });
 
@@ -207,13 +265,14 @@ describe("the conversation: the lead's chat, an agent's and a project's", () => 
     expect(css("work/workConversation.css")).not.toMatch(/\.manta-session-header::(after|before)/);
   });
 
-  it("the transcript is the scroller under that header, like a page's: it carries the class the glass's scroll timeline is on", () => {
+  it("the transcript is the scroller under that header and dissolves under it, like a page: it carries the class the mask is on", () => {
+    expect(must(chromeRules, ":root :is(.wm-scroll, .manta-transcript)").selector).toContain(".manta-transcript");
     expect(css("Transcript.tsx")).toMatch(/<Virtuoso<[^>]*>\s+ref=\{virtuosoRef\}\s+className="manta-transcript /);
   });
 });
 
 describe("every page of the shell has its scroller", () => {
-  it("a component that draws a `.wm-screen` draws a `<WmScroll>` (the `.wm-scroll` with the page's glass beside it) under it (a page without one would scroll the whole screen, bar included)", () => {
+  it("a component that draws a `.wm-screen` draws a `.wm-scroll` under it (a page without one would scroll the whole screen, bar included)", () => {
     const dirs = ["work", "agents"].map((d) => resolve(process.cwd(), "src/renderer", d));
     const files = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".tsx") && !f.includes(".test.")).map((f) => resolve(d, f)));
     const pages = files.filter((f) => /className="wm-screen[ "]/.test(readFileSync(f, "utf8")));
@@ -221,7 +280,7 @@ describe("every page of the shell has its scroller", () => {
     for (const f of pages) {
       const src = readFileSync(f, "utf8");
       const screens = src.match(/className="wm-screen[ "]/g)!.length;
-      const scrolls = src.match(/<WmScroll>/g)?.length ?? 0;
+      const scrolls = src.match(/className="wm-scroll"/g)?.length ?? 0;
       expect(scrolls, f).toBe(screens);
     }
   });

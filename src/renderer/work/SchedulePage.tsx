@@ -12,7 +12,6 @@ import { ScheduleControls } from "./ScheduleControls";
 import { StatusLogo } from "./StatusLogo";
 import { useRoutineDetail } from "./useRoutineDetail";
 import { cadenceWords, nextRunRow, runRows, tellsYou } from "./schedulesView";
-import { WmScroll } from "./WmGlass";
 
 const CAN_PRODUCE: ReadonlyArray<[string, string]> = [
   ["A report", "Becomes a Report artifact of its project: shows in Ready for you and Artifacts, one ping."],
@@ -56,11 +55,11 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
     return (
       <div className="wm-screen wm-schedule" data-screen="wm-schedule">
         {top(null)}
-        <WmScroll>
+        <div className="wm-scroll">
           <div className="wm-page">
             <ReadState loading={error == null} error={error} subject="this routine" onRetry={() => void load()} />
           </div>
-        </WmScroll>
+        </div>
       </div>
     );
   }
@@ -73,7 +72,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
   return (
     <div className="wm-screen wm-schedule" data-screen="wm-schedule">
       {top(routine.name)}
-      <WmScroll>
+      <div className="wm-scroll">
         <div className="wm-page">
           <h1 className="wm-sched-h1">{routine.name}</h1>
           <p className="wm-lede wm-small">
@@ -129,7 +128,7 @@ export function SchedulePage({ routineId, onBack, onOpenRun, onOpenSettings, onC
             </div>
           </section>
         </div>
-      </WmScroll>
+      </div>
     </div>
   );
 }

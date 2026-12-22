@@ -141,6 +141,7 @@ import { backfillEventProjects } from "./work/schema.mjs";
 import { startUploadCleanupPoller } from "./uploads.mjs";
 import { createActiveAreas, startTempFolderGc } from "./tempFolderGc.mjs";
 import { startMigrationCopyGc } from "./migrationCopyGc.mjs";
+import { startWorktreeGc } from "./worktreeGc.mjs";
 import {
   uploadVoiceNote,
   retryTranscript,
@@ -182,7 +183,7 @@ import { createRoutinesEngine, startRoutinesPoller, compactRoutinesStore, defaul
 import { createUnauthorizedHandler } from "./codexLiveRefresh.mjs";
 import { createClaudeSeatHealth } from "./claudeSeatHealth.mjs";
 import { readCodexEntry } from "./codexRefresh.mjs";
-import { startUsagePoller, recheckAdapterAtLimit, providerIDForAdapter, adapterForProviderID, listSnapshots, listSeatSnapshots, getUsageHistory } from "./usage.mjs";
+import { ADAPTERS as USAGE_ADAPTERS, startUsagePoller, recheckAdapterAtLimit, providerIDForAdapter, adapterForProviderID, listSnapshots, listSeatSnapshots, getUsageHistory } from "./usage.mjs";
 import { createAccountsService, ACCOUNT_PROVIDERS } from "./accounts.mjs";
 import { createAccountsEvents } from "./accountsEvents.mjs";
 import { createAccountsManager } from "./accountsManager.mjs";
@@ -663,7 +664,8 @@ const { stop: stopMigrationCopyGc } = startMigrationCopyGc();
 // Connected SUBSCRIPTION providers = those the box holds a credential for.
 async function connectedSubscriptionIds() {
   const held = new Set(await oc.readAuthedProviderIds());
-  return new Set(SUBSCRIPTION_PROVIDERS.map((p) => p.id).filter((id) => held.has(id)));
+  // The ids are opencode PROVIDER ids (the models' providerID): the Kimi row stands for its region providers.
+  return new Set(SUBSCRIPTION_PROVIDERS.flatMap((p) => p.regions ?? [p.id]).filter((id) => held.has(id)));
 }
 const summaryModel = createSummaryModel({
   listModels: () => oc.listModels({}, { strict: true }),
@@ -1129,7 +1131,7 @@ const { stop: stopAccountsFlowSweep } = startPoller(() => accountsManager.tick()
 // by the usage-stop engine's `session.error` path, the retry watch and the
 // plugin's POST /api/accounts/limit, so they share the 30 s refresh debounce.
 // `usagePollerTick` is declared just below; it is only called lazily.
-const seatLimitSignal = createLimitSignalHandler({ refreshUsage: () => usagePollerTick(), assigner: seatAssigner });
+const seatLimitSignal = createLimitSignalHandler({ refreshUsage: () => usagePollerTick(), assigner: seatAssigner, meteredProviders: USAGE_ADAPTERS.map((a) => a.id) });
 const handleAccountsRoute = createAccountsRouteHandler({
   seatAssigner,
   readJson: (req) => readJsonBody(req),
@@ -1148,8 +1150,8 @@ const { stop: stopUsagePoller, tick: usagePollerTick } = startUsagePoller(bus, {
   onSeatSignedOut: (args) => claudeSeatHealth.onSignedOut(args),
   onSeatOk: (args) => claudeSeatHealth.onSeatOk(args),
   // A Go key the usage call rejects (401 / 403) reaches the Accounts row and Auto through the account health.
-  onReading: ({ adapterId, ...reading }) => {
-    const providerID = providerIDForAdapter(adapterId);
+  onReading: async ({ adapterId, ...reading }) => {
+    const providerID = await providerIDForAdapter(adapterId);
     return providerID ? providerHealth.noteUsageRead({ providerID, ...reading }) : undefined;
   },
 });
@@ -1892,6 +1894,23 @@ function resumeHandoffMaintenance() {
 
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateSweeper } = delegateEngine.startSweeper();
+
+// Worktree GC (tracker #69, src/server/worktreeGc.mjs): the kept (dirty) worktree of a background job that finished more than 14 days ago is
+// removed (its branch never), one bounded sweep two minutes after boot and then hourly; `git worktree prune` weekly. Never one a running task,
+// a busy session or a live process is in, one that is not a linked sibling worktree of its repository, or one with no job record. One
+// `[worktree-gc]` journal line per run; no setting.
+// eslint-disable-next-line no-unused-vars
+const { stop: stopWorktreeGc } = startWorktreeGc({
+  engine: delegateEngine,
+  loadJobs: loadDelegateJobsShared,
+  activeAreas: createActiveAreas({
+    loadJobs: loadDelegateJobsShared,
+    listActiveSessionIds: oc.listActiveSessionIds,
+    sessionDirectory: oc.cachedSessionDirectory,
+  }),
+  projectFolders: async () => (await tmux.listProjects()).map((p) => p.defaultCwd),
+  git: (args, opts) => gitRun(args, opts),
+});
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateActivityPoller } = delegateEngine.startActivityPoller();
 

@@ -130,3 +130,22 @@ test("#108: the box's hold (accounts:health `hold`) reaches the row; a rate limi
   assert.equal(out.rows.openai.text, "Rate limited · retry in 2d14h");
   assert.equal(out.rows.acme.text, "Rate limited · retry in 1d");
 });
+
+test("BET-72: the one Kimi row reads its usage and health under whichever region holds the key", () => {
+  const kimi = { id: "kimi-for-coding", connected: true, providerIDs: ["kimi-code-plan-global", "kimi-code-plan-cn"] };
+  for (const region of kimi.providerIDs) {
+    const out = buildAccountRowStates({
+      statuses: [kimi],
+      snapshots: [{ providerIDs: [region], windows: [{ label: "5h", pct: 30 }] }],
+      health: { providers: { [region]: { state: "out-of-credit" } } },
+      nowMs: 0,
+    });
+    assert.equal(out.rows["kimi-for-coding"].control, "retry", `health keyed under ${region} reaches the row`);
+  }
+  const reading = buildAccountRowStates({
+    statuses: [kimi],
+    snapshots: [{ providerIDs: ["kimi-code-plan-cn"], windows: [{ label: "5h", pct: 30 }] }],
+    nowMs: 0,
+  });
+  assert.match(reading.rows["kimi-for-coding"].text, /5h 30%/, "the cn snapshot is the row's usage");
+});

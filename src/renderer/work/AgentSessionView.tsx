@@ -24,7 +24,6 @@ import { aboutSession, briefAndSteps, sessionHead } from "./agentSession";
 import { windowRows } from "./sessionsView";
 import { useResolvedWorkspace, useSessionWords } from "./sessionsWorkspace";
 import { openWorkItem } from "./taskPanelStore";
-import { WmScroll } from "./WmGlass";
 
 /** The stream frames that mean the session's messages changed (not the text deltas: the view draws no text). */
 const CHANGED = new Set(["messageChanged", "toolRuns", "running", "turnComplete"]);
@@ -130,7 +129,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
         )}
         {stop.done && <span className="wm-top-note">Stopped</span>}
       </SessionBar>
-      <WmScroll>
+      <div className="wm-scroll">
         <div className="wm-conv">
           {fromRun == null && tasks.error != null && head == null ? (
             <ReadState loading={false} error={tasks.error} subject="this session" onRetry={() => void tasks.reload()} />
@@ -221,7 +220,7 @@ export function AgentSessionView({ slug, name, sessionKey, tasks, fromRun, onBac
             }}
           />
         )}
-      </WmScroll>
+      </div>
       <StopTaskDialog
         open={confirming}
         title={head?.title ?? ""}

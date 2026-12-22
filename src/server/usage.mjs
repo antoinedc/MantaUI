@@ -129,7 +129,7 @@ export const ADAPTERS = [
   ...loadAccountReaders(),
 ];
 
-// Map an opencode providerID ("anthropic" | "openai" | "kimi-for-coding") to
+// Map an opencode providerID ("anthropic" | "openai" | "kimi-code-plan-cn" | "kimi-code-plan-global" | "opencode-go") to
 // its usage adapter id ("claude" | "codex" | "kimi" | "opencode-go"). The two namespaces differ
 // on purpose (see the UsageSnapshot.providerIDs note); the usage-stopped
 // classifier keys on the ADAPTER id, so a session's providerID must be mapped
@@ -145,11 +145,17 @@ export function adapterForProviderID(providerID) {
 // going" continuation on the pinned model: the stopped record stores the model
 // by its usage ADAPTER id, but opencode's prompt injector keys the model
 // override by opencode providerID + modelID, and the two namespaces differ on
-// purpose (see adapterForProviderID). Each adapter covers exactly one opencode
-// providerID today. Returns null for an unlisted adapter (out of scope).
-export function providerIDForAdapter(adapterId) {
+// purpose (see adapterForProviderID). An adapter covering one providerID answers
+// it; one covering SEVERAL (Kimi: one per region) answers the providerID that
+// holds the user's key, read from the credential store — so it is ASYNC.
+// Returns null for an unlisted adapter (out of scope), or for a region-split
+// adapter whose provider is not connected.
+export async function providerIDForAdapter(adapterId, deps = {}) {
   if (typeof adapterId !== "string") return null;
-  return ADAPTERS.find((a) => a.id === adapterId && Array.isArray(a.providerIDs) && a.providerIDs.length > 0)?.providerIDs[0] ?? null;
+  const adapter = ADAPTERS.find((a) => a.id === adapterId && Array.isArray(a.providerIDs) && a.providerIDs.length > 0);
+  if (!adapter) return null;
+  if (typeof adapter.connectedProviderID === "function") return adapter.connectedProviderID(deps);
+  return adapter.providerIDs[0];
 }
 
 // Where `recheckAdapterAtLimit` finds a provider's seats: set by

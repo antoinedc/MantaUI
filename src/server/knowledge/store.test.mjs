@@ -180,3 +180,34 @@ test("N3: a path kept out of the store because of a secret is read as its COMMIT
   assert.equal(await store.read(rel), "cleaned edit\n");
   assert.equal(await store.read("projects/p-0123456789/none.md"), null);
 });
+
+test("lastCommitsFor answers the same shas as one lastCommitFor per page, in ONE git call", async () => {
+  const dir = await tmpDir("knowledge-store-");
+  const inner = execGitRunner(dir);
+  const calls = [];
+  const git = { run: (args, o) => { calls.push(args[0]); return inner.run(args, o); } };
+  const store = createKnowledgeStore({ dir, git });
+  await store.init();
+  const a = "projects/p-0123456789/gotchas.md";
+  const b = "projects/p-0123456789/access.md";
+  const spaced = "projects/p-0123456789/résumé notes.md"; // git quotes this name unless it is asked not to
+  const old = "projects/p-0123456789/old-name.md";
+  await store.commit({ path: a, content: "one\n", message: "a1" });
+  await store.commit({ path: b, content: "b\n", message: "b1" });
+  await store.commit({ path: spaced, content: "s\n", message: "s1" });
+  await store.commit({ path: old, content: "o\n", message: "o1" });
+  await store.commit({ path: a, content: "two\n", message: "a2" }); // a's last commit is newer than b's
+  await inner.run(["mv", old, "projects/p-0123456789/new-name.md"]);
+  await inner.run(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "rename"]);
+  const paths = [a, b, spaced, old, "projects/p-0123456789/new-name.md", "projects/p-0123456789/never-committed.md"];
+  const expected = new Map();
+  for (const p of paths) expected.set(p, await store.lastCommitFor(p));
+  assert.ok(expected.get(a) && expected.get(b) && expected.get(spaced) && expected.get(old) && expected.get(paths[4]));
+  assert.notEqual(expected.get(a), expected.get(b));
+  assert.equal(expected.get(paths[5]), null);
+  calls.length = 0;
+  const got = await store.lastCommitsFor(paths);
+  assert.deepEqual([...got], [...expected], "same answers, same order as the paths asked for");
+  assert.deepEqual(calls, ["log"], "one git call for all the paths");
+  assert.deepEqual([...(await store.lastCommitsFor([]))], []);
+});

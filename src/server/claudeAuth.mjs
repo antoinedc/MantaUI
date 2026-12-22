@@ -119,7 +119,7 @@ export function classifyRefreshOutcome({ credsBefore, credsAfter, now }) {
  * `session.error` event) reports an expired/unavailable Claude credential.
  *
  * INTENTIONALLY CLAUDE-ONLY — DO NOT GENERALIZE. Codex (`openai`) and Kimi
- * (`kimi-for-coding`) tokens are minted and refreshed by opencode itself, so
+ * (`kimi-code-plan-cn` / `kimi-code-plan-global`) credentials are held and refreshed by opencode itself, so
  * their failures surface through opencode's own error path (BET-316). Only
  * Claude's tokens come from an external CLI (`claude`) and need the
  * server-side auto-refresh this predicate gates. "Helpfully" extending this

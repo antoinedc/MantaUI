@@ -251,7 +251,7 @@ export function LoadEarlierHeader({
 // component stays inset-free so TaskCard can render it inside an already-
 // inset column.
 const LoadEarlier = ({ context }: { context: TranscriptContext }) => (
-  <div style={{ ...TRANSCRIPT_INSET, paddingTop: "calc(var(--wm-h, 0px) + var(--sp-6))" }}>
+  <div style={{ ...TRANSCRIPT_INSET, paddingTop: "var(--sp-6)" }}>
     {context.earlierPart && <ErrorBoundary><div className="pb-3">{context.earlierPart}</div></ErrorBoundary>}
     <LoadEarlierHeader
       showLoadEarlier={context.showLoadEarlier}
@@ -429,7 +429,7 @@ export function TranscriptTail({ context }: { context: TranscriptContext }) {
         // tail have content" branch that would have to fight CardMount's
         // 220ms exit animation.
         paddingTop: "var(--block-gap)",
-        paddingBottom: "calc(var(--wm-dock-h, 0px) + var(--sp-6))",
+        paddingBottom: "var(--sp-6)",
       }}
     >
       {(context.pendingVoiceNote != null) && (
@@ -1009,7 +1009,8 @@ function TranscriptBody({
             <div
               className="flex-1 overflow-y-auto overflow-x-hidden flex flex-col"
               style={{
-                padding: "calc(var(--wm-h, 0px) + var(--sp-6)) 0 calc(var(--wm-dock-h, 0px) + var(--sp-6))",
+                padding: "var(--sp-6) 0",
+                marginBottom: "var(--sp-2)",
                 paddingInline: "var(--transcript-inset)",
               }}
             >
@@ -1046,8 +1047,9 @@ function TranscriptBody({
               // NO padding here — Virtuoso's absolute viewport ignores it and
               // the right inset is cancelled (see TRANSCRIPT_INSET). The inset
               // and the vertical breathing room live on List/Header/Footer.
-              // The scroller fills the whole conversation and runs under the header and the composer (wmGlass.css): the room they take is the Header's top padding and the Footer's
-              // bottom padding (--wm-h, --wm-dock-h), so the first and the last message are clear of them at the ends.
+              // `marginBottom` is safe (it is outside the scroller box) and is
+              // the gap between the transcript and the composer.
+              style={{ marginBottom: "var(--sp-2)" }}
               data={rows}
               context={virtuosoContext}
               computeItemKey={(_, m) => m.info.id}

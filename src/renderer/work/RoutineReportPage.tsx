@@ -33,7 +33,6 @@ import { openNeedAction } from "./openNeed";
 import { ITEM_WORD, itemCounts, memoryLine, noReportLine, replacesRefs, reportState, runLine, runWhen, sortedItems, type ReportState } from "./routineReportView";
 import { hasProject, projectSlugOf } from "./routineProject";
 import { cadenceWords, lastRunKind, logoOf, runLabel, tellsYou } from "./schedulesView";
-import { WmScroll } from "./WmGlass";
 
 type Loaded = RoutineRunGet;
 
@@ -141,11 +140,11 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
             </button>
           </nav>,
         )}
-        <WmScroll>
+        <div className="wm-scroll">
           <div className="wm-rr-col">
             <ReadState loading={error == null} error={error} subject="this run’s report" onRetry={() => void load()} />
           </div>
-        </WmScroll>
+        </div>
       </div>
     );
   }
@@ -395,7 +394,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
           </div>
         </>,
       )}
-      <WmScroll>
+      <div className="wm-scroll">
         <div className="wm-rr-head">
           <div>
             <div className="wm-rr-name">{routine.name}</div>
@@ -420,7 +419,7 @@ export function RoutineReportPage({ runId, backLabel, onBackTo, onOpenSchedules,
           </article>
         </div>
         {run.report && <RoutineComposerDock run={run} routine={routine} onSent={() => void load().then(() => alive.current && changed.current())} />}
-      </WmScroll>
+      </div>
     </div>
   );
 }
