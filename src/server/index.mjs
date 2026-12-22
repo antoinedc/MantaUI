@@ -1799,7 +1799,7 @@ const sessionStatus = createSessionStatus({
   getSessionParent: (id) => oc.getSessionParent(id),
   readSession: (sid) => oc.readSession(sid),
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
-  isHandoffSuccessor: (sid) => handoffEngine.isSuccessor(sid),
+  handoffSuccessors: () => handoffEngine.successorsStarting(),
   pendingAskSessionIds: () => streamInterp.knownSessionIds().filter((sid) => {
     const state = streamInterp.getState(sid);
     return state?.questions?.length > 0 || state?.permissions?.length > 0;

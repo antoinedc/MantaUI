@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { computeJobNesting, annotateJobs, sessionsWithActiveWork, deriveWindowStatus, runningChildCounts, descendantSummary, createSessionStatus, sessionRole } from "./sessionStatus.mjs";
+import { createWorld } from "./handoff/testWorld.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 import { runDbTask, _setOffloadMode, _shutdownOffload, _stats } from "./dbOffload.mjs";
 
@@ -695,7 +696,7 @@ function treeHarness({ projects, sessions = {}, timelines = {}, jobRecords = [],
       calls.timeline.push(parent);
       return h.timelines[parent] ?? [];
     },
-    isHandoffSuccessor: isSuccessor,
+    handoffSuccessors: isSuccessor && (() => ({ has: isSuccessor })),
     linkOf: (sid) => state.links[sid],
     linkEndpoints: () => Object.entries(state.links).flatMap(([c, l]) => [c, l.parent].filter(Boolean)),
     pendingAskSessionIds: () => state.asks,
@@ -1228,7 +1229,7 @@ test("tree: production wiring supplies session reads, exclusions, pending asks a
   for (const text of [
     "readSession: (sid) => oc.readSession(sid)",
     "listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts)",
-    "isHandoffSuccessor: (sid) => handoffEngine.isSuccessor(sid)",
+    "handoffSuccessors: () => handoffEngine.successorsStarting()",
     "isInternalSession: (sid) => isInternalSession(sid)",
     "pendingAskSessionIds: () => streamInterp.knownSessionIds()",
     "state?.questions?.length > 0 || state?.permissions?.length > 0",
@@ -2199,4 +2200,29 @@ test("conversation: the workspace's folder is the directory the workspace starte
   });
   await old.boot();
   assert.equal(conversations(old.annotate()).p.sessionId, "nchat");
+});
+
+test("tree: one pass asks the handoff engine for its successors once, however many sessions it gates", async () => {
+  const engine = createWorld().build();
+  const records = engine._state.records;
+  let reads = 0;
+  Object.defineProperty(engine._state, "records", { get: () => (reads++, records) });
+  const ids = Array.from({ length: 100 }, (_, i) => `s${i}`);
+  const h = treeHarness({ projects: [pj("p", [])], active: ids, sessions: Object.fromEntries(ids.map((id) => [id, { directory: "/work/p" }])),
+    deps: { isHandoffSuccessor: (sid) => engine.isSuccessor(sid), handoffSuccessors: () => engine.successorsStarting() } });
+  await h.boot();
+  for (let i = 0; i < 5; i++) await h.settle(); // the gates are read a bounded number at a time
+  reads = 0;
+  assert.equal(h.tree().length, 100);
+  assert.equal(reads, 1);
+});
+
+test("tree: successors that can't be read exclude every windowless row, and no window's", async () => {
+  let broken = false;
+  const h = treeHarness({ projects: [pj("p", [w(1, "D")])], active: ["C"], sessions: { D: {}, C: { directory: "/work/p" } },
+    deps: { handoffSuccessors: () => { if (broken) throw new Error("unreadable"); return new Set(); } } });
+  await h.boot();
+  assert.equal(show(h.tree()), "w1 v:C");
+  broken = true;
+  assert.equal(show(h.tree()), "w1");
 });
