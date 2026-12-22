@@ -8,7 +8,7 @@ import { act } from "react";
 import { installMockApi, mount, resetStore, type Harness } from "../testHarness";
 import { resetExpandedPanels } from "./expandPanel";
 import { installDialogShim } from "./dialogShim";
-import { CAP, FRAME_MS, InlineHtml, STORM_COMMITS, bodyHeight, type InlineVariant } from "./InlineHtml";
+import { CAP, CARD_MAX_WIDTH, CARD_MIN_WIDTH, FRAME_MS, InlineHtml, STORM_COMMITS, bodyHeight, type InlineVariant } from "./InlineHtml";
 import { InlineHtmlPanel } from "./InlineHtmlPanel";
 import { closeInlineHtml, resetInlineHtml, useOpenInline } from "./inlineHtmlStore";
 
@@ -67,6 +67,34 @@ describe("InlineHtml", () => {
     expect(frame().getAttribute("src")).toBe(SRC);
     expect(frame().getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame().hasAttribute("srcdoc")).toBe(false);
+  });
+
+  // jsdom has no layout: "never wider than the column" is the CSS (a block card with a max-width), shown in the real app by scripts/visual/wm-inline-electron.cjs
+  const section = () => document.querySelector<HTMLElement>("section.wm-inl")!;
+  it.each([
+    ["no width: the stylesheet's 520 px", null, ""],
+    ["400", 400, "400px"],
+    ["1000", 1000, "1000px"],
+    ["an absurdly large one is held to the ceiling", 1e9, `${CARD_MAX_WIDTH}px`],
+    ["an absurdly small one is held to the floor", 1, `${CARD_MIN_WIDTH}px`],
+    ["zero is no width", 0, ""],
+  ])("chat card, declared width %s", async (_name, width, maxWidth) => {
+    await mountCard({ start: { width, height: 240, aspectRatio: null } });
+    expect(section().style.maxWidth).toBe(maxWidth);
+    // a preferred width, never a fixed one: a narrower column narrows the card
+    expect(section().style.width).toBe("");
+    expect(section().style.minWidth).toBe("");
+  });
+
+  it("the starting box before the first height is as wide as the card, not held to 520 px", async () => {
+    await mountCard({ start: { width: 1000, height: 240, aspectRatio: null } });
+    expect(body().style.maxWidth).toBe("none");
+  });
+
+  it("a report card ignores a width: it is as wide as its report", async () => {
+    await mountCard({ variant: "report", start: { width: 1000, height: 240, aspectRatio: null } });
+    expect(section().style.maxWidth).toBe("");
+    expect(body().style.maxWidth).toBe("var(--inline-max-w)");
   });
 
   it("keeps the agent's starting size until the frame says its height, then is the content's height", async () => {

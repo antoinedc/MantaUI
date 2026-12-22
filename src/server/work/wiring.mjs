@@ -9,7 +9,7 @@ import { createRunLookup } from "./runLookup.mjs";
 import { createArtifactRecorder, turnFromMessage } from "./artifactRecorder.mjs";
 import { backfillArtifacts } from "./artifactBackfill.mjs";
 import { createDeliver } from "./deliver.mjs";
-import { createPullArtifacts } from "./pullArtifacts.mjs";
+import { createPullArtifacts, SOURCE as PULL_REQUEST_SOURCE } from "./pullArtifacts.mjs";
 import { createRoutineReports } from "./routineReports.mjs";
 import { createPageStore, pageRoute } from "./pageStore.mjs";
 
@@ -50,17 +50,17 @@ export const artifactBodyPath = (id) => statePath("artifacts", `${id}.md`);
  *   publish: (evt: object) => void, listFiles: () => Promise<object[]>, loadPages: () => object[], pageUrl: (subdomain: string) => string|null,
  *   projectName?: (slug: string) => string, timeoutMs?: number, baseUrl?: () => string,
  *   listMessages?: (sessionID: string, o?: object) => Promise<any[]>, pushFile?: Function,
- *   findOpenPull?: Function, findPull?: Function, endedRuns?: Function }} deps
+ *   findOpenPull?: Function, endedRuns?: Function }} deps
  *   `contextOf(id)` is the context text the artifact's panel shows (W5b). `baseUrl()` is the box's published address: a page's frame loads `<base>/artifact-pages/<id>` (empty: no address, the page can't be shown).
  *   `onArtifactChange(project)` is told when an artifact of a project changes (the work-modes reads' version); `onArtifactRecorded({ row, requestId, sessionId, forUser, seen })` when one was newly recorded (the pings).
  *   `onArtifactSeen({ id, source, project, payload })` is told once, when an artifact first becomes seen (a routine report's run is read then).
  *   `researchOf({ sessionID })` is the research-library entry the session's task saved (or null) and `researchEntry({ project, id })` the library's exact read of one entry and `researchUsers({ id, exceptSlug })` the agents that use it: a report from that task is marked as research and shows the entry in its panel (work/researchLink.mjs).
  *   `isRoutineRun(sessionID)` says whether a session is a routine run's own (a page it delivers belongs to the run's report, not to Ready).
- *   `listMessages` (the calling conversation's transcript) and `pushFile` (the outbox copy) are what the `deliver` tool needs; `findOpenPull` / `findPull` (the forge
- *   questions: the open PR of a branch; a PR in any state) and `endedRuns` (the recent ended runs) are what the PR artifacts need (`pulls` is null without them).
+ *   `listMessages` (the calling conversation's transcript) and `pushFile` (the outbox copy) are what the `deliver` tool needs; `findOpenPull` (the open PR of a branch)
+ *   and `endedRuns` (the recent ended runs) are what the PR artifacts need (`pulls` is null without them).
  */
 export function createArtifactWork({ store, getMessage, isUserAuthored, readSession, ready, identify, publish, listFiles, loadPages, pageUrl, projectName, timeoutMs = OPENCODE_READ_TIMEOUT_MS, baseUrl = () => "", pageStore = createPageStore(),
-  listMessages = async () => { throw new Error("no transcript reader"); }, pushFile = pushArtifact, findOpenPull = null, findPull = null, endedRuns = null, onArtifactChange = () => {}, onArtifactRecorded = () => {}, contextOf = null, onArtifactSeen = () => {}, isRoutineRun = async () => false, researchOf = async () => null, researchEntry = null, researchUsers = null }) {
+  listMessages = async () => { throw new Error("no transcript reader"); }, pushFile = pushArtifact, findOpenPull = null, endedRuns = null, onArtifactChange = () => {}, onArtifactRecorded = () => {}, contextOf = null, onArtifactSeen = () => {}, isRoutineRun = async () => false, researchOf = async () => null, researchEntry = null, researchUsers = null }) {
   const place = createSessionPlacer({ readSession, ready, identify });
   const projectOfSession = (sessionID) => withTimeout((signal) => place(sessionID, { signal }), timeoutMs, "placing a session");
   const handle = store.trackerHandle();
@@ -68,6 +68,11 @@ export function createArtifactWork({ store, getMessage, isUserAuthored, readSess
     handle, publish, projectName, bodyPath: artifactBodyPath, removeBody: (id) => rm(artifactBodyPath(id), { force: true }), onChange: onArtifactChange, onRecorded: onArtifactRecorded, contextOf, onSeen: onArtifactSeen,
     pageUrl: (pageId) => { const base = baseUrl(); return base ? `${base}${pageRoute(pageId)}` : null; }, hasPage: (pageId) => pageStore.has(pageId), removePage: (pageId) => pageStore.remove(pageId), researchEntry, researchUsers,
   });
+  // Boot migration: mark legacy automatic PRs seen in batches. The Ready index drops each
+  // row as it is marked, so a later boot has no rows to rewrite. Deliberate deliveries are untouched.
+  for (let ids; (ids = book.readyIdsOfSource(PULL_REQUEST_SOURCE)).length;) {
+    for (const id of ids) book.seen(id);
+  }
   const runs = createRunLookup({ handle });
   const recorder = createArtifactRecorder({
     book, runs, projectOfSession,
@@ -85,7 +90,7 @@ export function createArtifactWork({ store, getMessage, isUserAuthored, readSess
   const deliver = createDeliver({ book, recorder, listMessages: (sid, opts) => listMessages(sid, opts), sessionFolder, pushFile, writeBody, removeBody, writePage: (pageId, html) => pageStore.write(pageId, html), removePage: (pageId) => pageStore.remove(pageId), isRoutineRun, researchOf });
   // a routine run's filed report, as a `report` artifact of its project (work modes S2)
   const routineReports = createRoutineReports({ book, runs, writeBody, removeBody });
-  const pulls = findOpenPull && findPull && endedRuns ? createPullArtifacts({ book, runs, findOpenPull, findPull, endedRuns }) : null;
+  const pulls = findOpenPull && endedRuns ? createPullArtifacts({ book, runs, findOpenPull, endedRuns }) : null;
   let backfilled = false; // once it has finished (or was done on an earlier boot) the poller costs nothing
   return {
     book, runs, recorder, deliver, pulls, routineReports, projectOfSession, pageStore,

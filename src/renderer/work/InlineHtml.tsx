@@ -37,6 +37,10 @@ export const STORM_GAP_MS = 250;
 
 export type InlineVariant = keyof typeof CAP;
 
+/** The bounds of the width a chat snippet asks for. The chat column narrows a card further; with no width it is the stylesheet's 520 px. */
+export const CARD_MIN_WIDTH = 320;
+export const CARD_MAX_WIDTH = 1600;
+
 /** The height the card's body is drawn at: the content's, held to the cap until Show all. Pure. */
 export function bodyHeight(content: number, variant: InlineVariant, showAll: boolean): number {
   return showAll ? content : Math.min(content, CAP[variant]);
@@ -122,10 +126,14 @@ export function InlineHtml({ src, title, meta, variant, start, without, silentMs
   const shown = height === null ? null : bodyHeight(height, variant, showAll);
   const dims = start ?? { width: null, height: null, aspectRatio: null };
   // before the page has said: the agent's starting box; after: the content's own height (clipped to the cap while folded)
-  const bodyStyle = shown === null ? boxStyle(dims) : { height: shown };
+  // a chat card prefers the declared width (a max-width: a narrower column narrows it); a report's card is as wide as its report
+  const asked = variant === "chat" && dims.width ? Math.min(CARD_MAX_WIDTH, Math.max(CARD_MIN_WIDTH, dims.width)) : null;
+  // the reserved boxes are held to the reading width on their own: inside a card that asked for another, the card bounds them
+  const widen = asked === null ? undefined : { maxWidth: "none" };
+  const bodyStyle = shown === null ? { ...boxStyle(dims), ...widen } : { height: shown };
 
   return (
-    <section className="wm-inl" data-variant={variant} data-state={failed ? "failed" : height === null ? "loading" : "ready"} data-folded={folded ? "" : undefined} aria-label={title}>
+    <section className="wm-inl" data-variant={variant} data-state={failed ? "failed" : height === null ? "loading" : "ready"} data-folded={folded ? "" : undefined} style={asked === null ? undefined : { maxWidth: asked }} aria-label={title}>
       <div className="wm-inl-h">
         <AppWindow size={16} aria-hidden="true" className="wm-inl-ico" />
         <b className="wm-inl-title">{title}</b>
@@ -136,7 +144,7 @@ export function InlineHtml({ src, title, meta, variant, start, without, silentMs
         </button>
       </div>
       {failed ? (
-        <div className="wm-inl-fail" role="alert" style={boxStyle({ width: null, height: 160, aspectRatio: null })}>
+        <div className="wm-inl-fail" role="alert" style={{ ...boxStyle({ width: null, height: 160, aspectRatio: null }), ...widen }}>
           This didn’t load. The {without} is complete without it.
         </div>
       ) : (

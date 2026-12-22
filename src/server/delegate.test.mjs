@@ -364,7 +364,7 @@ test("cleanupTerminalJob removes worktree then window on a clean worktree", asyn
   const res = await cleanupTerminalJob(terminalJob(), c);
   assert.equal(res.cleanedUp, true);
   assert.equal(c.removeCalls.length, 1);
-  assert.deepEqual(c.removeCalls[0], { path: "/tmp/wt", force: false });
+  assert.deepEqual(c.removeCalls[0], { path: "/tmp/wt", force: false, keepUnreferenced: true });
   assert.equal(c.killWindowCalls.length, 1);
   assert.deepEqual(c.killWindowCalls[0], { sessionName: "proj", windowIndex: 3 });
 });
