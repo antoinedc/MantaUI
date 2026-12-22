@@ -131,6 +131,7 @@ const DENIED_TOOLS = [
   // a trial publishes nothing and doesn't touch the box's repository copies (agent-isolation spec, US-7)
   "git_publish",
   "git_fetch",
+  "git_merge",
 ];
 // the kinds a trial may never reach, whatever the user's settings say
 const NEVER_KINDS = ["deploy", "publish", "send_external", "delete_data", "spend"];

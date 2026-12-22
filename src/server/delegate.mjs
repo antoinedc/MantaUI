@@ -40,10 +40,11 @@ import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
 import { decisionLines, decisionFromForm, waitingLine, TASK_GONE, TASK_PAUSED } from "./taskDecision.mjs";
-import { readJsonSync, writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
+import { writeJsonAtomic, createMutex, removeStaleTempFiles, createStoreBackup } from "./jsonStore.mjs";
 import { createFileSnapshotCache, defaultFreeze } from "./fileSnapshot.mjs";
 import {
   readProgressRecord as defaultReadProgress,
+  listProgress as defaultReadAllProgress,
   clearProgress as defaultClearProgress,
 } from "./progress.mjs";
 import { startPoller } from "./startPoller.mjs";
@@ -335,10 +336,12 @@ function warnLiveOnce(file, e) {
   console.warn(`[delegate] couldn't read ${file} (${why}): the progress of running jobs is taken from the main store as of its last full save`);
 }
 
+/**
+ * The jobs as a list of the caller's own over the shared, frozen records (the files are re-parsed only when they changed): replace,
+ * add or remove records and save. Never edit a record in place, nor anything nested in it (production freezes the records only).
+ */
 export async function loadJobs(path = STORE_PATH) {
-  const parsed = readJsonSync(path, {});
-  const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
-  return overlayLive(jobs, jobs.length > 0 ? readLiveSync(path) : null, parsed?.gen, { inPlace: true });
+  return [...mergedSnapshot(path, false)];
 }
 
 /**
@@ -358,8 +361,8 @@ export async function loadJobsStrict(path = STORE_PATH) {
   return overlayLive(parsed.jobs, readLiveSync(path), parsed.gen, { inPlace: true });
 }
 
-// The shared, frozen, parsed job list for READ-ONLY callers (see fileSnapshot.mjs): re-read only when the file changed.
-// A caller that mutates the records and saves them must use `loadJobs` (its own fresh parse), never this.
+// The shared, frozen, parsed job list (see fileSnapshot.mjs): re-read only when the file changed. `loadJobsShared` hands out the
+// list itself, for READ-ONLY callers; a caller that changes the list and saves it uses `loadJobs` (its own list, the same records).
 const mainGens = new WeakMap(); // a snapshot list -> the `gen` of the main file it was parsed from
 const jobsSnapshot = createFileSnapshotCache({
   select: (parsed) => {
@@ -1049,7 +1052,7 @@ const trackerAllows = (job, { specialist = false, architect = false } = {}) =>
 
 const wireResult = (res) => (res && typeof res === "object" && res.job && typeof res.job === "object" ? { ...res, job: toWireRecord(res.job) } : res);
 
-export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobsShared, readProgress = defaultReadProgress, jobViews = null } = {}) {
+export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobsShared, readAllProgress = defaultReadAllProgress, jobViews = null } = {}) {
   const jobs = await load();
   // `sessionIDs` (auto-handoff §6.3): the whole replacement chain of the asked-for session.
   const wanted = Array.isArray(sessionIDs) ? new Set(sessionIDs) : null;
@@ -1064,14 +1067,18 @@ export async function listJobs({ sessionID, sessionIDs } = {}, { load = loadJobs
   // event. Null when the job has no child session yet or never reported.
   // a queued task's place in line is its place among ALL queued work on the box (oldest first), not among this session's
   const line = queuedInOrder(jobs);
-  return Promise.all(
-    scoped.map(async (j) => ({
-      ...toWireRecord(j),
-      progress: j.childSessionID && !isQueued(j) ? await readProgress(j.childSessionID) : null,
+  // (read once per list: every task's record is in the one file)
+  const reports = await readAllProgress();
+  return scoped.map((j) => {
+    // `permission` and `launch` are big and no reader of a list uses them: only the single-task answers carry them
+    const { permission: _permission, launch: _launch, ...row } = toWireRecord(j);
+    return {
+      ...row,
+      progress: j.childSessionID && !isQueued(j) ? (reports[j.childSessionID] ?? null) : null,
       ...(isQueued(j) ? queueFieldsOf(j, line) : {}),
       ...(jobViews ? { view: jobViews.viewFor(j) } : {}),
-    })),
-  );
+    };
+  });
 }
 
 /** What lists say about a queued record: its place in line and the plain words for it (`waiting`). */

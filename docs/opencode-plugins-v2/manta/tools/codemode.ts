@@ -66,7 +66,7 @@ export const CODE_MODE_TOOLS: readonly string[] = [
  *   renderer   todo_write (the pinned checklist), send_file, serve_page, media_begin/save/show (inline media), routine_create / routine_update /
  *              routine_report (the routine cards), delegate* (the job cards), handoff, agent_handoff, agent_start_task, notify
  *   box        every tool whose route verifies the live call by tool name and call id (`verifyInvocation`): every agent_*, topic_*, tracker_*,
- *              research_*, request_context / request_report, delegate / send_file / serve_page / deliver / git_publish / git_fetch ...; the test derives this set from what each tool
+ *              research_*, request_context / request_report, delegate / send_file / serve_page / deliver / git_publish / git_fetch / git_merge ...; the test derives this set from what each tool
  *              sends (a call id), so a tool that gains the check fails it. webhook_create stays by an autonomy rule that denies it by name
  *   guidance   widget_show: the global guidance sends the model to its long description for the sizing rules, and a Code Mode catalog cuts
  *              a description to 120 characters
@@ -78,6 +78,7 @@ export const KEPT_DIRECT_BY_NAME: readonly string[] = [
   "deliver",
   "git_publish",
   "git_fetch",
+  "git_merge",
   "media_begin",
   "media_save",
   "media_show",

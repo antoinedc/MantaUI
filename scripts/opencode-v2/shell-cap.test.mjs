@@ -200,8 +200,8 @@ describe("AC6.3: what is already in the history is never changed afterwards", ()
       session: { get: async () => ({ metadata: { manta: { shellCap: "on" } } }), hook: async (name) => void session.push(name) },
       tool: { transform: async () => undefined, hook: async (name, fn) => void tool.push({ name, fn }) },
     });
-    // the two `execute.before` hooks are the web guard and the shell-wait rule; both act on the call being made, never on the history
-    assert.deepEqual(tool.map((t) => t.name).sort(), ["execute.after", "execute.before", "execute.before"]);
+    // the three `execute.before` hooks are the web guard, the shell-wait rule and the merge guard; all act on the call being made, never on the history
+    assert.deepEqual(tool.map((t) => t.name).sort(), ["execute.after", "execute.before", "execute.before", "execute.before"]);
     assert.ok(!session.includes("messages"), "no message-history hook");
   });
 });

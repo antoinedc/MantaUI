@@ -58,6 +58,7 @@ import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
+import { createAgentMerger } from "./agentMerge.mjs";
 import { chatChainOf } from "./chatChain.mjs";
 import { createUploadHandler } from "./uploadRoute.mjs";
 import { createIosDiagnosticsHandler } from "./iosDiagnostics.mjs";
@@ -278,6 +279,7 @@ import { endpointSummary as routingEndpointSummary, providerTokenTotals, ROUTING
 import * as appControl from "./appControl.mjs";
 import { createBoxRead } from "./boxRead.mjs";
 import { removeLegacyCtoData, removeLegacyCtoAgents } from "./legacyCleanup.mjs";
+import { createScratchRetention } from "./scratchRetention.mjs";
 import { endpointAttempts, setOnProviderAttempt, attemptFromAssistantError } from "./endpointAttempts.mjs";
 import { runEphemeral, createEphemeralReaper, setDefaultResolveReaders, usableModelsNow, resolveModelForClass, KNOWLEDGE_TITLE_PREFIX } from "./backgroundModelRunner.mjs";
 import { searchMessages } from "./messageSearch.mjs";
@@ -357,7 +359,7 @@ import {
 } from "./forge/poller.mjs";
 import { ensureCommentByTopic, pushSinkAction } from "./forge/sinks.mjs";
 import { parseRepoKey as forgeParseRepoKey } from "./forgeRules.mjs";
-import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest } from "./forge/index.mjs";
+import { getAdapter, resolveRepoTarget as forgeResolveRepoTarget, forgeRepoAccess, forgeFindOpenPullRequest, forgeCreatePullRequest, forgeUpdatePullRequest, forgeMergeGate, forgeMergeAt, forgeReachable, forgeSignedIn } from "./forge/index.mjs";
 import { resolveToken as forgeResolveToken } from "./forge/auth.mjs";
 import { moveSharedSignIn } from "./forge/signIn.mjs";
 import { detectForgeWithHosts } from "./forge/selfhost.mjs";
@@ -3308,6 +3310,9 @@ startPoller(() => agentLearning.runDue(), { intervalMs: 60_000, label: "agent-le
 // leftovers of a crashed trial (a session, a copy of a project, a block) are cleaned at boot; results are kept 30 days
 void agentTrials.recover().catch((e) => console.error("[agent-trials] boot cleanup failed:", e?.message ?? e));
 startPoller(() => agentTrials.sweep(), { intervalMs: 60 * 60_000, label: "agent-trials-sweep", immediate: false });
+// agents' scratch folder (/tmp/opencode): top-level entries with nothing touched inside for 24 h are deleted; first pass an hour after boot
+const scratchRetention = createScratchRetention();
+startPoller(() => scratchRetention.sweep(), { intervalMs: 60 * 60_000, label: "agent-scratch-retention", immediate: false });
 // held proposals whose round ended while nobody was looking (a stop, a crash, a restart) are released every minute; the
 // research store drops what is older than 30 days or over its cap every five
 startPoller(() => agentsEngine.reconcile(), { intervalMs: 60_000, label: "agents-reconcile", immediate: false });
@@ -3502,6 +3507,36 @@ settleCapturedRef.current = createCapturedSettler({
   settle: (id, decision) => taskQuestions.settle(id, decision),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
+// Merges go through Manta (agentMerge.mjs, the `git_merge` tool): the user's merge setting and the repository's required checks are
+// applied by the box. What waits (for checks, or for the user's yes) is kept in one small file and finished here, also after a restart.
+const AGENT_MERGES_PATH = statePath("agent-merges.json");
+const agentMerger = createAgentMerger({
+  store: {
+    // a file that is there and can't be read throws (nothing is saved over it); only a missing one is empty
+    read: async () => {
+      try {
+        return JSON.parse(await readFile(AGENT_MERGES_PATH, "utf-8"));
+      } catch (e) {
+        if (e?.code === "ENOENT") return null;
+        throw e;
+      }
+    },
+    write: (s) => writeJsonAtomic(AGENT_MERGES_PATH, JSON.stringify(s)),
+  },
+  reach: (sid) => agentsEngine.mergeReach(sid),
+  projectFolder: (project) => agentsEngine.mergeProjectFolder(project),
+  projectRepositories: () => agentsEngine.mergeProjectRepositories(),
+  repository: (directory) => agentPublisher.repositoryAt(directory),
+  policy: autonomyPolicy,
+  forge: { gate: forgeMergeGate, merge: forgeMergeAt, reachable: forgeReachable, signedIn: forgeSignedIn },
+  questions: { raise: (card) => taskQuestions.raise(card), withdraw: (id, why) => taskQuestions.withdraw(id, why) },
+  post: async (sid, text, id) => {
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Merge", metadata: { source: "merge" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+  },
+});
+taskQuestions.onBoxAnswer("merge", (question, reply) => agentMerger.answered(question, reply));
+startPoller(() => agentMerger.tick(), { intervalMs: 30_000, label: "agent-merges" });
 runItemSink = createRunBinder({
   seam: trackerEngine.workSeam,
   identify: async (directory) => (await knowledgeEngine.registry?.identify?.(directory)) ?? null,
@@ -5863,6 +5898,8 @@ const handleRequest = async (req, res) => {
   // POST /api/agent/publish  body {sessionID, messageID, callID, title?, body?} → {ok:true, branch, pushed, pr, note?} | {ok:false, error, message}
   // POST /api/agent/fetch    body {sessionID, messageID, callID}                → {ok:true, copyPath, updated} | {ok:false, error, message}
   // Called by the `git_publish` / `git_fetch` opencode tools; the calling chat is verified from its own running tool call.
+  // POST /api/agent/merge          body {sessionID, messageID, callID, number, commit, whenChecksPass?, project?, method?} → {ok, status?, error?, message}  (`git_merge`)
+  // POST /api/agent/merge-command  body {sessionID, command} → {refuse: string|null}  (the plugin, before a shell merge command runs)
   const agentGit = matchAgentGitPath(path);
   if (agentGit) {
     try {
@@ -5870,10 +5907,10 @@ const handleRequest = async (req, res) => {
         respondJson(res, 405, { error: "method not allowed" });
         return;
       }
-      const answer = await agentGitResponse(agentGit.action, await readJsonBody(req), { publisher: agentPublisher, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
+      const answer = await agentGitResponse(agentGit.action, await readJsonBody(req), { publisher: agentPublisher, merger: agentMerger, listMessages: (sid, opts) => oc.listMessages(sid, opts) });
       respondJson(res, answer.status, answer.body);
     } catch (e) {
-      // class-2 (BET-1460): git_publish / git_fetch opencode tools — relay the message to the model.
+      // class-2 (BET-1460): git_publish / git_fetch / git_merge opencode tools — relay the message to the model.
       respondJson(res, 500, { ok: false, error: String(e?.message ?? e) });
     }
     return;

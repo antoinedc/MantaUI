@@ -16,6 +16,7 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
 | 2026-12-22 | Projects can't be opened for minutes after a restart | user reads queued behind background scans | specced | `2026-12-22-fix-design-db-read-lane.md`; probes `evidence/db-read-lane/` (P1, P2 red on 67e716102) | lead launches the @dev brief; on return @tech-lead owner review |
 | 2026-12-22 | Freezes ≥2 s (37.6/h) and slow screens, #270, #271 | finished work redone on every event; reads waiting on the wrong start-up signal | specced | `2026-12-22-fix-design-freezes-and-slow-screens.md`; evidence `evidence/freezes-2026-12-22/` (worst event 2.7 s → 0.07 s MEASURED on a prototype) | lead launches @dev B1, then B2 and B3; each branch back to @tech-lead for owner review |
 | 2026-12-22 | OpenCode CPU, memory and step delay grow through the day | finished folders stay loaded | specced | `2026-12-22-tech-review-opencode-performance.md` briefs 1 (unload idle folders) and 2 (upgrade to 2.6.7); bench `2026-12-22-engine-bench/` | lead launches brief 1; on return @tech-lead owner review; brief 2 after brief 1's live check |
+| 2026-12-22 | manta-server main thread load (0.55 core at 10 in flight, was thought 0.85-0.95) | whole-file reads repeated by every look-up | specced | `2026-12-22-tech-review-server-load.md`, briefs 1 (task file) and 2 (task list for the apps) | @dev brief 1, then owner review; live check: full reads ≤ rewrites + 2 a minute |
 
 ## Cause groups
 - **Process starts from a 1–2 GB server** (fork copies page tables on the main thread; 56% of sampled freeze time): spawn helper — general (every
@@ -38,3 +39,5 @@ Fix design: `docs/reviews/2026-12-20-fix-design-backend-speed.md` (d3f101b95), b
 - **Reads waiting on the wrong start-up signal** (#271): Home waits for the knowledge warm-up instead of the project list. B3 covers every registry-only read in `index.mjs`, not Home alone.
 - **Finished folders stay loaded** (opencode keeps a folder 60 min; on 2.0.30 every event visits every loaded folder; MEASURED 0 → 110 idle folders = 0.27 → 0.88 core for the same 10 sessions). Brief 1 is general: it unloads by
   use, whatever loaded the folder. Earlier view corrected: the cost per folder is mostly CPU per event, not only memory per load, and our request volume is under 1% of a core.
+- **A store parsed again by every look-up** (task file 61-73 parses a minute for 3-6 changes, MEASURED 2026-12-22; progress file once per task per list): the shared copy existed, but the default loader did not use it.
+  Review rule: the default loader of a big store is the shared copy; count file opens on the live box (inotify) before and after.
