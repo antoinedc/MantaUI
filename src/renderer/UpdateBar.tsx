@@ -7,9 +7,9 @@
 // passed straight through as props. One component, one usage; props carry the
 // whole surface area.
 //
-// `tone` selects the semantic tint:
-//   - "accent" (default) — a blue tint fading out to the right, a blue dot.
-//   - "danger" — an update FAILED: the same row in a red tint with a red dot and red button text.
+// `tone` selects the semantic colour (the row itself paints no background):
+//   - "accent" (default) — a blue dot.
+//   - "danger" — an update FAILED: a red dot and red button text.
 // `must` is the mandatory skew guard: the same row, loud (a solid accent fill, white text, a "!" mark, a white button).
 // The look is wmChrome.css (`.wm-ubar`, approved mockup D): no box, no border, the product's secondary button for the action.
 //
@@ -36,8 +36,8 @@ export type UpdateBarProps = {
   onDismiss?: () => void;
   /** When true (default), show the × button. Skew guard passes false. */
   dismissible?: boolean;
-  /** Semantic tint. "accent" (default) is today's look; "danger" renders a
-   *  failed update in the danger tone (bg/border/button all swap). */
+  /** Semantic tone. "accent" (default) is today's look; "danger" renders a
+   *  failed update in the danger tone (dot and button text). */
   tone?: "accent" | "danger";
   /** The mandatory update (the skew guard): the loud row. Wins over `tone`; it has no dismiss. */
   must?: boolean;
@@ -56,7 +56,7 @@ export type UpdateBarProps = {
 
 /**
  * Single update-banner component driven by `describeUpdateBanner`. `tone`
- * picks the semantic tint; everything else is copied verbatim from stage 1.
+ * picks the semantic tone; everything else is copied verbatim from stage 1.
  */
 export function UpdateBar({
   text,

@@ -83,20 +83,34 @@
    with native clicks by scripts/visual/wm-chrome-overlays-electron.cjs. */
 :root :is(dialog, [popover], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [aria-modal="true"], .manta-artifact-preview, .manta-palette-overlay) { -webkit-app-region: no-drag; }
 
-/* The scroller is the page below the bar, not a layer behind it, so nothing can sit under the bar. What is left to do is the dissolve: the first 8 px past the bar are fully transparent (alpha 0, not a
-   dimmed colour: a filled blue button vanishes as completely as grey text, and the wash shows through), then it fades back in on an eased curve over the next 56 px (116 px from the bar's top edge).
-   The band only exists once the page has scrolled: --wm-tf is 0 at the top of a page (every stop sits on the scroller's edge, so nothing is under it) and grows 0 → 56 px over the first 56 px of scroll.
+/* The scroller is the page below the bar, not a layer behind it, so nothing can sit under the bar. What is left to do is the dissolve: the first eighth of the fade is fully transparent (alpha 0, not a
+   dimmed colour: a filled blue button vanishes as completely as grey text, and the wash shows through), then it fades back in on an eased curve.
+   One height for both edges (--wm-fade-h): the band under a conversation's last message down to the composer box, i.e. the transcript tail's top and bottom padding plus the gap under the scroller
+   (Transcript.tsx), so the two can't drift apart. The top fade only exists once the page has scrolled: --wm-tf is 0 at the top (every stop sits on the scroller's edge, so nothing is under it) and grows
+   over the first --wm-fade-h of scroll. A conversation's transcript has the same dissolve mirrored at its bottom, just above the composer, only while there is more below: --wm-bf runs down to 0 over
+   the last --wm-fade-h of scroll, so the last message is fully readable at the end (and where nothing scrolls, the timeline is inactive and it stays 0).
    The mask leaves the page's own scrollbar (10 px; 12 px here) out of it. */
+:root { --wm-fade-h: calc(var(--block-gap) + var(--sp-6) + var(--sp-2)); }
 @property --wm-tf { syntax: "<length>"; inherits: false; initial-value: 0px; }
-@keyframes wm-top-fade { to { --wm-tf: 56px; } }
+@property --wm-bf { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes wm-top-fade { to { --wm-tf: var(--wm-fade-h); } }
+@keyframes wm-bottom-fade { from { --wm-bf: var(--wm-fade-h); } to { --wm-bf: 0px; } }
 :root :is(.wm-scroll, .manta-transcript) {
-  --wm-m: linear-gradient(transparent calc(var(--wm-tf) * .1429), rgb(0 0 0 / .12) calc(var(--wm-tf) * .4286), rgb(0 0 0 / .5) calc(var(--wm-tf) * .7857), #000 calc(var(--wm-tf) * 1.1429));
+  --wm-m: linear-gradient(transparent calc(var(--wm-tf) * .125), rgb(0 0 0 / .12) calc(var(--wm-tf) * .375), rgb(0 0 0 / .5) calc(var(--wm-tf) * .6875), #000 var(--wm-tf),
+    #000 calc(100% - var(--wm-bf)), rgb(0 0 0 / .5) calc(100% - var(--wm-bf) * .6875), rgb(0 0 0 / .12) calc(100% - var(--wm-bf) * .375), transparent calc(100% - var(--wm-bf) * .125));
   /* a focused control is scrolled into view below the fade, not into it (WCAG 2.4.11) */
-  scroll-padding-block-start: 64px;
+  scroll-padding-block-start: var(--wm-fade-h);
   mask: linear-gradient(#000, #000) right / 12px 100% no-repeat, var(--wm-m) left / calc(100% - 12px) 100% no-repeat;
   animation: wm-top-fade linear both;
   animation-timeline: scroll(self block);
-  animation-range: 0 56px;
+  animation-range: 0 var(--wm-fade-h);
+}
+/* only a conversation has a composer under it */
+:root .manta-transcript {
+  scroll-padding-block-end: var(--wm-fade-h);
+  animation: wm-top-fade linear both, wm-bottom-fade linear both;
+  animation-timeline: scroll(self block), scroll(self block);
+  animation-range: 0 var(--wm-fade-h), calc(100% - var(--wm-fade-h)) 100%;
 }
 :root .wm-scroll {
   flex: 1 1 auto;
@@ -109,12 +123,11 @@
 :root .wm-screen:is([data-screen="wm-agent-session"], [data-screen="wm-routine-report"], [data-screen="wm-routine-settings"]) > .wm-scroll { display: flex; flex-direction: column; }
 
 /* ---- the update row ---------------------------------------------------------------------------------------------------------------------------------------- */
-/* Its own full-width row above the top bar (UpdateBar.tsx). No box and no border: a tint that fades out to the right, a dot for the tone, the product's secondary button for the action. It is the window's
-   top edge, so it drags the window and owns the clearance for the macOS traffic lights (--banner-inset-x) and the Windows caption buttons (--titlebar-inset-right). The message stays in body ink in every
-   tone: red text on the red tint is under 4.5:1 in light. */
+/* Its own full-width row above the top bar (UpdateBar.tsx). Like the rest of the chrome it paints nothing (no box, no border, no fill): the window's wash runs through it. A dot for the tone, the product's
+   secondary button for the action. It is the window's top edge, so it drags the window and owns the clearance for the macOS traffic lights (--banner-inset-x) and the Windows caption buttons
+   (--titlebar-inset-right). The message stays in body ink in every tone. The mandatory update below is the one loud row. */
 :root .wm-ubar {
   --wm-tone: var(--accent);
-  --wm-tint: 9%;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -124,10 +137,11 @@
   font-size: 12.5px;
   line-height: 1.4;
   color: var(--tx1);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--wm-tone) var(--wm-tint), transparent), color-mix(in srgb, var(--wm-tone) 3%, transparent) 55%, transparent 85%);
 }
-:root[data-theme="dark"] .wm-ubar { --wm-tint: 14%; }
 :root .wm-ubar::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--wm-tone); }
+/* the message starts at the top bar's left edge (`.wm-top`, 32 px): the dot (6 px, plus the 8 px gap) hangs in the margin before it, past the traffic lights */
+:root .wm-ubar:not([data-tone="must"]) { padding-left: max(32px, calc(var(--banner-inset-x, 0px) + 14px)); }
+:root .wm-ubar:not([data-tone="must"])::before { margin-left: -14px; }
 :root .wm-ubar-text { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 :root .wm-ubar-act { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 /* the action: the secondary button (.wm-btn), compact. Ink on the card is above 4.5:1 in both themes; the old accent text on a 20 % accent fill was 3.8:1 in light. */
@@ -147,7 +161,7 @@
 :root .wm-ubar-x { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--tx3); cursor: pointer; }
 :root .wm-ubar-x:hover { background: var(--hover); color: var(--tx1); }
 :root .wm-ubar-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-/* failed: the same row in a red tint, a red dot, red button text */
+/* failed: the same row with a red dot and red button text */
 :root .wm-ubar[data-tone="danger"] { --wm-tone: var(--danger); }
 :root .wm-ubar[data-tone="danger"] .wm-ubar-btn { color: var(--danger); }
 /* must update: the same row, loud. A solid accent fill across the whole row, white text, a "!" mark (the empty alt keeps it out of the accessibility tree), a white button, no dismiss */
