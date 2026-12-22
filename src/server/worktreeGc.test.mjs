@@ -684,6 +684,27 @@ test("safe pass: a worktree still dirty at 24 h keeps its folder, window and rec
   }
 });
 
+test("safe pass: a file that appears after the clean check is never force-removed before 14 days", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("written-late");
+    const w = world([job(wt, ago(25))]);
+    // `held` is read after the clean check and before the removal.
+    const held = async () => {
+      await writeFile(join(wt, "late.txt"), "not committed\n");
+      return NONE_HELD();
+    };
+    const r = await sweep(w, { held });
+    assert.equal(existsSync(join(wt, "late.txt")), true);
+    assert.equal(r.removed, 0);
+    assert.equal(w.state.jobs.length, 1);
+    assert.equal(w.state.jobs[0].cleanedUp, false);
+    assert.equal(w.state.jobs[0].cleanupReason, "remove-failed");
+  } finally {
+    await s.done();
+  }
+});
+
 test("safe pass: a git-locked worktree keeps its window too", async () => {
   const s = await sandbox();
   try {
