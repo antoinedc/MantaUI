@@ -16,6 +16,7 @@ const CHAT = "ses_own";
 
 let build = null;
 let launcher = null;
+let unusable = null; // the launcher built on a kernel that can't apply the lock
 let why = "";
 before(async () => {
   build = await mkdtemp(join(tmpdir(), "shell-lock-build-"));
@@ -23,7 +24,10 @@ before(async () => {
   const cc = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-Werror", "-o", out, SOURCE], { encoding: "utf8" });
   if (cc.error) why = "no C compiler";
   else if (cc.status !== 0) assert.fail(`shell-lock.c doesn't compile:\n${cc.stderr}`);
-  else if (Number(execFileSync(out, ["--abi"], { encoding: "utf8" })) < 2) why = "this kernel has no usable Landlock";
+  else if (Number(execFileSync(out, ["--abi"], { encoding: "utf8" })) < 2) {
+    why = "this kernel has no usable Landlock";
+    unusable = out;
+  }
   else launcher = out;
 });
 after(async () => rm(build, { recursive: true, force: true }));
@@ -187,3 +191,16 @@ test("the command's own exit status, output and folder are what they were", (t) 
     const r = await w.run('pwd; echo "$MANTA_LOCK_DIR$MANTA_LOCK_SHELL"; exit 7');
     assert.deepEqual([r.code, r.out], [7, `${w.own}\n\n`]);
   }));
+
+test("on a kernel without a usable Landlock a command runs exactly as before, silently", async (t) => {
+  if (!unusable) return t.skip(launcher ? "this kernel has Landlock" : why);
+  const base = await mkdtemp(join(tmpdir(), "shell-lock-old-"));
+  try {
+    await mkdir(join(base, "other"));
+    await writeFile(join(base, CHAT), `protect ${join(base, "other")}\n`);
+    const r = spawnSync(unusable, ["-c", `echo x > ${join(base, "other", "a")} && echo ran`], { env: { ...process.env, MANTA_LOCK_DIR: base, MANTA_LOCK_SHELL: "/bin/bash", OPENCODE_SESSION_ID: CHAT }, encoding: "utf8" });
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "ran\n", ""]);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
