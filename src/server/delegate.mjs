@@ -30,7 +30,7 @@
 // reconciler) are track-only: they never count toward the cap and never get a result posted.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { currentRequestLaunch, currentUntrackedLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
+import { currentRequestLaunch, currentUntrackedLaunch, outsideRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -604,6 +604,14 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
   );
 }
 
+// A failed result names its item, so the next attempt lands on it. A launch that never started has no session to continue.
+function failedItemLine(job) {
+  const item = `#${job.item.number}`;
+  return job.launchState === "never_started"
+    ? `Item: ${item}. To try again, name item ${item} on the new task.`
+    : `Item: ${item}. To try again, continue this job (${job.id}), or name item ${item} on a new task.`;
+}
+
 /**
  * The completion message delivered to the parent session. The Branch/Worktree
  * lines are omitted when there is no worktree. On failure `<result>` is
@@ -649,6 +657,7 @@ export function buildCompletionText(job) {
       selfReport: job?.specialist === true && status === "done" && !job?.decision ? job?.selfReport : undefined,
     }),
   );
+  if (status === "failed" && job?.item) lines.push(failedItemLine(job));
   lines.push("");
   if (status === "failed" || status === "stopped") {
     lines.push(`Error: ${job?.error ?? ""}`);
@@ -5446,7 +5455,8 @@ async function restoreRemovedWorktree(job, deps) {
       return;
     }
     console.warn(`[delegate] the worktree ${live.worktree} of running job ${live.id} was removed while it ran; restored from branch ${live.branch}`);
-    const note = `Worktree ${live.worktree} was removed mid-run; put back from ${live.branch}. Uncommitted work is gone.`;
+    const from = restored.recreatedAt ? `${live.branch}, remade at ${restored.recreatedAt.slice(0, 9)}` : live.branch;
+    const note = `Worktree ${live.worktree} was removed mid-run; put back from ${from}. Uncommitted work is gone.`;
     const next = await patchJob(
       live.id,
       (j) => ({ worktreeRestoredAt: [...(Array.isArray(j.worktreeRestoredAt) ? j.worktreeRestoredAt : []), at], jobProgress: addMilestone(withLivenessDefaults(j).jobProgress, note, at) }),
@@ -5727,10 +5737,34 @@ async function restoreWorktree(job, deps) {
     } catch {
       /* git refuses when the path isn't registered; if a registration is left in the way, the add below fails and says so */
     }
-    await deps.gitRun(["-C", dir, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), job.worktree, job.branch]);
+    await addRunWorktree(job, deps, [job.worktree, job.branch]);
     return { ok: true };
   } catch (e) {
-    return restoreFailure(job, e, deps);
+    const failure = await restoreFailure(job, e, deps);
+    return failure.branchGone ? recreateBranch(job, failure, deps) : failure;
+  }
+}
+
+const addRunWorktree = (job, deps, what) => deps.gitRun(["-C", job.parentDirectory, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), ...what]);
+
+// The branch is gone but the record keeps the commit its last round ended on (else the one it started from): the branch is made again
+// there, under its name, when that commit still exists. `-b` refuses an existing branch, so none is ever moved.
+async function recreateBranch(job, failure, deps) {
+  const commit = job.endHead ?? job.baseSha;
+  if (!commit) return failure;
+  try {
+    // (git answers with the commit's full id, or fails)
+    const found = String((await deps.gitRun(["-C", job.parentDirectory, "rev-parse", "--verify", `${commit}^{commit}`]))?.stdout ?? "").trim();
+    if (!found) return failure;
+  } catch (e) {
+    console.warn(`[delegate] ${job.id}: branch ${job.branch} is gone and so is its commit ${commit}:`, e?.message ?? e);
+    return failure;
+  }
+  try {
+    await addRunWorktree(job, deps, ["-b", job.branch, job.worktree, commit]);
+    return { ok: true, recreatedAt: commit };
+  } catch (e) {
+    return { ok: false, error: String(e?.message ?? e) };
   }
 }
 
@@ -5875,21 +5909,39 @@ function continueRefusal(jobs, id, { prompt, sessionID }, deps) {
  * @returns {Promise<{ok:true, job:object, uncertain?:true}|{ok:false, status:number, error:string}>}
  */
 export async function continueJob(id, input, deps = {}) {
-  if (currentRequestLaunch()) {
-    const jobs = await readOnlyStrictLoader(deps)();
+  const ticket = currentRequestLaunch();
+  if (!ticket) return wireResult(await continueJobRecord(id, input, deps));
+  // A tracked call. A continuation is the same task (session, branch, item), as Resume is: its round takes the job id the call reserved, so
+  // the same call asked again after a restart finds the round it already started.
+  const jobs = await readOnlyStrictLoader(deps)();
+  const made = jobs.find((j) => j.id === ticket.operation.jobId && j.continues === id);
+  if (!made) {
     const prior = continueRefusal(jobs, id, { prompt: input?.prompt, sessionID: input?.sessionID }, deps);
     if (!prior.ok) return prior;
-    const old = prior.job;
-    // A tracked round has a new attempt/child. The agent engine still checks
-    // ownership and the same current autonomy before reaching this point.
-    return startJob({ ...old, ...input, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
-      prompt: input.prompt, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
-      ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
-      isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none",
-      // the shell-output cap trial: a follow-up round stays in its task's arm (a fresh session id must not re-draw it)
-      shellCapFrom: { arm: old.shellCap, task: old.shellCapTask } }, deps);
+    if (namesOtherWork(prior.job, ticket)) return startAfresh(prior.job, input, deps);
   }
-  return wireResult(await continueJobRecord(id, input, deps));
+  ticket.continuesTask();
+  if (made) return wireResult({ ok: true, job: made, ...(isQueued(made) ? { queued: true, position: queuePositionOf(jobs, made.id) } : {}) });
+  return wireResult(await outsideRequestLaunch(() => continueJobRecord(id, input, deps, { jobId: ticket.operation.jobId })));
+}
+
+// Does a tracked continuation name other work than its task's: a code version to start from, or (by `requestId` / `source`) another request?
+function namesOtherWork(old, ticket) {
+  const named = ticket.input ?? {};
+  if (named.inputEvidenceIds?.length) return true;
+  return !!(named.requestId || named.source) && ticket.operation.request?.requestId !== old.requestTracking?.request?.requestId;
+}
+
+// Such a call starts a new session and branch, on the old task's item unless it names one. The agent engine still checks ownership and
+// the same current autonomy before reaching this point.
+function startAfresh(old, input, deps) {
+  const itemRef = input.itemRef ?? (old.item ? { item: old.item.id, project: old.item.project } : old.itemRef);
+  return startJob({ ...old, ...input, itemRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
+    prompt: input.prompt, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
+    ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
+    isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none",
+    // the shell-output cap trial: a follow-up round stays in its task's arm (a fresh session id must not re-draw it)
+    shellCapFrom: { arm: old.shellCap, task: old.shellCapTask } }, deps);
 }
 
 // A specialist's next round runs under the settings its task started with: read when the round starts, refused when they changed (`data` is what a
@@ -5923,7 +5975,7 @@ function roundTrackingOf(old, round, deps) {
   }
 }
 
-async function continueJobRecord(id, input, deps, { stub = null } = {}) {
+async function continueJobRecord(id, input, deps, { stub = null, jobId = null } = {}) {
   const { load: baseLoad = loadJobs, save = saveJobs, publish, now = () => Date.now() } = deps;
   const admit = typeof input?.admit === "function" ? input.admit : null;
   // with an admission check the store is read strictly: an unreadable one refuses (and is never saved over)
@@ -6021,7 +6073,7 @@ async function continueJobRecord(id, input, deps, { stub = null } = {}) {
         ...inherited,
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
-        id: genId(),
+        id: jobId ?? genId(),
         attempt: (old.attempt ?? 1) + 1,
         continues: old.id,
         rootJobId: rootJobOf(old),

@@ -15,6 +15,8 @@ const untrackedActive = new AsyncLocalStorage();
 export const currentRequestLaunch = () => active.getStore();
 /** `{ reason }` while a launch runs untracked because no request could be attached (shown on the job). */
 export const currentUntrackedLaunch = () => untrackedActive.getStore();
+/** Runs `fn` as work of no tracked launch: a continuation of an existing task carries its own tracking, not the calling operation's. */
+export const outsideRequestLaunch = (fn) => active.exit(fn);
 export const TRACKING_FIELDS = ["source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"];
 const metadata = ["sessionID", "messageID", "callID", "directory"];
 export function canonical(value) {
@@ -238,11 +240,24 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       // `abandonLaunch`: the launch took back everything it made before any child session existed, so nothing started. `tracking` says
       // the cause was the tracking itself (not a refusal of the work), which starts the same work untracked.
       let abandoned = null;
+      // `continuesTask`: the launch is another round of an existing task, which carries its own tracking (`reserveRound`).
+      let continued = false;
       const ticket = { operation: op, inputHash: journal.operationHash(op.operationId), requestTracking: tracking(op, acceptedInput), verified: rec.verified, tool: rec.tool, input: rec.input, checkout, delivery: api,
         beginLaunch() { op = store.transitionOperation(op.operationId, "launching"); },
         abandonLaunch(info) { op = store.transitionOperation(op.operationId, "never_started"); abandoned = info; },
+        continuesTask() { continued = true; },
       };
       const res = await active.run(ticket, () => launch(rec.input));
+      if (continued) {
+        // The operation this call reserved never starts, so it is closed. The receipt says what the continuation answered: a replay reads it and starts nothing.
+        store.transitionOperation(op.operationId, "never_started");
+        const reply = res?.ok
+          ? { ...res, status: res.queued ? "queued" : "started", operationId: op.operationId }
+          : { ...res, ok: false, code: res?.code ?? "conflict", operationId: op.operationId, launchState: "never_started" };
+        journal.put("dispatch", rec.key, { ...rec, reply });
+        onChanged(op.request);
+        return reply;
+      }
       if (!res?.ok) {
         if (abandoned) {
           if (abandoned.tracking && fallback) return settleUntracked(rec, fallback, `the tracked launch couldn't be prepared (${abandoned.reason})`);
