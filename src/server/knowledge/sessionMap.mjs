@@ -9,6 +9,8 @@
 //     removed worktree can't be resolved again).
 //   • A `task` subagent child inherits its parent's mapping on
 //     `session.created{parentID}`.
+//   • Beside it, `session_origin` keeps where each conversation STARTED (projectScope.mjs: what a chat's tools may change). Written once, from
+//     the mapping a session already has, else from its folder, and never re-pinned; a session that replaces another copies it.
 //   • A session with no mapping is `private` for every sharing decision (fail
 //     closed) — callers use `get(id) === null` to mean that.
 //   • Sessions Manta created for its own purposes (internal marker,
@@ -81,6 +83,54 @@ export function createSessionMap({ state, registry, getSession, isManagedSession
 
   const get = (sessionID) => wire(get_.get(sessionID));
 
+  const getOrigin = db.prepare("SELECT directory, slug, canonical_id AS canonicalId FROM session_origin WHERE session_id = ?");
+  const insertOrigin = db.prepare("INSERT OR IGNORE INTO session_origin (session_id, directory, slug, canonical_id) VALUES (?, ?, ?, ?)");
+
+  /**
+   * Where a conversation started, `{ directory, slug, canonicalId }`: kept from the first time it is asked. A session Manta already mapped
+   * keeps that project (ask before re-pinning it); else `directory` (its folder now, read when not given). Null when it has neither.
+   */
+  async function origin(sessionID, directory) {
+    const kept = getOrigin.get(sessionID);
+    if (kept) return { ...kept };
+    const mapped = get_.get(sessionID);
+    let at = mapped?.directory ? { directory: mapped.directory, slug: mapped.slug, canonicalId: mapped.canonical_id } : null;
+    if (!at) {
+      const dir = directory ?? (await getSession?.(sessionID))?.directory ?? null;
+      if (!dir) return null;
+      const id = await registry.identify(dir);
+      at = { directory: dir, slug: id?.slug ?? null, canonicalId: id?.canonicalId ?? null };
+    }
+    insertOrigin.run(sessionID, at.directory, at.slug, at.canonicalId);
+    return { ...getOrigin.get(sessionID) };
+  }
+
+  /** `toId` replaces `fromId` (a handoff, a clear, a fork): it works on the project the first one started in. `directory`: `fromId`'s folder. */
+  async function inheritOrigin(fromId, toId, directory) {
+    const from = await origin(fromId, directory);
+    if (!from) return; // the old session is gone and Manta never saw it: there is nothing to inherit
+    // REPLACE: the new session's own events may already have recorded the folder it was created in
+    db.prepare("INSERT OR REPLACE INTO session_origin (session_id, directory, slug, canonical_id) VALUES (?, ?, ?, ?)").run(toId, from.directory, from.slug, from.canonicalId);
+  }
+
+  /**
+   * Record where a conversation started, from a raw or lifecycle event: at its creation, else at its first run. A child session is left to
+   * its first run (a background job is created under its parent and then moved into its worktree). Internal helper sessions are skipped
+   * (a routine run is marked internal too, and counts). Never throws.
+   */
+  async function observeOrigin(ev) {
+    try {
+      const n = normalizeSessionEvent(ev);
+      if (!n || (n.type !== "session.execution.started" && !(n.type === "session.created" && !n.parentID))) return;
+      if (getOrigin.get(n.sessionID)) return;
+      const session = await getSession?.(n.sessionID);
+      if (sessionExclusion(session) && !session.metadata?.manta?.routineId) return;
+      await origin(n.sessionID, n.directory ?? session?.directory ?? null);
+    } catch (e) {
+      log("[knowledge] couldn't record where a session started:", e?.message ?? e);
+    }
+  }
+
   async function excluded(sessionID, session) {
     return sessionExclusion(session);
   }
@@ -123,6 +173,7 @@ export function createSessionMap({ state, registry, getSession, isManagedSession
       if (await excluded(sessionID, sess)) return null;
       const dir = directory ?? sess?.directory ?? null;
       if (!dir) return existing ? wire(existing) : null;
+      if (existing) await origin(sessionID, dir); // before any re-pin: a mapping that follows a moved session must not become its origin
       if (existing && existing.directory === dir) {
         // A forced pin is the user's own send: a project taken off the list is listed again by it (a background pin never does)
         if (force) await registry.identify(dir, { userOpened: true });
@@ -253,5 +304,5 @@ export function createSessionMap({ state, registry, getSession, isManagedSession
     return { done: false, mapped, scanned };
   }
 
-  return { get, pin, inheritFromParent, markCaptured, observe, observeRaw: observe, observeEvent: observe, sessionsFor, directoriesFor, counts, backfillStep, backfillDone };
+  return { get, pin, origin, inheritOrigin, observeOrigin, inheritFromParent, markCaptured, observe, observeRaw: observe, observeEvent: observe, sessionsFor, directoriesFor, counts, backfillStep, backfillDone };
 }

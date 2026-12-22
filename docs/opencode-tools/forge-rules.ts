@@ -70,6 +70,7 @@ export const forge_rules_save = tool({
     "validator's errors VERBATIM with nothing written when the file is invalid.",
     "Rules live on the box (never in the repo) and are gated by one global",
     "toggle — call forge_rules_docs() for the grammar before authoring.",
+    "A project's chat can save rules for that project's own repository only.",
   ].join(" "),
   args: {
     repo: z
@@ -83,10 +84,11 @@ export const forge_rules_save = tool({
         "Full rules YAML. Grammar: an `on:` block keyed by issue.labeled / checks.failed / review.requested, each with do: delegate | notify | inbox. See forge_rules_docs().",
       ),
   },
-  async execute(args) {
+  async execute(args, context) {
     const r = await call("POST", "/api/forge-rules", {
       repo: args.repo,
       yaml: args.yaml,
+      sessionID: context.sessionID,
     });
     if (r.ok !== true) {
       const errs: Array<{ path?: string; message: string }> = r.errors ?? [];

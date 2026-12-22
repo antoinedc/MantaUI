@@ -1591,6 +1591,8 @@ export function createHandoffEngine(deps = {}) {
       if (rs.state !== "found") throw new Rollback(rs.state === "missing" ? "the conversation no longer exists" : "couldn't read the conversation");
       j.settings = settingsOf(rs.session);
     }
+    // before the successor can run: it works on the project this chat started in, wherever the chat sits now
+    await deps.inheritChatOrigin?.(pred, succ, j.settings.directory);
     const existing = await oc.readSession(succ);
     if (existing.state !== "found") {
       try {

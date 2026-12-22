@@ -11,8 +11,11 @@ import { createAgentsEngine } from "./agents.mjs";
 import { createRequestStore } from "./requests/store.mjs";
 import { createTrackerEngine } from "./tracker/engine.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
+import { createSessionMap } from "./knowledge/sessionMap.mjs";
+import { openState } from "./knowledge/state.mjs";
+import { saveRulesFromTool } from "./forgeRules.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
-import { scopeRefusal, SCOPE_UNREADABLE, routineToolRefusal } from "./projectScope.mjs";
+import { scopeRefusal, movedRefusal, SCOPE_AFTER_UPDATE, SCOPE_UNREADABLE, routineToolRefusal } from "./projectScope.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture } from "./fixtures/agentProjectFixture.mjs";
 
@@ -62,6 +65,9 @@ async function fixture({ userTurns = [] } = {}) {
     settleSeat: async () => ({ ok: true }),
   };
   const baseDeps = agentProjectEngineDeps(world);
+  // where each chat started: the real map over a real state database
+  const state = await openState({ path: ":memory:" });
+  const sessionMap = createSessionMap({ state, registry, getSession: async (id) => world.sessions[id] ?? null, log: () => {} });
   const engine = createAgentsEngine({
     ...baseDeps,
     root,
@@ -84,6 +90,7 @@ async function fixture({ userTurns = [] } = {}) {
       get: (s) => registry.get(s),
       remove: async (s) => (calls.removed.push(s), registry.remove(s)),
     },
+    chatOrigin: sessionMap.origin,
     jobSessionState: async (sid) => (world.records.some((j) => j.childSessionID === sid && j.status === "running") ? "live" : "none"),
     configGet: async () => ({ chatAutoAllow: true }),
     autonomyPolicy: async () => MODES.balanced,
@@ -92,7 +99,7 @@ async function fixture({ userTurns = [] } = {}) {
     syncState: { refreshNow: async () => {} },
   });
   await engine.init();
-  return { base, root, home, folders, engine, world, calls, unreadable, registry, RONDA_ID, MANTAUI_ID, delegate, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, root, home, folders, engine, world, calls, unreadable, registry, sessionMap, state, RONDA_ID, MANTAUI_ID, delegate, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 
 async function withFixture(fn, opts) {
@@ -229,7 +236,7 @@ test("a routine tool call for another project's folder is refused; its own, and 
     assert.equal(await routine(f, { directory: f.folders.rondaWorktree }), null);
     assert.equal(await routine(f, { id: "bbbbbbbb" }), null);
     assert.equal(await routine(f, { id: "aaaaaaaa", sessionID: LEAD }), null);
-    assert.equal(await routine(f, { id: "bbbbbbbb", sessionID: undefined }), SCOPE_UNREADABLE);
+    assert.equal(await routine(f, { id: "bbbbbbbb", sessionID: undefined }), SCOPE_AFTER_UPDATE, "tools from before the update send no session");
   }));
 
 test("a routine of Manta's own folders (the team check-up) is Manta's: a project chat can't change it", () =>
@@ -245,6 +252,136 @@ test("a project's task and routine run are held to their project too", () =>
     f.world.sessions[run] = { id: run, directory: f.folders.ronda, metadata: { manta: { internal: true, routineId: "r1", runId: "u1" } } };
     const task = chatIn(f, "ses_task", f.folders.rondaWorktree);
     for (const sessionID of [run, task]) assert.equal(await routine(f, { sessionID, id: "aaaaaaaa" }), refusedFor(f, "changed"), sessionID);
+  }));
+
+// ---- a chat's project is the one it started in ---------------------------------------------------------------------------------
+
+/** The chat ran once (the box recorded where it started) and was then moved with opencode's move tool: only its folder changes. */
+async function moved(f, to, sessionID = RONDA) {
+  await f.sessionMap.observeOrigin({ type: "session.execution.started", data: { sessionID } });
+  f.world.sessions[sessionID] = { ...f.world.sessions[sessionID], directory: to };
+}
+const started = "ronda";
+const tracked = async (f, sessionID) => f.engine.trackerHost.caller("file", call(f, "tracker_file", { title: "T", why: "w" }, sessionID, { parentID: "msg_typed" }));
+
+test("a chat moved to another project, a plain folder or home is still held to the project it started in: nothing changes", () =>
+  withFixture(
+    async (f) => {
+      const plain = join(f.base, "plain");
+      await mkdir(plain);
+      earlierTask(f, f.RONDA_ID);
+      const refusal = { ok: false, error: movedRefusal(started) };
+      for (const to of [f.folders.mantaui, plain, f.home]) {
+        f.world.sessions[RONDA] = { id: RONDA, directory: f.folders.ronda };
+        await moved(f, to);
+        assert.deepEqual(await handoff(f, { project: f.MANTAUI_ID }), refusal, to);
+        assert.deepEqual(await handoff(f), refusal, `${to}: an unnamed handoff would run in the new folder`);
+        assert.deepEqual(await handoff(f, { continueJob: "old" }), refusal, to);
+        assert.equal(await f.engine.jobScopeRefusal(RONDA, "old"), movedRefusal(started), to);
+        assert.equal(await f.engine.movedChatRefusal(RONDA), movedRefusal(started), to);
+        assert.deepEqual(await tracked(f, RONDA), { refused: movedRefusal(started) }, to);
+        assert.equal(await routine(f, { directory: to, done: "scheduled" }), movedRefusal(started), to);
+        assert.deepEqual(await remove(f, f.MANTAUI_ID, RONDA), refusal, to);
+        assert.deepEqual(await change(f, RONDA, "msg_typed"), refusal, to);
+      }
+      assert.equal(f.calls.startJob.length + f.calls.continueJob.length + f.calls.removed.length, 0);
+    },
+    { userTurns: ["msg_typed"] },
+  ));
+
+test("a move to a worktree or a second clone of the same project changes nothing", () =>
+  withFixture(async (f) => {
+    for (const [i, to] of [f.folders.rondaWorktree, f.folders.rondaClone].entries()) {
+      f.world.sessions[RONDA] = { id: RONDA, directory: f.folders.ronda };
+      await moved(f, to);
+      assert.equal((await handoff(f, { title: `Own ${i}` })).ok, true, to);
+      assert.equal(await f.engine.movedChatRefusal(RONDA), null, to);
+      assert.deepEqual(await handoff(f, { project: f.MANTAUI_ID }), { ok: false, error: refusedFor(f) }, to);
+    }
+  }));
+
+test("the fresh chat that replaces a moved one (handoff, clear) inherits the first project, even once its own events were seen", () =>
+  withFixture(async (f) => {
+    await moved(f, f.folders.mantaui);
+    const next = chatIn(f, "ses_next", f.folders.mantaui);
+    await f.sessionMap.observeOrigin({ type: "session.created", data: { sessionID: next } });
+    await f.sessionMap.inheritOrigin(RONDA, next, f.folders.mantaui);
+    assert.deepEqual(await handoff(f, {}, next), { ok: false, error: movedRefusal(started) });
+    // and a second hop, this time inherited before the new chat's events
+    const third = chatIn(f, "ses_third", f.folders.mantaui);
+    await f.sessionMap.inheritOrigin(next, third, f.folders.mantaui);
+    await f.sessionMap.observeOrigin({ type: "session.created", data: { sessionID: third } });
+    assert.deepEqual(await handoff(f, {}, third), { ok: false, error: movedRefusal(started) });
+    assert.equal(f.calls.startJob.length, 0);
+  }));
+
+test("a chat from before the update gets its project from the session map, else from its folder; a failed read refuses", () =>
+  withFixture(async (f) => {
+    // mapped to ronda when it first ran, moved since: the next message must not make the new folder its origin
+    await f.sessionMap.pin({ sessionID: RONDA, directory: f.folders.ronda });
+    f.world.sessions[RONDA] = { id: RONDA, directory: f.folders.mantaui };
+    await f.sessionMap.pin({ sessionID: RONDA, directory: f.folders.mantaui, force: true });
+    assert.equal(f.sessionMap.get(RONDA).slug, f.MANTAUI_ID, "the map itself follows the chat while nothing is captured");
+    assert.deepEqual(await handoff(f), { ok: false, error: movedRefusal(started) });
+    // never mapped: its folder is where it is taken to have started
+    const unmapped = chatIn(f, "ses_unmapped", f.folders.mantaui);
+    assert.equal((await handoff(f, {}, unmapped)).ok, true);
+    f.unreadable.add(unmapped);
+    assert.equal(await f.engine.jobScopeRefusal(unmapped, "old"), SCOPE_UNREADABLE);
+    // where it started can't be read: refused, not taken to be where it is now
+    const lost = chatIn(f, "ses_lost", f.folders.ronda);
+    f.state.db.exec("DROP TABLE session_origin");
+    assert.equal(await f.engine.jobScopeRefusal(lost, "old"), SCOPE_UNREADABLE);
+  }));
+
+test("Manta's own conversation keeps full reach wherever it is moved; a subagent is held where its caller started", () =>
+  withFixture(async (f) => {
+    await moved(f, f.folders.mantaui, LEAD);
+    assert.equal((await handoff(f, { project: f.RONDA_ID }, LEAD)).ok, true);
+    await moved(f, f.folders.mantaui);
+    const sub = "ses_0123456789abABCDEFGHIJKLMN"; // an id opencode mints: a subagent's
+    f.world.sessions[sub] = { id: sub, parentID: RONDA, directory: f.folders.mantaui };
+    assert.equal(await routine(f, { sessionID: sub, directory: f.folders.mantaui }), movedRefusal(started));
+  }));
+
+test("a task is held to the project on its job record, whatever its folder", () =>
+  withFixture(async (f) => {
+    const task = chatIn(f, "ses_task", f.folders.mantaui);
+    f.world.records.push({ id: "job_t", childSessionID: task, status: "done", project: { slug: f.RONDA_ID, name: "ronda" } });
+    assert.equal(await routine(f, { sessionID: task, id: "aaaaaaaa" }), refusedFor(f, "changed"));
+    assert.equal(await routine(f, { sessionID: task, id: "bbbbbbbb" }), null);
+  }));
+
+// ---- forge rules (a saved rule starts tasks in its repository) -------------------------------------------------------------------
+
+const RULES = "on:\n  issue.labeled:\n    label: bug\n    do: inbox\n";
+function forge(f, sessionID, repo) {
+  const written = new Map();
+  const io = { write: async (path, data) => void written.set(path, data) };
+  return saveRulesFromTool({ sessionID, repo, yaml: RULES }, { scopeOf: f.engine.forgeRulesScope, io, resolveToken: async () => null, publicBase: () => null }).then((r) => ({ ...r, written: written.size }));
+}
+
+test("a project chat, task or routine run saves forge rules for its own repository only", () =>
+  withFixture(async (f) => {
+    f.world.sessions.ses_run = { id: "ses_run", directory: f.folders.ronda, metadata: { manta: { internal: true, routineId: "r1", runId: "u1" } } };
+    f.world.sessions.ses_task = { id: "ses_task", directory: f.folders.rondaWorktree };
+    f.world.records.push({ id: "job_t", childSessionID: "ses_task", status: "running", project: { slug: f.RONDA_ID, name: "ronda" } });
+    for (const sessionID of [RONDA, "ses_task", "ses_run"]) {
+      const own = await forge(f, sessionID, "github.com/Acme/Ronda");
+      assert.deepEqual([own.status, own.body.repo, own.written], [200, "github.com/acme/ronda", 1], sessionID);
+      assert.deepEqual(await forge(f, sessionID, "github.com/acme/mantaui"), { status: 403, body: { error: refusedFor(f, "saved") }, written: 0 }, sessionID);
+      assert.deepEqual(await forge(f, sessionID, "github.com/acme/unknown"), { status: 403, body: { error: scopeRefusal("ronda", "github.com/acme/unknown", "saved") }, written: 0 }, sessionID);
+    }
+  }));
+
+test("forge rules: an unreadable chat or one moved out is refused; Manta's own conversation saves any repository", () =>
+  withFixture(async (f) => {
+    assert.deepEqual(await forge(f, "ses_nobody", "github.com/acme/ronda"), { status: 403, body: { error: SCOPE_UNREADABLE }, written: 0 });
+    assert.deepEqual(await forge(f, undefined, "github.com/acme/ronda"), { status: 403, body: { error: SCOPE_AFTER_UPDATE }, written: 0 });
+    await moved(f, f.folders.mantaui);
+    assert.deepEqual(await forge(f, RONDA, "github.com/acme/mantaui"), { status: 403, body: { error: movedRefusal(started) }, written: 0 });
+    const any = await forge(f, LEAD, "github.com/acme/unknown");
+    assert.deepEqual([any.status, any.written], [200, 1]);
   }));
 
 // ---- the tracker, from the live tool call to the store -------------------------------------------------------------------------

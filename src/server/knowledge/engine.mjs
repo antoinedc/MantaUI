@@ -364,6 +364,8 @@ export function createKnowledgeEngine(deps = {}) {
       const type = ev?.type;
       const wanted = OBSERVE_TYPES.has(type) || (typeof type === "string" && type.startsWith("session.") && c.parts);
       if (!wanted) return;
+      // where a conversation started is recorded with the layer off too: what a chat's tools may change depends on it
+      if (OBSERVE_TYPES.has(type)) await c.sessionMap.observeOrigin(ev);
       if (!(await enabledState()).enabled) return;
       if (OBSERVE_TYPES.has(type)) await c.sessionMap.observe(ev);
       // after the session map has seen it: capture's activity tracking and the trial's completion
@@ -414,6 +416,19 @@ export function createKnowledgeEngine(deps = {}) {
   async function pinSession({ sessionID, directory, force = false } = {}) {
     if (!c || !(await enabledState()).enabled || typeof sessionID !== "string" || !sessionID) return null;
     return c.sessionMap.pin({ sessionID, directory, source: "prompt", force: force === true });
+  }
+
+  // ---- where a conversation started (projectScope.mjs); independent of the layer's switch ----
+  async function chatOrigin(sessionID, directory) {
+    await ready();
+    if (!c) throw new Error("the project registry isn't ready");
+    return c.sessionMap.origin(sessionID, directory);
+  }
+  async function inheritChatOrigin(fromId, toId, directory) {
+    await ready();
+    // no store: every project check refuses while it is down, and there is nowhere to write
+    if (!c) return log("[knowledge] couldn't carry a chat's project over to its new session: the store isn't available");
+    await c.sessionMap.inheritOrigin(fromId, toId, directory);
   }
 
   // ---- AI-facing operations (HTTP routes) -----------------------------------------
@@ -589,6 +604,8 @@ export function createKnowledgeEngine(deps = {}) {
     observeRaw,
     observeEvent: observeRaw,
     pinSession,
+    chatOrigin,
+    inheritChatOrigin,
     pinForTask,
     enablement,
     isEnabled,

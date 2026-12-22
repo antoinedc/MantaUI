@@ -30,7 +30,8 @@ import { reviewScripts, reviewRoutineChange } from "./agentScriptReview.mjs";
 import { checkSkillOps, planSkills, existingSkillsOf, checkSkillSearch, checkSkillSearchFacts, parseSourceMd, SKILL_SEARCH_MISSING } from "./agentSkills.mjs";
 import { planLearned, parseLearned, renderLearned, checkRuleText, buildLearnedBlock, quoteHash, ruleHash, normalizeRule, ALL_SCOPE, LEARNED_ID_RE, wsNorm as learnedWsNorm } from "./agentLearning.mjs";
 import { statePath, expandTilde } from "../shared/paths.mjs";
-import { SCOPE_UNREADABLE, scopeRefusal } from "./projectScope.mjs";
+import { movedRefusal, SCOPE_AFTER_UPDATE, SCOPE_UNREADABLE, scopeRefusal } from "./projectScope.mjs";
+import { classifyChildId } from "./knowledge/sessionMap.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { LEAD_SLUG, ARCHITECT_SLUG, ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS, TRIAL_BLOCK_RE, isTeamAgent } from "../shared/agentsShared.mjs";
 import { LEVEL_TITLES } from "../shared/autonomyShared.mjs";
@@ -1371,6 +1372,8 @@ async function readJsonOptional(fs, path) {
  * @param {object} deps.delegate        { startJob, startJobWithApproval, continueJob, loadRecordsStrict }
  * @param {object} deps.tmux            { listProjects, newWindow, newSession }
  * @param {object} [deps.registry]      { identify(directory) → { slug } | null }
+ * @param {(sessionID:string, directory:string)=>Promise<{directory:string,slug:string|null,canonicalId:string|null}|null>} [deps.chatOrigin]  where a conversation
+ *   started, kept from the first time it is asked (knowledge/sessionMap.mjs `origin`). Unset (tests): kept in memory
  * @param {object} [deps.delegateView]  { assertWritable(sessionId) }
  * @param {(sessionId:string, opts?:{memoryOnly?:boolean})=>Promise<"live"|"ended"|"none"|null>} [deps.jobSessionState]    a Manta-owned job's child session: live (running / paused), ended, or none; throws on an unreadable store; `memoryOnly` answers "live" or null from memory alone
  * @param {(ids:string[], opts?:{title?:boolean})=>Promise<Record<string, object>>} [deps.readSessionRecords]    the session records of many sessions in ONE read of opencode's own database (id → the record `oc.readSession` gives, with its `title` when `opts.title`; an absent id is a session that does not exist); rejects when that store can't be read. Unset: each window is read through `oc.readSession`
@@ -1398,6 +1401,7 @@ export function createAgentsEngine({
   delegate,
   tmux,
   registry = null,
+  chatOrigin = null,
   delegateView = null,
   jobSessionState = null,
   readSessionRecords = null,
@@ -2692,7 +2696,8 @@ export function createAgentsEngine({
 
   // ---- which project a session's tools may change (projectScope.mjs) -----------------------------------------------------------------
 
-  const UNREADABLE_SCOPE = Object.freeze({ kind: "unreadable" });
+  // `unreadable`: nothing is changed, and `error` says why
+  const UNREADABLE_SCOPE = Object.freeze({ kind: "unreadable", error: SCOPE_UNREADABLE });
   const FULL_SCOPE = Object.freeze({ kind: "all" });
 
   async function projectLabel(slug) {
@@ -2726,21 +2731,102 @@ export function createAgentsEngine({
     return { kind: "project", project: found.slug, name: await projectLabel(found.slug) };
   }
 
-  /** The reach of a session (a chat, a task or a routine run), from the folder it runs in. */
-  async function projectScope(sessionID) {
-    let rs = null;
+  /** The reach a project recorded on a task or a conversation gives. */
+  async function recordedScope(slug) {
+    if (!slug) return UNREADABLE_SCOPE;
+    let record = null;
     try {
-      rs = await oc.readSession(sessionID);
-    } catch {
+      record = await registry?.get?.(slug);
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project ${slug}: ${e?.message ?? e}`);
       return UNREADABLE_SCOPE;
     }
-    return rs?.state === "found" ? folderScope(rs.session?.directory) : UNREADABLE_SCOPE;
+    if (record?.canonicalId === BOX_ID) return FULL_SCOPE;
+    return { kind: "project", project: slug, name: record ? projectNameOf(record) : slug };
+  }
+
+  const memoryOrigins = new Map();
+  const originOf =
+    chatOrigin ??
+    (async (sessionID, directory) => {
+      if (!memoryOrigins.has(sessionID)) {
+        const id = autonomy.isInsideMantaFolders(resolvePath(directory), home) ? null : await registry?.identify?.(directory);
+        memoryOrigins.set(sessionID, { directory, slug: id?.slug ?? null, canonicalId: id?.canonicalId ?? null });
+      }
+      return memoryOrigins.get(sessionID);
+    });
+
+  async function foundSession(sessionID) {
+    const rs = await oc.readSession(sessionID);
+    return rs?.state === "found" ? rs.session : null;
+  }
+
+  /**
+   * The reach of a session: a task's is the project on its job record; a chat's or a routine run's is the project it STARTED in, and
+   * nothing while it sits outside that one (`moved`). A subagent works for the session that called it.
+   */
+  async function projectScope(sessionID) {
+    if (typeof sessionID !== "string" || !sessionID) return { kind: "unreadable", error: SCOPE_AFTER_UPDATE };
+    try {
+      const session = await foundSession(sessionID);
+      if (!session) return UNREADABLE_SCOPE;
+      let ownerID = sessionID;
+      let owner = session;
+      while (owner.parentID && classifyChildId(ownerID) === "task") {
+        ownerID = owner.parentID;
+        owner = await foundSession(ownerID);
+        if (!owner) return UNREADABLE_SCOPE;
+      }
+      const job = ((await delegate.loadRecordsStrict()) ?? []).findLast((j) => j.childSessionID === ownerID);
+      const recorded = job ? await storedProjectId(job) : null;
+      if (recorded) return recordedScope(recorded); // a record that names none: the folder rule below
+      const origin = await originOf(ownerID, owner.directory);
+      if (!origin?.directory) return UNREADABLE_SCOPE;
+      // Manta's own folders and the home folder: full reach, wherever the conversation went since
+      const startedIn = autonomy.isInsideMantaFolders(resolvePath(origin.directory), home) || origin.canonicalId === BOX_ID ? FULL_SCOPE : null;
+      const started = startedIn ?? (origin.slug ? await recordedScope(origin.slug) : await folderScope(origin.directory));
+      if (started.kind !== "project") return started;
+      const current = await folderScope(session.directory);
+      if (current.kind === "unreadable") return current;
+      if (current.project === started.project) return started;
+      return { kind: "unreadable", moved: true, error: movedRefusal(started.name) };
+    } catch (e) {
+      log.warn?.(`[agents] couldn't tell the project of session ${sessionID}: ${e?.message ?? e}`);
+      return UNREADABLE_SCOPE;
+    }
+  }
+
+  /** The refusal of a `delegate` call (it runs in the chat's folder), or null: a chat moved out of its project starts no work there. */
+  async function movedChatRefusal(sessionID) {
+    const scope = await projectScope(sessionID);
+    return scope.moved ? scope.error : null;
+  }
+
+  /**
+   * Which repository a `forge_rules_save` call may write: `{ repo }` or `{ error }`. A project's chat, task or routine run saves rules for
+   * its own project's repository only (the registry's identity of it, under that key); Manta's own conversation names any.
+   */
+  async function forgeRulesScope({ sessionID, repo }) {
+    const scope = await projectScope(sessionID);
+    if (scope.kind === "unreadable") return { error: scope.error };
+    if (scope.kind === "all") return { repo };
+    let projects;
+    try {
+      projects = await registry.list();
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the project list: ${e?.message ?? e}`);
+      return { error: SCOPE_UNREADABLE };
+    }
+    const wanted = String(repo ?? "").toLowerCase();
+    const named = projects.find((p) => !p.canonicalId.startsWith("path:") && p.canonicalId.toLowerCase() === wanted);
+    if (named?.slug === scope.project) return { repo: named.canonicalId };
+    return { error: scopeRefusal(scope.name, named ? projectNameOf(named) : String(repo ?? "").replace(/\s+/g, " ").slice(0, 80), "saved") };
   }
 
   /** The refusal of sending a task another message (`delegate_send`: a running one is steered, a finished one gets a fix round), or null. */
   async function jobScopeRefusal(sessionID, jobId) {
     const scope = await projectScope(sessionID);
-    if (scope.kind === "unreadable") return SCOPE_UNREADABLE;
+    if (scope.kind === "unreadable") return scope.error;
     if (scope.kind === "all") return null;
     let records;
     try {
@@ -2758,7 +2844,7 @@ export function createAgentsEngine({
   /** The refusal of a `routine_*` tool call whose routine is in `existing` and / or would go to `directory`, or null. */
   async function routineScopeRefusal({ sessionID, existing = null, directory = null, done }) {
     const scope = await projectScope(sessionID);
-    if (scope.kind === "unreadable") return SCOPE_UNREADABLE;
+    if (scope.kind === "unreadable") return scope.error;
     if (scope.kind === "all") return null;
     const folders = [];
     if (existing) {
@@ -3099,7 +3185,7 @@ export function createAgentsEngine({
 
     // A project's chat starts work in its own project only, whether it names one or continues a task.
     const scope = await projectScope(b.sessionID);
-    if (scope.kind === "unreadable") return refuse(SCOPE_UNREADABLE);
+    if (scope.kind === "unreadable") return refuse(scope.error);
     if (scope.kind === "project") {
       const wanted = [b.project || scope.project, stored ? await storedProjectId(stored) : scope.project];
       if (wanted.includes(null)) return refuse(SCOPE_UNREADABLE);
@@ -3539,7 +3625,7 @@ export function createAgentsEngine({
     // a project's chat lists what it can hand work to: its own project
     if (bound.lead) {
       const scope = await projectScope(b.sessionID);
-      if (scope.kind === "unreadable") return { ok: false, error: SCOPE_UNREADABLE };
+      if (scope.kind === "unreadable") return { ok: false, error: scope.error };
       if (scope.kind === "project") list = list.filter((p) => p.id === scope.project);
     }
     const next = offset + CHAT_PROJECTS_PAGE;
@@ -3581,7 +3667,7 @@ export function createAgentsEngine({
     if (record.canonicalId === BOX_ID) return refuse(PROJECT_REMOVE_BOX);
     const name = projectNameOf(record);
     const scope = await projectScope(b.sessionID);
-    if (scope.kind === "unreadable") return refuse(SCOPE_UNREADABLE);
+    if (scope.kind === "unreadable") return refuse(scope.error);
     if (scope.kind === "project" && scope.project !== slug) return refuse(scopeRefusal(scope.name, name, "removed"));
     let jobs;
     try {
@@ -4625,7 +4711,7 @@ export function createAgentsEngine({
 
     // an agent is shared by every project: from a project's chat, only the user's own message changes one
     const scope = await projectScope(b.sessionID);
-    if (scope.kind === "unreadable") return refuse(SCOPE_UNREADABLE);
+    if (scope.kind === "unreadable") return refuse(scope.error);
     if (scope.kind === "project" && !(await typedByUser(verified, b.sessionID))) return refuse(changeNeedsUser(scope.name));
 
     // 3. plan mode (an unknown mode counts as planning)
@@ -9430,24 +9516,14 @@ export function createAgentsEngine({
     if (bound.refused) return bound;
     const scope = await trackerScope(bound.caller, b.sessionID);
     // reading is free: a session whose project can't be told is refused only what would change something
-    if (scope.kind === "unreadable") return op === "read" ? bound : { refused: SCOPE_UNREADABLE };
+    if (scope.kind === "unreadable") return op === "read" ? bound : { refused: scope.error };
     if (scope.kind === "all") return bound;
     const names = new Map((await registryProjects()).map((p) => [p.slug, p.name]));
     return { caller: { ...bound.caller, scope: { project: scope.project, names } } };
   }
-  /** A task's project is the one recorded on it (its folder may be gone by now); any other session's is its folder's. */
+  /** A task's project is the one recorded on it (its folder may be gone by now); any other session's is where it started. */
   async function trackerScope(caller, sessionID) {
-    if (!caller.jobId) return projectScope(sessionID);
-    if (!caller.project) return UNREADABLE_SCOPE;
-    let record = null;
-    try {
-      record = await registry?.get?.(caller.project);
-    } catch (e) {
-      log.warn?.(`[agents] couldn't read the project ${caller.project}: ${e?.message ?? e}`);
-      return UNREADABLE_SCOPE;
-    }
-    if (record?.canonicalId === BOX_ID) return FULL_SCOPE;
-    return { kind: "project", project: caller.project, name: record ? projectNameOf(record) : caller.project };
+    return caller.jobId ? recordedScope(caller.project) : projectScope(sessionID);
   }
   async function bindTrackerCaller(op, b) {
     const verified = await verifyInvocation(b, trackerVerify(`tracker_${op}`));
@@ -10106,6 +10182,8 @@ export function createAgentsEngine({
     routineChat,
     jobScopeRefusal,
     routineScopeRefusal,
+    movedChatRefusal,
+    forgeRulesScope,
     clearChat,
     chats,
     conversations,

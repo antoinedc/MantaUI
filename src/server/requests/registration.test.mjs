@@ -39,6 +39,9 @@ test("a launch is never held while tracking is still starting: the bridge starts
   assert.throws(() => bridge.report({}), { code: "unavailable" });
 });
 
+/** A chat that hasn't been moved out of its project. */
+const agents = { movedChatRefusal: async () => null };
+
 /** A request store and engine in a scratch folder, and a delegate that records the input each job is started with. */
 async function delegateHarness() {
   const root = await mkdtemp(join(tmpdir(), "request-registration-"));
@@ -52,8 +55,8 @@ async function delegateHarness() {
 test("a delegate job that names a topic starts with it only when the calling chat's topic check accepts it; a refused topic starts nothing", async (t) => {
   const { root, store, core, started, delegate } = await delegateHarness();
   const topicInChat = (sessionId, topicId) => (sessionId === "ses_chat" && topicId === "t_logo" ? { ok: true, topicId } : { ok: false, error: "That topic isn't in this chat." });
-  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, topicInChat });
-  const bare = registerRequestDelivery({ core: createRequestsEngine({ store }), path: join(root, "state2.sqlite"), oc: {}, delegate });
+  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, agents, topicInChat });
+  const bare = registerRequestDelivery({ core: createRequestsEngine({ store }), path: join(root, "state2.sqlite"), oc: {}, delegate, agents });
   t.after(async () => { registration.close(); bare.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
   const body = { prompt: "Fix it", sessionID: "ses_chat", directory: "/p" };
   assert.equal((await registration.launch.delegate({ ...body, topic: "t_logo" })).ok, true);
@@ -68,9 +71,18 @@ test("a delegate job that names a topic starts with it only when the calling cha
   assert.deepEqual(started[2].itemRef, { item: "#5", project: null }, "the item the job is for; its project is the one the job runs in");
 });
 
+test("a delegate call from a chat moved out of its project starts nothing", async (t) => {
+  const { root, store, core, started, delegate } = await delegateHarness();
+  const moved = { movedChatRefusal: async (sessionID) => (sessionID === "ses_moved" ? "moved out" : null) };
+  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, agents: moved });
+  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  assert.deepEqual(await registration.launch.delegate({ prompt: "Fix it", sessionID: "ses_moved", directory: "/other" }), { ok: false, error: "moved out" });
+  assert.equal(started.length, 0);
+});
+
 test("a delegate job's `base` reaches the launch trimmed; an absent or blank one is not carried (the default branch applies)", async (t) => {
   const { root, store, core, started, delegate } = await delegateHarness();
-  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate });
+  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, agents });
   t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
   const body = { prompt: "Fix it", sessionID: "ses_chat", directory: "/p" };
   await registration.launch.delegate({ ...body, base: " job-earlier " });
@@ -96,7 +108,7 @@ async function overlappingMessages(t) {
   const messages = [{ info: { id: "m_reply_1", role: "assistant", parentID: "m_human_1" }, parts: [{ type: "tool", tool: "delegate", callID: "call_1", state: { status: "running", input: args, time: { start: 11 } } }] }];
   const started = [];
   const delegate = { startJobWithApproval: async (input) => { currentRequestLaunch().beginLaunch(); started.push(input); return { ok: true, job: { id: "job1" } }; } };
-  const registration = registerRequestDelivery({ core, path, oc: { listMessages: async () => messages }, delegate });
+  const registration = registerRequestDelivery({ core, path, oc: { listMessages: async () => messages }, delegate, agents });
   t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
   const dispatch = () => registration.dispatch("delegate", { ...args, sessionID: "ses_chat", messageID: "m_reply_1", callID: "call_1", directory: "/p" });
   return { path, started, dispatch };

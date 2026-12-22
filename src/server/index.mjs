@@ -344,7 +344,7 @@ import { putRegistry as pluginsPutRegistry, getRegistry as pluginsGetRegistry } 
 import {
   getRules as forgeGetRules,
   listRules as forgeListRules,
-  saveRules as forgeSaveRules,
+  saveRulesFromTool as forgeSaveRulesFromTool,
   forgeIngest,
 } from "./forgeRules.mjs";
 import { createRulesEngine, eventLinkRef } from "./forge/rules.mjs";
@@ -728,6 +728,7 @@ const handoffEngine = createProductionHandoff({
   // the automatic handoff budget: the window opencode reports, else the models.dev catalogue's window for the one entry the id matches
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
+  inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
   onConversationReplaced: async (pred, succ) => {
     await requestsEngine?.successor(pred, succ);
     await agentsEngine.conversationReplaced(pred, succ);
@@ -3021,6 +3022,7 @@ const pendingAsks = createPendingAsks({
   log: console,
 });
 const agentsEngine = createAgentsEngine({
+  chatOrigin: (sessionID, directory) => knowledgeEngine.chatOrigin(sessionID, directory), // a chat's project is the one it started in
   handoffClusters,
   isUserAuthored: createKnowledgeIsUserAuthored(promptOrigins), // the tracker's "you" caller: this turn answers a message a person typed
   backgroundGate: backgroundBudget, // agent-only work the tracker starts waits when the background budget says no
@@ -5704,19 +5706,8 @@ const handleRequest = async (req, res) => {
           return;
         }
         const body = await readJsonBody(req);
-        const res2 = await forgeSaveRules(
-          { repo: body?.repo, yaml: body?.yaml },
-          { enabled: () => cfg?.forgeRulesEnabled === true },
-        );
-        if (res2.ok !== true) {
-          if (res2.errors) {
-            respondJson(res, 400, { errors: res2.errors });
-          } else {
-            respondJson(res, 400, { error: res2.error ?? "invalid rules" });
-          }
-          return;
-        }
-        respondJson(res, 200, { ok: true, repo: res2.repoKey, webhook: res2.webhook });
+        const saved = await forgeSaveRulesFromTool(body, { scopeOf: agentsEngine.forgeRulesScope, enabled: () => cfg?.forgeRulesEnabled === true });
+        respondJson(res, saved.status, saved.body);
         return;
       }
       if (req.method === "GET") {
