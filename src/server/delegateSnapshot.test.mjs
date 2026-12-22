@@ -64,19 +64,32 @@ test("a missing or damaged store reads as no jobs and is not cached", async () =
   s.done();
 });
 
-test("mutating paths keep a private, mutable parse and their saves reach shared readers", async () => {
+test("a mutating caller gets its own list over the shared records: it can replace, add and remove, never edit one in place", async () => {
   const s = store([rec("a"), rec("b")]);
   const shared = await loadJobsShared(s.path);
+  const seen = async () => (await loadJobs(s.path)).map((j) => [j.id, j.status]);
+  const before = jobsSnapshotStats().reads;
 
-  const fresh = await loadJobs(s.path);
-  assert.notEqual(fresh, shared, "a mutating caller never gets the shared list");
-  fresh[0] = { ...fresh[0], status: "failed" }; // the read-modify-write shape of every mutator
-  fresh[1].status = "stopped";
-  assert.equal(shared[0].status, "done", "the snapshot is untouched by a mutator's private copy");
-  await saveJobs(fresh, s.path);
+  const mine = await loadJobs(s.path);
+  assert.notEqual(mine, shared, "a mutating caller never gets the shared list");
+  assert.equal(mine[0], shared[0], "the records are the shared ones: nothing was parsed again");
+  assert.equal(jobsSnapshotStats().reads, before);
+  assert.throws(() => {
+    mine[1].status = "stopped";
+  }, TypeError);
+  assert.throws(() => mine[1].jobProgress.steps.push(3), TypeError);
 
-  const after = await loadJobsShared(s.path);
-  assert.deepEqual(after.map((j) => j.status), ["failed", "stopped"]);
+  mine[0] = { ...mine[0], status: "failed" };
+  mine.push(rec("c"));
+  assert.deepEqual(await seen(), [["a", "done"], ["b", "done"]], "nothing is seen before it is saved");
+  assert.equal(shared.length, 2);
+
+  await assert.rejects(saveJobs([...mine, { id: "bad", n: 1n }], s.path), TypeError); // a save that fails
+  assert.deepEqual(await seen(), [["a", "done"], ["b", "done"]], "a failed save changes nothing");
+
+  await saveJobs(mine, s.path);
+  assert.deepEqual(await seen(), [["a", "failed"], ["b", "done"], ["c", "done"]]);
+  assert.deepEqual((await loadJobsShared(s.path)).map((j) => j.status), ["failed", "done", "done"]);
   s.done();
 });
 

@@ -99,3 +99,17 @@ export type MarkState = "ask" | "draft" | "sent" | "resolved";
 /** One spot to find and draw. `fresh`: made on the version on screen (its path is still good). `label` names the button for a screen reader. */
 export type FrameMark = { key: string; n: number; state: MarkState; fresh: boolean; label: string; anchor: { id: string; path: string; ox: number; oy: number; quote: PinQuote | null } };
 export type FramePinsMessage = { mantaPins: { mode: boolean; marks: FrameMark[]; reveal?: { key: string; seq: number } } };
+
+// ---- room at the page's end ----------------------------------------------------------------------------------------------------------------------------------------
+// The composer floats over the foot of the page, and a sandboxed document can't be styled from the app: the box's script (`src/server/pageEndScript.mjs`) leaves that much room at the page's end.
+//   { mantaEndSpace: { px } }   app → page: how much room
+//   { endSpace: px }            page → app: it is there (a box without the script never says it)
+export const END_SPACE_MAX = 1000;
+export type FrameEndSpaceMessage = { mantaEndSpace: { px: number } };
+
+/** The page's answer, or null for anything that is not exactly it, within bounds. */
+export function endSpaceFromFrame(data: unknown): number | null {
+  if (!shaped(data, ["endSpace"])) return null;
+  const px = data.endSpace;
+  return typeof px === "number" && Number.isInteger(px) && px >= 0 && px <= END_SPACE_MAX ? px : null;
+}

@@ -2552,10 +2552,9 @@ test("listJobs attaches the child's progress record to the job (BET-790)", async
     },
   ]);
   // Injected progress reader: child2 reported step 3/5; child1 never reported.
-  const readProgress = async (sid) =>
-    sid === "child2" ? { sessionID: "child2", label: "step 3 of 5", step: 3, total: 5, state: "working", detail: "", updatedAt: 1 } : null;
+  const readAllProgress = async () => ({ child2: { sessionID: "child2", label: "step 3 of 5", step: 3, total: 5, state: "working", detail: "", updatedAt: 1 } });
 
-  const scoped = await listJobs({ sessionID: "parent1" }, { load: h.deps.load, readProgress });
+  const scoped = await listJobs({ sessionID: "parent1" }, { load: h.deps.load, readAllProgress });
   assert.equal(scoped.length, 2);
   const job2 = scoped.find((j) => j.id === "job2");
   assert.equal(job2.progress.label, "step 3 of 5");

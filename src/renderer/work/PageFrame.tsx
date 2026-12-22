@@ -7,6 +7,7 @@
 //   - and even the link is only a request. What the page says proves nothing (its script runs in the page's realm), so WHETHER a link opens is not decided here: on the desktop the main process opens it, and only when
 //     the browser itself saw a real click (or Enter) on that very link a moment ago (`main/windowSecurity.ts` `createLinkGate`). Where there is no main process (the web client) the best check there is is the window's
 //     transient user activation, and where the browser can't say, nothing opens (fail closed). A refusal is said in a toast, never silence.
+//   - a page in the panel may also say `{ endSpace: <px> }`: it left the room at its end that the app asked for (`{ mantaEndSpace }`, `pagePins.ts`); the same rule.
 //   - a page in the panel (not an inline one) may also tell the app about PINS, when the panel asked for them (`onPins`): one of three fixed shapes (`pagePins.ts`), the same rule (this frame's window only, exactly that shape,
 //     every field within bounds), and the app says things back to the frame with `post` (`{ mantaPins }`: Comment mode on or off, the marks to draw). The target origin of that `postMessage` is "*": a sandboxed frame's
 //     origin is opaque and can't be named; what is sent is the person's marks' places (never the words of a note), to the one window this frame has.
@@ -17,7 +18,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { getMantaPreload } from "../preloadAccess";
 import { useStore } from "../store";
-import { type FrameMessage, type FramePinsMessage, pinMessageFromFrame } from "./pagePins";
+import { endSpaceFromFrame, type FrameEndSpaceMessage, type FrameMessage, type FramePinsMessage, pinMessageFromFrame } from "./pagePins";
 import { frameAddress, heightFromFrameMessage, linkFromFrameMessage } from "./pageView";
 
 const REFUSED = "The page tried to open a link without a click on it, so it was blocked.";
@@ -40,10 +41,10 @@ export async function openPageLink(href: string): Promise<string | null> {
 }
 
 /** What a parent can do with the frame: say something to the page's script, and ask where the frame is (to place a popover over a spot, and to say which rectangle a screenshot may take). */
-export type PageFrameHandle = { post(message: FramePinsMessage): void; rect(): { left: number; top: number; width: number; height: number } | null };
+export type PageFrameHandle = { post(message: FramePinsMessage | FrameEndSpaceMessage): void; rect(): { left: number; top: number; width: number; height: number } | null };
 
-export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: Comment mode is on, so the frame hands NO link of the page to the system browser, whatever the page says (the main process's link gate refuses too: windowSecurity.ts) */ linksOff?: boolean; lazy?: boolean }>(function PageFrame(
-  { src: written, title, onLoad, onHeight, onPins, linksOff = false, lazy = false },
+export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: string; onLoad?: () => void; onHeight?: (height: number) => void; /** the panel's page only: what the page says about pins (`pagePins.ts`) */ onPins?: (message: FrameMessage) => void; /** the panel's page only: the page has left the room it was asked for at its end */ onEndSpace?: (px: number) => void; /** the panel's page only: Comment mode is on, so the frame hands NO link of the page to the system browser, whatever the page says (the main process's link gate refuses too: windowSecurity.ts) */ linksOff?: boolean; lazy?: boolean }>(function PageFrame(
+  { src: written, title, onLoad, onHeight, onPins, onEndSpace, linksOff = false, lazy = false },
   handle,
 ) {
   const serverUrl = useStore((s) => s.serverUrl);
@@ -53,6 +54,8 @@ export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: strin
   heightRef.current = onHeight;
   const pinsRef = useRef(onPins);
   pinsRef.current = onPins;
+  const endSpaceRef = useRef(onEndSpace);
+  endSpaceRef.current = onEndSpace;
   const linksOffRef = useRef(linksOff);
   linksOffRef.current = linksOff;
   useImperativeHandle(
@@ -74,6 +77,11 @@ export const PageFrame = forwardRef<PageFrameHandle, { src: string; title: strin
       const height = heightFromFrameMessage(event.data);
       if (height !== null) {
         heightRef.current?.(height);
+        return;
+      }
+      const space = endSpaceRef.current ? endSpaceFromFrame(event.data) : null;
+      if (space !== null) {
+        endSpaceRef.current?.(space);
         return;
       }
       const href = linkFromFrameMessage(event.data);
