@@ -66,6 +66,15 @@ export function createHandoffHandler({ engine, readJson: rawReadJson }) {
         send(res, 200, { mode: await engine.setMode(body?.sessionId, body?.mode) });
         return true;
       }
+      // The plugin asks before the model request that answers a background result: a handed-off chat must not run it.
+      if (path === "/api/handoff/result-wake") {
+        if (req.method !== "GET") {
+          send(res, 405, { error: "method_not_allowed", message: "Method not allowed." });
+          return true;
+        }
+        send(res, 200, { verdict: await engine.resultWake({ sessionId: url.searchParams.get("sessionID") ?? "", messageId: url.searchParams.get("messageID") ?? "" }) });
+        return true;
+      }
       const m = path.match(/^\/api\/handoff\/([^/]+)(?:\/(start|retry|rewrite|dismiss|draft-consumed))?$/);
       if (!m || !ID_RE.test(m[1])) {
         send(res, 404, { error: "expired", message: "This handoff has expired." });

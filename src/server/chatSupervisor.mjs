@@ -6,6 +6,8 @@
 //      foreign resume), or it was stuck (no activity and no tool running for 30 minutes: a long tool run is never cut);
 //   2. the chat still has work in flight: jobs it launched running or queued, results or answers delivered and not processed, a turn cut mid-step,
 //      scheduled check-ins, or tracker items on a step it owns.
+// A chat that was handed off is not the box's to revive: once it has a successor it is neither woken nor reported, and while its handoff is in
+// flight it is left alone (the handoff interrupts it on purpose); a handoff that fails puts it back under supervision.
 // A chat with no work in flight is left alone, whatever its last turn did. The user's own Stop is recorded before it is relayed and is never
 // overridden: a turn that ends within a minute of one is the user's.
 //
@@ -150,6 +152,7 @@ const isAbort = (error) => error?.name === "MessageAbortedError";
  * @param {(sessionId: string, ctx: { kind: string, project: string|null, since: number }) => Promise<{ running?: string[], queued?: string[], results?: string[], answers?: string[], schedules?: number, items?: number }>} deps.pendingWork
  * @param {(args: { sessionId: string, text: string }) => Promise<any>} deps.deliver  the shared prompt-delivery engine; a wake carries NO model
  * @param {(sessionId: string, error: object|undefined) => ({ limited: true, label?: string, resetsAt: number }|null)} [deps.limitFor]  the chat's own plan, when this error is a plan limit
+ * @param {(sessionId: string) => "replaced"|"in-flight"|null} [deps.handoffOf]  from the handoff engine: the chat has a successor, or its handoff is in flight
  * @param {(sessionId: string) => boolean} [deps.isResumeArmed]  the user armed the usage-resume engine for this chat: it wakes it at the reset
  * @param {() => Promise<string|null>} [deps.mantaConversation]  the user's own Manta conversation
  * @param {(a: { title?: string, message: string }) => any} [deps.notify]
@@ -171,6 +174,7 @@ export function createChatSupervisor({
   deliver,
   limitFor = () => null,
   isResumeArmed = () => false,
+  handoffOf = () => null,
   mantaConversation = async () => null,
   notify = () => {},
   abortSession = async () => {},
@@ -331,6 +335,26 @@ export function createChatSupervisor({
     void persist();
   }
 
+  /**
+   * The chat was handed off, or is being: nothing may be done for it now. Asked again right before every action, because a handoff can start or commit
+   * in between. A retired chat is forgotten; one in flight only has its wake disarmed, so the sweep supervises it again if the handoff fails.
+   */
+  function standDown(c) {
+    const handoff = handoffOf(c.sid);
+    if (!handoff) return false;
+    if (handoff === "replaced") {
+      closeIncident(c);
+      chats.delete(c.sid);
+      arrivals.delete(c.sid);
+      clearKeptIncident(c.sid);
+    } else if (c.incident) {
+      if (c.incident.timer) clearTimeoutFn(c.incident.timer);
+      c.incident.timer = null;
+      c.incident.dueEnd = null;
+    }
+    return true;
+  }
+
   /** A turn of a chat ended. `at` is when. Abnormal ends are judged; a normal end closes the chat's incident. */
   async function ended(sid, { outcome, error, at, cut, fromStore = false }) {
     if (outcome === "succeeded") {
@@ -389,6 +413,7 @@ export function createChatSupervisor({
     const end = c.end;
     if (!end || end.outcome === "succeeded") return;
     if (live.has(c.sid)) return; // it is running: its end will say
+    if (standDown(c)) return;
     if (end.byUser) {
       if (c.incident) closeIncident(c);
       return; // the user's Stop is never overridden
@@ -464,7 +489,7 @@ export function createChatSupervisor({
       if (!c || !inc || c.end?.seq !== forSeq || inc.escalated) return;
       inc.timer = null;
       inc.dueEnd = null;
-      if (live.has(sid) || c.end.byUser) return;
+      if (live.has(sid) || c.end.byUser || standDown(c)) return;
       try {
         if (await isRunningNow(sid)) return; // opencode says it runs (the box missed its start): its end will say
       } catch (e) {
@@ -522,7 +547,7 @@ export function createChatSupervisor({
 
   async function send(c, forSeq, pending) {
     const inc = c.incident;
-    if (!inc || c.end?.seq !== forSeq || live.has(c.sid) || c.end.byUser || inc.escalated) return;
+    if (!inc || c.end?.seq !== forSeq || live.has(c.sid) || c.end.byUser || inc.escalated || standDown(c)) return;
     inc.timer = null;
     inc.dueEnd = null;
     inc.wakes += 1;
@@ -542,6 +567,14 @@ export function createChatSupervisor({
   async function escalate(c, reason, pending, cls) {
     const inc = c.incident;
     if (!inc || inc.escalated) return;
+    let manta = null;
+    let mantaError = null;
+    try {
+      manta = c.kind === "manta" ? null : await mantaConversation();
+    } catch (e) {
+      mantaError = e ?? new Error("the Manta conversation couldn't be read");
+    }
+    if (standDown(c)) return;
     inc.escalated = true;
     keepIncident(c); // written BEFORE the report goes out: a restart in between must not send it twice
     if (inc.timer) clearTimeoutFn(inc.timer);
@@ -555,7 +588,7 @@ export function createChatSupervisor({
     const text = `A chat I was supervising stopped and I couldn't bring it back${c.project ? ` (project ${c.project})` : ""}: session ${c.sid}. ${reason.charAt(0).toUpperCase()}${reason.slice(1)}. Still waiting: ${pending.text}. It stopped ${Math.max(0, Math.round((t - (c.end?.at ?? t)) / MIN))} min ago.`;
     let to = "notify";
     try {
-      const manta = c.kind === "manta" ? null : await mantaConversation();
+      if (mantaError) throw mantaError;
       if (burst >= GROUP_AFTER) {
         if (t - groupedAt > GROUP_QUIET_MS) {
           groupedAt = t;
@@ -743,7 +776,7 @@ export function createChatSupervisor({
     for (const [sid, l] of [...live]) {
       if (!l.toolsKnown || l.tools.size > 0 || t - l.lastEventAt < STUCK_AFTER_MS) continue;
       const kind = await supervisedKind(sid);
-      if (!kind) continue;
+      if (!kind || handoffOf(sid)) continue;
       let running = true;
       try {
         running = await isRunningNow(sid);
