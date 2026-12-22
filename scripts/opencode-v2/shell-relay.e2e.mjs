@@ -6,7 +6,9 @@
 //
 // The sandbox runs the REAL plugin (so a long wait in a led chat is moved to the background), the REAL production handoff engine with the
 // REAL OpenCode client, and the REAL event stream; manta-server's tool-set answer, tmux and the model are stand-ins. A command finishes
-// before, during, after one and after two handoffs: what each chat's history and each model request then holds is read back.
+// before, during, after one and after two handoffs, while the box isn't listening, and while the stream drops during a handoff (which then
+// commits, or rolls back): what each chat's history and each model request then
+// holds is read back. The retired chat must never ask the model about a result: the plugin refuses that request (lib/retiredGuard.ts).
 //
 // SAFETY: sandbox only (sandbox.mjs: own port, random password, own HOME/XDG, own MANTA_STATE_HOME). The live opencode, tmux and
 // manta-server are never contacted.
@@ -23,7 +25,10 @@ process.env.MANTA_STATE_HOME = stateHome;
 
 const { results, check } = createCheck();
 
-const { led, box } = await startLedBox();
+let engine = null;
+const { led, box } = await startLedBox({
+  "/api/handoff/result-wake": async (q) => ({ verdict: await engine.resultWake({ sessionId: q.get("sessionID"), messageId: q.get("messageID") }) }),
+});
 
 // The "model": a prompt that is exactly `START <tag> <seconds>` gets one shell call; everything else a closing line. The command's OUTPUT is
 // `OUT-42-<tag>` while its text is `OUT-$((40+2))-<tag>`, so a request holding the former has been shown the result. The result's own
@@ -65,9 +70,10 @@ try {
   // tmux stand-in: one window per chat; `hold` parks a commit inside its fence (the successor exists, the link is not written yet)
   const windows = [];
   let hold = null;
+  let holdCreate = null; // …and this one parks it earlier, before the successor exists
   let disk = null;
-  const engine = createProductionHandoff({
-    oc,
+  engine = createProductionHandoff({
+    oc: { ...oc, createSession: async (input) => (await holdCreate?.(), oc.createSession(input)) },
     tmux: {
       findWindowBySessionId: async (sid) => windows.find((w) => w.sid === sid) ?? null,
       findWindowByName: async (name) => windows.find((w) => w.name === name) ?? null,
@@ -123,11 +129,12 @@ try {
     const got = (await results_(latest)).filter((r) => r.text.includes(`OUT-42-${tag}`));
     check(`${label}: the result reaches the latest chat exactly once`, arrived && got.length === 1 && got[0].metadata.relayedFrom === launcher, JSON.stringify(got.map((r) => r.metadata)));
     check(`${label}: a turn there is given it`, givenElsewhere(tag));
-    // The result wakes the retired chat inside OpenCode, before anything outside can stop it: the relay interrupts that turn.
+    // The result wakes the retired chat inside OpenCode: the plugin refuses the turn's model request (or the relay cancelled the result first).
     const timeline = await oc.listRawTimeline(launcher);
     const after = timeline.slice(timeline.findIndex((r) => r.metadata?.source === "shell" && r.text.includes(`OUT-42-${tag}`)) + 1);
     const said = after.filter((r) => r.type === "assistant").flatMap((r) => r.content ?? []);
     check(`${label}: the retired chat says and does nothing about it`, said.length === 0, JSON.stringify(after));
+    check(`${label}: the retired chat never asks the model about it`, askedInLauncher(tag) === 0, `${askedInLauncher(tag)} request(s)`);
     check(`${label}: the retired chat is not left running`, !(await oc.listActiveSessionIds()).includes(launcher));
     console.log(`        retired chat: ${askedInLauncher(tag)} model request(s) started on the result; ${after.map((r) => `${r.type}${r.outcome ? `:${r.outcome}` : ""}`).join(", ")}`);
   }
@@ -166,6 +173,52 @@ try {
   const d3 = await handoff(await handoff(d));
   check("twice: the command was still running after the second handoff", (await results_(d)).length === 0);
   await expectDelivered("twice", "twice", d, d3);
+
+  // ---- the stream drops while the successor is being created, and is back before the handoff commits or rolls back ----
+  const listen = () => new Promise((resolve) => (stopEvents = oc.subscribeEvents((raw) => engine.observeRaw(raw), { onConnect: () => resolve(engine.relayMissedShellResults()) })));
+  /** `sid`'s handoff parked before the successor exists; its command ends unheard; the stream is back. `settle(error?)` lets it go on. */
+  async function cutDuringCreation(tag, sid, start) {
+    let settle;
+    holdCreate = () => new Promise((resolve, reject) => (settle = (error) => (error ? reject(error) : resolve())));
+    const started = start(sid);
+    await until(() => settle, 30_000);
+    holdCreate = null;
+    stopEvents();
+    check(`${tag}: the command was still running when the stream dropped`, (await results_(sid)).length === 0);
+    check(`${tag}: it finished while the successor was being created`, await until(async () => (await results_(sid)).length > 0, 30_000));
+    await sleep(2000);
+    await listen();
+    return { settle, started };
+  }
+
+  const f = await launch("cut", 8);
+  const cut = await cutDuringCreation("cut", f, handoff);
+  cut.settle();
+  await expectDelivered("cut", "cut", f, await cut.started);
+
+  const g = await launch("rolled", 8);
+  const rolled = await cutDuringCreation("rolled", g, async (sessionId) => {
+    const r = await engine.create({ sessionId, trigger: "agent", action: "suggest", body: TEMPLATE_HEADINGS.map((h) => `## ${h}\nnothing`).join("\n\n") });
+    return engine.start(r.id, { how: "clear", disposition: "send" });
+  });
+  check("rolled: the old chat is held while the handoff is starting", askedInLauncher("rolled") === 0, `${askedInLauncher("rolled")} request(s)`);
+  rolled.settle(Object.assign(new Error("refused"), { status: 400 }));
+  check("rolled: the handoff rolled back", (await rolled.started).state === "failed");
+  await until(() => askedInLauncher("rolled") > 0, 30_000);
+  await idle(g);
+  await sleep(3000);
+  check("rolled: the old chat runs on the result exactly once", askedInLauncher("rolled") === 1, `${askedInLauncher("rolled")} request(s)`);
+  check("rolled: no other chat is given it", !givenElsewhere("rolled"));
+
+  // ---- the command ends while the box isn't listening (a restart): only the reconnect's scan can find it ----
+  const e = await launch("unheard", 8);
+  const e2 = await handoff(e);
+  stopEvents();
+  await until(async () => (await results_(e)).length > 0, 30_000);
+  await idle(e);
+  check("unheard: nothing relayed it while nobody listened", (await results_(e2)).length === 0);
+  await engine.relayMissedShellResults();
+  await expectDelivered("unheard", "unheard", e, e2);
 } finally {
   stopEvents();
   await sb.stop().catch(() => {});
