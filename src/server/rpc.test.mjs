@@ -662,6 +662,81 @@ test("opencode:provider-auth status reports connected from the AUTH STORE, not /
   assert.equal(byId["kimi-for-coding"], false);
 });
 
+// ---- Kimi: ONE row, the box picks the region (BET-72) ---------------------
+const KIMI_GLOBAL_URL = "https://api.kimi.ai/coding/v1/usages";
+const KIMI_CN_URL = "https://api.kimi.com/coding/v1/usages";
+
+// opencode stubs that record what the Kimi flow stores / removes; `kimiFetch` answers per usage URL.
+function kimiHarness({ authed = [], status = {} } = {}) {
+  const { deps } = makeDeps([]);
+  const stored = [];
+  const removed = [];
+  const probed = [];
+  deps.oc.setProviderApiKey = async (id, key) => (stored.push([id, key]), { ok: true });
+  deps.oc.removeProviderAuth = async (id) => (removed.push(id), { ok: true });
+  deps.oc.readAuthedProviderIds = async () => authed;
+  deps.kimiFetch = async (url) => (probed.push(url), { ok: (status[url] ?? 401) < 300, status: status[url] ?? 401 });
+  deps.restartOpencode = async () => ({ ok: true });
+  return { handlers: buildHandlers(deps), stored, removed, probed };
+}
+
+test("opencode:provider-auth status shows ONE Kimi row (kimi-for-coding), connected when either region holds a credential", async () => {
+  for (const [authed, want] of [[[], false], [["kimi-code-plan-global"], true], [["kimi-code-plan-cn"], true]]) {
+    const { handlers } = kimiHarness({ authed });
+    const { providers } = await handlers["opencode:provider-auth"]({ action: "status" });
+    const kimi = providers.filter((p) => /kimi/i.test(p.id));
+    assert.deepEqual(kimi.map((p) => p.id), ["kimi-for-coding"], "no second Kimi row");
+    assert.equal(kimi[0].label, "Kimi");
+    assert.equal(kimi[0].connected, want, JSON.stringify(authed));
+  }
+});
+
+test("opencode:provider-auth start for the Kimi row is the plain API-key form (nothing to ask opencode)", async () => {
+  const { deps } = makeDeps([]);
+  deps.oc.listProviderAuthMethods = async () => { throw new Error("must not ask opencode for Kimi's methods"); };
+  const handlers = buildHandlers(deps);
+  const r = await handlers["opencode:provider-auth"]({ action: "start", id: "kimi-for-coding" });
+  assert.deepEqual(r, { action: "start", shape: "api-key" });
+});
+
+test("opencode:provider-auth key on the Kimi row: a kimi.ai key is stored under the global region, kimi.com never asked", async () => {
+  const h = kimiHarness({ status: { [KIMI_GLOBAL_URL]: 200 } });
+  const r = await h.handlers["opencode:provider-auth"]({ action: "key", id: "kimi-for-coding", key: "sk-g" });
+  assert.deepEqual(r, { action: "key", ok: true, error: undefined });
+  assert.deepEqual(h.stored, [["kimi-code-plan-global", "sk-g"]]);
+  assert.deepEqual(h.probed, [KIMI_GLOBAL_URL]);
+});
+
+test("opencode:provider-auth key on the Kimi row: a kimi.com key falls through to the cn region", async () => {
+  const h = kimiHarness({ status: { [KIMI_GLOBAL_URL]: 401, [KIMI_CN_URL]: 200 } });
+  const r = await h.handlers["opencode:provider-auth"]({ action: "key", id: "kimi-for-coding", key: "sk-c" });
+  assert.equal(r.ok, true);
+  assert.deepEqual(h.stored, [["kimi-code-plan-cn", "sk-c"]]);
+  assert.deepEqual(h.probed, [KIMI_GLOBAL_URL, KIMI_CN_URL]);
+});
+
+test("opencode:provider-auth key on the Kimi row: both regions reject → ONE failure, nothing stored", async () => {
+  const h = kimiHarness({ status: { [KIMI_GLOBAL_URL]: 401, [KIMI_CN_URL]: 401 } });
+  const r = await h.handlers["opencode:provider-auth"]({ action: "key", id: "kimi-for-coding", key: "sk-bad" });
+  assert.deepEqual(r, { action: "key", ok: false, error: "unauthorized" });
+  assert.deepEqual(h.stored, []);
+});
+
+test("opencode:provider-auth key for any other provider still goes straight to opencode (no Kimi probe)", async () => {
+  const h = kimiHarness();
+  const r = await h.handlers["opencode:provider-auth"]({ action: "key", id: "opencode-go", key: "sk-go" });
+  assert.equal(r.ok, true);
+  assert.deepEqual(h.stored, [["opencode-go", "sk-go"]]);
+  assert.deepEqual(h.probed, []);
+});
+
+test("opencode:provider-auth disconnect on the Kimi row removes the credential from BOTH regions, then restarts opencode", async () => {
+  const h = kimiHarness();
+  const r = await h.handlers["opencode:provider-auth"]({ action: "disconnect", id: "kimi-for-coding" });
+  assert.deepEqual(r, { action: "disconnect", ok: true });
+  assert.deepEqual(h.removed, ["kimi-code-plan-global", "kimi-code-plan-cn"]);
+});
+
 test("opencode:provider-auth status rejects with the upstream error (no try/catch in handler)", async () => {
   const { deps } = makeDeps([]);
   deps.oc.readAuthedProviderIds = async () => { throw new Error("upstream gone"); };
@@ -1994,6 +2069,66 @@ test("accounts:retry returns a non-empty message in both cleared and not-cleared
   assert.equal(notCleared.ok, false);
   assert.equal(notCleared.state, "out_of_credit");
   assert.ok(typeof notCleared.message === "string" && notCleared.message.length > 0, "not-cleared case needs a message");
+});
+
+// #72: the Kimi row's wire id is `kimi-for-coding`, but providerHealth is keyed on
+// the REGION provider ids. "Try again" on that row must clear the region that
+// holds the key — retry("kimi-for-coding") would match nothing and do nothing.
+for (const held of ["kimi-code-plan-cn", "kimi-code-plan-global"]) {
+  test(`accounts:retry on the Kimi row retries the held region (${held}), not kimi-for-coding`, async () => {
+    const { deps } = makeDeps([]);
+    const retried = [];
+    const asked = [];
+    deps.providerHealth = { retry: async (id) => { retried.push(id); return { cleared: true, state: "working" }; } };
+    deps.providerIDForAdapter = async (adapterId) => { asked.push(adapterId); return held; };
+    const handlers = buildHandlers(deps);
+
+    const r = await handlers["accounts:retry"]({ providerID: "kimi-for-coding" });
+
+    assert.deepEqual(asked, ["kimi"], "the region is read from the Kimi usage adapter's held-key lookup");
+    assert.deepEqual(retried, [held]);
+    assert.equal(r.ok, true);
+    assert.ok(r.message.length > 0);
+  });
+}
+
+test("accounts:retry on the Kimi row with no key held fails with a clear message and retries nothing", async () => {
+  const { deps } = makeDeps([]);
+  const retried = [];
+  deps.providerHealth = { retry: async (id) => { retried.push(id); return { cleared: true, state: "working" }; } };
+  deps.providerIDForAdapter = async () => null;
+  const handlers = buildHandlers(deps);
+
+  const r = await handlers["accounts:retry"]({ providerID: "kimi-for-coding" });
+
+  assert.deepEqual(retried, []);
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Kimi/);
+  assert.match(r.message, /connect/i);
+});
+
+test("accounts:retry on the Kimi row reports a failed key lookup instead of throwing", async () => {
+  const { deps } = makeDeps([]);
+  deps.providerHealth = { retry: async () => ({ cleared: true, state: "working" }) };
+  deps.providerIDForAdapter = async () => { throw new Error("auth store unreadable"); };
+  const handlers = buildHandlers(deps);
+
+  const r = await handlers["accounts:retry"]({ providerID: "kimi-for-coding" });
+
+  assert.equal(r.ok, false);
+  assert.match(r.message, /auth store unreadable/);
+});
+
+test("accounts:retry leaves a non-split row's id unchanged", async () => {
+  const { deps } = makeDeps([]);
+  const retried = [];
+  deps.providerHealth = { retry: async (id) => { retried.push(id); return { cleared: true, state: "working" }; } };
+  deps.providerIDForAdapter = async () => { throw new Error("must not be consulted"); };
+  const handlers = buildHandlers(deps);
+
+  await handlers["accounts:retry"]({ providerID: "anthropic" });
+
+  assert.deepEqual(retried, ["anthropic"]);
 });
 
 // ---- BET-1457: the two topology-restore rpc channels ------------------------

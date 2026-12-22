@@ -2112,17 +2112,21 @@ describe("authErrorAdvice", () => {
     ).toEqual({ providerID: "openai", label: "Codex" });
   });
 
-  it("attributes a Kimi auth failure to kimi-for-coding with label 'Kimi'", () => {
+  it("attributes a Kimi auth failure to the region's provider id, labelled plainly 'Kimi' (one row, no region shown)", () => {
     expect(
       authErrorAdvice(
         "ApiError",
         "API key expired — please renew in the console",
-        "kimi-for-coding",
+        "kimi-code-plan-cn",
       ),
-    ).toEqual({ providerID: "kimi-for-coding", label: "Kimi" });
+    ).toEqual({ providerID: "kimi-code-plan-cn", label: "Kimi" });
     expect(
-      authErrorAdvice("ApiError", "token expired", "kimi-for-coding"),
-    ).toEqual({ providerID: "kimi-for-coding", label: "Kimi" });
+      authErrorAdvice("ApiError", "token expired", "kimi-code-plan-global"),
+    ).toEqual({ providerID: "kimi-code-plan-global", label: "Kimi" });
+  });
+
+  it("no longer recognises the retired kimi-for-coding provider id (not a connectable provider on 2.0.30)", () => {
+    expect(authErrorAdvice("ApiError", "token expired", "kimi-for-coding")).toBeNull();
   });
 
   it("returns null for an unrelated context-overflow error", () => {
@@ -2186,18 +2190,20 @@ describe("authErrorAdvice", () => {
   it("exposes a tight label registry (exactly the four providers)", () => {
     // Guards against a silent drift between this renderer-side table and
     // SUBSCRIPTION_PROVIDERS in src/server/subscriptionProviders.mjs. Both
-    // files must agree on the four providers (anthropic / openai /
-    // kimi-for-coding / opencode-go). Adding another here is intentional and rare;
+    // files must agree on the providers (anthropic / openai / the two Kimi For
+    // Coding regions / opencode-go). Adding another here is intentional and rare;
     // adding an unknown key (a typo) is the regression this catches.
     expect(Object.keys(AUTH_PROVIDER_LABELS).sort()).toEqual([
       "anthropic",
-      "kimi-for-coding",
+      "kimi-code-plan-cn",
+      "kimi-code-plan-global",
       "openai",
       "opencode-go",
     ]);
     expect(AUTH_PROVIDER_LABELS.anthropic).toBe("Claude");
     expect(AUTH_PROVIDER_LABELS.openai).toBe("Codex");
-    expect(AUTH_PROVIDER_LABELS["kimi-for-coding"]).toBe("Kimi");
+    expect(AUTH_PROVIDER_LABELS["kimi-code-plan-cn"]).toBe("Kimi");
+    expect(AUTH_PROVIDER_LABELS["kimi-code-plan-global"]).toBe("Kimi");
     expect(AUTH_PROVIDER_LABELS["opencode-go"]).toBe("OpenCode Go");
   });
 });
@@ -2263,7 +2269,9 @@ describe("describeSessionError", () => {
     expect(d.text).toBe("Claude needs to be reconnected.");
     expect(d.reconnect).toEqual({ providerID: "anthropic", label: "Claude", accountsId: "claude" });
     expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "openai").reconnect?.accountsId).toBe("codex");
-    expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-for-coding").reconnect?.accountsId).toBe("kimi");
+    // Either Kimi region lands on the ONE Kimi row.
+    expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-code-plan-cn").reconnect?.accountsId).toBe("kimi");
+    expect(describeSessionError({ name: "ProviderAuthError", message: "x" }, "kimi-code-plan-global").reconnect?.accountsId).toBe("kimi");
     const go = describeSessionError({ name: "ProviderAuthError", message: "x" }, "opencode-go");
     expect(go.text).toBe("OpenCode Go needs to be reconnected.");
     expect(go.reconnect).toEqual({ providerID: "opencode-go", label: "OpenCode Go", accountsId: "opencode-go" });

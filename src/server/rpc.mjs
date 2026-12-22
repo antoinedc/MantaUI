@@ -44,7 +44,7 @@ import { formatEndpointStateLine, formatNoHealthyEndpointCopy, providerLinesFor 
 import { buildAccountRowStates } from "./accountsRowState.mjs";
 import { createLauncherFlagWriter, launchersView, resolveLauncherForSpawn } from "./launchersConfig.mjs";
 import { listJobs as scheduleListJobs, deleteJob as scheduleDeleteJob, createJob as scheduleCreateJob } from "./schedule.mjs";
-import { listSnapshots as usageListSnapshots, listSeatSnapshots as usageListSeatSnapshots, getUsageAlerts as getUsageAlertsImpl } from "./usage.mjs";
+import { listSnapshots as usageListSnapshots, listSeatSnapshots as usageListSeatSnapshots, getUsageAlerts as getUsageAlertsImpl, providerIDForAdapter as usageProviderIDForAdapter } from "./usage.mjs";
 import {
   listStopped as usageStoppedList,
   armStopped as usageStoppedArm,
@@ -68,6 +68,7 @@ import { resolveWorkspace } from "./peers.mjs";
 import * as providers from "./providers.mjs";
 import * as launchers from "./launchers.mjs";
 import * as subscriptionProviders from "./subscriptionProviders.mjs";
+import { connectKimiKey, disconnectKimi, KIMI_ROW_ID } from "./kimiRegion.mjs";
 import { toDeliverModel } from "./delegate.mjs";
 import { shipPush } from "./shipPush.mjs";
 import { buildRoutingServices } from "./routingServices.mjs";
@@ -397,6 +398,9 @@ export async function providerAuthStart(oc, id, { onOauthEpoch } = {}) {
     );
     return { action: "start", shape: "api-key" };
   }
+  // A row that stands for several opencode providers (Kimi) is key-only by
+  // construction: there is no single integration to ask for methods.
+  if (entry.regions) return { action: "start", shape: "api-key" };
   const auth = await oc.listProviderAuthMethods();
   const methods =
     auth?.ok && auth.methods && typeof auth.methods === "object"
@@ -607,6 +611,8 @@ export function buildHandlers({
   restartOpencode: restartOpencodeImpl = restartOpencode,
   // injectable so a test can see what forge:ship hands the forge (its push must be `shipPush`)
   shipPullRequest: shipPullRequestImpl = shipPullRequest,
+  // The Kimi key check calls Kimi's own API (src/server/kimiRegion.mjs); injectable so tests never touch the network.
+  kimiFetch = fetch,
   checkServerUpdate = () => Promise.resolve({ available: false }),
   // Box-side CLI update detector (BET-1096). Null when not wired — the
   // `server:update-check` handler then returns the box verdict WITHOUT
@@ -683,6 +689,10 @@ export function buildHandlers({
   // `retry` for the Accounts "Try again" action. Null when not wired → the
   // accounts:retry channel answers a non-empty failure message, never a throw.
   providerHealth = null,
+  // #72: usage adapter id -> the opencode providerID holding its key (a region-split
+  // adapter, Kimi, answers the region that holds the key; null when none does).
+  // accounts:retry maps the Kimi row to it. Default: usage.mjs's own lookup.
+  providerIDForAdapter = usageProviderIDForAdapter,
   // BET-1335: the observe-mode masking counterfactual store (optimizer/
   // counterfactual.mjs), created + wired in index.mjs. Null when not wired →
   // the optimizer:summary degrades to empty counterfactual fields.
@@ -2170,15 +2180,24 @@ export function buildHandlers({
         };
       }
       try {
-        const r = await providerHealth.retry(providerID);
+        // The Kimi row's id is a wire id, not a provider: health is keyed on the region
+        // provider that holds the key, so retrying the row id would clear nothing.
+        let target = providerID;
+        if (providerID === KIMI_ROW_ID) {
+          target = await providerIDForAdapter("kimi");
+          if (!target) {
+            return { ok: false, state: "unknown", message: "Kimi has no API key connected — connect Kimi first, then try again." };
+          }
+        }
+        const r = await providerHealth.retry(target);
         const cleared = r?.cleared === true;
         const state = typeof r?.state === "string" && r.state ? r.state : "unknown";
         return {
           ok: cleared,
           state,
           message: cleared
-            ? `${providerID} is back in the pool (out-of-credit flag cleared).`
-            : `${providerID} still reports out of credit — check the account.`,
+            ? `${target} is back in the pool (out-of-credit flag cleared).`
+            : `${target} still reports out of credit — check the account.`,
         };
       } catch (e) {
         return { ok: false, state: "error", message: `Retry failed: ${e?.message ?? "unknown error"}` };
@@ -2750,13 +2769,22 @@ export function buildHandlers({
         if (!key) {
           return { action: "key", ok: false, error: "bad_response" };
         }
-        const r = await oc.setProviderApiKey(id, key);
+        // Kimi: ONE row, no region picker — the box finds the region that accepts the key.
+        const r =
+          id === KIMI_ROW_ID
+            ? await connectKimiKey(key, {
+                setKey: (providerID, k) => oc.setProviderApiKey(providerID, k),
+                removeAuth: (providerID) => oc.removeProviderAuth(providerID),
+                authedIds: () => oc.readAuthedProviderIds(),
+                fetchImpl: kimiFetch,
+              })
+            : await oc.setProviderApiKey(id, key);
         if (r?.ok) nudgeSummaryModel();
         return { action: "key", ok: !!r?.ok, error: r?.ok ? undefined : r?.error };
       }
       if (action === "disconnect") {
         const id = String(req?.id ?? "");
-        const r = await oc.removeProviderAuth(id);
+        const r = id === KIMI_ROW_ID ? await disconnectKimi((providerID) => oc.removeProviderAuth(providerID)) : await oc.removeProviderAuth(id);
         if (!r?.ok) {
           return {
             action: "disconnect",

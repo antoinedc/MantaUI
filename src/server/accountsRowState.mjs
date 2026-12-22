@@ -113,8 +113,12 @@ export function buildAccountRowStates({ statuses = [], providers = [], snapshots
   const subIds = new Set(statuses.map((s) => s.id));
 
   for (const s of statuses) {
-    const snap = snapshots.find((u) => u.providerIDs?.includes(s.id));
-    const { health: h, retryInMs, hold, healthMessage } = normalizeHealth(healthProviders[s.id]);
+    // A row that stands for several opencode providers (Kimi: one per region) lists them
+    // as `providerIDs`; its usage and health are keyed under whichever one holds the key.
+    const members = Array.isArray(s.providerIDs) && s.providerIDs.length > 0 ? s.providerIDs : [s.id];
+    const snap = snapshots.find((u) => members.some((m) => u.providerIDs?.includes(m)));
+    const memberWithHealth = members.find((m) => healthProviders[m]) ?? s.id;
+    const { health: h, retryInMs, hold, healthMessage } = normalizeHealth(healthProviders[memberWithHealth]);
     // A reader reporting "exhausted" refuses work — surfaced as out-of-credit even
     // before providerHealth sees a 402.
     const effective = snap?.exhausted === true ? "out-of-credit" : h;

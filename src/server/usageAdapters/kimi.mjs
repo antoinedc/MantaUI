@@ -2,9 +2,8 @@
 //
 // Credential: the SAME key the user already pasted into the Kimi connect
 // card. That flow (`opencode:provider-auth` "key" action, src/server/
-// rpc.mjs) writes it into opencode's OWN auth store via `PUT /auth/{id}`
-// (src/server/opencode.mjs `setProviderApiKey`) as
-// `{"kimi-for-coding":{"type":"api","key":"…"}}`. This adapter is a READER
+// rpc.mjs) stores it in opencode's OWN credential store under the region's
+// integration (src/server/opencode.mjs `setProviderApiKey`). This adapter is a READER
 // of that connection, not a second place to enter it — no config field, no
 // secrets-store entry, no new file (`readProviderApiKey`, also in
 // opencode.mjs, resolves the store path and returns "" on any read/parse
@@ -18,22 +17,35 @@
 // only `remaining` — normalizeWindow already handles both, so the raw fields
 // are passed straight through.
 //
-// providerIDs: `"kimi-for-coding"` is the EXACT opencode providerID this repo
-// uses for Kimi everywhere else (src/server/subscriptionProviders.mjs,
-// src/renderer/chatUtils.ts AUTH_PROVIDER_LABELS) — not "moonshot" / "kimi".
+// providerIDs: opencode 2.0.30 has one Kimi For Coding provider per region —
+// `kimi-code-plan-global` (kimi.ai) and `kimi-code-plan-cn` (kimi.com) — the ids
+// this repo uses everywhere else (src/server/kimiRegion.mjs,
+// src/shared/streamInterpretation.mjs AUTH_PROVIDER_LABELS). `kimi-for-coding`
+// is only a MODEL id there. A key works only on its own region's endpoint, and
+// connecting (`connectKimiKey`) leaves exactly one credential, so the adapter
+// reads the region that HOLDS the key — never a fixed one. (A box that somehow
+// holds both, e.g. one filled by hand in opencode, reads kimi.ai's first, the
+// same order a key is tried at connect.)
 
 import { readProviderApiKey } from "../opencode.mjs";
 import { normalizeWindow, usageWindowLabel } from "./normalizeWindow.mjs";
 import { httpError } from "./httpError.mjs";
 import { isUsageAtLimit } from "../usageStopper.mjs";
-
-const USAGE_URL = "https://api.kimi.com/coding/v1/usages";
-const PROVIDER_ID = "kimi-for-coding";
+import { KIMI_REGIONS } from "../kimiRegion.mjs";
 
 // Default I/O — overridable per-call so tests never touch opencode's real
 // auth store or the network.
-async function defaultReadKey() {
-  return readProviderApiKey(PROVIDER_ID);
+async function defaultReadKey(providerID) {
+  return readProviderApiKey(providerID);
+}
+
+// The first region with a non-empty key, or null.
+async function connectedRegion(readKey) {
+  for (const region of KIMI_REGIONS) {
+    const key = await readKey(region.providerID);
+    if (typeof key === "string" && key.length > 0) return { ...region, key };
+  }
+  return null;
 }
 
 // `limits[]` entries carry a `window.duration` + `window.timeUnit` pair —
@@ -63,21 +75,26 @@ function windowFromDetail(detail, kind, label) {
 
 export const kimiAdapter = {
   id: "kimi",
-  providerIDs: [PROVIDER_ID],
+  providerIDs: KIMI_REGIONS.map((r) => r.providerID),
   // BET-1400 (§11.2): has plan windows (5h session + weekly) — reserve applies.
   windowed: true,
 
+  // The opencode providerID that currently holds the key (what a "Keep going"
+  // resume must pin its model to), or null when Kimi isn't connected.
+  async connectedProviderID({ readKey = defaultReadKey } = {}) {
+    return (await connectedRegion(readKey))?.providerID ?? null;
+  },
+
   async detect({ readKey = defaultReadKey } = {}) {
-    const key = await readKey();
-    return typeof key === "string" && key.length > 0;
+    return (await connectedRegion(readKey)) !== null;
   },
 
   async fetch({ readKey = defaultReadKey, fetchImpl = fetch } = {}) {
-    const key = await readKey();
-    if (!key) throw new Error("no Kimi Code API key available");
+    const region = await connectedRegion(readKey);
+    if (!region) throw new Error("no Kimi Code API key available");
 
-    const res = await fetchImpl(USAGE_URL, {
-      headers: { Authorization: `Bearer ${key}` },
+    const res = await fetchImpl(region.usageUrl, {
+      headers: { Authorization: `Bearer ${region.key}` },
     });
     if (!res.ok) throw httpError(res, "kimi usage");
     const data = await res.json();

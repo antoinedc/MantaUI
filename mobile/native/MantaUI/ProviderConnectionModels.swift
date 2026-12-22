@@ -394,12 +394,13 @@ struct AccountsSectionPlan: Equatable, Sendable {
     var isEmpty: Bool { subscriptions.isEmpty && endpoints.isEmpty }
 
     /// Every id a caller already passes → the canonical (opencode) id:
-    /// `claude`→`anthropic`, `codex`→`openai`, WS02's `kimi`→`kimi-for-coding`;
-    /// anything else is kept. Empty / nil → nil.
+    /// `claude`→`anthropic`, `codex`→`openai`, WS02's `kimi`→`kimi-for-coding` (the ONE Kimi row; the box picks the
+    /// region, and a session error names a region's own id: `kimi-code-plan-global` / `kimi-code-plan-cn`, which are
+    /// that same row); anything else is kept. Empty / nil → nil.
     static func normalizeFocus(_ raw: String?) -> String? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if let mapped = SeatProviderMap.statusId(forSeatProvider: raw) { return mapped }
-        if raw == "kimi" { return "kimi-for-coding" }
+        if raw == "kimi" || raw == "kimi-code-plan-global" || raw == "kimi-code-plan-cn" { return "kimi-for-coding" }
         return raw
     }
 
