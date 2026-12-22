@@ -4175,7 +4175,8 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     return slugs.length ? agentsEngine.ledChatsByProject(slugs) : {};
   };
   chatSupervisor = createChatSupervisor({
-    isSupervised: (sid) => agentsEngine.supervisedChat(sid),
+    // (a handed-off chat is never supervised: the failed turn its plugin guard leaves behind is not an incident to wake or report)
+    isSupervised: (sid) => (handoffEngine.successorOf(sid) ? null : agentsEngine.supervisedChat(sid)),
     readLastEnd: (sid) => oc.readLastTurnEnd(sid),
     pendingWork: createPendingWork({
       loadJobs: loadSupervisorJobs,
@@ -4301,6 +4302,8 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
     pendingAsks.connected(); // before the reconcile: a pass that started while the stream was down can't vouch for the index
     void pendingAsks.reconcile(); // never rejects
     foreignResume.onConnect();
+    // Shell results posted while nothing was listening, to a chat since handed off, have no other way to the chat that continues it.
+    handoffEngine.relayMissedShellResults().catch((e) => console.warn("[handoff] missed shell results failed:", e?.message ?? e));
     void chatSupervisor?.noteReconnect(); // the first connect and every reconnect: look at the chats the box has work for (it never saw them end)
     requestsEngine.reconnect().catch((e) => console.warn("[requests] reconnect failed:", e?.code ?? "unavailable"));
     // opencode may have restarted outside Manta: its provider catalogue is no longer trustworthy.

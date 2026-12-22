@@ -773,3 +773,80 @@ test("after two handoffs in a row the shell result reaches the latest chat only"
   assert.equal(synthPosts(w, second.successorId).length, 1);
   assert.equal(w.posts.filter((p) => p.kind === "synthetic").length, 1);
 });
+
+// ---- refusing the retired chat's own turn on a result (the plugin asks before the model request) ---------------
+
+const wake = (w, sessionId = OLD, messageId = INBOX) => w.engine.resultWake({ sessionId, messageId });
+
+test("resultWake: the request answering a result that woke a retired session is refused; every other request runs", async () => {
+  const w = world();
+  w.timelines.set(OLD, [idle(), result()]);
+  assert.equal(await wake(w), "refuse");
+  assert.equal(await wake(w, NEW), "run", "a live chat takes its own results");
+  // a turn somebody else is driving (a parent resuming an old subagent): the record before the message is not the end of a turn
+  w.timelines.set(OLD, [idle(), { id: "msg_u", type: "user", time: { created: 60 } }, result()]);
+  assert.equal(await wake(w), "run");
+  w.timelines.set(OLD, [idle(), result()]);
+  assert.equal(await wake(w, OLD, "msg_not_there"), "run");
+});
+
+test("resultWake: during a handoff's fence the answer is `wait`; once committed `refuse`", async () => {
+  const { w, release, reached } = fencedWorld();
+  const r = await readyRecord(w);
+  const started = w.engine.start(r.id, { how: "clear", disposition: "send" });
+  await reached;
+  w.timelines.set("ses_p", [idle(), result()]);
+  assert.equal(await wake(w, "ses_p"), "wait");
+  release();
+  await started;
+  await settle();
+  assert.equal(await wake(w, "ses_p"), "refuse");
+});
+
+test("resultWake: a fence that rolls back answers `run`: the retired-to-be chat takes its result", async () => {
+  const { w, release, started } = await rollingBackHandoff();
+  w.timelines.set("ses_p", [idle(), result()]);
+  assert.equal(await wake(w, "ses_p"), "wait");
+  release();
+  await started;
+  await settle();
+  assert.equal(await wake(w, "ses_p"), "run");
+});
+
+// ---- shell results that arrived while the box wasn't listening -------------------------------------------------
+
+const HOUR = 3600_000;
+const lateShell = (id, created, extra = {}) => ({ id, type: "synthetic", time: { created }, text: `<shell id="sh_${id}" state="completed">\nok\n</shell>`, description: "sleep 1", metadata: { source: "shell", jobID: `sh_${id}`, state: "completed", ...extra } });
+
+/** OLD was handed off to NEW two hours ago; the record is what says when. */
+function handedOffEarlier() {
+  const w = world();
+  const at = w.clock - 2 * HOUR;
+  const disk = JSON.parse(w.disk.json);
+  disk.records = { hof_1: { id: "hof_1", state: "committed", how: "clear", fromSessionId: OLD, successorId: NEW, updatedAt: at, internal: { successorCreatedAt: at } } };
+  w.disk.json = JSON.stringify(disk);
+  w.engine = w.build();
+  return w;
+}
+
+test("relayMissedShellResults: a shell result that landed on a retired chat while nobody listened is relayed once", async () => {
+  const w = handedOffEarlier();
+  w.timelines.set(OLD, [idle(), lateShell("msg_missed", w.clock - 60_000)]);
+  await w.engine.relayMissedShellResults();
+  await w.engine.relayMissedShellResults();
+  const posts = synthPosts(w, NEW);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].args.metadata.relayedMessageId, "msg_missed");
+});
+
+test("relayMissedShellResults: results older than the gap it covers, the person's own `!` command and task results are left alone", async () => {
+  const w = handedOffEarlier();
+  w.timelines.set(OLD, [
+    lateShell("msg_before_handoff", w.clock - 3 * HOUR),
+    lateShell("msg_old", w.clock - 1.5 * HOUR),
+    { ...lateShell("msg_bang", w.clock - 60_000), metadata: { source: "shell" } },
+    { ...result("msg_task"), time: { created: w.clock - 60_000 } },
+  ]);
+  await w.engine.relayMissedShellResults();
+  assert.equal(synthPosts(w, NEW).length, 0);
+});
