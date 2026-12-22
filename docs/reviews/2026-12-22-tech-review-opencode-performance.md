@@ -56,10 +56,10 @@ Same 10 sessions, same work, no add-ons; only the number of idle loaded folders 
 | 3 | Our server's main thread | Removes the other wall; this one is hit first after 1 and 2 | needed for 2's gain | medium; part shipped today | low |
 | 4 | Raise the cap in steps: 14, then 20 | Turns the room into runs | – | one constant | only after the live checks |
 | 5 | Turn off opencode's undo snapshots | Step wait 0.22 → 0.13 s, git CPU −70% (M) | ~+1 | one setting | loses undo inside opencode's own terminal |
-| 6 | Background tasks on Codex's server (ChatGPT plan only) | 30 sessions: 0.35 core, 291 MB (M) | ChatGPT-plan tasks only | large, 6–10 weeks of dev work (A) | two engines to keep |
+| 6 | Background tasks on Codex's server (ChatGPT plan only) | 30 sessions: 0.35 core, 291 MB (M) | ChatGPT-plan tasks only | large: a second adapter for sessions, events, tools and history | two engines to keep |
 | 7 | Several opencode processes | Splits the main thread | +10 (A) | large: every session needs an owner process | sharing one history file: open upstream report of "database is locked" ([#73011](https://github.com/anomalyco/opencode/issues/73011)) |
 | 8 | Bigger machine | More room for tools; **does nothing for the two full threads** | 0 now | small | cost |
-| 9 | Full engine switch | See section 3 | – | 4–8 months (A) | very high |
+| 9 | Full engine switch | See section 3 | – | very large: everything in "What a switch would cost" | very high |
 
 ## 3. Alternatives
 30 sessions at once, same scripted work, engine only (M). Opencode ran without our add-ons; none of the others had them either.
@@ -79,8 +79,8 @@ Same 10 sessions, same work, no add-ons; only the number of idle loaded folders 
 
 ### What a switch would cost
 Manta's opencode surface: 58 server files, about 45 distinct API calls, 56 event types, 50+ direct reads of its history database, 10,900 lines of add-ons (tool, shell, context, compaction and HTTP hooks), plus session ids used by handoff, tasks, seats, tracking and search.
-- **Full switch:** 4–8 months of dev work and a history import of 25,663 sessions (A).
-- **Tasks only, on Codex's server:** 6–10 weeks, and only for ChatGPT-plan models (A).
+- **Full switch:** all of the above rewritten, plus a history import of 25,663 sessions. No time estimate: nothing here to base one on.
+- **Tasks only, on Codex's server:** a second adapter for launch, events, results, approvals, our custom tools, usage and search, kept in step with the first. Only for ChatGPT-plan models.
 
 ## 4. Upgrade evidence (M)
 - **Migration:** a 5.4 GB history written by 2.0.30 opened in 2.6.7 in 12 s and did not grow. 2.0.30 could still start and read it afterwards; writing after a downgrade was not tested. Upstream calls the migrations forward-only.
@@ -94,7 +94,7 @@ Manta's opencode surface: 58 server files, about 45 distinct API calls, 56 event
 | Provider retry | 38/38 | 36/38 | a dropped reply restarts instead of continuing |
 | Shell environment, foreign resume | 12/12 | 10/12 | the "server restarted" notice is not detected |
 
-- **Same on both:** nine suites pass fully; three fail the same checks on both versions (existing). **Not finished on 2.6.7:** shell relay, long waits, tool scope, two topic suites, web guard and the client-library test.
+- **Same on both:** five suites pass fully; three fail the same number of checks on both versions (existing failures). **Not finished on 2.6.7:** shell relay, long waits, tool scope, two topic suites, web guard and the client-library test.
 - **Event stream:** at 30 sessions 2.6.7 closed our event connection once per run (2 of 2); 2.0.30 did not (0 of 1 completed). A client must reconnect and resync.
 
 ## 5. Brief 1 for @dev: unload idle folders (do this first)
