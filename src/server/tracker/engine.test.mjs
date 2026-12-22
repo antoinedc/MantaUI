@@ -1443,11 +1443,17 @@ test("the sorter and the chaser tell the ask which answer they expect, so an unr
   assert.deepEqual(w.askOpts.at(-1), { kind: "chase" });
 });
 
+/** Two items due for the sorter, and what the model will answer for them. */
+async function sortedTwo(w, reply) {
+  const ids = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify(reply) });
+  return ids;
+}
+
 test("an entry that doesn't match the format is logged by item number, and the entries that do match still apply", async (t) => {
   const w = world(t);
-  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
-  w.now += SORT_DEBOUNCE_MS + 1;
-  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "high" }, { item: 2, priority: "urgent-ish" }, { priority: "low" }]) });
+  const [a, b] = await sortedTwo(w, [{ item: 1, priority: "high" }, { item: 2, priority: "urgent-ish" }, { priority: "low" }]);
   await w.engine.tick();
   assert.equal(w.engine.item(a).priority, "high");
   assert.equal(w.engine.item(b).priority, null);
@@ -1504,9 +1510,7 @@ test("the sorter can merge into an older item, drop with a reason, or ask the us
 
 test("the sorter can close an item as done with a reason: state done, the sorter as actor, one state-set event", async (t) => {
   const w = world(t);
-  const [a, b] = [await idOf(w, "Alpha"), await idOf(w, "Beta")];
-  w.now += SORT_DEBOUNCE_MS + 1;
-  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, close: { reason: "shipped in v1" } }]) });
+  const [a, b] = await sortedTwo(w, [{ item: 1, close: { reason: "shipped in v1" } }]);
   await w.engine.tick();
   assert.equal(w.engine.item(a).state, "done");
   assert.equal(events(w, a, "state-set").length, 1);
