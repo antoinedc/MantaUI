@@ -2588,7 +2588,8 @@ export function createAgentsEngine({
    * chat while the run works, a background job's session while the job lives — so nothing may remember it as "never led".
    * The lead leads every chat except: a live routine run's or live job's session (once it has ended, anyone may continue in it), a
    * subagent's session, any other internal session (trials, forge, knowledge), and an agent's own conversation.
-   * `read` is a session read the caller already made.
+   * `read` is a session read the caller already made. `finishedWork: true` (led only): the chat is an ended task's or routine run's, so a
+   * person may continue in it, but it is never THE chat of its project.
    */
   async function classify(sessionID, lead, read = null) {
     if (typeof sessionID !== "string" || !sessionID) return { kind: "unknown" };
@@ -2634,7 +2635,7 @@ export function createAgentsEngine({
       if (!lead || owner !== lead.slug) return { kind: "not-led", session, why: NOT_LED_WHY.agentChat };
     }
     if (!jobSessionState) return { kind: "unknown" }; // not wired: never guess
-    return { kind: "led", session };
+    return { kind: "led", session, ...(job === "ended" || isMarkedInternal(session) ? { finishedWork: true } : {}) };
   }
 
   async function classifySession(sessionID) {
@@ -9441,7 +9442,7 @@ export function createAgentsEngine({
    * The chats Manta leads, most recently active first, across every workspace's windows (activity is the session's own last update, not the
    * window's number: a user who goes back to an older tab is working in it). With a `project`, only chats whose OWN folder is verified to belong
    * to that project (a workspace can hold chats of several). Each `{ sessionId, tmuxSession, windowIndex }`; the lead is classified lazily, newest
-   * first, so `limit` 1 asks about as few chats as it must.
+   * first, so `limit` 1 asks about as few chats as it must. An ended task's or routine run's chat is left out, however recent.
    */
   async function ledChatsByActivity(project, { limit = Infinity } = {}) {
     const lead = await leadEntry();
@@ -9450,7 +9451,8 @@ export function createAgentsEngine({
     const out = [];
     for (const w of newest) {
       if (project && (await trackerProjectOf(w.rs.session?.directory)) !== project) continue;
-      if ((await classify(w.sessionId, lead, w.rs)).kind !== "led") continue;
+      const c = await classify(w.sessionId, lead, w.rs);
+      if (c.kind !== "led" || c.finishedWork) continue;
       out.push({ sessionId: w.sessionId, tmuxSession: w.tmuxSession, windowIndex: w.windowIndex });
       if (out.length >= limit) break;
     }
@@ -9529,7 +9531,8 @@ export function createAgentsEngine({
       if (Object.keys(out).length >= wanted.size) break;
       const project = await trackerProjectOf(w.rs.session?.directory);
       if (!project || !wanted.has(project) || out[project]) continue;
-      if ((await classify(w.sessionId, lead, w.rs)).kind === "led") out[project] = w.sessionId;
+      const c = await classify(w.sessionId, lead, w.rs);
+      if (c.kind === "led" && !c.finishedWork) out[project] = w.sessionId;
     }
     return out;
   }

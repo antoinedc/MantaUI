@@ -892,6 +892,22 @@ test("the notes ask is answered for a chat Manta leads, from its own project, an
   assert.deepEqual(await f.host.notesFor(""), { text: "" });
 }, { extra: { trackerTakeNotes: (project) => `notes for ${project}` } }));
 
+test("a project's chat is never a finished task's or routine run's window, however recent", () => run(async (f) => {
+  const at = (sid, updated, more = {}) => { f.world.sessions[sid] = { id: sid, directory: f.folders[RONDA], time: { created: 1, updated }, ...more }; };
+  at("ses_main", 1_000);
+  at("ses_task_done", 9_000, { parentID: "ses_main" });
+  at("ses_run", 8_000, { metadata: { manta: { internal: true, routineId: "rt_1", runId: "run_1" } } });
+  const windows = ["ses_main", "ses_task_done", "ses_run"].map((sid, i) => ({ index: i + 1, opencodeSessionId: sid, paneCurrentPath: f.folders[RONDA] }));
+  f.world.tmuxProjects.push({ tmuxSession: "ws", defaultCwd: f.folders[RONDA], windows });
+  assert.equal(await f.engine.classifySession("ses_task_done"), "led", "a person may still continue in it");
+  assert.equal(await f.engine.classifySession("ses_run"), "led");
+  assert.deepEqual(await f.engine.openProjectChat({ project: RONDA }), { tmuxSession: "ws", windowIndex: 1 });
+  assert.deepEqual(await f.engine.ledChatsByProject([RONDA]), { [RONDA]: "ses_main" });
+}, { extra: {
+  jobSessionState: async (sid) => (sid === "ses_task_done" ? "ended" : "none"),
+  routines: { runFacts: async () => ({ sessionID: "ses_run", ended: true }) },
+} }));
+
 test("Open conversation for a question Manta holds: the most recently ACTIVE chat Manta leads (not the highest window number); a project keeps to its own chats; with none, a new chat, also for an item with no project", () => run(async (f) => {
   const other = join(f.base, "projects", "atlas");
   const at = (sid, dir, updated) => { f.world.sessions[sid] = { id: sid, directory: dir, time: { created: 1, updated } }; };
