@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, stat, rm, mkdir, chmod } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, stat, rm, mkdir, chmod, readdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serverOnlyRoot, statePath, stateHome } from "../../shared/paths.mjs";
@@ -198,6 +198,27 @@ test("the folder that holds the sign-in is created owner-only (0700), and an exi
     assert.equal((await stat(dir)).mode & 0o777, 0o700, "an existing folder with looser rights");
     assert.equal(await readGithubSignIn({ path: join(dir, "forge-signin.json") }), "gho_newer");
     await rm(dir, { recursive: true, force: true });
+  } finally {
+    await s.cleanup();
+  }
+});
+
+// The boot sweep of leftover temp files (#192) covers the state folder only, so the sign-in's own leftovers are removed here: the start
+// routine runs on every boot.
+test("a server start removes an old leftover temp file of an interrupted sign-in write, and keeps a fresh one", async () => {
+  const s = await scratch();
+  try {
+    await saveGithubSignIn("gho_kept", { path: s.path });
+    const stale = `${s.path}.tmp-1-1-0`;
+    await writeFile(stale, "leftover");
+    const old = new Date(Date.now() - 60 * 60_000);
+    await utimes(stale, old, old);
+    await writeFile(`${s.path}.tmp-1-2-0`, "a write in flight");
+    await moveSharedSignIn({ path: s.path, loadSecrets: () => [], log: {} });
+    const names = await readdir(join(s.path, ".."));
+    assert.ok(!names.includes("forge-signin.json.tmp-1-1-0"), "the old leftover is gone");
+    assert.ok(names.includes("forge-signin.json.tmp-1-2-0"), "a fresh one is kept");
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_kept");
   } finally {
     await s.cleanup();
   }

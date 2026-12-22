@@ -13,7 +13,7 @@
 import { readFile, mkdir, chmod } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { serverOnlyRoot } from "../../shared/paths.mjs";
-import { createMutex, writeJsonAtomic } from "../jsonStore.mjs";
+import { createMutex, removeStaleTempFiles, writeJsonAtomic } from "../jsonStore.mjs";
 import { loadSecretsStrict, deleteSecret } from "../secrets.mjs";
 
 export const STORE_PATH = join(serverOnlyRoot(), "forge-signin.json");
@@ -86,6 +86,8 @@ function markSharedMoveDone({ path = STORE_PATH } = {}) {
  * retries (a retry after step 1 finds the token already stored and only deletes). A shared value that isn't `gho_` is the owner's own and
  * is left alone; the move is still recorded. Logs one line, never the value. Never throws.
  *
+ * Every start also removes this store's old leftover temp files (they can hold the token): the state folder's boot sweep doesn't reach here.
+ *
  * @returns {Promise<{ status: "already-done" | "moved" | "left-alone" | "failed", step?: string }>}
  */
 export async function moveSharedSignIn({
@@ -95,6 +97,7 @@ export async function moveSharedSignIn({
   save = saveGithubSignIn,
   log = console,
 } = {}) {
+  await removeStaleTempFiles(path); // never throws
   let step = "checking whether the move already ran";
   try {
     if (await sharedMoveDone({ path })) return { status: "already-done" };
