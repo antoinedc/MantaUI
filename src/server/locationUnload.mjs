@@ -11,7 +11,7 @@
 //   - no event from it (opencode's own model-list announcements apart) and no request of ours naming it for 10 minutes;
 //   - it is not the server's default folder.
 // A prompt must never overtake an unload: the last check and the unload go on the fast lane (ocLane.mjs), where a person's send goes, and our
-// own writes to that folder wait until the unload is over, never longer than HOLD_WRITES_MS. A write whose folder isn't known counts as every
+// own writes to that folder wait until the unload is over, never longer than UNLOAD_TIMEOUT_MS. A write whose folder isn't known counts as every
 // folder.
 //
 // A folder that comes back within 10 minutes of our unload is left to opencode's own timer for an hour: we don't fight whoever reads it.
