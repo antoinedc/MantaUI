@@ -2,11 +2,10 @@
 // write, continuation, queue and `handedActions` (Resume). Only opencode, tmux and git are fakes. The transcript shapes are opencode 2.0.30's own.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { roundWorld, failedTask, CHILD, T0 } from "./fixtures/delegateRoundWorld.mjs";
+import { roundWorld, handedActionsOf, failedTask, CHILD, T0 } from "./fixtures/delegateRoundWorld.mjs";
 import {
-  settleV2Job, continueJob, stopJob, sweepDelegateJobs, _resetLostRuns, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, MAX_RUNNING_JOBS, UNCERTAIN_RESEND_UNTIL_MS,
+  settleV2Job, stopJob, sweepDelegateJobs, _resetLostRuns, LOST_RUN_GRACE_MS, LOST_RUN_MESSAGE, MAX_RUNNING_JOBS, UNCERTAIN_RESEND_UNTIL_MS,
 } from "./delegate.mjs";
-import { createHandedActions } from "./work/handedActions.mjs";
 
 beforeEach(() => _resetLostRuns());
 
@@ -35,17 +34,7 @@ function cutWorld(over = {}, opts = {}) {
   w.history = HISTORY;
   w.deps.listRawTimeline = async (sid, { type } = {}) => (sid === CHILD ? w.history.filter((r) => !type || r.type === type) : []);
   w.deps.redactText = async (text) => text;
-  const actions = createHandedActions({
-    jobOf: async (id) => w.job(id) ?? null,
-    readSession: async (sid) => { const r = await w.deps.readSession(sid); return { state: r.state, directory: r.session?.directory }; },
-    pathExists: (p) => w.folders.has(p),
-    samePath: (a, b) => a === b,
-    branchOf: async () => "job/fix-the-parser",
-    continueJob: (id, input) => continueJob(id, input, w.deps),
-    canRedispatch: () => false,
-    redispatch: async () => assert.fail("never a new run"),
-  }, { warn: () => {} });
-  w.actions = actions;
+  const actions = handedActionsOf(w);
   w.deps.autoResume = (job, facts) => (w.cuts.push(facts.cut), actions.resumeAfterRestart(job.id, facts.cut));
   w.rounds = () => w.jobs.filter((j) => j.continues);
   w.sweep = () => sweepDelegateJobs(w.deps, { settle: false });

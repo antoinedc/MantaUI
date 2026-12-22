@@ -2,21 +2,8 @@
 // new, the prompt a message to the agent's own session. This is that, end to end over the real engine with every opencode / tmux / git call a fake over one in-memory world.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { roundWorld as world, CHILD } from "./fixtures/delegateRoundWorld.mjs";
-import { continueJob } from "./delegate.mjs";
-import { createHandedActions, resumePrompt } from "./work/handedActions.mjs";
-
-/** The box's handed-over actions over this world's real `continueJob`. */
-const actionsOf = (w) => createHandedActions({
-  jobOf: async (id) => w.job(id) ?? null,
-  readSession: async (sid) => { const r = await w.deps.readSession(sid); return { state: r.state, directory: r.session?.directory }; },
-  pathExists: (p) => w.folders.has(p),
-  samePath: (a, b) => a === b,
-  branchOf: async () => "job/fix-the-parser",
-  continueJob: (id, input) => continueJob(id, input, w.deps),
-  canRedispatch: () => false,
-  redispatch: async () => assert.fail("Resume never starts a new run"),
-}, { warn: () => {} });
+import { roundWorld as world, handedActionsOf as actionsOf, CHILD } from "./fixtures/delegateRoundWorld.mjs";
+import { resumePrompt } from "./work/handedActions.mjs";
 
 test("Resume continues the failed job: a new round in the SAME session, branch and worktree; no session, worktree or branch is made, and the prompt says it was interrupted", async () => {
   const w = world();

@@ -1,5 +1,8 @@
 // The in-memory delegate world a failed, handed-over task is resumed in (`delegateResumeFailed.test.mjs`, `requests/delivery.test.mjs`): one failed record whose worktree is kept, its session, and every
 // opencode / tmux / git call a fake over the same maps. Test support, not product code.
+import assert from "node:assert/strict";
+import { continueJob } from "../delegate.mjs";
+import { createHandedActions } from "../work/handedActions.mjs";
 import { jobStoreFakes, listProjectsFake, windowFakes, timelineFakes, worldMaps } from "./delegateWorldFakes.mjs";
 
 export const T0 = 1_700_000_000_000;
@@ -45,3 +48,15 @@ export function roundWorld(over = {}, { jobs: seeded = null, folders: more = [],
   return { deps, jobs, calls, sessions, folders, job: (id) => jobs.find((j) => j.id === id) };
 }
 
+
+/** The box's handed-over actions (Resume) over this world's real `continueJob`. */
+export const handedActionsOf = (w) => createHandedActions({
+  jobOf: async (id) => w.job(id) ?? null,
+  readSession: async (sid) => { const r = await w.deps.readSession(sid); return { state: r.state, directory: r.session?.directory }; },
+  pathExists: (p) => w.folders.has(p),
+  samePath: (a, b) => a === b,
+  branchOf: async () => "job/fix-the-parser",
+  continueJob: (id, input) => continueJob(id, input, w.deps),
+  canRedispatch: () => false,
+  redispatch: async () => assert.fail("Resume never starts a new run"),
+}, { warn: () => {} });
