@@ -706,6 +706,15 @@ test("a transition already seen to be the frame's stays the frame's when the fra
 /** An element as the script sees one in a mutation record: it contains itself and the ones given. */
 const element = (...inside) => ({ contains(other) { return other === this || inside.includes(other); } });
 
+/** A transition on `el` that grows the content, seen by the observer halfway (150) and ending at 300. */
+function playTransition(f, el) {
+  f.transition("transitionrun", el);
+  f.env.content = 150;
+  f.resize();
+  f.env.content = 300;
+  f.transition("transitionend", el);
+}
+
 // #222: the same page, the panel opened by a button's script (a class set on the panel). That change forgot that the wrapper's transition was the frame's, and the card ratcheted (Chrome: ~1880 px instead of ~500).
 test("a transition seen to be the frame's stays the frame's after the page changes some other node (a button's script opens a panel)", () => {
   const f = heightFrame({ content: 232 });
@@ -765,11 +774,7 @@ test("after a change on an ancestor, a transition on an element once seen as the
   f.transition("transitionend", el);
   f.env.now += 30;
   f.mutate(around);
-  f.transition("transitionrun", el);
-  f.env.content = 150;
-  f.resize();
-  f.env.content = 300;
-  f.transition("transitionend", el);
+  playTransition(f, el);
   assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"]);
 });
 
@@ -785,11 +790,7 @@ for (const [who, act] of [["a person's input", (f) => f.input("pointerdown")], [
     f.transition("transitionend", el);
     f.env.now += 30;
     act(f, el);
-    f.transition("transitionrun", el);
-    f.env.content = 150;
-    f.resize();
-    f.env.content = 300;
-    f.transition("transitionend", el);
+    playTransition(f, el);
     assert.deepEqual(f.posted.at(-1), [{ height: 300 }, "*"]);
   });
 }
