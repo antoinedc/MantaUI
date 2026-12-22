@@ -603,6 +603,8 @@ export function buildHandlers({
   // CHANGELOG.md or ~/.manta/auth.json.
   loadChangelog: loadChangelogImpl = loadChangelog,
   loadBoxAuth = () => loadAuth(),
+  // The history store's reader (dbOffload.runDbTask). Injected: absent, nothing here opens the box's opencode.db.
+  runDbTask,
   runServerSelfUpdate,
   // BET-1319: injectable so the disconnect restart is testable without a live
   // systemd unit. Defaults to the real module import (the `opencode:restart`
@@ -1051,6 +1053,17 @@ export function buildHandlers({
     if (!routines) throw Object.assign(new Error("Routines aren't available on this box yet."), { rpcStatus: 503 });
     return routines;
   };
+
+  // Has this session ever paused, from the box's history store. Null when it can't be read: the caller then judges it from the transcript.
+  async function pausedFromStore(sessionId) {
+    if (!runDbTask) return null;
+    try {
+      return (await runDbTask("sessionPaused", { sessionId }, { lane: "user", timeoutMs: 2_000 })).paused;
+    } catch (e) {
+      console.warn(`[cache] pause read failed for ${sessionId}, reading the transcript instead: ${e?.message ?? e}`);
+      return null;
+    }
+  }
 
   // Agents: a refusal that already carries an HTTP status (an AgentError, a read-only job) passes through; anything
   // else is logged and answered with a safe sentence — an fs error here would put a file path on the user's screen.
@@ -1751,17 +1764,19 @@ export function buildHandlers({
         /* non-fatal: read as never chosen */
       }
       const conversation = chosen ? null : await conversationKindOf((id) => oc.readSession(id), sessionId);
-      // Only background work nobody chose a TTL for needs to know it EVER paused: with no pause among the newest messages, all are read.
+      // Only background work nobody chose a TTL for needs to know it EVER paused. The history store answers that; only when it
+      // can't, and no pause is among the newest messages, is the whole transcript read.
       const needsPause = chosen === null && conversation === false;
+      const stored = needsPause ? await pausedFromStore(sessionId) : null;
       const messages = await readRecentOrAll(oc, sessionId, (m) =>
-        selectLastAssistantCompletion(m) != null && selectLatestTokenUsage(m) != null && (!needsPause || sessionHasPaused(m)));
+        selectLastAssistantCompletion(m) != null && selectLatestTokenUsage(m) != null && (!needsPause || stored !== null || sessionHasPaused(m)));
       const lastCompleted = selectLastAssistantCompletion(messages);
       if (lastCompleted == null) return null;
       const found = selectLatestTokenUsage(messages);
       return computeStaleCache({
         lastCompleted,
         now: Date.now(),
-        ttlMs: selectCacheTtlMs(effectiveCacheTtl({ chosen, conversation, paused: sessionHasPaused(messages) })),
+        ttlMs: selectCacheTtlMs(effectiveCacheTtl({ chosen, conversation, paused: stored ?? sessionHasPaused(messages) })),
         cachedTokens: (found?.tokens?.cache?.read ?? 0) + (found?.tokens?.cache?.write ?? 0),
         running: streamInterp?.getState(sessionId)?.running === true,
       });

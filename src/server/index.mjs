@@ -3778,6 +3778,7 @@ rpcHandlers = buildHandlers({
   routines: routinesEngine,
   knowledge: knowledgeEngine,
   backgroundBudget,
+  runDbTask: knowledgeRunDbTask,
   tmux,
   oc,
   pty,

@@ -2,11 +2,14 @@
 // handoff's measurement) run here over the real `listMessages` and a paged fake of OpenCode's timeline, newest first.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { listMessages, _resetSessionDirectoryCache, _setOcTransport } from "./opencode.mjs";
 import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 import { stubRpcDeps } from "./fixtures/rpcStubDeps.mjs";
 import { buildHandlers, dispatch } from "./rpc.mjs";
 import { createProductionHandoff } from "./handoff/wiring.mjs";
+import { runDbTask, _setOffloadMode } from "./dbOffload.mjs";
+import { createFixtureDb, sqliteAvailable, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 import { FULL_BODY } from "./handoff/testWorld.mjs";
 
 const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
@@ -35,7 +38,7 @@ function conversation(count, over = () => ({})) {
  * The three readers over `records`; `pages()` = the timeline pages read since it was last asked.
  * @param {object[]} records oldest first
  */
-async function readers(records, { stored = {}, session = { id: "ses_a" } } = {}, fn) {
+async function readers(records, { stored = {}, session = { id: "ses_a" }, runDbTask } = {}, fn) {
   const newestFirst = [...records].reverse();
   let seen = 0;
   await withV2({
@@ -53,6 +56,7 @@ async function readers(records, { stored = {}, session = { id: "ses_a" } } = {},
       oc,
       streamInterp: { getState: () => ({ running: false }) },
       contextLimitFor: () => 200_000,
+      runDbTask,
     }));
     const pages = () => { const n = seen; seen = 0; return n; };
     await fn({
@@ -148,4 +152,58 @@ test("a background task that paused among the newest 50 needs one page", async (
     assert.equal((await cache()).staleAt, records.at(-1).time.completed + 60 * MIN);
     assert.equal(pages(), 1);
   });
+});
+
+/** `records` as the box's own history store, read by the real task (inline: no worker in a test). */
+async function withHistory(records, fn) {
+  const fx = await createFixtureDb({
+    sessions: [{ id: "ses_a" }],
+    messages: records.map((r) => ({ id: r.id, sessionId: "ses_a", timeCreated: r.time.created, data: { role: "assistant" } })),
+  });
+  _setOffloadMode("inline");
+  try {
+    await withFixtureDb(fx, fn);
+  } finally {
+    _setOffloadMode("worker");
+    fx.close();
+  }
+}
+
+const BACKGROUND = { id: "ses_a", parentID: "ses_p" };
+const skipDb = !(await sqliteAvailable());
+
+test("a long background task that never paused reads one page, and reads 5 minutes (#300)", { skip: skipDb }, async () => {
+  const records = conversation(3_000);
+  await withHistory(records, async () => {
+    await readers(records, { session: BACKGROUND, runDbTask }, async ({ pages, cache }) => {
+      assert.equal((await cache()).staleAt, records.at(-1).time.completed + 5 * MIN);
+      assert.equal(pages(), 1);
+    });
+  });
+});
+
+test("a pause older than the newest page is found in the box's history: one page, 1 hour (#300)", { skip: skipDb }, async () => {
+  const records = conversation(3_000, (i) => ({ gap: i === 10 ? 11 * MIN : 1_000 }));
+  await withHistory(records, async () => {
+    await readers(records, { session: BACKGROUND, runDbTask }, async ({ pages, cache }) => {
+      assert.equal((await cache()).staleAt, records.at(-1).time.completed + 60 * MIN);
+      assert.equal(pages(), 1);
+    });
+  });
+});
+
+test("when the history store can't be read, the transcript still answers, and the failure is logged", async (t) => {
+  const records = conversation(3_000, (i) => ({ gap: i === 10 ? 11 * MIN : 1_000 }));
+  const warn = t.mock.method(console, "warn", () => {});
+  const failing = async () => { throw new Error("db task sessionPaused exceeded 2000 ms"); };
+  await readers(records, { session: BACKGROUND, runDbTask: failing }, async ({ pages, cache }) => {
+    assert.equal((await cache()).staleAt, records.at(-1).time.completed + 60 * MIN);
+    assert.ok(pages() > 1);
+  });
+  assert.match(warn.mock.calls.map((c) => c.arguments.join(" ")).join("\n"), /exceeded 2000 ms/);
+});
+
+test("the server gives the meters its history reader", () => {
+  const wiring = readFileSync(new URL("./index.mjs", import.meta.url), "utf8").split("rpcHandlers = buildHandlers({")[1];
+  assert.match(wiring, /^  runDbTask: knowledgeRunDbTask,$/m);
 });
