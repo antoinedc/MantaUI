@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jobStoreFakes, listProjectsFake, windowFakes, sayAndFinish, timelineFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
-import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, buildCompletionText } from "./delegate.mjs";
+import { startJob, resumeJob, pauseJob, stopJob, continueJob, createDelegateEngine, reconcileV2Jobs, buildCompletionText, reclaimStaleWorktree } from "./delegate.mjs";
 
 const T0 = 1_700_000_000_000;
 const PARENT = "ses_parent";
@@ -250,6 +250,39 @@ test("a new round on a finished job whose worktree was kept locks it for the rou
   const res2 = await continueJob(b.id, { prompt: "next round", sessionID: PARENT }, gone.deps);
   assert.equal(res2.ok, true, JSON.stringify(res2));
   assert.equal(gone.lockOf(b.worktree), MANTA(res2.job.id), "restored by the continuation, locked");
+});
+
+test("the record says why a cleanup at the task's end kept the worktree", async () => {
+  const cases = [["dirty", { dirty: true }], ["remove-failed", { removeFails: true }]];
+  for (const [reason, over] of cases) {
+    const w = world();
+    Object.assign(w.state, over);
+    const job = await start(w);
+    await warned(() => finishOk(w, job));
+    assert.equal(w.job(job.id).cleanedUp, false);
+    assert.equal(w.job(job.id).cleanupReason, reason);
+  }
+});
+
+test("a task continued after the later cleanup removed its kept worktree gets it back from its branch", async () => {
+  const w = world();
+  w.state.dirty = true;
+  const a = await start(w);
+  await finishOk(w, a);
+  const gone = await reclaimStaleWorktree(a.id, w.deps, {
+    isStale: () => true,
+    guard: async () => null,
+    afterClose: async () => null,
+    remove: async (j) => {
+      w.registry.delete(j.worktree);
+      w.onDisk.delete(j.worktree);
+    },
+  });
+  assert.deepEqual(gone, { reclaimed: true });
+  const res = await continueJob(a.id, { prompt: "next round", sessionID: PARENT }, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(w.onDisk.has(a.worktree), true);
+  assert.equal(w.lockOf(a.worktree), MANTA(res.job.id));
 });
 
 test("a job's worktree under an external worktree root is locked, unlocked and restored from that root", async () => {

@@ -7,8 +7,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { reclaimStaleWorktree } from "./delegate.mjs";
+import { cleanupTerminalJob, reclaimStaleWorktree, sweepDelegateJobs } from "./delegate.mjs";
 import { gitRun } from "./gitExec.mjs";
+import { gitRemoveWorktree } from "./local.mjs";
 import {
   WORKTREE_GC_MAX_AGE_MS,
   pruneWorktreeMetadata,
@@ -112,7 +113,6 @@ test("only a finished, kept, delivered, non-observed record with an absolute wor
     job("/p/repo-paused", { status: "paused", finishedAt: undefined }),
     job("/p/repo-noend", { finishedAt: undefined }),
     job("/p/repo-cleaned", { cleanedUp: true }),
-    job("/p/repo-unknown", { cleanedUp: undefined }),
     job("/p/repo-superseded", { supersededBy: "x" }),
     job("/p/repo-observed", { origin: "observed" }),
     job("/p/repo-pending", { completionDelivery: "pending" }),
@@ -203,7 +203,7 @@ test("age comes from when the job ended, not from file times: a freshly touched 
     const long = new Date(NOW - 100 * DAY);
     await utimes(untouched, long, long);
     await utimes(join(untouched, "a.txt"), long, long);
-    const w = world([job(touched), job(untouched, { finishedAt: NOW - 2 * DAY })]);
+    const w = world([job(touched), job(untouched, { finishedAt: NOW - DAY / 2 })]);
     await sweep(w);
     assert.equal(existsSync(touched), false);
     assert.equal(existsSync(untouched), true);
@@ -623,6 +623,237 @@ test("logs exactly one line per run, also when there is nothing to do", async ()
   assert.equal(lines.length, 1);
   assert.match(lines[0], /^\[worktree-gc\] removed 0 worktrees \(0 with uncommitted changes\), skipped 0, 0 older than 14 days/);
   assert.equal(r.removed, 0);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// the safe pass after 24 h, records with no outcome, and commits no branch holds (#354)
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+const HOUR = 3600 * 1000;
+const ago = (hours, over = {}) => ({ finishedAt: NOW - hours * HOUR, ...over });
+/** The record a server stop leaves behind: finished, result delivered, cleanup never ran. */
+const NO_OUTCOME = { cleanedUp: undefined };
+/** The task-end removal, as index.mjs wires it. */
+const endCleanup = (w, j) => cleanupTerminalJob(j, { ...w.deps, gitRemoveWorktree: (input) => gitRemoveWorktree(input, { unlockManta: true }) });
+const detachWithCommit = async (path) => {
+  git(path, "checkout", "-q", "--detach");
+  await writeFile(join(path, "loose.txt"), "on no branch\n");
+  git(path, "add", "loose.txt");
+  git(path, "commit", "-q", "-m", "loose");
+  return git(path, "rev-parse", "HEAD").trim();
+};
+
+test("safe pass: a clean worktree kept at the end goes 24 h after the task ended, not before; its branch stays", async () => {
+  const s = await sandbox();
+  try {
+    const due = await s.addWorktree("due", { commit: true });
+    const early = await s.addWorktree("early");
+    const w = world([job(due, ago(25)), job(early, ago(23))]);
+    const lines = [];
+    const r = await sweep(w, { log: (l) => lines.push(l) });
+    assert.equal(existsSync(due), false);
+    assert.equal(existsSync(early), true);
+    assert.equal(r.removed, 1);
+    assert.equal(r.removedSafe, 1);
+    assert.ok(branchesOf(s.repo).includes("due"));
+    assert.equal(w.state.jobs[0].cleanedUp, true);
+    assert.equal(w.state.jobs[1].cleanedUp, false);
+    assert.match(lines[0], /1 removed by the safe pass/);
+  } finally {
+    await s.done();
+  }
+});
+
+test("safe pass: a worktree still dirty at 24 h keeps its folder, window and record, and says why; once clean it goes", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("still-dirty", { dirty: true });
+    const w = world([job(wt, ago(25))]);
+    const r = await sweep(w);
+    assert.equal(existsSync(join(wt, "uncommitted.txt")), true);
+    assert.deepEqual(w.state.killed, []);
+    assert.equal(r.skipped.dirty, 1);
+    assert.equal(w.state.jobs[0].cleanedUp, false);
+    assert.equal(w.state.jobs[0].cleanupReason, "dirty");
+    assert.match(r.line, /kept 1 \(dirty=1\)/);
+    await rm(join(wt, "uncommitted.txt"));
+    await sweep(w);
+    assert.equal(existsSync(wt), false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("safe pass: a git-locked worktree keeps its window too", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("locked-young");
+    git(s.repo, "worktree", "lock", wt);
+    const w = world([job(wt, ago(25))]);
+    const r = await sweep(w);
+    assert.equal(existsSync(wt), true);
+    assert.equal(r.skipped.locked, 1);
+    assert.deepEqual(w.state.killed, []);
+  } finally {
+    await s.done();
+  }
+});
+
+test("safe pass: a person's window on the folder, or a live process in it, keeps the worktree; the person's window stays open", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("someone-in-it");
+    const w = world([job(wt, ago(25))], { owner: null });
+    const r = await sweep(w, { held: async () => ({ supported: true, paths: new Set([wt]), processes: 1, unreadable: 0 }) });
+    assert.equal(existsSync(wt), true);
+    assert.equal(r.skipped["in-use"], 1);
+    assert.deepEqual(w.state.killed, []);
+    assert.equal(w.state.jobs[0].cleanupReason, "in-use");
+  } finally {
+    await s.done();
+  }
+});
+
+test("safe pass: running, queued, paused, superseded, observed, undelivered and shared-folder records keep their worktree", async () => {
+  const s = await sandbox();
+  try {
+    const cases = {
+      running: { status: "running", finishedAt: undefined },
+      queued: { status: "queued", finishedAt: undefined },
+      paused: { status: "paused", finishedAt: undefined },
+      superseded: { supersededBy: "x" },
+      observed: { origin: "observed" },
+      pending: { completionDelivery: "pending" },
+      shared: {},
+    };
+    const paths = [];
+    const jobs = [];
+    for (const [slug, over] of Object.entries(cases)) {
+      const p = await s.addWorktree(slug);
+      paths.push(p);
+      jobs.push(job(p, ago(25, over)));
+    }
+    jobs.push(job(paths.at(-1), ago(1)));
+    const w = world(jobs);
+    await sweep(w);
+    assert.deepEqual(paths.filter((p) => !existsSync(p)), []);
+    assert.deepEqual(w.state.killed, []);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a task whose cleanup never ran (server stopped) keeps its record on day 8, and the safe pass removes its worktree", async () => {
+  const s = await sandbox();
+  try {
+    const clean = await s.addWorktree("cut-clean");
+    const dirty = await s.addWorktree("cut-dirty", { dirty: true });
+    const w = world([job(clean, ago(8 * 24, NO_OUTCOME)), job(dirty, ago(8 * 24, NO_OUTCOME))]);
+    await sweepDelegateJobs({ ...w.deps, now: () => NOW });
+    assert.equal(w.state.jobs.length, 2, "neither record was dropped");
+    const r = await sweep(w);
+    assert.equal(existsSync(clean), false);
+    assert.equal(existsSync(dirty), true);
+    assert.equal(r.removedSafe, 1);
+    assert.equal(w.state.jobs[0].cleanedUp, true);
+    assert.equal(w.state.jobs[1].cleanupReason, "dirty");
+  } finally {
+    await s.done();
+  }
+});
+
+test("a task whose cleanup never ran goes on day 1; dirty at 14 days it is removed like a kept one", async () => {
+  const s = await sandbox();
+  try {
+    const day1 = await s.addWorktree("cut-day1");
+    const old = await s.addWorktree("cut-old", { dirty: true });
+    const w = world([job(day1, ago(25, NO_OUTCOME)), job(old, ago(15 * 24, NO_OUTCOME))]);
+    const r = await sweep(w);
+    assert.equal(existsSync(day1), false);
+    assert.equal(existsSync(old), false);
+    assert.equal(r.removedDirty, 1);
+    assert.equal(r.removedSafe, 1);
+  } finally {
+    await s.done();
+  }
+});
+
+test("safe pass: a launch that never started, a removal that failed and a folder already gone are all settled at 24 h", async () => {
+  const s = await sandbox();
+  try {
+    const never = await s.addWorktree("never-started");
+    const failed = await s.addWorktree("remove-failed");
+    const gone = await s.addWorktree("gone-young");
+    await rm(gone, { recursive: true });
+    const w = world([
+      job(never, ago(25, { status: "failed", launchState: "never_started", completionDelivery: "not-needed", cleanupReason: "kept" })),
+      job(failed, ago(25, { cleanupReason: "remove-failed" })),
+      job(gone, ago(25, NO_OUTCOME)),
+    ]);
+    const r = await sweep(w);
+    assert.equal(r.removed, 3);
+    assert.equal(existsSync(never) || existsSync(failed), false);
+    assert.deepEqual(w.state.jobs.map((j) => j.cleanedUp), [true, true, true]);
+  } finally {
+    await s.done();
+  }
+});
+
+test("commits no branch holds: the worktree is kept at the task's end, at 24 h and at 14 days, and goes once a branch holds them", async () => {
+  const s = await sandbox();
+  try {
+    const wt = await s.addWorktree("detached");
+    const sha = await detachWithCommit(wt);
+    const j = job(wt, ago(25, NO_OUTCOME));
+    const w = world([j]);
+    assert.deepEqual(await endCleanup(w, j), { cleanedUp: false, reason: "unreferenced-commits" });
+    assert.equal(existsSync(wt), true);
+    assert.deepEqual(w.state.killed, []);
+    for (const hours of [25, 15 * 24]) {
+      w.state.jobs[0].finishedAt = NOW - hours * HOUR;
+      const r = await sweep(w);
+      assert.equal(r.skipped["unreferenced-commits"], 1, `at ${hours} h`);
+      assert.equal(existsSync(wt), true);
+      assert.deepEqual(w.state.killed, []);
+      assert.equal(w.state.jobs[0].cleanupReason, "unreferenced-commits");
+    }
+    git(s.repo, "branch", "holds-it", sha);
+    assert.equal((await sweep(w)).removed, 1);
+    assert.equal(existsSync(wt), false);
+  } finally {
+    await s.done();
+  }
+});
+
+test("a detached worktree on a commit a tag or a remote branch holds is removed at the task's end", async () => {
+  const s = await sandbox();
+  try {
+    for (const ref of ["refs/tags/t1", "refs/remotes/origin/r1"]) {
+      const wt = await s.addWorktree(`held-by-${ref.split("/")[1]}`);
+      const sha = await detachWithCommit(wt);
+      git(s.repo, "update-ref", ref, sha);
+      const j = job(wt, NO_OUTCOME);
+      assert.equal((await endCleanup(world([j]), j)).cleanedUp, true, ref);
+      assert.equal(existsSync(wt), false);
+    }
+  } finally {
+    await s.done();
+  }
+});
+
+test("safe pass: 60 leftovers go 20 a run and are all gone after three", async () => {
+  const s = await sandbox();
+  try {
+    const paths = [];
+    for (let i = 0; i < 60; i++) paths.push(await s.addWorktree(`l${i}`));
+    const w = world(paths.map((p) => job(p, ago(30))));
+    for (const left of [40, 20, 0]) {
+      assert.equal((await sweep(w)).removed, 20);
+      assert.equal(paths.filter((p) => existsSync(p)).length, left);
+    }
+  } finally {
+    await s.done();
+  }
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------------------

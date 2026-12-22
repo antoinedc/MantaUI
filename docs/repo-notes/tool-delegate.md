@@ -148,7 +148,7 @@ and worktree all belong to it.
   that a kept record (one that can't be pruned, e.g. its worktree/window still
   exists) counts toward neither cap, so a task that just finished is never
   dropped while 50 kept records sit ahead of it (`keptRecord`, jobRetention.mjs); the
-  window + worktree are NEVER removed by the sweeper — only by an explicit delete, or, for a dirty worktree kept past 14 days after its job ended, by the worktree GC (`worktree-gc` note).
+  window + worktree are NEVER removed by the sweeper — only by an explicit delete, or, for one not cleaned up at the job's end, later by the worktree GC (`worktree-gc` note).
   **The store is kept SMALL, and read once per change (2026-12-03: a 10.6 MB pretty-printed file, 271 superseded copies, parsed on the main thread
   until the server answered in seconds).** Retention (`applyRetention`): a superseded record counts toward no cap, only ONE survives per session
   (the one a rollback hands back) and only while its successor is in the store — a leftover whose successor was pruned goes in the same pass. A

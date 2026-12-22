@@ -177,7 +177,7 @@ const PROGRESS_FLUSH_MS = 60_000;
 const PAUSE_KEEP_MS = 7 * 24 * 60 * 60_000;
 // Terminal jobs are retained this long, OR until 50 records, whichever bites
 // first (jobRetention.mjs: the check-up reads the same numbers). The window + worktree are NEVER removed by the sweeper — only by an
-// explicit delete, or, for a dirty worktree kept past 14 days, by the worktree GC (worktreeGc.mjs, `reclaimStaleWorktree`).
+// explicit delete, or, for one not cleaned up at the task's end, later by the worktree GC (worktreeGc.mjs, `reclaimStaleWorktree`).
 // Every continued round of a session is a new record and the one before it is `superseded`: only the live round's direct predecessor is
 // kept (the pair is what a rollback and the `continues` link need), and only while its successor is still in the store (applyRetention).
 // Activity-summary poller cadence (updates `activity` for running jobs only).
@@ -2352,8 +2352,10 @@ async function readEndHead(job, deps) {
 // no worktree) do we kill the window — killing the window first would leave a
 // dirty worktree behind with no window to recognise it as a job (the leak).
 //
+// A worktree whose HEAD no branch or tag holds is kept the same way: removing it would lose those commits.
+//
 // Returns { cleanedUp: true } when the window + worktree were removed, or
-// { cleanedUp: false, reason: "dirty" } when the dirty worktree kept both.
+// { cleanedUp: false, reason } when both were kept (the reason goes on the record; worktreeGc.mjs looks again later).
 // Pure-ish: all I/O is injected; exported for unit tests.
 // ---------------------------------------------------------------------------
 export async function cleanupTerminalJob(job, deps = {}) {
@@ -2371,11 +2373,11 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
   const { gitRemoveWorktree } = deps;
   if (job?.worktree && gitRemoveWorktree) {
     try {
-      const res = await gitRemoveWorktree({ path: job.worktree, force: false });
-      if (res && res.removed === false && res.reason === "dirty") {
+      const res = await gitRemoveWorktree({ path: job.worktree, force: false, keepUnreferenced: true });
+      if (res && res.removed === false) {
         // Keep both the worktree AND the window; the record stays so the
         // window remains recognisable as a job.
-        return { cleanedUp: false, reason: "dirty" };
+        return { cleanedUp: false, reason: res.reason };
       }
     } catch (e) {
       console.warn(`[delegate] cleanup gitRemoveWorktree failed for ${job?.id}:`, e?.message ?? e);
@@ -2408,11 +2410,11 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
 }
 
 /**
- * Worktree GC (tracker #69, worktreeGc.mjs): give back the worktree a finished job kept because it was dirty, once the job is long past.
+ * Worktree GC (tracker #69, worktreeGc.mjs): give back the worktree of a finished job that is not cleaned up yet (kept, or no cleanup outcome).
  * The decisions are the caller's (`isStale(records, job)`, `guard(job)` before the window is touched, `afterClose(job)` after it, `remove(job)`);
  * this holds the session's resource lock, so a resume or a delete of the same session can't run meanwhile, decides on the LIVE record, closes the
  * job's own window (never one a person opened: the owner stamp decides) and marks the record cleaned up so retention can prune it.
- * `guard` / `afterClose` answer null to go on, or the reason not to. The branch is never touched.
+ * `guard` / `afterClose` answer null to go on, or the reason not to; that reason (or "remove-failed") goes on the record. The branch is never touched.
  * @returns {Promise<{reclaimed: boolean, reason?: string}>}
  */
 export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afterClose, remove } = {}) {
@@ -2421,18 +2423,28 @@ export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afte
   return withSessionResources(peek.childSessionID, async () => {
     const jobs = (await peekJobs(deps)) ?? [];
     let job = jobs.find((j) => j.id === id);
-    if (!job || job.childSessionID !== peek.childSessionID || job.cleanedUp !== false || !isStale(jobs, job)) return { reclaimed: false, reason: "changed" };
-    const blocked = await guard(job);
-    if (blocked) return { reclaimed: false, reason: blocked };
-    if (typeof deps.listProjects === "function") {
-      const stamped = findStampedWindow(await deps.listProjects(), job.childSessionID);
-      if (stamped) job = { ...job, tmuxSession: stamped.tmuxSession, windowIndex: stamped.windowIndex };
+    if (!job || job.childSessionID !== peek.childSessionID || job.cleanedUp === true || !isStale(jobs, job)) return { reclaimed: false, reason: "changed" };
+    const note = (reason) => patchJob(id, { cleanupReason: reason }, deps, { onlyIf: (j) => j.cleanedUp !== true && j.cleanupReason !== reason });
+    const keep = async (reason) => {
+      await note(reason);
+      return { reclaimed: false, reason };
+    };
+    try {
+      const blocked = await guard(job);
+      if (blocked) return await keep(blocked);
+      if (typeof deps.listProjects === "function") {
+        const stamped = findStampedWindow(await deps.listProjects(), job.childSessionID);
+        if (stamped) job = { ...job, tmuxSession: stamped.tmuxSession, windowIndex: stamped.windowIndex };
+      }
+      await closeJobWindowLocked(job, deps);
+      const held = await afterClose(job);
+      if (held) return await keep(held);
+      await remove(job);
+    } catch (e) {
+      await note("remove-failed");
+      throw e;
     }
-    await closeJobWindowLocked(job, deps);
-    const held = await afterClose(job);
-    if (held) return { reclaimed: false, reason: held };
-    await remove(job);
-    await patchJob(id, { cleanedUp: true, cleanupReason: "stale-reclaimed" }, deps, { onlyIf: (j) => j.cleanedUp === false });
+    await patchJob(id, { cleanedUp: true, cleanupReason: "stale-reclaimed" }, deps, { onlyIf: (j) => j.cleanedUp !== true });
     return { reclaimed: true };
   });
 }
@@ -4502,13 +4514,13 @@ async function finishV2CleanupLocked(job, deps) {
     await patchJob(job.id, { cleanedUp: true }, deps);
     return;
   }
-  let cleanedUp = false;
+  let outcome = { cleanedUp: false, reason: "cleanup-failed" };
   try {
-    cleanedUp = !!(await cleanupTerminalJobLocked(job, deps)).cleanedUp;
+    outcome = await cleanupTerminalJobLocked(job, deps);
   } catch (e) {
     console.warn(`[delegate] cleanup failed for ${job.id}:`, e?.message ?? e);
   }
-  await patchJob(job.id, { cleanedUp }, deps);
+  await patchJob(job.id, outcome.cleanedUp ? { cleanedUp: true } : { cleanedUp: false, cleanupReason: outcome.reason }, deps);
 }
 
 // ---- N7: the one result posted to the parent ------------------------------

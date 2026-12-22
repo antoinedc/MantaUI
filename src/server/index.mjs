@@ -1901,10 +1901,11 @@ function resumeHandoffMaintenance() {
 // eslint-disable-next-line no-unused-vars
 const { stop: stopDelegateSweeper } = delegateEngine.startSweeper();
 
-// Worktree GC (tracker #69, src/server/worktreeGc.mjs): the kept (dirty) worktree of a background job that finished more than 14 days ago is
-// removed (its branch never), one bounded sweep two minutes after boot and then hourly; `git worktree prune` weekly. Never one a running task,
-// a busy session or a live process is in, one that is not a linked sibling worktree of its repository, or one with no job record. One
-// `[worktree-gc]` journal line per run; no setting.
+// Worktree GC (tracker #69, src/server/worktreeGc.mjs): the worktree of a finished background job that is not cleaned up yet is removed (its
+// branch never): a clean one 24 hours after the job ended, one with uncommitted changes after 14 days. One bounded sweep two minutes after boot
+// and then hourly; `git worktree prune` weekly. Never one a running task, a busy session or a live process is in, one that is not a linked
+// sibling worktree of its repository, one holding commits no branch or tag does, or one with no job record. One `[worktree-gc]` journal line per
+// run; no setting.
 // eslint-disable-next-line no-unused-vars
 const { stop: stopWorktreeGc } = startWorktreeGc({
   engine: delegateEngine,

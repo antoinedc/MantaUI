@@ -8,8 +8,11 @@ export const MAX_TERMINAL_JOBS = 50;
 
 const isFinished = (j) => j?.status === "done" || j?.status === "failed" || j?.status === "stopped";
 
-/** A record retention never drops: its window / worktree was kept, or its result still has to reach its parent. */
-export const keptRecord = (j) => (j.cleanedUp === false && !j.supersededBy) || j.completionDelivery === "pending" || j.completionDelivery === "deferred";
+// Its window / worktree was kept, or it ended with a worktree and no cleanup outcome (the server stopped before the cleanup ran).
+const uncleaned = (j) => j.cleanedUp === false || (j.cleanedUp == null && !!j.worktree && isFinished(j));
+
+/** A record retention never drops: it is not cleaned up yet, or its result still has to reach its parent. */
+export const keptRecord = (j) => (uncleaned(j) && !j.supersededBy) || j.completionDelivery === "pending" || j.completionDelivery === "deferred";
 
 /**
  * The moment from which the task records in `jobs` are COMPLETE: a task that began at or after it, in a conversation that existed then, is still in
