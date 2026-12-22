@@ -158,21 +158,18 @@ describe("one top bar", () => {
       expect(headers()).toEqual([bar()]);
     });
 
-    it("the bar reads Projects / Envie / <the session's title>, with the branch right after it and no workspace prefix", async () => {
+    it("the bar reads Projects / Envie only: no conversation title; the branch is right after the project, with no workspace prefix", async () => {
       await mountApp();
       await press(tab("Conversation"));
       await h!.flush();
       const lead = q('[data-testid="wm-bar-lead"]')!;
-      const title = lead.querySelector<HTMLElement>(".wm-bar-title")!;
-      expect(title.textContent).toBe(LONG_TITLE);
-      expect(title.getAttribute("title")).toBe(LONG_TITLE); // cut with an ellipsis (CSS): the whole text is in the tooltip
+      expect(lead.querySelector(".wm-bar-title, .wm-bar-sep")).toBeNull();
+      expect(bar().textContent).not.toContain(LONG_TITLE);
       expect(bar().textContent).not.toContain("manta-agents"); // the tmux workspace is internal; the project is in the breadcrumb already
       expect(bar().querySelector("b")!.textContent).toBe("Envie");
-      const crumbs = [...bar().querySelectorAll<HTMLElement>(".wm-top-lead > .wm-crumb, .wm-top-lead > b, .wm-bar-title")].map((e) => e.textContent);
-      expect(crumbs).toEqual(["Projects", "/", "Envie", LONG_TITLE]);
-      const branch = [...lead.children].find((e) => /feat\/pulse-followthrough/.test(e.textContent ?? ""))!;
-      expect(branch).toBeTruthy();
-      expect(title.compareDocumentPosition(branch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const crumbs = [...bar().querySelectorAll<HTMLElement>(".wm-top-lead > .wm-crumb, .wm-top-lead > b")].map((e) => e.textContent);
+      expect(crumbs).toEqual(["Projects", "/", "Envie"]);
+      expect(lead.textContent).toContain("feat/pulse-followthrough");
     });
 
     it("every control of the old header that is left is in the bar, after the tabs: the context meter and the … menu (no explorer toggle, no side-panel toggle)", async () => {
@@ -278,7 +275,7 @@ describe("one top bar", () => {
       expect(tab("File explorer").getAttribute("aria-current")).toBeNull();
       // the conversation's controls are in the bar again
       expect(q('[data-testid="wm-bar-controls"] .manta-session-menu-trigger')).not.toBeNull();
-      expect(q('[data-testid="wm-bar-lead"] .wm-bar-title')!.textContent).toBe(LONG_TITLE);
+      expect(q('[data-testid="wm-bar-lead"] .wm-bar-title')).toBeNull(); // the Explorer's folder is gone with it
       // one header bar; a side Explorer's own toolbar (or one still sliding shut) is a panel toolbar under it, not a bar
       expect(headers().filter((e) => !e.matches(".manta-explorer-top"))).toEqual([bar()]);
       expect(qa(".manta-session-header")).toEqual([]);

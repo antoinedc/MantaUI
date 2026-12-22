@@ -51,6 +51,22 @@ function makeLogger() {
   };
 }
 
+// Empty env so the shell's MANTA_GATEWAY_BASE can't leak into the registration.
+function registerIsolated(authPath, fetchImpl, logger = makeLogger()) {
+  return registerWithGateway({ authPath, fetchImpl, env: {}, logger });
+}
+
+async function registerCountingFetches(path) {
+  let fetchCalls = 0;
+  const fetchImpl = async () => {
+    fetchCalls++;
+    return makeJsonResponse(200, {});
+  };
+  const logger = makeLogger();
+  const result = await registerIsolated(path, fetchImpl, logger);
+  return { result, fetchCalls, logger };
+}
+
 // ----------------------------------------------------------------------------
 // loadAuthFile — pure helper used by the registration flow
 // ----------------------------------------------------------------------------
@@ -93,11 +109,7 @@ test("first boot: POSTs /register without auth, persists token + host", async ()
   };
   const logger = makeLogger();
 
-  const result = await registerWithGateway({
-    authPath: path,
-    fetchImpl,
-    logger,
-  });
+  const result = await registerIsolated(path, fetchImpl, logger);
 
   assert.equal(result.ok, true);
   assert.equal(result.registered, true);
@@ -144,11 +156,7 @@ test("subsequent boot: POSTs /register WITH Bearer, no rewrite when nothing chan
     });
   };
 
-  const result = await registerWithGateway({
-    authPath: path,
-    fetchImpl,
-    logger: makeLogger(),
-  });
+  const result = await registerIsolated(path, fetchImpl);
 
   assert.equal(result.ok, true);
   assert.equal(result.registered, false);
@@ -173,11 +181,7 @@ test("subsequent boot: persists gateway_host when the gateway reports a new host
   const fetchImpl = async () =>
     makeJsonResponse(200, { host: `${BOX_ID}.boxes.mantaui.com` });
 
-  await registerWithGateway({
-    authPath: path,
-    fetchImpl,
-    logger: makeLogger(),
-  });
+  await registerIsolated(path, fetchImpl);
 
   const stored = await loadAuthFile(path);
   assert.equal(stored.gateway_token, PRIOR_TOKEN);
@@ -202,11 +206,7 @@ test("failed fetch: warn logged, no exception, auth.json untouched", async () =>
   let result;
   let threw;
   try {
-    result = await registerWithGateway({
-      authPath: path,
-      fetchImpl,
-      logger,
-    });
+    result = await registerIsolated(path, fetchImpl, logger);
   } catch (e) {
     threw = e;
   }
@@ -232,11 +232,7 @@ test("non-200 response: warn logged, ok:false, auth.json untouched", async () =>
   const fetchImpl = async () => makeJsonResponse(503, { error: "dns_create_failed" });
   const logger = makeLogger();
 
-  const result = await registerWithGateway({
-    authPath: path,
-    fetchImpl,
-    logger,
-  });
+  const result = await registerIsolated(path, fetchImpl, logger);
 
   assert.equal(result.ok, false);
   assert.equal(result.status, 503);
@@ -304,18 +300,7 @@ test("missing box_id in auth.json: warn, no fetch, ok:false", async () => {
   const path = tmpAuthPath("no-boxid");
   await writeAuth(path, { some_other_field: "value" });
 
-  let fetchCalls = 0;
-  const fetchImpl = async () => {
-    fetchCalls++;
-    return makeJsonResponse(200, {});
-  };
-  const logger = makeLogger();
-
-  const result = await registerWithGateway({
-    authPath: path,
-    fetchImpl,
-    logger,
-  });
+  const { result, fetchCalls, logger } = await registerCountingFetches(path);
 
   assert.equal(result.ok, false);
   assert.equal(result.skipped, "no_box_id");
@@ -326,18 +311,7 @@ test("missing box_id in auth.json: warn, no fetch, ok:false", async () => {
 test("missing auth.json: warn, no fetch, ok:false", async () => {
   const path = tmpAuthPath("missing-auth");
   // Don't write the file.
-  let fetchCalls = 0;
-  const fetchImpl = async () => {
-    fetchCalls++;
-    return makeJsonResponse(200, {});
-  };
-  const logger = makeLogger();
-
-  const result = await registerWithGateway({
-    authPath: path,
-    fetchImpl,
-    logger,
-  });
+  const { result, fetchCalls, logger } = await registerCountingFetches(path);
 
   assert.equal(result.ok, false);
   assert.equal(result.skipped, "no_box_id");
@@ -354,12 +328,7 @@ test("default gateway base used when env unset", async () => {
     return makeJsonResponse(200, { host: `${BOX_ID}.boxes.mantaui.com` });
   };
 
-  await registerWithGateway({
-    authPath: path,
-    fetchImpl,
-    env: {},
-    logger: makeLogger(),
-  });
+  await registerIsolated(path, fetchImpl);
 
   assert.equal(observedUrl, "https://gateway.mantaui.com/register");
 });

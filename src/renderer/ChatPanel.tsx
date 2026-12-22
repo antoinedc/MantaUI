@@ -130,7 +130,7 @@ import { planBusySend, shouldClearDraft } from "./inboxState";
 import { mintMessageId, sendWithRetry, transientSendFailureCopy } from "./sendRetry";
 import { pickAgentDispatch } from "./agentDispatch";
 import { usePackageAgents } from "./packageAgents";
-import { useAgentConversation } from "./useAgentConversation";
+import { isLeadConversationWindow, useAgentConversation } from "./useAgentConversation";
 import { agentModelSelection } from "./teamView";
 import { isTaskQuestionId, openQuestionCounts, taskQuestionRequest } from "./agentDispatch";
 import { OpenQuestionsByJobContext } from "./work/openSession";
@@ -301,7 +301,7 @@ export function ChatPanel({
   // absent → the pill is not rendered.
   const [optSavingPct, setOptSavingPct] = useState<number | null>(null);
   // Fetch this conversation's optimizer savings once per switch into it. The
-  // summary is memoized server-side (60s), so this is cheap and bounded.
+  // summary is memoized server-side (10 min), so this is cheap and bounded.
   useEffect(() => {
     let alive = true;
     setOptSavingPct(null);
@@ -3695,6 +3695,7 @@ export function ChatPanel({
         onClear={() => void clearSession()}
         onDelete={() => void deleteSession()}
         breadcrumb={projectName ? { project: projectName, window: winName } : null}
+        leadWindow={isLeadConversationWindow(tmuxSession, cwd)}
         agentConversation={
           agentChat
             ? { name: agentChat.name, onOpenProfile: () => window.dispatchEvent(new CustomEvent("manta-open-agent-profile", { detail: { slug: agentChat.slug } })), ...(canStartNew ? { onNew: () => void clearSession() } : {}), earlierParts, partsProblem, onRetryParts: () => void agentConversations.reload() }

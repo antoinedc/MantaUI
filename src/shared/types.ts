@@ -2305,7 +2305,7 @@ export type OptimizerSummary = {
 
 // BET-1369: the window selector on the optimizer card. The window is PER-CALL:
 // `optimizer:series` reads only the requested span — it does NOT parameterise
-// `optimizer:summary` (whose single 60s memo is shared by four consumers
+// `optimizer:summary` (whose single 10 min memo is shared by four consumers
 // besides this card).
 export type OptimizerRange = "24h" | "7d" | "30d";
 

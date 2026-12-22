@@ -24,7 +24,17 @@ import { measureEffectiveTtl, verifyCacheTtl, cacheTtlLabelMs } from "./ttl.mjs"
 import { SUMMARY_ACTIVITY_CAP } from "./activityLog.mjs";
 
 const WINDOW_DAYS = 30;
-const TTL_MS = 60_000;
+// The summary is kept 10 minutes: a build reads 30 days of ledger on the main
+// thread. Readers, all of which accept a value that old:
+//   • the cache lifetime (moves only between 5 min and 1 h): the handoff's
+//     writer choice, background compaction, and history trimming
+//     (GET /api/optimizer/policy);
+//   • self-tuning: the session count and the cache-hit share;
+//   • the Token optimizer card and the chat's savings pill (display only).
+// No setting change that alters behaviour waits for it: the optimizer switch is
+// read outside this memo, and the chosen cache lifetime reaches `ttl` only
+// beside a measurement, which wins over it.
+const TTL_MS = 10 * 60_000;
 // BET-1360: the memo's in-flight build budget. A wedged dependency (a fetch or
 // DB read that never settles) must never block a caller past this, and must
 // never hold the single memo slot forever — callers stop waiting at the budget
@@ -59,7 +69,7 @@ export async function buildOptimizerSummary({
   usageHistory = () => ({}),
   // BET-1340: injected read of what opencode is CONFIGURED to send for the
   // cache TTL ("5m" | "1h"). null on any failure. Injected (like fetchRows)
-  // so the verifier stays testable; the 60s memo in createOptimizerSummary
+  // so the verifier stays testable; the memo in createOptimizerSummary
   // bounds this I/O to one call per window, so it is null-cost to wire.
   readCacheTtl = async () => null,
   // BET-1347: the activity log store (optimizer/activityLog.mjs). The

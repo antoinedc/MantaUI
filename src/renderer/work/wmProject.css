@@ -7,7 +7,7 @@
 .wm-top-project .wm-seg { flex: 0 1 auto; min-width: 0; margin-left: auto; }
 
 /* ---- ONE bar on the Conversation and File explorer tabs (work/wmBarSlots.tsx) ---------------------------------------------------------------------------- */
-/* The left of the bar takes what the tabs and the controls leave: "Projects / Envie / <title>" and the branch chip. Nothing wraps: the title is cut with an ellipsis first (it is the one thing in the bar that
+/* The left of the bar takes what the tabs and the controls leave: "Projects / Envie", the branch chip, and on File explorer "/ <folder>" (`.wm-bar-title`). Nothing wraps: the folder is cut with an ellipsis first (it is the one thing in the bar that
    shrinks a lot), then, under 1080 px of bar, the meter gives up its number (it stays in the meter's tooltip and for a screen reader), then under 900 px "Projects /" goes, the tabs close up and the meter's bar is shorter; the tabs scroll
    sideways before the lead shrinks below 9.25rem; the branch chip's name is cut too, after the title, so the chip is never pushed out of sight. The slots are `display: contents`: what a header draws into them is a flex item of the bar itself, in the bar's own order. */
 .wm-bar-slot { display: contents; }
