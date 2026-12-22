@@ -284,7 +284,7 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
       // the setting is no longer Ask: a card still up for it is moot
       if (entry) await withdraw(entry, "Your settings now allow the merge.");
       await save({ ...next, state: "waiting" });
-      schedule(() => tick());
+      schedule(passNow);
       const already = entry?.state === "waiting" ? "Manta is already waiting to merge it. " : "";
       return { ok: true, status: "waiting", message: `${already}Manta merges ${nameOf(next)} once its required checks have passed, and posts one message here when it merged or couldn't. Don't merge or poll it yourself.` };
     }
@@ -318,7 +318,7 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
       const picked = (answer?.[0] ?? []).join(", ");
       if (!dismissed && picked === YES) {
         await save({ ...entry, state: "waiting", approved: true, createdAt: now() });
-        schedule(() => tick());
+        schedule(passNow);
       } else {
         await finish(entry, notMerged(entry, dismissed ? "the user dismissed the question" : `the user answered “${picked}”`));
       }
@@ -378,6 +378,9 @@ export function createAgentMerger({ store, reach, projectFolder, repository, pol
       }
     }
   }
+
+  // a pass right after a request or an answer; what it can't read the 30 s pass tries again
+  const passNow = () => tick().catch((e) => log.warn?.(`[agent-merge] the pass failed (tried again shortly): ${errorText(e)}`));
 
   // ---- the raw command ---------------------------------------------------------------------------------------------
 

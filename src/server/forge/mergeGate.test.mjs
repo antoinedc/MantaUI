@@ -87,8 +87,9 @@ test("GitHub: what can't be read is a failure, never 'no required check'", async
   await assert.rejects(read(gh({ branch: { protected: true }, rules: new GithubRequestError(403, "u") })), "403 on a PROTECTED branch is not the plan's answer");
   await assert.rejects(read(gh({ ...required, more: { [runsUrl()]: boom() } })));
   await assert.rejects(read(gh({ ...required, more: { [statusUrl()]: boom() } })));
-  const stale = createGithubAdapter(async () => ({ data: PULL, stale: true }));
-  await assert.rejects(stale.getMergeGate(REPO, 7), "an answer served from memory is not the state now");
+  const good = gh().request;
+  const stale = createGithubAdapter(async (url, opts) => ({ ...(await good(url, opts)), stale: url.endsWith("/branches/main") }));
+  await assert.rejects(stale.getMergeGate(REPO, 7), /just now/, "an answer served from memory is not the state now");
 });
 
 test("GitHub: a branch that must be up to date, a merge queue and required workflows block the merge", async () => {

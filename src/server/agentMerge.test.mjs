@@ -107,6 +107,18 @@ test("Never refuses, and unreadable settings refuse; nothing is merged", async (
   }
 });
 
+test("Never refuses at the call even when checks are pending: nothing is kept to be merged later", async () => {
+  const w = world({ level: "never" });
+  w.required = [{ name: "ci", state: "pending" }];
+  const r = await w.call({ whenChecksPass: true });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /turned off/);
+  w.level = "auto";
+  w.required = [];
+  await w.tick();
+  assert.equal(w.merged.length, 0);
+});
+
 test("Ask puts up the card and merges only on the user's yes, then posts one message", async () => {
   const w = world({ level: "ask" });
   const r = await w.call();
