@@ -12,12 +12,16 @@ const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta"
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** The manta-server stand-in: a session id added to `led` is answered as a chat the lead leads. */
-export async function startLedBox() {
+/** The manta-server stand-in: a session id added to `led` is answered as a chat the lead leads. `routes[path](searchParams)` answers anything else a probe needs. */
+export async function startLedBox(routes = {}) {
   const led = new Set();
-  const box = createServer((req, res) => {
+  const box = createServer(async (req, res) => {
     const url = new URL(req.url, "http://box");
-    const body = url.pathname === "/api/agents/tool-set" ? { keep: led.has(url.searchParams.get("sessionID")) ? ["lead"] : [] } : { text: "", ok: true };
+    const body = routes[url.pathname]
+      ? await routes[url.pathname](url.searchParams)
+      : url.pathname === "/api/agents/tool-set"
+        ? { keep: led.has(url.searchParams.get("sessionID")) ? ["lead"] : [] }
+        : { text: "", ok: true };
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   });
