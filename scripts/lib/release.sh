@@ -74,6 +74,18 @@ verify_sha256() {
       (corrupt download or stale manifest — re-run; if it persists, report it)"
 }
 
+# require_node_starts <node-bin>
+#
+# Run a release's Node once BEFORE anything is replaced by it. A Node that cannot start on this machine (a missing
+# system library, an unsupported CPU or OS) leaves a box that can neither start, update again nor roll back, because
+# all three need that Node. The reason stays on ONE line: it is the last line of the update log, which is what the
+# user is shown.
+require_node_starts() {
+  local out rc=0
+  out="$("$1" -e 0 2>&1)" || rc=$?
+  [ "$rc" -eq 0 ] || die "the new release's Node does not start on this machine: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-500) (exit $rc). Nothing was replaced."
+}
+
 # detect_install_kind <has_release_json> <has_git>
 #
 # Decide which update path a box takes: `packaged` (release tarball -> prebuilt

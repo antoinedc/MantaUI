@@ -215,17 +215,22 @@ describe("git box", () => {
 
 // -------------------------------------------------------------- packaged box
 
-function release(host, { version, sha, marker, manifestSha = sha }) {
+// `node`: the body of the release's vendored runtime/node/bin/node (a shell script); unset = the release ships no runtime.
+function release(host, { version, sha, marker, manifestSha = sha, node }) {
   const stage = join(host, "stage", `manta-${version}`);
   mkdirSync(join(stage, "src", "server"), { recursive: true });
   mkdirSync(join(stage, "node_modules"), { recursive: true });
   writeFileSync(join(stage, "src", "server", "index.mjs"), `// ${marker}`);
   writeFileSync(join(stage, "node_modules", "x"), "");
   writeFileSync(join(stage, "marker.txt"), marker);
-  writeFileSync(
-    join(stage, "RELEASE.json"),
-    JSON.stringify({ name: "manta", version, git_sha: sha, includes: ["src", "node_modules", "marker.txt"] }),
-  );
+  const includes = ["src", "node_modules", "marker.txt"];
+  if (node) {
+    const bin = join(stage, "runtime", "node", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "node"), `#!/bin/sh\n${node}\n`, { mode: 0o755 });
+    includes.push("runtime");
+  }
+  writeFileSync(join(stage, "RELEASE.json"), JSON.stringify({ name: "manta", version, git_sha: sha, includes }));
   const rel = join(host, "releases");
   mkdirSync(rel, { recursive: true });
   const tgz = `manta-${version}-${ARCH_KEY.replace("_", "-")}.tar.gz`;
@@ -238,6 +243,10 @@ function release(host, { version, sha, marker, manifestSha = sha }) {
 
 const SHA_OLD = "a".repeat(40);
 const SHA_NEW = "b".repeat(40);
+
+function publishLatest(host, opts) {
+  writeFileSync(join(host, "releases", "manta-latest.txt"), release(host, opts));
+}
 
 function packagedBox() {
   const sb = sandbox();
@@ -336,5 +345,46 @@ describe("packaged box", () => {
     assert.equal(r.code, 0, r.log);
     assert.match(r.log, /already at 0\.9\.0/);
     assert.equal(existsSync(prevFile(b.sb)), false, "nothing replaced, nothing recorded");
+  });
+});
+
+// ------------------------------------------------- the new release's Node must start before the swap
+
+describe("packaged box: the new release's Node", () => {
+  test("one that cannot start leaves the old release in place and ends on the loader's own error", () => {
+    const b = packagedBox();
+    publishLatest(b.host, {
+      version: "1.1.0",
+      sha: "d".repeat(40),
+      marker: "BROKEN",
+      node: "echo 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file' >&2\nexit 127",
+    });
+    const r = b.run();
+    assert.notEqual(r.code, 0, r.log);
+    // the caller shows the log's LAST line to the user, so the cause has to be on it
+    const last = r.log.trim().split("\n").at(-1);
+    assert.match(last, /Node .*does not start.*libatomic\.so\.1.*exit 127/);
+    assert.equal(b.marker(), "OLD");
+    assert.equal(b.installed().git_sha, SHA_OLD);
+    assert.equal(spawnSync(join(b.mantaHome, "runtime", "node", "bin", "node"), ["-e", "0"]).status, 0, "old runtime still runs");
+    assert.equal(existsSync(join(b.mantaHome, "runtime.new")), false, "the trial copy is removed");
+    assert.equal(existsSync(prevFile(b.sb)), false, "nothing replaced, nothing recorded");
+    assert.doesNotMatch(existsSync(b.sb.calls) ? readFileSync(b.sb.calls, "utf8") : "", /restart/);
+  });
+
+  test("one that starts is tried inside the install folder (not the maybe-noexec temp dir), then installed", () => {
+    const b = packagedBox();
+    const ran = join(b.sb.root, "node-ran.log");
+    publishLatest(b.host, {
+      version: "1.1.0",
+      sha: "d".repeat(40),
+      marker: "GOOD",
+      node: `echo "$0" >> '${ran}'\nexec '${process.execPath}' "$@"`,
+    });
+    const r = b.run();
+    assert.equal(r.code, 0, r.log);
+    assert.equal(b.marker(), "GOOD");
+    assert.equal(readFileSync(ran, "utf8").split("\n")[0], join(b.mantaHome, "runtime.new", "node", "bin", "node"));
+    assert.equal(existsSync(join(b.mantaHome, "runtime.new")), false);
   });
 });
