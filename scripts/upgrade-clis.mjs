@@ -35,6 +35,8 @@ import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { CLI_CATALOG } from "../src/shared/cliCatalog.mjs";
+import { acquirePidFile, claudeUpgradeLockPath } from "../src/server/claudeUpgradeLock.mjs";
+import { createClaudeSpare } from "../src/server/claudeSpare.mjs";
 import { detectClis, readVersion, resolveBinary, runUpgrade } from "../src/server/cliUpdates.mjs";
 
 // CLIs the release PINS (slice C3): opencode is the exact binary the release ships, installed by
@@ -78,15 +80,29 @@ async function main() {
       if (!Array.isArray(r.upgrade) || r.upgrade.length === 0) continue;
       if (PINNED_CLIS.includes(r.id)) continue;
 
+      // Never two Claude Code upgrades at once: the server's background update may be running one.
+      let release = null;
+      if (r.id === "claude") {
+        release = acquirePidFile(claudeUpgradeLockPath());
+        if (!release) {
+          process.stdout.write(`✓ upgrade-clis: ${r.label} is already being updated — skipped\n`);
+          continue;
+        }
+      }
+
       // Same step every time, refined label — the bar must not jump per CLI.
       process.stdout.write(`MANTA_PROGRESS ${progressStep}/${progressTotal} Updating ${r.label}\n`);
 
       const before = r.current ?? null;
       try {
-        await runUpgrade(r.upgrade, { spawn: nodeSpawn });
+        const opts = { spawn: nodeSpawn, onSpawn: release?.handOver };
+        if (r.id === "claude") await createClaudeSpare().around(() => runUpgrade(r.upgrade, opts));
+        else await runUpgrade(r.upgrade, opts);
       } catch (e) {
         warn(`${r.label}: upgrade failed (${e.message}) — continuing`);
         continue;
+      } finally {
+        release?.();
       }
 
       // Re-read the version to see whether the upgrade actually changed it.

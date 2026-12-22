@@ -164,6 +164,9 @@ export function createDeliveryJournal(store, path = statePath("requests", "state
   };
 }
 
+// Whether an ended job record's failed result goes to its chat (`completionDelivery` set, and not "not-needed").
+const resultSentBy = (job) => !!job.completionDelivery && job.completionDelivery !== "not-needed";
+
 export function createRequestDelivery({ store, path, listMessages, readJobs, readChild, readPrompt, repositoryOf, moveSession, moveWait = {}, isLed = async () => false, snapshots: suppliedSnapshots, snapshotRoot, now = Date.now, warn = console.warn }) {
   const journal = createDeliveryJournal(store, path);
   const snapshots = suppliedSnapshots ?? createSnapshots({ root: snapshotRoot, journal, now, warn });
@@ -518,7 +521,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       warn(`[requests] ${job.id} ended with no recorded launch; nothing to record`);
       try {
         // A kept record of a launch the box released names an operation a retry has since given to a newer job: it settles nothing.
-        if (store.resolvePending(job.requestTracking.operationId).jobId === job.id) abandonReservation(job.requestTracking.operationId, "The task's launch was never completed; nothing was started");
+        if (store.resolvePending(job.requestTracking.operationId).jobId === job.id) abandonReservation(job.requestTracking.operationId, "The task's launch was never completed; nothing was started", { resultSent: resultSentBy(job) });
       } catch (e) { warn(`[requests] couldn't settle the unstarted launch of ${job.id}:`, e?.code ?? e?.message); }
       return;
     }
@@ -562,12 +565,13 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     onChanged(t.request);
   }
   // A reservation that provably never created a session (no job was ever bound to it): its operation never started. Idempotent.
-  function abandonReservation(operationId, error) {
+  function abandonReservation(operationId, error, { resultSent = false } = {}) {
     const op = store.resolvePending(operationId);
     if (!["launching", "unknown"].includes(op.status)) return op;
     const settled = store.transitionOperation(operationId, "never_started");
-    // `settledBy: "box"`: no caller was told this (its call got "couldn't confirm"), so the lead hears it from the box (`settledNeverStarted`)
-    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId, settledBy: "box", at: now() };
+    // `settledBy: "box"`: no caller was told this (its call got "couldn't confirm"), so the lead hears it from the box (`settledNeverStarted`).
+    // `"result"`: the task's failed result tells the chat, which must not hear it a second time.
+    const refusal = { ok: false, code: "never_started", error, launchState: "never_started", operationId, settledBy: resultSent ? "result" : "box", at: now() };
     journal.put("dispatch-refusal", operationId, refusal);
     // The receipt of the call that left this operation unconfirmed still says START_UNKNOWN: replayed, it would keep saying so, and a
     // retry by the operation's id would refuse to reopen it. It now says what is true.
@@ -575,6 +579,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
       const rec = journal.rows(family).find((r) => r.operationId === operationId);
       if (rec?.reply?.code === "START_UNKNOWN") journal.put(family, rec.key, { ...rec, reply: refusal });
     }
+    replaceQueuedReceipt(operationId, () => refusal);
     return settled;
   }
   // The receipt a queued launch left (`status:"queued"`) says what is true now, wherever the operation's receipts are kept.
@@ -592,6 +597,14 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     replaceQueuedReceipt(operationId, ({ position: _place, queued: _queued, ...reply }) => ({ ...reply, status: "started" }));
     onChanged(started.request);
     return started;
+  }
+  // A queued task whose start got no answer: unconfirmed, exactly like a live call's (so `reconcile` settles it either way). Idempotent.
+  function queuedUnconfirmed(operationId) {
+    const op = store.resolvePending(operationId);
+    if (op.status !== "launching") return op;
+    const settled = store.transitionOperation(operationId, "unknown");
+    replaceQueuedReceipt(operationId, () => unknown(op));
+    return settled;
   }
   // A queued task taken away before it started (the chat stopped it, or it waited too long): never started. Unlike an abandoned launch the box does
   // not tell the lead to retry it (`settledBy` is not "box"): somebody ended it on purpose. Idempotent.
@@ -680,7 +693,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
     return maintaining;
   }
   const api = {
-    dispatch, redispatch, canRedispatch, reserveRound: (old, round) => { const r = journal.reserveRound(old, round); if (r) onChanged(r.requestTracking.request); return r; }, releaseRound: (operationId) => journal.releaseRound(operationId), journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, cancelQueued,
+    dispatch, redispatch, canRedispatch, reserveRound: (old, round) => { const r = journal.reserveRound(old, round); if (r) onChanged(r.requestTracking.request); return r; }, releaseRound: (operationId) => journal.releaseRound(operationId), journal, snapshots, maintain, report, jobPrepared, afterJobEnded, validateDirectory, abandonReservation, settledNeverStarted, queuedStarted, queuedUnconfirmed, cancelQueued,
     setOnChanged(callback) { onChanged = callback; },
     async resume(job, launch) {
       const rec = journal.reserveResume(job);
@@ -727,8 +740,9 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
           // The box released this launch itself (its sweep found the session never created or the opening prompt never admitted: the
           // record stays, failed, `launchState: "never_started"`) but the request's operation was left unconfirmed. The record says it
           // never started, so settle it now; reading the session and its opening message again can only repeat the same answer.
-          if (rec.family === "dispatch" && jobs.some((j) => j.id === op.jobId && j.requestTracking?.operationId === op.operationId && j.status === "failed" && j.launchState === "never_started")) {
-            abandonReservation(op.operationId, "The launch was released as never started; nothing was started");
+          const released = rec.family === "dispatch" && jobs.find((j) => j.id === op.jobId && j.requestTracking?.operationId === op.operationId && j.status === "failed" && j.launchState === "never_started");
+          if (released) {
+            abandonReservation(op.operationId, "The launch was released as never started; nothing was started", { resultSent: resultSentBy(released) });
             continue;
           }
           const job = jobs.find((j) => j.id === op.jobId && j.inputHash === journal.operationHash(op.operationId) && j.requestTracking?.operationId === op.operationId && j.childSessionID === op.childSessionId && j.launch?.messageId === op.launchMessageId);

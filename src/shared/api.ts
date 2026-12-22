@@ -1872,7 +1872,7 @@ export interface Api {
   serverUpdateCheck(): Promise<ServerUpdateCheck>;
 
   // Single-CLI update (BET-1162, server half; consumed by BET-1159): upgrade
-  // exactly ONE installed box CLI (opencode / claude / codex / kimi) by catalog
+  // exactly ONE installed box CLI by catalog
   // id. Reuses the cached CLI detector and the shared runUpgrade spawn — no new
   // detection or upgrade mechanism. Resolves with `{ok, before?, after?,
   // changed?, error?}` and never rejects. This is the per-row action the

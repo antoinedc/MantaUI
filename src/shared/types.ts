@@ -1151,11 +1151,12 @@ export type ServerUpdateCheck = {
 };
 
 // Identity of one line in the unified update list (BET-1096). `desktop` and
-// `server` are always present; the four CLIs (opencode / claude / codex / kimi)
+// `server` are always present; the box CLIs (Claude Code; opencode on older boxes)
 // arrive from the box. `available` means an update exists AND we can apply it;
 // `ok:false` means we could not determine the state — NEVER render that as
 // "up to date". `manual` (no safe upgrade command, or a dev build with no
 // updater) surfaces as a link, not a button.
+// "codex" and "kimi" are only reported by a box older than the client.
 export type UpdateTargetId =
   | "desktop"
   | "server"
@@ -1166,12 +1167,14 @@ export type UpdateTargetId =
 
 export type UpdateTarget = {
   id: UpdateTargetId;
-  label: string; // "Manta UI" | "The box" | "opencode" | "Claude Code" | "Codex" | "Kimi Code"
+  label: string; // "Manta UI" | "The box" | "opencode" | "Claude Code"
   current: string | null;
   latest: string | null;
   available: boolean; // an update exists AND we can apply it
   ok: boolean; // false = we could not determine. NEVER render as up to date.
   manual: boolean; // no safe upgrade command → link, not a button
+  /** A newer version exists and the box installs it by itself (Claude Code): `available` is false. */
+  auto?: boolean;
   manualUrl?: string;
   disruption: "none" | "reconnect" | "ends-turns" | "app-restart";
   /**
@@ -2051,7 +2054,7 @@ export const IPC = {
   serverUpdateCheck: "server:update-check",           // () → ServerUpdateCheck
 
   // ---- single-CLI update (BET-1162, server half; consumed by BET-1159) ----
-  // Upgrade exactly ONE installed box CLI (opencode / claude / codex / kimi) by
+  // Upgrade exactly ONE installed box CLI by
   // catalog id, reusing the cached CLI detector + the shared runUpgrade spawn.
   // Returns {ok, before?, after?, changed?, error?} — never rejects. This is
   // the per-row action behind BET-1159 (renderer per-row split).
