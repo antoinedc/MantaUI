@@ -142,6 +142,12 @@ const errorFields = (e) => ({ message: String(e?.message ?? e), code: e?.code, e
 /** How long a child may run after the server is gone, when it has no `timeout` of its own, and how long after SIGTERM before SIGKILL. */
 const HELPER_CEILING_MS = 10 * 60_000;
 const HELPER_KILL_DELAY_MS = 5000;
+/**
+ * Node before 26.15.1 can deadlock in process.exit() while V8 compiles in the background (nodejs/node#66171). The helper's stops
+ * for good there, and nothing else ends it (KillMode=process). It only moves bytes, so it goes without two
+ * compilers that trigger it: 0 hangs in 12,000 exits, against 5 with them. Other background work could still trigger it.
+ */
+const HELPER_NODE_FLAGS = ["--no-maglev", "--no-concurrent-sparkplug"];
 
 /** Run as the helper: listen on `socketPath`, start children for each connection, let them finish when the server is gone. Never returns. */
 function runHelper(socketPath, ceilingMs, killDelayMs) {
@@ -640,7 +646,7 @@ export function installSpawnHelper({
       const base = join(baseDir, `manta-spawn-${process.pid}-XXXXXX`, "s").length > 100 ? "/tmp" : baseDir;
       dir = mkdtempSync(join(base, `manta-spawn-${process.pid}-`));
       sockPath = join(dir, "s");
-      helper = orig.spawn(nodePath, [helperPath, "--helper", sockPath, String(helperCeilingMs), String(helperKillDelayMs)], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH ?? "" } });
+      helper = orig.spawn(nodePath, [...HELPER_NODE_FLAGS, helperPath, "--helper", sockPath, String(helperCeilingMs), String(helperKillDelayMs)], { stdio: ["pipe", "pipe", "inherit"], env: { PATH: process.env.PATH ?? "" } });
     } catch (e) {
       return lost(`could not start: ${e?.message ?? e}`);
     }
