@@ -148,10 +148,13 @@ export async function simulate(seed, { steps = 250 } = {}) {
           return;
         }
         x.acts.push(a);
+        return new Promise((done) => {
+          a.done = done;
+          a.signal?.addEventListener("abort", done);
+        });
       },
     });
     await x.core.recover({ engine: engineAlive ? "alive" : "lost" });
-    if (process.env.SIM_TRACE) console.log(now, "started", w, engineAlive, JSON.stringify(x.core.jobs()));
   }
   const kill = async (w) => {
     cut(w);
@@ -191,7 +194,7 @@ export async function simulate(seed, { steps = 250 } = {}) {
     return true;
   }
   const settle = async () => {
-    for (let i = 0; i < 5; i++) await Promise.resolve();
+    for (let i = 0; i < 12; i++) await Promise.resolve();
   };
 
   /** One thing the daemon or its engine gets done. */
@@ -201,6 +204,8 @@ export async function simulate(seed, { steps = 250 } = {}) {
     const c = x.core;
     if (x.acts.length && chance(0.8)) {
       const a = x.acts.splice(Math.floor(rnd() * x.acts.length), 1)[0];
+      if (a.signal?.aborted) return true;
+      a.done();
       if (a.op === "prompt" || a.op === "answer") {
         const conv = store.getConv(a.convId);
         engineTake(w, a.convId, conv.conv.open.sessionId, a.messageId);

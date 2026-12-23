@@ -143,7 +143,14 @@ export async function create({ workers, slots, seed, capBytes }) {
   const runningOn = new Map()
   function perform(w, a) {
     const boot = w.boot
-    const later = (ms, fn) => schedule(ms, () => (w.boot === boot && !w.dead ? fn() : undefined))
+    // a step's promise ends with the step, or when it is told to stop
+    const later = (ms, fn) => new Promise(done => {
+      a.signal?.addEventListener('abort', done)
+      schedule(ms, () => {
+        done()
+        return w.boot === boot && !w.dead && !a.signal?.aborted ? fn() : undefined
+      })
+    })
     const soon = () => 1 + Math.floor(wire.random() * 10)
     if (a.op === 'prompt') return later(1, async () => {
       const session = `${w.id}/${a.convId}`
@@ -164,19 +171,20 @@ export async function create({ workers, slots, seed, capBytes }) {
       if (!runningOn.has(run)) record('start', { ...ids(a), workerId: w.id, continuation: a.params.continuation })
       else if (runningOn.get(run) !== w.id) record('start', { ...ids(a), workerId: w.id })
       runningOn.set(run, w.id)
-      later(soon(), () => w.core.job(key, 'prepared'))
-    } else if (a.step === 'launch') later(soon(), async () => {
+      return later(soon(), () => w.core.job(key, 'prepared'))
+    }
+    if (a.step === 'launch') return later(soon(), async () => {
       await w.core.job(key, 'launched')
-      perform(w, { ...a, step: 'observe' })
+      void perform(w, { ...a, step: 'observe' })
     })
-    else if (a.step === 'observe') later(Math.min(ceiling, LONG_TOOL_MS), async () => {
+    if (a.step === 'observe') return later(Math.min(ceiling, LONG_TOOL_MS), async () => {
       if (ceiling <= LONG_TOOL_MS) return w.core.job(key, 'limit', { which: 'ceiling' })
       const version = w.core.messageVersion(a.params.convId)
       if (!(await w.core.job(key, 'outcome', { outcome: 'done', version }))) perform(w, a)
     })
-    else if (a.step === 'abort') later(soon(), () => w.core.job(key, 'aborted'))
-    else if (a.step === 'pauseAtBoundary') later(soon(), () => w.core.job(key, 'boundary'))
-    else if (a.step === 'finish') later(soon(), async () => {
+    if (a.step === 'abort') return later(soon(), () => w.core.job(key, 'aborted'))
+    if (a.step === 'pauseAtBoundary') return later(soon(), () => w.core.job(key, 'boundary'))
+    if (a.step === 'finish') return later(soon(), async () => {
       await w.core.job(key, 'finished', { git, resultText: 'ok' })
       record('end', { ...ids(a), workerId: w.id })
     })

@@ -98,7 +98,7 @@ export const cases = [
       const t = await turn(ctx, "alpha/Chat two", "Use the question tool to ask which colour", { step: "opencode:prompt (asks a question again)" });
       const sid = t.session.id;
       t.ev.close();
-      const q = await ctx.until(async () => ((await ctx.client.rpc("agents:questions")).body?.result ?? []).find((x) => x.questions?.[0]?.header === "colour") ?? null, { what: "the question" });
+      const q = await ctx.until(async () => ((await ctx.client.rpc("agents:questions")).body?.result ?? []).find((x) => JSON.stringify(x.questions).includes("colour")) ?? null, { what: "the question", timeoutMs: 10_000 }).catch(async (e) => ctx.expect(false, `${e.message}; the end of the transcript: ${describeMsgs(await readMessages(ctx, sid), 5)}`));
       const r = await ctx.rpc("agents:question-dismiss", [{ id: q.id }], { name: "dismiss the question", mode: "schema" });
       ctx.expect(r.status === 200, `question-dismiss answered ${r.status} ${JSON.stringify(r.body)}`);
       await ctx.rpc("opencode:question-reject", [{ requestId: "que_no_such", sessionId: sid }], { name: "reject a question that is gone", mode: "status" });

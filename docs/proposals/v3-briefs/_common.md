@@ -1,7 +1,7 @@
 # Rules for every unit (each brief says "Common rules: _common.md"; read this file first)
 
 - **Repo:** antoinedc/MantaUI, npm, Node 26. Own worktree and branch from `origin/main` **after the R1 branch (`v3/r1-freeze`) is merged**. One draft PR. Never merge, force-push, deploy or touch another checkout.
-- **Read first:** `AGENTS.md`; `src/shared/workerProtocol/README.md` (the frozen contract, rules D1–D13); `docs/proposals/2026-12-23-manta-workers-rev3.md`. Useful, throwaway code to learn from, never to copy blindly: `docs/reviews/2026-12-23-freestyle-worker-trial/` on the trial's branch.
+- **Read first:** `AGENTS.md`; `src/shared/workerProtocol/README.md` (the frozen contract, rules D1–D14); `docs/proposals/2026-12-23-manta-workers-rev3.md`. Useful, throwaway code to learn from, never to copy blindly: `docs/reviews/2026-12-23-freestyle-worker-trial/` on the trial's branch.
 - **Frozen:** `src/shared/workerProtocol/`, `tests/worker-conformance/`. Something wrong there: stop that part, write the case down, go on with the rest.
 - **Own only your files.** A line needed elsewhere goes in your report.
 - **Off means off.** Without `workers.json` saying `enabled: true`, the server behaves exactly as today: no import with side effects, no timer, no file created.

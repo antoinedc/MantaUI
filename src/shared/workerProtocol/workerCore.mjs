@@ -7,7 +7,8 @@
 //
 // The daemon provides:
 //   transmit(frame)     put a frame on the socket (the core only calls it while online, after `welcome`)
-//   perform(action)     { step, jobId, attempt, epoch, params } for a task, { op, convId, … } for a conversation. Not awaited: the daemon
+//   perform(action)     { step, jobId, attempt, epoch, params, signal } for a task (return a promise that ends with the step; stop
+//                       soon after `signal` aborts), { op, convId, … } for a conversation. The daemon
 //                       answers with `job(key, cmd)` / `delivered(convId, …)`. Every action may come twice and must be idempotent.
 //                       { op: "resync", convId, after }: read the engine's records with a place > after and emit their parts again.
 //   request(frame)      an RPC of the coordinator (exec, fs.*, pty.*) or a frame the core has no rule for
@@ -134,6 +135,23 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     return v === undefined ? null : v;
   }
 
+  /**
+   * A task does one thing at a time. A new step (stop while packages install, finish after an abort) aborts the `signal` of the one before
+   * and starts once that one has returned: a late launch can never put a message into a task that is already over.
+   */
+  const steps = new Map(); // job key → { stop, done }
+  function step(action, key) {
+    const prev = steps.get(key);
+    if (action.step === "setLimits") return void perform(action);
+    prev?.stop.abort();
+    const stop = new AbortController();
+    const done = Promise.resolve(prev?.done).then(() => {
+      if (!dead && !stop.signal.aborted) return perform({ ...action, signal: stop.signal });
+    }).catch((e) => log("error", `task ${key}: step ${action.step} threw: ${e?.message ?? e}`));
+    steps.set(key, { stop, done });
+    void done.then(() => steps.get(key)?.done === done && steps.delete(key));
+  }
+
   // ---- reducers ----
   function job(tx, key, event) {
     const cur = jobs.get(key);
@@ -157,7 +175,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
           draft: e.send,
           onSeq: e.send.type === "job.result" ? (seq) => jobs.set(key, reduceJob(jobs.get(key), { kind: "cmd", name: "journaled", frameType: "job.result", seq }).state) : undefined,
         });
-      } else if (e.run) tx.after.push(() => perform({ ...e.run, params: params.get(key) }));
+      } else if (e.run) tx.after.push(() => step({ ...e.run, params: params.get(key) }, key));
       else if (e.setTimer) tx.after.push(() => setTimer(`job/${key}/${e.setTimer.name}`, e.setTimer.ms, () => op((t) => job(t, key, { kind: "timer", name: e.setTimer.name }))));
       else if (e.clearTimer) tx.after.push(() => clearTimer(`job/${key}/${e.clearTimer}`));
       else if (e.log) log(e.log.level, e.log.msg);

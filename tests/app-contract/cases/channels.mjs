@@ -36,7 +36,7 @@ export const cases = [
         ["agents:change-for", [{ sessionId: sid }], none], ["agents:changes-for-job", [{ jobId: "00000000" }], none], ["agents:task-research", [{ jobId: "00000000" }], none], ["agents:trial-transcript", [{ trialId: "none" }], none],
         ["knowledge:settings-get"], ["knowledge:changes", [{}], none], ["research:sources-list"], ["forge:status"], ["forge:probe", [], none], ["forge:repos", [], none], ["forge:inbox", [], none],
         ["handoff:list", [{ sessionId: sid }], none], ["handoff:get", [{ id: "nope" }], { exact: true }],
-        ["work:counts"], ["work:home", [], none], ["work:project", [{ project: "alpha" }], none], ["work:activity", [{ project: "alpha" }], none], ["work:item", [{ item: "no-such" }], none],
+        ["work:counts", [], none], ["work:home", [], none], ["work:project", [{ project: "alpha" }], none], ["work:activity", [{ project: "alpha" }], none], ["work:item", [{ item: "no-such" }], none],
         ["artifacts:all", [{}], none], ["artifacts:ready", [{}], none], ["artifacts:get", [{ id: "no-such" }], none], ["artifacts:feedback-target", [{ id: "no-such" }], none], ["needs:context", [{ key: "no-such" }], none], ["agents:tracker-item", [{ item: "no-such" }], none],
         ["voice:list-notes", [sid]], ["claude:login-cancel"], ["server:changelog", [], none],
         ["clipboard:write-text", ["x"], none], ["clipboard:read-image", [], none], ["routing:choose", [{ sessionId: sid, text: "hi" }], none], ["model-prefs:seed", [{ sessions: {} }], none],

@@ -6,6 +6,7 @@ Common rules: `_common.md`. Branch `v3/m1-b-engine-runner`. Runs beside A, C, D.
 **Build**
 1. `src/worker/engine.mjs`: the **only** file that knows OpenCode's API (2.0.30; another version is another adapter). `createEngine({ binary, env, cwd, logFile }) → { start, attach, alive, createSession({ id, directory, model, agent, ruleset, title }), prompt(sid, { id, parts }), answer, abort, records(sid, { after }), events(fn), commands(sid), stopCommand(id) }`. Own process group, own password per start. `createSession` and `prompt` with an id it already has change nothing. `records: "opencode-2.0"`.
 2. `src/worker/runner.mjs`: `createRunner({ core, engine, git, dir, now }) → { perform(action), onEvent(e), flush(convId) }`.
+   - Every step returns a promise and stops soon after its `signal` aborts (a stop must not wait for `npm ci`).
    - prepare: A's `git.checkout`, then `workdir.setup` only when the lock file differs from the snapshot's.
    - launch: session with the coordinator's id, then the first message with its id.
    - observe: after a daemon restart, read what was missed, then judge.

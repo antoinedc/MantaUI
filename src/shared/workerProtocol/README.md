@@ -11,7 +11,7 @@ A change to `index.mjs`'s exports, a frame, a store key or a rule below goes thr
 
 **Never write the order of things again.** Both cores own it: *reduce → store → send → act*. A builder who calls a reducer directly is doing it wrong.
 
-## Rules (R1 decisions D1–D13)
+## Rules (R1 decisions D1–D14)
 - **D1 One atomic store on the worker.** A frame and the state that produced it are one journal commit. After a crash each task's state asks again for the step it owes, so every step must be safe to run twice: same folder, same session id, same message id, same branch.
 - **D2 Holes are declared.** Compaction may drop a progress line or a draft that a later frame replaced; the next frame then carries `prev`. An undeclared hole closes the link (4409), the worker reconnects and replays.
 - **D3 Explicit `ack`.** Sent after 1 s or 64 frames when nothing else went out. The ack is read from the store after the transaction.
@@ -26,6 +26,8 @@ A change to `index.mjs`'s exports, a frame, a store key or a rule below goes thr
 - **D12 A store restored from an older copy heals itself**: the worker re-reads its conversations (`conv.resync`) and sends kept results again (`report`), for one hour after a task's end.
 
 - **D13 What was read is remembered.** The journal knows, per conversation, the last record that is complete in it. After a restart the core tells the daemon where to read from (`resync` with `after`). The daemon sends a record's blocks before its final head, and takes revisions from `core.nextRev()`.
+
+- **D14 One step at a time per task.** A new step aborts the previous one's `signal` and waits for it to return.
 
 ## Changed against Appendix A
 Added: `ack`, `tool.call`, `conv.resync`, `conv.event` (replaces `conv.delta`: the engine's event as it came), `prev`, `endCode`, `complete`, `stoppedCommands`, `waiting`, typed `error` codes, `messageSeq` + `ordinal`, `workdir.source`, `params.pack`, `session.title/parentId`.

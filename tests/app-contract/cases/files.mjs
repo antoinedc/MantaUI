@@ -87,9 +87,10 @@ export const cases = [
       await heard.opened();
       const sender = ctx.session("beta/Chat one");
       await toolCall(ctx, "beta/Chat one", "send_file", { path: `${ctx.fixture.uploadsDir}/notes.md`, ttlHours: 24, notify: true }, ["http:POST /api/outbox/push"], { mask: [/\/\S+/g, /expires \S+/g] });
+      await heard.waitFor((f) => f.kind === "agentFile", { what: "the apps to hear of the file" });
+      await sleep(500); // the announcement is stamped on the row just after it went out
       const box = await ctx.rpc("outbox:list", [sender.id], { name: "the outbox of the chat", mode: "schema" });
       ctx.expect(box.result.length === 1 && JSON.stringify(box.result[0]).includes("notes.md"), `the file is in the outbox: ${JSON.stringify(box.result)?.slice(0, 200)}`);
-      await heard.waitFor((f) => f.kind === "agentFile", { what: "the apps to hear of the file" });
       ctx.observeEvents("the file's announcement", ["event:agentFile"], heard.frames, { chain: [], only: (k) => k === "agentFile" });
       heard.close();
       await ctx.http("POST", "/api/outbox/push", { body: { filePath: "/definitely/not/here", sessionID: sid }, name: "send a missing file (refused)", mode: "status" });
