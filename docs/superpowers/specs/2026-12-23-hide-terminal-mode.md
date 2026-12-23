@@ -2,8 +2,8 @@
 
 Status: ready for @dev, checked by @reviewer. No design round needed: the change removes controls and adds two pieces of text.
 Tracker: #353. Related: #260 (the glibc breakage), #2130 (its fix, on main), #251 (release checks).
-User decisions it implements (2026-12-22): hide now, remove the code later as separate work; keep the glibc check; no release only for #260
-(see Q1: that last one rested on a fact that turned out wrong).
+User decisions it implements: hide now, remove the code later as separate work; keep the glibc check (2026-12-22). Release the #260 fix soon,
+without waiting for this work (2026-12-23, replaces "no release only for #260"; see Q1).
 Checked against main `49d1df9f`.
 
 ## 1. Problem
@@ -155,9 +155,8 @@ selection and the flat window list in `store.ts`, saved-mode reading in `chatSha
 
 ## 9. Open questions
 
-- **Q1 (doesn't block the build; the user decides).** Hiding doesn't fix Claude sign-in on x64 Ubuntu 22.04/24.04 and Debian 12/13. Should the
-  server release carrying #2130 go out soon? *Recommendation: yes, as soon as release blocker #335 is merged, without waiting for this work, and
-  keep the terminal check in #251.*
+- **Q1: answered by the user, 2026-12-23.** Hiding doesn't fix Claude sign-in on x64 Ubuntu 22.04/24.04 and Debian 12/13, so the server release
+  carrying #2130 goes out soon: as soon as release blocker #335 is merged, without waiting for this work. The terminal check in #251 stays (#478).
 - **Q2 (not blocking).** The user suggested converting or closing windows with no conversation. This spec leaves them running and hidden, because both
   alternatives can end a running program (§4). *Recommendation: keep A.*
 
