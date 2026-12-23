@@ -4028,6 +4028,8 @@ const forwardOpencodeUpdate = createOpencodeUpdateForwarder();
 
 // Trust-mode asks already being auto-answered (see permissionAskPump.mjs).
 const autoAnsweredAsks = createAutoAnswerLedger();
+// Nobody may be asked here: a trial run's session, or a background job's (its own or one below it).
+const claimUnattendedSession = async (sid) => agentTrials.ownsSession(sid) || (await delegateEngine.claimSession(sid));
 function interpretEvent(evt) {
   try {
     streamInterp.interpret(evt);
@@ -4137,7 +4139,7 @@ function observeLifecycleEvent(evt, raw) {
       reply: (a) => oc.replyPermission(a),
       // A background job cannot wait on a person: an ask in one of its sessions is rejected before trust mode sees it.
       // (a trial run of a drafted agent has no user either: the ask is rejected and the refusal shows in its record)
-      ownsSession: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
+      ownsSession: claimUnattendedSession,
       onRejectFailed: (a) => delegateEngine.queueRejection(a),
       interpret: () => interpretEvent(raw),
       publish: () => bus.publish({ kind: "opencode", payload: raw }),
@@ -4163,7 +4165,7 @@ const statusReconciler = createStatusReconciler({
   listQuestions: (sid, o) => oc.listQuestions(sid, o),
   interp: streamInterp,
   autoAllow: async () => !!(await local.configGet())?.chatAutoAllow,
-  ownsSession: (sid) => delegateEngine.ownsSession(sid) || agentTrials.ownsSession(sid),
+  ownsSession: claimUnattendedSession,
   isAutoAnswered: (id) => autoAnsweredAsks.has(id),
   log: (...a) => console.log(...a),
   warn: (...a) => console.warn(...a),

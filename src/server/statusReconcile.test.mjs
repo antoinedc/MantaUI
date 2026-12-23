@@ -38,7 +38,7 @@ function harness({ world = {}, autoAllow = false, owned = new Set(), answered = 
     },
     interp,
     autoAllow: async () => autoAllow,
-    ownsSession: (sid) => owned.has(sid),
+    ownsSession: world.ownsSession ?? ((sid) => owned.has(sid)),
     isAutoAnswered: (id) => answered.has(id),
   });
   return { interp, frames, w, reconciler };
@@ -223,4 +223,10 @@ test("a permission waiting for its second look in a session a partial periodic p
   assert.equal(h.interp.getState("ses_90").permissions.length, 0, "not read yet");
   await h.reconciler.run({ reason: "periodic" }); // ses_80..99: still pending, so it is shown
   assert.equal(h.interp.getState("ses_90").permissions.length, 1);
+});
+
+test("an ownership check that has to read first keeps a job subagent's pending ask from being shown", async () => {
+  const h = harness({ world: { active: ["ses_sub", "ses_a"], perms: { ses_sub: [perm("ses_sub")], ses_a: [perm("ses_a", "per_2")] }, ownsSession: async (sid) => sid === "ses_sub" } });
+  await h.reconciler.run({ reason: "connect" });
+  assert.deepEqual(subs(h.frames, "attention").map((f) => f.sessionId), ["ses_a"]);
 });

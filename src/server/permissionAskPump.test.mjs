@@ -155,3 +155,20 @@ test("a job's ask whose rejection fails is handed to the retry queue; a duplicat
   await run(ask("per_y"), () => false);
   assert.deepEqual(failed, ["interpret", "publish", "push"], "not a job's session: the ask behaves exactly as before");
 });
+
+test("an ownership check that has to read first (a job's subagent right after a restart) is awaited before trust mode", async () => {
+  for (const owned of [true, false]) {
+    const log = [];
+    await handlePermissionAsk({
+      evt: ask("per_sub"),
+      ownsSession: async () => owned,
+      getConfig: async () => ({ chatAutoAllow: true }),
+      reply: async (a) => log.push(a.reply),
+      interpret: () => {},
+      publish: () => {},
+      push: () => {},
+      ledger: createAutoAnswerLedger(),
+    });
+    assert.deepEqual(log, [owned ? "reject" : "always"]);
+  }
+});
