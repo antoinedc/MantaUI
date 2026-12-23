@@ -10240,9 +10240,16 @@ export function createAgentsEngine({
       if (e?.status !== 409) throw e;
     }
   }
-  /** Is the follow-up in the handler's session: "found", "missing" or "unknown" (couldn't ask; never read as missing). */
+  /**
+   * Is the follow-up in the handler's session: "missing", "unknown" (couldn't ask; never read as missing), "found" (in the session, no finished
+   * reply to it yet: its turn may not have started, or may still run) or "answered" (a reply to it has finished or ended in an error, an abort included: its turn has ended).
+   * Throws when the session's messages can't be read.
+   */
   async function trackerNudgeState({ sessionId, messageId }) {
-    return (await oc.readMessageStrict(sessionId, messageId)).state;
+    const { state } = await oc.readMessageStrict(sessionId, messageId);
+    if (state !== "found") return state;
+    const messages = (await oc.listMessages(sessionId, { limit: 20 })) ?? [];
+    return messages.some((m) => m?.info?.role === "assistant" && m.info.parentID === messageId && (m.info.time?.completed != null || m.info.error)) ? "answered" : "found";
   }
   /** What a handler last said in its session (its last assistant text), or null. Throws when the session can't be read. */
   async function trackerLastReport({ sessionId }) {
