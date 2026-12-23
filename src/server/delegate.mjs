@@ -1465,15 +1465,22 @@ export function resolveNamedModel(model, catalog) {
 const cleanEffort = (v) => String(v ?? "").trim();
 
 /**
- * `effort` on `model` (null = the model OpenCode would use by itself): `{ model }` carrying the level as its variant, or `{ error }`, a
+ * `effort` on `model` (null = the model OpenCode would use by itself in `at.directory` for `at.agent`): `{ model }` carrying the level as its variant, or `{ error }`, a
  * plain sentence. `unsupported` is set when the model is known and simply doesn't offer the level.
  */
-async function withEffort(model, effort, deps) {
-  let target;
+async function withEffort(model, effort, deps, at) {
+  let target = model;
   let listed;
+  if (!target) {
+    let why = "";
+    try {
+      target = await deps.getTaskModel?.(at.directory, at.agent);
+    } catch (e) {
+      why = ` (${e?.message ?? e})`;
+    }
+    if (!target) return { error: `Couldn't read the project's default model${why}, so effort "${effort}" can't be checked. Name a model, or leave effort out.` };
+  }
   try {
-    target = model ?? (await deps.getDefaultModel?.()) ?? null;
-    if (!target) return { error: `Couldn't tell which model the task would run on, so effort "${effort}" can't be checked. Name a model, or leave effort out.` };
     listed = ((await deps.listModels?.()) ?? []).find((m) => m.providerID === target.providerID && m.id === target.modelID);
   } catch (e) {
     return { error: `Couldn't check effort "${effort}": ${e?.message ?? e}` };
@@ -1493,8 +1500,8 @@ async function withEffort(model, effort, deps) {
 }
 
 // An earlier round's level, carried to `model`: kept when the model has it, else the model's own default and a note that says so.
-async function carryEffort(model, effort, deps) {
-  const res = await withEffort(model, effort, deps);
+async function carryEffort(model, effort, deps, at) {
+  const res = await withEffort(model, effort, deps, at);
   if (!res.unsupported) return res;
   return {
     model: model ? { providerID: model.providerID, modelID: model.modelID } : null,
@@ -2198,8 +2205,11 @@ export async function startJob(input, deps = {}) {
   const asked = cleanEffort(input?.effort);
   const carried = asked ? "" : cleanEffort(input?.inheritedEffort);
   let effortNote;
+  // with no model picked, the level goes on the folder's own model; a worktree is asked again once it exists (it may differ)
+  const folderEffort = effectiveModel ? "" : asked || carried;
   if (asked || carried) {
-    const res = asked ? await withEffort(effectiveModel, asked, deps) : await carryEffort(effectiveModel, carried, deps);
+    const at = { directory: parentDirectory, agent: launchAgentOf(input) };
+    const res = asked ? await withEffort(effectiveModel, asked, deps, at) : await carryEffort(effectiveModel, carried, deps, at);
     if (res.error) return { ok: false, error: res.error };
     effectiveModel = res.model;
     effortNote = res.note;
@@ -2209,7 +2219,7 @@ export async function startJob(input, deps = {}) {
 
   // Every job is a real V2 child session moved
   // into its worktree, completing from raw execution outcomes.
-  const out = wireResult(await startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps));
+  const out = wireResult(await startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel, folderEffort }, deps));
   return effortNote && out.ok ? { ...out, effortNote } : out;
 }
 
@@ -6747,11 +6757,14 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     const asked = cleanEffort(input?.effort);
     if (!stub && (asked || (namedModel && peeked.job.effort && !namedModel.variant))) {
       const last = lastModelOf(peeked.job);
+      // (a cleaned-up worktree is only put back further down: the project folder answers for it)
+      const directory = sessionDirectory === peeked.job.worktree && !(await pathExistsVia(deps, sessionDirectory)) ? peeked.job.parentDirectory : sessionDirectory;
+      const at = { directory, agent: peeked.job.agent };
       const res = asked
-        ? await withEffort(namedModel ?? last ?? toDeliverModel(rs.session?.model), asked, deps)
+        ? await withEffort(namedModel ?? last ?? toDeliverModel(rs.session?.model), asked, deps, at)
         : last?.providerID === namedModel.providerID && last?.modelID === namedModel.modelID
           ? { model: { ...namedModel, variant: peeked.job.effort } }
-          : await carryEffort(namedModel, peeked.job.effort, deps);
+          : await carryEffort(namedModel, peeked.job.effort, deps, at);
       if (res.error) return { ok: false, status: 400, error: res.error };
       effortModel = res.model;
       effortNote = res.note;
@@ -7531,7 +7544,7 @@ function queuedTicketOf(stub, deps) {
  * window → send. A definite refusal at any step undoes what was made; an UNKNOWN
  * outcome never rolls anything back (see launchDelegate).
  */
-async function startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps) {
+async function startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel, folderEffort }, deps) {
   const { load = loadJobs, save = saveJobs, publish, listProjects, gitRemoveWorktree, now = () => Date.now() } = deps;
   for (const dep of ["createChildSession", "moveSession", "sendChildPrompt", "newWindow", "listProjects"]) {
     if (typeof deps[dep] !== "function") return { ok: false, error: `background jobs are not wired in this server (${dep} is missing)` };
@@ -7710,7 +7723,16 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (readOnly && tracked?.checkout) jobPermission.push({ permission: "external_directory", pattern: `${executionDirectory}/**`, action: "allow" });
 
     const t = now();
-    const launchModel = toDeliverModel(effectiveModel);
+    let launchModel = toDeliverModel(effectiveModel);
+    // the worktree holds only what is committed, so its default model can differ from the project folder's: the task runs on the worktree's
+    if (folderEffort && worktree) {
+      const res = await withEffort(null, folderEffort, deps, { directory: worktree, agent: jobAgent });
+      if (res.error) {
+        await gitRemoveWorktree?.({ path: worktree, force: false })?.catch((e) => console.warn(`[delegate] couldn't remove ${worktree}:`, e?.message ?? e));
+        return { ok: false, error: res.error };
+      }
+      launchModel = res.model;
+    }
     const ceilingMs = initialCeilingMs({ sweepAllowanceMs: input?.sweepAllowanceMs, maxDurationMinutes: input?.maxDurationMinutes });
     const launchText = buildJobPrompt({
       prompt,

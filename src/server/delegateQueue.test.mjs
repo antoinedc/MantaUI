@@ -17,6 +17,8 @@ import { createRequestStore } from "./requests/store.mjs";
 import { createRequestDelivery } from "./requests/delivery.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { policyKey, normalizePolicy } from "./autonomy.mjs";
+import * as oc from "./opencode.mjs";
+import { readFileSync } from "node:fs";
 import { delegateStopResponse } from "./delegateRoute.mjs";
 import { waitingWords, ordinal } from "../shared/jobQueue.mjs";
 
@@ -1053,7 +1055,7 @@ const EFFORT_MODELS = [
 ];
 const GPT_A = { providerID: "openai", modelID: "gpt-a" };
 const HIGH = { ...GPT_A, variant: "high" };
-const effortWorld = (extra = {}) => world({ extra: { listModels: async () => EFFORT_MODELS, getDefaultModel: async () => GPT_A, ...extra } });
+const effortWorld = (extra = {}) => world({ extra: { listModels: async () => EFFORT_MODELS, getTaskModel: async () => GPT_A, ...extra } });
 const endRound = async (w, job, text = "Done.") => {
   w.say(job.childSessionID, text);
   w.finish(job.childSessionID, "succeeded", w.state.now + 10);
@@ -1096,7 +1098,7 @@ test("an effort the model doesn't have is refused with the levels it has, and no
 });
 
 test("a queued task starts with its effort", async () => {
-  const w = world({ running: MAX_RUNNING_JOBS, extra: { listModels: async () => EFFORT_MODELS, getDefaultModel: async () => GPT_A } });
+  const w = world({ running: MAX_RUNNING_JOBS, extra: { listModels: async () => EFFORT_MODELS, getTaskModel: async () => GPT_A } });
   const res = await startJob(chatInput({ effort: "high" }), w.deps);
   assert.equal(res.queued, true);
   assert.equal(res.job.effort, "high");
@@ -1162,4 +1164,70 @@ test("a paused task resumes with its effort", async () => {
   assert.equal(res.ok, true, JSON.stringify(res));
   assert.deepEqual(w.calls.create.at(-1).model, HIGH);
   assert.equal(w.job(first.id).effort, "high");
+});
+
+// The model a task with none named runs on is its own folder's, read through index.mjs's own wiring and a fake OpenCode where the box's
+// default (gpt-b) differs from the project's (gpt-a).
+function indexModelReader() {
+  const [, name, source] = /^ {2}(get\w*Model): (.+),$/m.exec(readFileSync(new URL("./index.mjs", import.meta.url), "utf8"));
+  return { [name]: new Function("oc", `return ${source}`)(oc) };
+}
+function projectOpencode(t, { folders = {}, defaults = [], down = false } = {}) {
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  oc._setOcTransport(async (url) => {
+    const u = new URL(url);
+    const dir = u.searchParams.get("location[directory]");
+    if (down) return json({ error: "boom" }, 500);
+    if (u.pathname === "/api/config") return json((folders[dir] ?? []).map((info) => ({ type: "document", path: `${dir}/opencode.json`, info })));
+    if (u.pathname === "/api/model/default") {
+      const id = dir && defaults.length ? defaults.shift() : "gpt-b";
+      return json({ data: id && { providerID: "openai", id } });
+    }
+    if (u.pathname === "/api/provider") return json({ data: [{ id: "openai", activation: "enabled" }] });
+    if (u.pathname === "/api/integration") return json({ data: [] });
+    return json({ data: [] });
+  });
+  t.after(() => oc._setOcTransport(null));
+}
+const configured = (id) => ({ model: { providerID: "openai", model: id } });
+const wiredWorld = () => world({ extra: { listModels: async () => EFFORT_MODELS, sleep: async () => {}, ...indexModelReader() } });
+
+test("effort with no model named runs on the model the task's own folder would use, not the box's default", async (t) => {
+  const cases = [
+    [{ "/repo": [configured("gpt-b"), configured("gpt-a")], "/wt/fix-the-parser": [configured("gpt-a")] }, {}],
+    // a config the worktree doesn't have (not committed): the task runs on what its worktree says
+    [{ "/repo": [configured("gpt-b")], "/wt/fix-the-parser": [configured("gpt-a")] }, {}, "low"],
+    // the task's agent has its own model in that folder
+    [{ "/repo": [configured("gpt-b"), { agents: { "agent-dev": { model: { providerID: "openai", model: "gpt-a" } } } }], "/wt/fix-the-parser": [{ agents: { "agent-dev": { model: { providerID: "openai", model: "gpt-a" } } } }] }, {}],
+    // nothing configured, and a folder OpenCode has only just opened has no default yet
+    [{}, { defaults: [null, "gpt-a", null, "gpt-a"] }],
+  ];
+  for (const [folders, more, effort = "high"] of cases) {
+    projectOpencode(t, { folders, ...more });
+    const w = wiredWorld();
+    const res = await startJob(chatInput({ effort }), w.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(w.calls.send[0].model, { ...GPT_A, variant: effort }, JSON.stringify(folders));
+  }
+});
+
+test("effort with no model named is refused when the project's default model can't be read", async (t) => {
+  for (const opencode of [{ down: true }, {}]) {
+    projectOpencode(t, { ...opencode, defaults: Array(100).fill(null) });
+    const w = wiredWorld();
+    const res = await startJob(chatInput({ effort: "high" }), w.deps);
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.match(res.error, /Couldn't read the project's default model.*Name a model, or leave effort out/);
+    noLaunch(w);
+  }
+});
+
+test("effort the worktree's own default model doesn't have is refused, and no session is made", async (t) => {
+  projectOpencode(t, { folders: { "/repo": [configured("gpt-a")], "/wt/fix-the-parser": [configured("gpt-flat")] } });
+  const w = wiredWorld();
+  const res = await startJob(chatInput({ effort: "high" }), w.deps);
+  assert.equal(res.ok, false, JSON.stringify(res));
+  assert.match(res.error, /openai\/gpt-flat.*no effort levels/);
+  assert.equal(w.calls.create.length, 0);
+  assert.equal(w.jobs.length, 0);
 });
