@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
-// Pinned feedback in the page panel (HTML artifacts step 4; mockup feedback.html, spec §4.D): Comment mode, the marked spots, a free pin, the note popover, the drafts, ONE bundled Send, the Notes list
-// (always there) with its groups, the resolved and Not placed display on a new version, Comment mode told to the main process, and what the panel says to the page's frame and accepts from it.
+// Pinned feedback in the page panel (HTML artifacts step 4; mockup feedback.html, spec §4.D; one button: docs/screens/page-notes/proposal.html): the one Notes button, adding, Esc, the marked spots, a free pin, the note popover, the drafts, ONE bundled Send, the Notes list
+// with its groups, the resolved and Not placed display on a new version, adding told to the main process, and what the panel says to the page's frame and accepts from it.
 //
 // The script in the page (src/server/pinScript.test.mjs) is what finds the marks in a document; here the frame's answers are played by hand, as a real frame would send them.
 
@@ -12,7 +12,7 @@ import { installMockApi, mount, resetStore, type Harness } from "../testHarness"
 import { useStore } from "../store";
 import { resetExpandedPanels } from "./expandPanel";
 import { resetDraftsForTest } from "./pageDraftStore";
-import { getPageNotes, putNote, resetNotesForTest, type PageNote } from "./pageNotesStore";
+import { getPageNotes, markSent, putNote, resetNotesForTest, type PageNote } from "./pageNotesStore";
 import { closeArtifactPage } from "./pagePanelStore";
 import { PagePanel } from "./PagePanel";
 import { boxMocks, installPageShims, byText, dialog, frame, NOW, opener, presser, rowOf, type, URLS, SENT, type N } from "./pagePanelTestKit";
@@ -101,7 +101,6 @@ describe("pinned feedback in the page panel", () => {
     await flush();
   };
   const press = presser(flush);
-  const comment = () => byText(dialog().querySelector(".wm-pbar")!, /^Comment$/)!;
   /** the note popover's recorder (the page's own composer has one too: only this one turned its shortcuts off) */
   const editorVoice = () => voiceCalls.args.filter((a) => a.keybinds === false).at(-1)!;
   const notesBtn = () => dialog().querySelector<HTMLButtonElement>(".wm-pnotes-btn")!;
@@ -110,21 +109,40 @@ describe("pinned feedback in the page panel", () => {
   const sendBtn = () => dialog().querySelector<HTMLElement>(".wm-pcomposer button[aria-label^='Send']")!;
   const composerBox = () => dialog().querySelector<HTMLTextAreaElement>(".wm-pcomposer textarea")!;
   const headings = () => [...notesList().querySelectorAll(".wm-pn-sec")].map((e) => e.textContent!.replace(/(Hide|Show)$/, ""));
-  /** Comment mode on and the frame loaded: the starting point of most tests */
+  const barName = () => notesBtn().getAttribute("aria-label");
+  const addInList = () => notesList().querySelector<HTMLButtonElement>(".wm-pn-add")!;
+  /** As a person does: the bar's button, or with something to read the list's "Add a note". */
+  const startAdding = async () => {
+    if (listOpen()) return press(addInList());
+    if (barName() !== "Add a note") await press(notesBtn());
+    else return press(notesBtn());
+    await press(addInList());
+  };
+  /** "Done" */
+  const done = () => press(notesBtn());
+  const openList = () => press(notesBtn());
+  const listOpen = () => notesList().matches(":popover-open");
+  const esc = async (target: Element = document.body) => {
+    const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => void target.dispatchEvent(e));
+    await flush();
+    return e;
+  };
+  /** Adding, with the frame loaded: the starting point of most tests */
   const commenting = async (row: ArtifactRow = rowOf(3)) => {
     await mountPanel();
     await show(row);
     await loadFrame();
-    await press(comment());
+    await startAdding();
   };
-  /** Comment mode on, and a Send that stays in flight until the returned function is called. */
+  /** Adding, and a Send that stays in flight until the returned function is called. */
   const commentingWithSendInFlight = async () => {
     let finish: () => void = () => {};
     const pending = new Promise((ok) => { finish = () => ok(SENT); });
     await mountPanel({ artifactsSendFeedback: () => pending });
     await show();
     await loadFrame();
-    await press(comment());
+    await startAdding();
     return async () => {
       await act(async () => void finish());
       await flush();
@@ -137,28 +155,193 @@ describe("pinned feedback in the page panel", () => {
     await press(byText(editor()!, /^Add note$/));
   };
 
-  describe("the bar: Comment and Notes", () => {
-    it("has a Comment toggle (aria-pressed) and a Notes button with its count, both there with Comment off, and the page keeps its full width (no list beside it)", async () => {
+  describe("one button", () => {
+    const open = async (spots = SPOTS) => {
+      feedback = spots;
       await mountPanel();
       await show();
-      expect(comment().getAttribute("aria-pressed")).toBe("false");
-      expect(notesBtn().textContent).toBe("Notes0");
-      expect(notesBtn().getAttribute("aria-label")).toBe("Notes: 0");
-      expect(notesBtn().getAttribute("popovertarget")).toBe(notesList().id);
-      expect(notesList().getAttribute("popover")).toBe("auto");
-      expect(notesList().tagName).toBe("DIALOG");
-      await press(comment());
-      expect(comment().getAttribute("aria-pressed")).toBe("true");
-      expect(notesBtn()).toBeTruthy();
-      // the page is the frame under the head, with the hint and the composer floating over its foot: nothing sits beside it
-      expect(dialog().querySelector(".wm-pbar")!.closest(".wm-sheet-head")).not.toBeNull();
-      expect([...dialog().querySelector(".wm-pagecol")!.children].map((c) => c.className.split(" ")[0])).toEqual(["wm-pview"]);
-      expect([...dialog().querySelector(".wm-pfloat")!.children].map((c) => c.className.split(" ")[0])).toEqual(["wm-phint", "wm-pcard"]);
-      await press(comment());
-      expect(comment().getAttribute("aria-pressed")).toBe("false");
+      await loadFrame();
+    };
+
+    it("nothing to read: 'Add a note', and one press gives the crosshair at once; it then says 'Done', and Done gives the page back", async () => {
+      await open([]);
+      expect(barName()).toBe("Add a note");
+      expect(notesBtn().textContent).toBe("Add a note");
+      expect(notesBtn().hasAttribute("popovertarget")).toBe(false);
+      expect(byText(dialog().querySelector(".wm-pbar")!, /Comment/)).toBeUndefined();
+      await press(notesBtn());
+      expect(lastPins()).toMatchObject({ mode: true, show: true });
+      expect(listOpen()).toBe(false);
+      expect(barName()).toBe("Done adding notes");
+      expect(notesBtn().textContent).toBe("Done");
+      expect(dialog().querySelector('.wm-plive[role="status"] .wm-phint')!.textContent).toBe("Click a dashed spot, or anywhere, to leave a note.");
+      await done();
+      expect(lastPins()).toMatchObject({ mode: false, show: false });
+      expect(listOpen(), "Done does not open the list").toBe(false);
       expect(dialog().querySelector(".wm-phint")).toBeNull();
     });
 
+    it("your notes: 'Notes 3' opens the list; pins are drawn and the page keeps working while it is open, and they go when it closes", async () => {
+      for (const n of [1, 2, 3]) putNote("lin_onboarding", note(n, {}, { id: undefined }));
+      await open([]);
+      expect(barName()).toBe("Notes, 3 notes");
+      expect(notesBtn().textContent).toBe("Notes3");
+      expect(notesBtn().getAttribute("popovertarget")).toBe(notesList().id);
+      expect(notesBtn().getAttribute("aria-expanded")).toBe("false");
+      expect(lastPins()).toMatchObject({ mode: false, show: false });
+      await openList();
+      expect(notesBtn().getAttribute("aria-expanded")).toBe("true");
+      expect(lastPins()).toMatchObject({ mode: false, show: true });
+      await openList();
+      expect(listOpen()).toBe(false);
+      expect(lastPins()).toMatchObject({ mode: false, show: false });
+    });
+
+    it("only the agent's questions wait: a hollow number, and the list says to answer one or add a note", async () => {
+      await open();
+      expect(barName()).toBe("Notes, 3 questions from the agent");
+      expect(notesBtn().textContent).toBe("Notes3");
+      expect(notesBtn().querySelector(".wm-pn-cnum")!.hasAttribute("data-ask")).toBe(true);
+      await openList();
+      expect(notesList().querySelector(".wm-pn-empty")!.textContent).toBe("No notes yet. Answer a question below, or add a note anywhere.");
+    });
+
+    it("only earlier notes are left: 'Notes' without a number; never 'Notes 0'", async () => {
+      putNote("lin_onboarding", note(1, { version: 2, sent: { version: 2 } }, { id: undefined }));
+      await open([]);
+      expect(barName()).toBe("Notes");
+      expect(notesBtn().textContent).toBe("Notes");
+    });
+
+    it("'Add a note' is first in the list and has the focus when the list is opened; pressing it closes the list and turns the crosshair on, with focus on 'Done'", async () => {
+      await open();
+      await openList();
+      const focusable = notesList().querySelectorAll("button");
+      expect([focusable[0].getAttribute("aria-label"), focusable[1]]).toEqual(["Close notes", addInList()]);
+      expect(addInList().textContent).toBe("Add a note");
+      expect(document.activeElement).toBe(addInList());
+      await press(addInList());
+      expect(listOpen()).toBe(false);
+      expect(lastPins()).toMatchObject({ mode: true, show: true });
+      expect(document.activeElement).toBe(notesBtn());
+    });
+
+    it("× closes the list and puts focus back on the button", async () => {
+      await open();
+      await openList();
+      await press(notesList().querySelector('button[aria-label="Close notes"]'));
+      expect(listOpen()).toBe(false);
+      expect(document.activeElement).toBe(notesBtn());
+    });
+  });
+
+  describe("a note opened from the list", () => {
+    const fromList = async () => {
+      putNote("lin_onboarding", note(4, {}, { id: undefined }));
+      await mountPanel();
+      await show();
+      await loadFrame();
+      await openList();
+      await press(byText(notesList(), /note 4/));
+      expect(listOpen(), "the list waits for the page to say where the pin is").toBe(true);
+      expect(pinsSaid().filter((m) => m.reveal).at(-1)!.reveal).toMatchObject({ key: "note:4" });
+      await fromFrame({ spot: { key: "note:4", x: 60, y: 70 } });
+      expect(editor()).not.toBeNull();
+      expect(listOpen()).toBe(false);
+      expect(lastPins(), "pins stay, the page's clicks stay on").toMatchObject({ mode: false, show: true });
+    };
+    const back = () => {
+      expect(editor()).toBeNull();
+      expect(listOpen()).toBe(true);
+      expect(document.activeElement).toBe(addInList());
+      expect(lastPins()).toMatchObject({ mode: false, show: true });
+      expect(barName()).toBe("Notes, 1 note");
+    };
+
+    it("× returns to the list, and adding is not on", async () => {
+      await fromList();
+      await press(editor()!.querySelector('button[aria-label="Close"]'));
+      back();
+    });
+    it("so does Update note", async () => {
+      await fromList();
+      await press(byText(editor()!, /^Update note$/));
+      back();
+    });
+    it("so does Esc", async () => {
+      await fromList();
+      await esc(editor()!.querySelector("textarea")!);
+      back();
+    });
+    it("a click elsewhere dismisses the note and nothing opens", async () => {
+      await fromList();
+      await act(async () => void editor()!.dispatchEvent(Object.assign(new Event("toggle"), { newState: "closed" })));
+      await flush();
+      expect(editor()).toBeNull();
+      expect(listOpen()).toBe(false);
+      expect(lastPins()).toMatchObject({ mode: false, show: false });
+    });
+    it("a pin that was not asked for opens nothing while the list is open (the page's clicks are its own)", async () => {
+      await mountPanel();
+      await show();
+      await loadFrame();
+      await openList();
+      await fromFrame(freePin());
+      expect(editor()).toBeNull();
+    });
+  });
+
+  describe("Esc goes back one step", () => {
+    it("a note, then adding, then the panel's own (not taken)", async () => {
+      await commenting();
+      await fromFrame(freePin());
+      expect((await esc(editor()!.querySelector("textarea")!)).defaultPrevented).toBe(true);
+      expect(editor()).toBeNull();
+      expect(barName()).toBe("Done adding notes");
+      expect(document.activeElement).toBe(notesBtn());
+      expect((await esc()).defaultPrevented).toBe(true);
+      expect(lastPins()).toMatchObject({ mode: false, show: false });
+      expect((await esc()).defaultPrevented).toBe(false);
+    });
+
+    it("the list closes, with focus back on the button", async () => {
+      await mountPanel();
+      await show();
+      await loadFrame();
+      await openList();
+      expect((await esc(addInList())).defaultPrevented).toBe(true);
+      expect(listOpen()).toBe(false);
+      expect(document.activeElement).toBe(notesBtn());
+    });
+
+    it("an Esc something else already used is left alone", async () => {
+      await commenting();
+      const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      e.preventDefault();
+      await act(async () => void document.body.dispatchEvent(e));
+      expect(barName()).toBe("Done adding notes");
+    });
+
+    it("pressed inside the page it does the same: note, then adding; only from this frame's window and in the exact shape", async () => {
+      await commenting();
+      await fromFrame(freePin());
+      await fromFrame({ esc: true }, window);
+      await fromFrame({ esc: true, more: 1 });
+      expect(editor()).not.toBeNull();
+      await fromFrame({ esc: true });
+      expect(editor()).toBeNull();
+      expect(barName()).toBe("Done adding notes");
+      await fromFrame({ esc: true });
+      expect(lastPins()).toMatchObject({ mode: false, show: false });
+      await openList();
+      await fromFrame({ esc: true });
+      expect(listOpen()).toBe(false);
+      await fromFrame({ esc: true });
+      expect(dialog().open, "with nothing open it does nothing").toBe(true);
+    });
+  });
+
+  describe("the bar's button and the page", () => {
     it("the Notes list opens UNDER its button (placed when the browser opens it), also though it is drawn only after the page has loaded", async () => {
       await mountPanel();
       await show();
@@ -180,7 +363,7 @@ describe("pinned feedback in the page panel", () => {
       await mountPanel({ artifactsGet: () => Promise.resolve({ ...got(3), availability: "missing" }) });
       await show();
       expect(dialog().querySelector(".wm-pnotes-btn")).toBeNull();
-      expect(byText(dialog().querySelector(".wm-pbar")!, /^Comment$/)).toBeUndefined();
+      expect(byText(dialog().querySelector(".wm-pbar")!, /Add a note|Notes/)).toBeUndefined();
     });
 
     it("tells the frame the mode and the marked spots, as waiting spots with the agent's numbers, once the page has loaded (and not before)", async () => {
@@ -188,7 +371,7 @@ describe("pinned feedback in the page panel", () => {
       await show();
       said = [];
       vi.spyOn(frame().contentWindow!, "postMessage").mockImplementation(((m: Record<string, unknown>) => void said.push(m)) as never);
-      await press(comment());
+      await startAdding();
       expect(pinsSaid(), "nothing is said to a document that has not loaded").toEqual([]);
       await act(async () => void frame().dispatchEvent(new Event("load")));
       await flush();
@@ -198,7 +381,7 @@ describe("pinned feedback in the page panel", () => {
         ["ask:steps", 2, "ask", true, "Asked for feedback 2: steps"],
         ["ask:cta", 3, "ask", true, "Asked for feedback 3: cta"],
       ]);
-      await press(comment());
+      await done();
       expect(lastPins().mode).toBe(false);
     });
   });
@@ -239,7 +422,7 @@ describe("pinned feedback in the page panel", () => {
       await commenting();
       await addNote(headlinePin(), "Too generic.");
       expect(editor()).toBeNull();
-      expect(notesBtn().textContent).toBe("Notes1");
+      expect(notesList().querySelector(".wm-pn-c")!.textContent).toBe("1 to send");
       expect(getPageNotes("lin_onboarding")).toMatchObject([{ n: 1, version: 3, text: "Too generic.", sent: null, anchor: { id: "headline", tag: "h1" } }]);
       expect(lastPins().marks.find((m) => m.key === "note:1")).toMatchObject({ n: 1, state: "draft", fresh: true, label: "Note 1", anchor: { id: "headline", path: "html > body:nth-of-type(1) > h1:nth-of-type(1)" } });
       expect(lastPins().marks.find((m) => m.key === "ask:headline"), "no longer waiting").toBeUndefined();
@@ -292,7 +475,7 @@ describe("pinned feedback in the page panel", () => {
       expect(editor()!.querySelector(".wm-pnote-t")!.textContent).toBe("Free pin · near “Connect your bank”");
     });
 
-    it("a pin with Comment off does nothing (the frame sends none; one that comes anyway is not acted on)", async () => {
+    it("a pin while not adding does nothing (the frame sends none; one that comes anyway is not acted on)", async () => {
       await mountPanel();
       await show();
       await loadFrame();
@@ -331,8 +514,9 @@ describe("pinned feedback in the page panel", () => {
       await mountPanel({ artifactsGet: ({ id }: { id: string }) => Promise.resolve(id === "art_other" ? pricing() : got(Number(id.slice(-1)) as N, latestN, feedback)) });
       await show();
       await loadFrame();
-      await press(comment());
+      await startAdding();
       await addNote(freePin(), "Keep me");
+      await done();
       await act(async () => void closeArtifactPage());
       await show(rowOf(2));
       expect(notesBtn().textContent).toBe("Notes1");
@@ -345,7 +529,8 @@ describe("pinned feedback in the page panel", () => {
       expect(notesBtn().textContent).toBe("Notes1");
       await act(async () => void closeArtifactPage());
       await show(rowOf(1, { id: "art_other", title: "Pricing page" }));
-      expect(notesBtn().textContent).toBe("Notes0");
+      expect(notesBtn().textContent, "only its questions").toBe("Notes3");
+      expect(notesBtn().querySelector("[data-ask]")).not.toBeNull();
       await act(async () => void closeArtifactPage());
       await show();
       expect(notesBtn().textContent).toBe("Notes1");
@@ -358,6 +543,7 @@ describe("pinned feedback in the page panel", () => {
       await addNote(headlinePin(), "First thoughts.");
       await press(sendBtn());
       expect(getPageNotes("lin_onboarding").map((n) => [n.n, n.text, n.sent !== null])).toEqual([[1, "First thoughts.", true]]);
+      await startAdding();
       await fromFrame(headlinePin());
       expect(editor()!.querySelector("textarea")!.value, "a sent note is not edited: this is a new one").toBe("");
       expect(byText(editor()!, /^Add note$/)).toBeTruthy();
@@ -403,49 +589,50 @@ describe("pinned feedback in the page panel", () => {
       await addNote(freePin(), "As sent.");
       await fromFrame({ spot: { key: "note:4", x: 5, y: 6 } });
       await type(editor()!.querySelector("textarea")!, "Typed after the send began.");
-      await press(sendBtn());
+      // (marked in the store: a real Send's list would dismiss this note)
+      await act(async () => void markSent("lin_onboarding", getPageNotes("lin_onboarding"), 3));
       expect(getPageNotes("lin_onboarding")[0].sent).toEqual({ version: 3 });
       await press(byText(editor()!, /^Update note$/));
       expect(getPageNotes("lin_onboarding").map((n) => [n.n, n.text, n.sent !== null])).toEqual([[4, "As sent.", true], [5, "Typed after the send began.", false]]);
     });
   });
 
-  describe("Comment mode is told to the main process", () => {
+  describe("adding is told to the main process", () => {
     const desktop = () => {
       const setPageCommentMode = vi.fn(() => Promise.resolve());
       (window as unknown as { __mantaPreload: unknown }).__mantaPreload = { setPageCommentMode };
       return setPageCommentMode;
     };
 
-    it("on with Comment, off with it, and off when the panel closes with Comment on; it is told BEFORE the frame hears of the mode", async () => {
+    it("on while adding, off with it, and off when the panel closes while adding; it is told BEFORE the frame hears of the mode", async () => {
       const setPageCommentMode = desktop();
       await mountPanel();
       await show();
       await loadFrame();
       expect(setPageCommentMode).not.toHaveBeenCalled();
-      await press(comment());
+      await startAdding();
       expect(setPageCommentMode).toHaveBeenLastCalledWith(true);
       const told = setPageCommentMode.mock.invocationCallOrder[0];
       const posted = (frame().contentWindow!.postMessage as unknown as { mock: { invocationCallOrder: number[]; calls: unknown[][] } }).mock;
       expect(posted.calls.findIndex((c) => (c[0] as { mantaPins: { mode: boolean } }).mantaPins.mode === true)).toBeGreaterThanOrEqual(0);
       expect(told).toBeLessThan(posted.invocationCallOrder[posted.calls.findIndex((c) => (c[0] as { mantaPins: { mode: boolean } }).mantaPins.mode === true)]);
-      await press(comment());
+      await done();
       expect(setPageCommentMode).toHaveBeenLastCalledWith(false);
-      await press(comment());
+      await startAdding();
       await act(async () => void closeArtifactPage());
       await act(async () => void (await new Promise((r) => setTimeout(r, 350))));
       expect(setPageCommentMode).toHaveBeenLastCalledWith(false);
       expect(setPageCommentMode).toHaveBeenCalledTimes(4);
     });
 
-    it("a jump from the list turns it on too; a main process that refuses is said, not ignored", async () => {
+    it("a main process that refuses is said, not ignored", async () => {
       const setPageCommentMode = vi.fn(() => Promise.reject(new Error("There is no window to turn links off in.")));
       (window as unknown as { __mantaPreload: unknown }).__mantaPreload = { setPageCommentMode };
       useStore.setState({ appToasts: [] });
       await mountPanel();
       await show();
       await loadFrame();
-      await press(comment());
+      await startAdding();
       expect(useStore.getState().appToasts.map((t) => String(t.message))).toEqual(["Couldn’t turn the page’s links off — There is no window to turn links off in."]);
     });
 
@@ -456,8 +643,8 @@ describe("pinned feedback in the page panel", () => {
       await commenting();
       await fromFrame({ open: "https://example.com/setup" });
       expect(openPageLink).not.toHaveBeenCalled();
-      expect(useStore.getState().appToasts.map((t) => String(t.message))).toEqual(["The page asked to open a link while Comment is on, so it was blocked."]);
-      await press(comment());
+      expect(useStore.getState().appToasts.map((t) => String(t.message))).toEqual(["The page asked to open a link while you were adding a note, so it was blocked."]);
+      await done();
       await fromFrame({ open: "https://example.com/setup" });
       expect(openPageLink).toHaveBeenCalledExactlyOnceWith("https://example.com/setup");
     });
@@ -548,6 +735,8 @@ describe("pinned feedback in the page panel", () => {
       await press(sendBtn());
       expect(getPageNotes("lin_onboarding")[0].sent).toEqual({ version: 3 });
       expect(popoverShown).toContain(notesList());
+      expect(barName(), "the list opening by itself ends adding").toBe("Notes, 1 note");
+      expect(lastPins()).toMatchObject({ mode: false, show: true });
       expect(notesList().querySelector(".wm-pn-sent")!.textContent).toBe("Sent to @product-designer · task #212 with 1 pinned note. It started a new round. It will come back as v4 of this page.");
       expect(notesBtn().textContent).toBe("Notes1");
       expect(notesList().querySelector(".wm-pn-c")!.textContent).toBe("sent");
@@ -560,7 +749,7 @@ describe("pinned feedback in the page panel", () => {
       await mountPanel({ artifactsSendFeedback: () => (n++ === 0 ? Promise.reject(new Error("The task is paused.")) : Promise.resolve(SENT)) });
       await show();
       await loadFrame();
-      await press(comment());
+      await startAdding();
       await addNote(freePin(), "Less prominent.");
       await press(sendBtn());
       expect(dialog().querySelector('.wm-pcomposer [role="alert"]')!.textContent).toBe("Couldn't send — The task is paused.");
@@ -575,7 +764,7 @@ describe("pinned feedback in the page panel", () => {
       await mountPanel({ artifactsFeedbackTarget: () => Promise.resolve({ to: "project", agent: null, agentName: null, number: null, project: "envie" }) });
       await show();
       await loadFrame();
-      await press(comment());
+      await startAdding();
       await addNote(freePin(), "Less prominent.");
       await press(sendBtn());
       expect(tell.project).toHaveBeenCalledOnce();
@@ -639,7 +828,7 @@ describe("pinned feedback in the page panel", () => {
 
     it("a note whose spot isn't in the new version is NOT PLACED, with its words and Attach to a spot; a draft that is not placed still goes with the next Send", async () => {
       await afterV4();
-      expect(notesBtn().textContent, "only note 3 is among your notes").toBe("Notes1");
+      expect(barName(), "only note 3 is among your notes").toBe("Notes, 1 note");
       const np = notesList().querySelector(".wm-pn-np")!;
       expect(np.querySelector(".wm-pn-w")!.textContent).toBe("Free pin · near “Skip for now” · not in v4");
       expect(np.querySelector(".wm-pn-n")!.getAttribute("data-tone")).toBe("unplaced");
@@ -647,7 +836,7 @@ describe("pinned feedback in the page panel", () => {
       // the draft is not found either: it is not placed too, and it is still a draft to send
       await fromFrame({ placed: { results: [{ key: "note:1", how: "id", x: 5, y: 6 }, { key: "note:2", how: "none" }, { key: "note:3", how: "none" }] } });
       expect(notesList().querySelectorAll(".wm-pn-np")).toHaveLength(2);
-      expect(notesBtn().textContent).toBe("Notes0");
+      expect(barName(), "no notes of your own: the two spots still waiting").toBe("Notes, 2 questions from the agent");
       expect(sendBtn().getAttribute("aria-label")).toBe("Send 1 note");
       await press(sendBtn());
       const [[sent]] = api.calls.artifactsSendFeedback as Array<[{ text: string }]>;
@@ -657,8 +846,11 @@ describe("pinned feedback in the page panel", () => {
 
     it("Attach to a spot makes the next pin the note's new place (no popover), on the version on screen, and the note is placed again", async () => {
       await afterV4();
+      await openList();
       await press(byText(notesList(), /^Attach to a spot$/));
-      expect(comment().getAttribute("aria-pressed")).toBe("true");
+      expect(listOpen()).toBe(false);
+      expect(barName()).toBe("Done adding notes");
+      expect(document.activeElement).toBe(notesBtn());
       expect(dialog().querySelector(".wm-phint")!.textContent).toBe("Click where note 2 belongs.");
       await fromFrame(pinMsg({ tag: "button", text: "Maybe later", path: "html > button", quote: { exact: "Maybe later", prefix: "", suffix: "" } }));
       expect(editor()).toBeNull();
@@ -686,12 +878,11 @@ describe("pinned feedback in the page panel", () => {
       expect(text).not.toMatch(/Old heading|h2|marked_id/);
     });
 
-    it("a click in the list jumps to the spot: Comment mode goes on, the frame is asked to show it, and the note opens there when the frame says where it is", async () => {
+    it("a click in the list jumps to the spot: the frame is asked to show it, and the note opens there when the frame says where it is", async () => {
       await afterV4();
-      await press(comment()); // off
+      await openList();
       await press(byText(notesList().querySelector(".wm-pn-sec + ul")!, /Draft on v3/));
-      expect(comment().getAttribute("aria-pressed")).toBe("true");
-      expect(HTMLElement.prototype.hidePopover).toHaveBeenCalled();
+      expect(lastPins()).toMatchObject({ mode: false, show: true });
       const withReveal = pinsSaid().filter((m) => m.reveal);
       expect(withReveal.at(-1)!.reveal).toMatchObject({ key: "note:3" });
       await fromFrame({ spot: { key: "note:3", x: 60, y: 70 } });
@@ -710,6 +901,7 @@ describe("pinned feedback in the page panel", () => {
 
     it("a marked spot waiting in the list jumps the same way: the frame answers with the pin it would be, and the question is in the popover", async () => {
       await afterV4();
+      await openList();
       await press(byText(notesList(), /Waiting for your note · steps/));
       expect(pinsSaid().filter((m) => m.reveal).at(-1)!.reveal).toMatchObject({ key: "ask:steps" });
       await fromFrame(pinMsg({ id: "steps", tag: "section", text: "Steps", path: "html > section" }));
@@ -744,7 +936,7 @@ describe("pinned feedback in the page panel", () => {
   });
 
   describe("the page that doesn't answer", () => {
-    it("says so once Comment is on and the loaded page has stayed silent, and not while it answers", async () => {
+    it("says so once adding and the loaded page has stayed silent, and not while it answers", async () => {
       await commenting();
       await act(async () => void (await new Promise((r) => setTimeout(r, 1600))));
       await flush();
@@ -767,7 +959,7 @@ describe("pinned feedback in the page panel", () => {
       expect(rm(notesList(), 1).title).toBe("Remove this note");
       await press(rm(notesList(), 1));
       expect(numbers()).toEqual([4]);
-      expect(notesBtn().textContent).toBe("Notes1");
+      expect(notesList().querySelector(".wm-pn-c")!.textContent).toBe("1 to send");
       expect(sendBtn().getAttribute("aria-label")).toBe("Send 1 note");
       expect(lastPins().marks.map((m) => [m.key, m.n, m.state])).toEqual([["ask:headline", 1, "ask"], ["ask:steps", 2, "ask"], ["ask:cta", 3, "ask"], ["note:4", 4, "draft"]]);
       expect(byText(notesList(), /Waiting for your note · headline/)).toBeTruthy();
@@ -802,6 +994,7 @@ describe("pinned feedback in the page panel", () => {
       expect(api.calls.artifactsSendFeedback).toHaveLength(1);
       // the headline is asked again, under a number the agent hasn't had; the other spots keep theirs
       expect(lastPins().marks.map((m) => [m.key, m.n])).toEqual([["ask:headline", 5], ["ask:steps", 2], ["ask:cta", 3]]);
+      await startAdding();
       await addNote(headlinePin(), "Again.");
       await addNote(freePin(), "Another.");
       expect(numbers()).toEqual([5, 6]);
@@ -816,6 +1009,7 @@ describe("pinned feedback in the page panel", () => {
       await finish();
       expect(numbers()).toEqual([1]);
       expect(getPageNotes("lin_onboarding")[0].sent).toEqual({ version: 3 });
+      await startAdding();
       await addNote(freePin(), "A new one.");
       expect(numbers(), "4 went out: it is not given again").toEqual([1, 5]);
     });

@@ -1,10 +1,10 @@
-// The parts of pinned feedback the person sees (HTML artifacts step 4; mockup `feedback.html`, spec §4.D): the Comment toggle, the Notes button with its list (a popover under the button, so the page keeps its full
+// The parts of pinned feedback the person sees (HTML artifacts step 4; mockup `feedback.html`, spec §4.D; one button: docs/screens/page-notes/proposal.html): the bar's one Notes button, its list (a popover under the button, so the page keeps its full
 // width), and the note being written at a spot (a `<dialog popover>`: top layer, light dismiss, Esc; the page stays interactive and is not made inert: guide `dialog` Rule 2).
 //
 // Every spot and every marker is a button in the page's tab order (the frame draws them); a free pin needs a pointer, the note under the page covers the keyboard. The state lives in `usePagePins`.
 
-import { Check, List, MessageSquare, Mic } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Check, MessageSquare, MessageSquarePlus, Mic } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { formatClock } from "../../shared/waveform.mjs";
 import { MicButton, RecordingRow } from "../ComposerParts";
 import { useLiteVoice } from "../hooks/useLiteVoice";
@@ -51,16 +51,6 @@ function VoiceChip({ voices }: { voices: NoteVoice[] }) {
   );
 }
 
-// ---- Comment ------------------------------------------------------------------------------------------------------------------------------------------------------------
-export function CommentToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
-  return (
-    <button type="button" className="wm-btn" title="Comment" aria-pressed={on} onClick={onToggle}>
-      <MessageSquare size={14} aria-hidden="true" />
-      <span className="wm-blabel">Comment</span>
-    </button>
-  );
-}
-
 // ---- the Notes button and its list ---------------------------------------------------------------------------------------------------------------------------------
 export type NotesListProps = {
   groups: Groups;
@@ -84,14 +74,45 @@ function RemoveNote({ note, onRemove }: { note: PageNote; onRemove: () => void }
   );
 }
 
+type ButtonProps = {
+  props: NotesListProps;
+  trigger: RefObject<HTMLButtonElement>;
+  popRef: RefObject<HTMLDialogElement>;
+  adding: boolean;
+  listOpen: boolean;
+  /** Set when the person (not the panel by itself) opens the list: focus then goes to "Add a note". */
+  focusAdd: MutableRefObject<boolean>;
+  onListOpen: (open: boolean) => void;
+  onAdd: () => void;
+  onDone: () => void;
+};
+
 /**
- * The Notes button (always in the bar, Comment on or off) with the number of notes, and the list it opens. The list is the page's own popover under the button: your notes in order, "Asked for feedback" (marked
- * spots nobody has written on), "Not placed" (a note whose spot is not in this version), and "Earlier notes" (answered by a newer version; can be hidden). `popRef` lets the panel open it by itself after Send and on a new version.
+ * The bar's one button, whose words say what pressing it does: "Add a note" (nothing to read: the crosshair at once), "Notes 3" (your notes), "Notes" with a hollow number (only the agent's questions wait) or
+ * without one (only earlier or unplaced notes), and "Done" while adding. With something to read it opens the list under it: the page's own popover, with "Add a note" first, your notes in order, "Asked for feedback"
+ * (marked spots nobody has written on), "Not placed" (a note whose spot is not in this version) and "Earlier notes" (answered by a newer version; can be hidden). `popRef` lets the panel open it by itself after
+ * Send and on a new version.
  */
-export function NotesButton({ props, trigger, popRef }: { props: NotesListProps; trigger: RefObject<HTMLButtonElement>; popRef: RefObject<HTMLDialogElement> }) {
+export function NotesButton({ props, trigger, popRef, adding, listOpen, focusAdd, onListOpen, onAdd, onDone }: ButtonProps) {
   const id = useId();
   const { groups, shown, latest, sentLine, onJumpNote, onJumpAsk, onAttach, onRemove } = props;
   const closeRef = useRef<HTMLButtonElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const el = popRef.current;
+    if (!el) return;
+    const onToggle = (e: Event) => {
+      const open = (e as ToggleEvent).newState === "open";
+      if (open && focusAdd.current) addRef.current?.focus();
+      focusAdd.current = false;
+      onListOpen(open);
+    };
+    el.addEventListener("toggle", onToggle);
+    return () => {
+      el.removeEventListener("toggle", onToggle);
+      onListOpen(false);
+    };
+  }, [popRef, focusAdd, onListOpen]);
   // the pressed button goes with its row: focus stays in the list
   const removeRow = (n: number) => {
     onRemove(n);
@@ -99,19 +120,23 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
   };
   const [hideEarlier, setHideEarlier] = useState(false);
   const count = groups.yours.length;
+  const asked = groups.asks.length;
+  const older = groups.earlier.length + groups.notPlaced.length;
   const toSend = groups.yours.filter((n) => !n.sent).length;
   const close = () => popRef.current?.hidePopover();
+  // the list closes and the crosshair is on, with focus on the button (now "Done")
+  const addFromList = () => {
+    close();
+    onAdd();
+    trigger.current?.focus();
+  };
+  const kind = adding ? "done" : count > 0 || asked > 0 || older > 0 ? "list" : "add";
+  const said = count > 0 ? `Notes, ${count} note${count === 1 ? "" : "s"}` : asked > 0 ? `Notes, ${asked} question${asked === 1 ? "" : "s"} from the agent` : "Notes";
+  const Icon = kind === "done" ? Check : kind === "add" ? MessageSquarePlus : MessageSquare;
 
   const item = (note: PageNote, tone: "draft" | "sent" | "resolved", sub: string) => (
     <li key={note.n} className="wm-pn-row">
-      <button
-        type="button"
-        className="wm-pn-i"
-        onClick={() => {
-          close();
-          onJumpNote(note.n);
-        }}
-      >
+      <button type="button" className="wm-pn-i" onClick={() => onJumpNote(note.n)}>
         <Badge n={note.n} tone={tone} />
         <span className="wm-pn-b">
           <span className="wm-pn-w">{sub}</span>
@@ -125,22 +150,57 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
 
   return (
     <>
-      <button ref={trigger} type="button" className="wm-btn wm-pnotes-btn" title="Notes" aria-label={`Notes: ${count}`} {...({ popovertarget: id } as object)}>
-        <List className="wm-nicon" size={14} aria-hidden="true" />
-        <span className="wm-blabel">Notes</span>
-        <span className="wm-pn-cnum" data-zero={count === 0 || undefined}>
-          {count}
-        </span>
+      <button
+        ref={trigger}
+        type="button"
+        className="wm-btn wm-pnotes-btn"
+        data-adding={adding || undefined}
+        title={kind === "done" ? "Done adding notes" : kind === "add" ? "Add a note" : "Notes"}
+        aria-label={kind === "done" ? "Done adding notes" : kind === "add" ? "Add a note" : said}
+        aria-expanded={kind === "list" ? listOpen : undefined}
+        {...({ popovertarget: kind === "list" ? id : undefined } as object)}
+        onClick={(e) => {
+          if (kind === "list") {
+            focusAdd.current = !popoverOpen(popRef.current);
+            return;
+          }
+          // (without this the press would also open the list: the button is drawn with its new target before the browser acts on the click)
+          e.preventDefault();
+          if (kind === "done") onDone();
+          else onAdd();
+        }}
+      >
+        <Icon size={14} aria-hidden="true" />
+        {/* "Done" keeps its word in a narrow panel; the others keep their names */}
+        <span className={kind === "done" ? undefined : "wm-blabel"}>{kind === "done" ? "Done" : kind === "add" ? "Add a note" : "Notes"}</span>
+        {kind === "list" && (count > 0 || asked > 0) && (
+          <span className="wm-pn-cnum" data-ask={count === 0 || undefined}>
+            {count || asked}
+          </span>
+        )}
       </button>
       <dialog id={id} ref={popRef} className="wm-pmenu wm-pnotes" aria-label="Notes on this page" {...({ popover: "auto" } as object)}>
         <div className="wm-pn-h">
           <b>Notes</b>
           <span className="wm-pn-c">{count === 0 ? "" : toSend > 0 ? `${toSend} to send` : "sent"}</span>
           <span className="wm-pspace" />
-          <button ref={closeRef} type="button" className="wm-inl-x" aria-label="Close notes" onClick={close}>
+          <button
+            ref={closeRef}
+            type="button"
+            className="wm-inl-x"
+            aria-label="Close notes"
+            onClick={() => {
+              close();
+              trigger.current?.focus();
+            }}
+          >
             ×
           </button>
         </div>
+        <button ref={addRef} type="button" className="wm-btn wm-pn-add" onClick={addFromList}>
+          <MessageSquarePlus size={14} aria-hidden="true" />
+          Add a note
+        </button>
         <div className="wm-pn-l">
           {sentLine && sentLine.version === latest && (
             <p className="wm-pn-sent" role="status">
@@ -154,7 +214,7 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
           {groups.yours.length ? (
             <ul className="wm-pn-ul">{groups.yours.map((n) => item(n, noteState(n, shown) === "draft" ? "draft" : "sent", `${spotTitle(n.anchor)}${n.sent ? " · sent" : ""}`))}</ul>
           ) : (
-            <p className="wm-pn-empty">No notes yet. Turn on Comment, then click a dashed spot or anywhere on the page.</p>
+            <p className="wm-pn-empty">{asked > 0 ? "No notes yet. Answer a question below, or add a note anywhere." : "No notes yet."}</p>
           )}
           {props.hasSpots && (
             <>
@@ -163,14 +223,7 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
                 <ul className="wm-pn-ul">
                   {groups.asks.map((s: Spot & { n: number }) => (
                     <li key={s.id}>
-                      <button
-                        type="button"
-                        className="wm-pn-i"
-                        onClick={() => {
-                          close();
-                          onJumpAsk(s.id);
-                        }}
-                      >
+                      <button type="button" className="wm-pn-i" onClick={() => onJumpAsk(s.id)}>
                         <Badge n={s.n} tone="ask" />
                         <span className="wm-pn-b">
                           <span className="wm-pn-w">Waiting for your note · {s.id}</span>
@@ -204,6 +257,7 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
                         onClick={() => {
                           close();
                           onAttach(n.n);
+                          trigger.current?.focus();
                         }}
                       >
                         Attach to a spot
@@ -237,7 +291,7 @@ export function NotesButton({ props, trigger, popRef }: { props: NotesListProps;
  * The note at a spot: the agent's question for a marked spot, a box for the words, a microphone (a stored voice note: its transcript lands in the box and its audio goes with the note), and Add note. Mounted per
  * spot (the panel keys it), opened as a popover over the page at the spot; Esc or a click outside drops what was not added. A note that was already sent is shown, not changed.
  */
-export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSave, onClose, onRemove }: {
+export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSave, onClose, onDismiss, onRemove }: {
   edit: Edit;
   number: number;
   ask: string | undefined;
@@ -245,7 +299,10 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
   sessionId: string;
   frameRef: RefObject<PageFrameHandle>;
   onSave: (text: string, voices: NoteVoice[]) => void;
+  /** The person closed it (×). */
   onClose: () => void;
+  /** The browser closed it (a click elsewhere). */
+  onDismiss: () => void;
   onRemove: (n: number) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -257,6 +314,7 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
   const [notice, setNotice] = useState<string | null>(null);
   const [transcribing, setTranscribing] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const xRef = useRef<HTMLButtonElement>(null);
   const submitRef = useRef<() => void>(() => {});
   // the words are added with the button, never by the voice take ending: the transcript only lands in the box
   submitRef.current = () => {};
@@ -275,20 +333,21 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
     el.style.left = `${Math.max(8, Math.min(Math.round(left), window.innerWidth - NOTE_W - 8))}px`;
     el.style.top = `${Math.max(8, Math.min(Math.round(top), window.innerHeight - 260))}px`;
     if (hasPopover()) el.showPopover();
-    inputRef.current?.focus();
+    // a sent note has no box: focus goes to ×
+    (inputRef.current ?? xRef.current)?.focus();
     // placed once, when it opens
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    // closed by the browser (Esc, a click outside): what was not added is dropped
+    // closed by the browser (a click outside; Esc is the panel's): what was not added is dropped
     const onToggle = (e: Event) => {
-      if ((e as ToggleEvent).newState === "closed") onClose();
+      if ((e as ToggleEvent).newState === "closed") onDismiss();
     };
     el.addEventListener("toggle", onToggle);
     return () => el.removeEventListener("toggle", onToggle);
-  }, [onClose]);
+  }, [onDismiss]);
 
   const add = () => {
     if (!text.trim() && voices.length === 0) {
@@ -306,7 +365,7 @@ export function NoteEditor({ edit, number, ask, asker, sessionId, frameRef, onSa
         <span id={titleId} className="wm-pnote-t">
           {spotTitle(edit.anchor)}
         </span>
-        <button type="button" className="wm-inl-x" aria-label="Close" onClick={onClose}>
+        <button ref={xRef} type="button" className="wm-inl-x" aria-label="Close" onClick={onClose}>
           ×
         </button>
       </div>

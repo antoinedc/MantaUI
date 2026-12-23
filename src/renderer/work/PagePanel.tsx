@@ -4,8 +4,8 @@
 // (each version's text is in the menu too; plain text). Then the page in its locked frame (`PageFrame`), with
 // the note composer (`PageComposer`) floating over its foot; the frame is asked to leave that much room at its end (`usePageEndSpace`).
 //
-// Pinned feedback (step 4) is in the head and on the page: the Comment toggle (aria-pressed), the Notes button with its count (always there, Comment on or off) and the list it opens (`PageNotes.tsx`), and the note
-// popover at a spot; `usePagePins` holds the state and talks to the page's frame. The floating composer is the Send of the whole bundle.
+// Pinned feedback (step 4) is in the head and on the page: the one Notes button (Add a note, Notes with its number, Done while adding) and the list it opens (`PageNotes.tsx`), and the note popover at a spot;
+// `usePagePins` holds the state and talks to the page's frame. Esc goes back one step, from here or from inside the page. The floating composer is the Send of the whole bundle.
 //
 // There is no address field and no "sandboxed" label (the lock is enforced, not labelled).
 
@@ -19,7 +19,8 @@ import { useNarrow } from "../shell/WmNarrow";
 import { closeArtifactPage, usePageRow } from "./pagePanelStore";
 import { PageComposer } from "./PageComposer";
 import { PageFrame, type PageFrameHandle } from "./PageFrame";
-import { CommentToggle, hasPopover, NoteEditor, NotesButton, popoverOpen } from "./PageNotes";
+import type { FrameMessage } from "./pagePins";
+import { hasPopover, NoteEditor, NotesButton, popoverOpen } from "./PageNotes";
 import { nextNumber } from "./pageNotesView";
 import { usePagePins } from "./usePagePins";
 import { agoText, sharedText, versionLabel } from "./pageView";
@@ -176,10 +177,60 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
   const [float, setFloat] = useState<HTMLDivElement | null>(null);
   const room = usePageEndSpace({ frameRef, float, loaded, src });
   const { trigger: notesTrigger, pop: notesPop } = usePopoverUnder<HTMLDialogElement>();
-  const openNotes = useCallback(() => {
+  const focusAdd = useRef(false);
+  const showList = useCallback(() => {
     const el = notesPop.current;
     if (el && hasPopover() && !popoverOpen(el)) el.showPopover();
   }, [notesPop]);
+  const closeList = () => {
+    notesPop.current?.hidePopover();
+    notesTrigger.current?.focus();
+  };
+  const { adding, stopAdding, listOpen, edit, back, wentBack } = pins;
+  // the list opening by itself (after Send, on a new version) ends adding: the two are never both on
+  const openNotes = useCallback(() => {
+    stopAdding();
+    showList();
+  }, [stopAdding, showList]);
+  // a note the person closed: back to the list it came from, else to the bar's button
+  useEffect(() => {
+    if (!back) return;
+    if (back.to === "list") {
+      focusAdd.current = true;
+      showList();
+    } else notesTrigger.current?.focus();
+    wentBack();
+  }, [back, wentBack, showList, notesTrigger]);
+
+  // Esc goes back one step: the note, then adding or the list; with none of them it is the panel's own (it closes)
+  const goBack = () => {
+    if (edit) pins.closeEdit();
+    else if (adding) {
+      stopAdding();
+      notesTrigger.current?.focus();
+    } else if (listOpen) closeList();
+  };
+  const goBackRef = useRef(goBack);
+  goBackRef.current = goBack;
+  const colRef = useRef<HTMLDivElement>(null);
+  const notesUi = adding || listOpen || edit !== null;
+  useEffect(() => {
+    if (!notesUi) return;
+    const onKey = (e: KeyboardEvent) => {
+      // (the composer's own Esc, e.g. a recording's, is its own)
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+      const panel = colRef.current?.closest("dialog");
+      if (!panel || (e.target !== document.body && !panel.contains(e.target as Node))) return;
+      // the version menu and the share popover close first, by themselves
+      if ([...panel.querySelectorAll<HTMLElement>(".wm-pvers, .wm-pshare")].some(popoverOpen)) return;
+      // (this also keeps the browser from closing the panel, or the popover, by itself)
+      e.preventDefault();
+      goBackRef.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [notesUi]);
+  const fromFrame = (m: FrameMessage) => (m.kind === "esc" ? goBackRef.current() : pins.onFrame(m));
   // a new version arrived while the page is open: the list opens by itself, so the person sees what became of the notes (only when there are notes to see)
   const latestId = page?.latestId ?? null;
   const seenLatest = useRef<string | null>(null);
@@ -200,23 +251,25 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
 
   const latest = page ? { id: page.latestId, version: page.versions[0]?.version ?? page.version } : null;
   const pinned = page && src && hasPopover();
-  const edit = pins.edit;
   const hint = pins.attaching !== null ? `Click where note ${pins.attaching} belongs.` : "Click a dashed spot, or anywhere, to leave a note.";
   return (
-    <div className="wm-pagecol">
+    <div className="wm-pagecol" ref={colRef}>
       {bar &&
         createPortal(
           <div className="wm-pbar">
             {page && <VersionMenu page={page} shownId={shownId} onPick={onPick} />}
             {pinned && (
-              <>
-                <CommentToggle on={pins.mode} onToggle={pins.toggle} />
-                <NotesButton
-                  trigger={notesTrigger}
-                  popRef={notesPop}
-                  props={{ groups: pins.groups, hasSpots: pins.spots.length > 0, shown: pins.shown, latest: pins.latest, sentLine: pins.sentLine, onJumpNote: pins.jumpToNote, onJumpAsk: pins.jumpToAsk, onAttach: pins.attach, onRemove: pins.remove }}
-                />
-              </>
+              <NotesButton
+                trigger={notesTrigger}
+                popRef={notesPop}
+                adding={adding}
+                listOpen={listOpen}
+                focusAdd={focusAdd}
+                onListOpen={pins.setListOpen}
+                onAdd={pins.startAdding}
+                onDone={stopAdding}
+                props={{ groups: pins.groups, hasSpots: pins.spots.length > 0, shown: pins.shown, latest: pins.latest, sentLine: pins.sentLine, onJumpNote: pins.jumpToNote, onJumpAsk: pins.jumpToAsk, onAttach: pins.attach, onRemove: pins.remove }}
+              />
             )}
             {page && hasPopover() && <ShareLink rowId={shownId} version={page.version} />}
           </div>,
@@ -248,7 +301,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         ) : (
           src && (
             <>
-              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? pins.onFrame : undefined} onEndSpace={room.onApplied} linksOff={pins.mode} />
+              <PageFrame ref={frameRef} src={src} title={data.row.title} onLoad={() => setLoaded(true)} onPins={pinned ? fromFrame : undefined} onEndSpace={room.onApplied} linksOff={adding} />
               {!loaded && (
                 <div className="wm-pload">
                   <DelayedLoader pending label="Opening the page" />
@@ -260,10 +313,17 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
         {page && latest && data && (
           // the composer floats over the foot of the page; only the card takes the pointer
           <div className="wm-pfloat" ref={setFloat}>
-            {pinned && pins.mode && (
-              <p className="wm-phint" role={pins.silent ? "alert" : "status"}>
-                {pins.silent ? "This page didn’t answer, so it can’t take pins." : hint}
-              </p>
+            {pinned && (
+              // (always there, so that a screen reader hears the hint when adding starts)
+              <div className="wm-plive" role="status">
+                {pins.silent && (adding || listOpen) ? (
+                  <p className="wm-phint" role="alert">
+                    This page didn’t answer, so it can’t take pins.
+                  </p>
+                ) : adding ? (
+                  <p className="wm-phint">{hint}</p>
+                ) : null}
+              </div>
             )}
             <div className="wm-pcard">
               <div className="wm-pblur" aria-hidden="true" />
@@ -289,6 +349,7 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
           frameRef={frameRef}
           onSave={pins.saveEdit}
           onClose={pins.closeEdit}
+          onDismiss={pins.dismissEdit}
           onRemove={pins.remove}
         />
       )}

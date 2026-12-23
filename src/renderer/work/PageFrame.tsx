@@ -8,8 +8,8 @@
 //     the browser itself saw a real click (or Enter) on that very link a moment ago (`main/windowSecurity.ts` `createLinkGate`). Where there is no main process (the web client) the best check there is is the window's
 //     transient user activation, and where the browser can't say, nothing opens (fail closed). A refusal is said in a toast, never silence.
 //   - a page in the panel may also say `{ endSpace: <px> }`: it left the room at its end that the app asked for (`{ mantaEndSpace }`, `pagePins.ts`); the same rule.
-//   - a page in the panel (not an inline one) may also tell the app about PINS, when the panel asked for them (`onPins`): one of three fixed shapes (`pagePins.ts`), the same rule (this frame's window only, exactly that shape,
-//     every field within bounds), and the app says things back to the frame with `post` (`{ mantaPins }`: Comment mode on or off, the marks to draw). The target origin of that `postMessage` is "*": a sandboxed frame's
+//   - a page in the panel (not an inline one) may also tell the app about PINS, when the panel asked for them (`onPins`): one of four fixed shapes (`pagePins.ts`), the same rule (this frame's window only, exactly that shape,
+//     every field within bounds), and the app says things back to the frame with `post` (`{ mantaPins }`: adding on or off, whether to draw, the marks). The target origin of that `postMessage` is "*": a sandboxed frame's
 //     origin is opaque and can't be named; what is sent is the person's marks' places (never the words of a note), to the one window this frame has.
 //   - while Comment mode is on (`linksOff`) no link request of the page is handed on at all, and the main process's link gate refuses them too (the renderer tells it: `setPageCommentMode`); the trusted-click rule
 //     above is for outside Comment mode.
@@ -22,7 +22,7 @@ import { endSpaceFromFrame, type FrameEndSpaceMessage, type FrameMessage, type F
 import { frameAddress, heightFromFrameMessage, linkFromFrameMessage } from "./pageView";
 
 const REFUSED = "The page tried to open a link without a click on it, so it was blocked.";
-const LINKS_OFF = "The page asked to open a link while Comment is on, so it was blocked.";
+const LINKS_OFF = "The page asked to open a link while you were adding a note, so it was blocked.";
 const FAILED = "Couldn’t open the link in your browser.";
 
 /** Hand a link the page offered to the system browser, if the person really clicked it. Resolves to what to tell them (null: it opened). */

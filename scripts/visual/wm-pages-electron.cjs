@@ -388,6 +388,65 @@ app.whenReady().then(async () => {
     tab.destroy();
     win.destroy();
   }
+  // ---- the one Notes button: nothing yet, the list open, only questions waiting, adding, at full width and at 480 and 360 ----
+  {
+    const D = 'dialog[data-testid="wm-artifact-page"]';
+    for (const scheme of ["light", "dark"]) {
+      for (const [state, asked] of [["nothing", false], ["asked", true]]) {
+        nativeTheme.themeSource = scheme;
+        const win = new BrowserWindow({ show: true, width: 1300, height: 860, webPreferences: { sandbox: false, contextIsolation: true } });
+        const wc = win.webContents;
+        installFrameNavigationGuard(wc, () => ({ boxOrigin: new URL(BASE).origin, appUrl: wc.getURL() }));
+        await win.loadFile(path.join(ROOT, "out/renderer/index.html"), { search: `demo&desktop&wmpages=${encodeURIComponent(BASE)}` });
+        await wc.executeJavaScript(`localStorage.setItem("manta_server", ${JSON.stringify(BASE)})`);
+        await new Promise((ok) => { wc.once("did-finish-load", ok); wc.reload(); });
+        const js = (code) => wc.executeJavaScript(code);
+        const until = async (code, what, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await sleep(100); } check(`(waiting) ${what}`, false, "timed out"); return false; };
+        await until(`!!document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"]')`, "the page's row is on Home (notes)");
+        // the demo's page always has two spots the agent asks about: none, for "nothing yet"
+        if (!asked) await js(`(() => { const get = window.api.artifactsGet; window.api.artifactsGet = async (a) => { const r = await get(a); return r.page ? { ...r, page: { ...r.page, feedback: [] } } : r; }; })()`);
+        await js(`document.querySelector('[data-testid="wm-artifact"][data-id="art_p3"] .wm-aact button').click()`);
+        await until(`!!document.querySelector('${D}[open] .wm-pnotes-btn')`, "the page panel opens (notes)");
+        await sleep(1500);
+        const press = async (sel) => { await js(`document.querySelector('${D} ${sel}').click()`); await sleep(700); };
+        const button = () => js(`(() => { const b = document.querySelector('${D} .wm-pnotes-btn'); return { name: b.getAttribute('aria-label'), text: b.textContent }; })()`);
+        /** `list`: the list is opened at each width (it is placed when it opens). */
+        const sizes = async (name, want, list = false) => {
+          for (const [size, w] of [["full", 1300], ["480", 480], ["360", 360]]) {
+            win.setContentSize(w, 860);
+            await sleep(900);
+            const got = await button();
+            // nothing of the bar overlaps or leaves the panel, and "Done" keeps its word
+            const fit = await js(`(() => { const d = document.querySelector('${D}'); const box = d.getBoundingClientRect(); const parts = [...d.querySelectorAll('.wm-sheet-title, .wm-pbar > :is(button, span), .wm-sheet-tools button')].map((e) => e.getBoundingClientRect()).sort((a, b) => a.left - b.left); const word = d.querySelector('.wm-pnotes-btn > span'); return { bad: parts.filter((p, i) => p.left < box.left - 1 || p.right > box.right + 1 || (i > 0 && p.left < parts[i - 1].right - 1)).length, word: Math.round(word?.getBoundingClientRect().width ?? 0) }; })()`);
+            check(`${scheme} ${size}: ${name}: the button is named "${want}" and the bar fits`, got.name === want && fit.bad === 0 && (name !== "adding" || fit.word > 10), JSON.stringify({ got, fit }));
+            if (list) await press(".wm-pnotes-btn");
+            fs.writeFileSync(path.join(OUT, `wm-pages-notes-${name}-${size}-${scheme}.png`), (await wc.capturePage()).toPNG());
+            if (list) await press(".wm-pnotes-btn");
+          }
+          win.setContentSize(1300, 860);
+          await sleep(900);
+        };
+        if (!asked) {
+          await sizes("nothing", "Add a note");
+          await press(".wm-pnotes-btn");
+          await sizes("adding", "Done adding notes");
+          await press(".wm-pnotes-btn");
+          // one note, then the list with it
+          await press(".wm-pnotes-btn");
+          await js(`window.dispatchEvent(new MessageEvent("message", { source: document.querySelector('${D} iframe').contentWindow, data: { pin: { x: 120, y: 80, rect: { x: 30, y: 60, w: 300, h: 30 }, anchor: { tag: "p", path: "html > body:nth-of-type(1) > p:nth-of-type(1)", text: "Five short steps", quote: { exact: "Five short steps", prefix: "", suffix: "" }, ox: 0.4, oy: 0.5 } } } }))`);
+          await sleep(500);
+          await js(`(() => { const t = document.querySelector('${D} dialog.wm-pnote-pop textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, 'Too wordy for a first screen.'); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+          await sleep(200);
+          await press("dialog.wm-pnote-pop .wm-btn-p");
+          await press(".wm-pnotes-btn");
+          await sizes("list", "Notes, 1 note", true);
+        } else {
+          await sizes("asked", "Notes, 2 questions from the agent", true);
+        }
+        win.destroy();
+      }
+    }
+  }
   // ---- app-shaped pages (their own scrolling pane): the last line and the foot bar end up clear of the composer whether or not the document can scroll ----
   {
     for (const [v, locked] of [["v3", true], ["v2", false]]) { fs.rmSync(store.file(IDS[v])); await store.write(IDS[v], shellHtml(locked)); }

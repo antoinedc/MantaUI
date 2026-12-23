@@ -38,8 +38,8 @@ describe("the deliver tool", () => {
     assert.match(deliver.description, /no CDN, no web fonts, no fetch/);
   });
 
-  test("its description says what Comment mode does with the marked spots, that the notes come back as ONE message, and to keep the ids stable across versions", () => {
-    assert.match(deliver.description, /in Comment mode the person sees each marked spot dashed and numbered, with your question over the box where they write/);
+  test("its description says what the page's notes do with the marked spots, that the notes come back as ONE message, and to keep the ids stable across versions", () => {
+    assert.match(deliver.description, /in the page's notes the person sees each marked spot dashed and numbered, with your question over the box where they write/);
     assert.match(deliver.description, /reach you as ONE message/);
     assert.match(deliver.description, /Keep the same ids on the same elements when you deliver a new version \(the same title\)/);
     assert.match(deliver.description, /'not placed'/);

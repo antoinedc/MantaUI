@@ -48,10 +48,43 @@ export const opener = (flush: () => Promise<void>) => async (row: ArtifactRow = 
   await flush();
 };
 
-/** The dialog, and the browser's popover as far as the panel uses it; `shown` hears each popover that opens. */
+const openPopovers = new WeakSet<Element>();
+const toggled = (el: HTMLElement, newState: "open" | "closed") => el.dispatchEvent(Object.assign(new Event("toggle"), { newState }));
+let popoverClicks = false;
+
+/**
+ * The dialog, and the browser's popover as far as the panel uses it: showing and hiding (with `toggle`), one `auto` popover at a time, and a button's `popovertarget` (unless the click was prevented).
+ * `shown` hears each popover that opens.
+ */
 export const installPageShims = (shown: (el: HTMLElement) => void = () => {}) => {
   installDialogShim();
   Object.defineProperty(HTMLElement.prototype, "popover", { configurable: true, get: () => null, set: () => {} });
-  HTMLElement.prototype.hidePopover = vi.fn();
-  HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) { shown(this); });
+  const matches = Element.prototype.matches;
+  if (!("shimmed" in matches)) {
+    Element.prototype.matches = Object.assign(
+      function (this: Element, selector: string) {
+        return selector === ":popover-open" ? openPopovers.has(this) && this.isConnected : matches.call(this, selector);
+      },
+      { shimmed: true },
+    ) as typeof matches;
+  }
+  HTMLElement.prototype.hidePopover = vi.fn(function (this: HTMLElement) {
+    if (!openPopovers.delete(this)) return;
+    toggled(this, "closed");
+  });
+  HTMLElement.prototype.showPopover = vi.fn(function (this: HTMLElement) {
+    for (const other of document.querySelectorAll<HTMLElement>('[popover="auto"]')) if (other !== this && openPopovers.has(other)) other.hidePopover();
+    openPopovers.add(this);
+    shown(this);
+    toggled(this, "open");
+  });
+  if (popoverClicks) return;
+  popoverClicks = true;
+  document.addEventListener("click", (e) => {
+    const button = (e.target as Element).closest?.("button[popovertarget]");
+    const target = button && document.getElementById(button.getAttribute("popovertarget")!);
+    if (!target || e.defaultPrevented) return;
+    if (openPopovers.has(target)) target.hidePopover();
+    else target.showPopover();
+  });
 };

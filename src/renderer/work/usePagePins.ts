@@ -1,9 +1,11 @@
-// Pinned feedback on a page, wired (HTML artifacts step 4, spec §4.D): Comment mode, the marks the frame draws, the note being written, and the list of notes. The page panel (`PagePanel.tsx`) draws it; this
+// Pinned feedback on a page, wired (HTML artifacts step 4, spec §4.D): adding a note, the person's notes being open, the marks the frame draws, the note being written, and the list of notes. The page panel (`PagePanel.tsx`) draws it; this
 // holds the state and the talk with the frame (`pagePins.ts` says what may be said, `pageNotesStore.ts` keeps the notes per page, `pageNotesView.ts` decides the numbers, states and groups).
 //
-//   - Comment mode is local to the panel. The frame is told the mode and the marks whenever either changes and whenever the page has loaded; it answers with where it found each mark (`placement`).
-//   - a pin (a real click in Comment mode) opens the note being written at the spot. A click on a marked spot that already has a draft opens that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
-//   - a jump from the Notes list turns Comment mode on (the markers are only drawn in it) and asks the frame to scroll to the mark; the frame says where it is, and the note opens there.
+//   - adding and the open list are local to the panel, and never both. The frame is told them and the marks whenever any changes and whenever the page has loaded; it answers with where it found each mark
+//     (`placement`). The markers are drawn while the list is open, while adding and while a note is open; the page's own clicks are off only while adding.
+//   - a pin (a real click while adding) opens the note being written at the spot. A click on a marked spot that already has a draft opens that draft. "Attach to a spot" turns the next pin into the new place of a note that was not placed.
+//   - a jump from the Notes list asks the frame to scroll to the mark; the frame says where it is, and the note opens there. A note opened while the list was open goes back to the list when it is closed (not when
+//     a click elsewhere dismissed it).
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { ArtifactPage } from "../../shared/workTypes";
@@ -18,7 +20,7 @@ import type { FrameMessage, PinAnchor, Placement } from "./pagePins";
 const NO_SPOTS: Spot[] = [];
 let editSeq = 0;
 const made = (e: Omit<Edit, "seq">): Edit => ({ ...e, seq: ++editSeq });
-/** How long a page that has loaded may stay silent before Comment mode says it can't take pins. */
+/** How long a page that has loaded may stay silent before the panel says it can't take pins. */
 export const SILENCE_MS = 1500;
 
 /** The note being written (or, read-only, read) in the popover at a spot. */
@@ -31,9 +33,14 @@ export type Edit = {
   /** Where the spot is, in the frame's own pixels. */
   x: number;
   y: number;
+  /** It was opened while the list was open: closing it goes back there. */
+  fromList: boolean;
 };
 
-/** Say to the main process that Comment mode is on or off (the desktop only: the web client has no main process and no link gate to tell). */
+/** Where to go after a note was closed by the person: back to the list it came from, else to the bar's button. */
+export type Back = { to: "list" | "button" };
+
+/** Say to the main process that a note is being added or not (its name for it is Comment mode) (the desktop only: the web client has no main process and no link gate to tell). */
 function tellMainCommentMode(on: boolean): void {
   const preload = getMantaPreload();
   if (!preload || typeof preload.setPageCommentMode !== "function") return;
@@ -49,7 +56,9 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const sentLine = useSyncExternalStore(subscribeNotes, () => getSentLine(lineage));
   const retired = useSyncExternalStore(subscribeNotes, () => getRetiredNumbers(lineage));
 
-  const [mode, setMode] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+  const [back, setBack] = useState<Back | null>(null);
   const [placement, setPlacement] = useState<Record<string, Placement>>({});
   const [answered, setAnswered] = useState(false);
   const [silent, setSilent] = useState(false);
@@ -65,21 +74,21 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     setAnswered(false);
     setSilent(false);
   }, [src, shown]);
-  // a page that has loaded and never answers can't take pins: Comment mode says so
+  // a page that has loaded and never answers can't take pins: the panel says so
   useEffect(() => {
     if (!loaded || answered) return;
     const t = setTimeout(() => setSilent(true), SILENCE_MS);
     return () => clearTimeout(t);
   }, [loaded, answered, src]);
 
-  // Comment mode is told to the main process FIRST (before the frame hears of it): while it is on, the main process's link gate refuses every link a page asks to open, whatever the page's script does. It goes off
+  // Adding is told to the main process FIRST (before the frame hears of it): while it is on, the main process's link gate refuses every link a page asks to open, whatever the page's script does. It goes off
   // with the mode, and when the panel closes. A main process that doesn't take it is said (a toast), never ignored.
   const toldOn = useRef(false);
   useEffect(() => {
-    if (mode === toldOn.current) return;
-    toldOn.current = mode;
-    tellMainCommentMode(mode);
-  }, [mode]);
+    if (adding === toldOn.current) return;
+    toldOn.current = adding;
+    tellMainCommentMode(adding);
+  }, [adding]);
   useEffect(
     () => () => {
       if (toldOn.current) tellMainCommentMode(false);
@@ -92,18 +101,20 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
   const marksJson = JSON.stringify(marks);
   const marksRef = useRef(marks);
   marksRef.current = marks;
-  // the frame is told the mode and the marks whenever either changes, and once the page has loaded
+  const show = adding || listOpen || edit !== null;
+  // the frame is told the mode, whether to draw and the marks whenever any changes, and once the page has loaded
   useEffect(() => {
     if (!loaded) return;
-    frameRef.current?.post({ mantaPins: { mode, marks: marksRef.current, ...(reveal ? { reveal } : {}) } });
+    frameRef.current?.post({ mantaPins: { mode: adding, show, marks: marksRef.current, ...(reveal ? { reveal } : {}) } });
     if (reveal) setReveal(null);
-  }, [frameRef, loaded, mode, marksJson, reveal]);
+  }, [frameRef, loaded, adding, show, marksJson, reveal]);
 
-  const live = useRef({ notes, spots, shown, attaching, mode, lineage, retired });
-  live.current = { notes, spots, shown, attaching, mode, lineage, retired };
+  const live = useRef({ notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired });
+  live.current = { notes, spots, shown, attaching, adding, listOpen, edit, lineage, retired };
 
-  const open = useCallback((e: Omit<Edit, "seq">) => {
-    setEdit(made(e));
+  const open = useCallback((e: Omit<Edit, "seq" | "fromList">) => {
+    const now = live.current;
+    setEdit(made({ ...e, fromList: now.listOpen || now.edit?.fromList === true }));
   }, []);
 
   const onFrame = useCallback(
@@ -121,9 +132,14 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
         if (note) open({ note, anchor: note.anchor, x: m.x, y: m.y });
         return;
       }
-      // a pin: only in Comment mode (the frame sends none otherwise; one that comes anyway is not acted on)
-      if (!now.mode) return;
+      if (m.kind !== "pin") return;
       const pin = m.pin;
+      // a pin: a click while adding, or a spot still waiting for its note asked for while the notes are open (its hollow marker, or its row). Any other is not acted on.
+      if (!now.adding) {
+        const waiting = pin.anchor.id !== undefined && now.spots.some((s) => s.id === pin.anchor.id) && !now.notes.some((n) => n.anchor.id === pin.anchor.id);
+        if (waiting && (now.listOpen || now.edit)) open({ note: null, anchor: pin.anchor, x: pin.x, y: pin.y });
+        return;
+      }
       if (now.attaching !== null) {
         patchNote(now.lineage, now.attaching, { anchor: pin.anchor, version: now.shown });
         setAttaching(null);
@@ -139,28 +155,36 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
     [open],
   );
 
-  const toggle = useCallback(() => {
-    setMode((on) => !on);
+  const startAdding = useCallback(() => {
+    setAdding(true);
     setAttaching(null);
     setEdit(null);
   }, []);
-
-  /** A note's place in the list was pressed: show the spot (Comment mode on, the frame scrolls to it and the note opens there). */
-  const jump = useCallback((key: string) => {
-    setMode(true);
-    setReveal({ key, seq: ++revealSeq.current });
+  const stopAdding = useCallback(() => {
+    setAdding(false);
+    setAttaching(null);
   }, []);
+
+  /** A note's place in the list was pressed: show the spot (the frame scrolls to it and the note opens there). */
+  const jump = useCallback((key: string) => setReveal({ key, seq: ++revealSeq.current }), []);
   const jumpToNote = useCallback((n: number) => jump(noteKey(n)), [jump]);
   const jumpToAsk = useCallback((id: string) => jump(askKey(id)), [jump]);
   const attach = useCallback((n: number) => {
-    setMode(true);
+    setAdding(true);
     setEdit(null);
     setAttaching(n);
   }, []);
 
+  /** A click elsewhere dismissed the note: nothing follows. */
+  const dismissEdit = useCallback(() => setEdit(null), []);
+  /** The person closed the note (Esc, ×, Add note, Remove): back to where it came from. */
   const closeEdit = useCallback(() => {
+    const was = live.current.edit;
+    if (!was) return;
     setEdit(null);
+    setBack({ to: was.fromList ? "list" : "button" });
   }, []);
+  const wentBack = useCallback(() => setBack(null), []);
   /**
    * Add the note (or change the draft): it is kept until Send. A number is reused only to change a draft that is STILL a draft: a new note (a pin on a spot that already has a sent or a resolved note, or a draft that
    * was sent while its popover was open) gets a fresh number, and what was sent is kept as it was.
@@ -172,20 +196,20 @@ export function usePagePins({ page, frameRef, loaded }: { page: ArtifactPage | u
       const draft = current && !current.sent ? current : undefined;
       const n = draft?.n ?? nextNumber(live.current.spots, live.current.notes, edit.anchor.id, live.current.retired);
       putNote(live.current.lineage, { n, version: draft?.version ?? live.current.shown, anchor: edit.anchor, text, voices, sent: null });
-      setEdit(null);
+      closeEdit();
     },
-    [edit],
+    [edit, closeEdit],
   );
 
   /** Take a note off the page and the list: its marker, its row and the counts follow from the store. */
   const remove = useCallback((n: number) => {
     removeNote(live.current.lineage, n);
-    setEdit((e) => (e?.note?.n === n ? null : e));
+    if (live.current.edit?.note?.n === n) closeEdit();
     setAttaching((a) => (a === n ? null : a));
-  }, []);
+  }, [closeEdit]);
 
   const groups: Groups = useMemo(() => noteGroups({ notes, spots, shown, latest, placement, retired }), [notes, spots, shown, latest, placement, retired]);
   const drafts = useMemo(() => notes.filter((n) => !n.sent), [notes]);
 
-  return { lineage, shown, latest, spots, notes, retired, remove, mode, toggle, groups, drafts, sentLine, edit, closeEdit, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered };
+  return { lineage, shown, latest, spots, notes, retired, remove, adding, startAdding, stopAdding, listOpen, setListOpen, groups, drafts, sentLine, edit, dismissEdit, closeEdit, back, wentBack, saveEdit, onFrame, jumpToNote, jumpToAsk, attach, attaching, silent: silent && !answered };
 }
