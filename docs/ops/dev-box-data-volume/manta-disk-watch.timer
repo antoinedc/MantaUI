@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Manta disk watch every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
