@@ -516,6 +516,15 @@ async function fileStoreDeps() {
 const groqDown = async () => {
   throw new Error("groq down");
 };
+/** `id` is stored without a transcript, and its Retry is transcribing until `release`. */
+async function retryInFlight(id, deps) {
+  await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: id }, { ...deps, transcribe: groqDown });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const retry = retryTranscript(id, { ...deps, readAudio: async () => Buffer.from("x"), transcribe: () => gate, apiKey: "k", model: "m" });
+  await new Promise((r) => setTimeout(r, 5));
+  return { retry, release };
+}
 
 test("two different recordings whose transcriptions fail together are both kept", async () => {
   const deps = { ...(await fileStoreDeps()), transcribe: groqDown };
@@ -528,11 +537,7 @@ test("two different recordings whose transcriptions fail together are both kept"
 test("a recording stored while another one's Retry is transcribing is kept", async () => {
   const deps = await fileStoreDeps();
   const [a, c] = ["a".repeat(32), "c".repeat(32)];
-  await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: a }, { ...deps, transcribe: groqDown });
-  let release;
-  const gate = new Promise((r) => (release = r));
-  const retry = retryTranscript(a, { ...deps, readAudio: async () => Buffer.from("x"), transcribe: () => gate, apiKey: "k", model: "m" });
-  await new Promise((r) => setTimeout(r, 5));
+  const { retry, release } = await retryInFlight(a, deps);
   await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: c }, { ...deps, transcribe: groqDown });
   release({ text: "hello" });
   await retry;
@@ -542,11 +547,7 @@ test("a recording stored while another one's Retry is transcribing is kept", asy
 test("a record deleted while its retry was transcribing is not brought back", async () => {
   const deps = await fileStoreDeps();
   const a = "a".repeat(32);
-  await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: a }, { ...deps, transcribe: groqDown });
-  let release;
-  const gate = new Promise((r) => (release = r));
-  const retry = retryTranscript(a, { ...deps, readAudio: async () => Buffer.from("x"), transcribe: () => gate, apiKey: "k", model: "m" });
-  await new Promise((r) => setTimeout(r, 5));
+  const { retry, release } = await retryInFlight(a, deps);
   await deps.save([]);
   release({ text: "hello" });
   assert.equal((await retry).status, 404);
