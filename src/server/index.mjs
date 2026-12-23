@@ -1552,7 +1552,10 @@ const projectActions = createProjectActions({
     }
   },
 });
+const { promise: handedActionsLater, resolve: handedActionsBuilt } = Promise.withResolvers(); // built further down, after this engine
 const delegateEngine = createDelegateEngine({
+  // a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
+  autoResume: async (job, { cut }) => (await handedActionsLater).resumeAfterRestart(job.id, cut),
   requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
@@ -3701,6 +3704,7 @@ const handedActions = createBoxHandedActions({
   delivery: requestDeliveryRegistration,
   touch: (projects) => workVersions.touch(projects),
 });
+handedActionsBuilt(handedActions);
 // the verdicts Resume is offered on are made here, off every screen read (the feed never reads the job store, opencode or the disk: spec work-modes-backend A9.3)
 startPoller(() => handedActions.refresh(), { intervalMs: 30_000, label: "handed-actions" });
 const workFeed = createBoxWorkFeed({

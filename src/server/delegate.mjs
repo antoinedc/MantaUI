@@ -103,7 +103,7 @@ import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
-import { END_LINE_PREFIX, commandsLines, endLineOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
+import { END_LINE_PREFIX, commandsLines, endLineOf, cutShellCallsOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
@@ -2561,6 +2561,7 @@ export async function sweepDelegateJobs(deps = {}, { settle = true } = {}) {
     // (`settle:false`: the running sweeper settles on its own faster timer — see startSweeper.)
     if (settle) await reconcileV2Jobs(deps);
     await retryPendingDeliveries(deps);
+    await reconcileCutRounds(deps);
     await reconcileTaskQuestions(deps);
     await sweepRunItems(deps);
 
@@ -2983,7 +2984,8 @@ async function cancelQueuedJob(id, deps) {
     await save(jobs.filter((j) => j.id !== id).map((j) => {
       if (j.id !== job.continues || j.supersededBy !== id) return j;
       const { supersededBy: _gone, ...rest } = j;
-      return rest;
+      // a cancelled automatic resume stays cancelled: the round before it isn't asked again
+      return rest.completionDelivery === "deferred" ? { ...rest, completionDelivery: "not-needed" } : rest;
     }));
     return job;
   });
@@ -3108,6 +3110,9 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
         // A first launch whose opening prompt was never sent has no work to interrupt: the stop stands too (`submitCommand` then sends nothing).
         if (e?.status !== 404 && !(isFirstLaunch(job) && job.submittedAt == null)) {
           console.warn(`[delegate] abortSession failed for ${id}; the job stays ${job.status}:`, e?.message ?? e);
+          // the user wanted it stopped: if opencode's own stop cuts it off, the box doesn't resume it
+          jobs[idx] = { ...job, stopTried: true };
+          await save(jobs);
           return { ok: false, interruptFailed: true, status: job.status, error: `couldn't interrupt the task's session (${e?.message ?? e}); it is still running. Try again` };
         }
       }
@@ -4183,7 +4188,7 @@ async function readCommandsAtEnd(job, deps) {
  * (a launch / recovery that finishes its own record): the cleanup then runs its lock-held
  * variant instead of waiting on a lock it would never get.
  */
-export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null, detachTail = false } = {}) {
+export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, lostRun = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null, detachTail = false } = {}) {
   // The reads that come before the terminal write (the child's last text, its actions, the branch head, the file count) are time-limited
   // too: a hung read must not keep the finished job's slot. (The cleanup after the write keeps the unlimited git runner.)
   const cleanupDeps = deps;
@@ -4290,7 +4295,9 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       return null;
     }
     let outcome = { status, error };
-    if (interrupted) outcome = live.stopRequested ? { status: "stopped", error: "stopped by user" } : { status: "failed", error: error || "interrupted" };
+    // (a Stop pressed while opencode was down stands: the run it cut off ends as stopped)
+    const stopRequested = live.stopRequested || (lostRun && !!live.stopTried);
+    if (interrupted) outcome = stopRequested ? { status: "stopped", error: "stopped by user" } : { status: "failed", error: error || "interrupted" };
 
     const manta = completionOwnerOf(live) === "manta";
     // a task whose question was captured (the decision) ends "needs a decision" whatever it reported afterwards
@@ -4299,9 +4306,13 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       terminal: { status: outcome.status, endedBlocked },
       filesChanged: outcome.status === "done" ? filesChanged : undefined,
     });
+    // Cut off because opencode stopped: the box resumes it once itself, so its result waits for that (`settleCutRound`)
+    const resume = lostRun && outcome.status === "failed" && !resourcesHeld && typeof deps.autoResume === "function" && resumesItself(live);
     const next = {
       ...live,
       ...fold,
+      // this round's one automatic resume is spent (written before the resume is asked for; only the box's own resume inherits it)
+      ...(resume ? { autoResumedFrom: live.id } : {}),
       status: outcome.status,
       error: outcome.status === "done" ? null : (outcome.error ?? null),
       result: outcome.status === "done" ? result : null,
@@ -4312,6 +4323,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       finishedAt: endedAt,
       endHead: endHead ?? undefined,
       pauseRequested: false,
+      stopRequested,
       endedBlocked,
       endReason: outcome.status === "failed" ? endReason : null,
       ...(actions ? { toldActions: actions.toldActions, blockedActions: actions.blockedActions, exceededActions: actions.exceededActions, selfReport: actions.selfReport } : {}),
@@ -4320,7 +4332,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       // chat gets), and neither is `pending` (so the continuation isn't refused). Only a round that finished well and whose lock this caller
       // doesn't hold can be deferred (the continuation takes the session's lock itself).
       completionDelivery:
-        manta && outcome.status === "done" && !resourcesHeld && live.deliverResult !== false && live.continueAfter === true
+        resume || (manta && outcome.status === "done" && !resourcesHeld && live.deliverResult !== false && live.continueAfter === true)
           ? "deferred"
           : resultDeliveryFor(live, manta),
       ...(outcome.status === "done" && waiting.length > 0 ? { waiting } : {}),
@@ -4376,7 +4388,10 @@ async function finishV2Tail(updated, deps, { segment, resourcesHeld, clearProgre
   }
   pauseInterrupts.delete(updated.id);
   let post = updated.completionDelivery === "pending";
-  if (updated.completionDelivery === "deferred") {
+  if (updated.completionDelivery === "deferred" && isCutRound(updated)) {
+    if (await settleCutRound(updated, deps)) return { ok: true, status: endedAs };
+    post = true; // refused: the round reports and cleans up as any other
+  } else if (updated.completionDelivery === "deferred") {
     // the answers go out in ONE continuation: the successor owns the window and worktree, and its result is the one that is posted
     if (await settleDeferred(updated, deps)) return { ok: true, status: endedAs, continued: true };
     post = true; // refused: the round reports and cleans up as any other
@@ -4457,6 +4472,90 @@ async function settleDeferred(job, deps) {
   return continued;
 }
 
+// ---- a task cut off because opencode stopped is resumed once (failed-tasks design, brief 3) ----
+
+// Only a task a conversation handed over: the tracker restarts its own, a routine runs again, and the Architect, a background command and an
+// opencode subagent are not resumed. Never one the user stopped, paused or tried to stop; once per round someone asked for, never a second time.
+const resumesItself = (job) =>
+  completionOwnerOf(job) === "manta" && job.origin === "delegate" && !job.autoResumedFrom && !trackerRefOf(job) && !job.routine && job.deliverResult !== false && !job.architect &&
+  !job.stopRequested && !job.stopTried && !job.pauseRequested;
+
+const isCutRound = (job) => job.status === "failed" && job.autoResumedFrom === job.id;
+
+const MAX_LISTED_CUT_COMMANDS = 20;
+
+/** The commands of the job's session that opencode's stop killed, redacted; null when the history couldn't be read (the resume says so). */
+async function readCutCommands(job, deps) {
+  deps = limitReads(deps);
+  try {
+    const sid = job.childSessionID;
+    const [assistant, synthetic, inbox] = await Promise.all([
+      deps.listRawTimeline(sid, { type: "assistant" }),
+      deps.listRawTimeline(sid, { type: "synthetic" }),
+      deps.listInbox(sid),
+    ]);
+    const cut = cutShellCallsOf(assistant, [...(synthetic ?? []), ...(inbox ?? [])]);
+    const shells = cut.slice(-MAX_LISTED_CUT_COMMANDS).map((c) => ({ ...c, status: "running", sessionID: sid }));
+    // redacted and cut to a line exactly as the commands still running at a job's end are
+    const listed = await readCommandsAtEnd(job, { ...deps, listRunningShells: async () => shells });
+    const lines = (listed?.running ?? []).map((c) => c.command);
+    return cut.length > shells.length ? [`(${cut.length - shells.length} earlier ones not listed)`, ...lines] : lines;
+  } catch (e) {
+    console.warn(`[delegate] couldn't read which commands of ${job.id} were killed:`, e?.message ?? e);
+    return null;
+  }
+}
+
+/**
+ * Resume a cut-off round (`deps.autoResume`: the box's Resume). `true`: the round neither posts its result nor cleans up: it is resumed (or
+ * queued), or this couldn't be decided and the sweep tries again. `false`: refused (`rpcStatus` under 500) — it goes back to `pending`, and the
+ * chat and the Resume button take over. A second caller of the same round leaves it alone.
+ */
+async function settleCutRound(job, deps) {
+  if (settlingDeferred.has(job.id)) return true;
+  settlingDeferred.add(job.id);
+  const deferred = { onlyIf: (j) => j.completionDelivery === "deferred" };
+  const read = async () => ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === job.id);
+  try {
+    let live = await read();
+    if (live?.completionDelivery !== "deferred") return true;
+    if (!live.supersededBy) {
+      try {
+        await retainRequestEvidence(live, deps);
+        await deps.autoResume(live, { cut: await readCutCommands(live, deps) });
+      } catch (e) {
+        live = await read();
+        // continued meanwhile (the chat, or a click): there is nothing left to do for this round
+        if (!live?.supersededBy) {
+          // a refusal is final; anything else (opencode or the store unreadable) is asked again, for as long as a lost launch would be
+          const refused = e?.rpcStatus < 500 || clockOf(deps) - job.finishedAt >= (deps.uncertainResendUntilMs ?? UNCERTAIN_RESEND_UNTIL_MS);
+          console.warn(`[delegate] ${job.id} was not resumed${refused ? "" : " yet; the sweep tries again"}:`, e?.message ?? e);
+          if (!refused) return true;
+          await patchJob(job.id, { completionDelivery: "pending" }, deps, deferred);
+          return false;
+        }
+      }
+    }
+    await patchJob(job.id, { completionDelivery: "not-needed" }, deps, deferred);
+    return true;
+  } finally {
+    settlingDeferred.delete(job.id);
+  }
+}
+
+/** Boot and every sweep: a cut-off round a restart of the box left between its end and its resume. Never throws. */
+async function reconcileCutRounds(deps) {
+  try {
+    for (const j of ((await peekJobs(deps)) ?? []).filter((x) => x.completionDelivery === "deferred" && isCutRound(x))) {
+      if (settlingDeferred.has(j.id) || (await settleCutRound(j, deps))) continue;
+      await deliverJobResult(j.id, deps);
+      await finishV2Cleanup(j, deps);
+    }
+  } catch (e) {
+    console.warn("[delegate] resuming the cut-off tasks failed:", e?.message ?? e);
+  }
+}
+
 /**
  * Boot and every sweep: what a crash left half done. (1) a round whose gate could not read the inbox is retried; (2) a terminal round left `deferred`
  * runs steps c and d for itself (a continuation that already exists settles it at once); (3) the question store's own sweep. Never throws.
@@ -4475,7 +4574,7 @@ export async function reconcileTaskQuestions(deps = {}) {
         }
       });
     }
-    for (const j of ((await peekJobs(deps)) ?? []).filter((x) => isTerminal(x) && x.completionDelivery === "deferred" && !settlingDeferred.has(x.id))) {
+    for (const j of ((await peekJobs(deps)) ?? []).filter((x) => isTerminal(x) && x.completionDelivery === "deferred" && !isCutRound(x) && !settlingDeferred.has(x.id))) {
       if (j.supersededBy) {
         await patchJob(j.id, { completionDelivery: "not-needed" }, deps, { onlyIf: (x) => x.completionDelivery === "deferred" });
         continue;
@@ -4823,6 +4922,7 @@ const lostRuns = new Map(); // job id -> { firstSeenAt, checks, sessionUpdatedAt
 /** Test seam: forget every absence record. */
 export function _resetLostRuns() {
   lostRuns.clear();
+  settlingDeferred.clear();
 }
 
 async function anyDescendantActive(childId, active, deps) {
@@ -4859,7 +4959,7 @@ async function judgeLostRun(job, session, active, deps, { confirmed }) {
   lostRuns.set(job.id, rec);
   if (rec.checks < 2 || now - rec.firstSeenAt < LOST_RUN_GRACE_MS) return { settled: false, reason: "lost-pending" };
 
-  const res = await finishV2Job(job, "failed", LOST_RUN_MESSAGE, deps, { interrupted: true });
+  const res = await finishV2Job(job, "failed", LOST_RUN_MESSAGE, deps, { interrupted: true, lostRun: true });
   lostRuns.delete(job.id);
   if (res?.alreadyTerminal) return { settled: false, reason: "terminal" };
   return { settled: true, status: res?.status ?? "failed", lost: true };
@@ -6094,12 +6194,15 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
       const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
-        requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc, ...inherited } = old;
+        requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
+        // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
+        autoResumedFrom, stopTried, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
       const roundModel = namedModel ?? toDeliverModel(old.launch?.model) ?? parseModelString(old.requestedModel ?? old.model);
       const job = {
         ...inherited,
+        ...(input?.boxResume === true ? { autoResumedFrom, stopTried } : {}),
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
         id: jobId ?? genId(),
@@ -8566,6 +8669,7 @@ export function createDelegateEngine(baseDeps) {
     reconcileV2: async () => {
       await reconcileV2Jobs(deps);
       await retryPendingDeliveries(deps);
+      await reconcileCutRounds(deps);
       await reconcileTaskQuestions(deps);
       // queued work that survived the restart starts now, into the slots the re-check left free
       await startQueued(deps);
