@@ -82,13 +82,7 @@ function world({ running = 0, tracker = 0, requestDelivery = null, extra = {} } 
     ...jobStoreFakes({ jobs, state }),
     publish: (e) => published.push(e),
     listProjects: listProjectsFake({ windows, cwd: REPO }),
-    newWindow: async (i) => {
-      calls.window.push(i);
-      const idx = state.nextWindow++;
-      windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
-      return { sessionId: i.existingSessionId, windowIndex: idx };
-    },
-    ...windowFakes({ calls, windows }),
+    ...windowFakes({ calls, windows, state }),
     gitAddWorktree: async ({ name }) => (calls.addWorktree.push(name), { path: `/wt/${name}`, branch: `job/${name}` }),
     gitRemoveWorktree: async () => ({ removed: true }),
     gitRun: async (args) => {

@@ -62,13 +62,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
     sleep: async () => {},
     ...jobStoreFakes({ jobs, state }),
     listProjects: listProjectsFake({ windows, cwd: REPO }),
-    newWindow: async (i) => {
-      calls.window.push(i);
-      const idx = state.nextWindow++;
-      windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
-      return { sessionId: i.existingSessionId, windowIndex: idx };
-    },
-    ...windowFakes({ calls, windows }),
+    ...windowFakes({ calls, windows, state }),
     gitAddWorktree: async ({ name }) => {
       calls.addWorktree.push(name);
       return { path: `/wt/${name}`, branch: `job/${name}`, base: { ref: "origin/main", sha: BASE, source: "remote" } };
@@ -908,12 +902,9 @@ test("a machine that refuses with the box full: back in the queue, one record, n
   remote.refuse = "the machine could not be made";
   const w = fullBox(remote);
   const res = await ask(w);
-  assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(res.queued, true);
-  assert.equal(res.position, 1);
+  assert.deepEqual([res.ok, res.queued, res.position], [true, true, 1], JSON.stringify(res));
   const waiting = w.job(res.job.id);
-  assert.equal(waiting.status, "queued");
-  assert.equal(waiting.noSlot, undefined);
+  assert.deepEqual([waiting.status, waiting.noSlot], ["queued", undefined]);
   assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
   assert.equal(onBox(w), MAX_RUNNING_JOBS);
   await w.engine.startQueued();
