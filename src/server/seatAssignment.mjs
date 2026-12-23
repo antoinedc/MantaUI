@@ -24,7 +24,9 @@
 //      be allowed work the other refuses): `inherit`, called by the handoff engine
 //      before the successor exists, notes the seat; the successor's first auto-mode
 //      placement takes it when free, else a free seat of that org, else any
-//      (`heirSeats`). After that it is a conversation like any other.
+//      (`rememberedSeats`). After that it is a conversation like any other.
+//   BACK AFTER IDLING. A conversation whose pin idled out keeps its last ORGANISATION,
+//      not its seat: the normal placement over that org's free seats, else over any.
 //   2. A conversation STAYS on its seat; its sub-agents use the same seat (they
 //      share its cached prefix). Only a seat that no longer exists or can no
 //      longer serve (signed out / no readable credentials) releases it …
@@ -109,7 +111,7 @@
 // file would let either writer clobber the other. No credential is stored here,
 // only session id → seat id (and the seat's org key). `home` holds, per provider,
 // the seat of a conversation that has no pin: what a successor inherited (`heir`)
-// and the last seat of an idled-out pin, for a later handoff to inherit.
+// and the last seat of an idled-out pin, for its return or a later handoff.
 
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { statePath } from "../shared/paths.mjs";
@@ -274,7 +276,7 @@ export function pruneAssignments(store, nowMs, ttlMs = PIN_IDLE_TTL_MS, { maxPin
     const kept = keepNewest(alive, maxPins, (a) => a.lastUsedAt);
     if (kept.length !== all.length) changed = true;
     next.providers[provider] = Object.fromEntries(kept);
-    // A dropped pin's seat is remembered: a handoff hours later still inherits it.
+    // A dropped pin's seat is remembered: hours later its org still applies.
     const home = { ...store.home[provider] };
     for (const [conv, a] of all) if (!(conv in next.providers[provider])) home[conv] = homeRecord(a, a.lastUsedAt);
     const entries = Object.entries(home);
@@ -351,15 +353,17 @@ function resetSoonFirst(snaps, { nowMs, activeSeatId = null, model = null }) {
 }
 
 /**
- * The seats a handoff successor's first auto-mode placement chooses from:
- * the predecessor's seat when it can serve (usable, not full); else the seats of
- * its organisation that can; else all of them, so the conversation never stalls. Pure.
+ * The seats an auto-mode placement chooses from for a conversation with no pin
+ * but a remembered seat: the organisation's seats that can serve (usable, not
+ * full); else all of them, so the conversation never stalls. A handoff successor
+ * (`heir`) takes the remembered seat itself when it can. A seat number now held by
+ * another organisation is not the remembered seat. Pure.
  */
-function heirSeats(heir, { seats, seatSnapshots, model }) {
+function rememberedSeats(memory, { seats, seatSnapshots, model }) {
   const canServe = (s) => s.usable && !isSeatFull(seatSnapshots.find((x) => x?.seatId === s.seatId), { model });
-  const own = seats.find((s) => s.seatId === heir.seatId);
-  if (own && canServe(own)) return [own];
-  const org = own ? seatOrgKey(own) : heir.org;
+  const own = seats.find((s) => s.seatId === memory.seatId && (!memory.org || seatOrgKey(s) === memory.org));
+  if (memory.heir && own && canServe(own)) return [own];
+  const org = memory.org ?? (own && seatOrgKey(own));
   const sameOrg = seats.filter((s) => canServe(s) && seatOrgKey(s) === org);
   return sameOrg.length > 0 ? sameOrg : seats;
 }
@@ -1176,13 +1180,14 @@ export function createSeatAssigner({
     const isRootRequest = root === sessionID;
     const storedModel = (isRootRequest ? requestModel : null) ?? existing?.model ?? null;
     const seatSnapshots = snapshotsFor(provider, { exceptSeatId: existing?.seatId ?? null });
-    // A handoff successor's first placement (manual mode: the active seat, as ever).
-    const heir = !existing && states.mode === "auto" && s.home[provider][root]?.heir ? s.home[provider][root] : null;
+    // No pin, but a seat is remembered (a successor, or back after idling — the
+    // stale pin when the prune has not run yet). Manual mode: the active seat, as ever.
+    const memory = !existing && states.mode === "auto" ? (s.home[provider][root] ?? s.providers[provider][root]) : null;
     const decision = decideSeat({
       existing,
       mode: states.mode,
       activeSeatId: states.activeSeatId,
-      seats: heir ? heirSeats(heir, { seats: states.seats, seatSnapshots, model }) : states.seats,
+      seats: memory ? rememberedSeats(memory, { seats: states.seats, seatSnapshots, model }) : states.seats,
       seatSnapshots,
       nowMs: t,
       model,
@@ -1281,6 +1286,11 @@ export function createSeatAssigner({
       if (existing.lastUsedAt !== t) {
         existing.lastUsedAt = t;
         touched = true;
+      }
+      // The org it is served by now (a pin from before orgs were stored, a re-signed seat).
+      if (existing.org !== orgOf(existing.seatId)) {
+        existing.org = orgOf(existing.seatId);
+        changed = true;
       }
       if (isRootRequest && requestModel && existing.model !== requestModel) {
         existing.model = requestModel;
