@@ -20,6 +20,11 @@
 //      → the least-loaded seat under 70 whose org has ANOTHER seat under 70 (a
 //      free same-org escape route for its later move), else the least-loaded seat
 //      under 70, else the least-loaded seat (ties to the active seat).
+//   HANDOFF. A successor session starts on its predecessor's ORGANISATION (one may
+//      be allowed work the other refuses): `inherit`, called by the handoff engine
+//      before the successor exists, notes the seat; the successor's first auto-mode
+//      placement takes it when free, else a free seat of that org, else any
+//      (`heirSeats`). After that it is a conversation like any other.
 //   2. A conversation STAYS on its seat; its sub-agents use the same seat (they
 //      share its cached prefix). Only a seat that no longer exists or can no
 //      longer serve (signed out / no readable credentials) releases it …
@@ -102,7 +107,9 @@
 // STATE (~/.manta/seat-assignments.json, 0600, atomic) — sibling to accounts.json
 // on purpose: the accounts store rewrites its whole file from memory, so a shared
 // file would let either writer clobber the other. No credential is stored here,
-// only session id → seat id.
+// only session id → seat id (and the seat's org key). `home` holds, per provider,
+// the seat of a conversation that has no pin: what a successor inherited (`heir`)
+// and the last seat of an idled-out pin, for a later handoff to inherit.
 
 import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { statePath } from "../shared/paths.mjs";
@@ -174,10 +181,13 @@ const MAX_ID_LEN = 200;
 // ---------------------------------------------------------------------------
 
 export function emptyAssignments() {
-  return { version: STORE_VERSION, providers: { claude: {}, codex: {} }, children: {} };
+  return { version: STORE_VERSION, providers: { claude: {}, codex: {} }, children: {}, home: { claude: {}, codex: {} } };
 }
 
 const isId = (v) => typeof v === "string" && v.length > 0 && v.length <= MAX_ID_LEN;
+
+/** A `home` entry made from a pin or another entry. */
+const homeRecord = ({ seatId, org }, at, heir = false) => ({ seatId, ...(isId(org) ? { org } : {}), at, ...(heir ? { heir: true } : {}) });
 
 /** Defensive: whatever is on disk becomes a well-formed store (never throws). */
 export function normalizeAssignments(raw) {
@@ -203,12 +213,18 @@ export function normalizeAssignments(raw) {
       }
       if (Number.isFinite(a.crossOrgMovedAt)) kept.crossOrgMovedAt = a.crossOrgMovedAt;
       if (isId(a.model)) kept.model = a.model;
+      if (isId(a.org)) kept.org = a.org;
       if (a.left && typeof a.left === "object") {
         const left = {};
         for (const [seatId, at] of Object.entries(a.left)) if (isId(seatId) && Number.isFinite(at)) left[seatId] = at;
         if (Object.keys(left).length > 0) kept.left = left;
       }
       out.providers[provider][conv] = kept;
+    }
+  }
+  for (const provider of ACCOUNT_PROVIDERS) {
+    for (const [conv, h] of Object.entries(raw?.home?.[provider] ?? {})) {
+      if (isId(conv) && isId(h?.seatId)) out.home[provider][conv] = homeRecord(h, Number.isFinite(h.at) ? h.at : 0, h.heir === true);
     }
   }
   for (const [child, c] of Object.entries(raw?.children ?? {})) {
@@ -258,6 +274,13 @@ export function pruneAssignments(store, nowMs, ttlMs = PIN_IDLE_TTL_MS, { maxPin
     const kept = keepNewest(alive, maxPins, (a) => a.lastUsedAt);
     if (kept.length !== all.length) changed = true;
     next.providers[provider] = Object.fromEntries(kept);
+    // A dropped pin's seat is remembered: a handoff hours later still inherits it.
+    const home = { ...store.home[provider] };
+    for (const [conv, a] of all) if (!(conv in next.providers[provider])) home[conv] = homeRecord(a, a.lastUsedAt);
+    const entries = Object.entries(home);
+    const keptHome = keepNewest(entries, maxPins, (h) => h.at);
+    if (keptHome.length !== entries.length) changed = true;
+    next.home[provider] = Object.fromEntries(keptHome);
   }
   const children = Object.entries(store.children);
   const aliveChildren = children.filter(([, c]) => c.at >= cutoff);
@@ -325,6 +348,20 @@ function resetSoonFirst(snaps, { nowMs, activeSeatId = null, model = null }) {
     return !isSeatFull(snap, { model }) && load !== null && load < MOVE_AT_PCT;
   });
   return soonestResettingSeat(withRoom, { nowMs, withinMs: RESET_SOON_MS, activeSeatId, model });
+}
+
+/**
+ * The seats a handoff successor's first auto-mode placement chooses from:
+ * the predecessor's seat when it can serve (usable, not full); else the seats of
+ * its organisation that can; else all of them, so the conversation never stalls. Pure.
+ */
+function heirSeats(heir, { seats, seatSnapshots, model }) {
+  const canServe = (s) => s.usable && !isSeatFull(seatSnapshots.find((x) => x?.seatId === s.seatId), { model });
+  const own = seats.find((s) => s.seatId === heir.seatId);
+  if (own && canServe(own)) return [own];
+  const org = own ? seatOrgKey(own) : heir.org;
+  const sameOrg = seats.filter((s) => canServe(s) && seatOrgKey(s) === org);
+  return sameOrg.length > 0 ? sameOrg : seats;
 }
 
 /**
@@ -1138,12 +1175,15 @@ export function createSeatAssigner({
     // one — alternating writes, and a re-decision for the wrong model.
     const isRootRequest = root === sessionID;
     const storedModel = (isRootRequest ? requestModel : null) ?? existing?.model ?? null;
+    const seatSnapshots = snapshotsFor(provider, { exceptSeatId: existing?.seatId ?? null });
+    // A handoff successor's first placement (manual mode: the active seat, as ever).
+    const heir = !existing && states.mode === "auto" && s.home[provider][root]?.heir ? s.home[provider][root] : null;
     const decision = decideSeat({
       existing,
       mode: states.mode,
       activeSeatId: states.activeSeatId,
-      seats: states.seats,
-      seatSnapshots: snapshotsFor(provider, { exceptSeatId: existing?.seatId ?? null }),
+      seats: heir ? heirSeats(heir, { seats: states.seats, seatSnapshots, model }) : states.seats,
+      seatSnapshots,
       nowMs: t,
       model,
       kFor: kFor(provider),
@@ -1173,8 +1213,10 @@ export function createSeatAssigner({
 
     let assignmentsChanged = false;
     let movedEvent = null;
+    const orgOf = (id) => seatOrgKey(states.seats.find((x) => x.seatId === id));
     if (decision.reason === "assigned") {
-      s.providers[provider][root] = { seatId: decision.seatId, assignedAt: t, lastUsedAt: t, ...(storedModel ? { model: storedModel } : {}) };
+      s.providers[provider][root] = { seatId: decision.seatId, org: orgOf(decision.seatId), assignedAt: t, lastUsedAt: t, ...(storedModel ? { model: storedModel } : {}) };
+      delete s.home[provider][root];
       changed = true;
       assignmentsChanged = true;
     } else if (decision.reason === "moved") {
@@ -1187,6 +1229,7 @@ export function createSeatAssigner({
       if (why !== "reset-soon") left[decision.from] = t;
       const rec = {
         seatId: decision.seatId,
+        org: orgOf(decision.seatId),
         assignedAt: t,
         lastUsedAt: t,
         movedFrom: decision.from,
@@ -1313,6 +1356,27 @@ export function createSeatAssigner({
     return best;
   }
 
+  /**
+   * A handoff is about to create `toSessionId`, the successor of `fromSessionId`:
+   * note the predecessor's seat for the successor's first placement. Saved before
+   * returning, so a restart before that first request keeps it.
+   */
+  async function inherit(fromSessionId, toSessionId) {
+    const s = ensure();
+    const root = s.children[fromSessionId]?.root ?? fromSessionId;
+    let noted = false;
+    for (const provider of ACCOUNT_PROVIDERS) {
+      // A predecessor with no pin: it idled out, or never sent anything since it was itself handed off.
+      const from = s.providers[provider][root] ?? s.home[provider][root];
+      if (!from || s.providers[provider][toSessionId]) continue;
+      s.home[provider][toSessionId] = homeRecord(from, now(), true);
+      noted = true;
+    }
+    if (!noted) return;
+    markDirty();
+    await flush();
+  }
+
   /** A seat was removed: its conversations lose the assignment (the next request
    *  places them again, rule 1). Synchronous. */
   function forgetSeat(provider, seatId) {
@@ -1320,6 +1384,7 @@ export function createSeatAssigner({
     let changed = false;
     for (const [conv, a] of Object.entries(s.providers[provider] ?? {})) {
       if (a.seatId === seatId) {
+        s.home[provider][conv] = homeRecord(a, a.lastUsedAt); // a handoff still inherits its org
         delete s.providers[provider][conv];
         changed = true;
       }
@@ -1444,6 +1509,7 @@ export function createSeatAssigner({
     assignments,
     sessionAssignment,
     forgetSeat,
+    inherit,
     noteRefreshOutcome,
     isLiveServed,
     /** Rebuild the seat table now and wait for it (a forced rebuild; the table never does this on a request). */

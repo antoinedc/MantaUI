@@ -24,6 +24,7 @@ import { parseGitStatus } from "../peers.mjs";
  * @param {string} [p.jobStorePath]  the delegate job store file the repair reads strictly (default: the box's own)
  * @param {() => void} [p.onLinksChanged]  a replacement link was cut by the repair: re-read the session graph
  * @param {(pred: string, succ: string) => Promise<unknown>} [p.onConversationReplaced]  a conversation continued in a successor session (an agent's chat record follows it)
+ * @param {(pred: string, succ: string) => Promise<void>} [p.inheritSeat]  the successor starts on the predecessor's organisation
  * @param {() => any} p.loadState  synchronous read of handoffs.json
  * @param {(snapshot: any) => Promise<void>} p.saveState
  *
@@ -61,6 +62,7 @@ export function createProductionHandoff(p) {
     publish: p.publish,
     contextLimitFor: p.contextLimitFor,
     inheritChatOrigin: p.inheritChatOrigin,
+    inheritSeat: p.inheritSeat,
     oc: {
       readSession: (sid) => oc.readSession(sid),
       createSession: (input) => oc.createSession(input),

@@ -164,6 +164,16 @@ test("a committed handoff tells the agents engine its conversation moved to the 
   }
 });
 
+test("the box's inheritSeat is told the successor before it is created; the server passes the seat assigner's", async () => {
+  const f = fakes({ configGet: async () => ({ handoffMode: "auto" }) });
+  f.p.inheritSeat = async (pred, succ) => void f.calls.push(["inheritSeat", pred, succ]);
+  const { out } = await commitHandoff(f);
+  const at = (name) => f.calls.findIndex((c) => c[0] === name);
+  assert.deepEqual(f.calls[at("inheritSeat")], ["inheritSeat", "ses_p", out.successorId]);
+  assert.ok(at("inheritSeat") < at("createSession"));
+  assert.match(readFileSync(join(SERVER, "index.mjs"), "utf8"), /inheritSeat: \(pred, succ\) => seatAssigner\.inherit\(pred, succ\)/);
+});
+
 test("a failed send handoff tells the delegate engine to re-settle; held-message failures reach the bus", async () => {
   const f = fakes({ configGet: async () => ({ handoffMode: "auto" }) });
   f.p.oc = { ...f.p.oc, createSession: async () => { throw Object.assign(new Error("no"), { status: 400 }); } };
