@@ -4677,3 +4677,40 @@ test("overview: the number of queries grows with neither the queued tasks nor th
   }
   assert.equal(count(), before);
 });
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// iPhone app C2: a spoken answer to a question the tracker holds
+// ---------------------------------------------------------------------------------------------------------------------------
+test("C2: a spoken, unconfirmed answer that needs a tap is refused and nothing changes; confirmed, it goes through", async (t) => {
+  const { posts, postToManta } = noChatPosts();
+  const w = world(t, { postToManta, autonomyPolicy: async () => ({ deploy: "ask" }) });
+  const id = await idOf(w);
+  await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "priority", text: "Deploy it now?", options: ["Deploy", "Don't"], recommended: "Deploy", act: { kind: "deploy" } } });
+  assert.equal(waitFor(w, id).actKind, "deploy");
+  const before = { events: eventCount(w, id), held: w.engine.item(id).held, rows: w.engine.dispatchRows(id) };
+  await rejects(w.engine.answerWait(answerOf(w, id, { choice: "Deploy", via: "voice" })), "CONFIRM_REQUIRED");
+  assert.deepEqual({ events: eventCount(w, id), held: w.engine.item(id).held, rows: w.engine.dispatchRows(id) }, before);
+  assert.equal(sql(w, "SELECT COUNT(*) AS n FROM tracker_lead_post").n, 0);
+  assert.deepEqual(posts, [], "no action ran");
+  assert.equal((await w.engine.answerWait(answerOf(w, id, { choice: "Deploy", via: "voice", confirmed: true }))).ok, true);
+  assert.equal(posts.length, 1);
+});
+
+test("C2: an unknown kind or unreadable settings need a tap; a wait doesn't; a stale question is still refused as stale", async (t) => {
+  const { postToManta } = noChatPosts();
+  let policy = async () => ({ deploy: "auto" });
+  const w = world(t, { postToManta, autonomyPolicy: () => policy() });
+  const ask = async (title, act) => {
+    const id = await idOf(w, title);
+    await w.engine.set({ kind: "chaser", id: "x" }, { item: id, ask: { reason: "priority", text: `${title}?`, options: ["Yes", "No"], ...(act ? { recommended: "Yes", act } : {}) } });
+    return id;
+  };
+  const unknown = await ask("Nobody said what this does");
+  await rejects(w.engine.answerWait(answerOf(w, unknown, { choice: "Yes", via: "voice" })), "CONFIRM_REQUIRED");
+  const auto = await ask("Deploy under auto", { kind: "deploy" });
+  policy = async () => { throw new Error("unreadable"); };
+  await rejects(w.engine.answerWait(answerOf(w, auto, { choice: "Yes", via: "voice" })), "CONFIRM_REQUIRED");
+  policy = async () => ({ deploy: "auto" });
+  await rejects(w.engine.answerWait({ ...answerOf(w, auto, { choice: "Yes", via: "voice" }), holdSeq: 1 }), "STALE");
+  assert.equal((await w.engine.answerWait(answerOf(w, auto, { choice: "Yes", via: "voice" }))).ok, true);
+});

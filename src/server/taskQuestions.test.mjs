@@ -8,6 +8,7 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMutex } from "./jsonStore.mjs";
+import { effectivePolicy } from "./autonomy.mjs";
 import { PLACEHOLDER_ANSWER } from "./taskDecision.mjs";
 import { createTaskQuestions, QUESTIONS_OPEN_MAX, QUESTIONS_FILE, REPLY_RETRY_MS } from "./taskQuestions.mjs";
 import { openFixture } from "./work/artifactFixture.mjs";
@@ -52,7 +53,7 @@ const JOB = (over = {}) => ({
   ...over,
 });
 
-async function rig({ jobs = [JOB()], context = null } = {}) {
+async function rig({ jobs = [JOB()], context = null, policy = null } = {}) {
   const root = await mkdtemp(join(tmpdir(), "task-questions-"));
   const state = { now: T0, inMutex: 0, violations: [] };
   const calls = { reply: [], deliver: [], milestone: [], publish: [], readMessage: [] };
@@ -149,6 +150,7 @@ async function rig({ jobs = [JOB()], context = null } = {}) {
     schedule: (fn, ms) => timers.push({ fn, ms }),
     afterCapture: (q) => after.push(q.id),
     context,
+    policy,
     log: { info: (l) => lines.info.push(l), warn: (l) => lines.warn.push(l) },
   });
   const file = join(root, QUESTIONS_FILE);
@@ -1565,4 +1567,79 @@ test("a box card that can't be handled stays with the user with the reason; a wi
   await r.tq.withdraw(raised.id, "A newer commit was asked for.");
   assert.deepEqual(await r.tq.listOpen({ sessionID: CHAT }), []);
   await r.cleanup();
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// iPhone app C2: what answering would do, and a spoken answer
+// ---------------------------------------------------------------------------------------------------------------------------
+const BALANCED = effectivePolicy({ mode: "balanced" });
+const AUTONOMOUS = effectivePolicy({ mode: "autonomous" });
+const only = async (r) => (await r.tq.listOpen())[0];
+
+test("C2: a captured question needs a tap until the settle check names what it would do; the settings are read again at every read", async (t) => {
+  let policy = BALANCED;
+  const r = await rig({ policy: async () => policy });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  assert.deepEqual((await only(r)).act, { kind: null, confirm: true });
+  await r.tq.noteKind(id, "deploy");
+  assert.deepEqual((await only(r)).act, { kind: "deploy", confirm: true });
+  policy = AUTONOMOUS;
+  assert.deepEqual((await only(r)).act, { kind: "deploy", confirm: false });
+  assert.equal("actKind" in (await only(r)), false, "the stored field doesn't leave the box");
+});
+
+test("C2: settings that can't be read mean a tap, whatever the kind", async (t) => {
+  const r = await rig({ policy: async () => { throw new Error("EACCES"); } });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  await r.tq.noteKind(id, "wait");
+  assert.deepEqual((await only(r)).act, { kind: "wait", confirm: true });
+  const res = await r.tq.answer(id, [["a"]], { via: "voice" });
+  assert.equal(res.code, "CONFIRM_REQUIRED");
+});
+
+test("C2: a spoken, unconfirmed answer that needs a tap is refused and changes nothing; tapped, typed or confirmed it goes through", async (t) => {
+  const r = await rig({ policy: async () => BALANCED });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  await r.tq.noteKind(id, "deploy");
+  const before = await readFile(r.file, "utf-8");
+  const published = r.calls.publish.length;
+  const res = await r.tq.answer(id, [["Create @pricing-copy"]], { via: "voice" });
+  assert.deepEqual([res.ok, res.code, typeof res.error], [false, "CONFIRM_REQUIRED", "string"]);
+  await r.tq.idle();
+  assert.equal(await readFile(r.file, "utf-8"), before, "not one byte of the store moved");
+  assert.equal(r.calls.deliver.length, 0, "no action ran");
+  assert.equal(r.calls.publish.length, published);
+  assert.equal((await only(r)).state, "open");
+  assert.equal((await r.answered(id, [["Create @pricing-copy"]])).ok, true, "no via: as today");
+
+  const again = await rig({ policy: async () => BALANCED });
+  t.after(again.cleanup);
+  const second = await again.capture();
+  assert.equal((await again.tq.answer(second.id, [["a"]], { via: "voice", confirmed: true })).ok, true);
+  await again.tq.idle();
+});
+
+test("C2: a spoken answer that needs no tap goes through", async (t) => {
+  const r = await rig({ policy: async () => BALANCED });
+  t.after(r.cleanup);
+  const { id } = await r.capture();
+  await r.tq.noteKind(id, "close-item");
+  assert.equal((await r.tq.answer(id, [["a"]], { via: "voice" })).ok, true);
+  await r.tq.idle();
+  assert.equal(r.calls.deliver.length, 1);
+});
+
+test("C2: the box's own cards say their kind: a spoken Merge at Ask never reaches the merger", async (t) => {
+  const r = await rig({ policy: async () => BALANCED });
+  t.after(r.cleanup);
+  const taken = [];
+  r.tq.onBoxAnswer("merge", async (q, a) => { taken.push(a); return { failed: false, delivery: "box" }; });
+  const { id } = await r.tq.raise({ sessionID: PARENT, question: "Merge it?", options: [{ label: "Merge", description: "" }, { label: "Don't merge", description: "" }], box: { kind: "merge", key: "k", sha: "s", base: "main" } });
+  assert.deepEqual((await only(r)).act, { kind: "merge", confirm: true });
+  assert.equal((await r.tq.answer(id, [["Merge"]], { via: "voice" })).code, "CONFIRM_REQUIRED");
+  await r.tq.idle();
+  assert.deepEqual(taken, []);
 });

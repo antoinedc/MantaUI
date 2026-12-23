@@ -1780,6 +1780,7 @@ const taskQuestions = createTaskQuestions({
   },
   // the registry project owning the task's folder, for Needs you and the Fleet grid
   projectOf: (job) => questionProjectOf(job.parentDirectory),
+  policy: autonomyPolicy, // `act` on each question, and the spoken-answer gate
   // A chat's (or a subagent's) answer is a message into a session, through the same admission as every other message into a chat: a chat a handoff
   // replaced is followed to its live end. Steered into a running turn, else sent as an ordinary message that starts one.
   sessions: {
@@ -3543,6 +3544,7 @@ settleCapturedRef.current = createCapturedSettler({
   rulesFor: projectRulesFor,
   askModel: (prompt) => trackerAsk(prompt, { kind: "settle" }),
   settle: (id, decision) => taskQuestions.settle(id, decision),
+  noteKind: (id, kind) => taskQuestions.noteKind(id, kind),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 // Merges go through Manta (agentMerge.mjs, the `git_merge` tool): the user's merge setting and the repository's required checks are
