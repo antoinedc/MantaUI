@@ -506,3 +506,35 @@ test("a malformed client note id is refused before anything is written", async (
   assert.equal(res.status, 400);
   assert.equal(store.written.size, 0);
 });
+
+// REVIEW REPRO (PR #2200): the phone deletes its audio on a 409 because the box
+// "has" the recording; the box must then still have the record.
+async function fileStoreDeps() {
+  const store = join(await mkdtemp(join(tmpdir(), "voicenotes-")), "voice-notes.json");
+  return { load: () => loadNotes(store), save: (n) => saveNotes(n, store), writeAudio: async () => {} };
+}
+const groqDown = async () => {
+  throw new Error("groq down");
+};
+
+test("two different recordings whose transcriptions fail together are both kept", async () => {
+  const deps = { ...(await fileStoreDeps()), transcribe: groqDown };
+  const ids = ["a".repeat(32), "b".repeat(32)];
+  const results = await Promise.all(ids.map((noteId) => uploadVoiceNote({ ...CLIENT_UPLOAD, noteId }, deps)));
+  assert.deepEqual(results.map((r) => r.status), [409, 409]);
+  assert.deepEqual(deps.load().map((n) => n.id).sort(), ids);
+});
+
+test("a recording stored while another one's Retry is transcribing is kept", async () => {
+  const deps = await fileStoreDeps();
+  const [a, c] = ["a".repeat(32), "c".repeat(32)];
+  await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: a }, { ...deps, transcribe: groqDown });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const retry = retryTranscript(a, { ...deps, readAudio: async () => Buffer.from("x"), transcribe: () => gate, apiKey: "k", model: "m" });
+  await new Promise((r) => setTimeout(r, 5));
+  await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: c }, { ...deps, transcribe: groqDown });
+  release({ text: "hello" });
+  await retry;
+  assert.deepEqual(deps.load().map((n) => n.id).sort(), [a, c]);
+});
