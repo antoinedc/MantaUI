@@ -222,8 +222,11 @@ export function createRequestsEngine({ store = createRequestStore(), oc, origins
     again.get(key).add(sid);
     if (active.has(key)) return active.get(key);
     const job = Promise.resolve().then(async () => {
-      while (again.get(key)?.size) { const next = again.get(key).values().next().value; again.get(key).delete(next); try { await reconcile(next); } catch (e) { fault(next, e); } }
-    }).finally(() => { active.delete(key); again.delete(key); });
+      // Cleared in the same turn that finds nothing left: a source queued any later starts a new pass instead of being dropped with this one.
+      try {
+        while (again.get(key)?.size) { const next = again.get(key).values().next().value; again.get(key).delete(next); try { await reconcile(next); } catch (e) { fault(next, e); } }
+      } finally { active.delete(key); again.delete(key); }
+    });
     active.set(key, job); return job;
   }
   // Every ordinary conversation is tracked from its first human message. The box
