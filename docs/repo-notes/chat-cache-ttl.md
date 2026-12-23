@@ -155,7 +155,11 @@ most 10 minutes / 128 lines; `out` is present on any line whose response ended o
 aborted body or an OpenAI frame replaced by the next; a line whose end was never seen is written WITHOUT `out` at that age, on process exit (the plugin makes ONE recorder per process, shared by every location boot, with one `exit` listener: B3, `release-box-runtime`); OpenCode has no dispose hook for a plugin, and a kill -9 / crash loses the up-to-128 lines still waiting), `eff`, `agent`, `proc` + `gen` (process id and the count of recorders the process made: 1 in production, so a restart is the only `start` after earlier lines), `cmp` (compactions since the previous primary line), `par` (same-session requests still waiting), `from` + `mv` (seat left and the
 server's `moveReason`, or `limit` / `auth` after a 429 / 401), `inc` (OpenAI continuation frame). No per-message hash is written on the line: the
 per-message hashes live in the in-memory snapshot, the line only carries the verdict, so its size does not grow with the history.
-**OpenAI primary requests travel over a WebSocket** (OpenCode 2.0.30 `experimental.ws.send` / `experimental.ws.receive` hooks), which `http.request` never sees:
+**OpenAI primary requests travel over a WebSocket** (`experimental.ws.send` / `experimental.ws.receive` hooks; re-checked on OpenCode 2.6.7), which `http.request` never sees:
 that is why only compaction / title requests were logged. The plugin registers the two frame hooks (each in its own try/catch: an unknown hook must never
-stop the plugin); the WebSocket handshake itself is not hooked, so those requests are signed by OpenCode's own login and the line says seat `live`.
+stop the plugin) and, before them, `experimental.ws.handshake` (run before every request; tracker #63): it signs the Codex socket with the conversation's
+assigned seat (same decision as the HTTP hook; the live login or no answer leaves the headers untouched, so the socket and its continuation are kept), and
+the line names that seat, `live` when nothing was signed.
+OpenAI's hidden reasoning is tied to the account that made it: when it is refused after an account change, `lib/codexReasoning.ts` leaves
+the refused items out and has OpenCode retry the turn once; a usage-limit error frame drops the cached seat placement.
 `runtime-report.mjs` section 7b counts the losses under a minute by cause label (`causeOf` in `fingerprint-join.mjs`).

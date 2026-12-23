@@ -1,6 +1,9 @@
 // Harness-only companion plugin (NOT shipped). Re-points OpenCode's OpenAI Responses WebSocket handshake at the local mock
 // ($MANTA_WS_REDIRECT, e.g. ws://127.0.0.1:PORT) so nothing reaches chatgpt.com, and writes the SHAPE of every `experimental.ws.*`
 // event (never a token) to $MANTA_WS_SHAPES so the e2e can see what the pinned binary hands a frame hook.
+// With $MANTA_HTTP_REDIRECT (http://127.0.0.1:PORT) the Codex HTTP requests (the fallback path, compaction) go to the mock too.
+// It must load AFTER manta-claude-max (the e2e names it `zzz-…`): the seat is matched on the real chatgpt.com URL, so the redirect
+// comes second, and it does not touch the headers.
 import { Plugin } from "@opencode/plugin"
 import { appendFileSync } from "node:fs"
 
@@ -21,12 +24,23 @@ export default Plugin.define({
         note("handshake", event)
         const u = new URL(String(event.url))
         event.url = `${to}${u.pathname}${u.search}`
-        const headers = { ...(event.headers ?? {}) }
-        for (const k of Object.keys(headers)) if (k.toLowerCase() === "authorization") delete headers[k]
-        event.headers = headers
+        // The headers are left exactly as the plugins before this one (manta-claude-max signs the seat) set them: the mock records them.
       },
       { providerID: "openai" },
     )
+    const toHttp = process.env.MANTA_HTTP_REDIRECT
+    if (toHttp) {
+      await ctx.session.hook(
+        "http.request",
+        async (event: any) => {
+          const req: Request = event.request
+          const u = new URL(req.url)
+          if (u.hostname !== "chatgpt.com" || !u.pathname.startsWith("/backend-api/codex/")) return
+          event.request = new Request(`${toHttp}${u.pathname}${u.search}`, { method: req.method, headers: req.headers, body: await req.arrayBuffer(), signal: req.signal })
+        },
+        { providerID: "openai" },
+      )
+    }
     for (const hook of ["experimental.ws.send", "experimental.ws.receive"]) {
       await ctx.session.hook(hook, (event: any) => note(hook.split(".").pop() as string, event), { providerID: "openai" })
     }

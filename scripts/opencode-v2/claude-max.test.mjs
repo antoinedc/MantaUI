@@ -19,6 +19,7 @@ const creds = await load("creds");
 const codex = await load("codex");
 const exchange = await load("exchange");
 const foreignReasoning = await load("foreignReasoning");
+const codexReasoning = await load("codexReasoning");
 
 const scratch = mkdtempSync(join(tmpdir(), "manta-cm-test-"));
 after(async () => {
@@ -864,6 +865,249 @@ describe("exchange (request + response hooks)", () => {
     assert.equal(e2.request, o2);
   });
 
+  describe("codex WebSocket handshake (experimental.ws.handshake, tracker #63)", () => {
+    const WS = "wss://chatgpt.com/backend-api/codex/responses";
+    const seatFile = (name, token, accountId = "acct-9") => {
+      const file = join(stateRoot, ".manta-secrets", "accounts", "codex", name, "auth.json");
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ openai: { type: "oauth", access: token, accountId, expires: Date.now() + 9e6 } }));
+      return file;
+    };
+    const ownHeaders = () => ({ authorization: "Bearer opencode-own", "chatgpt-account-id": "acct-own", originator: "opencode" });
+    const handshake = (over = {}) => ({ url: WS, headers: ownHeaders(), sessionID: "ws-s", kind: "primary", model: { providerID: "openai", id: "gpt-6.2-sol" }, ...over });
+    const seatOf = (file) => async () => ({ seatId: "seat-w", live: false, credentialFile: file });
+    const sha = exchange.sha12;
+
+    test("a session on a non-live Codex seat is signed with that seat's token and account (compared by sha12)", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const e = handshake();
+      await make(fakeResolver({ seatFor: seatOf(file) })).onWsHandshake(e);
+      assert.equal(sha(e.headers.authorization.replace("Bearer ", "")), sha("WS-SEAT-TOKEN"));
+      assert.equal(e.headers["ChatGPT-Account-Id"] ?? e.headers["chatgpt-account-id"], "acct-9");
+      assert.equal(e.headers.originator, "opencode", "other headers are kept");
+      assert.equal(e.url, WS, "the URL is never touched");
+    });
+
+    test("a mixed-case account header that OpenCode sent ends up as ONE header", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const e = handshake({ headers: { Authorization: "Bearer opencode-own", "ChatGPT-ACCOUNT-ID": "acct-own", "chatgpt-account-id": "acct-own-2" } });
+      await make(fakeResolver({ seatFor: seatOf(file) })).onWsHandshake(e);
+      const names = Object.keys(e.headers).map((k) => k.toLowerCase());
+      assert.equal(names.filter((n) => n === "chatgpt-account-id").length, 1);
+      assert.equal(names.filter((n) => n === "authorization").length, 1);
+      const h = new Headers(e.headers);
+      assert.equal(h.get("authorization"), "Bearer WS-SEAT-TOKEN");
+      assert.equal(h.get("chatgpt-account-id"), "acct-9");
+    });
+
+    test("the live login (this box: one seat that IS OpenCode's login) leaves the headers byte-identical", async () => {
+      const e = handshake();
+      const before = JSON.stringify(e.headers);
+      const headersObject = e.headers;
+      await make(fakeResolver()).onWsHandshake(e);
+      assert.equal(e.headers, headersObject, "same object, not rebuilt");
+      assert.equal(JSON.stringify(e.headers), before);
+    });
+
+    test("an unreachable seat service leaves OpenCode's own headers: no throw", async () => {
+      const e = handshake();
+      const before = JSON.stringify(e.headers);
+      await make(fakeResolver({ seatFor: async () => null })).onWsHandshake(e);
+      assert.equal(JSON.stringify(e.headers), before);
+    });
+
+    test("a resolver that throws leaves OpenCode's own headers: no throw", async () => {
+      const e = handshake();
+      const before = JSON.stringify(e.headers);
+      await make(fakeResolver({ seatFor: async () => { throw new Error("boom"); } })).onWsHandshake(e);
+      assert.equal(JSON.stringify(e.headers), before);
+    });
+
+    test("only the Codex endpoint is signed: API-key OpenAI, Azure, a loopback redirect and the plain https URL are left alone", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const ex = make(fakeResolver({ seatFor: seatOf(file) }));
+      for (const url of ["wss://api.openai.com/v1/responses", "wss://x.openai.azure.com/openai/v1/responses", "ws://127.0.0.1:9/backend-api/codex/responses", "https://chatgpt.com/backend-api/codex/responses", "not a url"]) {
+        const e = handshake({ url });
+        const before = JSON.stringify(e.headers);
+        await ex.onWsHandshake(e);
+        assert.equal(JSON.stringify(e.headers), before, url);
+      }
+    });
+
+    test("an event with no session id is left alone", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const e = handshake({ sessionID: undefined });
+      const before = JSON.stringify(e.headers);
+      await make(fakeResolver({ seatFor: seatOf(file) })).onWsHandshake(e);
+      assert.equal(JSON.stringify(e.headers), before);
+    });
+
+    test("the seat decision gets the session, its parent and the model, as on HTTP", async () => {
+      const seen = [];
+      const ex = make(fakeResolver({ seatFor: async (_p, ids) => (seen.push(ids), { seatId: null, live: true }) }), undefined, { parentOf: async () => "parent-s" });
+      await ex.onWsHandshake(handshake());
+      assert.deepEqual(seen, [{ sessionID: "ws-s", parentSessionID: "parent-s", model: "gpt-6.2-sol" }]);
+    });
+
+    test("a move to another seat signs the next handshake with the new seat's token", async () => {
+      const a = seatFile("seat-a", "TOKEN-A", "acct-a");
+      const b = seatFile("seat-b", "TOKEN-B", "acct-b");
+      let file = a;
+      const ex = make(fakeResolver({ seatFor: async () => ({ seatId: file === a ? "seat-a" : "seat-b", live: false, credentialFile: file }) }));
+      const first = handshake();
+      await ex.onWsHandshake(first);
+      file = b;
+      const second = handshake();
+      await ex.onWsHandshake(second);
+      assert.equal(first.headers.authorization, "Bearer TOKEN-A");
+      assert.equal(second.headers.authorization, "Bearer TOKEN-B");
+      assert.equal(new Headers(second.headers).get("chatgpt-account-id"), "acct-b");
+    });
+
+    test("the frame log names the seat the handshake used (live when it signed nothing); no token reaches the log", async () => {
+      const file = seatFile("seat-w", "WS-SEAT-TOKEN");
+      const lines = [];
+      const logged = [];
+      const ex = make(fakeResolver({ seatFor: seatOf(file) }), undefined, {
+        log: (tag, f) => lines.push(JSON.stringify({ tag, ...f })),
+        fingerprint: (input) => void logged.push(input.seat),
+      });
+      const ctx = { sessionID: "ws-s", kind: "primary", model: { id: "gpt-6.2-sol" } };
+      await ex.onWsHandshake(handshake());
+      ex.onWsSend({ ...ctx, frame: '{"type":"response.create"}' });
+      ex.onWsSend({ ...ctx, sessionID: "other", frame: '{"type":"response.create"}' });
+      assert.deepEqual(logged, ["seat-w", "live"]);
+      assert.ok(!lines.join("\n").includes("WS-SEAT-TOKEN"));
+    });
+  });
+
+  describe("codex account change (tracker #63 round 2)", () => {
+    const WS = "wss://chatgpt.com/backend-api/codex/responses";
+    const limitFrame = '{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}';
+
+    test("a usage-limit error frame forgets the cached placement; another error or a normal frame does not", async () => {
+      const resolver = fakeResolver();
+      const ex = make(resolver, undefined, { parentOf: async () => "parent-s" });
+      for (const frame of ['{"type":"error","status":400,"error":{"code":"invalid_encrypted_content"}}', '{"type":"response.output_text.delta","delta":"usage_limit_reached"}']) {
+        await ex.onWsReceive({ sessionID: "s-l", frame });
+      }
+      assert.deepEqual(resolver.calls, []);
+      await ex.onWsReceive({ sessionID: "s-l", frame: limitFrame });
+      assert.deepEqual(resolver.calls, [["forget", "codex", { sessionID: "s-l", parentSessionID: "parent-s", model: null }]]);
+    });
+
+    test("a seat decision that fails leaves no earlier seat in the log", async () => {
+      const file = join(stateRoot, ".manta-secrets", "accounts", "codex", "seat-f", "auth.json");
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ openai: { type: "oauth", access: "T-f", accountId: "f", expires: Date.now() + 9e6 } }));
+      let broken = false;
+      const logged = [];
+      const seatFor = async () => {
+        if (broken) throw new Error("boom");
+        return { seatId: "seat-f", live: false, credentialFile: file };
+      };
+      const ex = make(fakeResolver({ seatFor }), undefined, { fingerprint: (input) => void logged.push(input.seat) });
+      const handshake = () => ({ url: WS, headers: {}, sessionID: "s-f", model: { id: "gpt-6.2-sol" } });
+      await ex.onWsHandshake(handshake());
+      ex.onWsSend({ sessionID: "s-f", frame: "{}" });
+      broken = true;
+      await ex.onWsHandshake(handshake());
+      ex.onWsSend({ sessionID: "s-f", frame: "{}" });
+      assert.deepEqual(logged, ["seat-f", "live"]);
+    });
+
+    // one assistant turn as OpenCode hands it to a hook: reasoning (two parts of one item, the blob on one), text, a tool call
+    const turn = (n, blob) => ({
+      role: "assistant",
+      content: [
+        { type: "reasoning", text: "a", providerMetadata: { openai: { itemId: `rs_${n}`, reasoningEncryptedContent: null } } },
+        { type: "reasoning", text: "b", providerMetadata: { openai: { itemId: `rs_${n}`, reasoningEncryptedContent: blob } } },
+        { type: "text", text: `answer ${n}`, providerMetadata: { openai: { itemId: `msg_${n}` } } },
+        { type: "tool-call", id: `call_${n}`, name: "read", input: {}, providerMetadata: { openai: { itemId: `fc_${n}` } } },
+      ],
+    });
+    const history = (...turns) => structuredClone([{ role: "user", content: [{ type: "text", text: "hi" }] }, ...turns]);
+    const refusal = (error = { code: "invalid_encrypted_content", message: "nope" }, sessionID = "s") => ({
+      sessionID,
+      error: { type: "provider.invalid-request", message: error.message, response: { body: JSON.stringify({ type: "error", status: 400, error }) } },
+      decision: { retry: false },
+    });
+
+    test("nothing is removed until OpenAI refuses", () => {
+      const r = codexReasoning.createCodexReasoning();
+      const messages = history(turn(1, "X1"));
+      assert.equal(r.filter("s", messages, "context"), 0);
+      assert.deepEqual(messages, history(turn(1, "X1")));
+    });
+
+    test("after a refusal the turn is retried once without the carried reasoning; messages and tool calls stay, newer reasoning is kept", () => {
+      const r = codexReasoning.createCodexReasoning();
+      r.filter("s", history(turn(1, "X1")), "context");
+      const event = refusal();
+      assert.equal(r.onRetry(event), 1);
+      assert.deepEqual(event.decision, { retry: true, delay: 0 });
+      const messages = history(turn(1, "X1"), turn(2, "Y2"));
+      assert.equal(r.filter("s", messages, "context"), 2);
+      assert.deepEqual(messages[1].content.map((p) => [p.type, p.providerMetadata.openai.itemId]), [["text", undefined], ["tool-call", undefined]]);
+      assert.deepEqual([messages[1].content[0].text, messages[1].content[1].id], ["answer 1", "call_1"]);
+      assert.deepEqual(messages[2], turn(2, "Y2"));
+      assert.equal(r.filter("other", history(turn(1, "X1")), "context"), 0, "per conversation");
+    });
+
+    test("a second refusal with nothing left to remove ends the turn", () => {
+      const r = codexReasoning.createCodexReasoning();
+      r.filter("s", history(turn(1, "X1")), "context");
+      r.onRetry(refusal());
+      r.filter("s", history(turn(1, "X1")), "context");
+      const again = { ...refusal(), decision: { retry: true, delay: 5 } };
+      assert.equal(r.onRetry(again), 0);
+      assert.deepEqual(again.decision, { retry: false });
+    });
+
+    test("recognised by the code, or by the message when there is no code; any other invalid request is left as it was", () => {
+      const text = "The encrypted content gAAA could not be verified.";
+      for (const [error, expected] of [
+        [{ code: "invalid_encrypted_content", message: "x" }, true],
+        [{ code: null, message: text }, true],
+        [{ message: text }, true],
+        [{ code: "string_above_max_length", message: text }, false],
+        [{ code: null, message: "Invalid value for input" }, false],
+      ]) {
+        const r = codexReasoning.createCodexReasoning();
+        r.filter("s", history(turn(1, "X1")), "context");
+        const event = refusal(error);
+        const before = event.decision;
+        r.onRetry(event);
+        assert.equal(event.decision.retry, expected, JSON.stringify(error));
+        if (!expected) assert.equal(event.decision, before);
+      }
+      assert.equal(codexReasoning.isForeignReasoningRefusal({ message: text }), true, "no body at all");
+      const failed = { type: "response.failed", response: { error: { code: "invalid_encrypted_content" } } };
+      assert.equal(codexReasoning.isForeignReasoningRefusal({ response: { body: JSON.stringify(failed) } }), true);
+    });
+
+    test("a compaction request already built loses the refused items on its way out, over HTTP (zstd)", async () => {
+      const r = codexReasoning.createCodexReasoning();
+      r.filter("s-c", history(turn(1, "X1")), "compaction");
+      r.onRetry(refusal(undefined, "s-c"));
+      const input = [
+        { type: "message", role: "user", content: "hi", id: "u1" },
+        { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "X1" },
+        { type: "message", role: "assistant", id: "msg_1", content: [] },
+        { type: "function_call", id: "fc_1", call_id: "call_1" },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
+        { type: "reasoning", id: "rs_2", summary: [], encrypted_content: "Y2" },
+        { type: "message", role: "assistant", id: "msg_2", content: [] },
+      ];
+      const body = await codex.encodeBody(JSON.stringify({ model: "gpt-6.2-sol", input }), "zstd");
+      const url = "https://chatgpt.com/backend-api/codex/responses";
+      const event = { sessionID: "s-c", request: new Request(url, { method: "POST", headers: { "content-encoding": "zstd" }, body }) };
+      await make(fakeResolver(), undefined, { codexReasoning: r }).onRequest(event);
+      const sentBody = JSON.parse(await codex.decodeBody(new Uint8Array(await event.request.arrayBuffer()), "zstd"));
+      assert.deepEqual(sentBody.input.map((i) => i.id ?? i.type), ["u1", "message", "function_call", "function_call_output", "rs_2", "msg_2"]);
+    });
+  });
+
   test("tokens are never logged: log fields carry only a sha12", async () => {
     const lines = [];
     const ex = make(fakeResolver(), undefined, { log: (tag, f) => lines.push(JSON.stringify({ tag, ...f })) });
@@ -1586,5 +1830,25 @@ describe("plugin entry", () => {
     assert.deepEqual(order.slice(0, 4), ["http.request:anthropic", "http.response:anthropic", "http.request:openai", "http.response:openai"]);
     assert.equal(order[4], "provider.transform");
     assert.ok(order.includes("context:anthropic") && order.includes("title:anthropic"));
+  });
+
+  test("setup registers the OpenAI WebSocket handshake hook before the frame hooks; one that fails to register stops nothing", async () => {
+    const order = [];
+    const ctx = {
+      provider: { transform: async () => {} },
+      session: {
+        hook: async (kind, _fn, opts) => {
+          if (kind === "experimental.ws.handshake") throw new Error("unknown hook");
+          order.push(`${kind}:${opts?.providerID}`);
+        },
+        get: async () => ({}),
+      },
+    };
+    await pluginEntry.setup(ctx);
+    assert.deepEqual(order.slice(-2), ["experimental.ws.send:openai", "experimental.ws.receive:openai"]);
+    const ok = [];
+    await pluginEntry.setup({ ...ctx, session: { ...ctx.session, hook: async (kind, _fn, opts) => ok.push(`${kind}:${opts?.providerID}`) } });
+    const ws = ok.filter((k) => k.startsWith("experimental.ws."));
+    assert.deepEqual(ws, ["experimental.ws.handshake:openai", "experimental.ws.send:openai", "experimental.ws.receive:openai"]);
   });
 });
