@@ -853,8 +853,8 @@ export function createExchange(deps: ExchangeDeps) {
 
   // ---- OpenAI WebSocket: the handshake is signed, the frames are only observed ------------------
   //
-  // OpenCode 2.0.30 sends a session's OpenAI Responses requests over a WebSocket (`experimental.ws.*` hooks), so they never reach
-  // `onRequest`. A socket's identity is fixed when it opens (a frame carries no headers), so the seat is applied in
+  // OpenCode sends a session's OpenAI Responses requests over a WebSocket (`experimental.ws.*` hooks; re-checked on 2.6.7 with
+  // openai-ws-fingerprint.e2e.mjs), so they never reach `onRequest`. A socket's identity is fixed when it opens (a frame carries no headers), so the seat is applied in
   // `experimental.ws.handshake`, which OpenCode runs before EVERY request: same seat decision as HTTP, and a seat move changes the
   // headers, which makes OpenCode open a new socket. The live login leaves the headers untouched, so the socket (and its
   // continuation) is kept.
