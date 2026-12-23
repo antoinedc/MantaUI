@@ -166,7 +166,7 @@ let seq = 0;
 function startCall(f, over = {}, msg = {}) {
   const n = ++seq;
   const body = { sessionID: SES, messageID: `msg_${n}`, callID: `call_${n}`, project: RONDA, title: "Fix the flaky upload test", brief: "Make the upload test pass 20 runs in a row.", ...over };
-  const input = Object.fromEntries(["project", "title", "brief", "continueJob"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+  const input = Object.fromEntries(["project", "title", "brief", "continueJob", "effort"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
   put(f, body, "agent_start_task", input, msg);
   return body;
 }
@@ -877,6 +877,20 @@ test("AC-7.8 after the opening prompt was accepted but before the seat was writt
 // ---------------------------------------------------------------------------
 // US-9: continuing a finished task
 // ---------------------------------------------------------------------------
+
+test("effort: agent_start_task passes it to the new task and to a fix round", async () => {
+  const f = await fixture();
+  try {
+    const first = await f.engine.chatStart(startCall(f, { effort: "high" }));
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal((f.calls.startJob[0] ?? f.calls.startApproval[0]).effort, "high");
+    f.world.records.find((j) => j.id === first.jobId).status = "done";
+    assert.equal((await f.engine.chatStart(startCall(f, { continueJob: first.jobId, effort: "low" }))).ok, true);
+    assert.equal(f.calls.continueJob[0].input.effort, "low");
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("AC-9.1/9.2 continueJob: only a finished task of THIS conversation, this agent, started from the chat; the project must match; it keeps the task's project", async () => {
   const f = await fixture();

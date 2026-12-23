@@ -93,6 +93,14 @@ test("a delegate job's `base` reaches the launch trimmed; an absent or blank one
   assert.equal("base" in started[2], false);
 });
 
+test("a delegate job's effort reaches the launch", async (t) => {
+  const { root, store, core, started, delegate } = await delegateHarness();
+  const registration = registerRequestDelivery({ core, path: join(root, "state.sqlite"), oc: {}, delegate, agents });
+  t.after(async () => { registration.close(); core.stop(); store.close(); await rm(root, { recursive: true, force: true }); });
+  await registration.launch.delegate({ prompt: "Fix it", sessionID: "ses_chat", directory: "/p", effort: "high" });
+  assert.equal(started[0].effort, "high");
+});
+
 /** Two overlapping human messages in a tracked chat: a delegate call made while answering the first, after the second had arrived. */
 async function overlappingMessages(t) {
   const root = await mkdtemp(join(tmpdir(), "request-registration-"));

@@ -1038,7 +1038,7 @@ describe("agent_handoff tool", () => {
 
   test("registered with the pinned input: agent, title, brief required; continuation, model, project and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "project", "item", "topic", "base", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["agent", "title", "brief", "continueJob", "model", "effort", "project", "item", "topic", "base", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
     assert.deepEqual([...tool.input.required].sort(), ["agent", "brief", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.description, /Hand a piece of real work to one of your team's agents/);
@@ -1078,6 +1078,15 @@ describe("agent_handoff tool", () => {
     assert.equal(calls[0].body.model, "openai/gpt-6-sol");
     await tool.execute({ agent: "dev", title: "t", brief: "b" }, CTX);
     assert.equal("model" in calls[1].body, false);
+  });
+
+  test("effort is forwarded only when given, and the answer names it", async () => {
+    const calls = server(200, { ok: true, jobId: "x", agentName: "Dev", effort: "high" });
+    const out = await tool.execute({ agent: "dev", title: "t", brief: "b", effort: "high" }, CTX);
+    assert.equal(calls[0].body.effort, "high");
+    assert.match(out, /Effort: high\./);
+    await tool.execute({ agent: "dev", title: "t", brief: "b" }, CTX);
+    assert.equal("effort" in calls[1].body, false);
   });
 
   test("project is forwarded only when given", async () => {
@@ -1877,13 +1886,30 @@ describe("agent_projects tool", () => {
   });
 });
 
+describe("delegate tools and effort", () => {
+  const CTX = { sessionID: "ses_c", messageID: "msg_1", callID: "call_9", directory: "/h" };
+  const named = (name) => allTools.find((t) => t.name === name);
+
+  test("delegate posts effort only when given and names it; delegate_send and delegate_list name the kept one", async () => {
+    let calls = serveJson(200, { ok: true, job: { id: "j1", name: "n", effort: "high" } });
+    assert.match(await named("delegate").execute({ prompt: "p", effort: "high" }, CTX), /Effort: high\./);
+    assert.equal(calls[0].body.effort, "high");
+    await named("delegate").execute({ prompt: "p" }, CTX);
+    assert.equal("effort" in calls[1].body, false);
+    serveJson(200, { ok: true, job: { id: "j2", name: "n" }, effortNote: "The level was not kept." });
+    assert.match(await named("delegate_send").execute({ id: "j1", prompt: "p" }, CTX), /The level was not kept\./);
+    serveJson(200, { jobs: [{ id: "j1", title: "T", status: "done", effort: "high" }] });
+    assert.match(await named("delegate_list").execute({}, CTX), /effort=high/);
+  });
+});
+
 describe("agent_start_task tool", () => {
   const tool = allTools.find((t) => t.name === "agent_start_task");
   const CTX = { sessionID: "ses_c", messageID: "msg_1", callID: "call_9", directory: "/h" };
 
   test("registered with the pinned input order: project, title, brief required; continuation and request binding optional and LAST", () => {
     assert.ok(tool);
-    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "item", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
+    assert.deepEqual(Object.keys(tool.input.properties), ["project", "title", "brief", "continueJob", "effort", "item", "source", "requestId", "requestRevision", "inputEvidenceIds", "resumeOperationId"]);
     assert.deepEqual([...tool.input.required].sort(), ["brief", "project", "title"]);
     assert.equal(tool.input.additionalProperties, false);
     assert.match(tool.input.properties.project.description, /id from agent_projects \(not its name\)/);
@@ -1902,6 +1928,15 @@ describe("agent_start_task tool", () => {
     assert.equal(calls[0].headers.authorization, `Bearer ${TOKEN}`);
     await tool.execute({ project: "ronda-0f9e8d7c6b", title: "t", brief: "b", continueJob: "abcd1234" }, CTX);
     assert.equal(calls[1].body.continueJob, "abcd1234");
+  });
+
+  test("effort is forwarded only when given, and the answer names it", async () => {
+    const calls = serveJson(200, { ok: true, jobId: "j1", project: { id: "r", name: "Ronda" }, branch: "b", effort: "low" });
+    const out = await tool.execute({ project: "r", title: "t", brief: "b", effort: "low" }, CTX);
+    assert.equal(calls[0].body.effort, "low");
+    assert.match(out, /Effort: low\./);
+    await tool.execute({ project: "r", title: "t", brief: "b" }, CTX);
+    assert.equal("effort" in calls[1].body, false);
   });
 
   test("the answer: branch or read-only, the seat note only when added, and always 'tell the user which project you picked and stop'", async () => {

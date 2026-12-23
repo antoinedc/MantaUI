@@ -1625,6 +1625,8 @@ const delegateEngine = createDelegateEngine({
     return oc.generateText({ instruction: buildTitleInstruction(text), model: { providerID: writer.providerID, modelID: writer.modelID } });
   },
   listModels: (overrides) => oc.listModels(overrides),
+  // the model a task with none pinned runs on: what an asked-for effort level is checked against
+  getDefaultModel: () => oc.getDefaultModel(),
   // BET-1220: routing inputs for the subagent model decision in startJob.
   // configGet supplies the modelRouting policy (absent on a conversation that
   // has not asked to route → the spawn passes the incumbent through);

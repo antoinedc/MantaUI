@@ -1044,3 +1044,122 @@ test("a routine run with no worktree whose create is lost: sent again, and the r
   assert.equal(w.job(ids().jobId).launchState, "running");
   assert.equal(w.calls.addWorktree.length, 0);
 });
+
+// ---- reasoning effort: a level the model that runs the task offers, held for the task's whole life ----
+const EFFORT_MODELS = [
+  { providerID: "openai", id: "gpt-a", variants: [{ id: "low" }, { id: "high" }] },
+  { providerID: "openai", id: "gpt-b", variants: [{ id: "low" }] },
+  { providerID: "openai", id: "gpt-flat" },
+];
+const GPT_A = { providerID: "openai", modelID: "gpt-a" };
+const HIGH = { ...GPT_A, variant: "high" };
+const effortWorld = (extra = {}) => world({ extra: { listModels: async () => EFFORT_MODELS, getDefaultModel: async () => GPT_A, ...extra } });
+const endRound = async (w, job, text = "Done.") => {
+  w.say(job.childSessionID, text);
+  w.finish(job.childSessionID, "succeeded", w.state.now + 10);
+  await createDelegateEngine(w.deps).observeRaw(raw("session.execution.succeeded", job.childSessionID));
+};
+
+test("effort reaches OpenCode's create and prompt, on the named model or else the one that would run", async () => {
+  for (const extra of [{ model: "openai/gpt-a" }, {}]) {
+    const w = effortWorld();
+    const res = await startJob(chatInput({ ...extra, effort: "high" }), w.deps);
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(w.calls.create[0].model, HIGH);
+    assert.deepEqual(w.calls.send[0].model, HIGH);
+    assert.equal(res.job.effort, "high");
+    assert.equal((await listJobs({ sessionID: PARENT }, w.deps))[0].effort, "high");
+  }
+});
+
+test("no effort: the launch is what it always was", async () => {
+  const w = effortWorld();
+  const res = await startJob(chatInput(), w.deps);
+  assert.equal(w.calls.create[0].model, undefined);
+  assert.equal("effort" in res.job, false);
+});
+
+test("an effort the model doesn't have is refused with the levels it has, and nothing starts", async () => {
+  const cases = [
+    [{ model: "openai/gpt-b" }, /openai\/gpt-b.*no effort level "high".*low/],
+    [{ model: "openai/gpt-flat" }, /openai\/gpt-flat.*no effort levels/],
+    [{}, /openai\/gpt-a.*no effort level "max".*low, high/, "max"],
+  ];
+  for (const [extra, sentence, effort = "high"] of cases) {
+    const w = effortWorld();
+    const res = await startJob(chatInput({ ...extra, effort }), w.deps);
+    assert.equal(res.ok, false, JSON.stringify(res));
+    assert.match(res.error, sentence);
+    assert.equal(w.jobs.length, 0);
+    noLaunch(w);
+  }
+});
+
+test("a queued task starts with its effort", async () => {
+  const w = world({ running: MAX_RUNNING_JOBS, extra: { listModels: async () => EFFORT_MODELS, getDefaultModel: async () => GPT_A } });
+  const res = await startJob(chatInput({ effort: "high" }), w.deps);
+  assert.equal(res.queued, true);
+  assert.equal(res.job.effort, "high");
+  await stopJob(w.jobs[0].id, w.deps);
+  await until(() => w.calls.send.length === 1);
+  assert.deepEqual(w.calls.create[0].model, HIGH);
+  assert.deepEqual(w.calls.send[0].model, HIGH);
+  assert.equal(w.job(res.job.id).effort, "high");
+});
+
+test("a fix round and the box's automatic resume keep the effort; a new one replaces it", async () => {
+  for (const extra of [{}, { boxResume: true, requestedBy: "manta" }]) {
+    const w = effortWorld({ pathExists: async () => true });
+    const first = (await startJob(chatInput({ model: "openai/gpt-a", effort: "high" }), w.deps)).job;
+    await endRound(w, first);
+    const next = await continueJob(first.id, { prompt: "again", sessionID: PARENT, ...extra }, w.deps);
+    assert.equal(next.ok, true, JSON.stringify(next));
+    assert.deepEqual(w.calls.send[1].model, HIGH);
+    assert.equal(next.job.effort, "high");
+    await endRound(w, next.job);
+    const lower = await continueJob(next.job.id, { prompt: "quicker", sessionID: PARENT, effort: "low" }, w.deps);
+    assert.deepEqual(w.calls.send[2].model, { ...GPT_A, variant: "low" });
+    assert.equal(lower.job.effort, "low");
+    await endRound(w, lower.job);
+    const refused = await continueJob(lower.job.id, { prompt: "harder", sessionID: PARENT, effort: "max" }, w.deps);
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /no effort level "max".*low, high/);
+    assert.equal(w.calls.send.length, 3);
+  }
+});
+
+test("a fix round may set effort on a task that never pinned a model", async () => {
+  const w = effortWorld({ pathExists: async () => true });
+  const first = (await startJob(chatInput(), w.deps)).job;
+  await endRound(w, first);
+  const next = await continueJob(first.id, { prompt: "think harder", sessionID: PARENT, effort: "high" }, w.deps);
+  assert.equal(next.ok, true, JSON.stringify(next));
+  assert.deepEqual(w.calls.send[1].model, HIGH);
+});
+
+test("a round that changes the model keeps the effort only when the new model has it, and says so otherwise", async () => {
+  const w = effortWorld({ pathExists: async () => true });
+  const first = (await startJob(chatInput({ model: "openai/gpt-a", effort: "low" }), w.deps)).job;
+  await endRound(w, first);
+  const kept = await continueJob(first.id, { prompt: "on b", sessionID: PARENT, model: "openai/gpt-b" }, w.deps);
+  assert.deepEqual(w.calls.send[1].model, { providerID: "openai", modelID: "gpt-b", variant: "low" });
+  assert.equal(kept.effortNote, undefined);
+  await endRound(w, kept.job);
+  const dropped = await continueJob(kept.job.id, { prompt: "on flat", sessionID: PARENT, model: "openai/gpt-flat" }, w.deps);
+  assert.equal(dropped.ok, true, JSON.stringify(dropped));
+  assert.deepEqual(w.calls.send[2].model, { providerID: "openai", modelID: "gpt-flat" });
+  assert.match(dropped.effortNote, /openai\/gpt-flat.*"low".*default/);
+  assert.equal("effort" in dropped.job, false);
+});
+
+test("a paused task resumes with its effort", async () => {
+  const w = effortWorld({ pathExists: async () => true });
+  const first = (await startJob(chatInput({ model: "openai/gpt-a", effort: "high" }), w.deps)).job;
+  // parked the way an interrupted pause leaves it
+  Object.assign(w.job(first.id), { status: "paused", pausedAt: T0 });
+  w.sessions.delete(first.childSessionID);
+  const res = await resumeJob(first.id, w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(w.calls.create.at(-1).model, HIGH);
+  assert.equal(w.job(first.id).effort, "high");
+});
