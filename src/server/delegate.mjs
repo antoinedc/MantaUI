@@ -33,7 +33,6 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { currentRequestLaunch, currentUntrackedLaunch, outsideRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, resolve as resolvePath } from "node:path";
 import { statePath } from "../shared/paths.mjs";
@@ -349,16 +348,8 @@ export async function loadJobs(path = STORE_PATH) {
  * (is this chat led? is a second writer allowed?) must never read an unreadable store as an empty one.
  */
 export async function loadJobsStrict(path = STORE_PATH) {
-  let text;
-  try {
-    text = await readFile(path, "utf-8");
-  } catch (e) {
-    if (e?.code === "ENOENT") return [];
-    throw e;
-  }
-  const parsed = JSON.parse(text);
-  if (!Array.isArray(parsed?.jobs)) throw new Error("the jobs store has no jobs list");
-  return overlayLive(parsed.jobs, readLiveSync(path), parsed.gen, { inPlace: true });
+  // the caller's own list (it appends to it and saves), over the shared records: parsed again only when the file changed
+  return [...mergedSnapshot(path, true)];
 }
 
 // The shared, frozen, parsed job list (see fileSnapshot.mjs): re-read only when the file changed. `loadJobsShared` hands out the
@@ -371,6 +362,7 @@ const jobsSnapshot = createFileSnapshotCache({
     return list;
   },
   validate: (parsed) => Array.isArray(parsed?.jobs),
+  invalid: "the jobs store has no jobs list",
 });
 const liveSnapshot = createFileSnapshotCache({ validate: (parsed) => parsed && typeof parsed === "object" && typeof parsed.gen === "string" && parsed.jobs && typeof parsed.jobs === "object" });
 const mergedSnapshots = new Map(); // store path -> { base, live, merged }: the overlay of the two snapshots, rebuilt only when either changed
