@@ -277,9 +277,9 @@ async function fanOut(tokens, send) {
   for (const token of tokens) {
     try {
       const r = await send(token);
-      results.push({ token, ok: r.ok, prune: r.prune });
+      results.push({ token, ok: r.ok, prune: r.prune, ...(r.ok ? {} : { reason: r.reason }) });
     } catch (e) {
-      results.push({ token, ok: false, prune: false });
+      results.push({ token, ok: false, prune: false, reason: "gateway-error" });
       console.warn(`[gateway-push] token error: ${e?.message ?? e}`);
     }
   }
@@ -287,7 +287,8 @@ async function fanOut(tokens, send) {
 }
 
 // Handle POST /push. Stateless about device tokens — returns per-token
-// `{token, ok, prune}` so the box can prune its own store.
+// `{token, ok, prune}` so the box can prune its own store, plus `reason` when
+// `ok` is false.
 export async function handlePush({
   body,
   store,

@@ -318,6 +318,9 @@ export async function sendApns({ token, payload }, apnsConfig, fetchImpl) {
     payload: envelope,
     jwt,
   });
+  // Don't store a bare icon number: Apple keeps one undelivered notification
+  // per app and device, so it could replace a waiting question.
+  if (isBadgeOnly(payload)) req.headers["apns-expiration"] = "0";
   return deliver(req, fetchImpl);
 }
 

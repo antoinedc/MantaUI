@@ -174,9 +174,9 @@ test("handlePush: returns per-token results in input order with ok+prune shape",
     assert.equal(r.status, 200);
     assert.deepEqual(r.json.results, [
       { token: tokA, ok: true,  prune: false },
-      { token: tokB, ok: false, prune: true  },
-      { token: tokC, ok: false, prune: true  },
-      { token: tokD, ok: false, prune: false }, // 500 = transient, keep
+      { token: tokB, ok: false, prune: true,  reason: "Unregistered" },
+      { token: tokC, ok: false, prune: true,  reason: "BadDeviceToken" },
+      { token: tokD, ok: false, prune: false, reason: "http-error" }, // 500 = transient, keep
     ]);
     assert.equal(calls.length, 4, "every token must have been sent exactly once");
   } finally {
@@ -236,10 +236,26 @@ test("handlePush: a throwing sender → ok:false, prune:false (call continues fo
     assert.equal(calls.length, 3, "all three tokens attempted even when one throws");
     assert.deepEqual(r.json.results, [
       { token: tokGood,  ok: true,  prune: false },
-      { token: tokBad,   ok: false, prune: false },
+      { token: tokBad,   ok: false, prune: false, reason: "transport" },
       { token: tokGood2, ok: true,  prune: false },
     ]);
   } finally {
     await cleanup();
   }
+});
+
+test("handlePush: a send that fails inside the gateway still says why, and logs no token", async (t) => {
+  const printed = [];
+  t.mock.method(console, "warn", (...args) => printed.push(args.join(" ")));
+  const token = makeHexToken("01");
+  const r = await handlePush({
+    body: { box_id: VALID_BOX_ID, tokens: [token], payload: { title: "T", body: "B" }, __bearer: makeToken("good") },
+    store: makeStore(),
+    // No signing key at this path: the send throws before reaching Apple.
+    apnsConfig: { teamId: "T", keyId: "K", bundleId: "b", p8Path: "/nonexistent/key.p8" },
+    apnsSender: async () => ({ status: 200, body: null }),
+  });
+  assert.deepEqual(r.json.results, [{ token, ok: false, prune: false, reason: "gateway-error" }]);
+  assert.match(printed.join("\n"), /ENOENT/);
+  assert.ok(!printed.join("\n").includes(token));
 });

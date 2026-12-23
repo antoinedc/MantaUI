@@ -51,6 +51,7 @@ test("an update reaches Apple with the Live Activity headers and body, and no al
   assert.equal(req.headers["apns-push-type"], "liveactivity");
   assert.equal(req.headers["apns-topic"], "com.antoinedc.mantaui.push-type.liveactivity");
   assert.equal(req.headers["apns-priority"], "10");
+  assert.equal("apns-expiration" in req.headers, false);
   assert.match(req.headers.authorization, /^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
 
   const { aps, ...rest } = JSON.parse(req.body);
@@ -94,13 +95,13 @@ test("each card token gets its own result; a dead one is marked for pruning", as
   const res = await post({ ...UPDATE, tokens });
   assert.equal(res.status, 200);
   assert.deepEqual(
-    res.json.results.map((r) => [r.token, r.ok, r.prune]),
+    res.json.results,
     [
-      [tokens[0], true, false],
-      [tokens[1], false, true],
-      [tokens[2], false, true],
-      [tokens[3], false, false],
-      [tokens[4], false, false],
+      { token: tokens[0], ok: true, prune: false },
+      { token: tokens[1], ok: false, prune: true, reason: "Unregistered" },
+      { token: tokens[2], ok: false, prune: true, reason: "BadDeviceToken" },
+      { token: tokens[3], ok: false, prune: false, reason: "InternalServerError" },
+      { token: tokens[4], ok: false, prune: false, reason: "transport" },
     ],
   );
 });

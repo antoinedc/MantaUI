@@ -128,3 +128,12 @@ test("a badge-only push with a bad badge is refused, not sent as an empty alert"
   assert.equal(response.json.error, "invalid_badge");
   assert.equal(calls.length, 0);
 });
+
+test("only a badge-only push tells Apple not to store it", async (t) => {
+  const badgeOnly = await push(t, { badge: 2 });
+  assert.equal(badgeOnly.calls[0].headers["apns-expiration"], "0");
+  for (const alert of [ALERT, { ...ALERT, badge: 2 }, { ...ALERT, badge: 0, answers: ["Yes"] }, { body: "Ship it?", badge: 1 }]) {
+    const { calls } = await push(t, alert);
+    assert.equal("apns-expiration" in calls[0].headers, false, JSON.stringify(alert));
+  }
+});
