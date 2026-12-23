@@ -12,7 +12,7 @@ final class FakeVoiceBox {
     var uploads: [(id: String, sessionId: String, audio: String)] = []
     var retried: [String] = []
     var joinFails = false
-    /// Runs while an upload (or a join) is under way.
+    /// Runs while an upload is under way, or once a join has written its file.
     var duringUpload: (@MainActor () async throws -> Void)?
     var duringJoin: (@MainActor () async throws -> Void)?
 
@@ -39,11 +39,11 @@ final class FakeVoiceBox {
         return try answers.removeFirst().get()
     }
     private func join(_ parts: [URL], _ output: URL) async throws {
-        try await duringJoin?()
         if joinFails { throw CocoaError(.fileWriteUnknown) }
         var all = Data()
         for part in parts { all.append(try Data(contentsOf: part)) }
         try all.write(to: output)
+        try await duringJoin?()
     }
 }
 
