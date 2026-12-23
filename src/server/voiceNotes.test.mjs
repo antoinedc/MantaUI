@@ -560,7 +560,7 @@ test("a recording stored while the sweep or a playback prune is at work is kept"
     uploadVoiceNote({ ...CLIENT_UPLOAD, noteId, ttlHours }, { ...deps, transcribe: groqDown });
 
   await add(a, 1);
-  const { sweep } = createVoiceSweep({ ...deps, now: () => new Date(10 * 3600 * 1000), rmAudio: () => add(b, 100) });
+  const { sweep } = createVoiceSweep({ ...deps, now: () => new Date(Date.now() + 10 * 3600 * 1000), rmAudio: () => add(b, 100) });
   await sweep();
   assert.deepEqual(deps.load().map((n) => [n.id, n.audioAvailable]), [[a, false], [b, true]]);
 
