@@ -37,7 +37,7 @@ const EXEMPT = {
   "handoff/engine.mjs": { count: 1, why: "the engine's own poster: it posts to targets it already resolved/fenced/claimed" },
   "handoff/wiring.mjs": { count: 2, why: "adapter handing the raw client to the engine" },
   "delegate.mjs": { count: 4, why: "the opening prompt / command of a child session created seconds earlier — nothing can replace or fence it yet; and the answer to a task's question steered into the task's RUNNING child (`deliverToTask`): a child with a handoff pending is never steered into (it waits for the round to end, deferSettlement), and the record points at the live child. Likewise the one message to a RUNNING child whose background commands are gone (`sendNoWake`): skipped while a handoff is pending" },
-  "rpc.mjs": { count: 5, why: "forge ship-preview's own throwaway session; the user send + command paths each run behind handoff.admitPrompt / handoff.guardCommand (asserted below), the raw fallback is only for an engine-less test build" },
+  "rpc.mjs": { count: 6, why: "forge ship-preview's own throwaway session; the user send (and the note before a spoken one) + command paths each run behind handoff.admitPrompt / handoff.admitSynthetic / handoff.guardCommand (asserted below), the raw fallback is only for an engine-less test build" },
   "index.mjs": { count: 3, why: "a delegate child's opening prompt and command, and the knowledge skill trial's session client (a headless session the trial creates itself, marked manta.knowledgeTrial and never auto-handed-off)" },
   "routines.mjs": { count: 3, why: "a routine run's own headless session (opening prompt, the one missing-report re-prompt, a crash-recovery resend): created by the engine, marked manta.routineId, and never auto-handed-off (maybeAuto skips it)" },
   "knowledge/trial.mjs": { count: 1, why: "the skill trial's opening prompt to a headless session it created seconds earlier, marked manta.knowledgeTrial; maybeAuto skips it and nothing can replace or fence it" },
@@ -95,6 +95,7 @@ test("promptDelivery resolves before anything is queued, and again at drain time
 test("the client send and command rpc handlers run the resolver before anything else", () => {
   const rpc = read("rpc.mjs");
   assert.match(rpc, /const result = handoff && userInput \? await handoff\.admitPrompt\(userInput\) : await oc\.sendPrompt\(userInput\);/);
+  assert.match(rpc, /postNote: \(sessionId, note\) => \(handoff \? handoff\.admitSynthetic\(sessionId, note\) : oc\.postSynthetic\(sessionId, note\)\),/, "a spoken message's note is admitted like the message");
   assert.match(rpc, /const \{ appGenerated, \.\.\.clientInput \} = input \?\? \{\};\s*const userInput = input && \{ \.\.\.clientInput, origin: appGenerated === true \? "unknown" : "user" \};/, "the user origin is set server-side, after the client's fields; a client can only lower it");
   assert.match(rpc, /if \(handoff && input\) input = \{ \.\.\.input, sessionId: handoff\.guardCommand\(input\.sessionId\)\.target \};/);
   const cmd = rpc.slice(rpc.indexOf('"opencode:run-command"'));
