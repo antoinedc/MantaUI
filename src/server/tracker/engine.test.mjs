@@ -4677,3 +4677,41 @@ test("overview: the number of queries grows with neither the queued tasks nor th
   }
   assert.equal(count(), before);
 });
+
+// ---- nothing that may have gone out is repeated (failed-tasks design, brief 3): the gate in front of the retry ----
+
+/** A build task that ran out of time, its retry delay over; `w.may` is what the gate answers. */
+async function failedOnce(t, extra = {}) {
+  const gate = { asked: [], may: "checking" };
+  const { w, id } = await itemBuilding(t, { mayRepeat: async (a) => (gate.asked.push(a), gate.may), ...extra });
+  const spec = w.launches[0];
+  const job = { id: spec.ids.jobId, status: "failed", endReason: "time-limit", tracker: spec.tracker };
+  w.jobs.set(job.id, job);
+  assert.equal(gate.asked.length, 0, "a first launch repeats nothing");
+  await w.engine.jobEnded(job);
+  w.now += 2 * HOUR; // past the retry delay
+  return { w, id, gate, job };
+}
+
+test("a retry waits for the gate: not launched while it checks, launched on yes", async (t) => {
+  const { w, gate, job } = await failedOnce(t);
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 1);
+  assert.deepEqual(gate.asked, [{ jobId: job.id, how: "retry" }]);
+  gate.may = "yes";
+  w.now += 60_001;
+  await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 2);
+});
+
+for (const [may, why] of [["ask", "part of it may already have gone out"], ["done", "already went out"]]) {
+  test(`a retry the gate answers "${may}" is never launched; the lead has the item`, async (t) => {
+    const { w, id, gate } = await failedOnce(t);
+    gate.may = may;
+    await w.engine.dispatchDue();
+    w.now += DAY;
+    await w.engine.sweep();
+    assert.equal(w.launches.length, 1);
+    assert.match(sql(w, "SELECT held FROM item WHERE id=?", id).held, new RegExp(why));
+  });
+}

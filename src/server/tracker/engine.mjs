@@ -35,6 +35,7 @@ const BATCH_RETRY_MS = 30 * 60_000;
 /** After the background budget says wait, no model call (sorter or chaser) is made for this long; the items stay due. */
 export const BUDGET_RETRY_MS = 5 * 60_000;
 const STALLED_RETRY_MS = 30_000;
+const REPEAT_CHECK_MS = 60_000; // how long a retry waits before the check for what already went out is asked again
 /**
  * A task that ended without doing its work (cut off, never started, or died at once with nothing done: a plan's usage limit looks like this) is
  * launched again, up to this many times, each after the delay at its index, so a wall that stays up for hours isn't hammered. Then the user is told.
@@ -145,6 +146,7 @@ export function createTrackerEngine({
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
   isInfrastructureEnd = retryableEnd, // (job) → does a failed end deserve another try (see RETRY_DELAYS_MS)
+  mayRepeat = async () => "yes", // ({ jobId, how }) → may a failed task be run again? (work/recovery/repeatGate.mjs): "yes" | "checking" | "ask" | "done"
   limitOfJob = () => null, // (job) → `{ provider, label, resetsAt }` when a failed task ended on its provider's plan limit with a known reset time (providerLimits.mjs), else null
   limitForHandler = async () => null, // (handlerSlug, { provider }) → the same, when the handler's own model is on a plan at its limit NOW (an agent's pin; with none, the provider a row was parked for); `{ limited:false, roomAt }` when a poller reading taken at `roomAt` says the plan has room; null when nothing is known (never read as room)
   formatTime = (ms) => formatResetTime(ms), // (ms) → "Mon 21 Dec 23:02" in the box's time zone
@@ -1223,6 +1225,25 @@ export function createTrackerEngine({
   /** A slot freed: the rows refused for want of one are due now, not when their back-off (up to 10 minutes) runs out. In a transaction. */
   const wakeSlotWaits = () => run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
 
+  /** The last run of this row's label round that failed (or was stopped by a plan limit): a launch of the row repeats it. null: a first launch. */
+  const repeatedRun = (d) => (d.handler === "manta" ? null : get(`SELECT json_extract(data,'$.jobId') AS jobId FROM item_event WHERE item_id=? AND json_extract(data,'$.label')=? AND json_extract(data,'$.round')=?
+    AND (kind IN ('work-retried','work-limited') OR (kind='work-ended' AND json_extract(data,'$.status')='failed')) ORDER BY seq DESC LIMIT 1`, d.item_id, labelRow(d.label_id).name, d.round)?.jobId ?? null);
+  /** The gate in front of every repeat this dispatcher makes. False: not now ("checking"), or never (the lead is told and the row ends). */
+  async function repeatAllowed(row) {
+    const jobId = repeatedRun(row);
+    if (!jobId) return true;
+    const may = await mayRepeat({ jobId, how: "retry" });
+    if (may === "yes") return true;
+    transact(() => {
+      if (may === "checking") return run("UPDATE dispatch SET next_at=? WHERE id=? AND state='waiting'", now() + REPEAT_CHECK_MS, row.id);
+      if (!run("UPDATE dispatch SET state='ended' WHERE id=? AND state='waiting'", row.id).changes) return;
+      const i = itemRow(row.item_id), lab = labelRow(row.label_id);
+      const why = may === "done" ? "what it sends or releases already went out" : "part of it may already have gone out";
+      hold(i.id, TASK_FAILED, `The task for "${lab.name}" on #${i.number} failed and wasn't started again: ${why}`, { kind: "system", id: "dispatcher" }, null, { labelId: lab.id, round: row.round, subject: lab.name });
+    });
+    return false;
+  }
+
   const dispatching = new Set();
   /** Launches what is due. Safe to call concurrently and from stale candidate lists: each row is claimed by `claimRow`, and the launch carries ids minted when the label committed. */
   async function dispatchDue() {
@@ -1232,7 +1253,7 @@ export function createTrackerEngine({
     await readHandedOver();
     await holdSlotWaits();
     for (const row of launchable()) {
-      if (dispatching.has(row.id)) continue;
+      if (dispatching.has(row.id) || !(await repeatAllowed(row))) continue;
       const claim = claimRow(row.id);
       if (!claim) continue;
       dispatching.add(row.id);

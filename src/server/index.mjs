@@ -262,7 +262,7 @@ import { createProviderLimits } from "./providerLimits.mjs";
 import { createForeignResumeWatch, readServeUptimeMs } from "./foreignResume.mjs";
 import { createChatSupervisor } from "./chatSupervisor.mjs";
 import { createSupervisorStore } from "./chatSupervisorStore.mjs";
-import { createPendingWork, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
+import { createPendingWork, createIsSupervised, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
 import { classifyLimitSignal } from "./usageStopper.mjs";
 import { createUsageResumeEngine } from "./usageResume.mjs";
 import { createProviderHealth } from "./providerHealth.mjs";
@@ -304,6 +304,8 @@ import { createHandoffHandler } from "./handoffRoute.mjs";
 import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
 import { createRecoveryLedger } from "./work/recovery/ledger.mjs";
+import { createOutsideCheck } from "./work/recovery/outsideCheck.mjs";
+import { createRepeatGate } from "./work/recovery/repeatGate.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
 import { createReadMemos } from "./work/needsMemo.mjs";
@@ -1583,12 +1585,16 @@ const projectActions = createProjectActions({
   },
 });
 const { promise: handedActionsLater, resolve: handedActionsBuilt } = Promise.withResolvers(); // built further down, after this engine
+const { promise: repeatGateLater, resolve: repeatGateBuilt } = Promise.withResolvers(); // built further down too
 const delegateEngine = createDelegateEngine({
   get remote() {
     return workers.remote();
   },
   // a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
-  autoResume: async (job, { cut }) => (await handedActionsLater).resumeAfterRestart(job.id, cut),
+  autoResume: async (job, { cut, sent }) => (await handedActionsLater).resumeAfterRestart(job.id, cut, sent),
+  // nothing that may have gone out is repeated (work/recovery)
+  mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
+  sentBy: async (jobId, how) => (await repeatGateLater).sentBy(jobId, how),
   requestDelivery: requestDeliveryBridge,
   autonomyPolicy,
   projectActions,
@@ -3508,6 +3514,7 @@ const trackerEngine = createTrackerEngine({
   // the tasks live now (running, or queued for a slot): a queued launch of an item a chat handed to one of them does not start beside it
   runningJobs: async () => liveJobIds(await delegateEngine.loadRecordsStrict()),
   ask: (prompt, opts) => trackerAsk(prompt, opts),
+  mayRepeat: async (a) => (await repeatGateLater).mayRepeat(a),
   isInfrastructureEnd: (job) => retryableEnd(job) || job?.error === LOST_RUN_MESSAGE, // a failed end a retry may help (tracker/engine.mjs), plus a run the box lost
   // a plan at its limit with a known reset time is waited for, never launched into (and the project's lead chat is told once); no model is ever swapped
   limitOfJob: (job) => providerLimits.limitOfJob(job),
@@ -3545,6 +3552,25 @@ settleCapturedRef.current = createCapturedSettler({
   settle: (id, decision) => taskQuestions.settle(id, decision),
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
+// The check for what already went out, and the gate every automatic repeat asks (src/server/work/recovery). It is never held back by the
+// background budget: a failure is settled now or asked about.
+repeatGateBuilt(createRepeatGate({
+  loadJobs: () => delegateEngine.loadRecordsStrict(),
+  readHistory: (sid) => oc.listRawTimeline(sid, { type: "assistant" }),
+  listChildSessions: (sid) => oc.listChildSessions(sid),
+  folderExists: existsSync,
+  check: createOutsideCheck({
+    redact: async (text) => {
+      const r = await trialScanner.redact(text);
+      return r.unavailable ? null : r.text;
+    },
+    ask: async ({ instruction, directory, permissions }) => {
+      const out = await knowledgeRunner({ taskClass: "outside-check", context: [{ priority: 1, text: instruction }], directory: directory ?? "~", deps: { permissions } });
+      if (out.ok === false) throw new Error(`the check didn't run: ${out.code}`);
+      return out.text;
+    },
+  }),
+}));
 // Merges go through Manta (agentMerge.mjs, the `git_merge` tool): the user's merge setting and the repository's required checks are
 // applied by the box. What waits (for checks, or for the user's yes) is kept in one small file and finished here, also after a restart.
 const AGENT_MERGES_PATH = statePath("agent-merges.json");
@@ -4327,7 +4353,7 @@ startPoller(() => missedQuestions.run(), { intervalMs: 30_000, label: "missed-qu
     return slugs.length ? agentsEngine.ledChatsByProject(slugs) : {};
   };
   chatSupervisor = createChatSupervisor({
-    isSupervised: (sid) => agentsEngine.supervisedChat(sid),
+    isSupervised: createIsSupervised({ isSupervised: (sid) => agentsEngine.supervisedChat(sid), loadJobs: loadSupervisorJobs, isRunSession: (sid) => routinesEngine.isRunSession(sid) }),
     readLastEnd: (sid) => oc.readLastTurnEnd(sid),
     pendingWork: createPendingWork({
       loadJobs: loadSupervisorJobs,

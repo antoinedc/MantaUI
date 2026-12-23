@@ -26,7 +26,7 @@ const memoryStore = fakeStore;
 test("the runner knows exactly the knowledge classes; a class that is not a knowledge class is unknown", async () => {
   assert.deepEqual(Object.keys(TASK_CLASSES).sort(), [
     "agent-change-review", "agent-learning", "agent-rule-check", "agent-script-review", "agent-trial-grade", "curator-notes", "curator-rules", "curator-skills",
-    "knowledge-actions", "knowledge-capture", "knowledge-corrections", "knowledge-trial", "upgrade-verify",
+    "knowledge-actions", "knowledge-capture", "knowledge-corrections", "knowledge-trial", "outside-check", "upgrade-verify",
   ]);
   for (const name of ["ambient-summarize", "gatekeeper", "worthiness", "digest-compose", "suggest", "triage", "spawn"]) {
     assert.throws(() => getTaskClass(name), /unknown task class/, name);
@@ -122,4 +122,12 @@ test("the reaper owns Manta's stamped `knowledge:` sessions by default: it sweep
   assert.deepEqual(await reaper.tick(), ["orphan"]);
   assert.deepEqual(deleted, ["orphan"]);
   assert.equal(KNOWLEDGE_TITLE_PREFIX, "knowledge:");
+});
+
+test("a run's own session rules reach the session it is run on (the outside check may only read)", async () => {
+  const seen = [];
+  const permissions = [{ action: "*", resource: "*", effect: "deny" }];
+  const oc = { runEphemeralSession: async (opts) => (seen.push(opts.permissions), { text: "answer", sid: "sid-1" }) };
+  await runEphemeral({ taskClass: "outside-check", deps: { oc, permissions, activeStore: memoryStore(), resolveModel: async () => OPUS, preflight: allow } });
+  assert.deepEqual(seen, [permissions]);
 });

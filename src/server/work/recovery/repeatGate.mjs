@@ -1,0 +1,73 @@
+// The gate every AUTOMATIC repeat of a failed task asks first (failed-tasks design §5). `how`: "resume" (the same session goes on) or
+// "retry" (a fresh one). "yes": repeat. "checking": ask again shortly. "ask": don't repeat, tell the lead. "done": it all went out already.
+// Verdicts live in memory: after a restart of the box the check is made again, and nothing is repeated meanwhile.
+import { callsInDoubt, canActOutside, CHECK_LIMIT_MS } from "./outsideCheck.mjs";
+
+const SUBAGENT_DEPTH = 3;
+
+/**
+ * @param {object} deps
+ * @param {() => Promise<object[]>} deps.loadJobs  throws when the store can't be read
+ * @param {(sessionId: string) => Promise<object[]>} deps.readHistory  the session's raw assistant records; throws when it can't be read
+ * @param {(sessionId: string) => Promise<{ id: string }[]>} [deps.listChildSessions]  its subagents' sessions
+ * @param {(path: string) => boolean} deps.folderExists
+ * @param {(a: { calls: object[], folder: string|null }) => Promise<object>} deps.check  outsideCheck.mjs
+ */
+export function createRepeatGate({ loadJobs, readHistory, listChildSessions = async () => [], folderExists, check, now = Date.now, log = console }) {
+  const seen = new Map(); // `${jobId}|${how}` → { since, verdict?, answer?, running? }
+
+  async function historyOf(sessionId, depth = 0) {
+    const records = [...((await readHistory(sessionId)) ?? [])];
+    if (depth >= SUBAGENT_DEPTH) return records;
+    for (const child of (await listChildSessions(sessionId)) ?? []) records.push(...(await historyOf(child.id, depth + 1)));
+    return records;
+  }
+
+  const verdictOf = (answer, how) => {
+    if (answer.effect === "none") return "yes";
+    if (answer.effect === "all") return how === "resume" ? "yes" : "done";
+    return "ask";
+  };
+
+  async function mayRepeat({ jobId, how }) {
+    const key = `${jobId}|${how}`;
+    let entry = seen.get(key);
+    if (!entry) seen.set(key, (entry = { since: now() }));
+    if (entry.verdict) return entry.verdict;
+    if (entry.running) return "checking";
+    const settle = (verdict, answer = null) => {
+      Object.assign(entry, { verdict, answer, running: false });
+      log.log?.(`[recovery] ${how} of ${jobId}: ${verdict}${answer ? ` (effect ${answer.effect}${answer.why ? `, ${answer.why}` : ""})` : " (nothing that could act outside)"}`);
+      return verdict;
+    };
+    let job;
+    let calls;
+    try {
+      job = ((await loadJobs()) ?? []).find((j) => j.id === jobId);
+      if (!job) return settle("ask", { effect: "unknown", why: "its record is gone" });
+      // never started: there is nothing to have sent
+      if (!job.childSessionID || job.submittedAt === null) return settle("yes");
+      calls = callsInDoubt(await historyOf(job.childSessionID), how);
+    } catch (e) {
+      log.warn?.(`[recovery] couldn't read what ${jobId} did: ${e?.message ?? e}`);
+      return now() - entry.since >= CHECK_LIMIT_MS ? settle("ask", { effect: "unknown", why: "its history can't be read" }) : "checking";
+    }
+    if (entry.running) return "checking"; // another caller got here during the reads
+    if (!canActOutside(calls)) return settle("yes");
+    entry.running = true;
+    const folder = [job.worktree, job.executionDirectory, job.parentDirectory].find((f) => f && folderExists(f)) ?? null;
+    void check({ calls, folder }).then(
+      (answer) => settle(verdictOf(answer, how), answer),
+      (e) => settle("ask", { effect: "unknown", why: String(e?.message ?? e) }),
+    );
+    return "checking";
+  }
+
+  /** What the check found for a repeat it allowed although something went out, for the run that goes on. */
+  function sentBy(jobId, how) {
+    const answer = seen.get(`${jobId}|${how}`)?.answer;
+    return answer?.effect === "all" ? `The box checked: what you set out to send or release already went out (${answer.evidence.join(" | ")}). Don't do it again.` : null;
+  }
+
+  return { mayRepeat, sentBy };
+}

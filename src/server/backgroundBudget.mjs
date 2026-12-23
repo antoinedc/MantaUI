@@ -78,6 +78,8 @@ export const WORK_CLASS = Object.freeze({
   "tracker-triage": CLASS.ESSENTIAL,
   // a task the tracker's dispatcher starts for an item no person is behind (its usage is booked here, but the share cap does not decide whether it starts)
   "tracker-task": CLASS.ESSENTIAL,
+  // the check for what of a failed task already went out, before the task is repeated: a failure is settled or asked about now
+  "outside-check": CLASS.ESSENTIAL,
   // sorting the existing conversations into topics (consolidated work, plan mode): a bounded batch of cheap calls that nobody waits for
   "topic-sorting": CLASS.BATCH,
   // the short note under a Context link of an artifact or a decision card (work modes W5a): written once when the thing appears, so it is continuous work; below the tracker's own, and when the budget refuses the panel shows the agent's own words
@@ -95,6 +97,7 @@ export const WORK_BANDS = Object.freeze({
   "agent-trial": "balanced",
   "tracker-triage": "fast",
   "tracker-task": "balanced",
+  "outside-check": "balanced",
   "topic-sorting": "fast",
   "context-text": "fast",
   "curator-notes": "balanced",

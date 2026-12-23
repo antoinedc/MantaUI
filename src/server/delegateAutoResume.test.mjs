@@ -56,7 +56,7 @@ function cutWorld(over = {}, opts = {}) {
   w.deps.listRawTimeline = async (sid, { type } = {}) => (sid === CHILD ? w.history.filter((r) => !type || r.type === type) : []);
   w.deps.redactText = async (text) => text;
   const actions = handedActionsOf(w);
-  w.deps.autoResume = (job, facts) => (w.cuts.push(facts.cut), actions.resumeAfterRestart(job.id, facts.cut));
+  w.deps.autoResume = (job, facts) => (w.cuts.push(facts.cut), actions.resumeAfterRestart(job.id, facts.cut, facts.sent));
   w.rounds = () => w.jobs.filter((j) => j.continues);
   w.sweep = () => sweepDelegateJobs(w.deps, { settle: false });
   return w;
@@ -331,4 +331,33 @@ test("a queued resume cancelled right after a box restart stays cancelled", asyn
   await w.sweep();
   assert.equal(w.rounds().length, 0);
   assert.equal(w.job("fail0001").completionDelivery, "not-needed");
+});
+
+// ---- nothing that may have gone out is repeated (failed-tasks design, brief 3): the gate in front of the resume ----
+
+test("while the check runs the cut-off round waits; once it says yes it is resumed, told what already went out", async () => {
+  const w = cutWorld();
+  const asked = [];
+  let verdict = "checking";
+  w.deps.mayRepeat = async (a) => (asked.push(a), verdict);
+  w.deps.sentBy = async () => "The box checked: it all went out.";
+  await cutOff(w);
+  assert.deepEqual(asked[0], { jobId: "fail0001", how: "resume" });
+  assert.equal(w.rounds().length, 0);
+  assert.equal(w.posted.length, 0);
+  assert.equal(w.job("fail0001").completionDelivery, "deferred");
+  verdict = "yes";
+  await w.sweep();
+  assert.equal(w.rounds().length, 1);
+  assert.match(w.calls.send[0].text, /The box checked: it all went out\./);
+});
+
+test("when the gate says ask, nothing is resumed and the chat is told as for any failure", async () => {
+  const w = cutWorld();
+  w.deps.mayRepeat = async () => "ask";
+  await cutOff(w);
+  await w.sweep();
+  assert.equal(w.rounds().length, 0);
+  assert.equal(w.calls.send.length, 0);
+  assert.equal(w.posted.length, 1);
 });

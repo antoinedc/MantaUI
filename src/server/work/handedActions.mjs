@@ -25,13 +25,13 @@ export function resumePrompt(job) {
  * What a run cut off by a restart of OpenCode is told when the box resumes it itself. `cut`: its killed commands (redacted), or null when the
  * history couldn't be read.
  */
-export function restartPrompt(cut) {
+export function restartPrompt(cut, sent = null) {
   const commands = cut === null
     ? "The box couldn't read which of your commands were killed: treat any command you ran last as possibly unfinished."
     : cut.length
       ? `These commands of yours were killed before they finished:\n${cut.map((c) => `- ${c}`).join("\n")}`
       : "The box found no command of yours that was killed, but it can miss one: check what your last command did before going on.";
-  return `OpenCode restarted while you were working, so your run was cut off. The box resumes it now.\n\n${commands}\n\n${BEFORE_RUNNING_AGAIN}`;
+  return `OpenCode restarted while you were working, so your run was cut off. The box resumes it now.\n\n${commands}\n\n${sent ? `${sent}\n\n` : ""}${BEFORE_RUNNING_AGAIN}`;
 }
 
 /**
@@ -117,7 +117,7 @@ export function createHandedActions({ jobOf, readSession, pathExists, samePath, 
     /** Picks the failed run up where it stopped. `before` is called right before the launch (it refuses a task that changed meanwhile). `{ queued }`. Refused with a sentence. */
     resume,
     /** The box's own Resume of a run cut off by a restart of OpenCode (`delegate.mjs`): the same, told which commands were killed. */
-    resumeAfterRestart: (jobId, cut) => resume(jobId, { prompt: restartPrompt(cut), boxResume: true }),
+    resumeAfterRestart: (jobId, cut, sent) => resume(jobId, { prompt: restartPrompt(cut, sent), boxResume: true }),
     /** Starts the failed run's hand-off again as a new run, for the task `item` (its id); `before` as for `resume`. `{ queued }`. Refused with a sentence. */
     async rerun({ jobId, item, before }) {
       before?.();

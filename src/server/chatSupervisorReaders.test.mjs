@@ -1,7 +1,7 @@
 // What the chat supervisor reads from the box's stores (spec step 5 §4.C "work in flight"): the readers, with fake stores.
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { createPendingWork, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
+import { createPendingWork, createIsSupervised, createCandidates, createLimitFor } from "./chatSupervisorReaders.mjs";
 
 const NOW = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -89,4 +89,16 @@ describe("limitFor", () => {
     assert.equal(limitFor({ limitOf: () => ({ limited: false }) })("s", {}), null);
     assert.equal(limitFor({ modelOfSession: () => null })("s", {}), null);
   });
+});
+
+test("the supervisor leaves the sessions of tasks and routine runs alone", async () => {
+  const supervised = createIsSupervised({
+    isSupervised: async () => ({ kind: "project", project: "envie" }),
+    loadJobs: async () => [{ childSessionID: "ses_task", origin: "delegate" }, { childSessionID: "ses_adopted", origin: "observed" }],
+    isRunSession: async (sid) => sid === "ses_run",
+  });
+  assert.equal(await supervised("ses_task"), null);
+  assert.equal(await supervised("ses_run"), null);
+  assert.deepEqual(await supervised("ses_lead"), { kind: "project", project: "envie" });
+  assert.deepEqual(await supervised("ses_adopted"), { kind: "project", project: "envie" });
 });
