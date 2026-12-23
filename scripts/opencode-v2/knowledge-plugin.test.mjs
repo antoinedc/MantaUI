@@ -660,5 +660,5 @@ test("the event reader asks OpenCode for the events the plugin acts on, not for 
   await installBriefing(ctx);
   await sleep(10);
   const types = [...(asked[0]?.types ?? [])].sort();
-  assert.deepEqual(types, ["session.compaction.ended", "session.compaction.failed", "session.created", "session.deleted"]);
+  assert.deepEqual(types, ["session.compaction.ended", "session.compaction.failed", "session.created", "session.deleted", "session.execution.interrupted"]);
 });
