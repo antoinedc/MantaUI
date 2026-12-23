@@ -354,14 +354,12 @@ struct VoiceNotePlayerRow: View {
 // MARK: - Pending voice-note row
 
 /// The not-yet-real row shown in the composer while a take uploads +
-/// transcribes, and the Retry affordance when transcription failed (the 409
-/// path). The recording is KEPT — a stored-but-untranscribed note is offered a
-/// Retry, never discarded (BET-1029 decision #3).
+/// transcribes, and the Retry affordance when either failed. The recording is
+/// KEPT and offered a Retry, never discarded (BET-1029 decision #3).
 struct VoiceNotePendingRow: View {
     let peaks: [UInt8]
     let durationMs: Int
-    /// Non-nil once the upload resolved to a stored-but-untranscribed note —
-    /// surfaces a Retry against its id.
+    /// Non-nil once sending failed — surfaces a Retry.
     let error: String?
     let tokens: Tokens
     let onRetry: (() -> Void)?

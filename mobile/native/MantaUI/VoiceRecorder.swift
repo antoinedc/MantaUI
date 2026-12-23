@@ -1,5 +1,6 @@
-import AVFoundation
+#if canImport(Combine)
 import Combine
+#endif
 import Foundation
 
 // ===========================================================================
@@ -10,39 +11,58 @@ import Foundation
 // The recording AND transcription live on the box (Groq via `voice:transcribe`)
 // — the device's only job here is to capture the audio, sample its amplitude
 // into the shared peak contract, and hand the bytes over, exactly as the
-// desktop does. This file owns the capture + the mic permission gate + the
+// desktop does. This file owns the take + the
 // amplitude metering; it does NOT transcribe.
 //
 // The mime is `audio/mp4`: iOS records AAC-in-.m4a via AVAudioRecorder, the
 // only sane container on Apple platforms.
 //
-// This is the testable FOUNDATION for the sibling recording-UI and voice-notes
-// tickets; it ships no UI of its own.
+// A take is written into the `VoiceOutbox` as it goes. An interruption closes
+// the current segment and pauses the take; resume opens a new segment, and the
+// segments are joined when it is sent.
+//
+// Foundation-only (the microphone is behind `VoiceCaptureDevice`, implemented
+// in AVVoiceCaptureDevice.swift), so it is unit-tested on Linux too.
 // ===========================================================================
 
+/// The microphone, as the recorder needs it.
 @MainActor
-final class VoiceRecorder: ObservableObject {
+protocol VoiceCaptureDevice: AnyObject {
+    /// The system took the audio session (call, Siri, alarm). Start only.
+    var onInterruption: (() -> Void)? { get set }
+    var onRouteChange: (() -> Void)? { get set }
+    var isCapturing: Bool { get }
+    var hasInput: Bool { get }
+    func begin(writingTo url: URL) throws
+    /// Current linear level, `0...1`.
+    func level() -> Double
+    /// Stop and finalize the file.
+    func end()
+}
 
-    /// The result of a finished take: the audio bytes, its (pause-excluded)
-    /// duration in ms, and the stored waveform peaks (`0...255`, at most
-    /// `VOICE_MAX_STORED_PEAKS`). Never bare bytes.
-    struct Take {
-        let data: Data
-        let durationMs: Int
-        let peaks: [UInt8]
-    }
+@MainActor
+final class VoiceRecorder {
 
     /// The current gesture phase (the machine's own `VoicePhase`), so the
     /// recording UI can render held/locked/paused/cancelling surfaces.
-    @Published private(set) var phase: VoicePhase = .idle
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var phase: VoicePhase = .idle
 
     /// The live meter tail — the last `VOICE_LIVE_WINDOW_BARS` quantized
     /// samples. NOT renormalised (see `Waveform.normalizeForDisplay` doc — the
     /// live meter pins its ceiling at 1.0 on purpose).
-    @Published private(set) var livePeaks: [UInt8] = []
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var livePeaks: [UInt8] = []
 
     /// Elapsed recording time in ms, with paused time excluded (decision #5).
-    @Published private(set) var durationMs: Int = 0
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var durationMs: Int = 0
 
     /// Whether capture is actively running (the take is live on the mic).
     var isRecording: Bool {
@@ -61,51 +81,55 @@ final class VoiceRecorder: ObservableObject {
     /// chooses nothing on its own (BET-1028: "Fire the haptics the machine
     /// asks for; the view chooses no haptics itself"). Cleared by
     /// `consumeHaptic()` once fired.
-    @Published private(set) var haptic: VoiceHaptic?
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var haptic: VoiceHaptic?
 
     /// Last non-phase error surfaced to the UI (e.g. a denied permission).
-    @Published private(set) var lastError: String?
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var lastError: String?
 
-    private var recorder: AVAudioRecorder?
-    private var fileURL: URL?
+    /// A take the hard cap finished, waiting to be sent.
+    #if canImport(Combine)
+    @Published
+    #endif
+    private(set) var cappedTake: VoiceRecording?
+
+    /// The conversation new takes belong to.
+    var sessionId = ""
+
+    let outbox: VoiceOutbox
+    private let device: VoiceCaptureDevice
+    /// False for terminal dictation, which has no paused bar: an interrupted
+    /// take is dropped there.
+    private let keepsInterruptedTakes: Bool
+    private let now: () -> Date
+    private var take: VoiceRecording?
+    /// File name of the segment being recorded; nil once it is closed.
+    private var openSegment: String?
     private var meterTimer: Timer?
 
     // Timekeeping (decision #5: paused time never counts toward the cap).
     private var segmentStart: Date?
     private var accumulatedMs: Int = 0
 
-    // Peaks (one linear sample every VOICE_SAMPLE_INTERVAL_MS).
-    private var peakBuf: [Double] = []
-    private var lastLinearLevel: Double = 0
-
-    // The cap auto-sends (decision #6); the take is parked here until stop().
-    private var pendingTake: Take?
+    // Levels (one every VOICE_SAMPLE_INTERVAL_MS).
+    private var samples: [UInt8] = []
 
     // Guards: a stop arriving twice must not double-fire; pause must not double.
     private var stopRequested = false
 
-    private var interruptionObserver: NSObjectProtocol?
-    private var routeChangeObserver: NSObjectProtocol?
-
-    // MARK: - Permission
-
-    /// Request mic permission the first time it is pressed. Returns true only
-    /// when granted. Must be called before `start()`.
-    func requestPermission() async -> Bool {
-        switch AVAudioApplication.shared.recordPermission {
-        case .granted:
-            return true
-        case .denied:
-            return false
-        case .undetermined:
-            return await withCheckedContinuation { continuation in
-                AVAudioApplication.requestRecordPermission { granted in
-                    continuation.resume(returning: granted)
-                }
-            }
-        @unknown default:
-            return false
-        }
+    init(device: VoiceCaptureDevice, outbox: VoiceOutbox,
+         keepsInterruptedTakes: Bool = true, now: @escaping () -> Date = { Date() }) {
+        self.device = device
+        self.outbox = outbox
+        self.keepsInterruptedTakes = keepsInterruptedTakes
+        self.now = now
+        device.onInterruption = { [weak self] in self?.interrupt() }
+        device.onRouteChange = { [weak self] in self?.routeChanged() }
     }
 
     // MARK: - Capture lifecycle
@@ -122,35 +146,14 @@ final class VoiceRecorder: ObservableObject {
         publishHaptic(effect)
 
         stopRequested = false
-        pendingTake = nil
+        cappedTake = nil
         accumulatedMs = 0
-        segmentStart = Date()
         durationMs = 0
-        peakBuf = []
-        lastLinearLevel = 0
-
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("voice-\(UUID().uuidString).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 48000,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-        ]
+        samples = []
+        take = VoiceRecording(id: outbox.newRecordingID(), sessionId: sessionId, state: .draft)
 
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .default)
-            try session.setActive(true)
-
-            let recorder = try AVAudioRecorder(url: fileURL, settings: settings)
-            // Metering is REQUIRED for the waveform — no amplitude data otherwise.
-            recorder.isMeteringEnabled = true
-            self.recorder = recorder
-            self.fileURL = fileURL
-            recorder.record()
-
-            observeSessionNotifications()
+            try beginSegment()
             startMetering()
         } catch {
             lastError = "Couldn't start recording"
@@ -158,54 +161,125 @@ final class VoiceRecorder: ObservableObject {
         }
     }
 
-    /// End capturing and hand back the finished take. Returns `nil` for a
-    /// too-short press (an accidental tap — silent, decision #7) or a
-    /// cancelled/discarded take. The caller treats `nil` as "no speech", NOT
-    /// an error.
+    /// The finger lifted on a held take. Returns the take to send; nil for a
+    /// too-short press (an accidental tap — silent, decision #7) or a cancelled
+    /// take. A paused take is left alone: the bar owns it.
     @discardableResult
-    func stop() -> Take? {
+    func stop() -> VoiceRecording? {
         guard !stopRequested else { return nil }
         stopRequested = true
         defer { stopRequested = false }
 
-        // The cap may have auto-sent mid-take (decision #6) — return that.
-        if let take = pendingTake {
-            pendingTake = nil
-            reset()
-            return take
+        // The cap may have finished the take mid-hold (decision #6).
+        if let capped = cappedTake {
+            cappedTake = nil
+            return capped
         }
+        guard phase == .recordingHeld || phase == .cancelling else { return nil }
 
-        let elapsed = currentElapsedMs()
         let (_next, effect) = VoiceGesture.transition(
-            currentPhase: phase, input: .release, elapsedMs: elapsed)
+            currentPhase: phase, input: .release, elapsedMs: currentElapsedMs())
         publishHaptic(effect)
 
         switch effect {
         case .send:
             return finalizeTake()
         default:
-            // Too short (silent mis-tap) or cancelled/discarded.
+            // Too short (silent mis-tap) or cancelled.
             reset()
             return nil
         }
     }
 
-    /// The shared tail of every send path: stop capture, deactivate the audio
-    /// session, read the file, reset, and return the take. `nil` only when the
-    /// file is empty/missing (treated as "no speech", not an error).
-    private func finalizeTake() -> Take? {
-        recorder?.stop()
-        deactivateSession()
-        guard let url = fileURL,
-              let data = try? Data(contentsOf: url), !data.isEmpty else {
+    /// The shared tail of every send path: close the file, mark the take as
+    /// waiting for the box, and reset. `nil` only when nothing was captured
+    /// (treated as "no speech", not an error).
+    private func finalizeTake() -> VoiceRecording? {
+        let elapsed = currentElapsedMs()
+        endSegment()
+        guard var finished = take, !finished.segments.isEmpty else {
             reset()
             return nil
         }
-        let take = Take(data: data, durationMs: currentElapsedMs(),
-                        peaks: Waveform.downsamplePeaks(peakBuf, max: Waveform.Constants.maxStoredPeaks))
+        finished.state = .waiting
+        finished.durationMs = elapsed
+        finished.samples = samples
+        persist(finished)
+        take = nil // the outbox owns it now; reset() must not remove it
         publishHaptic(.send)
         reset()
-        return take
+        return finished
+    }
+
+    /// The system, the route or the app stopped capture: keep the take in the
+    /// paused hands-free bar, whether it was held or locked. Never sends.
+    func interrupt() {
+        guard phase != .idle else { return }
+        guard keepsInterruptedTakes else {
+            reset()
+            return
+        }
+        let (next, _) = VoiceGesture.transition(
+            currentPhase: phase, input: .interrupted, elapsedMs: currentElapsedMs())
+        accumulatedMs = currentElapsedMs()
+        segmentStart = nil
+        meterTimer?.invalidate()
+        meterTimer = nil
+        endSegment()
+        guard var kept = take, !kept.segments.isEmpty else {
+            reset()
+            lastError = "Recording was interrupted before anything was captured"
+            return
+        }
+        kept.durationMs = accumulatedMs
+        kept.samples = samples
+        take = kept
+        durationMs = accumulatedMs
+        phase = next
+        persist(kept)
+    }
+
+    /// A route change ends nothing by itself; only capture really stopping does.
+    private func routeChanged() {
+        guard openSegment != nil else { return }
+        if !device.isCapturing || !device.hasInput { interrupt() }
+    }
+
+    /// Bring back a take the app was closed on, as it was: paused.
+    func restore(_ recording: VoiceRecording) {
+        guard phase == .idle, recording.state == .draft else { return }
+        take = recording
+        sessionId = recording.sessionId
+        samples = recording.samples
+        accumulatedMs = recording.durationMs
+        durationMs = recording.durationMs
+        livePeaks = Array(samples.suffix(Waveform.Constants.liveWindowBars))
+        phase = .paused
+    }
+
+    private func beginSegment() throws {
+        guard let take else { return }
+        let name = "part-\(take.segments.count).m4a"
+        try device.begin(writingTo: outbox.segmentURL(take.id, name))
+        openSegment = name
+        segmentStart = now()
+        lastError = nil
+    }
+
+    private func endSegment() {
+        guard let name = openSegment, let id = take?.id else { return }
+        device.end()
+        openSegment = nil
+        let attributes = try? FileManager.default.attributesOfItem(atPath: outbox.url(id, name).path)
+        if let size = attributes?[.size] as? NSNumber, size.intValue > 0 { take?.segments.append(name) }
+    }
+
+    private func persist(_ recording: VoiceRecording) {
+        do {
+            try outbox.save(recording)
+        } catch {
+            lastError = "Couldn't save the recording on this phone"
+        }
     }
 
     /// Feed a drag translation from the held surface to the machine (BET-1028
@@ -248,7 +322,7 @@ final class VoiceRecorder: ObservableObject {
 
     /// Locked-bar send: feed the machine's `.tapSend` and return the take.
     @discardableResult
-    func sendLockedTake() -> Take? {
+    func sendLockedTake() -> VoiceRecording? {
         guard phase == .recordingLocked || phase == .paused else { return nil }
         let (next, effect) = VoiceGesture.transition(
             currentPhase: phase, input: .tapSend, elapsedMs: currentElapsedMs())
@@ -288,20 +362,33 @@ final class VoiceRecorder: ObservableObject {
     }
 
     /// Resume a paused take, re-basing the time origin so the paused interval
-    /// never counts toward the cap.
+    /// never counts toward the cap. After an interruption the file is closed,
+    /// so capture continues in a new segment.
     func resume() {
         guard phase == .paused else { return }
         let (nextPhase, _) = VoiceGesture.transition(
             currentPhase: phase, input: .tapResume, elapsedMs: currentElapsedMs())
         guard nextPhase == .recordingLocked else { return }
-        segmentStart = Date()
+        if openSegment == nil {
+            do {
+                try beginSegment()
+            } catch {
+                lastError = "Couldn't resume — send or discard what you have"
+                return
+            }
+        } else {
+            segmentStart = now()
+        }
         phase = .recordingLocked
+        startMetering()
     }
 
-    /// Surface a transient error to the UI (caller supplies the reason). Does
-    /// not alter the gesture phase — take state is owned by the machine.
-    func fail(_ message: String) {
-        lastError = message
+    func clearError() {
+        lastError = nil
+    }
+
+    func consumeCappedTake() {
+        cappedTake = nil
     }
 
     /// Publish the machine's haptic intent (arm / lock / cancelArmed / send).
@@ -319,7 +406,7 @@ final class VoiceRecorder: ObservableObject {
 
     private func currentElapsedMs() -> Int {
         if let start = segmentStart {
-            return accumulatedMs + Int(Date().timeIntervalSince(start) * 1000)
+            return accumulatedMs + Int(now().timeIntervalSince(start) * 1000)
         }
         return accumulatedMs
     }
@@ -333,93 +420,47 @@ final class VoiceRecorder: ObservableObject {
         meterTimer = timer
     }
 
-    private func meterTick() {
+    func meterTick() {
         // Paused or idle: no accumulation (paused time never counts).
         guard segmentStart != nil else { return }
-        updateMeters()
+        // Capture that stopped without a notification is an interruption too.
+        guard device.isCapturing else {
+            interrupt()
+            return
+        }
         let elapsed = currentElapsedMs()
         durationMs = elapsed
-        appendPeak(lastLinearLevel)
+        samples.append(Waveform.quantizePeak(device.level()))
+        livePeaks = Array(samples.suffix(Waveform.Constants.liveWindowBars))
 
         // Let the machine observe elapsed time so the hard cap auto-sends.
         let (_next, effect) = VoiceGesture.transition(
             currentPhase: phase, input: .tick, elapsedMs: elapsed)
         if effect == .send {
-            autoFinishOnCap(elapsed: elapsed)
+            cappedTake = finalizeTake()
         }
-    }
-
-    private func updateMeters() {
-        guard let recorder, recorder.isRecording else { return }
-        recorder.updateMeters()
-        let peakDB = Double(recorder.peakPower(forChannel: 0))
-        lastLinearLevel = min(1, max(0, pow(10, peakDB / 20)))
-    }
-
-    private func appendPeak(_ level: Double) {
-        peakBuf.append(level)
-        livePeaks = peakBuf.suffix(Waveform.Constants.liveWindowBars).map(Waveform.quantizePeak)
-    }
-
-    /// Decision #6: reaching the cap SENDS the take — it is parked so the next
-    /// `stop()` hands it back; it is never discarded.
-    private func autoFinishOnCap(elapsed: Int) {
-        guard let url = fileURL,
-              let data = try? Data(contentsOf: url), !data.isEmpty else {
-            reset()
-            return
-        }
-        pendingTake = Take(data: data, durationMs: elapsed,
-                           peaks: Waveform.downsamplePeaks(peakBuf, max: Waveform.Constants.maxStoredPeaks))
-        reset()
-    }
-
-    // MARK: - Session interruption / route change
-
-    private func observeSessionNotifications() {
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleInterruption() }
-        }
-        routeChangeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleInterruption() }
-        }
-    }
-
-    /// A device interruption or route change ends the take through the
-    /// machine's `interrupted` input (→ discard) — it is never transcribed.
-    private func handleInterruption() {
-        guard phase != .idle else { return }
-        let (_next, _effect) = VoiceGesture.transition(
-            currentPhase: phase, input: .interrupted, elapsedMs: currentElapsedMs())
-        reset()
     }
 
     // MARK: - Teardown
 
-    private func deactivateSession() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-
+    /// Drop whatever take is left (its files too) and go idle.
     private func reset() {
         meterTimer?.invalidate()
         meterTimer = nil
-        if let obs = interruptionObserver { NotificationCenter.default.removeObserver(obs) }
-        if let obs = routeChangeObserver { NotificationCenter.default.removeObserver(obs) }
-        interruptionObserver = nil
-        routeChangeObserver = nil
-        recorder?.stop()
-        recorder = nil
-        if let url = fileURL { try? FileManager.default.removeItem(at: url) }
-        fileURL = nil
+        if openSegment != nil { device.end() }
+        openSegment = nil
+        if let take { outbox.remove(take.id) }
+        take = nil
         segmentStart = nil
         accumulatedMs = 0
         durationMs = 0
-        peakBuf = []
+        samples = []
         livePeaks = []
-        lastLinearLevel = 0
         haptic = nil
         phase = .idle
     }
 }
+
+#if canImport(Combine)
+extension VoiceRecorder: ObservableObject {}
+#endif

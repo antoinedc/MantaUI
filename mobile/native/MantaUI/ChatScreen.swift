@@ -171,11 +171,13 @@ struct ChatScreen: View {
             // The old session is no longer on screen: drop its heavy-frame focus (the content's own release only
             // runs when the screen is popped, and an id swap is not a pop).
             onCleared: { newId in
+                VoiceOutbox.shared.reassign(from: sid, to: newId)
                 eventStore.clearFocus(owner: sid)
                 carryOver = nil
                 currentSessionId = newId
             },
             onHandedOff: { newId, carry in
+                VoiceOutbox.shared.reassign(from: sid, to: newId)
                 eventStore.clearFocus(owner: sid)
                 carryOver = carry
                 currentSessionId = newId

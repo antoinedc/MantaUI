@@ -25,15 +25,6 @@ import UniformTypeIdentifiers
 
 // `ComposerAttachment` lives in ComposerModels.swift (Foundation-only).
 
-/// The transient composer-state of a completed voice take while it uploads +
-/// transcribes (and, on the 409 path, the stored note offered a Retry).
-struct VoicePendingState: Equatable {
-    var peaks: [UInt8]
-    var durationMs: Int
-    var noteID: String?
-    var error: String?
-}
-
 struct ComposerView: View {
     let sessionId: String
     let projectName: String
@@ -126,10 +117,9 @@ struct ComposerView: View {
     /// (a `FocusState.Binding.wrappedValue` is a live Bool).
     var inputFocused: FocusState<Bool>.Binding
     @StateObject private var recorder = VoiceRecorder()
-    /// The transient composer-state row for a voice take: shown while it
-    /// uploads + transcribes, and kept (in place of discarding the recording)
-    /// with a Retry when the box stores it but transcription fails (409).
-    @State private var voicePending: VoicePendingState?
+    /// Recordings the box has not confirmed: one row each, shown while it
+    /// uploads + transcribes and kept with a Retry when that fails.
+    @ObservedObject private var voiceOutbox = VoiceOutbox.shared
     /// High-water flag for a press whose permission prompt is still resolving —
     /// lets the mic's press-start re-check after the await so a second change
     /// doesn't double-request permission.
@@ -222,15 +212,15 @@ struct ComposerView: View {
             // renders the machine's `VoicePhase`; it owns no transition logic.
             // A completed take: store-and-transcribe it in ONE round trip (the
             // clip is NOT sent to the model — only its transcript text is, via
-            // the normal send path). A stored-but-untranscribed take stays
+            // the normal send path). A take the box has not confirmed stays
             // pending with a Retry rather than being discarded.
-            if let pending = voicePending {
+            ForEach(voiceOutbox.waiting(sessionId: sessionId)) { recording in
                 VoiceNotePendingRow(
-                    peaks: pending.peaks,
-                    durationMs: pending.durationMs,
-                    error: pending.error,
+                    peaks: recording.peaks,
+                    durationMs: recording.durationMs,
+                    error: recording.error,
                     tokens: tokens,
-                    onRetry: pending.noteID != nil ? { retryPendingVoice() } : nil
+                    onRetry: recording.error != nil ? { deliverVoice(recording.id) } : nil
                 )
                 .transition(.opacity)
             }
@@ -255,7 +245,7 @@ struct ComposerView: View {
                         recorder: recorder,
                         tokens: tokens,
                         glassID: ("composer-box", composerGlass),
-                        onTake: { take in Task { await handleVoiceTake(take) } },
+                        onTake: { take in deliverVoice(take.id) },
                         onDiscarded: {
                             UIAccessibility.post(notification: .announcement, argument: "Recording discarded")
                         }
@@ -291,6 +281,8 @@ struct ComposerView: View {
                 micTranslation = .zero
             }
         }
+        .modifier(VoiceKeeping(recorder: recorder, outbox: voiceOutbox, sessionId: sessionId,
+                               onCapped: deliverVoice, onError: hintState))
         // ONE presentation per view. The model sheet, the photo picker and the
         // file importer were all attached HERE, and SwiftUI honours only one of
         // them — which is why attaching a file silently did nothing. The two
@@ -1142,7 +1134,7 @@ struct ComposerView: View {
             if heldMs < Waveform.Constants.tapHoldMs {
                 recorder.lockTake()                       // a tap → hands-free bar
             } else if let take = recorder.stop() {        // a hold → send
-                Task { await handleVoiceTake(take) }
+                deliverVoice(take.id)
             }
         case .cancelling:
             recorder.stop()                               // the machine discards
@@ -1172,7 +1164,6 @@ struct ComposerView: View {
             let granted = await recorder.requestPermission()
             guard granted else {
                 recordingStartInFlight = false
-                recorder.fail("Microphone permission needed")
                 hintState("Microphone permission is required")
                 return
             }
@@ -1180,43 +1171,26 @@ struct ComposerView: View {
             // it did, the mic gesture's onEnded (which continues to own the
             // touch — see BET-1051) releases the take normally.
             recordingStartInFlight = false
+            recorder.sessionId = sessionId
             recorder.start()
         }
     }
 
-    /// A completed take: store the clip AND transcribe it in ONE round trip
-    /// (`POST /api/voice`). The clip is NOT sent to the model — only the
-    /// returned transcript text is, submitted through the EXISTING `submit()`
-    /// path so slash commands, mentions and model resolution behave identically
-    /// (BET-1029 decision #1/#2). This replaces the legacy `voice:transcribe`
-    /// dictation-only call.
+    /// A completed take, or a Retry: store the clip AND transcribe it in ONE
+    /// round trip (`POST /api/voice`). The clip is NOT sent to the model — only
+    /// the returned transcript text is, submitted through the EXISTING
+    /// `submit()` path so slash commands, mentions and model resolution behave
+    /// identically (BET-1029 decision #1/#2). The outbox keeps the recording
+    /// until the box has it.
     @MainActor
-    private func handleVoiceTake(_ take: VoiceRecorder.Take) async {
-        voicePending = VoicePendingState(peaks: take.peaks, durationMs: take.durationMs, noteID: nil, error: nil)
-        do {
-            let note = try await api.uploadVoiceNote(
-                sessionId: sessionId,
-                audio: take.data,
-                mime: "audio/mp4",
-                durationMs: take.durationMs,
-                peaks: take.peaks
-            )
-            let transcript = note.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !transcript.isEmpty else {
-                voicePending = nil
-                hintState("No speech detected")
-                return
+    private func deliverVoice(_ id: String) {
+        Task { @MainActor in
+            switch await voiceOutbox.deliver(id, using: .box(api)) {
+            case .transcript(let transcript): submitVoiceTranscript(transcript)
+            case .noSpeech: hintState("No speech detected")
+            case .failed(let message): hintState(message)
+            case .busy: break
             }
-            voicePending = nil
-            submitVoiceTranscript(transcript)
-        } catch MantaError.storedButUntranscribed(let noteID) {
-            // The recording was KEPT on the box; keep the pending row and offer
-            // a Retry against its id rather than discarding the take.
-            voicePending?.noteID = noteID
-            voicePending?.error = "transcription failed"
-        } catch {
-            voicePending = nil
-            hintState("Voice note failed — try again")
         }
     }
 
@@ -1233,33 +1207,6 @@ struct ComposerView: View {
         }
         text = transcript
         submit()
-    }
-
-    /// Retry transcription for a stored-but-untranscribed note. On success its
-    /// transcript is submitted through the normal send path; a second 409 keeps
-    /// the pending row's Retry.
-    @MainActor
-    private func retryPendingVoice() {
-        guard let pending = voicePending, let noteID = pending.noteID else { return }
-        Task {
-            do {
-                let note = try await api.retryVoiceNote(id: noteID)
-                let transcript = note.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !transcript.isEmpty else {
-                    voicePending?.error = "transcription failed"
-                    hintState("Transcription failed again")
-                    return
-                }
-                voicePending = nil
-                submitVoiceTranscript(transcript)
-            } catch MantaError.storedButUntranscribed(_) {
-                voicePending?.error = "transcription failed"
-                hintState("Transcription failed again")
-            } catch {
-                voicePending = nil
-                hintState("Retry failed — check the connection")
-            }
-        }
     }
 
     /// Insert text at the caret (dictate). If the composer's text field is the

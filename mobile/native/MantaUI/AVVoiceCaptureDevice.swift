@@ -1,0 +1,142 @@
+import AVFoundation
+import Foundation
+
+// The AVFoundation half of voice capture: the real microphone behind
+// `VoiceCaptureDevice`, the permission gate, joining a take's segments, and
+// the box behind `VoiceTransport`.
+
+@MainActor
+final class AVVoiceCaptureDevice: VoiceCaptureDevice {
+    var onInterruption: (() -> Void)?
+    var onRouteChange: (() -> Void)?
+
+    private var recorder: AVAudioRecorder?
+    private var observers: [NSObjectProtocol] = []
+
+    var isCapturing: Bool { recorder?.isRecording ?? false }
+    var hasInput: Bool { !AVAudioSession.sharedInstance().currentRoute.inputs.isEmpty }
+
+    func begin(writingTo url: URL) throws {
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 48000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+        ]
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.record, mode: .default)
+        try session.setActive(true)
+
+        let recorder = try AVAudioRecorder(url: url, settings: settings)
+        // Metering is REQUIRED for the waveform — no amplitude data otherwise.
+        recorder.isMeteringEnabled = true
+        guard recorder.record() else {
+            deactivateSession()
+            throw CocoaError(.fileWriteUnknown)
+        }
+        self.recorder = recorder
+        observe()
+    }
+
+    func level() -> Double {
+        guard let recorder else { return 0 }
+        recorder.updateMeters()
+        let peakDB = Double(recorder.peakPower(forChannel: 0))
+        return min(1, max(0, pow(10, peakDB / 20)))
+    }
+
+    func end() {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
+        recorder?.stop()
+        recorder = nil
+        deactivateSession()
+    }
+
+    private func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// Only the START of an interruption counts; its end must change nothing.
+    nonisolated static func isInterruptionStart(_ userInfo: [AnyHashable: Any]?) -> Bool {
+        let raw = userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+        return raw == AVAudioSession.InterruptionType.began.rawValue
+    }
+
+    private func observe() {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                guard AVVoiceCaptureDevice.isInterruptionStart(note.userInfo) else { return }
+                Task { @MainActor in self?.onInterruption?() }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.onRouteChange?() }
+            },
+        ]
+    }
+}
+
+extension VoiceRecorder {
+    convenience init(outbox: VoiceOutbox = .shared, keepsInterruptedTakes: Bool = true) {
+        self.init(device: AVVoiceCaptureDevice(), outbox: outbox,
+                  keepsInterruptedTakes: keepsInterruptedTakes)
+    }
+
+    /// Request mic permission the first time it is pressed. Returns true only
+    /// when granted. Must be called before `start()`.
+    func requestPermission() async -> Bool {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            return true
+        case .denied:
+            return false
+        case .undetermined:
+            return await withCheckedContinuation { continuation in
+                AVAudioApplication.requestRecordPermission { granted in
+                    continuation.resume(returning: granted)
+                }
+            }
+        @unknown default:
+            return false
+        }
+    }
+}
+
+enum VoiceAudioJoiner {
+    /// Concatenate the segments of one take into a single `.m4a`.
+    static func join(_ parts: [URL], into output: URL) async throws {
+        let composition = AVMutableComposition()
+        guard let track = composition.addMutableTrack(
+            withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        var cursor = CMTime.zero
+        for part in parts {
+            let asset = AVURLAsset(url: part)
+            guard let source = try await asset.loadTracks(withMediaType: .audio).first else { continue }
+            let range = try await source.load(.timeRange)
+            try track.insertTimeRange(range, of: source, at: cursor)
+            cursor = cursor + range.duration
+        }
+        guard cursor > .zero,
+              let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try await export.export(to: output, as: .m4a)
+    }
+}
+
+extension VoiceTransport {
+    static func box(_ api: MantaAPIClient) -> VoiceTransport {
+        VoiceTransport(
+            upload: { recording, audio in
+                try await api.uploadVoiceNote(
+                    sessionId: recording.sessionId, noteID: recording.id, audio: audio,
+                    mime: "audio/mp4", durationMs: recording.durationMs, peaks: recording.peaks
+                ).transcript
+            },
+            transcribe: { try await api.retryVoiceNote(id: $0).transcript },
+            join: { try await VoiceAudioJoiner.join($0, into: $1) })
+    }
+}
