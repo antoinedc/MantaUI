@@ -35,7 +35,7 @@ import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, resolve as resolvePath } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { SPECIALIST_TASK_TOOLS } from "../shared/researchTools.mjs";
 import { ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS } from "../shared/agentsShared.mjs";
@@ -99,14 +99,14 @@ import {
 } from "./autonomy.mjs";
 import { projectPatterns as buildProjectPatterns } from "./projectActions.mjs";
 import { displayTitle, firstSentence, sanitizeTitle } from "./jobTitle.mjs";
-import { checkoutState, hasNothingToBranchFrom } from "./gitState.mjs";
+import { checkoutState, hasNothingToBranchFrom, headIsReferenced } from "./gitState.mjs";
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, commandsLines, endLineOf, cutShellCallsOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
-import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree } from "./worktreeLock.mjs";
+import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree, markTaskWorktree } from "./worktreeLock.mjs";
 
 const COMMAND_WITHHELD = "[command withheld: the secret scanner couldn't run]";
 
@@ -1830,6 +1830,15 @@ const lockable = (job, deps) => !!job?.worktree && !!job.parentDirectory && type
 
 const gitFor = (deps) => (args, opts) => deps.gitRun(args, opts);
 
+/** Write the task's id into its worktree (`markTaskWorktree`). Never throws: it only lets the hourly sweep find a folder whose record is lost. */
+async function markRunWorktree(worktree, jobId, deps) {
+  try {
+    await markTaskWorktree(worktree, jobId);
+  } catch (e) {
+    console.warn(`[delegate] marking the worktree of ${jobId} failed:`, e?.message ?? e);
+  }
+}
+
 /**
  * Lock the worktree of a run that starts (a resume, a continuation). Never throws: a run must not fail to start for want of a safety
  * mark, and the next settle pass locks it again (`reconcileWorktreeLocks`); the failure is logged there and here.
@@ -1899,6 +1908,7 @@ async function prepareWorktree({ input, name, parentDirectory, checkout, jobId }
     cwd = parentDirectory;
   }
   if (worktree) {
+    await markRunWorktree(worktree, jobId, deps);
     if (checkout) {
       // The input commit came from the trusted snapshot collector, never from
       // a model-supplied path. A fix starts at C1, not a stale Dev branch.
@@ -2387,7 +2397,21 @@ export async function cleanupTerminalJob(job, deps = {}) {
 
 // The body of cleanupTerminalJob; the caller holds sessionResources(job.childSessionID).
 async function cleanupTerminalJobLocked(job, deps = {}) {
-  const { gitRemoveWorktree } = deps;
+  const { gitRemoveWorktree, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = deps;
+  // With a process check (`heldPaths`) the windows are let go BEFORE the removal: the job window's own shell sits in the folder, and a command
+  // that left OpenCode's list (OpenCode was killed, the command was not) is only seen as a process there.
+  const checksProcesses = !!(job?.worktree && gitRemoveWorktree && typeof deps.heldPaths === "function");
+  if (checksProcesses) {
+    const refusal = await gitWouldRefuse(job, deps); // a folder that stays keeps its window too
+    if (refusal) return { cleanedUp: false, reason: refusal };
+    if (!(await releaseHolders(job, deps))) return { cleanedUp: false, reason: "rebase-failed" };
+    let held = await folderHeld(job.worktree, deps);
+    for (let i = 0; held && i < 5; i++) {
+      await sleep(200); // a window just closed: its shell takes a moment to exit
+      held = await folderHeld(job.worktree, deps);
+    }
+    if (held) return { cleanedUp: false, reason: "in-use" };
+  }
   if (job?.worktree && gitRemoveWorktree) {
     try {
       const res = await gitRemoveWorktree({ path: job.worktree, force: false, keepUnreferenced: true });
@@ -2403,6 +2427,40 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
       return { cleanedUp: false, reason: "remove-failed" };
     }
   }
+  if (!checksProcesses && !(await releaseHolders(job, deps))) return { cleanedUp: false, reason: "rebase-failed" };
+  return { cleanedUp: true };
+}
+
+/** What git would refuse a plain removal for ("dirty", "unreferenced-commits", "remove-failed" when it can't be asked), or null. */
+async function gitWouldRefuse(job, deps) {
+  if (typeof deps.gitRun !== "function" || !(await pathExistsVia(deps, job.worktree))) return null;
+  const git = (args) => deps.gitRun(["-C", job.worktree, ...args]);
+  try {
+    if (!(await headIsReferenced(git))) return "unreferenced-commits";
+    const { stdout } = await deps.gitRun(["--no-optional-locks", "-C", job.worktree, "status", "--porcelain", "--untracked-files=normal"]); // (never takes the index lock an agent may want)
+    return String(stdout ?? "").trim() ? "dirty" : null;
+  } catch (e) {
+    console.warn(`[delegate] couldn't ask git about the worktree of ${job.id}; keeping it:`, e?.message ?? e);
+    return "remove-failed";
+  }
+}
+
+/** Is a live process in the folder (its working directory or an open file)? A box that can't tell (no /proc) answers no, as before this check. */
+async function folderHeld(worktree, deps) {
+  try {
+    const h = await deps.heldPaths();
+    if (!h?.supported) return false;
+    const root = canonicalPath(worktree);
+    for (const p of h.paths) if (p === root || p.startsWith(`${root}/`)) return true;
+    return false;
+  } catch (e) {
+    console.warn(`[delegate] couldn't read the processes using ${worktree}; keeping it:`, e?.message ?? e);
+    return true;
+  }
+}
+
+/** Let go of the windows on the job's folder: a person's window moves to the repository, the job's own is closed. False: a move failed. */
+async function releaseHolders(job, deps) {
   // A holder opened after launch may not be the record's old index. Find it by session stamp.
   if (job?.worktree && typeof deps.listProjects === "function") {
     const holders = (await deps.listProjects()).flatMap((p) => (p.windows ?? [])
@@ -2417,13 +2475,13 @@ async function cleanupTerminalJobLocked(job, deps = {}) {
           await deps.setWindowOption(w.tmuxSession, w.windowIndex, "@manta-worktree-path", "");
         } catch (e) {
           console.warn(`[delegate] re-basing the window of ${job.id} failed:`, e?.message ?? e);
-          return { cleanedUp: false, reason: "rebase-failed" };
+          return false;
         }
       }
     }
   }
   await closeJobWindowLocked(job, deps);
-  return { cleanedUp: true };
+  return true;
 }
 
 /**
@@ -2447,8 +2505,16 @@ export async function reclaimStaleWorktree(id, deps = {}, { isStale, guard, afte
       return { reclaimed: false, reason };
     };
     try {
+      // A task whose work is not over keeps folder and window (#344). Asked only when the folder exists, and of OpenCode only when git would let
+      // the folder go — except a record already kept for a command, whose reason must not be replaced while it runs.
+      const working = async () => (job.worktree && (await pathExistsVia(deps, job.worktree)) ? taskStillWorking(job, deps) : null);
+      const waited = job.cleanupReason === COMMANDS_RUNNING;
+      let still = waited ? await working() : null;
+      if (still) return await keep(still);
       const blocked = await guard(job);
       if (blocked) return await keep(blocked);
+      still = waited ? null : await working();
+      if (still) return await keep(still);
       if (typeof deps.listProjects === "function") {
         const stamped = findStampedWindow(await deps.listProjects(), job.childSessionID);
         if (stamped) job = { ...job, tmuxSession: stamped.tmuxSession, windowIndex: stamped.windowIndex };
@@ -2812,6 +2878,7 @@ export function startSweeper(deps = {}, { intervalMs = SWEEP_INTERVAL_MS, settle
   const pathBound = { ...deps, ...boundStore(deps.storePath ?? STORE_PATH) };
   // (what the agents engine hands the delegate engine after this poller started: read when a pass runs, never copied)
   for (const name of ["restoreQueuedInput", "queuedStartGate"]) Object.defineProperty(pathBound, name, { get: () => deps[name], enumerable: true, configurable: true });
+  pathBound.detachCleanup = true;
   const now = deps.now ?? (() => Date.now());
   const sweep = startPoller(() => sweepDelegateJobs(pathBound, { settle: false }), { intervalMs, label: "delegate" });
   const settle = startPoller(
@@ -4134,21 +4201,57 @@ function segmentEvidence(live, next, deps, nowMs, { settledBy = null, idleAt = n
 }
 
 /**
- * The commands the job's session had started and OpenCode still lists as running, read when the job ends. The list is per folder, so it is read
- * for the folder the job ran in (its worktree) and filtered to the job's own session. `undefined`: nothing to say (nothing running, or no reader);
+ * The commands those sessions (default: the job's own) started that OpenCode lists as running. The list is per folder, so it is read for the folder
+ * the job ran in (its worktree) and filtered by session. `null`: nothing can be read (no reader, no session, no folder). Throws on a failed read.
+ */
+async function listJobShells(job, deps, sessions = new Set([job.childSessionID])) {
+  if (typeof deps.listRunningShells !== "function" || !job.childSessionID) return null;
+  const dirs = [...new Set([job.executionDirectory, job.worktree].filter((d) => typeof d === "string" && d !== ""))];
+  if (dirs.length === 0 && typeof job.parentDirectory === "string" && job.parentDirectory) dirs.push(job.parentDirectory);
+  if (dirs.length === 0) return null;
+  const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+  return shells.filter((x) => x?.status === "running" && sessions.has(x.sessionID));
+}
+
+/**
+ * Why an ended task's work may not be over (its folder stays), or null. The job's session and its subagents are asked in the order an end travels:
+ * a command ends → an inbox item → a turn. A list that can't be read counts as still working: a folder is never removed blind.
+ */
+async function taskStillWorking(job, deps, { commandsOnly = false } = {}) {
+  if (!job.childSessionID) return null;
+  deps = limitReads(deps);
+  let asking = COMMANDS_RUNNING; // (what an unreadable answer is recorded as)
+  try {
+    const state = typeof deps.readSession === "function" ? (await deps.readSession(job.childSessionID))?.state : "found";
+    if (state !== "found" && state !== "missing") throw new Error("the session can't be read");
+    const kids = state === "found" && typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
+    const sessions = new Set([job.childSessionID, ...kids.map((k) => k.id)]);
+    if ((await listJobShells(job, deps, sessions))?.length) return COMMANDS_RUNNING;
+    if (state === "missing" || commandsOnly) return null; // nothing can reply or wait in a session that is not there
+    asking = SESSION_BUSY;
+    if (typeof deps.listInbox === "function") {
+      // (a pending `move` is Manta's own launch step, not something to reply to)
+      for (const sid of sessions) if (((await deps.listInbox(sid)) ?? []).some((i) => i?.type !== "move")) return SESSION_BUSY;
+    }
+    if (typeof deps.listActiveIds === "function" && (await deps.listActiveIds()).some((sid) => sessions.has(sid))) return SESSION_BUSY;
+    return null;
+  } catch (e) {
+    console.warn(`[delegate] couldn't tell whether the work of ${job.id} is over; keeping its worktree:`, e?.message ?? e);
+    return asking;
+  }
+}
+
+/**
+ * The commands the job's session had started and OpenCode still lists as running, read when the job ends. `undefined`: nothing to say (nothing running, or no reader);
  * `{ checked: false }`: the read failed, so the result says it could not be checked. Never throws.
  */
 async function readCommandsAtEnd(job, deps) {
-  if (typeof deps.listRunningShells !== "function" || !job.childSessionID) return undefined;
-  const dirs = [...new Set([job.executionDirectory, job.worktree].filter((d) => typeof d === "string" && d !== ""))];
-  if (dirs.length === 0 && typeof job.parentDirectory === "string" && job.parentDirectory) dirs.push(job.parentDirectory);
-  if (dirs.length === 0) return undefined;
   try {
-    const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+    const ours = await listJobShells(job, deps);
+    if (!ours) return undefined;
     // a command line can carry a secret the agent typed (a header, a token): each of this session's commands goes through the box's secret
     // scanner BEFORE it is cut to its first line, then through the shared pattern pass for credential forms the scanner has no rule for;
     // with no scanner, or one that can't run, the command is withheld rather than shown
-    const ours = shells.filter((x) => x?.status === "running" && x.sessionID === job.childSessionID);
     const scanned = await Promise.all(
       ours.map(async (x) => {
         try {
@@ -4632,10 +4735,9 @@ async function finishV2Cleanup(job, deps, { held = false } = {}) {
 
 // The caller holds sessionResources(job.childSessionID). The LIVE record decides: a run that a
 // successor superseded does nothing to the window / worktree the successor now owns.
-async function finishV2CleanupLocked(job, deps) {
-  const { load = loadJobs } = deps;
-  const live = ((await load()) ?? []).find((j) => j.id === job.id);
-  if (live?.supersededBy) return;
+async function finishV2CleanupLocked(job, deps, { retry = false } = {}) {
+  const live = ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id); // (the shared snapshot: a waiting task is looked at every pass)
+  if (live?.supersededBy || live?.cleanedUp === true) return;
   if (job.requestTracking) {
     if (!deps.requestDelivery) throw new Error("Request evidence must be retained before job cleanup");
     await deps.requestDelivery.afterJobEnded(live ?? job);
@@ -4654,13 +4756,116 @@ async function finishV2CleanupLocked(job, deps) {
     await patchJob(job.id, { cleanedUp: true }, deps);
     return;
   }
+  // (a record that already says so is not written again: every write is the whole job store)
+  const keep = async (reason) => {
+    const now = live ?? job;
+    if (now.cleanedUp === false && (!reason || now.cleanupReason === reason)) return;
+    await patchJob(job.id, { cleanedUp: false, ...(reason ? { cleanupReason: reason } : {}) }, deps);
+  };
+  // never while the result is on its way, or a continuation is planned for it
+  if (resultOnItsWay(live ?? job)) return void (await keep());
+  // A command the job started may still be working in the worktree (and have to clean up after itself): the folder and window stay until the
+  // task's work is over (reclaimEndedTasks).
+  // (a stopped task's turn was interrupted a moment ago and may still be listed as running: only its commands are asked, as the stop's own cleanup)
+  const still = await taskStillWorking(live ?? job, deps, { commandsOnly: (live ?? job).status === "stopped" && !retry });
+  if (still) return void (await keep(still));
   let outcome = { cleanedUp: false, reason: "cleanup-failed" };
   try {
     outcome = await cleanupTerminalJobLocked(job, deps);
   } catch (e) {
     console.warn(`[delegate] cleanup failed for ${job.id}:`, e?.message ?? e);
   }
-  await patchJob(job.id, outcome.cleanedUp ? { cleanedUp: true } : { cleanedUp: false, cleanupReason: outcome.reason }, deps);
+  if (outcome.cleanedUp) {
+    cleanupRetryAt.delete(job.id);
+    await patchJob(job.id, { cleanedUp: true, cleanupReason: undefined }, deps);
+  } else {
+    cleanupRetryAt.set(job.id, clockOf(deps) + CLEANUP_RETRY_MS);
+    await keep(outcome.reason);
+  }
+}
+
+// ---- an ended task's folder goes when its work is over (no-trash design 2026-12-22, brief B2) -----
+
+const COMMANDS_RUNNING = "commands-running";
+const SESSION_BUSY = "session-busy";
+// A removal git or a process refused is tried again after this long, not at every 30 s pass (each try runs git on the whole folder).
+const CLEANUP_RETRY_MS = 5 * 60_000;
+const cleanupRetryAt = new Map(); // job id → when a refused removal is tried again (in memory: a restart tries at once)
+
+const resultOnItsWay = (j) => j.completionDelivery === "pending" || j.completionDelivery === "deferred";
+// (a session Manta only observes never loses a worktree; a superseded round's folder belongs to its successor, queued or running)
+const awaitsCleanup = (j) => isTerminal(j) && j.cleanedUp !== true && !j.supersededBy && !!j.childSessionID && !resultOnItsWay(j) && !(j.origin === "observed" && j.worktree);
+
+/** Does a window a person opened (not stamped as the job's) hold the task's session? */
+async function personsWindow(job, deps) {
+  if (typeof deps.listProjects !== "function") return false;
+  for (const p of await deps.listProjects()) {
+    for (const w of p.windows ?? []) {
+      if (w.opencodeSessionId === job.childSessionID && (await deps.getWindowOption?.(p.tmuxSession, w.index, "@manta-owner")) !== "job") return true;
+    }
+  }
+  return false;
+}
+
+/** The folder was removed by someone else and git no longer lists it: only the window and the record are left, and both go (true). Any doubt keeps them (false). */
+async function forgetRemovedFolder(job, deps) {
+  if (typeof deps.gitRun !== "function" || (await volumeInDoubt(job.worktree, deps))) return false;
+  const listed = parseWorktrees((await deps.gitRun(["-C", job.parentDirectory, "worktree", "list", "--porcelain"]))?.stdout ?? "");
+  const target = canonicalPath(job.worktree);
+  if (listed.some((w) => canonicalPath(w.path) === target) || (await taskStillWorking(job, deps))) return false;
+  await closeJobWindowLocked(job, deps);
+  await patchJob(job.id, { cleanedUp: true }, deps);
+  return true;
+}
+
+let reclaiming = false;
+
+/**
+ * Every settle pass: try again for every ended task whose window or folder is still there. It goes once the session is idle, nothing waits in its
+ * inbox, no command of it runs and no continuation is planned; a read that fails keeps it. Never throws.
+ */
+async function reclaimEndedTasks(deps) {
+  if (reclaiming) return;
+  reclaiming = true;
+  try {
+    const canRemove = typeof deps.gitRemoveWorktree === "function";
+    const due = ((await peekJobs(deps)) ?? []).filter((j) => awaitsCleanup(j) && (canRemove || !j.worktree) && (cleanupRetryAt.get(j.id) ?? 0) <= clockOf(deps));
+    const later = (id) => void cleanupRetryAt.set(id, clockOf(deps) + CLEANUP_RETRY_MS);
+    await settlePool(due, async (job) => {
+      try {
+        await withSessionResources(job.childSessionID, async () => {
+          const live = ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id);
+          if (!live || !awaitsCleanup(live)) return;
+          if (live.worktree) {
+            if (!(await pathExistsVia(deps, live.worktree))) return (await forgetRemovedFolder(live, deps)) ? undefined : later(live.id);
+            // a folder that is no checkout any more (no `.git`) can't be removed by git: the hourly sweep says so once an hour, nothing to repeat here
+            if (!(await pathExistsVia(deps, join(live.worktree, ".git")))) return;
+            // a process in the folder, then git: a folder that can't go yet is never asked of OpenCode, which would load it again (and count as
+            // using it, so it would not be unloaded and the processes it started would never leave)
+            if (live.cleanupReason === "in-use" && typeof deps.heldPaths === "function" && (await folderHeld(live.worktree, deps))) {
+              return later(live.id);
+            }
+            const refusal = live.cleanupReason === COMMANDS_RUNNING ? null : await gitWouldRefuse(live, deps);
+            if (refusal) {
+              later(live.id);
+              if (live.cleanupReason !== refusal) await patchJob(live.id, { cleanedUp: false, cleanupReason: refusal }, deps);
+              return;
+            }
+            // a window a person opened keeps today's handling: the hourly sweep
+            if (await personsWindow(live, deps)) return later(live.id);
+          }
+          await finishV2CleanupLocked(live, deps, { retry: true });
+        });
+      } catch (e) {
+        later(job.id);
+        console.warn(`[delegate] cleaning up after ${job.id} failed:`, e?.message ?? e);
+      }
+    });
+  } catch (e) {
+    console.warn("[delegate] reading the ended tasks to clean up failed:", e?.message ?? e);
+  } finally {
+    reclaiming = false;
+  }
 }
 
 // ---- N7: the one result posted to the parent ------------------------------
@@ -5378,10 +5583,9 @@ export async function settleLeftoverReservation(job, deps) {
 //  • after a short grace, the opening prompt is absent (clean reads, in the order inbox → user messages → active set, and the session itself readable):
 //      within RESEND_UNTIL the SAME prompt is sent again under its own message id (opencode admits an id once), so the work starts as the
 //      caller intended; later than that it is too late to start it unasked, and the launch is released.
-// RELEASING NEVER DELETES ANYTHING. No snapshot of three services can exclude a late admission, or someone typing into the job's window, so the
-// sweep never removes a session, a window or a worktree: the record stays (failed, `launchState: "never_started"`, kept from retention) and
-// still points at whatever exists; only the running slot, the "running" rows and the request operation (never_started, retryable by its id)
-// are given back. An unreadable source proves nothing: nothing here acts on a read that failed.
+// RELEASING ITSELF DELETES NOTHING: it ends the record (failed, `launchState: "never_started"`) and gives back the running slot, the "running"
+// rows and the request operation (never_started, retryable by its id). The session is never removed. Its window and clean worktree go like any
+// ended task's once the session is proven absent or idle (`reclaimEndedTasks`). An unreadable source proves nothing: nothing here acts on a read that failed.
 export const UNCERTAIN_GRACE_MS = 3 * 60_000;
 export const UNCERTAIN_RESEND_UNTIL_MS = 30 * 60_000;
 const UNCERTAIN_RESENDS_MAX = 4; // per process: a restart inside the window starts the count again (the same message id bounds what that costs)
@@ -5607,6 +5811,8 @@ export async function reconcileV2Jobs(deps = {}) {
   await reconcileJobsOnBoot(deps);
   await reconcileWorktreeLocks(deps);
   if (typeof deps.listActiveIds !== "function") return 0;
+  const cleaning = reclaimEndedTasks(deps);
+  if (!deps.detachCleanup) await cleaning; // (the settle pass never waits for a big folder to be deleted: slots are released first)
   // (a paused job has no run to re-check: it is parked until someone resumes it)
   const targets = (await peekJobs(deps)).filter((j) => j.status === "running" && j.childSessionID);
   await settlePool(targets, async (job) => {
@@ -5873,7 +6079,10 @@ async function restoreWorktree(job, deps) {
   }
 }
 
-const addRunWorktree = (job, deps, what) => deps.gitRun(["-C", job.parentDirectory, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), ...what]);
+const addRunWorktree = async (job, deps, what) => {
+  await deps.gitRun(["-C", job.parentDirectory, "worktree", "add", ...(job.origin === "observed" ? [] : ["--lock", "--reason", jobLockReason(job.id)]), ...what]);
+  if (job.origin !== "observed") await markRunWorktree(job.worktree, job.id, deps);
+};
 
 // The branch is gone but the record keeps the commit its last round ended on (else the one it started from): the branch is made again
 // there, under its name, when that commit still exists. `-b` refuses an existing branch, so none is ever moved.
@@ -8667,7 +8876,7 @@ export function createDelegateEngine(baseDeps) {
     // Boot / (re)connect: the authoritative re-check of every unfinished V2 job
     // and the retry of every result not yet posted to its parent.
     reconcileV2: async () => {
-      await reconcileV2Jobs(deps);
+      await reconcileV2Jobs({ ...deps, detachCleanup: true });
       await retryPendingDeliveries(deps);
       await reconcileCutRounds(deps);
       await reconcileTaskQuestions(deps);
