@@ -11,6 +11,11 @@ Rebase on `v3/r1-freeze`. Rules: `src/shared/workerProtocol/README.md` D15 to D1
 6. `LOCAL` in `loopback.mjs`: add `/api/accounts/resolve` (GET), `/limit` and `/refresh` (POST) → `{ seatId: null, live: true }`.
 7. `testServer.mjs`: `const conn = core.connected(id)`, then `core.onFrame(conn, frame)`, `core.disconnected(conn)`, `core.bad(conn, why)`. Frames `decode` calls unknown go to `core.onFrame` too.
 
+**Last round (23 Dec):**
+8. `fetchCopy`: move the copy's branches by `parseRefs(res.headers.get(REFS_HEADER))`, on 200 and on 204, after the bundle is in. No usable header = an error, not an old copy. A branch whose commit is still missing: an error too.
+9. A request without a session id: a `GET` goes under the task's root conversation (the machine has one task; its `params.convId`), so the price list works again. Anything else: 409, as now. The server's allowlist still judges the `GET`: `resource_snapshot` stays refused with C's sentence (use `free -h`, `df -h`).
+10. One owner for a dead engine: the runner notices and decides (B). A drops its own poll-and-restart and injects `startEngine()` (start, save `engine.json`, subscribe the events again), which the runner calls instead of `engine.start()`.
+
 ## B: engine and runner
 1. `job.usage`: `tokens.reasoning` is required; send `output` without it. Remove the line that adds them.
 2. Subagents: `core.child(...)`, then parts, status and questions under the returned id, each with its own floor. Today a subagent's question goes out under the parent and its records not at all. Export `conversationOf(sessionId)`: it announces the session if needed. **B is who registers a subagent's session; A only asks.**
@@ -18,6 +23,12 @@ Rebase on `v3/r1-freeze`. Rules: `src/shared/workerProtocol/README.md` D15 to D1
 4. `pauseAtBoundary`: turn over → `core.job(key, "outcome", …)` with its real outcome; time limit → `core.job(key, "limit", { which: "ceiling" })`. Today both say `boundary`.
 5. `emit`, `child` and `job` can reject with `BadInput`: log, skip that frame, go on (otherwise a flush repeats it for ever). `conv.part.sessionId` must be the offered session's id: a part of any other session is skipped by the server.
 6. `prompt` actions, and `session.prompt` at launch, can carry `attachments`.
+
+**Last round:**
+7. Call the injected `startEngine()` when the engine is gone (see A 10).
+8. `runner.test.mjs` is a vitest file, but the join runs `src/worker/*.test.mjs` with `node --test` and leaves them out of vitest (A's lines). Convert it, or it would silently stop running.
+9. `chunkPart` leaves a part that nests over 98 levels whole, and `emit` refuses it with `BadInput`: covered by point 5.
+10. Decided: the token limit counts new input, output, reasoning and cache writes, **not cache reads** (the first real task read 5.8 million tokens from the cache). The box's own count is not touched.
 
 ## C: store, endpoint, tools
 1. Gateway: keep the object `core.connected(workerId)` returns on the link; `core.onFrame(conn, frame)`, `core.disconnected(conn)`.
@@ -30,6 +41,10 @@ Rebase on `v3/r1-freeze`. Rules: `src/shared/workerProtocol/README.md` D15 to D1
 8. The process and its link: brief C, point 7. Second round, after the points above.
 9. `storeContract.mjs`: add the cases of `memStore.test.mjs`. `core.submit` throws `BadInput`; `core.offer` answers true or false.
 
+**Last round:**
+10. `HTTP.latest`: on every 200 and 204 send `[REFS_HEADER]: formatRefs([{ sha, ref }])` for the default branch and the run's branch (if it exists). `bundles.latest` already has both tips; it must hand them out also when nothing is missing.
+11. `frameGuard`: drop what `decode` now does itself (depth, unsafe numbers in the fields it knows, `seq: 0`, odd type names). Keep the id checks, the ask size and the hello list sizes. `MAX_DEPTH` comes from the package. Run the SQLite store against the new poison scenarios.
+
 ## D: machines
 1. `core.addWorker({ …, jobId })`: required for `freestyle-task` (throws without).
 2. `discard`: `core.worker(id, "revoke")` before the delete, `"gone"` after it.
@@ -38,17 +53,14 @@ Rebase on `v3/r1-freeze`. Rules: `src/shared/workerProtocol/README.md` D15 to D1
 5. Nothing to change: the clone's folder, the git identity as a fallback, `KillMode=process` are right and now agreed. New test: the engine outlives `systemctl restart manta-worker` and the daemon attaches to it.
 6. `"gone"` now ends in link state `revoked` (was `lost`).
 
+**Last round:**
+7. After the recipe's install command, the snapshot calls `recordSetup(path, setup)` from `src/worker/runner.mjs` as the worker's user, or every task installs again.
+8. Accepted for M1: with the server down when a task ends with unsaved work, its machine goes 30 h after it was made. Longer lives for every machine cost more than this case is worth.
+
 ## E, F, G (not started; briefs updated)
 - **E:** its answers run in the coordinator's process behind `/engine/*`; the server's seam only picks the address by session id. Large files → `attachments`. Subagents from the conversation rows. One session id on every machine; order from the store.
 - **F:** starts and stops the process, pipes `/worker/v1` to it, imports only `link/client.mjs`. Starts the next round when a message waits. Wires `pick`, `onWorker`, tick, restore, pause and removal. `BadInput` → the box. `workdir.author`. One line about uncommitted files.
 - **G:** adapter operations for `edges.test.mjs` (adapter README); the process killed on its own as a fault; time to first output per step.
 
-## Join: one integration step before E, F and G
-**Who:** one @dev who built none of A to D. **Branch:** `v3/m1-join`, from `v3/r1-freeze`. Each unit first does its list above on its own branch, rebased on `v3/r1-freeze`; the joiner merges, never fixes a unit's inside: that goes back to the unit.
-1. **C** (store and endpoint, points 1 to 7): everything else talks to it. Check: the conformance suite on SQLite.
-2. **A** against C's real endpoint instead of its test server. Check: enrol, scripted task, bundle there and back, link cut, daemon killed.
-3. **B** in place of A's stand-in engine. Check: real OpenCode with the scripted model, on one Freestyle machine without D: a commit, a subagent, a background command, a file left uncommitted.
-4. **D**: the same from `acquire` to delete, on a snapshot made from this branch.
-5. **C's process** (point 8) around it all, with a 100-line stand-in for the server that sends one task and prints events. Check: process killed mid-task.
-
-**First real test:** tracker item #424 again (the trial did it with GLM-5.4 in 19 min 46 s and its code passed review, so there is something to compare with), now with a Claude model through the edge, on this box's repository, 8 vCPU / 16 GiB. It must show: one result; the branch on the box, not on GitHub; the transcript equal to the engine's export, part by part; no stored login on the machine (exact-value search); uncommitted files named; the machine paused, then deleted. Needs a Claude sign-in the lead may use. Then owner review by @tech-lead, then E and F.
+## Join
+`M1-J-join.md`.
