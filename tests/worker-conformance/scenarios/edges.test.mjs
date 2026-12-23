@@ -138,10 +138,11 @@ scenario('reply-reference-opens-nothing', async s => {
   const id = await s.submitJob({ workerId: 'w1' })
   await s.reach(id, 'run', 'running')
   const sessionId = s.sent('offer')[0].body.params.session.id
+  await s.hostile('w2', 'conv.child', { convId: `${id}/ses_x`, parentConvId: id, sessionId: 'ses_x' }, { re: 'anything' })
   await s.hostile('w2', 'conv.part', { convId: id, sessionId, messageId: 'm', messageSeq: 0, partId: 'm:0', ordinal: 0, rev: 1, final: true, part: { text: 'forged' } }, { re: 'anything' })
   await s.hostile('w2', 'conv.ask', { convId: id, askId: 'x', kind: 'question', body: {} }, { re: 'anything' })
   await s.flush()
-  assert.equal(s.storedParts(id).length + s.told('conv.ask').length, 0, "another task's conversation")
+  assert.equal(s.storedParts(id).length + s.told('conv.ask').length + s.told('conv.child').length, 0, "another task's conversation")
   await s.settle()
   assert.deepEqual(s.results().map(r => [r.outcome, r.workerId]), [['done', 'w1']])
 }, { workers: 2, forged: true })
