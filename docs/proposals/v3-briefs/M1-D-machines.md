@@ -10,8 +10,9 @@ Common rules: `_common.md`. Branch `v3/m1-d-machines`. Runs beside A, B, C. New 
    - Time limits on the machine itself as a backstop: `ttlSeconds` = 30 h; `maxRunSeconds` = the task's limit + 15 min.
    - The enrol code goes in through standard input of a command, never its arguments.
    - `acquire` within 20 s or it fails and removes what it made. 
-   - After a result: pause; delete after 24 h, or at once when the branch is merged or dropped. If `delivered` is false: keep it paused 7 days and say so in the task's result.
-   - `sweep` every 10 min: no live run and not kept → deleted; a run whose machine is gone → `core.worker(id, "gone")`.
+   - After a result: pause; delete after 24 h, or at once when the branch is merged or dropped. If `workLeftOn(result.git)` (commits not delivered, uncommitted files, or nobody could look): keep it paused 7 days, and the result says so and names the files. Dropping the task doesn't delete such a machine early.
+   - Before every delete: `core.worker(id, "revoke")`. `addWorker` gets the run's `jobId`.
+   - `sweep` every 10 min: no live run and not kept → deleted; a run whose machine is gone → `core.worker(id, "gone")`. **Not only then:** `onWorker("unreachable", id)` (45 s of silence) asks Freestyle at once about that machine, and again every 30 s while it stays silent.
 3. `edge.mjs`: one rule per machine and model host: `api.anthropic.com`, match `POST /v1/messages`, header from the task's seat. Rotate by replacing the rule in place when the seat's token is refreshed or the seat changes. Read rules back and compare names, not values.
 4. `snapshot.mjs` + `scripts/worker/snapshot/`: per project: release, pinned Node and OpenCode, clone from a bundle, install command, worker service (its own user, no sudo). **No credential, and the engine isn't running in it.** Rebuilt when the lock file, the release or the recipe changes; one per project, the old one deleted after the new one started a machine. The install command and size come from the project's recipe in `workers.json`.
 5. `spend.mjs`: machine-hours × size × price (table with the date read: $0.04032 per vCPU-hour, $0.0129 per GiB-hour, 23 Dec 2026) kept per day; over the daily limit `acquire` refuses.

@@ -55,6 +55,7 @@ Bold = the user may want to reverse it in the morning.
 | 1 | **No GitHub login on a machine; commits travel through the box** (the plan said: added at the edge) | Freestyle can only match a whole path exactly, so an injected GitHub login would open every repository of the account to every task. Also keeps today's behaviour: work lands on a local branch, not on GitHub |
 | 2 | **Daily limit of $30, then tasks run on the box again** | Nobody approved an open-ended bill; $30 is about 113 machine-hours |
 | 3 | **A finished machine is paused for 24 h, then deleted** | A follow-up continues the same conversation; paused costs about $0.07 a day (E: 32 GB of disk) |
+| 3b | **A machine with uncommitted files is kept paused 7 days and the result names them** | Work must never vanish silently, and committing for the agent could publish junk (the first real task had a file rewritten by the tests). About $0.50 per kept machine at the row above's rate |
 | 4 | **M1 is Claude models only** | ChatGPT over WebSocket fails through the edge (M: 6 of 6 connections closed); over plain HTTP it passed against a stand-in only |
 | 5 | **Secrets stay off machines; a task that needs one runs on the box** | "No login or master key on a worker" |
 | 6 | **On its machine a task runs builds and tests directly** | The machine is already a Freestyle VM. A stand-in `fs-run.sh` in this box's own recipe keeps the user's rule true; Manta itself stays unaware |
@@ -87,4 +88,5 @@ Bold = the user may want to reverse it in the morning.
 4. **A task machine can reach the internet**, as today's tasks can. It can spend the model plan while it lives, not take the login.
 5. **Two copies of the settle rules** until M3, reduced to one shared decision plus two callers.
 6. **Freestyle account limits**: 60 machines ran at once, so there is room, but the account is shared with ronda's production. M1-D reads the exact limit first.
-7. **The frozen code was written and reviewed by the same person.** It needs an independent review before it is merged.
+7. **The frozen code had an independent review on 23 Dec (fix first); the fixes are in and need a confirming look.** What changed per unit: `v3-briefs/R1-fix-round.md`.
+8. **Model time dominates**: 70% of the first real task (#424, GLM-5.4: 19 min 46 s, code passed review). Machines add capacity more than speed.

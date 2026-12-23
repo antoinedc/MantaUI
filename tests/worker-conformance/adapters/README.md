@@ -44,6 +44,13 @@ Always close proxies and stop processes in close(), also on setup failure.
   use a private bridge for the proxy, probe a worker-only sentinel from the
   coordinator namespace and audit coordinator filesystem reads during the job.
 
+## Added on 23 Dec (scenarios/edges.test.mjs)
+`submitJob` also takes `{ workdir, prepareMs, resultText, git, pause: 'outcome'|'limit' }`: what the fixture task does. `create` also takes
+`tied: { w2: jobId }`. `child(worker, parentConv, sessionId)`, `answer(conv, askId, answer)`, `hostile(worker, type, body)` (a worker without
+our core), `translate(fn)` (frames as a newer build writes them), `refuseResults(n)`, `lateClose(worker)`, `retarget(job, worker)`,
+`waiting(conv)`, `told(type)`, `answers()`, `workLeftOn(git)`. `producePart(…, { lost })`: the engine has it, the daemon dies first;
+`{ firstChunkOnly }`: only its first chunk was journalled.
+
 ## What `reducers` runs
 
 The real coordinator core, worker cores and journal of `src/shared/workerProtocol`, on a memory disk that can die in the middle of a
