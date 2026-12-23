@@ -4,6 +4,7 @@
 //   node tests/worker-conformance/mutations.mjs [--seeds 10] [--only <name>]
 import { execFile } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -32,6 +33,7 @@ export const MUTATIONS = [
   ['busy-worker-never-acked', 'D3', 'coordinatorCore.mjs', 'if (l.applied >= ACK_AFTER_FRAMES) sendNow(workerId, draft("ack", {}));', 'return;'],
   ['tool-effect-repeated', 'D5', 'callLedger.mjs', 'if (row.readOnly) return', 'if (true) return'],
   ['message-into-an-ending-task', 'I8', 'workerCore.mjs', 'jobs.get(c.job)?.status === "running"', 'true'],
+  ['message-not-called-back', 'D14', 'workerCore.mjs', 'messages?.stop.abort();', ''],
   ['lost-writes-not-reread', 'I9', 'coordinatorCore.mjs', 'if (lost) send(t, workerId, draft("conv.resync", { convId: c.id }));', ''],
   ['result-not-asked-again', 'I2', 'runReducer.mjs', 'if (reported.state === "retained") return "report";', ''],
   ['stop-becomes-failure', 'user intent', 'workerJobReducer.mjs', 'toFinishing(s, fx, ev, s.pending);\n  // accepted', 'toFinishing(s, fx, ev, { outcome: "failed", endCode: "engine-lost" });\n  // accepted'],
@@ -45,7 +47,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   })
   let missed = 0
   for (const [name, invariant, file, from, to] of MUTATIONS.filter(m => !values.only || m[0] === values.only)) {
-    const dir = mkdtempSync(join(ROOT, 'src/shared/.mutant-'))
+    const dir = mkdtempSync(join(tmpdir(), 'mantaui-mutant-'))
     try {
       cpSync(PACKAGE, dir, { recursive: true, filter: p => !p.endsWith('.test.mjs') })
       const text = readFileSync(join(dir, file), 'utf8')

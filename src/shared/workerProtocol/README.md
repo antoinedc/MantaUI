@@ -29,7 +29,7 @@ An exception out of the coordinator core (a store that cannot write) or a `fatal
 
 - **D13 What was read is remembered.** The journal knows, per conversation, the last record that is complete in it. After a restart the core tells the daemon where to read from (`resync` with `after`). The daemon sends a record's blocks before its final head, and takes revisions from `core.nextRev()`.
 
-- **D14 One step at a time per task.** A new step aborts the previous one's `signal` and waits for it to return.
+- **D14 One step at a time per task.** A new step aborts the previous one's `signal` and waits for it to return. The same holds for a message on its way into the engine: once the task stops running it is called back, and goes to the next round.
 
 ## Changed against Appendix A
 Added: `ack`, `tool.call`, `conv.resync`, `conv.event` (replaces `conv.delta`: the engine's event as it came), `prev`, `endCode`, `complete`, `stoppedCommands`, `waiting`, typed `error` codes, `messageSeq` + `ordinal`, `workdir.source`, `params.pack`, `session.title/parentId`.

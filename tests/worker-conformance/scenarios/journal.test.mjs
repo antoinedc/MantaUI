@@ -118,3 +118,16 @@ scenario('message-while-ending', async s => {
   await s.settle()
   assert.deepEqual(s.promptsReceived(id).map(p => p.text), ['early', 'too late'], 'the next round does')
 })
+
+scenario('message-called-back-by-a-stop', async s => {
+  const id = await s.submitJob()
+  await s.reach(id, 'job', 'running')
+  await s.flush()
+  await s.prompt(id, 'just before the stop')
+  await s.stop(id)
+  await s.settle()
+  assert.equal(s.promptsReceived(id).length, 0, 'a message must not start a turn in a task that was stopped')
+  await s.continue(id)
+  await s.settle()
+  assert.deepEqual(s.promptsReceived(id).map(p => p.text), ['just before the stop'])
+})

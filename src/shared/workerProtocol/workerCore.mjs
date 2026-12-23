@@ -8,7 +8,8 @@
 // The daemon provides:
 //   transmit(frame)     put a frame on the socket (the core only calls it while online, after `welcome`)
 //   perform(action)     { step, jobId, attempt, epoch, params, signal } for a task (return a promise that ends with the step; stop
-//                       soon after `signal` aborts), { op, convId, … } for a conversation. The daemon
+//                       soon after `signal` aborts), { op, convId, …, signal? } for a conversation (the same promise
+//                       and signal when it belongs to a task). The daemon
 //                       answers with `job(key, cmd)` / `delivered(convId, …)`. Every action may come twice and must be idempotent.
 //                       { op: "resync", convId, after }: read the engine's records with a place > after and emit their parts again.
 //   request(frame)      an RPC of the coordinator (exec, fs.*, pty.*) or a frame the core has no rule for
@@ -140,12 +141,25 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
    * and starts once that one has returned: a late launch can never put a message into a task that is already over.
    */
   const steps = new Map(); // job key → { stop, done }
+  /** The same for messages on their way into a running task: when it stops running, those not yet taken are called back and waited for. */
+  const inbound = new Map(); // job key → { stop, all: Set<Promise> }
+  function deliver(action, key) {
+    if (!key) return void perform(action);
+    if (jobs.get(key)?.status !== "running") return; // it ended while this was being written down
+    if (!inbound.has(key)) inbound.set(key, { stop: new AbortController(), all: new Set() });
+    const { stop, all } = inbound.get(key);
+    const p = Promise.resolve(perform({ ...action, signal: stop.signal })).catch((e) => log("error", `task ${key}: ${action.op} threw: ${e?.message ?? e}`)).then(() => void all.delete(p));
+    all.add(p);
+  }
   function step(action, key) {
     const prev = steps.get(key);
     if (action.step === "setLimits") return void perform(action);
     prev?.stop.abort();
+    const messages = inbound.get(key);
+    messages?.stop.abort();
+    inbound.delete(key);
     const stop = new AbortController();
-    const done = Promise.resolve(prev?.done).then(() => {
+    const done = Promise.all([prev?.done, ...(messages?.all ?? [])]).then(() => {
       if (!dead && !stop.signal.aborted) return perform({ ...action, signal: stop.signal });
     }).catch((e) => log("error", `task ${key}: step ${action.step} threw: ${e?.message ?? e}`));
     steps.set(key, { stop, done });
@@ -199,7 +213,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     for (const e of effects) {
       if (e.toOpencode) {
         const skip = !ready(next) || (next.job && e.toOpencode.op === "open"); // a task's session is opened by its launch step
-        if (!skip) tx.after.push(() => perform(e.toOpencode.op === "resync" ? { ...e.toOpencode, after: -1 } : e.toOpencode));
+        if (!skip) tx.after.push(() => deliver(e.toOpencode.op === "resync" ? { ...e.toOpencode, after: -1 } : e.toOpencode, next.job));
       } else if (e.log) log(e.log.level, e.log.msg);
     }
   }
@@ -313,7 +327,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
         rev = boot * 1e6;
         tx.dirty.add("boot");
         // what the engine wrote while nobody was reading, or was read and lost with the process
-        for (const [convId, c] of convs) if (c.state.open && ready(c)) tx.after.push(() => perform({ op: "resync", convId, after: c.through ?? -1 }));
+        for (const [convId, c] of convs) if (c.state.open && ready(c)) tx.after.push(() => deliver({ op: "resync", convId, after: c.through ?? -1 }, c.job));
       });
     },
     /** The first frame of a new connection. Until its `welcome` nothing else is sent. */
