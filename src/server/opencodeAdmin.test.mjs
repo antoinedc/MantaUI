@@ -161,16 +161,7 @@ describe("runServerSelfUpdate", () => {
     mkdirSync(dirname(logPath), { recursive: true });
     writeFileSync(logPath, "▸ self-update: fetching manifest\n✗ self-update: manifest fetch failed: https://mantaui.com/releases/\n");
 
-    const child = new EventEmitter();
-    child.pid = 4242;
-    child.unref = () => {};
-    const spawn = () => {
-      // Emit the exit asynchronously so runServerSelfUpdate has attached its
-      // listener before the event fires.
-      setImmediate(() => setTimeout(() => child.emit("exit", 1), 0));
-      return child;
-    };
-    const result = await runServerSelfUpdate("/abs/scripts/self-update.sh", spawn, {
+    const result = await runServerSelfUpdate("/abs/scripts/self-update.sh", exitingChild(1), {
       timeoutMs: 500,
     });
     assert.equal(result.ok, false);
@@ -190,14 +181,7 @@ describe("runServerSelfUpdate", () => {
       "\u001b[31m✗ release payload: copy failed for runtime: cp: No space left on device\u001b[0m\n",
     );
 
-    const child = new EventEmitter();
-    child.pid = 4242;
-    child.unref = () => {};
-    const spawn = () => {
-      setImmediate(() => setTimeout(() => child.emit("exit", 1), 0));
-      return child;
-    };
-    const result = await runServerSelfUpdate("/abs/scripts/self-update.sh", spawn, {
+    const result = await runServerSelfUpdate("/abs/scripts/self-update.sh", exitingChild(1), {
       timeoutMs: 500,
     });
     assert.equal(result.ok, false);
