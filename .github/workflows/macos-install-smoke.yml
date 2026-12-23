@@ -90,6 +90,7 @@ on:
       - "scripts/launchd/**"
       - "scripts/manta-pair.mjs"
       - "scripts/release/stage-opencode.mjs"
+      - "scripts/release/prebuilt-deps.mjs"
       - "scripts/smoke/assert-opencode-v2.sh"
       - "scripts/opencode-v2/version.mjs"
       - "src/server/upgradeV2Prepare.mjs"
@@ -146,15 +147,8 @@ jobs:
           # `main` in a local bare repo and pointing the pin at it with
           # MANTA_DEPLOY_REF makes the deploy the PR's code, so a change to a
           # plist or to the server is actually exercised on the Mac.
-          # (node_modules + runtime/ still come from the released tarball —
+          # (node_modules + runtime/ come from the staged tarball below —
           # untracked paths survive `reset --hard`.)
-          #
-          # CONSEQUENCE, and it is the point: the PR's source is then paired
-          # with the LAST RELEASE's dependencies, so this job goes red whenever
-          # a PR adds a dependency that no published tarball carries yet. That
-          # is a true statement about clean installs, not a flake — it is the
-          # exact failure BET-978 was opened for. Clear it by publishing a
-          # server release, not by loosening the check.
           git init --bare -q "$RUNNER_TEMP/manta.git"
           git push -q "$RUNNER_TEMP/manta.git" "HEAD:refs/heads/main"
           echo "MANTA_REPO_URL=file://$RUNNER_TEMP/manta.git" >> "$GITHUB_ENV"
@@ -187,7 +181,7 @@ jobs:
           echo "WANT_OPENCODE_VERSION=$want" >> "$GITHUB_ENV"
           echo "pinned OpenCode V2: $want"
 
-      - name: Stage the pinned OpenCode V2 binary into the release tree (branch mode only)
+      - name: Stage this PR's dependencies + the pinned OpenCode V2 binary into the release tree (branch mode only)
         if: env.INSTALLER == 'branch'
         run: |
           set -euo pipefail
@@ -200,8 +194,11 @@ jobs:
           # around. (Before this step existed, that is exactly what it did: it
           # pre-installed a V1-line opencode and passed against it.)
           #
-          # HOW: take the published darwin-arm64 tarball (runtime + node_modules, as
-          # before), stage the pinned binary into it with the SAME code the release
+          # HOW: take the published darwin-arm64 tarball for its runtime, rebuild its
+          # node_modules from THIS checkout's lockfile with the release packer's own
+          # step (scripts/release/prebuilt-deps.mjs — the published tree lags every
+          # dependency added since that release, and the installer rightly refuses
+          # that mix), stage the pinned binary into it with the SAME code the release
           # packer runs (scripts/release/stage-opencode.mjs: pinned version from
           # scripts/opencode-v2/version.mjs, darwin-arm64 package from the npm registry,
           # registry sha512 verified, sha256 sidecar written), re-tar it, and point the
@@ -220,6 +217,7 @@ jobs:
           [ "$(printf '%s\n' "$top" | wc -l | tr -d ' ')" = "1" ] || { echo "FAIL: expected one top-level dir, got: $top"; exit 1; }
           root="$work/extract/$top"
           [ ! -e "$root/vendor/opencode" ] && echo "(the published tarball $file has no vendor/opencode — staging one)"
+          "$root/runtime/node/bin/node" scripts/release/prebuilt-deps.mjs --dest "$root"
           # the tarball's own Node runs the stager (the script itself comes from this checkout)
           "$root/runtime/node/bin/node" scripts/release/stage-opencode.mjs --arch darwin-arm64 --dest "$root"
           staged="$(tr -d '\n' < "$root/vendor/opencode/VERSION")"
