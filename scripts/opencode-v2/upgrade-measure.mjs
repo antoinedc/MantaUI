@@ -96,7 +96,7 @@ async function serve(version) {
     },
   };
 }
-const png = `data:image/png;base64,${Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d4948445200000001000000010806000000", "hex"), Buffer.alloc(64)]).toString("base64")}`;
+const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWfHjAAAAABJRU5ErkJggg==";
 const turn = async (s, sid, text, files) => {
   await s.api("POST", `/api/session/${sid}/prompt`, { text, ...(files ? { files } : {}) });
   await s.api("POST", `/api/experimental/session/${sid}/wait`);
