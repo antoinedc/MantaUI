@@ -4398,18 +4398,33 @@ async function ownedCommands(shells, sessions, deps, { known = [], startedBefore
 
 const mergeById = (a, b) => [...new Map([...a, ...b].map((c) => [c.id, c])).values()];
 
-/** `taskStillWorking`, with the running commands and sessions of the task and its subagents it saw on the way (`shells` null: not read). */
+/**
+ * What OpenCode leaves in an inbox when its own stop killed a background command. It wakes nobody, now or after the restart: it says the command is
+ * gone, not that something is on its way. The next turn reads it.
+ */
+const isKilledNotice = (i) => {
+  const md = i?.metadata ?? i?.payload?.metadata;
+  return i?.type === "synthetic" && md?.source === "shell" && md.killed === true;
+};
+
+/** `taskStillWorking`, with the running commands and sessions of the task and its subagents it saw on the way (`shells` null: not read; `killed`: what the killed-command notices name). */
 async function lookForCommands(job, idleSince, deps) {
   const limited = limitReads(deps);
   const sessions = new Set([job.childSessionID]);
   const shells = [];
+  const killed = [];
   let read = false;
   let failed = false;
   const seeing = { ...limited };
   // a notice is what OpenCode puts in an inbox. A person's (or an answer's) message left unread is the ending gate's to handle; only the box's own
   // "your commands are gone" message is waited for.
   if (typeof limited.listInbox === "function") {
-    seeing.listInbox = async (sid, opts) => ((await limited.listInbox(sid, opts)) ?? []).filter((i) => i?.type !== "user" || i.id === noWakeId(job, idleSince));
+    seeing.listInbox = async (sid, opts) => {
+      const items = (await limited.listInbox(sid, opts)) ?? [];
+      // (only the task's own: its turns never read a subagent's inbox, so that notice would tell it again after every answer)
+      if (sid === job.childSessionID) for (const i of items) if (isKilledNotice(i)) killed.push({ id: i.id, command: i.description ?? i.payload?.description ?? "", status: "running", sessionID: sid });
+      return items.filter((i) => !isKilledNotice(i) && (i?.type !== "user" || i.id === noWakeId(job, idleSince)));
+    };
   }
   if (typeof limited.listChildSessions === "function") {
     seeing.listChildSessions = async (sid, opts) => {
@@ -4433,7 +4448,7 @@ async function lookForCommands(job, idleSince, deps) {
   }
   const still = await taskStillWorking(job, seeing);
   const unique = [...new Map(shells.map((x) => [x.id, x])).values()];
-  return { still, sessions, shells: read && !failed ? unique : null };
+  return { still, sessions, killed, shells: read && !failed ? unique : null };
 }
 
 /** Keep what the wait knows on the record (`null`: not waiting), written only when it changes. */
@@ -4510,8 +4525,10 @@ async function busyAtTheHour(job, idleAt, deps) {
  */
 async function holdForCommands(job, idleSince, deps) {
   if (idleSince == null) return { hold: false, owed: null };
-  const waiting = job.commandWait ?? null;
-  const { still, shells, sessions } = await lookForCommands(job, idleSince, deps);
+  const { still, shells, sessions, killed } = await lookForCommands(job, idleSince, deps);
+  let waiting = job.commandWait ?? null;
+  // killed before any look saw them run: the notices say what was being waited for
+  if (killed.length && waiting?.idleSince !== idleSince) waiting = { idleSince, commands: await ownedCommands(killed, sessions, deps), goneAt: null, nudged: false };
   const end = decideEnd({
     turnEnd: "succeeded",
     active: false,
