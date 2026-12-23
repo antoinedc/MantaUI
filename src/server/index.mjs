@@ -737,6 +737,7 @@ const handoffEngine = createProductionHandoff({
   contextLimitFor: (providerID, modelID) => contextLimitFor(providerID, modelID) ?? catalogContextLimit(modelID, catalogMatchModel),
   onLinksChanged: () => sessionStatusRef.current?.linksChanged(),
   inheritChatOrigin: (pred, succ, directory) => knowledgeEngine.inheritChatOrigin(pred, succ, directory), // a successor keeps its chat's project
+  inheritSeat: (pred, succ) => seatAssigner.inherit(pred, succ), // …and its account organisation
   onConversationReplaced: async (pred, succ) => {
     await requestsEngine?.successor(pred, succ);
     await agentsEngine.conversationReplaced(pred, succ);

@@ -1670,6 +1670,7 @@ export function createHandoffEngine(deps = {}) {
     }
     // before the successor can run: it works on the project this chat started in, wherever the chat sits now
     await deps.inheritChatOrigin?.(pred, succ, j.settings.directory);
+    await deps.inheritSeat?.(pred, succ); // and on the predecessor's organisation (seatAssignment.mjs)
     const existing = await oc.readSession(succ);
     if (existing.state !== "found") {
       try {
