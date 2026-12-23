@@ -275,6 +275,11 @@ export function createJobLiveness({
 
   return {
     ensure,
+    /** Something moved that no event says (a task woke from waiting for its commands). */
+    progressed(jobId) {
+      const live = jobs.get(jobId);
+      if (live) touch(live, now());
+    },
     rootChanged(job) {
       drop(job.id);
       return ensure(job);

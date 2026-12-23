@@ -4752,7 +4752,7 @@ export interface FleetEnded extends FleetRowSession {
   sentence: string;
   /** The technical record, shown in Details. */
   facts: string;
-  /** "Still running when it ended: …": commands the task's session had started that were still running when it ended. Absent when none (or on an older box). */
+  /** "Still running when it ended: …" (or "Stopped …", what the box stopped): commands the task had running when it ended. Absent when none (or on an older box). */
   stillRunning?: string;
 }
 /**

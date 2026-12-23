@@ -12,10 +12,16 @@ const SHOWN_COMMANDS = 3;
 export const END_LINE_PREFIX = "Its own line: ";
 export const STILL_RUNNING_PREFIX = "Still running when it ended: ";
 export const COULDNT_CHECK_COMMANDS = "Couldn't check for commands still running";
+// what the box stopped: after an hour's wait for them, or with the task (Stop, time limit, stall)
+export const STOPPED_PREFIXES = { wait: "Stopped after an hour's wait: ", with: "Stopped with it: " };
+/** How a task is told to go on after its commands were cut short. */
+export const BEFORE_RUNNING_AGAIN =
+  "Before running a command again: check for partial output (files, logs, git state), then check whether anything it sends, publishes or deploys already took effect. Then pick up where you left off, from your branch's current state. Don't start over and don't redo what is already done. When you finish, report as you normally do.";
 
 /** The lines of a result's header block that the task card does not show (it names the state itself). */
 export const isEndFactLine = (line) =>
-  typeof line === "string" && (line.startsWith(END_LINE_PREFIX) || line.startsWith(STILL_RUNNING_PREFIX) || line === COULDNT_CHECK_COMMANDS);
+  typeof line === "string" &&
+  ([END_LINE_PREFIX, STILL_RUNNING_PREFIX, ...Object.values(STOPPED_PREFIXES)].some((p) => line.startsWith(p)) || line === COULDNT_CHECK_COMMANDS);
 
 /** The first non-empty line of `text`, on one line, at most `max` characters (an ellipsis marks a cut). "" when there is none. */
 export function firstLine(text, max = END_LINE_MAX) {
@@ -139,7 +145,8 @@ const minutesText = (ms) => {
 /**
  * "Still running when it ended: `npm test` (started 12 min before it ended)", up to three commands, then "and N more". null when nothing was
  * still running. `endedAt` is when the job ended: the fact is a snapshot taken then, so ages are measured to it, not to now.
- * @param {{ running?: { command: string, startedAt: number|null }[] }|null|undefined} commandsAtEnd
+ * `commandsAtEnd.stopped` ("wait" | "with"): the box stopped them, and the line says so instead.
+ * @param {{ stopped?: string, running?: { command: string, startedAt: number|null }[] }|null|undefined} commandsAtEnd
  * @param {number|null|undefined} endedAt
  */
 export function stillRunningText(commandsAtEnd, endedAt) {
@@ -150,7 +157,7 @@ export function stillRunningText(commandsAtEnd, endedAt) {
     return `\`${c.command}\`${age}`;
   });
   const more = running.length > SHOWN_COMMANDS ? `; and ${running.length - SHOWN_COMMANDS} more` : "";
-  return `${STILL_RUNNING_PREFIX}${shown.join("; ")}${more}`;
+  return `${STOPPED_PREFIXES[commandsAtEnd.stopped] ?? STILL_RUNNING_PREFIX}${shown.join("; ")}${more}`;
 }
 
 /** The lines the result text carries for `commandsAtEnd`: the still-running fact, or the sentence saying it could not be checked. */
