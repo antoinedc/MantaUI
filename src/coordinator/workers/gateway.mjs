@@ -23,7 +23,7 @@ export const GATEWAY_LIMITS = Object.freeze({
   ...FRAME_LIMITS,
   failuresPerMinute: 5,
   connectsPerMinute: 30,
-  requestsPerMinute: 60,
+  requestsPerMinute: 1200, // a pack is one request per file, up to 500, and a machine may have to start over
   /** Per attempt, kept in the store (tool calls: tools.mjs): frames and uploads, questions, subagents. Over one: revoked. */
   attemptBytes: 1024 * 1048576,
   attemptAsks: 64,
