@@ -9,6 +9,8 @@
 | 2026-12-23 | #35 rewrite fallback and pause | superseded upstream | closed (no change): the rewrite never runs on 2.6.7 | same note; branch `35-fix-the-seat-retry-kill-switc` not merged | lead closes |
 | 2026-12-23 | #63 Codex seat on WebSocket turns | HTTP-only hooks vs WebSocket | built, not reviewed | `9fe9d8246c` + `fda6e38631`; same note, brief 1 | @dev rebases alone, then @tech-lead owner review |
 | 2026-12-23 | Remove the GPT-6.2 rewrite; cache log `sys` empty on OpenAI | superseded upstream | specced | same note, brief 2 | @dev, after #63 |
+| 2026-12-23 | #63 Codex seat on WebSocket turns | HTTP-only hooks vs WebSocket | merged (#2186, eae4132) | no owner review recorded in this log | lead: live check once a second ChatGPT seat exists |
+| 2026-12-23 | Remove the GPT-6.2 rewrite; cache log | superseded upstream | brief sent, re-checked on c0a514f772 | same note, brief 2 | @dev builds; on return @tech-lead owner review |
 
 ## Cause groups
 

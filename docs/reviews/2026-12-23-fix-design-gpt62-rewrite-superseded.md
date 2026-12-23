@@ -57,18 +57,70 @@ Reopen #64 only if the OpenCode pin goes back below 2.3.2.
 - **On return:** send the branch to @tech-lead for owner review (no review of #63 itself is recorded).
 - No visible effect until a second ChatGPT seat exists. Size: S.
 
-## Brief 2 for @dev: remove the GPT-6.2 rewrite
+## Brief 2 for @dev: remove the GPT-6.2 rewrite (re-checked on main c0a514f772, after #63 merged)
 
-- **Goal:** the plugin no longer rewrites OpenAI bodies; OpenCode owns that.
-- **Build:** remove the rewrite, its rules, its stub, its environment variable, both HTTP call sites and its unit tests; keep body decoding for the
-  cache log. Turn `gpt62-body.e2e.mjs` into a guard on the pinned binary: exactly one leading developer message, no `instructions`, plugin changes
-  nothing; add the same check on WebSocket frames. This guard is what catches an upstream change at the next version bump.
-- **Also:** the cache log takes the system prompt from `instructions` (`lib/fingerprint.ts:148`), so `sys` is now empty on OpenAI lines. Read a
-  leading developer message there, whose `content` is a plain string.
-- **Out of bounds:** Anthropic path, seat signing and recovery, any new setting.
-- **Done when:** both e2e files and the plugin tests pass on 2.6.7; one full suite at the end; Codex and API-key bodies byte-identical to
-  what OpenCode built.
-- **On return:** send the branch to @tech-lead for owner review. After Brief 1 (same file). Size: S.
+**Goal:** the plugin no longer rewrites OpenAI bodies (OpenCode owns that), and the cache log sees the system prompt again.
+
+**Corrections to the first version of this brief**
+
+- Removing the rewrite does not turn `gpt62-body.e2e.mjs` green. Its failing checks assert the 2.0.30 shape (text in `instructions`, or
+  `content` as a list). The checks must be rewritten to the 2.6.7 shape; red-before is the old checks, not proof about the plugin.
+- Reading the developer message on every request is not enough for the cache log. A WebSocket continuation carries no system prompt, and
+  `firstDifference` compares `system` before it looks at `incremental`. The simple fix would log a false `system[0]` on each change between a full
+  frame and a continuation. On 2.0.30 `instructions` was on every frame, so this never showed.
+- Body **encoding** must stay as well as decoding: #63's compaction recovery (`dropRefusedReasoning`) uses both, and `isOpenAIResponses`.
+
+**Build**
+
+1. `lib/codex.ts`: remove everything from the "R2" header to `rewriteResponsesBody` inclusive (environment variable, both default lists, stub,
+   `gptVersion`, the two rule functions). Keep `decodeBody` and `encodeBody`. Correct the file header.
+2. `lib/exchange.ts`: remove the Codex rewrite block, the live-login rebuild it needed, `systemAsDeveloperForApiKey`, the `systemAsDeveloper` log
+   field and the imports. An unmatched provider simply returns, after `dropRefusedReasoning`. Decode Codex text only when `deps.fingerprint` exists.
+3. `lib/fingerprint.ts`, `analyse` and the snapshot:
+   - Without `instructions`, on a request that is **not** a continuation, a first `input` item with role `developer` is `system[0]`. Accept `content`
+     as a string or as a list of text parts. Leave that item out of `msgs` / `toolOut`, so counts and `at` mean what they did before.
+   - A developer message in a continuation is a message, never the system prompt.
+   - A continuation without a system prompt means "not sent", not "empty": no `system` difference on it, and the session's last known system is
+     carried forward, so the next full frame is compared with the last full frame. Nothing known yet: no difference.
+   - `sys` on a continuation line stays `[]` (the line says what was sent).
+4. Tests: delete `gpt62-developer-system.test.mjs`, but first move its two cases that are not about the rewrite to `claude-max.test.mjs`: a seat
+   request's compressed body reaches the wire byte for byte, and an unreadable encoding is left alone. No other unit test covers them by that name.
+   Delete `live-codex-instructions.probe.mjs` (it only tested the stub) and the 2.0.30 fixture, unless re-recorded for the cache-log tests.
+5. `gpt62-body.e2e.mjs`: a guard on the pinned binary, for the Codex, API-key and custom-host legs: exactly one leading developer message holding the system
+   prompt, no `instructions`, same bytes across the session's requests, and the body after the plugin byte-identical to the body before it.
+   Drop `--enable`. Same shape check on WebSocket frames in `openai-ws-fingerprint.e2e.mjs`, plus: the full frame's line has one `sys`
+   hash, a continuation's line has `diff: "none"`.
+6. Docs: replace the "GPT-6.2+ system prompt as a developer message" section of `release-box-runtime.md` with three lines (OpenCode owns it since 2.3.2,
+   which guard to run at each version bump); update the `sys` description in `chat-cache-ttl.md`.
+
+**Must not move:** seat signing, `onWsHandshake`, `lib/codexReasoning.ts`, `dropRefusedReasoning`, the Anthropic path. No new setting.
+
+**Cases the cache-log tests must cover:** full → continuation → full with the same prompt = `none`, `none`; the same with a changed prompt on the
+last full frame = `system[0]`; first line after a restart is a continuation, then a full frame = no `system` difference; a developer message
+inside a continuation = counted as a message; a prompt as a list of parts; the old `instructions` shape still read.
+
+**Independent case (not GPT-6.2):** the same guard with `--codex-model gpt-5.6-sol`: OpenCode builds this shape for every model.
+
+**Done when:** both e2e files pass on the pinned binary (`gpt62-body` with and without `--plugin`), `claude-max`, `replay-codex-seats` and
+`request-fingerprint` tests pass, typecheck and lint pass, then one full `npm test`, all on a VM (`fs-run.sh mantaui <worktree> '<cmd>' dev-manta-base`).
+
+**Report:** branch, commit, before/after of the e2e, full-suite result, deviations. **On return:** send the branch to @tech-lead for owner review.
+Size: S.
+
+**Baseline on main c0a514f772, OpenCode 2.6.7 (Freestyle VM, nothing changed)**
+
+| Run | Result |
+|---|---|
+| `gpt62-body.e2e.mjs --plugin` | 3 of 7 fail: one per leg, all three the shape check |
+| `gpt62-body.e2e.mjs` | 3 of 3 pass, but it checks no shape at all |
+| `openai-ws-fingerprint.e2e.mjs` | 39 of 39 pass |
+| `claude-max`, `replay-codex-seats`, `gpt62-developer-system`, `request-fingerprint` tests | 220 of 220 pass |
+
+- In all three legs the body is already right with the rewrite still installed: no `instructions`, one leading developer message (18.7 k characters,
+  a plain string), then the user. The shapes are the same with and without the plugin. So the three failures are stale checks.
+- The e2e captures **one** main request per leg, not two: it stops after two responses, and the title request is one of them. The "same bytes across
+  the session" check has therefore never run here (7 checks, not 8). Step 5 must wait for two requests with tools and fail if there are fewer.
+- OpenCode 2.6.7 sent the Codex HTTP body uncompressed in this run (2.0.30 used zstd). Keep the zstd support: #63's recovery and its test use it.
 
 ## Live check (lead, after a day of GPT-6.2 use on 2.6.7)
 
