@@ -126,6 +126,7 @@ export function createWorld({ mode = "auto" } = {}) {
       const f = failureFor("send");
       if (f) {
         if (f.land) accept(target, body.id, body.text, body);
+        if (f.park) await f.park;
         throw f.status ? httpError(f.status) : new Error("connection reset");
       }
       accept(target, body.id, body.text, body);
