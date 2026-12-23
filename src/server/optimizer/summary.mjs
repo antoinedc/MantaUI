@@ -38,7 +38,9 @@ const TTL_MS = 10 * 60_000;
 // BET-1360: the memo's in-flight build budget. A wedged dependency (a fetch or
 // DB read that never settles) must never block a caller past this, and must
 // never hold the single memo slot forever — callers stop waiting at the budget
-// while the slow build may still finish and populate the cache. Deliberately a
+// while the slow build may still finish and populate the cache. They then get the
+// last good summary; { supported:false } only when there has never been one (it
+// would read as a 5-minute cache lifetime and compact a warm chat). Deliberately a
 // source constant, not user-tunable; keep it wide (~16× the observed ~620 ms
 // full build). Do not tighten it to chase measured latency.
 const BUILD_BUDGET_MS = 10_000;
@@ -319,14 +321,16 @@ export function createOptimizerSummary({ getDb, now, counterfactualStore = null,
 
 // Share the in-flight build, but never wait past its budget. A build that
 // blows the budget keeps running (it may still populate the cache and clear
-// its own slot); callers just stop waiting on it (BET-1360).
+// its own slot); callers just stop waiting on it (BET-1360) and get the last
+// good summary, however old, or { supported:false } if there is none.
 function raceBudget(b, t) {
+  const overBudget = () => cache?.value ?? { supported: false };
   const remaining = b.startedAt + BUILD_BUDGET_MS - t;
-  if (remaining <= 0) return Promise.resolve({ supported: false });
+  if (remaining <= 0) return Promise.resolve(overBudget());
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
-      console.error("[optimizer] summary build exceeded budget; degrading to unsupported");
-      resolve({ supported: false });
+      console.error(`[optimizer] summary build exceeded budget; ${cache ? "serving the last good summary" : "degrading to unsupported"}`);
+      resolve(overBudget());
     }, remaining);
     timer.unref?.();
     b.promise.then(
