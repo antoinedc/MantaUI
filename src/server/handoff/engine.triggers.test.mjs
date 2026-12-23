@@ -140,6 +140,47 @@ test("cooldown: a session created by a handoff is not handed off again for 30 mi
   assert.equal(records(w, succ).length, 1, "after it");
 });
 
+// A queued message or a background result often starts the next turn as soon as one ends.
+for (const [label, busy, quiet] of [
+  ["the next turn already running", (w) => w.active.add("ses_p"), (w) => w.active.delete("ses_p")],
+  ["a message waiting in the inbox", (w) => w.inbox.set("ses_p", [{ id: "msg_q" }]), (w) => w.inbox.delete("ses_p")],
+]) {
+  test(`busy at turn end (${label}): the automatic attempt leaves no card and no cooldown, and the next quiet turn end hands off`, async () => {
+    const w = standardWorld();
+    busy(w);
+    await turn(w.engine, "ses_p");
+    assert.deepEqual(records(w), []);
+    assert.equal(w.generateCalls.length, 0);
+    assert.equal(w.published.at(-1).payload.state, "cancelled", "clients are told to drop the preparing card");
+    assert.deepEqual(JSON.parse(w.disk.json).records, {});
+    quiet(w);
+    await turn(w.engine, "ses_p");
+    assert.equal(records(w)[0]?.state, "committed");
+  });
+}
+
+test("an automatic attempt that paid for a generation and failed keeps its card and cools down", async () => {
+  const w = standardWorld();
+  w.failures.generate.push({}, {});
+  await turn(w.engine, "ses_p");
+  assert.equal(records(w)[0].state, "failed");
+  await turn(w.engine, "ses_p");
+  assert.equal(records(w).length, 1, "inside the cooldown");
+  assert.equal(w.generateCalls.length, 2);
+  w.clock += COOLDOWN_MS + 1;
+  await turn(w.engine, "ses_p");
+  assert.equal(records(w).length, 2, "after it");
+});
+
+test("a handoff the user started keeps its message when the conversation is busy", async () => {
+  const w = standardWorld();
+  w.inbox.set("ses_p", [{ id: "msg_q" }]);
+  const rec = await w.engine.create({ sessionId: "ses_p", trigger: "user" });
+  await settle(10);
+  assert.equal(w.engine.get(rec.id).state, "failed");
+  assert.match(w.engine.get(rec.id).reason, /wasn't idle/);
+});
+
 test("only in-flight records (requested / generating / starting) block a new automatic attempt", async () => {
   for (const state of ["requested", "generating", "starting"]) {
     const w = standardWorld();

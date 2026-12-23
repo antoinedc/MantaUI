@@ -60,20 +60,41 @@ test("dismiss: only ready/failed can be dismissed (not_ready), unknown ids are e
   await assert.rejects(g.engine.dismiss(requested.id), (e) => e.code === "not_ready");
 });
 
-test("a dismissed session gets no automatic handoff — neither a card (suggest) nor a start (auto)", async () => {
-  for (const mode of ["suggest", "auto"]) {
-    const w = standardWorld({ mode });
-    const r = await readyRecord(w);
-    await w.engine.dismiss(r.id);
-    await overBudgetTurn(w.engine, "ses_p");
-    assert.deepEqual(recordsOf(w).map((x) => x.id), [r.id], `${mode}: nothing new`);
-    assert.equal(w.generateCalls.length, 0, `${mode}: no generation was paid for`);
-    assert.equal(w.created.length, 0);
-  }
+test("suggest mode: a dismissed session stays silent at turn end", async () => {
+  const w = standardWorld({ mode: "suggest" });
+  const r = await readyRecord(w);
+  await w.engine.dismiss(r.id);
+  await overBudgetTurn(w.engine, "ses_p");
+  assert.deepEqual(recordsOf(w).map((x) => x.id), [r.id], "nothing new");
+  assert.equal(w.generateCalls.length, 0, "no generation was paid for");
+  assert.equal(w.created.length, 0);
 });
 
-test("a dismissed session refuses the agent's handoff tool (both actions) with the dismissed code; /handoff and the button still make a card and keep the dismissal", async () => {
-  const w = standardWorld();
+// A session dismissed before this box restarted: the dismissal is read back from disk.
+const oldDismissal = () => {
+  const w = standardWorld({ mode: "auto" });
+  w.disk.json = JSON.stringify({ ...emptyState(), dismissedSessions: { ses_p: 1 } });
+  w.engine = w.build();
+  return w;
+};
+
+test("auto mode: an old dismissal does not stop the automatic handoff", async () => {
+  const w = oldDismissal();
+  await overBudgetTurn(w.engine, "ses_p");
+  assert.equal(recordsOf(w)[0]?.state, "committed");
+});
+
+test("auto mode: an old dismissal does not stop the agent's handoff call, but still refuses its suggestion", async () => {
+  const w = oldDismissal();
+  await assert.rejects(w.engine.create({ sessionId: "ses_p", trigger: "agent", action: "suggest", body: FULL_BODY }), (e) => e.code === "dismissed");
+  assert.equal((await w.engine.create({ sessionId: "ses_p", trigger: "agent", action: "handoff", body: FULL_BODY })).state, "requested");
+  await w.engine.onTurnEnd("ses_p", { success: true });
+  await settle(10);
+  assert.equal(recordsOf(w)[0]?.state, "committed");
+});
+
+test("suggest mode: a dismissed session refuses the agent's handoff tool (both actions) with the dismissed code; /handoff and the button still make a card and keep the dismissal", async () => {
+  const w = standardWorld({ mode: "suggest" });
   await w.engine.dismiss((await readyRecord(w)).id);
   const before = Object.keys(w.engine._state.records).length;
   for (const action of ["suggest", "handoff"]) {
@@ -96,13 +117,16 @@ test("dismissed is a 409 error code", () => {
   assert.equal(ERROR_STATUS.dismissed, 409);
 });
 
-test("policyFor reports mode off for a dismissed session (the plugin stops nudging), whatever its mode", async () => {
-  const w = standardWorld();
-  await overBudgetTurn(w.engine, "ses_p", 120_000);
-  assert.equal((await w.engine.policyFor("ses_p")).mode, "auto");
-  await w.engine.dismiss((await readyRecord(w)).id);
-  assert.equal((await w.engine.policyFor("ses_p")).mode, "off");
-  assert.equal((await w.engine.list({ sessionId: "ses_p" })).mode, "auto", "the mode itself is untouched");
+test("policyFor: a dismissal turns suggest into off (the plugin stops nudging) but leaves auto and its budget alone", async () => {
+  for (const [mode, reported] of [["suggest", "off"], ["auto", "auto"]]) {
+    const w = standardWorld({ mode });
+    await overBudgetTurn(w.engine, "ses_p", 120_000);
+    await w.engine.dismiss((await readyRecord(w)).id);
+    const policy = await w.engine.policyFor("ses_p");
+    assert.equal(policy.mode, reported, mode);
+    assert.equal(policy.budget, 240_000, mode);
+    assert.equal((await w.engine.list({ sessionId: "ses_p" })).mode, mode, "the mode itself is untouched");
+  }
 });
 
 test("a session created by a handoff starts undismissed (and the agent tool works there)", async () => {
