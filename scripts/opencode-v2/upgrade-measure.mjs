@@ -96,7 +96,7 @@ async function serve(version) {
     },
   };
 }
-const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWfHjAAAAABJRU5ErkJggg==";
+const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
 const turn = async (s, sid, text, files) => {
   await s.api("POST", `/api/session/${sid}/prompt`, { text, ...(files ? { files } : {}) });
   await s.api("POST", `/api/experimental/session/${sid}/wait`);
