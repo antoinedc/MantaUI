@@ -8,18 +8,20 @@ import { fillCompactionRecent } from "./compactionRecent.mjs";
 import { createFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 
 test("a compaction record without `recent` gets an empty one; other records are left as they were", async () => {
-  const { dbPath: path, close } = await createFixtureDb({ sessions: [{ id: "ses_a" }] });
+  const { dbPath: path, close } = await createFixtureDb({ sessions: [{ id: "ses_a" }, { id: "ses_b" }, { id: "ses_c" }] });
   try {
     const db = new DatabaseSync(path);
-    const insert = db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, 'ses_a', ?, ?, 1, 1, ?)");
-    insert.run("msg_new", "compaction", 1, '{"status":"completed","summary":"s"}');
-    insert.run("msg_old", "compaction", 2, '{"status":"completed","summary":"s","recent":"kept"}');
-    insert.run("msg_user", "user", 3, '{"text":"hi"}');
-    assert.equal(fillCompactionRecent(path), 1);
+    const insert = db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, 1, 1, ?)");
+    insert.run("msg_new", "ses_a", "compaction", 1, '{"status":"completed","summary":"s"}');
+    insert.run("msg_old", "ses_a", "compaction", 2, '{"status":"completed","summary":"s","recent":"kept"}');
+    insert.run("msg_user", "ses_a", "user", 3, '{"text":"hi"}');
+    insert.run("msg_failed", "ses_b", "compaction", 4, '{"status":"failed","error":"x"}');
+    insert.run("msg_last", "ses_c", "compaction", 5, '{"status":"completed","summary":"t"}');
+    assert.equal(fillCompactionRecent(path), 2);
     assert.equal(fillCompactionRecent(path), 0);
     const rows = db.prepare("SELECT data FROM session_message ORDER BY seq").all().map((r) => JSON.parse(r.data));
     db.close();
-    assert.deepEqual(rows, [{ status: "completed", summary: "s", recent: "" }, { status: "completed", summary: "s", recent: "kept" }, { text: "hi" }]);
+    assert.deepEqual(rows, [{ status: "completed", summary: "s", recent: "" }, { status: "completed", summary: "s", recent: "kept" }, { text: "hi" }, { status: "failed", error: "x" }, { status: "completed", summary: "t", recent: "" }]);
   } finally {
     close();
   }
