@@ -4,6 +4,13 @@ import assert from "node:assert/strict";
 import { createGitRunner, DEFAULT_GIT_TIMEOUT_MS } from "./gitExec.mjs";
 import { HARDENED_GIT_CONFIG } from "./gitHardening.mjs";
 
+// A git that never ends. It holds a live handle, as a real child does: the deadline's timer is unref'd, so without one Node
+// 20/22 empty the event loop and cancel the test.
+function hungGit(onKill) {
+  const alive = setInterval(() => {}, 1000);
+  return { kill() { clearInterval(alive); onKill?.(); } };
+}
+
 test("the default timeout is far above tmux's 10 s helper", () => {
   assert.ok(DEFAULT_GIT_TIMEOUT_MS >= 60_000);
 });
@@ -18,15 +25,15 @@ test("runs git with the argv as given (no shell) and returns stdout", async () =
   assert.equal(calls[0].cmd, "git");
   // the caller's argv, untouched and last, behind the hardening settings (hooks and fsmonitor off)
   assert.deepEqual(calls[0].args, [...HARDENED_GIT_CONFIG, "-C", "/a b; rm -rf /", "status"]);
-  assert.equal(calls[0].opts.timeout, DEFAULT_GIT_TIMEOUT_MS);
   assert.ok(!calls[0].opts.shell);
+  assert.equal(calls[0].opts.timeout, undefined, "the timeout is the shared child deadline, not execFile's bare timer");
 });
 
 test("a per-call timeout wins over the default", async () => {
-  let seen;
-  const git = createGitRunner({ execFileImpl: (c, a, opts, cb) => { seen = opts.timeout; cb(null, "", ""); return { kill() {} }; } });
-  await git(["clone", "a", "b"], { timeoutMs: 300_000 });
-  assert.equal(seen, 300_000);
+  const git = createGitRunner({ execFileImpl: () => hungGit(), defaultTimeoutMs: 60_000 });
+  const t0 = Date.now();
+  await assert.rejects(git(["clone", "a", "b"], { timeoutMs: 200 }), /git clone timed out after 0s/);
+  assert.ok(Date.now() - t0 < 2000);
 });
 
 test("a per-call env is added on top of the server's environment for that call only", async () => {
@@ -49,10 +56,10 @@ test("a failing git names git and carries its stderr, never 'tmux'", async () =>
 });
 
 test("a timed-out git says which command timed out and after how long", async () => {
-  const git = createGitRunner({
-    execFileImpl: (c, a, o, cb) => { const e = new Error("killed"); e.killed = true; e.signal = "SIGTERM"; cb(e, "", ""); return { kill() {} }; },
-  });
-  await assert.rejects(git(["clone", "x", "y"], { timeoutMs: 300_000 }), (e) => /git clone timed out after 300s/.test(e.message) && !/tmux/.test(e.message));
+  let killed = false;
+  const git = createGitRunner({ execFileImpl: () => hungGit(() => { killed = true; }) });
+  await assert.rejects(git(["-C", "/x", "clone", "x", "y"], { timeoutMs: 1500 }), (e) => /^Error: git clone timed out after 2s$/.test(String(e)) && !/tmux/.test(e.message));
+  assert.ok(killed);
 });
 
 test("really kills a git that outlives its timeout", async () => {
