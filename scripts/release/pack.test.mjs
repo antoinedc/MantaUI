@@ -172,8 +172,8 @@ test("stageOpencodeBinary: copies the binary executable, with a sha256 sidecar +
     assert.equal((await stat(join(out, "opencode"))).mode & 0o777, 0o755);
     const want = createHash("sha256").update("PINNED-BINARY").digest("hex");
     assert.equal(await readFile(join(out, "opencode.sha256"), "utf8"), `${want}  opencode\n`);
-    assert.equal(await readFile(join(out, "VERSION"), "utf8"), "2.0.30\n");
-    assert.deepEqual(r, { version: "2.0.30", sha256: want, platform: "linux-x64" });
+    assert.equal(await readFile(join(out, "VERSION"), "utf8"), "2.6.7\n");
+    assert.deepEqual(r, { version: "2.6.7", sha256: want, platform: "linux-x64" });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -444,11 +444,6 @@ const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init
 // Session CRUD
 // ---------------------------------------------------------------------------
 
-/** Create a new session in the given directory with an optional title.
- *  `permission` is a Manta-spelled ruleset, `permissions` an already-V2 one (it wins); `model` is `{providerID, modelID, variant?}`.
- *  @param {{ directory: string, title?: string, permission?: Array<{ permission: string, pattern: string, action: "allow"|"deny"|"ask" }>, metadata?: object, signal?: AbortSignal, id?: string, parentID?: string, agent?: string, model?: { providerID: string, modelID: string, variant?: string }, permissions?: Array<{ action: string, resource: string, effect: "allow"|"deny"|"ask" }> }} opts
- *  @returns {Promise<{ id: string, title: string, directory: string, projectID: string }>}
- */
 // OpenCode 2.6.7 posts EVERY child session's reply into its parent as a `<background-result kind="subagent">` message, and wakes the parent
 // (its session/execution/subagent-report.ts; 2.0.30 reported only the children its own `subagent` tool started). Manta's child sessions are
 // tasks whose result the box posts itself, so each one carries OpenCode's own "quiet child" mark (its Code Mode agent marker, which names the
@@ -469,6 +464,11 @@ export async function quietChildSession(sessionId) {
   return "marked";
 }
 
+/** Create a new session in the given directory with an optional title.
+ *  `permission` is a Manta-spelled ruleset, `permissions` an already-V2 one (it wins); `model` is `{providerID, modelID, variant?}`.
+ *  @param {{ directory: string, title?: string, permission?: Array<{ permission: string, pattern: string, action: "allow"|"deny"|"ask" }>, metadata?: object, signal?: AbortSignal, id?: string, parentID?: string, agent?: string, model?: { providerID: string, modelID: string, variant?: string }, permissions?: Array<{ action: string, resource: string, effect: "allow"|"deny"|"ask" }> }} opts
+ *  @returns {Promise<{ id: string, title: string, directory: string, projectID: string }>}
+ */
 // opencode requires an ABSOLUTE directory: given `~/projects/x` it resolves
 // the tilde against its own server cwd ($HOME), persisting the corrupt
 // `/home/<user>/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
@@ -526,7 +526,7 @@ export async function createSession({ directory, title = "", permission, metadat
       if (parent.state === "unknown") throw new Error(`could not read the parent session ${parentID}`);
       own = /** @type {any} */ (parent.state === "found" ? parent.session : null)?.metadata;
     }
-    body.metadata = { ...own, [QUIET_CHILD_KEY]: quietChildMark(body.id) };
+    body.metadata = { ...own, [QUIET_CHILD_KEY]: quietChildMark(String(body.id)) };
   }
   // The numeric `err.status` (set by ocCall) lets callers distinguish a
   // DEFINITIVE rejection (4xx — nothing was created) from an unknown outcome
@@ -1755,7 +1755,7 @@ export async function deleteSessionRaw(sessionId) {
 // ---------------------------------------------------------------------------
 //
 // V1 had no one-shot completion endpoint, so a hidden session was created,
-// prompted, polled and deleted. V2 has `POST /api/experimental/generate`
+// prompted, polled and deleted. V2 has `POST /api/experimental/generate/text`
 // ({prompt, model?} → {data:{text}}): no session, nothing to clean up. Without
 // a model V2 falls back to its own default (the free tier, which refuses calls
 // from outside opencode), so the CALLER always names the model: the Summary

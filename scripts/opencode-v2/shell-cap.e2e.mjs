@@ -17,17 +17,15 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCheck } from "./e2e-check.mjs";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
+import { sandboxApi } from "./sandbox-turn.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${String(detail).slice(0, 900)}` : ""}`);
-};
+const { results, check } = createCheck({ max: 900 });
 
 const FAIL_LINE = "FAIL src/parser.test.mjs > parses a nested list: expected 3, got 2";
 // ~60,500 characters: 1,100 lines, the failing test on line 500 (about 27,000 characters in)
@@ -62,12 +60,7 @@ try {
   oc._setApiBase(sb.url);
   const cwd = sb.projectDir;
   await mkdir(join(cwd, "x"), { recursive: true });
-  const api = async (method, path, body) => {
-    const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${text.slice(0, 200)}`);
-    return text ? JSON.parse(text) : undefined;
-  };
+  const api = sandboxApi(sb);
 
   /** One session with the given stamp runs `commands` one after the other; what the model was sent for each, and what OpenCode stored. */
   async function run(arm, commands) {

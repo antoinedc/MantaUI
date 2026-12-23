@@ -10,15 +10,12 @@
 
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { createCheck } from "./e2e-check.mjs";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${String(detail).slice(0, 1500)}` : ""}`);
-};
+const { results, check } = createCheck({ max: 1500 });
 const j = (v) => JSON.stringify(v);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(label, pred, ms = 60_000) {

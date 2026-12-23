@@ -371,9 +371,9 @@ const WIRE = [
   ["deleteSessionRaw", { "DELETE /api/session/ses_a": null }, () => oc.deleteSessionRaw("ses_a"), [["DELETE", "/api/session/ses_a"]]],
   [
     "generateText",
-    { "POST /api/experimental/generate": { data: { text: "ok" } } },
+    { "POST /api/experimental/generate/text": { data: { text: "ok" } } },
     () => oc.generateText({ instruction: "name it", model: { providerID: "p", modelID: "m" } }),
-    [["POST", "/api/experimental/generate", {}, { prompt: "name it", model: { providerID: "p", id: "m" } }]],
+    [["POST", "/api/experimental/generate/text", {}, { prompt: "name it", model: { providerID: "p", id: "m" } }]],
   ],
   [
     "generateInSession (auto-handoff)",

@@ -22,17 +22,15 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCheck } from "./e2e-check.mjs";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { freePort, startSandbox } from "./sandbox.mjs";
+import { sandboxApi } from "./sandbox-turn.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_DIR = join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta");
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${String(detail).slice(0, 2500)}` : ""}`);
-};
+const { results, check } = createCheck({ max: 900 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const COUNT = `echo "count=$(env | grep -c '^OPENCODE_\\(DB\\|PASSWORD\\)=')" "pwlen=\${#OPENCODE_PASSWORD}" "dbset=\${OPENCODE_DB:+yes}"`;
@@ -81,12 +79,7 @@ const sb = await startSandbox({
 try {
   process.env.MANTA_OPENCODE_PASSWORD = sb.password;
   oc._setApiBase(sb.url);
-  const api = async (method, path, body) => {
-    const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${text.slice(0, 200)}`);
-    return text ? JSON.parse(text) : undefined;
-  };
+  const api = sandboxApi(sb);
   const wait = (id, ms = 120_000) => Promise.race([api("POST", `/api/experimental/session/${id}/wait`), sleep(ms).then(() => Promise.reject(new Error(`session ${id} did not finish in ${ms} ms`)))]);
   const start = async (directory, tag, script) => {
     SCRIPTS[tag] = script;

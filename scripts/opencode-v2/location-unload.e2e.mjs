@@ -14,15 +14,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import http from "node:http";
+import { createCheck } from "./e2e-check.mjs";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${detail ? `  [${String(detail).slice(0, 600)}]` : ""}`);
-};
+const { results, check } = createCheck({ max: 600, always: true });
 const j = (v) => JSON.stringify(v);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(label, pred, ms = 90_000) {

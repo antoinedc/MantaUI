@@ -432,12 +432,15 @@ test("mapTimeline: the model a task ran on rides the result's manta metadata ont
   assert.equal("model" in part({ jobId: "job1", model: 7 }), false);
 });
 
+/** The card part of a job\'s result carrying `manta` metadata. */
+const jobResultPart = (manta) =>
+  mapTimeline(
+    [{ id: "msg_t", type: "synthetic", time: { created: 1 }, metadata: { source: "subagent", childID: "ses_c", state: "completed", manta }, text: '[background job "x" done]\n\nok' }],
+    { sessionID: "s" },
+  )[0].parts[0];
+
 test("mapTimeline: a specialist's told / blocked actions ride the result's manta metadata onto the part (valid entries only, at most 10); absent when none", () => {
-  const part = (manta) =>
-    mapTimeline(
-      [{ id: "msg_t", type: "synthetic", time: { created: 1 }, metadata: { source: "subagent", childID: "ses_c", state: "completed", manta }, text: '[background job "x" done]\n\nok' }],
-      { sessionID: "s" },
-    )[0].parts[0];
+  const part = jobResultPart;
   const p = part({
     jobId: "job1",
     toldActions: [{ kind: "deploy", summary: "fly deploy" }, { kind: 3, summary: "bad" }, "nope"],
@@ -458,11 +461,7 @@ test("mapTimeline: a specialist's told / blocked actions ride the result's manta
 });
 
 test("mapTimeline: the action lists are strict — kind must be an action kind or 'protected', `source` survives only as \"agent\", an exceeded entry needs an ask / never level", () => {
-  const part = (manta) =>
-    mapTimeline(
-      [{ id: "msg_t", type: "synthetic", time: { created: 1 }, metadata: { source: "subagent", childID: "ses_c", state: "completed", manta }, text: '[background job "x" done]\n\nok' }],
-      { sessionID: "s" },
-    )[0].parts[0];
+  const part = jobResultPart;
   const p = part({
     jobId: "job1",
     toldActions: [{ kind: "deploy", summary: "fly deploy", source: "agent" }, { kind: "launch_missiles", summary: "bad kind" }, { kind: "publish", summary: "x", source: "user" }, { kind: "edit_code", summary: "ok kind" }],

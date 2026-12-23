@@ -2382,21 +2382,22 @@ test("listModels returns [] when nothing is connected and on a transport throw",
 // one-shot text (auto-rename / constraint extraction)
 // ---------------------------------------------------------------------------
 
-test("generateSessionTitle uses POST /api/experimental/generate on the GIVEN model — no session is created", async () => {
+test("generateSessionTitle uses POST /api/experimental/generate/text on the GIVEN model — no session is created", async () => {
+  // OpenCode 2.6.7 moved the route to /generate/text (protocol/groups/generate.ts); the client calls the new one.
   const calls = await withV2(
-    { ...PROVIDER_ROUTES(), "POST /api/experimental/generate": { data: { text: "Fix login bug" } } },
+    { ...PROVIDER_ROUTES(), "POST /api/experimental/generate/text": { data: { text: "Fix login bug" } } },
     async () => {
       assert.equal(await generateSessionTitle({ directory: "/w", instruction: "title this", model: { providerID: "google", modelID: "gemini-flash" } }), "Fix login bug");
     },
   );
-  const gen = only(calls, "POST", "/api/experimental/generate")[0];
+  const gen = only(calls, "POST", "/api/experimental/generate/text")[0];
   assert.equal(gen.body.prompt, "title this");
   assert.deepEqual(gen.body.model, { providerID: "google", id: "gemini-flash" });
   assert.equal(calls.some((c) => c.path === "/api/session"), false);
   assert.equal("format" in gen.body, false, "never a structured-output field");
 });
 
-// Root cause of "project summaries never get written": POST /api/experimental/generate calls the model client directly, so the
+// Root cause of "project summaries never get written": POST /api/experimental/generate/text calls the model client directly, so the
 // manta-claude-max plugin's http.request hook (seat routing + Claude Code identity) never sees it and OpenCode signs with its OWN
 // stored Anthropic credential — which on a seat box is revoked ("OAuth access token has been revoked"). A session-scoped generate
 // goes through the same hooks as a chat turn, so an Anthropic one-shot runs on a hidden, tool-less, empty session.
@@ -2411,7 +2412,7 @@ test("generateTextStrict on an Anthropic model runs through a hidden tool-less s
       assert.equal(await generateTextStrict({ instruction: "say pong", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" } }), "pong");
     },
   );
-  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0, "the session-less endpoint bypasses the plugin's hooks");
+  assert.equal(only(calls, "POST", "/api/experimental/generate/text").length, 0, "the session-less endpoint bypasses the plugin's hooks");
   const create = only(calls, "POST", "/api/session")[0].body;
   assert.deepEqual(create.model, { providerID: "anthropic", id: "claude-haiku-4-5" });
   assert.equal(create.metadata?.manta?.internal, true, "marked internal so no job / window adopts it");
@@ -2431,7 +2432,7 @@ test("generateTextStrict on an OpenAI model goes through the hidden session too 
       assert.equal(await generateTextStrict({ instruction: "say pong", model: { providerID: "openai", modelID: "gpt-5-mini" } }), "pong");
     },
   );
-  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0);
+  assert.equal(only(calls, "POST", "/api/experimental/generate/text").length, 0);
   assert.deepEqual(only(calls, "POST", "/api/session")[0].body.model, { providerID: "openai", id: "gpt-5-mini" });
   assert.deepEqual(calls.map((c) => `${c.method} ${c.path}`), ["POST /api/session", "POST /api/session/ses_oa/generate", "DELETE /api/session/ses_oa"]);
 });
@@ -2458,19 +2459,19 @@ test("generateTextStrict via a session: a session that cannot be created is a re
 });
 
 test("generateText without a model makes NO request and returns '' — opencode never chooses", async () => {
-  const calls = await withV2({ ...PROVIDER_ROUTES(), "POST /api/experimental/generate": { data: { text: "x" } } }, async () => {
+  const calls = await withV2({ ...PROVIDER_ROUTES(), "POST /api/experimental/generate/text": { data: { text: "x" } } }, async () => {
     assert.equal(await generateText({ instruction: "x" }), "");
     assert.equal(await generateText({ instruction: "x", model: null }), "");
     assert.equal(await generateSessionTitle({ directory: "/w", instruction: "x" }), "");
   });
-  assert.equal(only(calls, "POST", "/api/experimental/generate").length, 0);
+  assert.equal(only(calls, "POST", "/api/experimental/generate/text").length, 0);
 });
 
 test("generateText returns '' on any failure; an explicit model is used as given; runThrowawayAgent delegates its model", async () => {
-  await withV2({ "POST /api/experimental/generate": () => new Response("x", { status: 503 }) }, async () => {
+  await withV2({ "POST /api/experimental/generate/text": () => new Response("x", { status: 503 }) }, async () => {
     assert.equal(await generateText({ instruction: "x", model: { providerID: "p", id: "m" } }), "");
   });
-  const calls = await withV2({ "POST /api/experimental/generate": { data: { text: "ok" } } }, async () => {
+  const calls = await withV2({ "POST /api/experimental/generate/text": { data: { text: "ok" } } }, async () => {
     assert.equal(await generateText({ instruction: "x", model: { providerID: "p", modelID: "m" } }), "ok");
     assert.equal(await runThrowawayAgent({ directory: "/w", instruction: "y", agent: "title", model: { providerID: "p", modelID: "m" } }), "ok");
   });
@@ -2479,11 +2480,11 @@ test("generateText returns '' on any failure; an explicit model is used as given
 });
 
 test("generateTextStrict throws with the HTTP status instead of returning '', and refuses a call with no model", async () => {
-  await withV2({ "POST /api/experimental/generate": () => new Response("slow down", { status: 429 }) }, async () => {
+  await withV2({ "POST /api/experimental/generate/text": () => new Response("slow down", { status: 429 }) }, async () => {
     await assert.rejects(() => generateTextStrict({ instruction: "x", model: { providerID: "p", modelID: "m" } }), (e) => e.status === 429);
   });
   await assert.rejects(() => generateTextStrict({ instruction: "x" }), (e) => e.status === 400);
-  await withV2({ "POST /api/experimental/generate": { data: { text: "fine" } } }, async () => {
+  await withV2({ "POST /api/experimental/generate/text": { data: { text: "fine" } } }, async () => {
     assert.equal(await generateTextStrict({ instruction: "x", model: { providerID: "p", modelID: "m" } }), "fine");
   });
 });

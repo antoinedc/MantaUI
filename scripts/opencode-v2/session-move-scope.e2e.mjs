@@ -12,8 +12,10 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createCheck } from "./e2e-check.mjs";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
+import { sandboxApi } from "./sandbox-turn.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 
 const scratch = await realpath(await mkdtemp(join(tmpdir(), "manta-move-scope-")));
@@ -26,11 +28,7 @@ const { execGitRunner, fakeBackgroundBudget } = await import("../../src/server/k
 const { createAgentsEngine } = await import("../../src/server/agents.mjs");
 const { movedRefusal } = await import("../../src/server/projectScope.mjs");
 
-const results = [];
-const check = (name, ok, detail = "") => {
-  results.push({ name, ok: !!ok });
-  console.log(`${ok ? "  ok " : "FAIL "} ${name}${!ok && detail ? `\n       ${String(detail).slice(0, 900)}` : ""}`);
-};
+const { results, check } = createCheck({ max: 900 });
 
 async function repo(name, remote) {
   const path = join(scratch, "work", name);
@@ -111,12 +109,7 @@ try {
     void knowledge.observeRaw(ev);
   });
 
-  const api = async (method, path, body) => {
-    const res = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await res.text();
-    if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${text.slice(0, 300)}`);
-    return text ? JSON.parse(text) : undefined;
-  };
+  const api = sandboxApi(sb);
   const model = { providerID: "anthropic", modelID: "claude-haiku-4-5" };
   const chat = async () => (await oc.createSession({ directory: ronda.path, agent: "build", model, title: "move-scope", permissions: [{ action: "*", resource: "*", effect: "allow" }] })).id;
   const turn = async (id, text) => {
