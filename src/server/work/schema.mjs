@@ -42,7 +42,7 @@ export const WORK_SCHEMA_SQL = `
     quiet INTEGER NOT NULL DEFAULT 0);
   CREATE UNIQUE INDEX IF NOT EXISTS recovery_item ON recovery(item_id) WHERE state<>'settled' AND item_id IS NOT NULL;
   CREATE UNIQUE INDEX IF NOT EXISTS recovery_root ON recovery(root_job_id) WHERE state<>'settled' AND item_id IS NULL;
-  CREATE INDEX IF NOT EXISTS recovery_active ON recovery(state) WHERE state<>'settled';
+  CREATE INDEX IF NOT EXISTS recovery_state ON recovery(state);
   CREATE INDEX IF NOT EXISTS recovery_latest ON recovery(latest_job_id);
   CREATE TABLE IF NOT EXISTS recovery_question (
     id TEXT PRIMARY KEY, group_key TEXT NOT NULL, seq INTEGER NOT NULL, options TEXT NOT NULL, tried_options TEXT NOT NULL,

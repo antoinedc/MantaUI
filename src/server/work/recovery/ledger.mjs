@@ -13,6 +13,8 @@ export const ADOPT_WINDOW_MS = 24 * 60 * 60_000;
 const SAME_RESTART_MS = 60_000; // two readings of one process's start differ by seconds
 const ADOPTED = "recovery_adopted_at";
 
+const ACTIVE = "state IN ('recovering','retrying','asking','acting')"; // a search of `recovery_state`, never a walk of every row
+
 export const SQL = Object.freeze({
   run: "SELECT * FROM item_run WHERE job_id=?",
   newestRun: "SELECT * FROM item_run WHERE item_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -22,11 +24,11 @@ export const SQL = Object.freeze({
     AND NOT EXISTS (SELECT 1 FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.item_id=e.item_id AND il.removed_at IS NULL AND l.name=json_extract(e.data,'$.label') AND il.round=json_extract(e.data,'$.round'))`,
   standing: `SELECT r.job_id FROM item_run r WHERE ${STANDING_FAILURE}`,
   failedSince: "SELECT job_id FROM item_run WHERE ended_at IS NOT NULL AND ended_at>=? AND status='failed'",
-  active: "SELECT * FROM recovery WHERE state<>'settled'",
+  active: `SELECT * FROM recovery WHERE ${ACTIVE}`,
   activeOfItem: "SELECT * FROM recovery WHERE item_id=? AND state<>'settled'",
   activeOfRoot: "SELECT * FROM recovery WHERE root_job_id=? AND item_id IS NULL AND state<>'settled'",
   recorded: "SELECT 1 AS x FROM recovery WHERE latest_job_id=?",
-  restarts: "SELECT subject FROM recovery WHERE state<>'settled' AND cause='restart' AND project_slug=?",
+  restarts: `SELECT subject FROM recovery WHERE ${ACTIVE} AND cause='restart' AND project_slug=?`,
   insert: `INSERT INTO recovery(id,project_slug,item_id,root_job_id,latest_job_id,routine_id,run_id,cause,subject,group_key,state,first_failed_at,deadline_at,quiet)
     VALUES (?,?,?,?,?,?,?,?,?,?,'recovering',?,?,?)`,
   update: "UPDATE recovery SET latest_job_id=?, routine_id=?, run_id=?, cause=?, subject=?, group_key=?, deadline_at=? WHERE id=?",
