@@ -141,6 +141,16 @@ test("add, update, list, test and remove: add and update answer with the test re
     assert.deepEqual([builtin.ok, /turned off, not removed/.test(builtin.error)], [false, true]);
   }));
 
+test("a private source's test says it answered and leaves its words out", () =>
+  run({}, async (f) => {
+    const added = await source(f, { ...WIKI, private: true });
+    const tested = await source(f, { action: "test", id: "wiki" });
+    for (const r of [added, tested]) {
+      assert.match(r.message, /Test: it answered \(1 result/);
+      assert.equal(r.message.includes("a result"), false, r.message);
+    }
+  }));
+
 test("a literal credential is refused before anything is written or asked", () =>
   run({ level: "ask" }, async (f) => {
     const r = await source(f, { ...WIKI, env: { WIKI_TOKEN: "plain-literal" } });
