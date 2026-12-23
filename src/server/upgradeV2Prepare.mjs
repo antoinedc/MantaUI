@@ -123,6 +123,7 @@ export function computeMigrationNeeded({ dbExists, state, installedMajor, v1Bina
  *   * `instructions` gets `CLAUDE.md` (V2 only reads AGENTS.md by itself)
  *   * `experimental.part_rows: false`: OpenCode 2.6.7 would otherwise write replies into a new `session_part` table, where neither
  *     Manta's history readers (search, usage) nor the previous release's OpenCode (a rollback) look
+ *   * `snapshots: false`: no undo copies of project folders (Manta never reads them; they cost CPU and disk)
  * Returns { text, changed, corrupt }. Empty input → a fresh minimal config.
  */
 export function mergeV2Config(existingText) {
@@ -154,6 +155,7 @@ export function mergeV2Config(existingText) {
   }
   if (cfg.experimental === undefined) edit(["experimental"], { part_rows: false });
   else if (cfg.experimental && typeof cfg.experimental === "object" && cfg.experimental.part_rows === undefined) edit(["experimental", "part_rows"], false);
+  if (cfg.snapshots === undefined && cfg.snapshot === undefined) edit(["snapshots"], false);
   const out = text.endsWith("\n") ? text : `${text}\n`;
   return { text: out, changed: out !== raw, corrupt: false };
 }

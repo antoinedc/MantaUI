@@ -193,6 +193,11 @@ describe("mergeV2Config", () => {
     assert.equal(mergeV2Config(own.text).changed, false);
     assert.equal(JSON.parse(mergeV2Config('{"experimental":{"part_rows":true}}').text).experimental.part_rows, true);
   });
+  test("undo copies are turned off, unless the user's config says something about them", () => {
+    assert.equal(JSON.parse(mergeV2Config("").text).snapshots, false);
+    assert.equal(JSON.parse(mergeV2Config('{"snapshots":true}').text).snapshots, true);
+    assert.equal("snapshots" in JSON.parse(mergeV2Config('{"snapshot":true}').text), false);
+  });
   test("empty input → a fresh config; garbage is reported corrupt and left alone", () => {
     assert.equal(JSON.parse(mergeV2Config("").text).permission.external_directory, "ask");
     const bad = mergeV2Config("{ not json");
