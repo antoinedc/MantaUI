@@ -1198,8 +1198,9 @@ export function createHandoffEngine(deps = {}) {
     // pay a full-history generation every turn to say it again. (Auto mode does
     // not wait on it: it supersedes the card and hands off.)
     if (mode === "suggest" && recordsFor(sid).some((r) => r.trigger === "auto" && r.state === "ready")) return;
-    // A failed automatic attempt costs a full-history generation: don't loop on it.
-    if (recordsFor(sid).some((r) => r.trigger === "auto" && r.state === "failed" && now() - r.updatedAt < cooldownMs)) return;
+    // A failed automatic attempt costs a full-history generation: don't loop on it, also when its card was closed.
+    const failedAt = (r) => (r.state === "failed" ? r.updatedAt : r.state === "dismissed" ? r.internal.failedAt : undefined);
+    if (recordsFor(sid).some((r) => r.trigger === "auto" && now() - failedAt(r) < cooldownMs)) return;
     if (opKind(sid)) return; // another maintenance operation owns the session (§6.2)
     // The cheap decision first (budget vs the last measured context); only a
     // session that is actually over budget pays for the lookups below.
@@ -1896,6 +1897,7 @@ export function createHandoffEngine(deps = {}) {
     if (rec.state !== "ready" && rec.state !== "failed") {
       throw new HandoffError("not_ready", "This handoff can no longer be dismissed.", { handoff: present(rec) });
     }
+    if (rec.state === "failed") rec.internal.failedAt = rec.updatedAt; // keeps its cooldown
     rec.state = "dismissed";
     state.dismissedSessions[rec.fromSessionId] = now();
     touch(rec);
