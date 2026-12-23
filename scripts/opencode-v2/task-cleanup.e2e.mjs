@@ -33,7 +33,8 @@ const mock = await startMockAnthropic({
     const text = textOf(last);
     const cmd = /CMD=<([^>]*)>/.exec(text)?.[1];
     if (cmd) return { kind: "tool", name: "shell", input: { command: cmd, description: "gate", background: true } };
-    if (/<shell id=/.test(text) && /state="completed"/.test(text)) return { kind: "tool", name: "shell", input: { command: COMMIT, description: "commit" } };
+    // OpenCode 2.6.7 wraps the result as <background-result kind="shell"> (session/background-result.ts); 2.0.30 used <shell id="…">
+    if (/<background-result kind="shell"/.test(text) && /state="completed"/.test(text)) return { kind: "tool", name: "shell", input: { command: COMMIT, description: "commit" } };
     return { kind: "text", text: "ok" };
   },
 });
@@ -242,7 +243,8 @@ try {
     return child;
   };
   for (const signal of ["SIGTERM", "SIGKILL"]) {
-    const g = await start(signal === "SIGKILL" ? "exec sleep 100001" : "sleep 100002");
+    // OpenCode 2.6.7 takes its shells down with it when killed (2.0.30 left them running): the command that must outlive it leaves its session
+    const g = await start(signal === "SIGKILL" ? "setsid sleep 100001 & wait" : "sleep 100002");
     await ended(g);
     process.kill(server?.pid ?? sb.pid, signal);
     await sleep(1500);
