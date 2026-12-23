@@ -40,6 +40,7 @@ import { hasYamlAliases } from "../shared/architectSources.mjs";
 import { SOURCES_IN_SETTINGS } from "../shared/researchSources.mjs";
 import { buildResearchBlock, appendResearchBlock } from "./researchBlock.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
+import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { isMarkedInternal } from "./internalSessionMarker.mjs";
 import { agentOfDirectory, buildAgentConversations } from "./agentConversations.mjs";
 import { WORKTREE_AGENT_GRANTS, CAP_ERROR, ALREADY_RUNNING, rootJobOf, countsTowardCap, queuedInOrder, MAX_RUNNING_JOBS, resolveDirectoryOwner, completionOwnerOf } from "./delegate.mjs";
@@ -1432,7 +1433,8 @@ export function createAgentsEngine({
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLandedRecheckMs = 60_000, // how long a "not landed" answer (and a repository's default branch) is reused before git is asked again; tests pass 0
   trackerHasItem = null, // ({ item, project }) → boolean: is this item (`#n` or `itm_…`) one of the project's? A launch that names one that isn't is refused (the run binder attaches every run to its item)
-  trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
+  trackerFleetView = null, // ({ runningJobIds, only }) → the tracker's Fleet read ({ projects, waits }; `only: "waits"`: the questions alone); throws when its store can't be read (the page then leaves the tracker out)
+  trackerItemsOfJobs = null, // (jobIds) → { jobId: { number, title } }: the item each of these tasks is for; throws when the store can't be read
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
   trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
   trackerWaitDismiss = null, // (input) → { ok, route }: the user's dismissal of one
@@ -4010,30 +4012,40 @@ export function createAgentsEngine({
    * recovery step reads this way, so an unreadable store is never saved over). Not strict: anything unreadable is empty
    * (display only).
    */
+  const emptyStore = Object.freeze({ changes: [], slots: {} });
+  const shapedStore = (doc) => !!doc && typeof doc === "object" && !Array.isArray(doc) && (doc.changes === undefined || (Array.isArray(doc.changes) && doc.changes.every(plainRecord)));
+  const storeOf = (doc) => {
+    const slots = doc.proposalSlots && typeof doc.proposalSlots === "object" && !Array.isArray(doc.proposalSlots) ? doc.proposalSlots : {};
+    return { changes: (doc.changes ?? []).map(normalizeRecord), slots };
+  };
+  // the parsed store the display reads share (frozen): parsed again only when the file changed
+  const changesSnapshot = createFileSnapshotCache({ select: (doc) => (shapedStore(doc) ? storeOf(doc) : emptyStore), validate: shapedStore });
+
   async function readStore({ strict = false } = {}) {
-    const empty = { changes: [], slots: {} };
+    if (!strict) return changesSnapshot.get(changesPath, emptyStore);
     let text;
     try {
       text = await fs.readFile(changesPath, "utf-8");
     } catch (e) {
-      if (e?.code === "ENOENT") return empty;
-      if (strict) throw new AgentError(STORE_UNREADABLE);
-      return empty;
+      if (e?.code === "ENOENT") return { changes: [], slots: {} };
+      throw new AgentError(STORE_UNREADABLE);
     }
     let doc;
     try {
       doc = JSON.parse(text);
     } catch {
-      if (strict) throw new AgentError(STORE_UNREADABLE);
-      return empty;
+      throw new AgentError(STORE_UNREADABLE);
     }
-    const shaped = doc && typeof doc === "object" && !Array.isArray(doc) && (doc.changes === undefined || (Array.isArray(doc.changes) && doc.changes.every(plainRecord)));
-    if (!shaped) {
-      if (strict) throw new AgentError(STORE_UNREADABLE);
-      return empty;
+    if (!shapedStore(doc)) throw new AgentError(STORE_UNREADABLE);
+    return storeOf(doc);
+  }
+  /** The store's own writer: the shared copy is dropped after every save (an mtime can repeat within one clock tick). */
+  async function writeStore(changes, proposalSlots) {
+    try {
+      await writeJsonAtomic(changesPath, `${JSON.stringify({ version: 2, changes: pruneChanges(changes), proposalSlots }, null, 2)}\n`);
+    } finally {
+      changesSnapshot.invalidate(changesPath);
     }
-    const slots = doc.proposalSlots && typeof doc.proposalSlots === "object" && !Array.isArray(doc.proposalSlots) ? doc.proposalSlots : {};
-    return { changes: (doc.changes ?? []).map(normalizeRecord), slots };
   }
   const readChanges = async (opts) => (await readStore(opts)).changes;
 
@@ -4048,7 +4060,7 @@ export function createAgentsEngine({
       const i = list.findIndex((r) => r.id === rec.id);
       if (i >= 0) list[i] = clone(rec);
       else list.push(clone(rec));
-      await writeJsonAtomic(changesPath, `${JSON.stringify({ version: 2, changes: pruneChanges(list), proposalSlots: slots ?? store.slots }, null, 2)}\n`);
+      await writeStore(list, slots ?? store.slots);
     });
   }
 
@@ -4056,7 +4068,7 @@ export function createAgentsEngine({
   function saveSlots(slots) {
     return storeLock.runExclusive(async () => {
       const store = await readStore({ strict: true });
-      await writeJsonAtomic(changesPath, `${JSON.stringify({ version: 2, changes: pruneChanges(store.changes), proposalSlots: slots }, null, 2)}\n`);
+      await writeStore(store.changes, slots);
     });
   }
 
@@ -7671,7 +7683,7 @@ export function createAgentsEngine({
     }
     for (const job of rounds) if (isOpenDecision(job, reviewed)) noteDecision(projectByJob.get(job.id));
     // the tracker: an item waiting on the user's OK makes its project a decision project; a project with items is listed (Quiet when nothing else is going on)
-    const { view: tracked, failed: trackerFailed } = readTracker({ runningJobIds: new Set(rounds.filter((j) => j.status === "running").map((j) => j.id)) });
+    let { view: tracked, failed: trackerFailed } = readTracker({ runningJobIds: new Set(rounds.filter((j) => j.status === "running").map((j) => j.id)) });
     const itemProjects = new Map();
     for (const w of tracked?.waits ?? []) if (w.project) noteDecision({ slug: w.project, name: names.get(w.project) ?? w.project });
     for (const [slug, c] of Object.entries(tracked?.projects ?? {})) if (c.open + c.active > 0) itemProjects.set(slug, names.get(slug) ?? slug);
@@ -7706,8 +7718,15 @@ export function createAgentsEngine({
     if (tracked) {
       for (const p of projects) if (tracked.projects[p.slug]) p.items = tracked.projects[p.slug];
       // a running row serves the item its task was started for (the dispatcher's launch) or was handed over for (a handoff that named it)
+      let itemOfJob = {};
+      try {
+        itemOfJob = trackerItemsOfJobs?.(shaped.running.flatMap((row) => [row.jobId, row.rootJobId]).filter(Boolean)) ?? {};
+      } catch (e) {
+        log.warn?.(`[agents] couldn't read the items of the running tasks: ${e?.message ?? e}`);
+        trackerFailed = true;
+      }
       shaped.running = shaped.running.map((row) => {
-        const item = tracked.itemOfJob[row.jobId] ?? tracked.itemOfJob[row.rootJobId] ?? null;
+        const item = itemOfJob[row.jobId] ?? itemOfJob[row.rootJobId] ?? null;
         return item ? { ...row, item } : row;
       });
     }
@@ -7945,7 +7964,7 @@ export function createAgentsEngine({
    * question of a duty conflict as a sentence. `undefined` when the tracker can't be read (the page then shows nothing of it and counts none).
    */
   async function itemWaitsOf() {
-    const tracked = readTrackerView();
+    const tracked = readTrackerView({ only: "waits" });
     if (!tracked) return undefined;
     if (tracked.waits.length === 0) return [];
     const [names, { entries }] = await Promise.all([projectNames(), scan()]);

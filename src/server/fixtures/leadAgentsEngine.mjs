@@ -5,7 +5,7 @@ import { MODES } from "../../shared/autonomyShared.mjs";
 import { fakeConfigWriter } from "./agentConfigFake.mjs";
 
 /** `oc`: opencode (real module pointed at a sandbox, or a fake); `jobSessionState`: the delegate's answer about a session; `topicsLead`: the topics engine's project-chat lookup (omit = no topics). */
-export function createLeadAgentsEngine({ root, home, templatesDir, oc, jobSessionState = async () => "none", topicsLead, retryDelayMs = 0 }) {
+export function createLeadAgentsEngine({ root, home, templatesDir, oc, jobSessionState = async () => "none", topicsLead, retryDelayMs = 0, ...more }) {
   return createAgentsEngine({
     root,
     home,
@@ -24,5 +24,6 @@ export function createLeadAgentsEngine({ root, home, templatesDir, oc, jobSessio
     listApprovedModels: async () => [],
     syncState: { refreshNow: async () => {} },
     ...(topicsLead ? { topicsLead } : {}),
+    ...more,
   });
 }

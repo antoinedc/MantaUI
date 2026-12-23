@@ -1,0 +1,84 @@
+# profile-split.mjs, 60 s at 23:45 (percent of one core)
+  4.97 topic summaries
+  4.95 handoff-successor scan
+  4.15 opencode requests and event stream
+  3.99 agent folders re-scan (yaml, skills)
+  3.90 ?native async
+  3.18 tracker overview for the task list
+  3.09 garbage collection
+  3.01 launch attempts: project actions, dispatcher, launch
+  2.29 tracker overview for Needs you
+  2.27 other server code
+  2.26 task file, strict re-read: parse
+  2.17 session tree, rest
+  2.10 agent changes file: parse
+  1.78 profiler / native, no owner
+  1.66 task file, strict re-read: read + decode
+  1.56 agent changes file: read + decode
+  1.50 request tracking store
+  1.49 task questions file: read + decode
+  1.33 agents, other (task list, Needs you, conversations)
+  1.27 answers to apps (rpc, zlib, events)
+  1.25 other file reads
+  1.21 routines
+  1.08 task engine, other
+  0.56 tracker, other
+  0.46 task questions file: parse
+57.5 busy total
+
+# profile-passes.mjs
+
+computeAnnotated
+  32 passes 1259 ms annotateProjects < listProjects
+  35 passes 1253 ms allPayloads < flush
+  19 passes 718 ms windowStatus < liveFacts < threadFacts
+  25 passes 678 ms windowStatusMap < fleetSessions < fleetSessionsInput
+  9 passes 310 ms (async)
+
+fleetView
+  34 passes 1906 ms trackerFleetView < readTracker < fleetTasks
+  28 passes 1372 ms trackerFleetView < readTracker < readTrackerView
+
+checkLive
+  38 passes 112 ms (async)
+
+threadFacts
+  284 passes 2597 ms (async)
+  20 passes 84 ms summaries < checkLive
+
+statsOfThread
+  249 passes 1133 ms threadFacts
+
+# live-readers.py, 00:05-00:20
+window min 15.0 main thread %core 62.9
+opencode-password                          opens   563.3/min  rewrites    0.0/min
+secrets.json                               opens    48.5/min  rewrites    0.0/min
+auth.json                                  opens    47.5/min  rewrites    0.0/min
+schedule.json                              opens    47.5/min  rewrites    0.1/min
+delegate-jobs.json.live                    opens    37.4/min  rewrites   18.4/min
+config.json                                opens    34.1/min  rewrites    0.0/min
+delegate-jobs.json                         opens    33.7/min  rewrites    9.0/min
+progress.json                              opens    32.5/min  rewrites    1.0/min
+request-fingerprints.jsonl                 opens    19.5/min  rewrites    0.0/min
+routines.json                              opens     6.3/min  rewrites    0.0/min
+internal-sessions.json                     opens     4.7/min  rewrites    2.3/min
+endpoint-attempts.json                     opens     4.7/min  rewrites    4.3/min
+agent-merges.json                          opens     2.7/min  rewrites    0.3/min
+widgets.json                               opens     2.6/min  rewrites    0.0/min
+plugin-loads.jsonl                         opens     2.4/min  rewrites    0.0/min
+background-runner.json                     opens     2.1/min  rewrites    2.0/min
+task file opens 505 33.7 /min; read calls per open: [(0, 1), (1, 15), (2, 7), (3, 6), (4, 3), (5, 7), (6, 10), (7, 58), (8, 159), (9, 3), (10, 4), (11, 3), (12, 3), (13, 3), (14, 8), (16, 5), (17, 4), (18, 6), (19, 2), (20, 198)]
+attempts 177 in 11.016666666666667 min = 16.066565809379725 /min; chunked reads same span 364 all opens 382
+ms main thread per attempt (regression) 91 R2 0.07 n 22 mean attempts/30s 8.0
+opencode main % 48.9 p90 87 whole 66.5 rss 1696 1561 min 11.0
+
+# live-regress.mjs, same window
+449 bins of 2 s, main thread 62.9% of a core, R2 0.39
+base 47.9%
+task file full read      33.6/min x 88.0 ms = 4.9% of a core
+task file rewrite        9.0/min x -41.0 ms = -0.6% of a core
+task live file write     18.4/min x 15.9 ms = 0.5% of a core
+progress file read       32.5/min x 171.1 ms = 9.3% of a core
+routines read            6.3/min x 84.4 ms = 0.9% of a core
+
+# strict loader on a copy of the live task file, 20 reads, file unchanged: before 20 parses, 93.24 ms each; prototype 0 parses, 0.04 ms each

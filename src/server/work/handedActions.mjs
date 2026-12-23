@@ -1,9 +1,10 @@
 // What can be done about a failed run that NO tracker launch row stands behind: a task a conversation handed to an agent (`agent_handoff`, `delegate`). Two actions, both the person's own click
+// (the box also presses Resume itself, once, on a run cut off by a restart of OpenCode: `resumeAfterRestart`)
 // (`work:resume`, `work:run-again`; `failedActions.mjs` guards the item, the standing failure and the project, this file knows the run):
 //
 //   Resume     the same job, session, worktree and branch, with its progress kept: another ROUND of it, the same thing a follow-up (`delegate_send`, a fix round, an answer to its question) starts
 //              (`delegate.continueJob`), tracked on the same request by an attempt of its own. The prompt says the run was interrupted and to pick up where it left off. Possible only while the
-//              run's record is kept, it ended `failed` AFTER it started, its session still exists and still works in the job's worktree, and that worktree is still on the job's branch.
+//              run's record is kept, it ended `failed` AFTER it started, its session still exists and still works in the job's worktree, and that worktree, when it is there, is still on the job's branch (a missing one is put back by the round).
 //              A run that never started has nothing to resume. The worktree is never touched (it may hold uncommitted work): a mismatch is a refusal, never a repair.
 //   Run again  a NEW run of the same hand-off: the brief the lead wrote, to the same agent, in the same project, for the same task (by its id), on a fresh branch, through the ordinary tracked launch
 //              (`requests/delivery.mjs` `redispatch`: a new operation on the same request). Possible only while that brief is kept.
@@ -17,6 +18,19 @@ import { WorkError } from "./statusRpc.mjs";
 export function resumePrompt(job) {
   const why = typeof job?.error === "string" && job.error.trim() && job.error.length <= 200 ? ` (${job.error.trim()})` : "";
   return `Your last run was interrupted before you finished${why}. Pick up where you left off: check your branch's current state (git status, git log, the files you changed and your own notes), then carry on from there. Don't start over and don't redo what is already done. When you finish, report as you normally do.`;
+}
+
+/**
+ * What a run cut off by a restart of OpenCode is told when the box resumes it itself. `cut`: its killed commands (redacted), or null when the
+ * history couldn't be read.
+ */
+export function restartPrompt(cut) {
+  const commands = cut === null
+    ? "The box couldn't read which of your commands were killed: treat any command you ran last as possibly unfinished."
+    : cut.length
+      ? `These commands of yours were killed before they finished:\n${cut.map((c) => `- ${c}`).join("\n")}`
+      : "The box found no command of yours that was killed, but it can miss one: check what your last command did before going on.";
+  return `OpenCode restarted while you were working, so your run was cut off. The box resumes it now.\n\n${commands}\n\nBefore running a command again: check for partial output (files, logs, git state), then check whether anything it sends, publishes or deploys already took effect. Then pick up where you left off, from your branch's current state. Don't start over and don't redo what is already done. When you finish, report as you normally do.`;
 }
 
 /**
@@ -49,14 +63,24 @@ export function createHandedActions({ jobOf, readSession, pathExists, samePath, 
     if (session?.state !== "found") return { why: "Couldn't check its session. Try again", unreadable: true };
     // where the round would run: the session's own folder. It must be the job's working folder, on the job's branch (a round in a folder another task or the person moved to would edit the wrong code)
     const folder = job.worktree ?? job.executionDirectory ?? job.parentDirectory ?? null;
-    if (job.worktree && !(await pathExists(job.worktree))) return { why: "Its working folder is gone, so it can't be picked up where it stopped" };
+    // (a folder that is gone is no refusal: the continuation puts it back, or says why it can't)
+    const gone = !!job.worktree && !(await pathExists(job.worktree));
     if (folder && (typeof session.directory !== "string" || !samePath(session.directory, folder))) return { why: "Its session now works in another folder, so it can't be picked up where it stopped" };
-    if (job.worktree && job.branch) {
+    if (job.worktree && job.branch && !gone) {
       const branch = await branchOf(job.worktree);
       if (branch !== job.branch) return { why: `Its working folder is on ${branch ? `the branch ${branch}` : "no branch"}, not the task's ${job.branch}, so it can't be picked up where it stopped` };
     }
     return { job };
   }
+  async function resume(jobId, { before, prompt, boxResume } = {}) {
+    const seen = await inspect(jobId);
+    if (!seen.job) throw new WorkError("conflict", seen.why, seen.unreadable ? 503 : 409);
+    before?.();
+    const res = await continueJob(seen.job.id, { prompt: prompt ?? resumePrompt(seen.job), sessionID: seen.job.parentSessionID, requestedBy: "manta", queueIfFull: true, ...(boxResume ? { boxResume } : {}) });
+    if (!res?.ok) throw new WorkError("conflict", `Couldn't resume it: ${String(res?.error ?? "the box refused")}`, res?.status >= 500 ? 503 : 409);
+    return { queued: res.queued === true };
+  }
+
   return {
     /** What the feed draws for this failed run: `{ resume, rerun }`. Memory and the request store only; a run not judged yet offers no Resume. */
     async offered(jobId) {
@@ -90,14 +114,9 @@ export function createHandedActions({ jobOf, readSession, pathExists, samePath, 
     /** True when the box can start this run's hand-off again (the brief is kept). */
     canRerun: (jobId) => canRedispatch(jobId) === true,
     /** Picks the failed run up where it stopped. `before` is called right before the launch (it refuses a task that changed meanwhile). `{ queued }`. Refused with a sentence. */
-    async resume(jobId, { before } = {}) {
-      const seen = await inspect(jobId);
-      if (!seen.job) throw new WorkError("conflict", seen.why, seen.unreadable ? 503 : 409);
-      before?.();
-      const res = await continueJob(seen.job.id, { prompt: resumePrompt(seen.job), sessionID: seen.job.parentSessionID, requestedBy: "manta", queueIfFull: true });
-      if (!res?.ok) throw new WorkError("conflict", `Couldn't resume it: ${String(res?.error ?? "the box refused")}`, res?.status >= 500 ? 503 : 409);
-      return { queued: res.queued === true };
-    },
+    resume,
+    /** The box's own Resume of a run cut off by a restart of OpenCode (`delegate.mjs`): the same, told which commands were killed. */
+    resumeAfterRestart: (jobId, cut) => resume(jobId, { prompt: restartPrompt(cut), boxResume: true }),
     /** Starts the failed run's hand-off again as a new run, for the task `item` (its id); `before` as for `resume`. `{ queued }`. Refused with a sentence. */
     async rerun({ jobId, item, before }) {
       before?.();

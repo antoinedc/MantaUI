@@ -28,13 +28,16 @@ async function world(t) {
   const routes = createDeliverableRoutes({ store, now: () => time, getBaseUrl: () => base,
     authenticate: (req) => req.headers.authorization === "Bearer test-only" ? principal : null,
     getAuthEpoch: () => authEpoch, authorizeReceipt: async () => ({ ...facts }) });
+  const handling = new Map();
   const server = createServer(async (req, res) => {
     // The real server sets wildcard CORS before dispatch. Ticket responses
     // must remove inherited grants, not merely omit a new grant of their own.
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.setHeader("Set-Cookie", "synthetic=1");
-    if (!await routes.handle(req, res)) { res.writeHead(404); res.end(); }
+    const handled = routes.handle(req, res);
+    handling.set(req.url, handled);
+    if (!await handled) { res.writeHead(404); res.end(); }
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => { routes.dispose(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -42,7 +45,9 @@ async function world(t) {
   const query = { request, receiptId: r.id, requestRevision: 1, historical: false };
   const resolvePath = `/api/requests/req_one/artifacts/${r.id}/resolve`;
   const fetchOwner = (path, opts = {}) => fetch(`${url}${path}`, { ...opts, headers: { authorization: "Bearer test-only", ...opts.headers } });
-  return { root, store, r, html, routes, facts, query, resolvePath, url, fetchOwner, advance: (ms) => { time += ms; }, setEpoch: (e) => { authEpoch = e; }, setBase: (v) => { base = v; } };
+  // The client can finish reading a response before the server has finished handling it.
+  const settled = (path) => handling.get(path);
+  return { root, store, r, html, routes, settled, facts, query, resolvePath, url, fetchOwner, advance: (ms) => { time += ms; }, setEpoch: (e) => { authEpoch = e; }, setBase: (v) => { base = v; } };
 }
 test("authenticated resolve and direct download serve only the exact receipt; a ticket grants only sandboxed HTML", async (t) => {
   const w = await world(t);
@@ -69,6 +74,7 @@ test("authenticated resolve and direct download serve only the exact receipt; a 
   assert.equal(page.headers.get("referrer-policy"), "no-referrer");
   assert.equal(page.headers.get("cache-control"), "no-store");
   assert.equal(await page.text(), w.html);
+  await w.settled(ticketPath);
   assert.equal((await w.routes.viewerStatus({ request, viewId: result.viewer.viewId }, principal)).state, "served");
   assert.equal(redactDeliveryUrl(result.viewer.url), "https://box.example/api/requests/view/[redacted]");
   for (const suffix of ["?download=1", "/content", "?projectSlug=foreign"]) {

@@ -1,0 +1,16 @@
+// time the tracker overview's queries on the live store, opened read-only (no engine, no write)
+import {DatabaseSync} from 'node:sqlite';const db=new DatabaseSync(process.env.HOME+'/.manta/requests/state.sqlite',{readOnly:true});
+const cpu=(n,f,k=6)=>{f();const a=process.cpuUsage();for(let i=0;i<k;i++)f();const b=process.cpuUsage(a);console.log(n.padEnd(60),((b.user+b.system)/1e3/k).toFixed(2),'ms cpu')};const all=(s,...a)=>db.prepare(s).all(...a);const t=Date.now();
+cpu('counts per project',()=>all("SELECT project_slug AS p, state_category AS s, COUNT(*) AS n FROM item WHERE project_slug IS NOT NULL AND state_category IN ('open','active') AND (not_before IS NULL OR not_before<=?) GROUP BY p, s",t));
+cpu('distinct projects',()=>all("SELECT DISTINCT project_slug AS p FROM item WHERE project_slug IS NOT NULL"));
+cpu('handed over (work-started events)',()=>all("SELECT e.item_id AS itemId, json_extract(e.data,'$.jobId') AS jobId FROM item_event e JOIN item i ON i.id=e.item_id WHERE e.kind='work-started' AND json_extract(e.data,'$.handoff')=1 AND i.state_category IN ('open','active')"));
+cpu('labels of ALL items',()=>all("SELECT il.item_id AS itemId, l.* FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.removed_at IS NULL ORDER BY il.rowid"));
+cpu('live dispatch rows',()=>all("SELECT item_id AS itemId, state, job_id AS jobId FROM dispatch WHERE state IN ('waiting','claimed','launched')"));
+const w=all("SELECT DISTINCT item_id AS id FROM dispatch WHERE state='waiting'");cpu(`is a person behind it, asked per item (${w.length})`,()=>{for(const x of w){all("SELECT 1 AS x FROM item WHERE id=? AND filer_kind='user'",x.id);all("SELECT 1 AS x FROM item_link WHERE item_id=? AND kind='request' LIMIT 1",x.id)}});
+cpu('open items',()=>all("SELECT id, project_slug AS p, number, state_category AS s, held, sort_due_at FROM item WHERE project_slug IS NOT NULL AND state_category IN ('open','active') ORDER BY number"));
+cpu('item of job (dispatch UNION links)',()=>all("SELECT d.job_id AS job, i.number, i.title FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state IN ('claimed','launched') AND i.state_category IN ('open','active') UNION SELECT l.ref, i.number, i.title FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL"));
+cpu('questions held (all Needs you uses)',()=>all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL"));
+console.log(all("SELECT (SELECT COUNT(*) FROM item) items,(SELECT COUNT(*) FROM item WHERE state_category IN ('open','active')) open,(SELECT COUNT(*) FROM item_event) events,(SELECT COUNT(*) FROM item_label) labels")[0]);
+const T=new DatabaseSync(process.env.HOME+'/.manta/topics/state.sqlite',{readOnly:true});const th=T.prepare('SELECT key FROM project_thread').all();
+cpu(`topics: counts per topic, ${th.length} threads`,()=>{for(const x of th)T.prepare("SELECT m.topic_id AS id, count(*) AS n, max(m.at) AS newest FROM topic_message m JOIN topic t ON t.id = m.topic_id WHERE t.thread_key = ? GROUP BY m.topic_id").all(x.key)});
+cpu('topics: topics of each thread',()=>{for(const x of th)T.prepare("SELECT * FROM topic WHERE thread_key=?").all(x.key)});

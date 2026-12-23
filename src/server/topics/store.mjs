@@ -68,6 +68,15 @@ function putRow(h, tbl, row, replace) {
   h.run(`INSERT OR ${replace ? "REPLACE" : "IGNORE"} INTO "${tbl}" (${cols.map((c) => `"${c}"`).join(",")}) VALUES (${cols.map(() => "?").join(",")})`, ...cols.map((c) => row[c]));
 }
 
+/**
+ * A run writes (and takes back) whole topics across project chats: every chat's revision moves, inside the same transaction, so no kept answer outlives it.
+ * A box whose live tables don't exist yet keeps no answers.
+ */
+export function bumpThreads(h) {
+  if (!h.get("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'thread_revision'")) return;
+  h.run("INSERT INTO thread_revision (key, n) SELECT key, 1 FROM project_thread WHERE true ON CONFLICT(key) DO UPDATE SET n = n + 1");
+}
+
 /** What `topic_resort_journal` keeps so a re-sort can be taken back exactly: rows it deleted (`row`), the prior state of rows it changed or made (`was`), units it marked (`unit`). */
 export const journalWriter = (h, runId, unitKey) => (op, tbl, payload) =>
   h.run("INSERT INTO topic_resort_journal (run_id, unit_key, op, tbl, row) VALUES (?,?,?,?,?)", runId, unitKey, op, tbl, payload == null ? null : JSON.stringify(payload));
@@ -107,6 +116,7 @@ function undoResort(h, runId) {
   h.run("DELETE FROM topic_applied WHERE run_id = ?", runId);
   const threads = Number(h.run("DELETE FROM project_thread WHERE run_id = ? AND created_by = 'migration' AND NOT EXISTS (SELECT 1 FROM topic t WHERE t.thread_key = project_thread.key)", runId).changes);
   h.run("UPDATE topic_migration SET mode = 'undone' WHERE run_id = ?", runId);
+  bumpThreads(h);
   return { undone: true, removed: { topic: doomed.length, project_thread: threads, restored: journal.filter((e) => e.op === "row").length } };
 }
 
@@ -310,6 +320,7 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
         try {
           tx(() => {
             applyUnitRows({ get, all, run }, runId, u.plan, at);
+            bumpThreads({ get, run });
             run("UPDATE topic_migration_unit SET state = 'applied', error = NULL WHERE run_id = ? AND unit_key = ?", runId, u.unitKey);
           });
           applied++;
@@ -358,6 +369,7 @@ export function createTopicStore({ path = statePath("topics", "state.sqlite"), n
           run("DELETE FROM project_thread WHERE run_id = ? AND created_by = 'migration' AND NOT EXISTS (SELECT 1 FROM topic t WHERE t.thread_key = project_thread.key)", runId).changes,
         );
         run("UPDATE topic_migration SET mode = 'undone' WHERE run_id = ?", runId);
+        bumpThreads({ get, run });
         return { undone: true, removed };
       });
     },
