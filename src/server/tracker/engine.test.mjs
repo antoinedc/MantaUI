@@ -1237,10 +1237,13 @@ test("a handler that names next before its job ends is unaffected: no follow-up 
   await expectMovedOnQuietly(w, id, state);
 });
 
+// the job's end with `make test` recorded on it (`facts`: what else the end says of it)
+const endedRunning = (w, spec, facts = {}) => endJob(w, spec, { commandsAtEnd: { checked: true, ...facts, running: [{ command: "make test", startedAt: T0 }] } });
+
 test("a handler whose session still has a command running is not finished: nothing is held or nudged until the session is idle", async (t) => {
   const { w, id, spec, state } = await itemHandled(t, { working: true });
   // the job ended while its background command was still running (the fact the job's end records)
-  await w.engine.jobEnded(endJob(w, spec, { commandsAtEnd: { checked: true, running: [{ command: "make test", startedAt: T0 }] } }));
+  await w.engine.jobEnded(endedRunning(w, spec));
   assert.equal(w.engine.item(id).held, null);
   assert.equal(state.nudges.length, 0);
   w.now += 120_000;
@@ -1255,13 +1258,13 @@ test("a handler whose session still has a command running is not finished: nothi
 
 test("a handler whose command the box stopped at its end is not still working: it gets the follow-up at once", async (t) => {
   const { w, spec, state } = await itemHandled(t);
-  await w.engine.jobEnded(endJob(w, spec, { commandsAtEnd: { checked: true, stopped: "wait", running: [{ command: "make test", startedAt: T0 }] } }));
+  await w.engine.jobEnded(endedRunning(w, spec, { stopped: "wait" }));
   assert.equal(state.nudges.length, 1);
 });
 
 test("a handler that is idle once its command ended, and still names nothing, gets the one follow-up and then the hold", async (t) => {
   const { w, id, spec, state } = await itemHandled(t, { working: true });
-  await w.engine.jobEnded(endJob(w, spec, { commandsAtEnd: { checked: true, running: [{ command: "make test", startedAt: T0 }] } }));
+  await w.engine.jobEnded(endedRunning(w, spec));
   state.working = false;
   await w.engine.tick();
   assert.equal(state.nudges.length, 1);
