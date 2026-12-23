@@ -15,7 +15,7 @@ import { createSessionMap } from "./knowledge/sessionMap.mjs";
 import { openState } from "./knowledge/state.mjs";
 import { saveRulesFromTool } from "./forgeRules.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
-import { scopeRefusal, movedRefusal, SCOPE_AFTER_UPDATE, SCOPE_UNREADABLE, routineToolRefusal } from "./projectScope.mjs";
+import { scopeRefusal, movedRefusal, SCOPE_AFTER_UPDATE, SCOPE_FOLDER_GONE, SCOPE_UNREADABLE, routineToolRefusal } from "./projectScope.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
 import { agentProjectEngineDeps, makeAgentProjectFixture } from "./fixtures/agentProjectFixture.mjs";
 
@@ -164,7 +164,7 @@ test("a symlinked folder, a second clone and a worktree are the same project", (
 test("a chat whose project can't be told is refused, not given full reach", () =>
   withFixture(async (f) => {
     const gone = chatIn(f, "ses_gone", join(f.base, "removed-folder"));
-    assert.deepEqual(await handoff(f, { project: f.MANTAUI_ID }, gone), { ok: false, error: SCOPE_UNREADABLE });
+    assert.deepEqual(await handoff(f, { project: f.MANTAUI_ID }, gone), { ok: false, error: SCOPE_FOLDER_GONE });
     assert.equal(await f.engine.jobScopeRefusal("ses_nobody", "j1"), SCOPE_UNREADABLE);
     f.unreadable.add(RONDA);
     assert.equal((await handoff(f, { project: f.MANTAUI_ID })).ok, false);
@@ -407,6 +407,20 @@ test("a chat that started in a worktree since removed works on its moved project
     await moveToAnotherDisk(f, folder);
     f.world.sessions[chat] = { id: chat, directory: folder };
     assert.deepEqual(await works(f, chat, folder), [null, null]);
+  }));
+
+test("a chat whose folder was deleted is told so, and to start a new chat; the same chat, its folder still there, is told to try again", () =>
+  withFixture(async (f) => {
+    await ran(f, RONDA); // the chat ran there: the box recorded where it started
+    f.unreadable.add(RONDA); // the folder is there and opencode can't answer: another try can work
+    assert.equal(await f.engine.jobScopeRefusal(RONDA, "old"), SCOPE_UNREADABLE);
+    f.unreadable.clear();
+    await rm(f.folders.ronda, { recursive: true, force: true });
+    assert.deepEqual(await handoff(f, { project: f.MANTAUI_ID }), { ok: false, error: SCOPE_FOLDER_GONE });
+    assert.deepEqual(await handoff(f), { ok: false, error: SCOPE_FOLDER_GONE });
+    assert.equal(await f.engine.delegateScopeRefusal(RONDA), SCOPE_FOLDER_GONE);
+    assert.deepEqual(await tracked(f, RONDA), { refused: SCOPE_FOLDER_GONE });
+    assert.equal(f.calls.startJob.length, 0);
   }));
 
 // ---- records from before a folder without git was a project (#1842) ------------------------------------------------------------

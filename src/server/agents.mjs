@@ -30,7 +30,7 @@ import { reviewScripts, reviewRoutineChange } from "./agentScriptReview.mjs";
 import { checkSkillOps, planSkills, existingSkillsOf, checkSkillSearch, checkSkillSearchFacts, parseSourceMd, SKILL_SEARCH_MISSING } from "./agentSkills.mjs";
 import { planLearned, parseLearned, renderLearned, checkRuleText, buildLearnedBlock, quoteHash, ruleHash, normalizeRule, ALL_SCOPE, LEARNED_ID_RE, wsNorm as learnedWsNorm } from "./agentLearning.mjs";
 import { statePath, expandTilde } from "../shared/paths.mjs";
-import { movedRefusal, SCOPE_AFTER_UPDATE, SCOPE_UNREADABLE, scopeRefusal } from "./projectScope.mjs";
+import { movedRefusal, SCOPE_AFTER_UPDATE, SCOPE_FOLDER_GONE, SCOPE_UNREADABLE, scopeRefusal } from "./projectScope.mjs";
 import { classifyChildId } from "./knowledge/sessionMap.mjs";
 import { AGENT_PACKAGE_PREFIX } from "../shared/subagentSync.mjs";
 import { LEAD_SLUG, ARCHITECT_SLUG, ARCHITECT_TRIAL_TOOLS, ARCHITECT_SKILL_TOOLS, TRIAL_BLOCK_RE, isTeamAgent } from "../shared/agentsShared.mjs";
@@ -2749,6 +2749,12 @@ export function createAgentsEngine({
     return { kind: "project", project: slug, name: record ? projectNameOf(record) : slug };
   }
 
+  /** `folderScope` of the folder a chat is in: one that isn't there any more is said so, since trying again never brings it back. */
+  async function chatFolderScope(directory) {
+    const scope = await folderScope(directory);
+    return scope.kind === "unreadable" && !(await exists(fs, directory)) ? { kind: "unreadable", error: SCOPE_FOLDER_GONE } : scope;
+  }
+
   const memoryOrigins = new Map();
   const originOf =
     chatOrigin ??
@@ -2806,9 +2812,9 @@ export function createAgentsEngine({
         ? FULL_SCOPE
         : origin.slug && origin.canonicalId !== BOX_ID
           ? await recordedScope(origin.slug)
-          : await folderScope(origin.directory);
+          : await chatFolderScope(origin.directory);
       if (started.kind !== "project") return started;
-      const current = await folderScope(session.directory);
+      const current = await chatFolderScope(session.directory);
       if (current.kind === "unreadable") return current;
       if (current.project === started.project) return started;
       if (current.kind === "project" && (await ownFolderLeadsTo(origin, current.project))) return current;
