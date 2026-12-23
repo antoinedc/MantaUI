@@ -8,6 +8,7 @@ export const OUTBOX_DIRNAME: string;
 export const SECRETS_DIRNAME: string;
 export const VOICE_DIRNAME: string;
 export const AGENT_REPOS_DIRNAME: string;
+export const SERVER_ONLY_DIRNAME: string;
 
 // Base directory the state dirs hang off: `$MANTA_STATE_HOME` when set to a
 // non-blank value, else `os.homedir()`. The override is a TEST-ISOLATION seam
@@ -27,6 +28,9 @@ export function secretsRoot(): string;
 // the hourly upload cleanup never sweeps voice audio; voice notes have their
 // own 7-day TTL sweep in src/server/voiceNotes.mjs.
 export function voiceRoot(): string;
+// Home of what only manta-server may read (Manta's GitHub sign-in): a top-level folder NEXT TO `.manta`, never inside it, because the
+// agent-command isolation grants the state folder whole. Created owner-only (0700) by its writer.
+export function serverOnlyRoot(): string;
 
 // Manta's own bare copies of the projects' repositories — outside ~/.manta/, read-only for agents (#112).
 export function agentReposRoot(): string;

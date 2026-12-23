@@ -15,7 +15,7 @@
 
 import { describe, it, expect, afterEach } from "vitest";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   assertAbsolutePath,
   expandTilde,
@@ -28,12 +28,14 @@ import {
   secretsRoot,
   voiceRoot,
   agentReposRoot,
+  serverOnlyRoot,
   STATE_DIRNAME,
   UPLOAD_DIRNAME,
   OUTBOX_DIRNAME,
   SECRETS_DIRNAME,
   VOICE_DIRNAME,
   AGENT_REPOS_DIRNAME,
+  SERVER_ONLY_DIRNAME,
 } from "./paths.mjs";
 
 // ---------------------------------------------------------------------------
@@ -62,6 +64,7 @@ describe("paths — state directory resolution", () => {
     expect(secretsRoot()).toBe(join(homedir(), SECRETS_DIRNAME));
     expect(voiceRoot()).toBe(join(homedir(), VOICE_DIRNAME));
     expect(agentReposRoot()).toBe(join(homedir(), AGENT_REPOS_DIRNAME));
+    expect(serverOnlyRoot()).toBe(join(homedir(), SERVER_ONLY_DIRNAME));
   });
 
   it("relocates every state dir together when MANTA_STATE_HOME is set", () => {
@@ -73,6 +76,7 @@ describe("paths — state directory resolution", () => {
     expect(outboxRoot()).toBe(join("/tmp/sandbox-home", OUTBOX_DIRNAME));
     expect(secretsRoot()).toBe(join("/tmp/sandbox-home", SECRETS_DIRNAME));
     expect(voiceRoot()).toBe(join("/tmp/sandbox-home", VOICE_DIRNAME));
+    expect(serverOnlyRoot()).toBe(join("/tmp/sandbox-home", SERVER_ONLY_DIRNAME));
     expect(agentReposRoot()).toBe(join("/tmp/sandbox-home", AGENT_REPOS_DIRNAME));
   });
 
@@ -83,6 +87,20 @@ describe("paths — state directory resolution", () => {
     expect(AGENT_REPOS_DIRNAME).toBe(".manta-agent-repos");
     expect(agentReposRoot().startsWith(statePath() + "/")).toBe(false);
     expect(agentReposRoot()).not.toBe(statePath());
+  });
+
+  it("keeps the server-only folder a top-level sibling of the state folder, never inside it or any other folder an agent is granted", () => {
+    // Layer 1 of the agent-command isolation grants the state folder whole, and a Landlock grant can't take one file back out of a
+    // folder it granted, so what only manta-server may read (Manta's GitHub sign-in) must live OUTSIDE ~/.manta (tracker #132).
+    process.env.MANTA_STATE_HOME = "/tmp/sandbox-home";
+    const root = serverOnlyRoot();
+    expect(dirname(root)).toBe(stateHome());
+    expect(root.startsWith(`${statePath()}/`)).toBe(false);
+    for (const other of [statePath(), uploadRoot(), outboxRoot(), secretsRoot(), voiceRoot(), agentReposRoot()]) {
+      expect(root === other || root.startsWith(`${other}/`)).toBe(false);
+    }
+    // a name that a `~/.manta*`-style pattern would catch by accident is fine, but the folder is its own name, not a prefix trick
+    expect(SERVER_ONLY_DIRNAME).not.toBe(STATE_DIRNAME);
   });
 
   it("ignores an empty or whitespace override rather than writing to /", () => {
