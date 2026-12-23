@@ -2544,7 +2544,7 @@ export function buildHandlers({
     },
 
     // BET-698 / WS06: server-side conversation search over opencode's SQLite
-    // (messageSearch.mjs). Args { query, scope:"all", primarySessionId? } — the
+    // (messageSearch.mjs). Args { query, scope:"all", primarySessionId?, screenId?, screenSeq? } — the
     // box resolves the windows itself from the same sync state tmux:list serves
     // and returns grouped + labelled hits (legacy { query, sessionIds } still
     // works). Degrades to { supported:false } on a box without the Node 24

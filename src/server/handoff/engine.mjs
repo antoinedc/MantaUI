@@ -774,7 +774,8 @@ export function createHandoffEngine(deps = {}) {
         const inbox = await oc.listInbox(sessionId);
         if (Array.isArray(inbox) && inbox.length > 0) continue;
         return true;
-      } catch {
+      } catch (e) {
+        warn("[handoff] checking whether the conversation is idle failed:", e?.message ?? e);
         return false;
       }
     }
@@ -945,12 +946,26 @@ export function createHandoffEngine(deps = {}) {
       logLine("failed");
       return false;
     };
+    // The turn-end trigger's own run, as opposed to a Retry / Rewrite pressed on its card.
+    const automatic = () => rec.trigger === "auto" && j.attempt?.kind !== "retry" && j.attempt?.kind !== "rewrite";
+    // It found the conversation busy before anything was paid for (normal when a queued message or a background result
+    // starts the next turn at once): no failed card and no cooldown, the next turn end over budget tries again.
+    const standDown = async () => {
+      if (!live()) return false;
+      rec.state = "cancelled";
+      touch(rec); // clients drop the card
+      delete state.records[rec.id];
+      log("[handoff] automatic attempt skipped: the conversation is busy");
+      await persist();
+      if (j.plan?.disposition === "send") onPendingSendCleared(sid);
+      return false;
+    };
     try {
       let body = j.body && missingHeadings(j.body).length === 0 ? j.body : null;
       if (!body) {
         if (!held) {
           held = acquireOperation(sid, OP_GENERATE);
-          if (!held) return fail("Another operation is running on this conversation. Try again in a moment.");
+          if (!held) return automatic() ? standDown() : fail("Another operation is running on this conversation. Try again in a moment.");
           if (rec.state === "cancelled") return false; // stopped / paused meanwhile: nothing to report
           attemptId = `att_${randomUUID().replaceAll("-", "")}`;
           j.attempt = { id: attemptId, kind: "auto" };
@@ -963,6 +978,7 @@ export function createHandoffEngine(deps = {}) {
         const forced = j.forceWriter ?? null;
         j.forceWriter = undefined; // one-shot
         if (!(await sessionQuiet(sid))) {
+          if (automatic()) return standDown();
           if (forced) writer = forced; // a sticky attempt stays sticky across an early failure
           return fail("The conversation wasn't idle, so the handoff prompt couldn't be written. Try again when it is.");
         }
@@ -1081,14 +1097,15 @@ export function createHandoffEngine(deps = {}) {
     if (trigger === "agent" && !["suggest", "handoff"].includes(action)) throw new HandoffError("invalid", "action must be suggest or handoff");
     if (body !== undefined && typeof body !== "string") throw new HandoffError("invalid", "body must be a string");
     const sid = followReplacement(sessionId);
-    if (trigger === "agent" && isDismissed(sid)) {
-      throw new HandoffError("dismissed", "The user dismissed handoff suggestions in this conversation. Do not suggest a handoff again unless the user asks.");
-    }
     // A subagent is addressed by its session id: a handoff by IT would orphan the successor. An explicit user /
     // button press is the user's own decision and stays allowed.
     if (trigger === "agent" && (await isTaskChildSession(sid))) throw new HandoffError("subagent", SUBAGENT_HANDOFF_MESSAGE);
     const resolved = await resolveMode(sid);
     const plan = entryPlan({ mode: resolved.mode, trigger, action, unattended: resolved.unattended });
+    // A dismissal silences suggestions only: a handoff the server starts itself (auto mode) is not one.
+    if (trigger === "agent" && plan.produce === "card" && isDismissed(sid)) {
+      throw new HandoffError("dismissed", "The user dismissed handoff suggestions in this conversation. Do not suggest a handoff again unless the user asks.");
+    }
     const rec = newRecord({
       contextTokens: await measuredTokens(sid),
       fromSessionId: sid,
@@ -1171,18 +1188,19 @@ export function createHandoffEngine(deps = {}) {
   }
 
   async function maybeAuto(sid, success) {
-    if (isDismissed(sid)) return;
     const resolved = await resolveMode(sid);
     if (resolved.unattended) return; // the armed trigger never applies to a manta-owned job (§6.3)
     const mode = resolved.mode;
     if (mode === "off") return;
+    if (mode === "suggest" && isDismissed(sid)) return;
     if (recordsFor(sid).some((r) => IN_FLIGHT_STATES.includes(r.state))) return;
     // Suggest mode: an unanswered automatic card already says "hand off" — don't
     // pay a full-history generation every turn to say it again. (Auto mode does
     // not wait on it: it supersedes the card and hands off.)
     if (mode === "suggest" && recordsFor(sid).some((r) => r.trigger === "auto" && r.state === "ready")) return;
-    // A failed automatic attempt costs a full-history generation: don't loop on it.
-    if (recordsFor(sid).some((r) => r.trigger === "auto" && r.state === "failed" && now() - r.updatedAt < cooldownMs)) return;
+    // A failed automatic attempt costs a full-history generation: don't loop on it, also when its card was closed.
+    const failedAt = (r) => (r.state === "failed" ? r.updatedAt : r.state === "dismissed" ? r.internal.failedAt : undefined);
+    if (recordsFor(sid).some((r) => r.trigger === "auto" && now() - failedAt(r) < cooldownMs)) return;
     if (opKind(sid)) return; // another maintenance operation owns the session (§6.2)
     // The cheap decision first (budget vs the last measured context); only a
     // session that is actually over budget pays for the lookups below.
@@ -1872,13 +1890,14 @@ export function createHandoffEngine(deps = {}) {
     return present(rec);
   }
 
-  /** Hide a `ready`/`failed` card and stop proposing handoffs in its session (explicit /handoff and the button still work). */
+  /** Hide a `ready`/`failed` card and stop SUGGESTING handoffs in its session: auto mode still hands off; /handoff and the button still work. */
   async function dismiss(id) {
     const rec = state.records[id];
     if (!rec) throw new HandoffError("expired", "This handoff has expired.");
     if (rec.state !== "ready" && rec.state !== "failed") {
       throw new HandoffError("not_ready", "This handoff can no longer be dismissed.", { handoff: present(rec) });
     }
+    if (rec.state === "failed") rec.internal.failedAt = rec.updatedAt; // keeps its cooldown
     rec.state = "dismissed";
     state.dismissedSessions[rec.fromSessionId] = now();
     touch(rec);
@@ -2032,7 +2051,8 @@ export function createHandoffEngine(deps = {}) {
     if (!ctx) return null;
     const budget = handoffBudget({ contextLimit: contextLimitFor(ctx.providerID, ctx.modelID) });
     if (budget === null) return null;
-    return { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: isDismissed(sessionId) ? "off" : await modeFor(sessionId) };
+    const mode = await modeFor(sessionId);
+    return { contextTokens: ctx.tokens, budget, measuredAt: ctx.at, mode: mode === "suggest" && isDismissed(sessionId) ? "off" : mode };
   }
 
   // ---- a background result that lands on a retired session ------------------------------------------

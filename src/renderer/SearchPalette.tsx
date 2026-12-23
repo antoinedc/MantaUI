@@ -84,6 +84,8 @@ export function SearchPalette({
   const [reply, setReply] = useState<SearchReplyView | null>(null);
   const [loading, setLoading] = useState(false);
   const seqRef = useRef(0);
+  // With seqRef, lets the box drop this palette's queued searches for a newer one.
+  const [screenId] = useState(() => crypto.randomUUID());
 
   useEffect(() => {
     const seq = ++seqRef.current;
@@ -99,6 +101,8 @@ export function SearchPalette({
           query: q,
           scope: "all",
           primarySessionId: sessionId,
+          screenId,
+          screenSeq: seq,
         });
         if (seqRef.current !== seq) return; // stale — a newer query superseded us
         setReply(classifySearchReply(res));
@@ -110,7 +114,7 @@ export function SearchPalette({
       }
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [active, q, sessionId]);
+  }, [active, q, sessionId, screenId]);
 
   const groups = reply?.groups ?? [];
   const currentGroup = groups.find((g) => g.isCurrent);

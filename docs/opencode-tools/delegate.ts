@@ -1,6 +1,6 @@
 // OpenCode V1 named tool exports. For a standalone copy, see INSTALL.md.
 import { tool } from "@opencode-ai/plugin";
-import { createTools, BASE_DESCRIPTION } from "../opencode-plugins-v2/manta/tools/delegate.ts";
+import { createTools, BASE_DESCRIPTION, EFFORT_DESCRIPTION } from "../opencode-plugins-v2/manta/tools/delegate.ts";
 import { call, serverUrl } from "../opencode-plugins-v2/manta/lib/server.ts";
 import { requestFields } from "./request-fields";
 
@@ -31,6 +31,7 @@ export const delegate = tool({
           "Omit to let Auto route the subagent on its own intent. " +
           "Not validated client-side.",
       ),
+    effort: z.string().optional().describe(EFFORT_DESCRIPTION),
     subagent_type: z
       .string()
       .optional()

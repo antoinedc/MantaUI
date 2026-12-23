@@ -31,6 +31,8 @@ export const createTools = (call = serverCall) => ({
       "its header taken from when you delivered it: collect the numbers first, bake them into the page (inline SVG / CSS, no fetch), deliver it, then call",
       "routine_report as usual (the report's text stays complete without the page). It is not a second item in Ready.",
       "`title` (1-120 characters) names it; delivering the same title again replaces the earlier version (the person can still open the earlier ones).",
+      "Fill in `changes` (1-300 characters, plain text) whenever you deliver the same title again: what is different from the previous version and where to look.",
+      "The person reads it above the page, so name the places that changed, in words the person reading the page would use. Don't write it inside the page.",
       "for_user defaults to true; set it false for working material the person didn't ask for (logs, review screenshots): it is kept in",
       "Artifacts but not announced as ready. Only for something the person should use; your progress and results go in your normal reply.",
     ].join(" "),
@@ -42,8 +44,9 @@ export const createTools = (call = serverCall) => ({
         url: str("An https address (kind 'link')."),
         path: str("A file inside this conversation's folder, absolute or relative to it (kind 'file'); for kind 'page', an .html file there (up to 5 MB)."),
         for_user: bool("Default true. False for working material the person didn't ask for: kept in Artifacts, not announced as ready."),
+        changes: str("What is different from the previous version and where to look (1-300 characters, plain text). For every delivery of a title already delivered; ignored on a first version."),
       },
-      ["body", "url", "path", "for_user"],
+      ["body", "url", "path", "for_user", "changes"],
     ),
     async execute(args, context) {
       // exactly the arguments the model gave: the box compares them with the running call's own input
@@ -53,7 +56,8 @@ export const createTools = (call = serverCall) => ({
         messageID: context.messageID,
         callID: context.callID,
       });
-      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts. Mention it in one sentence.`;
+      const unsaid = result.noChanges ? ' The person sees no "what changed" for this version: pass `changes` next time.' : "";
+      return `Delivered "${result.title ?? args.title}" (${result.id}). It is in the person's Ready list and the project's Artifacts.${unsaid} Mention it in one sentence.`;
     },
   },
 } satisfies Record<string, ToolDef>);

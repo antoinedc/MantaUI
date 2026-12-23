@@ -4,10 +4,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, stat, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, stat, rm, mkdir, chmod, readdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readGithubSignIn, saveGithubSignIn, deleteGithubSignIn, sharedMoveDone, moveSharedSignIn } from "./signIn.mjs";
+import { serverOnlyRoot, statePath, stateHome } from "../../shared/paths.mjs";
+import { readGithubSignIn, saveGithubSignIn, deleteGithubSignIn, sharedMoveDone, moveSharedSignIn, STORE_PATH } from "./signIn.mjs";
 
 async function scratch() {
   const dir = await mkdtemp(join(tmpdir(), "signin-test-"));
@@ -174,6 +175,136 @@ test("an unreadable secrets store fails the move (retry next start) instead of c
     assert.deepEqual(r, { status: "failed", step: "reading the shared secrets" });
     assert.equal(await sharedMoveDone({ path: s.path }), false);
   } finally {
+    await s.cleanup();
+  }
+});
+
+// Tracker #132 (isolation spec FR-002a, tech check Q-S1): layer 1 of the agent-command isolation grants the whole state folder, so the
+// sign-in lives in the server-only folder next to it, which layer 1 never grants.
+test("the sign-in store sits in the server-only folder, inside the sandboxed state home and outside the state folder", () => {
+  assert.equal(STORE_PATH, join(serverOnlyRoot(), "forge-signin.json"));
+  assert.ok(STORE_PATH.startsWith(`${stateHome()}/`), "the test sandbox covers it");
+  assert.ok(!STORE_PATH.startsWith(`${statePath()}/`), "not inside ~/.manta");
+});
+
+test("the folder that holds the sign-in is created owner-only (0700), and an existing looser one is tightened", async () => {
+  const s = await scratch();
+  try {
+    const dir = join(s.path, "..", "server-only");
+    await saveGithubSignIn("gho_new", { path: join(dir, "forge-signin.json") });
+    assert.equal((await stat(dir)).mode & 0o777, 0o700, "a new folder");
+    await chmod(dir, 0o755);
+    await saveGithubSignIn("gho_newer", { path: join(dir, "forge-signin.json") });
+    assert.equal((await stat(dir)).mode & 0o777, 0o700, "an existing folder with looser rights");
+    assert.equal(await readGithubSignIn({ path: join(dir, "forge-signin.json") }), "gho_newer");
+    await rm(dir, { recursive: true, force: true });
+  } finally {
+    await s.cleanup();
+  }
+});
+
+// The boot sweep of leftover temp files (#192) covers the state folder only, so the sign-in's own leftovers are removed here: the start
+// routine runs on every boot.
+test("a server start removes an old leftover temp file of an interrupted sign-in write, and keeps a fresh one", async () => {
+  const s = await scratch();
+  try {
+    await saveGithubSignIn("gho_kept", { path: s.path });
+    const stale = `${s.path}.tmp-1-1-0`;
+    await writeFile(stale, "leftover");
+    const old = new Date(Date.now() - 60 * 60_000);
+    await utimes(stale, old, old);
+    await writeFile(`${s.path}.tmp-1-2-0`, "a write in flight");
+    await moveSharedSignIn({ path: s.path, loadSecrets: () => [], log: {} });
+    const names = await readdir(join(s.path, ".."));
+    assert.ok(!names.includes("forge-signin.json.tmp-1-1-0"), "the old leftover is gone");
+    assert.ok(names.includes("forge-signin.json.tmp-1-2-0"), "a fresh one is kept");
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_kept");
+  } finally {
+    await s.cleanup();
+  }
+});
+
+// Tracker #324 (isolation spec FR-002a / FR-008): boxes that ran main before #132 still have the sign-in file in the state folder. No file of
+// it may be left there, and a sign-in or a completed shared-secrets move recorded in it is carried over first.
+async function boxWithOldFile(doc) {
+  const s = await scratch();
+  const oldDir = join(s.path, "..", "state");
+  await mkdir(oldDir);
+  const legacyPath = join(oldDir, "forge-signin.json");
+  await writeFile(legacyPath, JSON.stringify(doc), { mode: 0o600 });
+  return { ...s, legacyPath, oldDir };
+}
+
+// A shared gho_ secret that a box whose move already ran must leave alone.
+const startOn = (s, over = {}) => moveSharedSignIn({ path: s.path, legacyPath: s.legacyPath, loadSecrets: () => [shared("gho_later")], removeSecret: async () => assert.fail("the shared-secrets move ran twice"), log: quiet(), ...over });
+
+test("a server start removes a tokenless old sign-in file and keeps its record that the shared move ran", async () => {
+  const s = await boxWithOldFile({ v: 1, sharedMoveDone: true });
+  try {
+    assert.deepEqual(await startOn(s), { status: "already-done" });
+    assert.deepEqual(await readdir(s.oldDir), []);
+    assert.equal(await readGithubSignIn({ path: s.path }), null);
+    assert.equal(await sharedMoveDone({ path: s.path }), true);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("a sign-in in the old file moves to the new place, and no copy of it (temp files included) stays behind", async () => {
+  const s = await boxWithOldFile({ v: 1, github: { token: "gho_window", savedAt: 1 }, sharedMoveDone: true });
+  try {
+    await writeFile(`${s.legacyPath}.tmp-1-2-0`, "gho_window"); // fresh: the state folder's boot sweep would keep it
+    await startOn(s);
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_window");
+    assert.equal((await stat(s.path)).mode & 0o777, 0o600);
+    assert.deepEqual(await readdir(s.oldDir), []);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("a sign-in already in the new place wins over the old file's", async () => {
+  const s = await boxWithOldFile({ v: 1, github: { token: "gho_older", savedAt: 1 }, sharedMoveDone: true });
+  try {
+    await saveGithubSignIn("gho_current", { path: s.path });
+    await startOn(s);
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_current");
+    assert.deepEqual(await readdir(s.oldDir), []);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("when the new place can't be written, the old file stays, one line says why without the token, and the next start retries", async () => {
+  const s = await boxWithOldFile({ v: 1, github: { token: "gho_window", savedAt: 1 }, sharedMoveDone: true });
+  const log = quiet();
+  try {
+    const blocker = join(s.path, "..", "blocker");
+    await writeFile(blocker, "a file where the folder should be");
+    const r = await startOn(s, { path: join(blocker, "forge-signin.json"), log });
+    assert.equal(r.status, "failed");
+    assert.match(r.step, /old sign-in file/);
+    assert.equal(log.lines.length, 1);
+    assert.ok(!log.lines[0][1].includes("gho_window"));
+    assert.equal(await readGithubSignIn({ path: s.legacyPath }), "gho_window");
+    await startOn(s);
+    assert.equal(await readGithubSignIn({ path: s.path }), "gho_window");
+    assert.deepEqual(await readdir(s.oldDir), []);
+  } finally {
+    await s.cleanup();
+  }
+});
+
+test("by default the old file is the one in the state folder", async () => {
+  const s = await scratch();
+  const legacyPath = statePath("forge-signin.json");
+  try {
+    await mkdir(statePath(), { recursive: true });
+    await writeFile(legacyPath, JSON.stringify({ v: 1, sharedMoveDone: true }));
+    await moveSharedSignIn({ path: s.path, loadSecrets: () => [], log: quiet() });
+    await assert.rejects(stat(legacyPath), { code: "ENOENT" });
+  } finally {
+    await rm(legacyPath, { force: true });
     await s.cleanup();
   }
 });

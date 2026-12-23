@@ -708,7 +708,7 @@ async function leadFixture({ installLead = true, extra = {}, delegateOver = {} }
   return { ...f, w, calls: { ...f.calls, ...calls }, jobs };
 }
 
-const call = ({ messageID = "msg_a1", callID = "call1", agent = "dev", title = "Fix login", brief = "Fix the flaky login test. Done when green.", continueJob, model } = {}) => ({
+const call = ({ messageID = "msg_a1", callID = "call1", agent = "dev", title = "Fix login", brief = "Fix the flaky login test. Done when green.", continueJob, model, effort } = {}) => ({
   sessionID: "ses_chat",
   messageID,
   callID,
@@ -717,13 +717,14 @@ const call = ({ messageID = "msg_a1", callID = "call1", agent = "dev", title = "
   brief,
   ...(continueJob ? { continueJob } : {}),
   ...(model ? { model } : {}),
+  ...(effort ? { effort } : {}),
 });
 // the transcript the box would show while the call runs: a user message, then the assistant message holding the running part
 const transcript = (b, { status = "running", agent = "build", parentID = "msg_user1", messageID = b.messageID, input } = {}) => [
   { info: { id: parentID, role: "user" }, parts: [] },
   {
     info: { id: messageID, role: "assistant", parentID, ...(agent === null ? {} : { agent }) },
-    parts: [{ type: "tool", tool: "agent_handoff", callID: b.callID, state: { status, input: input ?? { agent: b.agent, title: b.title, brief: b.brief, ...(b.continueJob ? { continueJob: b.continueJob } : {}), ...(b.model ? { model: b.model } : {}) } } }],
+    parts: [{ type: "tool", tool: "agent_handoff", callID: b.callID, state: { status, input: input ?? { agent: b.agent, title: b.title, brief: b.brief, ...(b.continueJob ? { continueJob: b.continueJob } : {}), ...(b.model ? { model: b.model } : {}), ...(b.effort ? { effort: b.effort } : {}) } } }],
   },
 ];
 const ok = async (f, b, over) => {
@@ -1436,6 +1437,21 @@ test("handoff model: a fix round passes the model on only when one is given, and
     assert.equal(bad.ok, false);
     assert.match(bad.error, /isn't an approved model/);
     assert.equal(f.calls.cont.length, 2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("handoff effort: passed to the new task and to a fix round, and only when given", async () => {
+  const f = await modelFixture();
+  try {
+    f.w.records = [{ id: "abcd1234", parentSessionID: "ses_chat", agent: "agent-dev", requestedBy: "manta", status: "done", isolation: "worktree" }];
+    assert.equal((await ok(f, call({ callID: "c1", messageID: "m1", effort: "high" }))).ok, true);
+    assert.equal(f.calls.startApproval.at(-1).effort, "high");
+    assert.equal((await ok(f, call({ callID: "c2", messageID: "m2", continueJob: "abcd1234", effort: "low" }))).ok, true);
+    assert.equal(f.calls.cont[0].effort, "low");
+    assert.equal((await ok(f, call({ callID: "c3", messageID: "m3", continueJob: "abcd1234" }))).ok, true);
+    assert.equal("effort" in f.calls.cont[1], false);
   } finally {
     await f.cleanup();
   }
