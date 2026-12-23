@@ -13,7 +13,7 @@
 // The `welcome` itself is built by the gateway (it needs ack, desired build and reconcile list).
 
 import { CLOSE, LOST_AFTER_MS, TIMERS, WAKE_TIMEOUT_MS } from "./constants.mjs";
-import { clearTimer, log, setTimer } from "./effects.mjs";
+import { clearTimer, log, reduceWith, setTimer } from "./effects.mjs";
 import { draft } from "./frames.mjs";
 
 export function initialWorker({ workerId, kind, status = "creating", lostAfterMs = LOST_AFTER_MS }) {
@@ -151,18 +151,11 @@ function onTick(s, fx, ev) {
   }
 }
 
-/** @param {ReturnType<typeof initialWorker>} state */
-export function reduceWorker(state, event) {
-  const s = { ...state, timers: [...state.timers] };
-  const fx = [];
-  if (event.kind === "frame") onFrame(s, fx, event);
-  else if (event.kind === "cmd") onCmd(s, fx, event);
-  else if (event.kind === "tick") onTick(s, fx, event);
-  else if (event.kind === "timer") {
-    if (s.timers.includes(event.name)) {
-      s.timers = s.timers.filter((t) => t !== event.name);
-      if (event.name === "wake" && s.status === "waking") goUnreachable(s, fx, event.now ?? null);
-    }
-  } else fx.push(log("warn", `worker ${s.workerId}: unknown event kind ${event.kind}`));
-  return { state: s, effects: fx };
+function onTimer(s, fx, ev) {
+  if (!s.timers.includes(ev.name)) return;
+  s.timers = s.timers.filter((t) => t !== ev.name);
+  if (ev.name === "wake" && s.status === "waking") goUnreachable(s, fx, ev.now ?? null);
 }
+
+/** @param {ReturnType<typeof initialWorker>} state */
+export const reduceWorker = (state, event) => reduceWith({ frame: onFrame, cmd: onCmd, timer: onTimer, tick: onTick }, `worker ${state.workerId}`, state, event);

@@ -19,7 +19,7 @@
 // Durable frames (accept, decline, job.state, job.result) are journalled by the caller before sending.
 
 import { JOB_RETAIN_MS, TIMERS } from "./constants.mjs";
-import { clearTimer, log, setTimer } from "./effects.mjs";
+import { clearTimer, log, reduceWith, setTimer } from "./effects.mjs";
 import { draft } from "./frames.mjs";
 
 export const HELD_STATUSES = ["accepted", "preparing", "launching", "running", "pausing", "stopping", "finishing"];
@@ -257,12 +257,4 @@ function onTimer(s, fx, ev) {
 }
 
 /** @param {ReturnType<typeof initialJob>} state */
-export function reduceJob(state, event) {
-  const s = { ...state, timers: [...state.timers] };
-  const fx = [];
-  if (event.kind === "frame") onFrame(s, fx, event);
-  else if (event.kind === "cmd") onCmd(s, fx, event);
-  else if (event.kind === "timer") onTimer(s, fx, event);
-  else if (event.kind !== "tick") fx.push(log("warn", `job ${jobKey(s)}: unknown event kind ${event.kind}`));
-  return { state: s, effects: fx };
-}
+export const reduceJob = (state, event) => reduceWith({ frame: onFrame, cmd: onCmd, timer: onTimer, tick: () => {} }, `job ${jobKey(state)}`, state, event);

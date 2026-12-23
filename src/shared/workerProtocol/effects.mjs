@@ -11,3 +11,12 @@ export function clearTimer(s, fx, name) {
   s.timers = s.timers.filter((t) => t !== name);
   fx.push({ clearTimer: name });
 }
+
+/** One event through a machine: `on` has a handler per event kind. The input state is never touched. */
+export function reduceWith(on, name, state, event) {
+  const s = { ...state, timers: [...state.timers] };
+  const fx = [];
+  if (Object.hasOwn(on, event.kind)) on[event.kind](s, fx, event);
+  else fx.push(log("warn", `${name}: unknown event kind ${event.kind}`));
+  return { state: s, effects: fx };
+}
