@@ -322,7 +322,7 @@ Common to all: repo antoinedc/MantaUI, base `origin/main`, one pull request each
 | Tries used up | "{Task} didn't finish after {n} tries: {cause}. Try again?" | "Try again", "Drop it" |
 | Signed out | "{Provider} is signed out, so {n} tasks can't run. Sign in again?" | "Sign in again" (opens today's sign-in; the tasks then start by themselves) |
 
-Recommendation: approve all four. Only briefs 6 and 7 need the answer.
+**Approved by the user on 23 Dec 2026: all four.** Briefs 6 and 7 use these texts as written.
 
 ## 18. Assumptions and what was not checked
 
