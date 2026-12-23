@@ -7,7 +7,7 @@
 //   node scripts/opencode-v2/task-cleanup.e2e.mjs            (the first case waits 60 s for its command; the whole run takes about 8 min)
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureBinary } from "./fetch-binary.mjs";
@@ -42,14 +42,20 @@ mock = await startMockAnthropic({
       return { kind: "text", text: "waiting for the run…" };
     }
     const text = textOf(last);
-    if (/no longer running/.test(text)) return run(COMMIT);
+    if (/no longer running|restarted while you were working/.test(text)) return run(COMMIT);
+    // (READLATE: the answer takes a while, so the box's look ends while the turn still runs)
+    if (/also check the docs READLATE/.test(text)) {
+      mock.setDelay(6000);
+      return { kind: "text", text: "read your message" };
+    }
     if (/also check the docs/.test(text)) return { kind: "text", text: "read your message" };
     const sub = /SUB=<([^>]*)>/.exec(text)?.[1];
     if (sub) return { kind: "tool", name: "subagent", input: { agent: "general", description: "review", prompt: `CMD=<${sub}>` } };
     const cmd = /CMD=<([^>]*)>/.exec(text)?.[1];
     if (cmd) return run(cmd);
-    // OpenCode 2.6.7 wraps the result as <background-result kind="shell"> (session/background-result.ts); 2.0.30 used <shell id="…">
-    if (/<background-result kind="shell"/.test(text) && /state="completed"/.test(text)) {
+    // OpenCode 2.6.7 wraps the result as <background-result kind="shell">; 2.0.30 used <shell id="…">
+    if (/<shell id=|<background-result kind="shell"/.test(text) && /state="completed"/.test(text)) {
+      if (/WAKELATE/.test(all)) mock.setDelay(20_000); // the woken turn works long enough for OpenCode to die in it
       const first = /CMD=<([^>]*)>/.exec(all)?.[1];
       const done = all.split('state="completed"').length - 1;
       return done < Number(/CHECKS=(\d+)/.exec(all)?.[1] ?? 1) ? run(first) : run(COMMIT);
@@ -73,6 +79,7 @@ const local = await import("../../src/server/local.mjs");
 const { gitRun } = await import("../../src/server/gitExec.mjs");
 const { scanHeldPaths } = await import("../../src/server/tempFolderGc.mjs");
 const { createJobLiveness } = await import("../../src/server/jobLiveness.mjs");
+const { createHandedActions } = await import("../../src/server/work/handedActions.mjs");
 let delegate = await import("../../src/server/delegate.mjs");
 
 const repo = sb.dirs.repo;
@@ -82,7 +89,7 @@ const parent = (await oc.createSession({ directory: repo, title: "lead", permiss
 
 // ---- the engine over a real store file; `ctl` breaks a read or slows a removal ----
 const jobsFile = join(mkdtempSync(join(tmpdir(), "task-cleanup-jobs-")), "jobs.json");
-const ctl = { shellListDown: false, removing: null, sendFails: false, removeFails: false, now: 0 };
+const ctl = { shellListDown: false, removing: null, sendFails: false, removeFails: false, onList: null, now: 0 };
 const windows = [];
 let server = null; // an OpenCode this script restarted
 const results_ = [];
@@ -111,7 +118,29 @@ function deps() {
     abortSession: (sid) => oc.abortSession(sid),
     ...ocReadDeps(oc),
     // ("slow": the real reader giving up on an OpenCode that does not answer in its time)
+    // the box's own Resume of a cut run, as index.mjs wires it (`resumeAfterRestart`)
+    autoResume: (job, { cut }) =>
+      createHandedActions({
+        jobOf,
+        readSession: async (sid) => {
+          const r = await oc.readSession(sid);
+          return { state: r.state, directory: r.session?.directory ?? r.session?.location?.directory };
+        },
+        pathExists: existsSync,
+        samePath: (a, b) => realpathSync(a) === realpathSync(b),
+        branchOf: async (dir) => git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim(),
+        continueJob: (id, input) => delegate.continueJob(id, input, deps()),
+        canRedispatch: () => false,
+        redispatch: async () => ({ ok: false }),
+      }).resumeAfterRestart(job.id, cut),
     listRunningShells: async (directory) => {
+      if (ctl.onList?.directory === directory) {
+        const { during } = ctl.onList;
+        ctl.onList = null;
+        const listed = await oc.listRunningShells({ directory });
+        await during();
+        return listed;
+      }
       if (ctl.shellListDown === "slow") return sleep(4000).then(() => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")));
       if (ctl.shellListDown) throw new Error("shell list is down");
       return oc.listRunningShells({ directory });
@@ -258,7 +287,7 @@ try {
     await later(61);
     await done(id);
     const text = resultsOf(id)[0]?.text ?? "";
-    check(`${name}: ends normally with its last message and one line naming the command`, (await jobOf(id)).status === "done" && text.split("\n").filter((l) => l.startsWith("Stopped after an hour's wait: `")).length === 1 && text.includes(command) && text.includes("waiting for the run"), text);
+    check(`${name}: ends normally with its last message and one line naming the command`, (await jobOf(id)).status === "done" && text.split("\n").filter((l) => l.startsWith("Stopped after waiting for it: `")).length === 1 && text.includes(command) && text.includes("waiting for the run"), text);
     await until(`${name}: processes gone`, async () => alive(pattern) === 0, { ms: 10_000, settle: false });
     await sleep(6000);
     check(`${name}: processes gone, nothing listed, no turn follows`, alive(pattern) === 0 && (await shellsOf(j)).length === 0 && !(await active(j.childSessionID)) && !(await assistantTexts(j.childSessionID)).includes("woken after a removal"), await messages(j.childSessionID).then((m) => m.slice(-600)));
@@ -332,7 +361,7 @@ try {
     }
     await later(61);
     await until("stalled OpenCode: result", async () => resultsOf(id).length === 1, { settle: false });
-    check("once it answers again, the task ends at the hour", resultsOf(id)[0].text.includes("Stopped after an hour's wait: `sleep 7301`") && alive("^sleep 7301$") === 0, resultsOf(id)[0]?.text);
+    check("once it answers again, the task ends at the hour", resultsOf(id)[0].text.includes("Stopped after waiting for it: `sleep 7301`") && alive("^sleep 7301$") === 0, resultsOf(id)[0]?.text);
     await goneInTime("stalled OpenCode: folder gone", id);
   }
 
@@ -351,7 +380,7 @@ try {
   await sweep();
   ctl.now = 0;
   await until("routine run ended", async () => resultsOf(r).length === 1, { settle: false });
-  check("the routine run ends normally at its 30 min limit, its command stopped and named", (await jobOf(r)).status === "done" && resultsOf(r)[0].text.includes("Stopped after an hour's wait: `sleep 7401`") && alive("^sleep 7401$") === 0, resultsOf(r)[0]?.text);
+  check("the routine run ends normally at its 30 min limit, its command stopped and named", (await jobOf(r)).status === "done" && resultsOf(r)[0].text.includes("Stopped after waiting for it: `sleep 7401`") && alive("^sleep 7401$") === 0, resultsOf(r)[0]?.text);
   check("the other task still waits", (await jobOf(s)).status === "running" && alive("^sleep 7400$") === 1);
   await delegate.stopJob(s, deps());
   await until("stopped", () => gone(s));
@@ -370,7 +399,7 @@ try {
   await later(61);
   await until("second review result", async () => resultsOf(u).length === 1);
   await sleep(6000);
-  check("at the hour the subagent's command is stopped and named, and no turn follows", resultsOf(u)[0].text.includes("Stopped after an hour's wait: `sleep 7500`") && alive("^sleep 7500$") === 0 && (await oc.listActiveSessionIds()).length === 0, resultsOf(u)[0].text);
+  check("at the hour the subagent's command is stopped and named, and no turn follows", resultsOf(u)[0].text.includes("Stopped after waiting for it: `sleep 7500`") && alive("^sleep 7500$") === 0 && (await oc.listActiveSessionIds()).length === 0, resultsOf(u)[0].text);
   await until("second review folder gone", () => gone(u));
 
   console.log("\n[9] the box restarts during the wait, and between the end's write and its stop");
@@ -435,8 +464,8 @@ try {
     return child;
   };
   for (const signal of ["SIGTERM", "SIGKILL"]) {
-    // OpenCode 2.6.7 takes its shells down with it when killed (2.0.30 left them running): the command that must outlive it leaves its session
     const pattern = signal === "SIGKILL" ? "^sleep 100001$" : "^sleep 100002$";
+    // (OpenCode 2.6.7 takes its shells down when killed: the command that must outlive it leaves its session)
     const id = await start(signal === "SIGKILL" ? "setsid sleep 100001 & wait" : "sleep 100002");
     j = await waiting(id);
     process.kill(server?.pid ?? sb.pid, signal);
@@ -455,6 +484,52 @@ try {
     }
     await until(`${signal}: folder gone`, () => gone(id));
     ctl.now = 0;
+  }
+
+  console.log("\n[R1] a message accepted while the box looks at the task at its hour");
+  for (const via of ["delegate_send", "an answer"]) {
+    const id = await start(via === "delegate_send" ? "sleep 7801" : "sleep 7802");
+    j = await waiting(id);
+    let out;
+    ctl.onList = {
+      directory: j.worktree,
+      during: async () => {
+        out = via === "delegate_send" ? await delegate.steerOwnedJob(id, { prompt: "also check the docs READLATE", sessionID: parent }, deps()) : await delegate.deliverToTask(id, "also check the docs READLATE", {}, deps());
+        for (let i = 0; i < 40 && !(await active(j.childSessionID)); i++) await sleep(50);
+      },
+    };
+    await later(61);
+    check(`${via}: accepted during the hour's look, and the task is held`, (out?.ok === true || out?.delivery === "steer") && (await jobOf(id)).status === "running" && resultsOf(id).length === 0, JSON.stringify(out));
+    await until(`${via}: its turn is over`, async () => (await assistantTexts(j.childSessionID)).includes("read your message") && !(await active(j.childSessionID)), { settle: false });
+    await passes(1);
+    await later(61); // the command still runs: the hour after that turn
+    await until(`${via}: result`, async () => resultsOf(id).length === 1, { settle: false });
+    check(`${via}: the message is answered in the one result`, resultsOf(id).length === 1 && resultsOf(id)[0].text.includes("read your message"), resultsOf(id)[0]?.text);
+    await goneInTime(`${via}: folder gone`, id);
+    check(`${via}: the folder goes`, await gone(id));
+  }
+
+  console.log("\n[R3] OpenCode dies while the woken turn works: resumed once, one final result");
+  for (const signal of ["SIGTERM", "SIGKILL"]) {
+    for (const seen of [true, false]) {
+      const tag = `${signal}, ${seen ? "a look saw the turn" : "no look saw it"}`;
+      const id = await start("sleep 6; echo gate", {}, "WAKELATE ");
+      j = await waiting(id);
+      const sid = j.childSessionID;
+      await until(`${tag}: woken`, () => active(sid), { settle: false });
+      await sleep(1000);
+      if (seen) await passes(1);
+      process.kill(server?.pid ?? sb.pid, signal);
+      await sleep(1500);
+      server = await serve();
+      const rounds = async () => (await delegate.loadJobs(jobsFile)).filter((x) => x.childSessionID === sid);
+      const posted = () => results_.filter((r) => r.metadata?.childID === sid);
+      await until(`${tag}: over`, async () => (await rounds()).every((x) => x.status !== "running" && x.status !== "queued") && posted().length > 0, { ms: 240_000 });
+      const all = await rounds();
+      check(`${tag}: the cut round, then one resume`, all.length === 2 && all[0].error === delegate.LOST_RUN_MESSAGE && all[1].status === "done", JSON.stringify(all.map((x) => [x.status, x.error])));
+      check(`${tag}: one final result, never the interim message`, posted().length === 1 && posted()[0].text.includes("all done, committed"), posted().map((r) => r.text).join(" ||| "));
+      await goneInTime(`${tag}: folder gone`, all[1].id);
+    }
   }
 
   console.log("\n[13] a launch that never started, and a routine run");

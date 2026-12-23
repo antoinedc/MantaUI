@@ -77,7 +77,8 @@ and worktree all belong to it.
   or the list can't be read. What is waited for is `commandWait` on the record (`idleSince`, `commands` with redacted first line, `goneAt`,
   `nudged`), written only when it changes, cleared when the task's own session runs a turn.
   - **The hour** runs from the end of the last turn (OpenCode's `time.idle`), so each wake starts a new one; the job's ceiling still bounds it.
-    At either, the task ends `done` with `Stopped after an hour's wait: …`, or `Couldn't check…` if the list still can't be read.
+    At either, the task ends `done` with `Stopped after waiting for it: …`, or `Couldn't check…` if the list still can't be read. Just before that end, `ending` is set (the lock a send takes) and activity and inbox are read once more: a busy task is held, so an accepted message is answered.
+  - **A woken turn that is cut.** The turn end the task moved on from is kept (`movedOnFrom`: a look saw a later turn, or, with its commands gone, the history has one). Idle on that end again = a cut run: `judgeLostRun`, so the one automatic resume starts.
   - **No wake** (commands gone, same turn end, e.g. an OpenCode restart): after two looks 30 s apart one message, under an id made of job and turn end.
   - **Stops.** The terminal write records `stopOwed {why, at}`; `finishOwedStop` carries it out: at once after a wait, Stop, time limit or stall
     (`Stopped with it: …`), an hour after any other end (failed, cut off, ended on a question). It lists, removes only the task's own commands started

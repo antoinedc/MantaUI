@@ -630,6 +630,58 @@ opencode_restart_plan() {
   fi
 }
 
+# --- the worker unit and the update (v3 plan, U13) ---------------------------
+#
+# The worker (`manta worker run`) is a service of its own, next to manta-server and opencode-serve,
+# installed only by `install.sh --with-worker`. An update replaces the payload under it and restarts
+# the server as before; the worker, which runs the agents, is restarted ONLY when it reports idle.
+
+# worker_unit_installed — 0 when a worker service definition exists for this user (systemd or launchd).
+worker_unit_installed() {
+  [ -f "$HOME/.config/systemd/user/manta-worker.service" ] \
+    || [ -f "$HOME/Library/LaunchAgents/com.mantaui.worker.plist" ]
+}
+
+# worker_idle_state — echoes yes | no | unknown. Until the worker daemon exists (U6), nothing can
+# say it is idle, so this is always unknown; U6 replaces the body with a question to the worker.
+worker_idle_state() {
+  echo unknown
+}
+
+# worker_restart_plan <payload_replaced> <worker_installed> <idle>
+# Echoes restart (payload replaced, unit installed, worker idle), defer (payload replaced, unit
+# installed, worker not known to be idle) or none. Pure.
+worker_restart_plan() {
+  if [ "$1" != "1" ] || [ "$2" != "1" ]; then echo none
+  elif [ "$3" = "yes" ]; then echo restart
+  else echo defer
+  fi
+}
+
+# restart_worker_unit — restart the installed worker service. Only ever reached for an idle worker.
+restart_worker_unit() {
+  if command -v systemctl >/dev/null 2>&1; then
+    echo "▸ self-update: restarting manta-worker.service"
+    systemctl --user restart manta-worker.service || echo "⚠ self-update: worker restart failed"
+  elif [ "$(uname -s)" = "Darwin" ]; then
+    echo "▸ self-update: kickstarting com.mantaui.worker LaunchAgent"
+    launchctl kickstart -k "gui/$(id -u)/com.mantaui.worker" || echo "⚠ self-update: worker restart failed"
+  else
+    echo "⚠ self-update: no systemctl/launchctl — restart the worker manually"
+  fi
+}
+
+# update_worker_after_swap <payload_replaced> — the update's one worker step. Never touches a
+# worker that is busy or whose state is unknown; says so.
+update_worker_after_swap() {
+  local installed=0
+  worker_unit_installed && installed=1
+  case "$(worker_restart_plan "${1:-0}" "$installed" "$(worker_idle_state)")" in
+    restart) restart_worker_unit ;;
+    defer) echo "▸ self-update: worker restart deferred (manta-worker is installed and not known to be idle; it keeps running its current build)" ;;
+  esac
+}
+
 # install_prod_deps <dest-dir>
 #
 # Make <dest-dir>/node_modules correct for the box, NON-DESTRUCTIVELY (BET-829).

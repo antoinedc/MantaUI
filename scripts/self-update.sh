@@ -688,4 +688,11 @@ esac
 # Only now: a restart or health check that failed above leaves the mark, so the next run restarts again.
 if [ "$PREPARE_OK" = "1" ]; then rm -f "$UNFINISHED_FILE"; fi
 
+# The worker (only present on an install made with --with-worker) is never restarted with the
+# server: it is restarted only when it reports idle, else left running (see update_worker_after_swap).
+# Guarded like the other lib helpers: an old script can meet a new lib across the swap.
+if declare -F update_worker_after_swap >/dev/null 2>&1; then
+  update_worker_after_swap "$PAYLOAD_REPLACED"
+fi
+
 echo "✓ self-update: complete"

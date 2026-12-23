@@ -115,7 +115,7 @@ describe("rules 4, 7 and 8: whose commands, and what the result says", () => {
 
   it("says why they were stopped", () => {
     const commands = [cmd("a", "python -m http.server", T - 12 * 60_000)];
-    assert.equal(stoppedLine(commands, { afterWait: true, endedAt: T }), "Stopped after an hour's wait: `python -m http.server` (started 12 min before it ended)");
+    assert.equal(stoppedLine(commands, { afterWait: true, endedAt: T }), "Stopped after waiting for it: `python -m http.server` (started 12 min before it ended)");
     assert.equal(stoppedLine(commands, { afterWait: false, endedAt: T }), "Stopped with it: `python -m http.server` (started 12 min before it ended)");
     assert.equal(stoppedLine([], { afterWait: true, endedAt: T }), null);
   });

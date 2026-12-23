@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "source": { "kind": "login" },
+  "path": "/usr/local/bin:/usr/bin:/bin",
+  "environment": {},
+  "privateTmp": false,
+  "limits": {},
+  "dropIns": []
+}

@@ -1538,3 +1538,62 @@ test("ensure_cli_version_text under pipefail: a long unit still gains the claude
     `[Service]\nEnvironment=ANTHROPIC_CLI_VERSION=2.1.257\n${LONG_TAIL}`,
   );
 });
+
+// --- the worker unit and the update (v3 plan, U13) -------------------------------------------
+
+test("worker_restart_plan: only a replaced payload with an installed unit matters; restart only when idle", () => {
+  const plan = (p, i, idle) => sourceAndRun(`worker_restart_plan ${p} ${i} ${idle}`).stdout.trim();
+  assert.equal(plan(1, 1, "yes"), "restart");
+  assert.equal(plan(1, 1, "no"), "defer");
+  assert.equal(plan(1, 1, "unknown"), "defer");
+  assert.equal(plan(0, 1, "yes"), "none");
+  assert.equal(plan(1, 0, "yes"), "none");
+});
+
+// Run update_worker_after_swap in a throwaway HOME with a stub systemctl that records its calls. `unit`
+// puts a worker unit file in place; `idleYes` overrides the idle probe (what U6 will answer).
+function runWorkerUpdate({ payloadReplaced = 1, unit = true, idleYes = false }) {
+  const home = mkdtempSync(join(tmpdir(), "manta-worker-update-"));
+  try {
+    mkdirSync(join(home, "bin"));
+    writeFileSync(join(home, "bin", "systemctl"), `#!/bin/sh\necho "$@" >> "${home}/systemctl.log"\n`, { mode: 0o755 });
+    if (unit) {
+      mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true });
+      writeFileSync(join(home, ".config", "systemd", "user", "manta-worker.service"), "[Service]\n");
+    }
+    const res = sourceAndRun(`${idleYes ? "worker_idle_state() { echo yes; }" : ""}\nupdate_worker_after_swap ${payloadReplaced}`, {
+      preamble: `export HOME='${home}' PATH='${home}/bin':"$PATH"`,
+    });
+    const log = join(home, "systemctl.log");
+    return { out: res.stdout, calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [] };
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+test("update with the worker unit installed does not restart it and says the restart is deferred", () => {
+  const r = runWorkerUpdate({});
+  assert.match(r.out, /worker restart deferred/);
+  assert.deepEqual(r.calls, []);
+});
+
+test("update restarts the worker unit only when it reports idle", () => {
+  const r = runWorkerUpdate({ idleYes: true });
+  assert.deepEqual(r.calls, ["--user restart manta-worker.service"]);
+});
+
+test("update without a worker unit, or without a replaced payload, says nothing and touches nothing", () => {
+  for (const opts of [{ unit: false, idleYes: true }, { payloadReplaced: 0, idleYes: true }]) {
+    const r = runWorkerUpdate(opts);
+    assert.equal(r.out.trim(), "");
+    assert.deepEqual(r.calls, []);
+  }
+});
+
+test("self-update.sh runs the worker step after the server restart, and the server restart path does not mention the worker", () => {
+  const su = readFileSync(join(__dirname, "..", "self-update.sh"), "utf8");
+  assert.match(su, /update_worker_after_swap "\$PAYLOAD_REPLACED"/);
+  assert.ok(su.indexOf("update_worker_after_swap") > su.indexOf("wait_server_healthy\n    ;;"), "worker step comes after the restart block");
+  const restartServer = su.slice(su.indexOf("restart_server() {"), su.indexOf("wait_server_healthy() {"));
+  assert.doesNotMatch(restartServer, /worker/);
+});

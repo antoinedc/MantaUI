@@ -43,6 +43,7 @@ import {
   MAX_RUNNING_JOBS,
   CAP_ERROR,
   _resetLostRuns,
+  LOST_RUN_MESSAGE,
 } from "./delegate.mjs";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -6688,7 +6689,7 @@ test("wait: at the hour it ends normally with its last message, the commands are
   assert.deepEqual(t.w.removed, ["sh_1", "sh_2"]);
   assert.equal(t.w.active.size, 0, "the woken turn was interrupted");
   assert.equal(t.job().result, "Waiting on the gate.");
-  assert.match(t.text(), /^\[background job "[^"]+" ended\]\nIts own line: Waiting on the gate\.\nStopped after an hour's wait: `npm run dev` \(started 1 h before it ended\); `sleep 100000` \(started 1 h before it ended\)\n/);
+  assert.match(t.text(), /^\[background job "[^"]+" ended\]\nIts own line: Waiting on the gate\.\nStopped after waiting for it: `npm run dev` \(started 1 h before it ended\); `sleep 100000` \(started 1 h before it ended\)\n/);
   assert.equal(t.w.calls.synth.length, 1);
   assert.equal(t.job().commandsAtEnd.stopped, "wait");
   assert.equal(t.job().stopOwed, undefined);
@@ -6705,7 +6706,7 @@ test("wait: a command of a subagent holds the task, and is stopped at the hour",
   await t.pass();
   await settled(() => t.w.calls.synth.length === 1);
   assert.deepEqual(t.w.removed, ["sh_kid"], "another session's command in the same folder stays");
-  assert.match(t.text(), /Stopped after an hour's wait: `make review`/);
+  assert.match(t.text(), /Stopped after waiting for it: `make review`/);
   assert.ok(t.w.calls.abort.includes("ses_kid"));
 });
 
@@ -6717,7 +6718,7 @@ test("wait: the task's time limit coming while it waits ends it the same way, no
   await sweepDelegateJobs(t.w.deps, { settle: false });
   await settled(() => t.w.calls.synth.length === 1);
   assert.equal(t.job().status, "done");
-  assert.match(t.text(), /Stopped after an hour's wait: `sleep 360; echo gate`/);
+  assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`/);
 });
 
 test("wait: a time limit while the task works stops its commands with it", async () => {
@@ -6803,7 +6804,7 @@ test("wait: a box restart between the end and the stop: the settle pass stops th
   _resetLostRuns();
   await retryPendingDeliveries(t.w.deps);
   assert.deepEqual(t.w.removed, ["sh_1"]);
-  assert.match(t.text(), /Stopped after an hour's wait: `sleep 360; echo gate`/);
+  assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`/);
   assert.equal(t.job().stopOwed, undefined);
 });
 
@@ -6909,7 +6910,7 @@ test("wait: commands gone at the hour (OpenCode's own unload won): no message, t
   await t.pass();
   await settled(() => t.w.calls.synth.length === 1);
   assert.equal(t.w.calls.send.length, opening);
-  assert.match(t.text(), /Stopped after an hour's wait: `sleep 360; echo gate`/);
+  assert.match(t.text(), /Stopped after waiting for it: `sleep 360; echo gate`/);
 });
 
 test("wait: a waiting task is not stalled after 16 minutes, and neither is one whose OpenCode can't be read", async () => {
@@ -7082,4 +7083,102 @@ test("wait: a subagent's turn in between keeps what was waited for, and the two 
   t.at(3 * MINUTE + 30_000);
   await t.pass();
   assert.equal(t.w.calls.send.length, opening + 1);
+});
+
+// ---- owner review of #323: a woken turn that is cut, and a message accepted as the hour expires ----
+
+// OpenCode dies in the woken turn and comes back: the session is idle on the same turn end, its commands are gone
+const cutWokenTurn = async ({ seen, saved = "assistant" }) => {
+  const t = await waitingWorld({ say: "waiting for the run…" });
+  t.resumed = [];
+  t.w.deps.autoResume = async (job) => t.resumed.push(job.id);
+  Object.assign(t.w.jobs[0], { origin: "delegate" });
+  await t.pass();
+  t.w.shells.length = 0; // the command ended: its notice woke a turn
+  t.w.timelines.set(t.child, [...t.w.timelines.get(t.child), { type: saved, time: { created: T0 + 2 * MINUTE }, content: [] }]);
+  t.at(2 * MINUTE);
+  if (seen) {
+    t.w.active.add(t.child);
+    await t.pass();
+    t.w.active.delete(t.child);
+  }
+  Object.assign(t.w.sessions.get(t.child).time, { updated: T0 + 2 * MINUTE });
+  _resetLostRuns();
+  return t;
+};
+// (a killed OpenCode does not save the turn that was running: its history then has only the command's notice)
+for (const [what, how] of [["a look saw it", { seen: true }], ["no look saw it", { seen: false }], ["killed before the turn was saved", { seen: false, saved: "synthetic" }]]) {
+  test(`wait: a woken turn cut by an OpenCode restart (${what}) is resumed once, never reported done`, async () => {
+    const t = await cutWokenTurn(how);
+    for (const m of [3, 3.5, 4, 4.5, 5, 6, 7]) {
+      t.at(m * MINUTE);
+      await t.pass();
+    }
+    await settled(() => t.resumed.length === 1);
+    assert.equal(t.job().status, "failed", "the cut round");
+    assert.equal(t.job().error, LOST_RUN_MESSAGE);
+    assert.equal(t.w.calls.send.length, opening, "no 'commands are gone' message on top of the resume");
+    assert.equal(t.w.calls.synth.length, 0, "the interim message is never posted");
+    assert.deepEqual(t.resumed, [t.id]);
+  });
+}
+
+test("wait: a woken turn that ends normally after a look saw it is the result", async () => {
+  const t = await cutWokenTurn({ seen: true });
+  t.w.say(t.child, "The gate passed.");
+  t.w.finish(t.child, "succeeded", T0 + 3 * MINUTE);
+  t.at(3 * MINUTE + 1);
+  await t.pass();
+  assert.equal(t.job().status, "done");
+  assert.equal(t.job().result, "The gate passed.");
+});
+
+// a message accepted while the box is looking at the task at its hour: `after` puts the session where OpenCode has it then
+const messageAtTheHour = async (after) => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.at(5 + 60 * MINUTE);
+  const list = t.w.deps.listRunningShells;
+  let out;
+  t.w.deps.listRunningShells = async (dir) => {
+    t.w.deps.listRunningShells = list;
+    const shells = await list(dir);
+    out = await deliverToTask(t.id, "also check the docs", {}, t.w.deps);
+    after(t);
+    return shells;
+  };
+  await t.pass();
+  assert.deepEqual(out, { delivery: "steer" });
+  return t;
+};
+
+test("wait: a message accepted as the hour expires is not lost: the task is held, and it is answered in the one result", async () => {
+  const t = await messageAtTheHour((t) => t.w.active.add(t.child));
+  assert.equal(t.job().status, "running");
+  assert.equal(t.job().ending, undefined, "it can take messages again");
+  assert.deepEqual(t.w.removed, []);
+  assert.equal(t.w.calls.synth.length, 0);
+  await t.pass();
+  t.w.say(t.child, "read your message");
+  t.w.finish(t.child, "succeeded", T0 + 61 * MINUTE);
+  t.at(61 * MINUTE + 1);
+  await t.pass();
+  assert.equal(t.job().status, "running", "its command still runs: a new hour");
+  t.at(122 * MINUTE);
+  await t.pass();
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().result, "read your message");
+  assert.deepEqual(t.w.removed, ["sh_1"]);
+});
+
+test("wait: a message still unread in an idle session holds the hour's end once, not for ever", async () => {
+  const t = await messageAtTheHour((t) => {
+    t.w.finish(t.child, "succeeded", T0 + 5); // no turn took it up
+    t.w.inboxes.set(t.child, [{ id: "msg_stuck", type: "user" }]);
+  });
+  assert.equal(t.job().status, "running");
+  t.at(5 + 61 * MINUTE);
+  await t.pass();
+  await settled(() => t.w.calls.synth.length === 1);
+  assert.equal(t.job().status, "done");
 });
