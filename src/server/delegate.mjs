@@ -4421,7 +4421,8 @@ async function lookForCommands(job, idleSince, deps) {
   if (typeof limited.listInbox === "function") {
     seeing.listInbox = async (sid, opts) => {
       const items = (await limited.listInbox(sid, opts)) ?? [];
-      for (const i of items) if (isKilledNotice(i)) killed.push({ id: i.id, command: i.description ?? i.payload?.description ?? "", status: "running", sessionID: sid });
+      // (only the task's own: its turns never read a subagent's inbox, so that notice would tell it again after every answer)
+      if (sid === job.childSessionID) for (const i of items) if (isKilledNotice(i)) killed.push({ id: i.id, command: i.description ?? i.payload?.description ?? "", status: "running", sessionID: sid });
       return items.filter((i) => !isKilledNotice(i) && (i?.type !== "user" || i.id === noWakeId(job, idleSince)));
     };
   }

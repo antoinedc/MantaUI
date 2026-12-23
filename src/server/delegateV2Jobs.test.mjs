@@ -6983,6 +6983,27 @@ test("wait: a restart before any look saw the command: the notice says what the 
   assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
 });
 
+test("wait: a killed notice in a subagent's inbox tells the task nothing after its answer: it is told once", async () => {
+  const t = await waitingWorld();
+  addSubagent(t);
+  await t.pass();
+  t.w.shells.length = 0;
+  t.w.inboxes.set("ses_kid", [killedNotice("sleep 360; echo gate")]);
+  t.at(10 * MINUTE);
+  await t.pass();
+  t.at(12 * MINUTE);
+  await t.pass();
+  assert.equal(t.w.calls.send.length, opening + 1);
+  t.w.say(t.child, "Ran it again: green.");
+  t.w.finish(t.child, "succeeded", T0 + 13 * MINUTE);
+  for (const m of [14, 16, 18]) {
+    t.at(m * MINUTE);
+    await t.pass();
+  }
+  assert.equal(t.w.calls.send.length, opening + 1, "once");
+  assert.equal(t.job().status, "done");
+});
+
 test("wait: a killed notice the task never reads ends it after the hour, it is not held for ever", async () => {
   const t = await waitingWorld();
   await t.pass();
