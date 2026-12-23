@@ -468,7 +468,7 @@ export async function quietChildSession(sessionId) {
 // the mark to `closed` and refuses every later message (409). The metadata write has no such check, so a Manta task (`metadata.manta`) is
 // marked again. Returns false for anything else.
 async function reopenClosedTask(sessionId) {
-  const s = /** @type {any} */ ((await readSession(sessionId)).session);
+  const s = /** @type {any} */ (await readSession(sessionId)).session;
   const mark = s?.metadata?.[QUIET_CHILD_KEY];
   if (!s?.metadata?.manta || mark?.childID !== sessionId || !mark.closed) return false;
   await writeQuietMark(s);
