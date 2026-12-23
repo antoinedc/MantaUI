@@ -54,7 +54,7 @@ try {
       { name: "edit", input: { path: join(folder, "send.log"), oldString: "LOG-IN-FOLDER", newString: "EDITED" } },
     ];
     seen = [];
-    const out = await oc.runSynchronousSession({ directory: folder, instruction: "probe", agent: "general", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, permissions, maxAttempts: 60 });
+    const out = await oc.runSynchronousSession({ directory: folder, instruction: "probe", agent: "general", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, denyTools: true, permissions, maxAttempts: 60 });
     return { out, results: seen.map((r) => JSON.stringify(r)) };
   };
 

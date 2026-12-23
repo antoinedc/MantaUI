@@ -2087,7 +2087,7 @@ export async function runSynchronousSession({
     // previously escaped the function with no finish(), no cleanup and no record.
     finishCreation = trackCreation();
     let createRefused = false;
-    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(denyTools ? { permissions: DENY_ALL_TOOLS } : permissions ? { permissions } : {}) }, o), {
+    const created = await ocCall("createSession", (c, o) => c.session.create({ location: { directory: absDir }, title, metadata: withInternalMarker(), ...(permissions ? { permissions } : denyTools ? { permissions: DENY_ALL_TOOLS } : {}) }, o), {
       signal: AbortSignal.timeout(10_000),
       onHttpError: () => {
         createRefused = true;

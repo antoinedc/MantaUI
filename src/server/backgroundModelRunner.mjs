@@ -36,8 +36,8 @@ export const KNOWLEDGE_TITLE_PREFIX = "knowledge:";
 const K = KNOWLEDGE_TITLE_PREFIX;
 
 export const TASK_CLASSES = Object.freeze({
-  // The check for what of a failed task already went out (work/recovery/outsideCheck.mjs). Its session rules come with the run (`deps.permissions`).
-  "outside-check": Object.freeze({ tier: "mid", timeoutMs: 180_000, titlePrefix: K, agent: "general" }),
+  // The check for what of a failed task already went out (work/recovery/outsideCheck.mjs). Its session rules come with the run (`deps.permissions`); with none, every tool is denied.
+  "outside-check": Object.freeze({ tier: "mid", timeoutMs: 180_000, titlePrefix: K, agent: "general", denyTools: true }),
   // Shared knowledge (spec 2026-11-16-shared-knowledge §6.2). `timeoutMs` is the
   // synchronous-session wait; `strict` refuses to widen the band or fall back to
   // the box default (typed `no-qualifying-model`); `resolutionOnly` classes only

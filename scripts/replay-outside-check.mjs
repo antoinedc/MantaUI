@@ -47,7 +47,7 @@ if (args["run-checks"]) {
   const [providerID, ...rest] = (args.model ?? "").split("/");
   ask = async ({ instruction, directory, permissions }) => {
     const out = await oc.runSynchronousSession({
-      directory: directory ?? scratch, instruction, permissions, agent: "general", title: "knowledge:outside-check", maxAttempts: 180,
+      directory: directory ?? scratch, instruction, permissions, denyTools: true, agent: "general", title: "knowledge:outside-check", maxAttempts: 180,
       ...(rest.length ? { model: { providerID, modelID: rest.join("/") } } : {}),
     });
     if (!out.ok) throw new Error(`the check didn't run: ${out.code}`);
