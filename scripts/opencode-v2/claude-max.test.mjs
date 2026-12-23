@@ -865,6 +865,43 @@ describe("exchange (request + response hooks)", () => {
     assert.equal(e2.request, o2);
   });
 
+  describe("codex HTTP body: the bytes OpenCode built are the bytes sent", () => {
+    const url = "https://chatgpt.com/backend-api/codex/responses";
+    const file = join(stateRoot, ".manta-secrets", "accounts", "codex", "seat-b", "auth.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ openai: { type: "oauth", access: "CODEX-TOKEN", accountId: "acct-9", expires: Date.now() + 9e6 } }));
+    const seat = () => fakeResolver({ seatFor: async () => ({ seatId: "seat-b", live: false, credentialFile: file }) });
+
+    test("a seat request's compressed body reaches the wire byte for byte", async () => {
+      const text = JSON.stringify({ model: "gpt-6.3-astra", input: [{ role: "developer", content: "sys" }, { role: "user", content: "hi" }] });
+      const bytes = await codex.encodeBody(text, "zstd");
+      for (const withFingerprint of [false, true]) {
+        const seen = [];
+        const request = new Request(url, { method: "POST", headers: { "content-encoding": "zstd", "content-length": String(bytes.length) }, body: bytes });
+        const event = { request, sessionID: "s" };
+        await make(seat(), undefined, withFingerprint ? { fingerprint: (r) => void seen.push(r) } : {}).onRequest(event);
+        assert.equal(bearerOf(event.request), "Bearer CODEX-TOKEN");
+        assert.deepEqual(new Uint8Array(await event.request.arrayBuffer()), bytes);
+        assert.equal(event.request.headers.get("content-length"), String(bytes.length));
+        assert.deepEqual(seen.map((r) => [r.incoming, r.outgoing]), withFingerprint ? [[text, text]] : [], "the log gets the decoded text");
+      }
+    });
+
+    test("an unreadable encoding is left alone", async () => {
+      const bytes = new Uint8Array([1, 2, 3]);
+      const mk = () => new Request(url, { method: "POST", headers: { "content-encoding": "br" }, body: bytes });
+      const request = mk();
+      const live = { request, sessionID: "s" };
+      await make(fakeResolver()).onRequest(live);
+      assert.equal(live.request, request, "live login: the very same Request");
+      const signed = { request: mk(), sessionID: "s" };
+      await make(seat()).onRequest(signed);
+      assert.equal(bearerOf(signed.request), "Bearer CODEX-TOKEN");
+      assert.equal(signed.request.headers.get("content-encoding"), "br");
+      assert.deepEqual(new Uint8Array(await signed.request.arrayBuffer()), bytes);
+    });
+  });
+
   describe("codex WebSocket handshake (experimental.ws.handshake, tracker #63)", () => {
     const WS = "wss://chatgpt.com/backend-api/codex/responses";
     const seatFile = (name, token, accountId = "acct-9") => {

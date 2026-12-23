@@ -168,6 +168,76 @@ describe("the first section that differs from the session's previous request", (
   });
 });
 
+// OpenCode 2.6.7 sends the system prompt as the first `developer` item of `input`, not as `instructions`, and a WebSocket continuation
+// (`previous_response_id`) sends none at all.
+describe("the OpenAI system prompt as the first developer message", () => {
+  const developer = (content) => ({ role: "developer", content });
+  const hi = { role: "user", content: [{ type: "input_text", text: "hi" }] };
+  const more = { role: "user", content: [{ type: "input_text", text: "more" }] };
+  const full = (prompt = "the system prompt", extra = []) => ({ model: "gpt-6.3-astra", input: [developer(prompt), hi, ...extra] });
+  const continuation = (items = [more]) => ({ model: "gpt-6.3-astra", previous_response_id: "resp_1", input: items });
+  const record = (bodies) => {
+    const { f, lines } = make();
+    for (const b of bodies) {
+      const s = JSON.stringify(b);
+      f.record(input({ provider: "codex", model: "gpt-6.3-astra", seat: "live", incoming: s, outgoing: s }));
+    }
+    return lines();
+  };
+
+  test("it is the system block, and is not counted as a message or as a tool output", () => {
+    const [a, b] = record([full("the system prompt"), full("the system prompt CHANGED")]);
+    assert.equal(a.sys.length, 1);
+    assert.equal(a.msgs, 1);
+    assert.equal(b.diff, "system[0]");
+  });
+
+  test("`at` and `tool` count from the message after the system prompt", () => {
+    const out = (o) => ({ type: "function_call_output", call_id: "c", output: o });
+    const [, b] = record([full("p", [out("long")]), full("p", [out("pruned")])]);
+    assert.deepEqual([b.diff, b.at, b.tool], ["messages", 1, true]);
+  });
+
+  test("a prompt as a list of text parts is the same prompt", () => {
+    const [a, b, c] = record([full([{ type: "input_text", text: "the system prompt" }]), full("the system prompt"), full([{ type: "input_text", text: "other" }])]);
+    assert.equal(a.sys.length, 1);
+    assert.equal(a.msgs, 1);
+    assert.equal(b.diff, "none");
+    assert.equal(c.diff, "system[0]");
+  });
+
+  test("full, continuation, full with the same prompt: the system prompt never looks changed", () => {
+    const [a, b, c] = record([full(), continuation(), full("the system prompt", [more])]);
+    assert.deepEqual([b.diff, c.diff], ["none", "none"]);
+    assert.deepEqual(b.sys, [], "the line says what was sent");
+    assert.deepEqual(c.sys, a.sys);
+  });
+
+  test("a prompt changed by the last full frame is compared with the last full frame", () => {
+    const [, b, c] = record([full(), continuation(), full("the system prompt CHANGED", [more])]);
+    assert.deepEqual([b.diff, c.diff], ["none", "system[0]"]);
+  });
+
+  test("first line after a restart is a continuation, then a full frame: no system difference", () => {
+    const [a, b] = record([continuation(), full()]);
+    assert.deepEqual([a.diff, b.diff], ["start", "none"]);
+  });
+
+  test("a developer message inside a continuation is a message, never the system prompt", () => {
+    const [, b, c] = record([full(), continuation([developer("a reminder"), more]), full()]);
+    assert.deepEqual([b.sys, b.msgs, b.diff], [[], 2, "none"]);
+    assert.equal(c.diff, "none");
+  });
+
+  test("the `instructions` shape is still read, and then a developer item is a message", () => {
+    const old = (instructions) => ({ model: "gpt-6.3-astra", instructions, input: [developer("x"), hi] });
+    const [a, b] = record([old("sys"), old("sys 2")]);
+    assert.equal(a.sys.length, 1);
+    assert.equal(a.msgs, 2);
+    assert.equal(b.diff, "system[0]");
+  });
+});
+
 describe("off the request's path (N1)", () => {
   const tick = () => new Promise((resolve) => setImmediate(resolve));
 

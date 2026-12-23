@@ -27,13 +27,13 @@ import { WebSocketServer } from "ws";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
+import { FAKE_JWT, loginFakeChatgpt, sandboxApi, sse } from "./openai-sandbox-kit.mjs";
+import { firstInputText, hasNativeSystemShape } from "./openai-shape.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLAUDE_MAX = process.env.MANTA_E2E_PLUGIN ?? join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-claude-max");
 const MODEL = "gpt-6.2-sol";
 const TOKEN = "ef56".repeat(8);
-const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const FAKE_JWT = `${b64({ alg: "none" })}.${b64({ "https://api.openai.com/auth": { chatgpt_account_id: "sandbox-acct", chatgpt_plan_type: "plus" }, exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -151,22 +151,10 @@ const sb = await startSandbox({
     MANTA_WS_REDIRECT: wsUrl, MANTA_HTTP_REDIRECT: httpUrl, MANTA_WS_SHAPES: shapesFile, MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN, MANTA_CLAUDE_MAX_DEBUG: "1",
   },
 });
-const api = async (method, path, body) => {
-  const r = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const text = await r.text();
-  if (!r.ok) throw new Error(`${method} ${path} → ${r.status} ${text.slice(0, 300)}`);
-  return text ? JSON.parse(text) : {};
-};
+const api = sandboxApi(sb);
 const lines = async (file) => (await readFile(file, "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
 try {
-  const deadline = Date.now() + 30_000;
-  let method;
-  while (Date.now() < deadline && !method) {
-    const r = await api("GET", "/api/integration/openai").catch(() => null);
-    method = r?.data?.methods?.find((m) => m.type === "oauth");
-    if (!method) await new Promise((r) => setTimeout(r, 500));
-  }
-  await api("POST", "/api/credential", { integrationID: "openai", activate: true, value: { type: "oauth", methodID: "chatgpt-browser", access: FAKE_JWT, refresh: "sandbox-refresh", expires: Date.now() + 3_600_000, metadata: { accountID: "sandbox-acct" } } });
+  await loginFakeChatgpt(api);
   for (const [id, seat] of Object.entries(SEATS)) {
     await mkdir(dirname(seatFile(id)), { recursive: true });
     await writeFile(seatFile(id), JSON.stringify({ openai: { type: "oauth", access: seat.token, accountId: seat.account, expires: Date.now() + 3_600_000 } }));
@@ -201,6 +189,14 @@ try {
   check("each line carries the response's cached and uncached tokens (900 read, 100 uncached)", mine.length >= 2 && mine.every((l) => l.out?.cr === 900 && l.out?.in === 100), JSON.stringify(mine.map((l) => l.out)));
   check("the lines carry the context fields (proc, gen, agent)", mine.every((l) => typeof l.proc === "number" && typeof l.gen === "number" && typeof l.agent === "string"), JSON.stringify(mine[0]));
   check("the file holds no message text", !(await readFile(fpFile, "utf8")).includes("say ok"));
+  // OpenCode's own request shape: the system prompt is a leading developer message on a full frame, and a continuation carries none
+  const full = frames.map((f) => f.j).filter((j) => j?.tools?.length && !j.previous_response_id);
+  const continued = frames.map((f) => f.j).filter((j) => j?.tools?.length && j.previous_response_id);
+  const keys = (j) => JSON.stringify([Object.keys(j), j.input.map((i) => i.role ?? i.type), firstInputText(j).length]);
+  check("a full frame has the system prompt as its one leading developer message, and no `instructions`", full.length >= 1 && full.every(hasNativeSystemShape), full.map(keys).join("\n"));
+  check("a continuation frame carries no system prompt: no developer message, no `instructions`", continued.length >= 1 && continued.every((j) => !("instructions" in j) && j.input.every((i) => i.role !== "developer")), continued.map(keys).join("\n"));
+  check("the full frame's line has one `sys` hash", mine.some((l) => !l.inc) && mine.filter((l) => !l.inc).every((l) => l.sys.length === 1), JSON.stringify(mine));
+  check("a continuation's line reports no difference", mine.some((l) => l.inc) && mine.filter((l) => l.inc).every((l) => l.diff === "none" && l.sys.length === 0), JSON.stringify(mine));
   const log = await readFile(sb.logPath, "utf8").catch(() => "");
   const hs = shapes.find((x) => x.hook === "handshake");
   console.log(`[handshake shape] ${JSON.stringify(hs)}`);

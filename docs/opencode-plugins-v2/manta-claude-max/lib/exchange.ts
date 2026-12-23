@@ -2,7 +2,7 @@
 // hooks, with every effect injected so it can be unit-tested without OpenCode:
 //
 //   onRequest   pick the identity (seat or live login) → rewrite headers/body
-//               (R2: the body is read ONCE from a clone and the Request is
+//               (the body is read ONCE from a clone and the Request is
 //               rebuilt) → remember what was sent
 //   onResponse  recover (401 refresh+retry, short 429/529 backoff, long-context
 //               beta exclusion, 401/429 → ONE resend on another seat) → un-prefix (R1)
@@ -28,16 +28,7 @@ import { createHash } from "node:crypto";
 import { LONG_CONTEXT_BETAS, isLongContextError } from "./config.ts";
 import type { CacheTtl } from "./cachePolicy.ts";
 import { claudeHeaders, normalizeCacheControlBody, transformBody, withBetaParam } from "./body.ts";
-import {
-  CODEX_INSTRUCTIONS_STUB,
-  DEFAULT_SYSTEM_AS_DEVELOPER_API,
-  codexHeaders,
-  decodeBody,
-  encodeBody,
-  rewriteResponsesBody,
-  systemAsDeveloperApplies,
-  systemAsDeveloperRules,
-} from "./codex.ts";
+import { codexHeaders, decodeBody, encodeBody } from "./codex.ts";
 import type { CacheResult, FingerprintInput } from "./fingerprint.ts";
 import type { CodexReasoning } from "./codexReasoning.ts";
 import { expiresSoon, type CredentialReader, type Provider, type SeatCredentials } from "./creds.ts";
@@ -102,7 +93,7 @@ export function isCodexSocket(rawUrl: unknown): boolean {
   }
 }
 
-/** The OpenAI API (API-key) Responses endpoint: not a seat target, only the R2 body rewrite applies. */
+/** The OpenAI API (API-key) Responses endpoint: not a seat target, only the refused-reasoning filter applies. */
 export function isOpenAIResponses(rawUrl: string, method: string): boolean {
   try {
     const u = new URL(rawUrl);
@@ -414,19 +405,18 @@ export function createExchange(deps: ExchangeDeps) {
       await dropRefusedReasoning(event);
       const req: Request = event.request;
       const provider = matchTarget(req.url, req.method);
-      if (!provider) return await systemAsDeveloperForApiKey(event, req);
+      if (!provider) return;
 
-      // R2: a Request body is a one-shot stream. Read it ONCE, from a clone.
+      // A Request body is a one-shot stream. Read it ONCE, from a clone.
       let text: string | null = null;
       // Codex: the body OpenCode built, exactly as it will go out (zstd-compressed), so a replay can never alter it.
       let wire: Uint8Array | null = null;
       const hasBody = req.method !== "GET" && req.method !== "HEAD" && !!req.body;
-      // Codex text is needed by the R2 rewrite (allow-list non-empty) and by the fingerprint log (R3, wired in production), so it
-      // is decoded only when one of them exists. Without text a seat still gets the original bytes and the model comes from the event.
-      const developerRules = systemAsDeveloperRules(env);
+      // Codex text is needed by the fingerprint log only (R3, wired in production), so it is decoded only when that exists. Without
+      // text a seat still gets the original bytes and the model comes from the event.
       if (hasBody && provider === "codex") {
         wire = new Uint8Array(await req.clone().arrayBuffer());
-        if (developerRules.length || deps.fingerprint) text = await decodeBody(wire, req.headers.get("content-encoding"));
+        if (deps.fingerprint) text = await decodeBody(wire, req.headers.get("content-encoding"));
       } else if (hasBody) text = await req.clone().text();
 
       // Every Anthropic request gets the cache_control fix, whatever happens next:
@@ -477,17 +467,6 @@ export function createExchange(deps: ExchangeDeps) {
           if (typeof m === "string" && m) model = m;
         } catch {
           /* model unknown — resolve still works without it */
-        }
-      }
-      let developerSystem = false;
-      if (provider === "codex" && text !== null && systemAsDeveloperApplies(model, developerRules)) {
-        const rw = rewriteResponsesBody(text, CODEX_INSTRUCTIONS_STUB);
-        const bytes = rw.changed ? await encodeBody(rw.body, req.headers.get("content-encoding")) : null;
-        if (bytes) {
-          body = bytes;
-          outgoingText = rw.body;
-          incoming.delete("content-length"); // the body length changed
-          developerSystem = true;
         }
       }
       if (provider === "claude") url = withBetaParam(url);
@@ -546,14 +525,7 @@ export function createExchange(deps: ExchangeDeps) {
         if (decision.closed && provider === "claude") return refuse(event, req, text, base, decision.closed, cacheTtl);
         return cacheOnly(cacheTtl); // fail open: send what OpenCode built (cache fix and lifetime aside)
       }
-      if (provider === "codex" && !identity.creds) {
-        // live Codex login: untouched, unless the system prompt was moved (the identity stays OpenCode's own)
-        if (developerSystem) {
-          event.request = build({ ...base, identity } as Sent, identity);
-          log("system_as_developer", { provider, sessionID: event.sessionID, model, via: "live" });
-        }
-        return;
-      }
+      if (provider === "codex" && !identity.creds) return; // live Codex login: the request stays as OpenCode built it
 
       const s: Sent = { ...base, identity };
       const next = build(s, identity);
@@ -568,7 +540,6 @@ export function createExchange(deps: ExchangeDeps) {
         tokenSha12: identity.creds ? sha12(identity.creds.accessToken) : null,
         model,
         rewritten: provider === "claude" && body !== text,
-        systemAsDeveloper: developerSystem,
       });
     } catch (e) {
       log("http_request_error", { msg: String((e as any)?.message ?? e) });
@@ -580,36 +551,6 @@ export function createExchange(deps: ExchangeDeps) {
         if (provider) logged.set(event.request, { id: fpId, provider });
       }
     }
-  }
-
-  /**
-   * R2 for the OpenAI API (an API key, api.openai.com): no seat, no identity — the system prompt moves
-   * into a leading developer message and `instructions` is dropped (the field is optional there). With
-   * an empty allow-list (the default for this path) the request is not even read.
-   */
-  async function systemAsDeveloperForApiKey(event: any, req: Request): Promise<void> {
-    const rules = systemAsDeveloperRules(env, DEFAULT_SYSTEM_AS_DEVELOPER_API);
-    if (!rules.length || !isOpenAIResponses(req.url, req.method) || !req.body) return;
-    if (typeof event.sessionID !== "string" || !event.sessionID) return;
-    const text = await decodeBody(new Uint8Array(await req.clone().arrayBuffer()), req.headers.get("content-encoding"));
-    if (text === null) return;
-    let model = typeof event.model?.id === "string" ? event.model.id : "";
-    try {
-      const m = JSON.parse(text)?.model;
-      if (typeof m === "string" && m) model = m;
-    } catch {
-      return; // not JSON: nothing to move
-    }
-    if (!systemAsDeveloperApplies(model, rules)) return;
-    const rw = rewriteResponsesBody(text, null);
-    if (!rw.changed) return;
-    const encoding = req.headers.get("content-encoding");
-    const bytes = await encodeBody(rw.body, encoding);
-    if (!bytes) return;
-    const headers = new Headers(req.headers);
-    headers.delete("content-length"); // the body length changed
-    event.request = new Request(req.url, { method: req.method, headers, body: bytes as BodyInit, signal: req.signal });
-    log("system_as_developer", { provider: "openai-api", sessionID: event.sessionID, model });
   }
 
   /**
