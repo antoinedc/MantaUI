@@ -107,7 +107,9 @@
 #                       persisted anywhere.
 #   MANTA_MOBILE_PORT   server port (default 8787)
 #   MANTA_VERSION       version to fetch when MANTA_TARBALL_URL is unset (default: latest)
-#   MANTA_GATEWAY_BASE  push-gateway base URL (default https://gateway.mantaui.com)
+#   MANTA_GATEWAY_BASE  push-gateway base URL (default https://gateway.mantaui.com),
+#                       or "off" to skip gateway registration (not with public
+#                       ingress, whose HTTPS hostname comes from the gateway)
 #   MANTA_RESTART       restart manta-server after config changes (1 = yes, 0 = no)
 #
 # Flags (positional args):
@@ -564,11 +566,20 @@ wait_for_box_id() {
 #   $2  root usable: "1" (uid 0, or sudo available non-interactively) | "0"
 #   $3  distro supported: "yes" | "no" | "unknown" | ""   (from detect-distro)
 #   $4  distro id (for the message; may be "")
-# Dies (exit 1) only when the mode is "public" and a capability is missing.
+# Dies (exit 1) only when the mode is "public" and a capability is missing, or
+# MANTA_GATEWAY_BASE=off switched off the gateway the public path depends on.
 # ---------------------------------------------------------------------------
 public_ingress_preflight() {
   local mode="$1" root_usable="$2" distro_supported="$3" distro_id="$4"
   [ "$mode" = "public" ] || return 0
+
+  if [ "${MANTA_GATEWAY_BASE:-}" = "off" ]; then
+    die "Cannot complete the install: MANTA_GATEWAY_BASE=off skips gateway registration, but
+      this server's public HTTPS address comes from the gateway.
+
+      Nothing has been installed. Unset MANTA_GATEWAY_BASE (or use Tailscale with
+      MANTA_INGRESS=tailscale) and run the installer again."
+  fi
 
   if [ "$distro_supported" != "yes" ]; then
     die "Cannot complete the install: distro ${distro_id:-unknown} is not in the v1 supported list (debian / ubuntu / ID_LIKE=debian).
@@ -1596,11 +1607,15 @@ main() {
   # fresh box this read races the mint — poll for up to ~60s rather than
   # taking the first empty answer as final (see wait_for_box_id's comment for
   # the failure this caused). Dry-run never waits: one probe and move on.
+  # MANTA_GATEWAY_BASE=off is a switch, not an address (same as the server's
+  # gatewayRegister.mjs). Public ingress + off was refused in the 3.5 preflight.
   BOX_ID_WAIT_ATTEMPTS=60
   if [ "$DRY_RUN" = "1" ]; then BOX_ID_WAIT_ATTEMPTS=1; fi
   BOX_ID_FOR_GATEWAY="$(wait_for_box_id "$LIB" "$NODE" "$BOX_ID_WAIT_ATTEMPTS" 1 || true)"
 
-  if [ -z "$BOX_ID_FOR_GATEWAY" ]; then
+  if [ "${MANTA_GATEWAY_BASE:-}" = "off" ]; then
+    log "MANTA_GATEWAY_BASE=off — skipping gateway registration."
+  elif [ -z "$BOX_ID_FOR_GATEWAY" ]; then
     if [ "$DRY_RUN" != "1" ] && [ "$SKIP_PUBLIC_TLS" != "1" ]; then
       die "no box_id in $MANTA_AUTH_FILE after waiting — cannot register the gateway, so this server would have no public HTTPS.
         Start the manta-server at least once ($(supervisor_hint restart server)), then run the installer again.
