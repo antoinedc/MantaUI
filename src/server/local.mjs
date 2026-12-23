@@ -11,6 +11,7 @@ import { proposedRoot } from "./sessionNaming.mjs";
 import { run } from "./tmux.mjs";
 import { gitRun } from "./gitExec.mjs";
 import { hardenGitArgs } from "./gitHardening.mjs";
+import { armChildDeadline } from "./childDeadline.mjs";
 import { spawn as nodeSpawn } from "node:child_process";
 import { readdir, readFile, stat, realpath, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -687,16 +688,19 @@ export function spawnGitLong(
       reject(e);
       return;
     }
-    const timer = setTimeout(() => {
-      try { p.kill("SIGKILL"); } catch { /* already gone */ }
-      settled = true;
-      reject(new Error(`${errorPrefix} timed out after ${Math.round(timeoutMs / 1000)}s`));
-    }, timeoutMs);
-    timer.unref();
+    // Not a bare timer: a frozen main thread must not time out a git that already finished (childDeadline.mjs).
+    const deadline = armChildDeadline(p, timeoutMs, {
+      label: errorPrefix,
+      onExpire() {
+        try { p.kill("SIGKILL"); } catch { /* already gone */ }
+        settled = true;
+        reject(new Error(`${errorPrefix} timed out after ${Math.round(timeoutMs / 1000)}s`));
+      },
+    });
     const onAbort = () => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      deadline.clear();
       try { p.kill("SIGKILL"); } catch { /* already gone */ }
       const e = new Error("cancelled");
       e.cancelled = true;
@@ -706,7 +710,7 @@ export function spawnGitLong(
       if (signal.aborted) { onAbort(); return; }
       signal.addEventListener("abort", onAbort, { once: true });
     }
-    const finish = () => { if (!settled) { settled = true; clearTimeout(timer); } };
+    const finish = () => { if (!settled) { settled = true; deadline.clear(); } };
     const emit = (chunk) => {
       if (typeof onProgress !== "function") return;
       try { onProgress(chunk); } catch { /* progress is best-effort */ }
