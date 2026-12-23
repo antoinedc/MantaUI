@@ -87,6 +87,11 @@ paths = [
   # ("STORE_KEY=abcd1234efgh5678", "sk-exampleSecret123"). Audited 2026-12-05.
   '''src/server/delegateV2Jobs\.test\.mjs''',
   '''src/shared/jobEndFacts\.test\.mjs''',
+  # Task-wait redaction (#323): the placeholder "MARKER-SECRET" the stopped-command
+  # line must redact ("API_TOKEN=MARKER-SECRET serve" -> "[REDACTED]", and
+  # "curl -H 'Authorization: Bearer MARKER-SECRET'" asserted absent). No key
+  # material; same shape as jobEndFacts.test.mjs above. Audited 2026-12-23.
+  '''src/shared/jobEnd\.test\.mjs''',
 
   # --- Anthropic beta-flag names ("interleaved-thinking-2025-05-14" etc.) trip
   # generic-api-key next to a `BETAS` identifier. Public header values, audited
