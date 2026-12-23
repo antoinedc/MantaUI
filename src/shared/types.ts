@@ -4575,6 +4575,8 @@ export interface ResearchSourcesList {
   sources: ResearchSource[];
   /** The Architect migration's notes, until the next save. */
   notices: string[];
+  /** Which list this is: a save sends it back, so one made from an older list is refused. Absent from an older box. */
+  version?: string;
   /** Set (with no sources) when the store can't be read; a safe sentence. */
   error?: string;
 }
@@ -4590,7 +4592,7 @@ export interface ResearchSourceInput {
   env?: Record<string, string>;
   headers?: Record<string, string>;
 }
-export type ResearchSourcesSaveResult = { ok: true } | { ok: false; error: string; id?: string };
+export type ResearchSourcesSaveResult = { ok: true; version?: string } | { ok: false; error: string; id?: string; stale?: boolean };
 export type ResearchSourcesTestResult = { ok: true; ms: number; count: number; first?: { title: string; url?: string }; sample?: string } | { ok: false; error: string };
 /** The profile's Research tab line (`agents:profile` → `researchLine`): what every agent on the box searches, and the library's size. */
 export interface AgentResearchLine {

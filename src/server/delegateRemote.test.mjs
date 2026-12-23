@@ -1,0 +1,851 @@
+// A handed-off task on a machine (M1-F-split.md, "Seam 2"): `deps.remote` is a fake of the coordinator's side.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  _resetLostRuns,
+  countsTowardCap,
+  createDelegateEngine,
+  MAX_RUNNING_JOBS,
+  settleV2Job,
+  startJob as startJobEngine,
+} from "./delegate.mjs";
+import { statePath } from "../shared/paths.mjs";
+import { jobStoreFakes, listProjectsFake, sayAndFinish, sessionReadFakes, timelineFakes, windowFakes, worldMaps } from "./fixtures/delegateWorldFakes.mjs";
+
+const T0 = 1_700_000_000_000;
+const PARENT = "ses_parent";
+const REPO = "/repo";
+const BASE = "a".repeat(40);
+const HEAD = "b".repeat(40);
+const KEEP_HISTORY = "Add new commits; don't amend or rebase commits already made.";
+
+/** The coordinator's side: one run per key, however often it is asked for. */
+function fakeRemote() {
+  const r = {
+    calls: [],
+    runs: new Map(), // key -> session id
+    refuse: null,
+    fail: {},
+    fresh: false,
+    session: null, // a session id of its own, when set
+    async launch(job, opts) {
+      r.calls.push(["launch", job.place.key, opts]);
+      if (r.refuse) return { accepted: false, why: r.refuse };
+      if (!r.runs.has(job.place.key)) r.runs.set(job.place.key, r.session ?? job.childSessionID);
+      return { accepted: true, sessionId: r.runs.get(job.place.key) };
+    },
+    async nextRound(job, opts) {
+      r.calls.push(["nextRound", job.place.key, opts]);
+      if (r.refuse) return { accepted: false, why: r.refuse };
+      if (!r.runs.has(job.place.key)) r.runs.set(job.place.key, r.session ?? job.childSessionID);
+      return { accepted: true, sessionId: r.runs.get(job.place.key), fresh: r.fresh };
+    },
+    named: (name) => r.calls.filter((c) => c[0] === name),
+  };
+  for (const name of ["stop", "pause", "remove"]) {
+    r[name] = async (job) => {
+      r.calls.push([name, job.place.key]);
+      if (r.fail[name]) throw new Error(r.fail[name]);
+    };
+  }
+  return r;
+}
+
+function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
+  const jobs = seed.map((j) => ({ ...j }));
+  const calls = { create: [], send: [], window: [], kill: [], del: [], synth: [], abort: [], rmWorktree: [], addWorktree: [], stamp: [], git: [], pin: [] };
+  const { sessions, active, inboxes, timelines, messages, windows } = worldMaps({ parent: PARENT, repo: REPO });
+  const state = { now: T0, nextWindow: 5 };
+  const deps = {
+    remote,
+    getWindowOption: async () => "job",
+    sleep: async () => {},
+    ...jobStoreFakes({ jobs, state }),
+    listProjects: listProjectsFake({ windows, cwd: REPO }),
+    newWindow: async (i) => {
+      calls.window.push(i);
+      const idx = state.nextWindow++;
+      windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
+      return { sessionId: i.existingSessionId, windowIndex: idx };
+    },
+    ...windowFakes({ calls, windows }),
+    gitAddWorktree: async ({ name }) => {
+      calls.addWorktree.push(name);
+      return { path: `/wt/${name}`, branch: `job/${name}`, base: { ref: "origin/main", sha: BASE, source: "remote" } };
+    },
+    gitRemoveWorktree: async (i) => {
+      calls.rmWorktree.push(i);
+      return { removed: true };
+    },
+    resolveJobBase: async () => ({ ref: "origin/main", sha: BASE, source: "remote" }),
+    gitRun: async (args) => {
+      calls.git.push(args.join(" "));
+      if (args.includes("--show-toplevel")) return { stdout: `${REPO}\n` };
+      if (args.includes("rev-parse")) return { stdout: `${BASE}\n` };
+      if (args.includes("diff")) return { stdout: "a.txt\nb.txt\n" };
+      return { stdout: "" };
+    },
+    ...sessionReadFakes({ sessions, active, fail: {} }),
+    listChildSessions: async () => [],
+    ...timelineFakes({ timelines, inboxes }),
+    createChildSession: async (input) => {
+      calls.create.push(input);
+      sessions.set(input.id, { id: input.id, parentID: input.parentID, directory: REPO });
+      return { id: input.id };
+    },
+    moveSession: async (sid, directory) => {
+      sessions.get(sid).directory = directory;
+    },
+    sendChildPrompt: async (input) => {
+      calls.send.push(input);
+    },
+    deleteSession: async (sid) => {
+      calls.del.push(sid);
+    },
+    postSynthetic: async (sid, body) => {
+      calls.synth.push({ sid, body });
+    },
+    pinKnowledgeSession: async (a) => {
+      calls.pin.push(a);
+      return { disabled: true };
+    },
+    listMessages: async (sid) => messages.get(sid) ?? [],
+    clearProgress: async () => {},
+    openCommandWindows: () => [],
+    abortSession: async (sid) => {
+      calls.abort.push(sid);
+    },
+    sessionExists: async () => true,
+    oc: {},
+  };
+  const w = {
+    deps,
+    remote,
+    calls,
+    sessions,
+    active,
+    timelines,
+    state,
+    jobs,
+    job: (id) => jobs.find((j) => j.id === id),
+    newEngine: () => createDelegateEngine(deps),
+    ...sayAndFinish({ messages, sessions, active, state }),
+  };
+  w.engine = w.newEngine();
+  return w;
+}
+
+const input = (extra = {}) => ({ prompt: "Fix the bug in the parser", name: "fix the bug", parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", actor: "agent", ...extra });
+async function start(w, extra) {
+  const res = await startJobEngine(input(extra), w.deps);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  return w.job(res.job.id);
+}
+const result = (over = {}) => ({
+  outcome: "done",
+  endCode: "completed",
+  endReason: null,
+  resultText: "I fixed it.",
+  git: { branch: "job/fix-the-bug", baseSha: BASE, headSha: HEAD, delivered: true, commits: 1, uncommitted: { count: 0, paths: [] } },
+  ...over,
+});
+const settled = async (check) => {
+  for (let i = 0; i < 100 && !check?.(); i++) await new Promise((r) => (check ? setTimeout(r, 10) : setImmediate(r)));
+  if (!check) await new Promise((r) => setTimeout(r, 20));
+};
+/** Report a result the way the coordinator does, then let the tail (the post to the parent) run. */
+async function report(w, job, over = {}) {
+  await w.engine.remoteResult(job.rootJobId, job.attempt, result(over));
+  await settled();
+  return w.job(job.id);
+}
+const texts = (w) => w.calls.synth.map((s) => s.body.text);
+
+test("launch: an accepted task has its place and session in the record, and no worktree on the box", async () => {
+  const w = world();
+  const job = await start(w);
+  assert.deepEqual(job.place, { on: "machine", key: `${job.id}:1`, tried: 1 });
+  assert.equal(job.launchState, "running");
+  assert.equal(job.status, "running");
+  assert.equal(job.worktree, null);
+  assert.equal(job.baseSha, BASE);
+  assert.equal(job.windowIndex, 5);
+  assert.equal(countsTowardCap(job), false);
+  assert.equal(w.calls.create.length + w.calls.addWorktree.length + w.calls.send.length, 0, "nothing ran on the box");
+  assert.deepEqual(w.calls.pin, [{ sessionID: job.childSessionID, directory: REPO, force: true }]);
+  const [[, , opts]] = w.remote.named("launch");
+  assert.equal(opts.baseCommit, BASE);
+  assert.equal(opts.model, job.launch.model);
+  assert.equal(opts.prompt, job.launch.text);
+  assert.ok(opts.prompt.includes("Commit your work to that branch"));
+  assert.ok(!opts.prompt.includes("/wt/"), "no box folder in a machine's prompt");
+  assert.ok(opts.prompt.includes(KEEP_HISTORY));
+  assert.ok(opts.prompt.includes("If a commit holds a secret or private file, don't publish the branch; say so in your result."));
+  assert.deepEqual(opts.permission.at(-1), { permission: "subagent", pattern: "*", action: "deny" });
+});
+
+test("refusal: today's launch on the same record; its fields are a local job's", async () => {
+  const remote = fakeRemote();
+  remote.refuse = "no snapshot of the project is ready";
+  const w = world({ remote });
+  const job = await start(w);
+  const local = world({ remote: undefined });
+  local.deps.remote = undefined;
+  const plain = await start(local);
+  assert.equal(job.place, undefined);
+  assert.equal(job.worktree, "/wt/fix-the-bug");
+  assert.equal(job.launchState, "running");
+  assert.equal(w.calls.send.length, 1);
+  assert.ok(w.calls.send[0].text.includes("isolated git worktree at /wt/fix-the-bug, on branch job/fix-the-bug"));
+  assert.ok(!w.calls.send[0].text.includes(KEEP_HISTORY), "a task on the box is told nothing about rewriting");
+  const fields = (j) => Object.keys(JSON.parse(JSON.stringify(j))).sort();
+  assert.deepEqual(fields(job), fields(plain));
+});
+
+test("an accepted task's record differs from a local one only by worktree, branch-until-the-result and place", async () => {
+  const w = world();
+  const machine = await start(w);
+  const local = world();
+  local.deps.remote = undefined;
+  const plain = await start(local);
+  const differing = Object.keys({ ...machine, ...plain }).filter((k) => ["worktree", "branch", "place"].includes(k) === false && !(k in machine && k in plain));
+  assert.deepEqual(differing, []);
+});
+
+test("a task without a worktree of its own is never offered to a machine", async () => {
+  const w = world();
+  await start(w, { isolation: "none" });
+  assert.equal(w.remote.calls.length, 0);
+});
+
+test("after an accepted launch there is no fallback, even when the window can't be made", async () => {
+  const w = world();
+  w.deps.newWindow = async () => {
+    throw new Error("tmux is gone");
+  };
+  const job = await start(w);
+  assert.equal(job.place.on, "machine");
+  assert.equal(w.calls.addWorktree.length, 0);
+  assert.ok(job.jobProgress.milestones.some((m) => m.text.includes("tmux is gone")));
+});
+
+test("result: branch, end commit, changed files and text come from it, and the lead is told once", async () => {
+  const w = world();
+  const job = await start(w);
+  w.say(job.childSessionID, "I fixed it.");
+  const done = await report(w, job);
+  assert.equal(done.status, "done");
+  assert.equal(done.branch, "job/fix-the-bug");
+  assert.equal(done.endHead, HEAD);
+  assert.equal(done.filesChanged, 2);
+  assert.equal(done.result, "I fixed it.");
+  assert.equal(done.commandsAtEnd, undefined);
+  assert.equal(done.stopOwed, undefined);
+  assert.equal(done.completionDelivery, "delivered");
+  assert.equal(texts(w).length, 1);
+  assert.ok(texts(w)[0].includes("Branch: job/fix-the-bug (2 files changed)"));
+  assert.ok(!texts(w)[0].includes("Worktree:"));
+
+  const before = structuredClone(w.jobs);
+  await report(w, job);
+  await report(w, job, { outcome: "failed", endCode: "machine-lost" });
+  assert.deepEqual(w.jobs, before, "the same result again, or a later one, changes nothing");
+  assert.equal(texts(w).length, 1);
+});
+
+test("uncommitted files: one line for the lead with the files and until when the machine is kept", async () => {
+  const w = world();
+  const job = await start(w);
+  const git = { ...result().git, uncommitted: { count: 2, paths: ["notes.txt", "x.js"] } };
+  await report(w, job, { git, note: "Not everything is saved: 2 files. Its machine is kept paused until 2027-01-01, then deleted." });
+  assert.ok(texts(w)[0].includes("\nNot everything is saved: 2 files. Its machine is kept paused until 2027-01-01, then deleted.\n"));
+
+  const w2 = world();
+  const other = await start(w2);
+  await report(w2, other, { git, keptUntil: Date.parse("2027-01-02T10:00:00Z") });
+  assert.ok(texts(w2)[0].includes("2 files are in no commit (notes.txt, x.js); the task's machine is kept until 2027-01-02."));
+});
+
+test("a reviewer that only read, with no commits, ends right", async () => {
+  const w = world();
+  w.deps.gitRun = async (args) => ({ stdout: args.includes("--show-toplevel") ? `${REPO}\n` : "" });
+  w.engine = w.newEngine();
+  const job = await start(w, { name: "review the change" });
+  const done = await report(w, job, { resultText: "Looks fine.", git: { branch: "job/review", baseSha: BASE, headSha: BASE, delivered: true, commits: 0, uncommitted: { count: 0, paths: [] } } });
+  assert.equal(done.status, "done");
+  assert.equal(done.filesChanged, 0);
+  assert.equal(done.result, "Looks fine.");
+});
+
+test("never settled, stalled, timed out or judged lost by the box", async () => {
+  _resetLostRuns();
+  const w = world();
+  const job = await start(w);
+  w.sessions.set(job.childSessionID, { id: job.childSessionID, outcome: "succeeded", time: { idle: T0 + 1, updated: T0 } });
+  assert.equal((await settleV2Job(job, w.deps)).settled, false);
+  w.sessions.delete(job.childSessionID); // unread or unlisted means unknown, never gone
+  for (const hours of [1, 13, 48]) {
+    w.state.now = T0 + hours * 3_600_000;
+    await w.engine.sweep();
+    await w.engine.reconcileV2();
+    await w.engine.observeRaw({ type: "session.execution.interrupted", data: { sessionID: job.childSessionID } });
+  }
+  assert.equal(w.job(job.id).status, "running");
+  assert.equal(w.calls.abort.length, 0);
+  assert.equal(texts(w).length, 0);
+});
+
+test("machine tasks don't count in the ten", async () => {
+  const w = world();
+  for (let i = 0; i < MAX_RUNNING_JOBS + 2; i++) await start(w, { prompt: `task ${i}`, name: `task ${i}` });
+  assert.equal(await w.engine.runningJobCount(), 0);
+});
+
+test("stop: asked through the machine, never an interrupt; the result ends it", async () => {
+  const w = world();
+  const listed = [];
+  w.deps.listRunningShells = async (dir) => (listed.push(dir), []);
+  w.deps.removeShell = async () => {};
+  w.engine = w.newEngine();
+  const job = await start(w);
+  assert.equal((await w.engine.stopJob(job.id)).ok, true);
+  assert.deepEqual(w.remote.named("stop"), [["stop", `${job.id}:1`]]);
+  assert.equal(w.job(job.id).status, "running");
+  assert.equal(w.job(job.id).stopRequested, true);
+  assert.equal(w.calls.abort.length, 0);
+  const done = await report(w, job, { outcome: "failed", endCode: "agent-failed", resultText: "", endReason: "the turn was interrupted" });
+  assert.equal(done.status, "stopped");
+  assert.equal(done.error, "stopped by user");
+  assert.equal(done.stopOwed, undefined);
+  assert.deepEqual(listed, [], "no per-command cleanup");
+  assert.equal(done.endHead, HEAD);
+  assert.equal(texts(w).length, 1);
+});
+
+test("stop that doesn't reach the machine fails and says why", async () => {
+  const w = world();
+  const job = await start(w);
+  w.remote.fail.stop = "the coordinator is down";
+  const res = await w.engine.stopOwnedJob(job.id, { sessionID: PARENT });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /the coordinator is down/);
+  assert.equal(w.job(job.id).status, "running");
+  assert.equal(w.job(job.id).stopRequested, false);
+});
+
+test("pause and resume: parked by its result, resumed on the same session through the machine", async () => {
+  const w = world();
+  const job = await start(w);
+  assert.equal((await w.engine.pauseJob(job.id)).ok, true);
+  assert.deepEqual(w.remote.named("pause"), [["pause", `${job.id}:1`]]);
+  const parked = await report(w, job, { outcome: "paused", endCode: "paused" });
+  assert.equal(parked.status, "paused");
+  assert.equal(parked.branch, "job/fix-the-bug");
+  assert.equal(texts(w).length, 0);
+
+  const res = await w.engine.resumeJob(job.id);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const resumed = w.job(job.id);
+  assert.equal(resumed.status, "running");
+  assert.equal(resumed.attempt, 2);
+  assert.equal(resumed.childSessionID, job.childSessionID);
+  assert.deepEqual(resumed.place, { on: "machine", key: `${job.id}:2`, tried: 2 });
+  assert.equal(resumed.launchState, "running");
+  assert.equal(w.remote.named("nextRound").length, 1);
+  assert.equal(w.calls.create.length + w.calls.send.length, 0);
+  assert.equal((await report(w, resumed)).status, "done");
+});
+
+test("a resume the machine refuses leaves the task paused, with its old place", async () => {
+  const w = world();
+  const job = await start(w);
+  await w.engine.pauseJob(job.id);
+  await report(w, job, { outcome: "paused", endCode: "paused" });
+  w.remote.refuse = "the daily limit";
+  const res = await w.engine.resumeJob(job.id);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /the daily limit/);
+  assert.equal(w.job(job.id).status, "paused");
+  assert.equal(w.job(job.id).attempt, 1);
+  assert.equal(w.job(job.id).place.key, `${job.id}:1`);
+  w.remote.refuse = null;
+  assert.equal((await w.engine.resumeJob(job.id)).ok, true);
+  assert.equal(w.job(job.id).place.key, `${job.id}:3`);
+});
+
+test("stop of a paused task, and delete (remove), reach the machine", async () => {
+  const w = world();
+  const job = await start(w);
+  await w.engine.pauseJob(job.id);
+  await report(w, job, { outcome: "paused", endCode: "paused" });
+  assert.equal((await w.engine.stopJob(job.id)).ok, true);
+  assert.equal(w.job(job.id).status, "stopped");
+  assert.equal(w.remote.named("stop").length, 1);
+  await settled();
+  assert.equal((await w.engine.deleteJob(job.id)).ok, true);
+  assert.equal(w.remote.named("remove").length, 1);
+  assert.equal(w.job(job.id), undefined);
+});
+
+test("message: steered into a running machine task without asking the box's session list", async () => {
+  const w = world();
+  const job = await start(w);
+  const res = await w.engine.deliverToTask(job.rootJobId, "use the other parser", { messageID: "msg_x" });
+  assert.deepEqual(res, { delivery: "steer" });
+  assert.deepEqual(w.calls.send, [{ sessionId: job.childSessionID, text: "use the other parser", delivery: "steer", messageID: "msg_x" }]);
+});
+
+test("follow-up: a round on the same session through the machine; a fresh one is told so", async () => {
+  const w = world();
+  const job = await start(w);
+  await report(w, job);
+  w.remote.fresh = true;
+  const res = await w.engine.continueJob(job.id, { prompt: "also the lexer", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const round = w.job(res.job.id);
+  assert.deepEqual(round.place, { on: "machine", key: `${job.id}:2`, tried: 2 });
+  assert.equal(round.childSessionID, job.childSessionID);
+  assert.equal(round.attempt, 2);
+  assert.equal(round.launchState, "running");
+  assert.equal(w.remote.named("nextRound")[0][2].text, "also the lexer");
+  assert.equal(w.calls.create.length + w.calls.addWorktree.length, 0);
+  assert.equal(w.calls.send.length, 1);
+  assert.match(w.calls.send[0].text, /earlier conversation isn't loaded/);
+  assert.equal(w.job(job.id).supersededBy, round.id);
+});
+
+test("a round the machine refuses is undone and never moves to the box", async () => {
+  const w = world();
+  const job = await start(w);
+  await report(w, job);
+  w.remote.refuse = "the machine limit";
+  const res = await w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /the machine limit/);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(w.job(job.id).supersededBy, undefined);
+  assert.equal(w.calls.send.length + w.calls.addWorktree.length, 0);
+});
+
+test("a key is used once: after a refused follow-up the next one asks for a new number", async () => {
+  const w = world();
+  const job = await start(w);
+  await report(w, job);
+  w.remote.refuse = "the machine limit";
+  assert.equal((await w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT })).ok, false);
+  assert.equal(w.job(job.id).place.key, `${job.id}:1`);
+  assert.equal(w.job(job.id).place.tried, 2);
+  w.remote.refuse = null;
+  const res = await w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const round = w.job(res.job.id);
+  assert.deepEqual(round.place, { on: "machine", key: `${job.id}:3`, tried: 3 });
+  assert.deepEqual(w.remote.named("nextRound").map((c) => c[1]), [`${job.id}:2`, `${job.id}:3`]);
+  assert.equal((await report(w, round)).status, "done");
+});
+
+test("usage: a row is stored once, also after a restart; a key with no job is dropped", async () => {
+  const w = world();
+  const job = await start(w);
+  const row = { id: 7, tokens: { input: 1, output: 2, reasoning: 3, cacheRead: 4, cacheWrite: 5 }, usd: 0.25 };
+  await w.engine.remoteUsage(job.place.key, row);
+  await w.engine.remoteUsage(job.place.key, row);
+  w.engine = w.newEngine();
+  await w.engine.remoteUsage(job.place.key, row);
+  await w.engine.remoteUsage("nobody:1", row);
+  assert.deepEqual(w.job(job.id).jobProgress.usage, { tokens: 15, costUsd: 0.25, costPartial: false });
+  await report(w, job);
+  await w.engine.remoteUsage(job.place.key, { ...row, id: 8 });
+  assert.deepEqual(w.job(job.id).jobProgress.usage, { tokens: 30, costUsd: 0.5, costPartial: false });
+});
+
+test("a waiting message makes one round, however many calls", async () => {
+  const w = world();
+  const job = await start(w);
+  await w.engine.remoteWaiting(job.id);
+  assert.equal(w.jobs.length, 1, "still running: nothing to do");
+  await report(w, job);
+  await Promise.all([w.engine.remoteWaiting(job.id), w.engine.remoteWaiting(job.id)]);
+  await w.engine.remoteWaiting(job.id);
+  assert.equal(w.jobs.length, 2);
+  assert.equal(w.remote.named("nextRound").length, 1);
+});
+
+test("engine-lost and machine-lost resume the task once", async () => {
+  for (const endCode of ["engine-lost", "machine-lost"]) {
+    const w = world();
+    const resumed = [];
+    w.deps.autoResume = async (job) => {
+      resumed.push(job.id);
+      const res = await w.engine.continueJob(job.id, { prompt: "go on", sessionID: PARENT, boxResume: true });
+      assert.equal(res.ok, true, JSON.stringify(res));
+    };
+    w.engine = w.newEngine();
+    const job = await start(w);
+    await report(w, job, { outcome: "failed", endCode, resultText: "" });
+    await settled(() => w.jobs.length === 2 && w.jobs[1].launchState === "running");
+    assert.deepEqual(resumed, [job.id], endCode);
+    assert.equal(texts(w).length, 0, "the cut round's result waits for the resume");
+    const round = w.jobs[1];
+    assert.equal(round.place.key, `${job.id}:2`);
+    await report(w, round, { outcome: "failed", endCode, resultText: "" });
+    assert.equal(w.job(round.id).status, "failed");
+    assert.equal(resumed.length, 1, "never a second time");
+    assert.equal(texts(w).length, 1);
+  }
+});
+
+test("prepare-failed on a first attempt runs once on the box, on the same record", async () => {
+  const w = world();
+  const job = await start(w);
+  await report(w, job, { outcome: "failed", endCode: "prepare-failed", endReason: "npm ci failed" });
+  const local = w.job(job.id);
+  assert.equal(w.jobs.length, 1);
+  assert.equal(local.status, "running");
+  assert.equal(local.place, undefined);
+  assert.equal(local.worktree, "/wt/fix-the-bug");
+  assert.equal(local.childSessionID, job.childSessionID);
+  assert.equal(local.launchState, "running");
+  assert.equal(w.remote.named("remove").length, 1);
+  assert.equal(w.calls.send.length, 1);
+  assert.equal(countsTowardCap(local), true);
+  assert.equal(texts(w).length, 0);
+});
+
+/** A machine that can't be prepared, and a server that dies (or fails) right after the machine is given up. */
+async function cutOffGiveUp() {
+  const w = world();
+  const job = await start(w);
+  const remove = w.remote.remove;
+  w.remote.remove = async (j) => {
+    await remove(j);
+    w.remote.runs.delete(j.place.key);
+    w.remote.remove = async (again) => {
+      await remove(again);
+      w.remote.runs.delete(again.place.key);
+    };
+    throw new Error("the server died");
+  };
+  await assert.rejects(report(w, job, { outcome: "failed", endCode: "prepare-failed" }), /the server died/);
+  w.engine = w.newEngine(); // the restart; the given-up run sends no result again
+  return { w, job };
+}
+
+test("a server that dies while giving up an unprepared machine goes on with the move after its restart", async () => {
+  const { w, job } = await cutOffGiveUp();
+  await w.engine.reconcileV2();
+  await w.engine.reconcileV2();
+  const local = w.job(job.id);
+  assert.equal(local.launchState, "running");
+  assert.equal(local.place, undefined);
+  assert.equal(local.worktree, "/wt/fix-the-bug");
+  assert.equal(w.calls.send.length, 1, "it runs on the box exactly once");
+  assert.equal(w.remote.runs.size, 0, "no machine is left");
+  w.timelines.set(local.childSessionID, [{ type: "user", id: "msg_1" }]); // (its opening prompt arrived)
+  w.say(local.childSessionID, "Fixed on the box.");
+  w.finish(local.childSessionID, "succeeded");
+  await w.engine.reconcileV2();
+  await w.engine.reconcileV2();
+  await settled();
+  assert.equal(w.job(job.id).status, "done");
+  assert.equal(texts(w).length, 1, "exactly one result");
+});
+
+test("Stop while the move to the box is cut off ends the task; it never starts on the box", async () => {
+  const { w, job } = await cutOffGiveUp();
+  assert.equal((await w.engine.stopJob(job.id)).ok, true);
+  await w.engine.reconcileV2();
+  await w.engine.reconcileV2();
+  await settled();
+  assert.equal(w.job(job.id).status, "stopped");
+  assert.equal(w.calls.send.length, 0);
+  assert.equal(w.remote.runs.size, 0);
+  assert.equal(texts(w).length, 1);
+});
+
+test("the other reasons end as today's end reasons", async () => {
+  const cases = [
+    [{ outcome: "timed_out", endCode: "time-limit" }, "failed", "time-limit", /reached its time limit/],
+    [{ outcome: "failed", endCode: "stalled", endReason: "stalled — nothing happened" }, "failed", "stalled", /nothing happened/],
+    [{ outcome: "failed", endCode: "usd-limit", endReason: "over $5" }, "failed", null, /over \$5/],
+    [{ outcome: "failed", endCode: "launch-failed", endReason: "no model" }, "failed", null, /could not start: no model/],
+    [{ outcome: "stopped", endCode: "stopped" }, "stopped", null, /stopped by user/],
+  ];
+  for (const [over, status, endReason, error] of cases) {
+    const w = world();
+    const job = await start(w);
+    const done = await report(w, job, { resultText: "", ...over });
+    assert.equal(done.status, status, over.endCode);
+    assert.equal(done.endReason ?? null, endReason, over.endCode);
+    assert.match(done.error, error);
+    assert.equal(texts(w).length, 1);
+  }
+});
+
+test("an interrupted turn: plain is failed 'interrupted'; a stored decision wins", async () => {
+  const interrupted = { outcome: "failed", endCode: "agent-failed", endReason: "the turn was interrupted", resultText: "" };
+  const w = world();
+  const plain = await report(w, await start(w), interrupted);
+  assert.equal(plain.status, "failed");
+  assert.equal(plain.error, "interrupted");
+
+  const w2 = world();
+  // a fourth open question: the store captures no more, so the box's old path stores the decision and interrupts the turn
+  w2.deps.taskQuestions = { capture: async () => ({ captured: false }), pendingSteer: async () => [], hasContinuePending: async () => false, waitingFor: () => [] };
+  w2.engine = w2.newEngine();
+  const job = await start(w2);
+  await w2.engine.reconcileV2(); // (the live picture knows the job's session, as after any start)
+  await w2.engine.sweep();
+  const taken = await w2.engine.takeQuestion({ id: "frm_4", sessionID: job.childSessionID, title: "Which one?", fields: [{ key: "q", type: "string", title: "Which one?" }] });
+  assert.equal(taken, true);
+  assert.ok(w2.job(job.id).decision, "the question is stored");
+  const asked = await report(w2, job, interrupted);
+  assert.equal(asked.status, "done");
+  assert.equal(asked.endedBlocked, true);
+});
+
+test("progress from the machine lands on the record", async () => {
+  const w = world();
+  const job = await start(w);
+  await w.engine.remoteProgress(job.id, { label: "running the tests", milestones: [{ text: "parser fixed" }], todos: [] });
+  const jp = w.job(job.id).jobProgress;
+  assert.equal(jp.label, "running the tests");
+  assert.deepEqual(jp.milestones.map((m) => m.text), ["parser fixed"]);
+});
+
+test("a tracked task's end reads a checkout of its own commit, never the person's folder", async () => {
+  const seen = [];
+  const w = world();
+  w.deps.requestDelivery = { afterJobEnded: async (j) => seen.push([j.executionDirectory, j.childSessionID]) };
+  w.engine = w.newEngine();
+  const job = await start(w);
+  const directory = statePath("request-checkouts", job.id);
+  Object.assign(w.job(job.id), { requestTracking: { operationId: "op" }, executionDirectory: directory });
+  await report(w, job);
+  assert.deepEqual(seen[0], [directory, job.childSessionID]);
+  assert.ok(w.calls.git.includes(`-C ${REPO} worktree add -q --force --detach ${directory} ${HEAD}`));
+});
+
+test("a tracked task: a round's receipt starts where the last one ended, and a machine's own session id is remembered", async () => {
+  const seen = [];
+  const w = world();
+  w.deps.requestDelivery = {
+    afterJobEnded: async (j) => seen.push(["ended", j.executionDirectory, j.childSessionID]),
+    reserveRound: () => ({ requestTracking: { operationId: "op2", request: {} }, inputHash: "h" }),
+    jobPrepared: async (j) => seen.push(["prepared", j.executionDirectory, j.childSessionID]),
+    releaseRound: () => {},
+    queuedStarted: () => {},
+  };
+  w.engine = w.newEngine();
+  const job = await start(w);
+  const directory = statePath("request-checkouts", job.id);
+  Object.assign(w.job(job.id), { requestTracking: { operationId: "op", request: {} }, executionDirectory: directory });
+  await report(w, job);
+  w.remote.session = "ses_on_the_machine";
+  const res = await w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual(seen.at(-1), ["prepared", directory, job.childSessionID]);
+  assert.ok(w.calls.git.includes(`-C ${REPO} worktree add -q --force --detach ${directory} ${HEAD}`));
+  const round = w.job(res.job.id);
+  assert.equal(round.childSessionID, "ses_on_the_machine");
+  await report(w, round);
+  assert.deepEqual(seen.at(-1), ["ended", directory, job.childSessionID], "recorded against the session the request reserved");
+});
+
+test("a tracked task whose machine can't be prepared gets its receipt again, on the worktree", async () => {
+  const seen = [];
+  const w = world();
+  w.deps.requestDelivery = { jobPrepared: async (j) => seen.push(j.executionDirectory), afterJobEnded: async () => {} };
+  w.engine = w.newEngine();
+  const job = await start(w);
+  Object.assign(w.job(job.id), { requestTracking: { operationId: "op" }, executionDirectory: statePath("request-checkouts", job.id) });
+  await report(w, job, { outcome: "failed", endCode: "prepare-failed" });
+  assert.deepEqual(seen, ["/wt/fix-the-bug"]);
+});
+
+test("a project whose notes can't be pinned is not sent to a machine", async () => {
+  const w = world();
+  w.deps.pinKnowledgeSession = async () => {
+    throw new Error("no notes");
+  };
+  w.engine = w.newEngine();
+  const res = await startJobEngine(input({ knowledgeProject: "proj" }), w.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /notes/);
+  assert.equal(w.remote.named("launch").length, 0);
+});
+
+// ---- a server killed at each moment ----------------------------------------
+
+/** The server dies at the first write `when` matches: that write is lost, and so is every later one. */
+function killAt(w, when) {
+  const save = w.deps.save;
+  let dead = false;
+  w.deps.save = async (next) => {
+    if (dead || when(next)) {
+      dead = true;
+      throw new Error("killed");
+    }
+    await save(next);
+  };
+  w.engine = w.newEngine(); // (an engine keeps the store it was built with)
+  return () => {
+    w.deps.save = save;
+    w.engine = w.newEngine();
+  };
+}
+
+test("killed after the record was written, or between the machine's answer and the write: one run", async () => {
+  for (const answered of [false, true]) {
+    const w = world();
+    const launch = w.remote.launch;
+    // (killed before the machine answered: the call never comes back to this process)
+    if (!answered) w.remote.launch = async () => Promise.reject(new Error("killed"));
+    const restart = killAt(w, (next) => next.some((j) => j.place));
+    await assert.rejects(startJobEngine(input(), w.deps), /killed/);
+    assert.equal(w.jobs[0].launchState, "placing");
+    assert.equal(w.jobs[0].place, undefined);
+    w.remote.launch = launch;
+    restart();
+    await w.engine.reconcileV2();
+    await w.engine.reconcileV2();
+    assert.equal(w.jobs[0].launchState, "running");
+    assert.equal(w.jobs[0].place.on, "machine");
+    assert.equal(w.remote.runs.size, 1, "the same key: one run");
+    assert.equal(w.calls.addWorktree.length, 0);
+  }
+});
+
+test("a result that beats the record's write is asked for again; the cancelled one of a refused ask is ignored", async () => {
+  const w = world();
+  const restart = killAt(w, (next) => next.some((j) => j.place));
+  await assert.rejects(startJobEngine(input(), w.deps), /killed/);
+  restart();
+  const [job] = w.jobs;
+  await assert.rejects(w.engine.remoteResult(job.id, 1, result()), /not recorded yet/);
+  await w.engine.remoteResult(job.id, 1, result({ outcome: "stopped", endCode: "cancelled-before-start" }));
+  assert.equal(w.jobs[0].status, "running");
+});
+
+test("killed while running, or after the result was stored but not handed on: nothing starts again, one result", async () => {
+  const w = world();
+  const job = await start(w);
+  w.engine = w.newEngine();
+  await w.engine.reconcileV2();
+  assert.equal(w.remote.calls.length, 1);
+  assert.equal(w.job(job.id).status, "running");
+
+  const post = w.deps.postSynthetic;
+  w.deps.postSynthetic = async () => {
+    throw new Error("killed");
+  };
+  w.engine = w.newEngine();
+  await report(w, job);
+  assert.equal(w.job(job.id).completionDelivery, "pending");
+  w.deps.postSynthetic = post;
+  w.engine = w.newEngine();
+  await w.engine.remoteResult(job.id, 1, result());
+  await w.engine.reconcileV2();
+  await w.engine.reconcileV2();
+  assert.equal(texts(w).length, 1);
+  assert.equal(w.remote.calls.length, 1);
+});
+
+test("killed before a round was sent: it is sent again under the same key", async () => {
+  const w = world();
+  const job = await start(w);
+  await report(w, job);
+  const restart = killAt(w, (next) => next.some((j) => j.attempt === 2 && j.launchState === "running"));
+  await assert.rejects(w.engine.continueJob(job.id, { prompt: "more", sessionID: PARENT }), /killed/);
+  restart();
+  await w.engine.reconcileV2();
+  assert.equal(w.jobs[1].launchState, "running");
+  assert.equal(w.remote.runs.size, 2, "one per attempt");
+});
+
+test("stopped while asking for a machine: whatever the ask made is stopped, also after a restart", async () => {
+  const w = world();
+  const launch = w.remote.launch;
+  let release;
+  w.remote.launch = async (...a) => {
+    await new Promise((r) => (release = r));
+    return launch(...a);
+  };
+  const first = startJobEngine(input(), w.deps);
+  await settled(() => release);
+  await w.engine.stopJob(w.jobs[0].id);
+  release();
+  assert.equal((await first).ok, false);
+  assert.equal(w.remote.named("stop").length, 1);
+  assert.equal(w.jobs[0].status, "stopped");
+  assert.equal(w.calls.abort.length, 0);
+
+  w.engine = w.newEngine();
+  await w.engine.reconcileV2();
+  assert.equal(w.jobs[0].launchState, "never_started");
+});
+
+test("workers turned off after a restart: a task that was still being placed goes on the box", async () => {
+  const w = world();
+  const restart = killAt(w, (next) => next.some((j) => j.place));
+  await assert.rejects(startJobEngine(input(), w.deps), /killed/);
+  w.deps.remote = undefined;
+  restart();
+  await w.engine.reconcileV2();
+  assert.equal(w.jobs[0].launchState, "running");
+  assert.equal(w.jobs[0].place, undefined);
+  assert.equal(w.calls.send.length, 1);
+});
+
+test("a task that can't start on the box after all, with no call waiting, ends with its one result", async () => {
+  for (const break_ of ["worktree", "session"]) {
+    const w = world();
+    const job = await start(w);
+    const refuse = async () => {
+      throw Object.assign(new Error(`${break_} refused`), { status: 400 });
+    };
+    if (break_ === "worktree") w.deps.gitAddWorktree = refuse;
+    else w.deps.createChildSession = refuse;
+    w.engine = w.newEngine();
+    await report(w, job, { outcome: "failed", endCode: "prepare-failed" });
+    assert.equal(w.job(job.id)?.status, "failed", break_);
+    assert.match(w.job(job.id).error, new RegExp(`${break_} refused`));
+    assert.equal(texts(w).length, 1);
+  }
+});
+
+test("with workers off, a machine task's record can still be deleted", async () => {
+  const w = world();
+  const job = await start(w);
+  await report(w, job);
+  w.deps.remote = undefined;
+  w.engine = w.newEngine();
+  assert.equal((await w.engine.deleteJob(job.id)).ok, true);
+  assert.equal(w.job(job.id), undefined);
+});
+
+test("publishing: a task on a machine names its own branch, while it is placed, after its result and in a follow-up", async () => {
+  const w = world();
+  const job = await start(w);
+  const own = `fix-the-bug-${job.id}`; // the branch its machine was given (runs/remoteJobs.mjs)
+  assert.equal(await w.engine.jobMachineBranch(job.childSessionID), own);
+  // the machine already runs while the record still says it is being placed
+  const { place, ...placing } = w.job(job.id);
+  w.jobs[w.jobs.findIndex((j) => j.id === job.id)] = { ...placing, launchState: "placing" };
+  assert.equal(await w.engine.jobMachineBranch(job.childSessionID), own);
+  w.jobs[w.jobs.findIndex((j) => j.id === job.id)] = { ...placing, place, launchState: "running" };
+
+  await report(w, job); // the branch its commits arrived on is now in the record
+  assert.equal(await w.engine.jobMachineBranch(job.childSessionID), "job/fix-the-bug");
+  const res = await w.engine.continueJob(job.id, { prompt: "One more fix", sessionID: PARENT });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(await w.engine.jobMachineBranch(job.childSessionID), "job/fix-the-bug");
+});
+
+test("publishing: a task on the box, or a session that is no task, names no branch", async () => {
+  const w = world({ remote: undefined });
+  w.deps.remote = undefined;
+  const job = await start(w);
+  assert.equal(await w.engine.jobMachineBranch(job.childSessionID), null);
+  assert.equal(await w.engine.jobMachineBranch(PARENT), null);
+});

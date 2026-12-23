@@ -61,6 +61,7 @@ export function ArtifactsScreen({ project, onOpenMenu, menuOpen = false }: {
   const nameOf = useMemo(() => {
     for (const p of names.data?.projects ?? []) known.current.set(p.slug, p.name);
     for (const r of shown?.rows ?? []) known.current.set(r.project, r.projectName);
+    for (const [slug, name] of Object.entries(shown?.projectNames ?? {})) known.current.set(slug, name);
     return (slug: string) => known.current.get(slug) ?? slug;
   }, [names.data, shown]);
 

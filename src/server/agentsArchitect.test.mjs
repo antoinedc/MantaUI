@@ -1251,10 +1251,10 @@ test("agent_propose refuses `sources` with the Settings sentence, for a create a
     const src = { id: "bookface", name: "YC Bookface", description: "Private forum.", command: ["yc", "search", "{query}"] };
     const r = await propose(f, { draft: { instructions: "x", sources: [src] } });
     assert.equal(r.ok, false);
-    assert.equal(r.error, "Research sources are set in Settings → Research sources");
+    assert.equal(r.error, "Research sources aren't part of an agent: they are changed with the research_source tool (Manta, in a chat it leads) or in Settings → Research sources");
     const archHash = (await f.engine.readAgentSnapshot("architect")).hash;
     const r2 = await propose(f, { agent: "architect", baseHash: archHash, draft: { sources: [src] } });
-    assert.equal(r2.error, "Research sources are set in Settings → Research sources");
+    assert.equal(r2.error, "Research sources aren't part of an agent: they are changed with the research_source tool (Manta, in a chat it leads) or in Settings → Research sources");
   } finally {
     await f.cleanup();
   }
@@ -2161,7 +2161,7 @@ const storeIds = async (f) => (await store(f).catch(() => ({ changes: [] }))).ch
 test("agent_change with draft.sources is refused for the Architect, a specialist, the lead and a create — no record is made (FR-005)", async () => {
   const f = await sourcesFixture();
   try {
-    const refusal = "Research sources are set in Settings → Research sources";
+    const refusal = "Research sources aren't part of an agent: they are changed with the research_source tool (Manta, in a chat it leads) or in Settings → Research sources";
     assert.equal((await f.change({ sources: [BOOKFACE] })).error, refusal);
     assert.equal((await f.change({ sources: null })).error, refusal);
     assert.equal((await f.change({ name: "N", description: "d", isolation: "none", instructions: "x", sources: [BOOKFACE] }, { action: "create", agent: null })).error, refusal);

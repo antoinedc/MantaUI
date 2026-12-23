@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Turns a fresh Freestyle machine into a project's task-machine image. Run as root by src/coordinator/machines/snapshot.mjs,
+# with the files beside it in $IN: release.tgz, project.bundle, setup.sh (the recipe's install command), manta-worker.service.
+# Env: NODE_VERSION, BASE_REF (the bundle's ref), BRANCH.
+# Nothing secret is ever put here, and neither the worker nor the engine is started.
+set -euo pipefail
+: "${NODE_VERSION:?}" "${BASE_REF:?}" "${BRANCH:?}"
+IN=${IN:-/root/manta-in}
+U=manta-worker
+H=/home/$U
+
+# pinned Node, checked against the published sum
+f=node-v$NODE_VERSION-linux-x64.tar.xz
+cd /tmp
+curl -fsSLO "https://nodejs.org/dist/v$NODE_VERSION/$f"
+curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" | grep " $f\$" | sha256sum -c -
+mkdir -p /opt/node
+tar -xJf "$f" -C /opt/node --strip-components=1
+rm "$f"
+ln -sf /opt/node/bin/* /usr/local/bin/
+# pnpm and yarn projects (Node 25 and later don't ship corepack)
+[ -x /opt/node/bin/corepack ] || npm install -g --no-audit --no-fund corepack
+PATH=/opt/node/bin:$PATH corepack enable --install-directory /usr/local/bin
+
+# this box's release, and the pinned OpenCode it names
+mkdir -p /opt/manta
+tar -xzf "$IN/release.tgz" -C /opt/manta
+(cd /opt/manta && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+bin=$(node /opt/manta/scripts/opencode-v2/fetch-binary.mjs | tail -n 1)
+install -D -m 755 "$bin" /opt/opencode/opencode
+rm -rf /root/.cache /root/.npm
+chmod -R a+rX /opt/manta /opt/opencode
+
+# the worker's own user: no sudo, no docker group
+id "$U" >/dev/null 2>&1 || useradd -m -s /bin/bash "$U"
+install -d -o "$U" -g "$U" "$H/.config" "$H/.config/opencode" "$H/.config/opencode/plugins" "$H/.claude"
+cp -r /opt/manta/docs/opencode-plugins-v2/. "$H/.config/opencode/plugins/"
+# NOT a login: the Claude add-on only sends requests when a file like this exists; the edge replaces the header
+printf '%s' '{"claudeAiOauth":{"accessToken":"placeholder-replaced-at-the-edge","refreshToken":"placeholder","expiresAt":4102444800000,"scopes":["user:inference"],"subscriptionType":"max"}}' >"$H/.claude/.credentials.json"
+chown -R "$U:$U" "$H/.config" "$H/.claude"
+
+# the project: cloned from the bundle, its remote leading nowhere
+as_user() { runuser -u "$U" -- env HOME="$H" PATH="/usr/local/bin:/usr/bin:/bin" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 ELECTRON_SKIP_BINARY_DOWNLOAD=1 "$@"; }
+chmod 755 "$IN"
+chmod 644 "$IN/project.bundle" "$IN/setup.sh"
+chmod 711 /root
+as_user git config --global user.name "Manta worker"
+as_user git config --global user.email worker@manta.invalid
+as_user git init -q "$H/project"
+as_user git -C "$H/project" fetch -q "$IN/project.bundle" "+$BASE_REF:refs/remotes/origin/$BRANCH"
+as_user git -C "$H/project" checkout -q -B "$BRANCH" "refs/remotes/origin/$BRANCH"
+as_user git -C "$H/project" remote add origin manta-no-remote:
+as_user bash -c "cd '$H/project' && bash -eo pipefail '$IN/setup.sh'"
+# so that a task doesn't install again
+as_user node /opt/manta/scripts/worker/snapshot/record-setup.mjs /opt/manta "$H/project" "$IN/setup.sh"
+chmod 700 /root
+
+install -m 644 "$IN/manta-worker.service" /etc/systemd/system/manta-worker.service
+systemctl daemon-reload
+rm -rf "$IN" /tmp/*
+: >/etc/machine-id
+sync

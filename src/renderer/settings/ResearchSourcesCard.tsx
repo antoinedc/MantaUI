@@ -115,6 +115,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
   const testSeq = useRef(0);
   const listRef = useRef(list);
   listRef.current = list;
+  const versionRef = useRef<string | undefined>(undefined); // the box's name for the list on screen; every save sends it back
   const refocus = useRef<{ id: string; dir: "up" | "down" } | null>(null);
   const menuAnchor = useRef<HTMLElement | null>(null);
   const menuPanel = useRef<HTMLDivElement>(null);
@@ -122,8 +123,9 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
 
   const rowEl = (id: string) => [...(listEl.current?.querySelectorAll<HTMLElement>("li[data-id]") ?? [])].find((li) => li.dataset.id === id) ?? null;
 
-  const refresh = useCallback(async () => {
-    setLoad({ kind: "loading" });
+  /** `quiet`: keep what is on screen (the form, what the save said) while the list is read again. */
+  const refresh = useCallback(async (quiet?: boolean) => {
+    if (!quiet) setLoad({ kind: "loading" });
     try {
       const r = await window.api.researchSourcesList();
       if (!r || !Array.isArray(r.sources)) {
@@ -134,6 +136,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
         setLoad({ kind: "error", message: r.error });
         return;
       }
+      versionRef.current = r.version;
       setList(r.sources);
       setNotices(Array.isArray(r.notices) ? r.notices : []);
       setLoad({ kind: "ok" });
@@ -183,6 +186,14 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
     } else if (back?.isConnected && back !== document.activeElement && !back.hasAttribute("disabled")) back.focus({ preventScroll: true });
   }, [list, busy]);
 
+  /** The whole list with the version it was made from. A list the box says is out of date is read again. */
+  async function sendList(next: ResearchSource[]) {
+    const version = versionRef.current;
+    const r = await window.api.researchSourcesSave({ sources: next.map(toInput), ...(version ? { version } : {}) });
+    if (r?.ok) versionRef.current = r.version;
+    return r;
+  }
+
   /** Send the whole list. On a refusal the list goes back; the user is told either way. */
   async function commit(next: ResearchSource[], what: string, ok: { announce: string }, after?: () => void): Promise<boolean> {
     if (saving.current) return false;
@@ -191,7 +202,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
     const beforeNotices = notices;
     setList(next);
     try {
-      const r = await window.api.researchSourcesSave({ sources: next.map(toInput) });
+      const r = await sendList(next);
       if (r?.ok) {
         setSaved({ tone: "ok", text: "Saved" });
         setAnnounce(ok.announce);
@@ -201,7 +212,10 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
       }
       setList(before);
       setNotices(beforeNotices);
-      setSaved({ tone: "error", text: saveFailure(what, r && "error" in r ? r.error : undefined) });
+      if (r && !r.ok && r.stale) {
+        await refresh(true);
+        setSaved({ tone: "error", text: r.error });
+      } else setSaved({ tone: "error", text: saveFailure(what, r && "error" in r ? r.error : undefined) });
       return false;
     } catch {
       setList(before);
@@ -274,7 +288,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
     saving.current = true;
     setBusy(true); // the dialog's own save: the page behind it waits too (focus returns to the dialog's opener when it closes)
     try {
-      const r = await window.api.researchSourcesSave({ sources: next.map(toInput) });
+      const r = await sendList(next);
       if (r?.ok) {
         setList(next);
         setNotices([]);
@@ -282,6 +296,7 @@ export function ResearchSourcesCard({ onOpenSecrets }: {
         setAnnounce("Saved");
         return { ok: true };
       }
+      if (r && !r.ok && r.stale) await refresh(true);
       return { ok: false, error: r && "error" in r ? r.error : "The box didn't accept it." };
     } catch {
       return { ok: false, error: "Couldn't save: the box didn't answer. What you typed is still here; try again." };

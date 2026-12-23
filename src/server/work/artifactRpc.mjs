@@ -9,10 +9,11 @@ const UNAVAILABLE = "Couldn't load artifacts. Try again";
 
 /**
  * @param {ReturnType<import('./artifactBook.mjs').createArtifactBook> | null} book  null when not wired (tests): the channels then answer 503.
- * @param {{ warn?: Function, pages?: { share: Function, feedbackTarget: Function, sendFeedback: Function } | null, routineNames?: ((ids: string[]) => Promise<Record<string, string>>) | null }} [o]
+ * @param {{ warn?: Function, pages?: { share: Function, feedbackTarget: Function, sendFeedback: Function } | null, routineNames?: ((ids: string[]) => Promise<Record<string, string>>) | null, projectNames?: ((slugs: string[]) => Promise<Record<string, string>>) | null }} [o]
  *   `pages` (the page tools of the box): without it its channels answer 503. `routineNames` (the routines engine's) says each routine's name NOW, so a routine's report row leads with it (and a rename shows).
+ *   `projectNames`: each project's name NOW, as the sidebar shows it, for the rows and for every project the counts name.
  */
-export function buildArtifactHandlers(book, { warn = console.warn, pages = null, routineNames = null } = {}) {
+export function buildArtifactHandlers(book, { warn = console.warn, pages = null, routineNames = null, projectNames = null } = {}) {
   // A routine's report row names its routine (`routineName`), read at the time of the list so a rename shows and an older row gets one. A routine the box no longer has, or a failed read
   // (logged), leaves the row as it was: it then leads with the report's own title.
   const named = async (rows) => {
@@ -22,7 +23,22 @@ export function buildArtifactHandlers(book, { warn = console.warn, pages = null,
     try { names = await routineNames(ids); } catch (e) { warn("[artifacts] couldn't read the routines' names:", e?.message ?? e); return rows; }
     return rows.map((r) => (r.source === "routine" && names[r.routineId] ? { ...r, routineName: names[r.routineId] } : r));
   };
-  const withNames = async (out) => ({ ...out, rows: await named(out.rows) });
+  const projectNamesOf = async (slugs) => {
+    if (!projectNames || !slugs.length) return null;
+    try { return await projectNames([...new Set(slugs)]); } catch (e) { warn("[artifacts] couldn't read the projects' names:", e?.message ?? e); return null; }
+  };
+  const inProject = (row, names) => (names[row.project] ? { ...row, projectName: names[row.project] } : row);
+  // The projects' names for a list: its rows' `projectName`, and `projectNames` for the filter (it lists projects with no row on this page). A failed read (logged) leaves the ids.
+  const withNames = async (out) => {
+    const rows = await named(out.rows);
+    const names = await projectNamesOf([...rows.map((r) => r.project), ...Object.keys(out.counts?.byProject ?? {})]);
+    return names ? { ...out, rows: rows.map((r) => inProject(r, names)), projectNames: names } : { ...out, rows };
+  };
+  // one artifact opened: its page says which project a note about it goes to
+  const withName = async (out) => {
+    const names = out?.row ? await projectNamesOf([out.row.project]) : null;
+    return names ? { ...out, row: inProject(out.row, names) } : out;
+  };
   const channel = (name, fn, unavailable = UNAVAILABLE) => async (input) => {
     if (!book) throw new ArtifactError("unavailable", unavailable, 503);
     try { return await fn(book, input && typeof input === "object" ? input : {}); }
@@ -36,7 +52,7 @@ export function buildArtifactHandlers(book, { warn = console.warn, pages = null,
   return {
     "artifacts:ready": channel("artifacts:ready", (b, i) => withNames(b.ready({ project: i.project }))),
     "artifacts:all": channel("artifacts:all", (b, i) => withNames(b.all(i))),
-    "artifacts:get": channel("artifacts:get", (b, i) => b.get({ id: i.id, markSeen: i.markSeen })),
+    "artifacts:get": channel("artifacts:get", async (b, i) => withName(await b.get({ id: i.id, markSeen: i.markSeen }))),
     "artifacts:seen": channel("artifacts:seen", (b, i) => b.seen(i.id)),
     "artifacts:dismiss": channel("artifacts:dismiss", (b, i) => b.dismiss(i.id)),
     // a page (spec §4.A, §4.D): the public copy, and where the person's note about it goes

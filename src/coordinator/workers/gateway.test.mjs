@@ -1,0 +1,327 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { HTTP } from "../../shared/workerProtocol/index.mjs";
+import { ENROL_TTL_MS } from "./gateway.mjs";
+import { createRig, until } from "./rig.mjs";
+
+const part = (convId, over = {}) => ({ convId, sessionId: convId.replace("conv-", "ses_"), messageId: "m1", messageSeq: 1, partId: "m1:0", ordinal: 0, rev: 1, final: true, part: { type: "user", text: "hi" }, ...over });
+const bundlePath = (jobId, what) => `/worker/v1/runs/${jobId}/1/${what}`;
+
+test("a code enrols once; the credential opens the link; only hashes are stored and nothing logs either", async (t) => {
+  const rig = await createRig(t);
+  const { code, credential, workerId } = await rig.enrol("w1");
+  assert.equal(workerId, "w1");
+  assert.equal(Buffer.from(credential, "base64url").length, 32);
+  assert.equal((await rig.http("POST", HTTP.enroll, { body: JSON.stringify({ code }) })).status, 403, "a code works once");
+  const w = rig.link(credential);
+  await w.open;
+  assert.equal(w.ws.protocol, "manta-worker.1");
+  w.hello("w1");
+  await until(() => w.got.some((f) => f.type === "welcome"));
+  const files = readdirSync(rig.dir).filter((f) => statSync(join(rig.dir, f)).isFile()).map((f) => readFileSync(join(rig.dir, f), "latin1")).join("");
+  for (const marker of [code, credential]) {
+    assert.ok(!files.includes(marker), "a secret is in the store's files");
+    assert.ok(!rig.logs.join("\n").includes(marker), "a secret is in a log");
+  }
+});
+
+test("a code expires after 10 minutes, and a new enrolment ends the old credential", async (t) => {
+  const rig = await createRig(t);
+  const first = await rig.enrol("w1");
+  const second = await rig.enrol("w1");
+  await assert.rejects(rig.link(first.credential).open, { message: /401/ });
+  await rig.link(second.credential).open;
+  const { code, expiresAt } = rig.gateway.mintEnrol({ workerId: "w1" });
+  assert.ok(Math.abs(expiresAt - Date.now() - ENROL_TTL_MS) < 2000);
+  rig.store.tx(() => rig.store.putEnrol("w1", createHash("sha256").update(code).digest("hex"), Date.now() - 1));
+  assert.equal((await rig.http("POST", HTTP.enroll, { body: JSON.stringify({ code }), from: "10.0.0.9" })).status, 403);
+  assert.throws(() => rig.gateway.mintEnrol({ workerId: "nobody" }));
+});
+
+test("five failed attempts a minute per address, then 429 for that address only", async (t) => {
+  const rig = await createRig(t);
+  const { credential } = await rig.enrol("w1");
+  const guess = (from) => rig.http("POST", HTTP.enroll, { body: JSON.stringify({ code: "x".repeat(43) }), from });
+  for (let i = 0; i < 5; i++) assert.equal((await guess("10.1.1.1")).status, 403);
+  assert.equal((await guess("10.1.1.1")).status, 429);
+  const { code } = rig.gateway.mintEnrol({ workerId: "w1" });
+  assert.equal((await rig.http("POST", HTTP.enroll, { body: JSON.stringify({ code }), from: "10.1.1.1" })).status, 429, "even a right code");
+  assert.equal((await rig.http("GET", bundlePath("j", "base.bundle"), { credential, from: "10.1.1.1" })).status, 429);
+  assert.equal((await guess("10.2.2.2")).status, 403);
+  // a forged list: the box's own proxy appends the true address last
+  assert.equal((await guess("1.2.3.4, 10.1.1.1")).status, 429);
+});
+
+test("paths that aren't the gateway's are left alone; an oversized enrolment body is refused", async (t) => {
+  const rig = await createRig(t);
+  assert.equal((await rig.http("GET", "/api/progress")).status, 418);
+  assert.equal((await rig.http("GET", "/worker/v10")).status, 418);
+  assert.equal(rig.gateway.handleUpgrade({ url: "/events" }, {}, Buffer.alloc(0)), false);
+  const r = await rig.http("POST", HTTP.enroll, { body: JSON.stringify({ code: "x".repeat(5000) }) }).catch((e) => ({ status: e.code }));
+  assert.notEqual(r.status, 200);
+});
+
+test("frames are applied through the link, and a second socket replaces the first", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  a.worker.durable("conv.part", part("conv-j1"));
+  await until(() => rig.store.parts("conv-j1").length === 1);
+  const again = rig.link(a.credential);
+  await again.open;
+  assert.equal(await a.worker.closed, 1001);
+  again.hello("w1", { lastAck: 2 });
+  await until(() => again.got.some((f) => f.type === "welcome"));
+});
+
+for (const [name, send, code] of [
+  ["a frame of the server's own kind", (w) => w.send("welcome", { ack: 0, serverTime: 1, desired: { build: "1", sha256: "a", url: "x" }, accept: { min: "1", max: "1" }, timers: { heartbeatMs: 1, deadAfterMs: 1, idleAfterMs: 1 }, reconcile: [] }), 4400],
+  ["a binary frame", (w) => w.ws.send(Buffer.from("{}")), 4400],
+  ["bytes that are not a frame", (w) => w.ws.send("{nope"), 4400],
+  ["a frame over 1 MiB", (w) => w.ws.send("x".repeat(1048577)), 1009],
+  ["a second hello", (w) => w.hello("w1"), 4400],
+  ["a value nested past what the store can write out", (w) => w.ws.send(`{"v":1,"type":"conv.part","id":"${"0".repeat(26)}","seq":2,"body":${JSON.stringify(part("conv-j1", { part: null })).replace('"part":null', `"part":${"[".repeat(100000)}${"]".repeat(100000)}`)}}`), 4400],
+  ["a number no database keeps exactly", (w) => w.durable("conv.part", part("conv-j1", { messageSeq: 1e300 })), 4400],
+  ["an id with a zero byte", (w) => w.durable("conv.part", part("conv-j1", { partId: "a\u0000b" })), 4400],
+  ["a chunk outside its count", (w) => w.durable("conv.part", part("conv-j1", { chunk: 9, of: 2, part: "x" })), 4400],
+]) {
+  test(`${name} closes the link and nothing ends the process`, async (t) => {
+    const rig = await createRig(t);
+    const a = await rig.task("w1", "j1");
+    send(a.worker);
+    assert.equal(await a.worker.closed, code);
+    assert.deepEqual(rig.fatals, []);
+    assert.deepEqual(rig.store.parts("conv-j1"), []);
+  });
+}
+
+test("a frame that claims to answer a request can't reach another task's conversation", async (t) => {
+  // the frozen core skips its "may this worker say this?" check for a frame with `re`
+  const rig = await createRig(t);
+  const victim = await rig.task("w1", "j1");
+  const other = await rig.task("w2", "j2");
+  other.worker.durable("conv.part", part("conv-j1"), { re: "anything" });
+  await other.worker.closed;
+  assert.deepEqual(rig.store.parts("conv-j1"), []);
+  assert.equal(rig.store.getRun(victim.key).run.status, "assigned");
+});
+
+test("a second run's credential: 403 on bundles, packs and tools, refused frames, and it is revoked", async (t) => {
+  const data = Buffer.from("instructions");
+  const sha = createHash("sha256").update(data).digest("hex");
+  for (const probe of [
+    { name: "base bundle", go: (rig, b) => rig.http("GET", bundlePath("j1", "base.bundle"), { credential: b.credential }) },
+    { name: "work bundle", go: (rig, b) => rig.http("PUT", bundlePath("j1", "work.bundle"), { credential: b.credential, body: "x", headers: { "x-manta-head": "0".repeat(40) } }) },
+    { name: "pack file", go: (rig, b) => rig.http("GET", bundlePath("j1", `pack/${sha}`), { credential: b.credential }) },
+    { name: "file", go: (rig, b) => rig.http("PUT", bundlePath("j1", `files/${sha}`), { credential: b.credential, body: "x" }) },
+    { name: "a frame", go: async (_rig, b) => (b.worker.durable("conv.part", part("conv-j1")), await b.worker.closed, { status: 403 }) },
+    { name: "a tool call", go: async (_rig, b) => (b.worker.send("tool.call", { callId: "c1", convId: "conv-j1", afterSeq: 0, method: "POST", path: "/api/progress", payload: {} }), await b.worker.closed, { status: 403 }) },
+  ]) {
+    await t.test(probe.name, async (t) => {
+      const rig = await createRig(t);
+      rig.store.tx(() => rig.store.putBlob(sha, data));
+      await rig.task("w1", "j1", { pack: [{ path: ".agents/skills/x.md", sha256: sha, bytes: data.length }] });
+      const b = await rig.task("w2", "j2");
+      assert.equal((await probe.go(rig, b)).status, 403);
+      await until(() => rig.core.linkState("w2") === "revoked");
+      await assert.rejects(rig.link(b.credential).open, { message: /401/ });
+      assert.equal((await rig.http("GET", bundlePath("j2", "base.bundle"), { credential: b.credential })).status, 401);
+      assert.deepEqual(rig.calls, []);
+      assert.deepEqual(rig.store.parts("conv-j1"), []);
+      assert.equal(rig.store.getRun("j1:1").run.status, "assigned");
+    });
+  }
+});
+
+test("the run's own worker gets its pack files, and only those listed", async (t) => {
+  const rig = await createRig(t);
+  const data = Buffer.from("instructions");
+  const sha = createHash("sha256").update(data).digest("hex");
+  const unlisted = "f".repeat(64);
+  rig.store.tx(() => (rig.store.putBlob(sha, data), rig.store.putBlob(unlisted, data)));
+  const a = await rig.task("w1", "j1", { pack: [{ path: ".agents/skills/x.md", sha256: sha, bytes: data.length }] });
+  const got = await rig.http("GET", bundlePath("j1", `pack/${sha}`), { credential: a.credential });
+  assert.equal(got.status, 200);
+  assert.equal(got.bytes.toString(), "instructions");
+  assert.equal((await rig.http("GET", bundlePath("j1", `pack/${unlisted}`), { credential: a.credential })).status, 404);
+  assert.equal((await rig.http("PUT", bundlePath("j1", `files/${sha}`), { credential: a.credential, body: "x" })).status, 403);
+  assert.equal(rig.core.linkState("w1"), "online");
+});
+
+test("after the task's result, its credential no longer reaches bundles or tools", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  a.worker.durable("job.result", { jobId: "j1", attempt: 1, epoch: 1, outcome: "done", endCode: "completed", resultText: "ok", git: { branch: a.branch, baseSha: rig.baseSha, headSha: rig.baseSha, delivered: true, commits: 0 }, at: Date.now() });
+  await until(() => rig.results.length === 1);
+  assert.equal((await rig.http("GET", bundlePath("j1", "base.bundle"), { credential: a.credential })).status, 403);
+});
+
+test("a worker that sends more than an attempt can is revoked", async (t) => {
+  const rig = await createRig(t, { limits: { attemptBytes: 20_000 } });
+  const a = await rig.task("w1", "j1");
+  for (let i = 0; i < 40; i++) a.worker.durable("conv.part", part("conv-j1", { part: { type: "user", text: "x".repeat(1000) } }));
+  await until(() => rig.core.linkState("w1") === "revoked");
+  assert.ok(rig.store.parts("conv-j1").length <= 1);
+});
+
+test("a flood is read no faster than its limit, the event loop stays free and another worker is served", async (t) => {
+  const rig = await createRig(t, { limits: { framesPerSecond: 100, frameBurst: 100 } });
+  const a = await rig.task("w1", "j1");
+  const b = await rig.task("w2", "j2");
+  const flood = 3000;
+  for (let i = 1; i <= flood; i++) a.worker.durable("conv.part", part("conv-j1", { messageSeq: i, messageId: `m${i}`, partId: `m${i}:0` }));
+  const count = () => rig.store.db.prepare("SELECT count(*) AS n FROM part WHERE conv_id = 'conv-j1'").get().n;
+  let worst = 0;
+  let last = performance.now();
+  const beat = setInterval(() => {
+    const at = performance.now();
+    worst = Math.max(worst, at - last - 10);
+    last = at;
+  }, 10);
+  const started = performance.now();
+  b.worker.durable("conv.part", part("conv-j2"));
+  await until(() => rig.store.parts("conv-j2").length === 1, 3000);
+  const otherMs = performance.now() - started;
+  await new Promise((r) => setTimeout(r, 1500));
+  clearInterval(beat);
+  const applied = count();
+  t.diagnostic(`applied ${applied} of ${flood} after ${Math.round(performance.now() - started)} ms; other worker answered in ${Math.round(otherMs)} ms; worst event-loop lateness ${worst.toFixed(1)} ms`);
+  assert.ok(applied < 450, `${applied} frames applied`);
+  assert.ok(worst < 250, `the loop was held ${worst} ms`);
+});
+
+test("what a link has queued is stored in one turn", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  const batches = [];
+  const onFrames = rig.core.onFrames;
+  rig.core.onFrames = (conn, frames) => (batches.push(frames.length), onFrames(conn, frames));
+  for (let i = 1; i <= 200; i++) a.worker.durable("conv.part", part("conv-j1", { messageSeq: i, messageId: `m${i}`, partId: `m${i}:0` }));
+  await until(() => rig.store.parts("conv-j1").length === 200);
+  assert.ok(Math.max(...batches) > 1 && Math.max(...batches) <= 64, `batches of ${batches}`);
+});
+
+test("a frame of a type from a newer worker is counted by the core", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  const raw = (o) => a.worker.ws.send(JSON.stringify({ v: 1, id: "0".repeat(26), body: {}, ...o }));
+  raw({ type: "something.new", seq: 2 });
+  a.worker.durable("conv.part", part("conv-j1"), { seq: 3 });
+  await until(() => rig.store.parts("conv-j1").length === 1);
+  assert.equal(rig.store.getWorker("w1").applied, 3, "no gap: the unknown one was counted");
+});
+
+for (const hostile of [{ type: "something.new", seq: 0 }, { type: "something.new", seq: 4, prev: 9 }]) {
+  test(`a frame ${JSON.stringify(hostile)} ends the link, not the process`, async (t) => {
+    const rig = await createRig(t);
+    const a = await rig.task("w1", "j1");
+    a.worker.ws.send(JSON.stringify({ v: 1, id: "0".repeat(26), body: {}, ...hostile }));
+    assert.equal(await a.worker.closed, 4400);
+    assert.deepEqual(rig.fatals, []);
+  });
+}
+
+test("chunks that don't make a record close the link once, and revoke a worker that sends them again", async (t) => {
+  const rig = await createRig(t);
+  const a = await rig.task("w1", "j1");
+  const chunked = (w) => [0, 1].forEach((chunk) => w.send("conv.part", part("conv-j1", { part: "{not json", chunk, of: 2 }), { seq: 2 + chunk }));
+  chunked(a.worker);
+  assert.equal(await a.worker.closed, 4400);
+  assert.equal(rig.core.linkState("w1"), "online");
+  const again = rig.link(a.credential);
+  await again.open;
+  again.hello("w1", { lastAck: 1 });
+  await until(() => again.got.some((f) => f.type === "welcome"));
+  chunked(again);
+  await until(() => rig.core.linkState("w1") === "revoked");
+  assert.deepEqual(rig.fatals, []);
+});
+
+for (const [name, limits, send] of [
+  ["questions", { attemptAsks: 2 }, (w, i) => w.durable("conv.ask", { convId: "conv-j1", askId: `q${i}`, kind: "question", body: {} })],
+  ["subagents", { attemptChildren: 2 }, (w, i) => w.durable("conv.child", { convId: `conv-j1/ses_${i}`, parentConvId: "conv-j1", sessionId: `ses_${i}` })],
+]) {
+  test(`an attempt has only so many ${name}; one more revokes it`, async (t) => {
+    const rig = await createRig(t, { limits });
+    const a = await rig.task("w1", "j1");
+    a.worker.durable("job.state", { jobId: "j1", attempt: 1, epoch: 1, state: "running", at: 1 });
+    send(a.worker, 1);
+    send(a.worker, 2);
+    await until(() => rig.store.quota("j1:1")[name === "questions" ? "asks" : "children"] === 2);
+    assert.equal(rig.core.linkState("w1"), "online");
+    send(a.worker, 3);
+    await until(() => rig.core.linkState("w1") === "revoked");
+    assert.equal(rig.store.quota("j1:1")[name === "questions" ? "asks" : "children"], 2);
+  });
+}
+
+test("what an attempt has used is read from the store, so a restart resets nothing", async (t) => {
+  const rig = await createRig(t, { limits: { attemptBytes: 100_000 } });
+  const a = await rig.task("w1", "j1");
+  rig.store.spend("j1:1", 100_000); // as an earlier life of the process left it
+  rig.store.flush();
+  a.worker.send("ping", {});
+  await until(() => rig.core.linkState("w1") === "revoked");
+});
+
+test("attachments: only the hashes the run's messages name", async (t) => {
+  const rig = await createRig(t);
+  const data = Buffer.from("a picture");
+  const sha = createHash("sha256").update(data).digest("hex");
+  const other = "e".repeat(64);
+  rig.store.tx(() => (rig.store.putBlob(sha, data), rig.store.putBlob(other, data)));
+  const a = await rig.task("w1", "j1");
+  rig.core.conv("conv-j1", "prompt", { messageId: "msg_2", parts: [{ type: "file", url: `manta-attachment:${sha}` }], attachments: [{ sha256: sha, bytes: data.length }] });
+  const get = (h) => rig.http("GET", bundlePath("j1", `attachments/${h}`), { credential: a.credential });
+  assert.equal((await get(sha)).bytes.toString(), "a picture");
+  assert.equal((await get(other)).status, 404);
+});
+
+test("the engine's log: once per attempt, private, on the run's row, at most the cap, gone after 30 days", async (t) => {
+  const rig = await createRig(t, { logLimit: 1000 });
+  const a = await rig.task("w1", "j1");
+  const b = await rig.task("w2", "j2");
+  const put = (c, job, body, headers) => rig.http("PUT", bundlePath(job, "engine.log.gz"), { credential: c.credential, body, headers });
+  assert.equal((await put(a, "j1", "x".repeat(2000))).status, 413);
+  assert.equal((await put(a, "j1", "x".repeat(2000), { "transfer-encoding": "chunked" })).status, 413);
+  assert.equal((await put(a, "j1", "log bytes")).status, 200);
+  assert.equal((await put(a, "j1", "again")).status, 409);
+  const path = rig.store.getRun("j1:1").logPath;
+  assert.equal(readFileSync(path, "utf8"), "log bytes");
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.ok(rig.store.quota("j1:1").bytes > 1000, "uploads count");
+  assert.deepEqual(readdirSync(join(rig.dir, "logs")), ["j1-1.log.gz"]);
+  const old = new Date(Date.now() - 31 * 86_400_000);
+  utimesSync(path, old, old);
+  assert.equal((await put(b, "j2", "newer")).status, 200);
+  assert.deepEqual(readdirSync(join(rig.dir, "logs")), ["j2-1.log.gz"]);
+});
+
+const form = { id: "frm_1", sessionID: "ses_j1", fields: [{ key: "q0", type: "string", title: "x".repeat(70_000) }, { key: "q1", type: "multiselect" }] };
+for (const [kind, body, check] of [
+  ["question", form, (answer) => assert.deepEqual(Object.keys(answer.answer), ["q0", "q1"]) || assert.match(answer.answer.q0, /64 KiB/) || assert.match(answer.answer.q1[0], /64 KiB/)],
+  ["permission", { id: "per_1", metadata: { diff: "x".repeat(70_000) } }, (answer) => assert.equal(answer, "reject")],
+]) {
+  test(`a ${kind} over 64 KiB is answered for the agent, not stored, and repeating it revokes nobody`, async (t) => {
+    const rig = await createRig(t);
+    const a = await rig.task("w1", "j1");
+    const ask = { convId: "conv-j1", askId: body.id, kind, body };
+    a.worker.durable("conv.ask", ask);
+    await until(() => a.worker.got.some((f) => f.type === "conv.answer"));
+    const answer = a.worker.got.find((f) => f.type === "conv.answer");
+    assert.equal(answer.body.askId, body.id);
+    assert.ok(answer.ack >= 2, "the answer itself says the question arrived");
+    check(answer.body.answer);
+    // the answer was lost with the link: the same frame comes again, and is answered again
+    a.worker.send("conv.ask", ask, { seq: 2 });
+    await until(() => a.worker.got.filter((f) => f.type === "conv.answer").length === 2);
+    a.worker.durable("conv.ask", { ...ask, askId: `${body.id}b` });
+    await until(() => a.worker.got.filter((f) => f.type === "conv.answer").length === 3);
+    assert.equal(rig.core.linkState("w1"), "online");
+    assert.equal(rig.store.quota("j1:1").asks, 0);
+    assert.equal(rig.store.getWorker("w1").applied, 3);
+    assert.deepEqual(rig.fatals, []);
+  });
+}

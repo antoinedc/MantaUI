@@ -16,7 +16,7 @@ const commit = (cwd, file, text, msg = `edit ${file}`) => {
   return sh(cwd, "rev-parse", "HEAD");
 };
 
-function world({ jobAllowsPr = true, forge: forgeOver, localRemotes = true, git: gitOver, projectDirectory } = {}) {
+function world({ jobAllowsPr = true, forge: forgeOver, localRemotes = true, git: gitOver, projectDirectory, machineBranch } = {}) {
   const root = mkdtempSync(join(tmpdir(), "manta-publish-"));
   const remote = join(root, "remote.git");
   const owner = join(root, "owner");
@@ -53,6 +53,7 @@ function world({ jobAllowsPr = true, forge: forgeOver, localRemotes = true, git:
     store,
     sessionDirectory: async (sid) => sessions[sid] ?? null,
     projectDirectory: projectDirectory ?? (async (sid) => projects[sid] ?? null),
+    ...(machineBranch ? { machineBranch } : {}),
     allowLocalRemotes: localRemotes, // the tests' remote is a folder; production never sets this
     jobAllowsPr: async () => jobAllowsPr,
     forge,
@@ -545,6 +546,43 @@ test("repositoryAt names the project's pinned repository from any of its folders
     assert.deepEqual(await w.publisher.repositoryAt(join(w.root, "not-a-repo")), { ok: false, error: "not_a_git_project" });
     sh(w.owner, "remote", "set-url", "origin", join(w.root, "elsewhere.git"));
     assert.deepEqual(await w.publisher.repositoryAt(w.owner), { ok: false, error: "remote_changed" });
+  } finally {
+    w.cleanup();
+  }
+});
+
+// A task on a machine: its session's folder is the project's main checkout, which holds whatever the owner has checked out there.
+function machineWorld() {
+  const w = world({ machineBranch: async (sid) => (sid === "lead" ? "agent/task" : null), projectDirectory: async () => w.owner });
+  sh(w.owner, "checkout", "-q", "-b", "someone-elses-work");
+  commit(w.owner, "unfinished.txt", "not the task's\n");
+  return w;
+}
+
+test("a task on a machine publishes the branch of its record, not the one checked out in the project folder", async () => {
+  const w = machineWorld();
+  try {
+    const sha = commit(w.job, "a.txt", "a\n", "Add a"); // the task's branch, as its machine delivered it
+    const r = await w.publisher.publish({ sessionID: "lead" });
+    assert.equal(r.ok, true, r.message);
+    assert.equal(r.branch, "agent/task");
+    assert.equal(remoteSha(w, "agent/task"), sha);
+    assert.equal(remoteSha(w, "someone-elses-work"), null);
+    assert.equal(w.prCalls.create[0].input.head, "agent/task");
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("a task on a machine that has delivered no branch yet: nothing to publish, and nothing else is pushed", async () => {
+  const w = machineWorld();
+  try {
+    sh(w.owner, "worktree", "remove", "--force", w.job);
+    sh(w.owner, "branch", "-D", "agent/task");
+    const r = await w.publisher.publish({ sessionID: "lead" });
+    assert.equal(r.error, "nothing_to_publish");
+    assert.equal(remoteSha(w, "agent/task"), null);
+    assert.equal(remoteSha(w, "someone-elses-work"), null);
   } finally {
     w.cleanup();
   }

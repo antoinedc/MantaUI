@@ -107,6 +107,8 @@ const DENIED_TOOLS = [
   "agent_trial*",
   "agent_propose",
   "agent_change",
+  "research_source",
+  "secret_share",
   "research_library_save",
   "delegate",
   "delegate_list",

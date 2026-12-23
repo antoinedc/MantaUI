@@ -420,7 +420,8 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     }).then(orThrow),
     /** An engine event, sent only while someone watches; never stored. One that can't travel is dropped: its finished part carries the same. */
     event(convId, event) {
-      if (!online || !watched.has(convId)) return;
+      // a subagent's is watched when its root is: nobody can ask for it before its first events are gone
+      if (!online || !(watched.has(convId) || watched.has(convId.split("/")[0]))) return;
       const d = draft("conv.event", { convId, event });
       const wrong = checkDraft(d);
       if (wrong) log("info", wrong.message);

@@ -26,7 +26,7 @@ export const MUTATIONS = [
   ['started-run-offered-again', 'I6', 'runReducer.mjs', 'if (ev.reported) return;\n      if (s.status === "running") {', 'if (s.status === "running") s.status = "assigned";\n      if (s.status === "none") {'],
   ['short-cut-fails-the-run', 'I7', 'runReducer.mjs', 's.unreachableMs = (ev.remainingCeilingMs ?? 0) + UNREACHABLE_GRACE_MS;', 's.unreachableMs = 1;'],
   ['message-lost-in-a-crash', 'I8', 'conversationReducer.mjs', 's.prompts.filter((p) => !p.sent).forEach(prompt);', ''],
-  ['prompt-not-sent-again', 'I8', 'conversationReducer.mjs', 'if (!attached(s)) return;\n      fx.push(openFrame(s));\n      for (const p of s.prompts) if (!p.reported) fx.push(promptFrame(s, p));', 'if (!attached(s)) return;\n      fx.push(openFrame(s));'],
+  ['prompt-not-sent-again', 'I8', 'conversationReducer.mjs', 'if (!attached(s)) return;\n      fx.push(openFrame(s));\n      sendOwed(s, fx);', 'if (!attached(s)) return;\n      fx.push(openFrame(s));\n      for (const a of s.asks) if (a.answered) fx.push(answerFrame(s, a));'],
   ['checkpoint-forgotten', 'D1', 'workerCore.mjs', 'tx.dirty.add(`job:${key}`);\n    if (state', 'if (state.status !== "finishing") tx.dirty.add(`job:${key}`);\n    if (state'],
   ['step-not-resumed', 'D1', 'workerJobReducer.mjs', 'preparing: "prepare", launching: "launch", running: "observe"', 'preparing: "prepare", launching: "launch"'],
   ['no-reserve-for-results', 'D4', 'journal.mjs', 'const usesReserve = (type) => !type.startsWith("conv.") && type !== "worker.idle";', 'const usesReserve = () => false;'],

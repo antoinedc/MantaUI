@@ -25,29 +25,6 @@ import { EFFORT_DESCRIPTION, effortText, queuedText } from "./delegate.ts";
 
 const nullableStr = (description: string): Record<string, unknown> => ({ type: ["string", "null"], description });
 
-// An extra research source of the Architect (spec §4.3a): exactly one of `command` / `url`. Required keys first: an optional
-// key before a required one is silently dropped by strict tool schemas.
-const mapOf = (description: string): Record<string, unknown> => ({ type: "object", additionalProperties: { type: "string" }, description });
-const sourceSchema = (): Record<string, unknown> =>
-  obj(
-    {
-      id: str("Lowercase letters, digits and dashes, at most 30; not hn, arxiv, reddit, x, github, skills or web."),
-      name: str("A short display name, at most 60 characters."),
-      description: str("One line, at most 300 characters: what the source is and what queries suit it. Shown to the Architect."),
-      private: { type: "boolean", description: "Default true. False only if the user says the source is public." },
-      command: arr(str(), 'A program and its arguments, run without a shell, e.g. ["wiki-search","{query}","--limit","15"]; {query} exactly once as a whole word.'),
-      url: str('A literal https address with {query} as the whole value of one query parameter, e.g. "https://search.example.com/api?q={query}".'),
-      headers: mapOf("A url source only. A credential header holds only a reference: Authorization: Bearer {secret:NAME}."),
-      env: mapOf("A command source only. A credential variable holds only a reference: {secret:NAME}."),
-    },
-    ["id", "name", "description"],
-  );
-const sourcesSchema = (): Record<string, unknown> => ({
-  type: ["array", "null"],
-  items: sourceSchema(),
-  description: "ONLY when updating the Architect: its extra research sources (the whole list; null clears it). Never put a credential here; use {secret:NAME} references. The user approves on a card.",
-});
-
 // Every key is optional here: a create must carry name, description, isolation and instructions (the server says which
 // is missing); an update carries only what changes. `null` clears an optional field on an update.
 const draftProps = (): Record<string, Record<string, unknown>> => ({
@@ -116,9 +93,9 @@ const skillsSchema = (): Record<string, unknown> =>
 // The agent's brief for the project the Architect's task was started in (never a project of the model's choosing: the server picks it).
 const briefSchema = (): Record<string, unknown> =>
   str("Optional. The agent's brief for the project this task is in: what is true only there (the product, where its files and sources are, project-only rules). 1 to 4,000 characters. The agent's instructions and skills are written for any project and hold none of it. Part of the same change: shown on the card, undone with it. Refused when the task isn't in a project; you never name the project.");
-const draftSchema = (withSources = true, withSkills = false, withBrief = false): Record<string, unknown> =>
+const draftSchema = (withSkills = false, withBrief = false): Record<string, unknown> =>
   obj(
-    { ...draftProps(), ...(withSources ? { sources: sourcesSchema() } : {}), ...(withSkills ? { skills: skillsSchema() } : {}), ...(withBrief ? { brief: briefSchema() } : {}) },
+    { ...draftProps(), ...(withSkills ? { skills: skillsSchema() } : {}), ...(withBrief ? { brief: briefSchema() } : {}) },
     [],
     "The agent's fields. Create: name, description, isolation and instructions are required. Update: only the fields that change (a draft may change only skills, or only the brief).",
   );
@@ -391,7 +368,7 @@ export const tools: ToolDef[] = [
     input: input(
       {
         action: oneOf(["create", "update"], "create a new agent, or update an existing one."),
-        draft: draftSchema(false, true, true),
+        draft: draftSchema(true, true),
         summary: str("1 to 600 characters: what you propose and why, for the person who reads the card."),
         evidence: arr(
           obj(
@@ -535,7 +512,7 @@ export const tools: ToolDef[] = [
     input: input(
       {
         action: oneOf(["create", "update"], "create a new agent, or update an existing one."),
-        draft: draftSchema(false, true, true),
+        draft: draftSchema(true, true),
         cases: arr(
           obj(
             {

@@ -58,6 +58,7 @@ import { createFilePath } from "./filePath.mjs";
 import { createProjectsHandler } from "./projectsRoute.mjs";
 import { delegateListResponse, delegateStopResponse, delegateSteerResponse, matchDelegateJobPath } from "./delegateRoute.mjs";
 import { createAgentPublisher } from "./agentPublish.mjs";
+import { createWorkers } from "./workers.mjs";
 import { agentGitResponse, matchAgentGitPath } from "./agentGitRoute.mjs";
 import { createAgentMerger } from "./agentMerge.mjs";
 import { createProjectLock, matchProjectLockPath, projectLockResponse } from "./projectLock.mjs";
@@ -292,7 +293,8 @@ import {
   createPendingMediaStore,
   createMediaSweep,
 } from "./media.mjs";
-import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict } from "./secrets.mjs";
+import { setSecret, deleteSecret, listSecrets, provideSecret, loadSecretsStrict, findShareable, shareSecret } from "./secrets.mjs";
+import { createChatSettings } from "./chatSettings.mjs";
 import { createExaKeySync, wireExaKeySync } from "./exaKeySync.mjs";
 import { resourceSnapshot } from "./resourceSnapshot.mjs";
 import { createPromptDelivery } from "./promptDelivery.mjs";
@@ -304,7 +306,7 @@ import { createRunBinder } from "./work/runItem.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
 import { createReadMemos } from "./work/needsMemo.mjs";
-import { createStatusReads } from "./work/statusReads.mjs";
+import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
 import { createRealProjects, workspaceFoldersOf } from "./work/realProjects.mjs";
 import { seedProjectMarks } from "./work/projectMark.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
@@ -831,12 +833,34 @@ promptDelivery.startStaleSweep();
 // definition, restarting opencode only while no session is running. Started BEFORE the
 // schedule poller so cron is evaluated in the stored zone from its very first tick.
 const opencodeService = createOpencodeService();
+// Tasks on machines (workers.mjs): nothing starts while workers are off. Everything here is read at call time.
+const workers = await createWorkers({
+  oc,
+  engine: () => delegateEngine,
+  records: () => loadDelegateJobsShared(),
+  git: (args, opts) => gitRun(args, opts),
+  copiesDir: join(agentReposRoot(), "workers"),
+  registry: () => openedRegistry(),
+  seats: () => seatAssigner,
+  onAccounts: (listener) => {
+    const off = bus.subscribe((evt) => evt?.kind?.startsWith("accounts.") && listener());
+    const offRefresh = accountsService.onRefreshOutcome(() => listener());
+    return () => (off(), offRefresh());
+  },
+  publicUrl: () => publicBaseUrl(),
+  boxId: () => boxAuth.box_id,
+  api: `http://127.0.0.1:${Number(process.env.MANTA_MOBILE_PORT ?? 8787)}`,
+  releaseRoot: PROJECT_ROOT,
+  onEvent: (raw) => onOpencodeEvent(raw),
+  resync: (ids) => resyncAfterReconnect(ids),
+  hasForm: (id) => taskQuestions.hasForm(id),
+});
 const boxTimeZone = createBoxTimeZone({
   loadStored: async () => (await local.configGet())?.boxTimeZone ?? null,
   saveStored: async (tz) => void (await local.configUpdate({ boxTimeZone: tz })),
   service: opencodeService,
   readRunningTz: () => readRunningOpencodeTz({ supervisor: opencodeService.supervisor }),
-  listActiveSessionIds: () => oc.listActiveSessionIds(),
+  listActiveSessionIds: async () => workers.localSessions(await oc.listActiveSessionIds()),
   restart: () =>
     restartOpencodeService({
       service: opencodeService,
@@ -1099,7 +1123,7 @@ let httpDrain = null;
 installShutdownFlush({
   drain: () => httpDrain?.drain(),
   // Also waits for the store writes already started (jsonStore.mjs), so a background write queued just before the signal lands.
-  flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites()]),
+  flush: () => Promise.allSettled([(async () => seatAssigner.flush())(), (async () => backgroundBudget.flushEvidence())(), settleJsonWrites(), workers.close()]),
 });
 // Multi-account phase 3: the `accounts:*` RPC surface (list, mode, active seat,
 // rename, remove, add-a-seat sign-in). The sign-in flows are the EXISTING ones —
@@ -1557,6 +1581,9 @@ const projectActions = createProjectActions({
 });
 const { promise: handedActionsLater, resolve: handedActionsBuilt } = Promise.withResolvers(); // built further down, after this engine
 const delegateEngine = createDelegateEngine({
+  get remote() {
+    return workers.remote();
+  },
   // a task cut off because opencode stopped is resumed once by the box itself (delegate.settleCutRound)
   autoResume: async (job, { cut }) => (await handedActionsLater).resumeAfterRestart(job.id, cut),
   requestDelivery: requestDeliveryBridge,
@@ -2416,6 +2443,7 @@ const agentPublisher = createAgentPublisher({
   store: { read: async () => readJsonSync(AGENT_PUBLISH_PATH, null), write: (s) => writeJsonAtomic(AGENT_PUBLISH_PATH, JSON.stringify(s)) },
   sessionDirectory: (sid) => oc.getSessionDirectory(sid),
   projectDirectory: (sid) => delegateEngine.jobProjectDirectory(sid),
+  machineBranch: (sid) => delegateEngine.jobMachineBranch(sid),
   jobAllowsPr: (sid) => delegateEngine.jobAllowsPr(sid),
   forge: { findOpenPullRequest: forgeFindOpenPullRequest, createPullRequest: forgeCreatePullRequest },
 });
@@ -3538,6 +3566,21 @@ const agentMerger = createAgentMerger({
 });
 taskQuestions.onBoxAnswer("merge", (question, reply) => agentMerger.answered(question, reply));
 startPoller(() => agentMerger.tick(), { intervalMs: 30_000, label: "agent-merges" });
+// `research_source` / `secret_share` (chatSettings.mjs): a change Manta makes to one research source, or a secret it shares, in a chat it
+// leads; on Ask the card holds the change, and the user's yes makes it.
+const chatSettings = createChatSettings({
+  bind: (b, tool, opts) => agentsEngine.bindSettingsTool(b, tool, opts),
+  policy: autonomyPolicy,
+  sources: researchSources,
+  outsideCheck: (req) => researchEngine.outsideCheck(req),
+  secrets: { load: () => loadSecretsStrict(), find: findShareable, share: (id, a) => shareSecret(id, a, BUS_PUBLISH_DEPS) },
+  questions: { raise: (card) => taskQuestions.raise(card) },
+  post: async (sid, text, id) => {
+    const posted = await handoffEngine.admitSynthetic(sid, { id, text, description: "Settings", metadata: { source: "settings" }, delivery: "queue", resume: true });
+    void chatSupervisor?.noteArrival(posted?.deliveredTo ?? sid, "result");
+  },
+});
+taskQuestions.onBoxAnswer("settings", (question, reply) => chatSettings.answered(question, reply));
 runItemSink = createRunBinder({
   seam: trackerEngine.workSeam,
   identify: async (directory) => (await knowledgeEngine.registry?.identify?.(directory)) ?? null,
@@ -3733,6 +3776,7 @@ rpcHandlers = buildHandlers({
   agents: agentsEngine,
   requests: requestsEngine,
   artifactBook: artifactWork.book,
+  artifactProjectNames: createProjectNames(workStatusProjects),
   pageShare: createPageShare({ book: artifactWork.book, store: artifactWork.pageStore, baseUrl: () => publicBaseUrl(), publish: BUS_PUBLISH_DEPS.publish }),
   projectOfSession: (sid) => artifactWork.projectOfSession(sid),
   contextText: contextWork.text,
@@ -4144,12 +4188,12 @@ const TURN_END_EVENTS = new Set(["session.execution.succeeded", "session.executi
 
 // V2 has no event replay: after a reconnect, every session the interpreter
 // knows is re-read (running? pending asks?) and its clients told to refetch.
-async function resyncAfterReconnect() {
+async function resyncAfterReconnect(sessionIds = streamInterp.knownSessionIds()) {
   let active = null;
   try {
     active = new Set(await oc.listActiveSessionIds());
   } catch { /* unknown: leave running flags alone, still ask clients to refetch */ }
-  for (const sid of streamInterp.knownSessionIds()) {
+  for (const sid of sessionIds) {
     const [permissions, questions] = await Promise.all([
       oc.listPermissions(sid).catch(() => undefined),
       oc.listQuestions(sid).catch(() => undefined),
@@ -4318,7 +4362,8 @@ foreignResume.start();
 
 // eslint-disable-next-line no-unused-vars
 // (every opencode request an event causes is counted under "event-pump" in `[latency] oc-req`, ocSource.mjs)
-const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump", () => {
+let onOpencodeEvent; // named: a question from a machine takes the same path (workers.mjs)
+const stopOpencodePump = oc.subscribeEvents((onOpencodeEvent = (raw) => runAsOcSource("event-pump", () => {
   pendingAsks.observe(raw);
   locationUnloader.noteEvent(raw);
   abortedQuestions.observe(raw);
@@ -4372,7 +4417,7 @@ const stopOpencodePump = oc.subscribeEvents((raw) => runAsOcSource("event-pump",
     return;
   }
   pumpRest(raw);
-}), {
+})), {
   // Enqueues may have been missed: open command windows can no longer prove
   // anything, and an in-flight inbox hydration is stale.
   onDisconnect: () => {
@@ -4910,6 +4955,9 @@ const handleRequest = async (req, res) => {
     return;
   }
 
+  // A machine's worker: passed through unread; the coordinator's own token check decides (workers.mjs).
+  if (workers.pipeHttp(req, res, path)) return;
+
   // ---------- Auth gate ----------
   // Every route below this line requires a valid box_token, EXCEPT the public
   // webhook delivery leg (/hook/<token>, self-authenticated via its own
@@ -4929,7 +4977,7 @@ const handleRequest = async (req, res) => {
         url.searchParams.get("token"),
       ),
     });
-    if (!gate.ok) {
+    if (!gate.ok && !workers.authorizes(req)) {
       res.writeHead(gate.status, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: gate.error }));
       return;
@@ -5313,6 +5361,24 @@ const handleRequest = async (req, res) => {
       respondJson(res, 200, await agentsEngine.projectRemove((await readJsonBody(req)) ?? {}));
     } catch (e) {
       // class-2 (BET-1460): the manta plugin (project_remove tool) — relays the message to the model.
+      respondJson(res, 500, { error: String(e?.message ?? e) });
+    }
+    return;
+  }
+
+  // POST /api/agents/research-source body {sessionID, messageID, callID, input} → {ok:true, message} | {ok:false, error}
+  // POST /api/agents/secret-share    body {sessionID, messageID, callID, input} → the same shape (no value in either)
+  // A refusal is HTTP 200 (the tool relays the sentence). Consumer is the `manta` plugin (research_source / secret_share). Engine: chatSettings.mjs.
+  if (path === "/api/agents/research-source" || path === "/api/agents/secret-share") {
+    try {
+      if (req.method !== "POST") {
+        respondJson(res, 405, { error: "method not allowed" });
+        return;
+      }
+      const body = (await readJsonBody(req)) ?? {};
+      respondJson(res, 200, await (path === "/api/agents/research-source" ? chatSettings.researchSource(body) : chatSettings.secretShare(body)));
+    } catch (e) {
+      // class-2 (BET-1460): the manta plugin (research_source / secret_share tools) — relays the message to the model.
       respondJson(res, 500, { error: String(e?.message ?? e) });
     }
     return;
@@ -6721,9 +6787,9 @@ const historyShrink = createHistoryShrink({
   // why work is running right now, or null: a turn (a pending question holds its turn), a task or a prompt waiting for a busy conversation
   busy: async () => {
     if (upgradeV2.isUpgradeMode()) return "an upgrade is running";
-    const turns = (await oc.listActiveSessionIds()).length;
+    const turns = workers.localSessions(await oc.listActiveSessionIds()).length;
     if (turns > 0) return `${turns} turn${turns === 1 ? "" : "s"} running`;
-    const tasks = liveJobIds(await delegateEngine.loadRecordsStrict()).size;
+    const tasks = workers.boxTasks(liveJobIds(await delegateEngine.loadRecordsStrict()), await delegateEngine.loadRecords()).size;
     if (tasks > 0) return `${tasks} background task${tasks === 1 ? "" : "s"} running or queued`;
     const queued = promptDelivery.queuedCount();
     if (queued > 0) return `${queued} prompt${queued === 1 ? "" : "s"} waiting`;
@@ -6755,6 +6821,8 @@ const wss = new WebSocketServer({ noServer: true });
 
 const handleUpgrade = (req, socket, head) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+
+  if (workers.pipeUpgrade(req, socket, head, url.pathname)) return;
 
   // Auth gate for WS upgrades. Browsers can't set an Authorization header on a
   // WebSocket, so the token also travels as a ?token= query param; non-browser
@@ -6802,6 +6870,7 @@ server.on("upgrade", handleUpgrade);
 
 server.listen(PORT, HOST, () => {
   console.log(`manta listening on http://${HOST}:${PORT}`);
+  workers.start();
 
   // Warm the model ledger's 30-day horizon a few seconds after boot. The load runs in the
   // db worker thread (modelLedger → dbOffload), so it costs the event loop nothing, and the

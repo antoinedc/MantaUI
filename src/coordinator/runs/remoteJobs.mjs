@@ -1,0 +1,302 @@
+// What the job engine is given as `deps.remote` (docs/proposals/v3-briefs/M1-F-split.md, seam 2), on top of the link client (seam 1).
+import { permissionKeyToV2 } from "../../shared/opencodeV2.mjs";
+import { placeRun } from "./placement.mjs";
+
+/** The home folder of the worker's user on a machine (scripts/worker/snapshot/provision.sh). */
+const MACHINE_HOME = "/home/manta-worker";
+const LAUNCH_MS = 20_000;
+const CEILING_MS = 2 * 3600_000;
+const STALL_MS = 15 * 60_000;
+const READ_MS = 8000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref?.());
+
+/** `job.place.key` names the run: the task's first job id and the attempt. */
+const runOf = (key) => ({ jobId: key.slice(0, key.lastIndexOf(":")), attempt: Number(key.slice(key.lastIndexOf(":") + 1)) });
+
+/** The box's ruleset in the engine's own form, its home folder rewritten, the subagent tool denied (last match wins). */
+export function machineRules(permission, home) {
+  const moved = (p) => (p === home || p.startsWith(`${home}/`) ? MACHINE_HOME + p.slice(home.length) : p);
+  return [
+    ...(permission ?? []).map((r) => ({ action: permissionKeyToV2(String(r.permission)), resource: r.pattern === "**" ? "*" : moved(String(r.pattern)), effect: r.action })),
+    { action: "subagent", resource: "*", effect: "deny" },
+  ];
+}
+
+/**
+ * The box's definition as the agent file OpenCode reads on the machine (JSON is YAML; the permission rules keep their order). The box's
+ * home is rewritten wherever it is named, so the skill paths in the prompt exist there.
+ */
+function machineDefinition({ prompt, ...meta }, home) {
+  const homePath = new RegExp(`(?<![\\w.-])${home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\w)`, "g");
+  return `---\n${JSON.stringify(meta)}\n---\n${prompt}`.replace(homePath, MACHINE_HOME);
+}
+
+const redact = (message, token) => (token ? String(message).replaceAll(token, "[login]") : String(message));
+
+/**
+ * deps: link (the link client), engine() → { remoteResult, remoteProgress, remoteWaiting, remoteUsage }, settings() → workers.json or
+ * null, home (this box's), projectOf(directory) → slug, author(directory) → { name, email }, git(directory, args) → stdout,
+ * loginFor(job, model) → { token }, onLoginChange(listener) (called when a login on the box was renewed), liveRuns() → the records of
+ * the running tasks on machines, packFor(job, slug) → packSources, the box's agent definition included (a throw: not sent),
+ * question({ ask }) and conv(event) (the server's handlers of those two link events), keyOfSession(sessionId) → that task's newest `place.key`, or null.
+ */
+export function createRemoteJobs({ link, engine, settings, home, projectOf, author, git, loginFor, onLoginChange, liveRuns, packFor, question, conv, keyOfSession, launchMs = LAUNCH_MS, wait = sleep, log = console.log }) {
+  const branchOf = (job) => job.branch ?? `${job.name}-${runOf(job.place.key).jobId}`;
+  const commitHere = (dir, sha) => git(dir, ["cat-file", "-e", `${sha}^{commit}`]).then(() => true, () => false);
+
+  /** `work` again, with growing pauses, until it succeeds or is no longer wanted. */
+  async function retry(what, work, wanted = () => true, hide = String) {
+    for (let pause = 1000; wanted(); pause = Math.min(pause * 2, 60_000)) {
+      try {
+        return void (await work());
+      } catch (e) {
+        log(`[workers] ${what}: ${hide(e?.message ?? e)}`);
+        await wait(pause);
+      }
+    }
+  }
+
+  // ---- the logins of the live runs ----
+  /** key → { job, model, token: the last one its machine was given, want, sent, busy } */
+  const runs = new Map();
+  const ended = new Set();
+  const end = (key) => (ended.add(key), runs.delete(key));
+  const track = (key, job, model, token) => void (ended.has(key) || runs.set(key, { job, model, token, want: 0, sent: 0, busy: false }));
+
+  /** An unreadable login's own error may quote it: it is not passed on. */
+  async function currentLogin(job, model) {
+    let login;
+    try {
+      login = await loginFor(job, model);
+    } catch {
+      throw new Error("the login can't be read");
+    }
+    if (!login?.token) throw new Error("there is no login");
+    return login;
+  }
+
+  /** Sends the run the newest login until it has it or has ended; one at a time, so an older one never lands last. */
+  async function renew(key) {
+    const run = runs.get(key);
+    if (!run) return;
+    run.want++;
+    if (run.busy) return;
+    run.busy = true;
+    const live = () => runs.get(key) === run;
+    let token;
+    while (live() && run.sent < run.want) {
+      await retry(
+        `run ${key}: its new login is not there yet`,
+        async () => {
+          const asked = run.want;
+          ({ token } = await currentLogin(run.job, run.model));
+          if (token !== run.token) await link.login({ key, token });
+          run.token = token;
+          run.sent = asked;
+        },
+        live,
+        (m) => redact(m, token),
+      );
+    }
+    run.busy = false;
+  }
+
+  let changes = 0;
+  function renewAll() {
+    for (const key of runs.keys()) void renew(key);
+    // the runs from before a restart of this server are only in the job records
+    const change = ++changes;
+    return retry(
+      "the running tasks can't be read for a new login",
+      async () => {
+        for (const job of await liveRuns()) {
+          const key = job.place.key;
+          if (runs.has(key)) continue;
+          track(key, job, job.launch.model);
+          void renew(key);
+        }
+      },
+      () => change === changes,
+    );
+  }
+  onLoginChange(() => void renewAll());
+
+  /** Gives the run up: the task goes to the box (or fails to start), and nothing of it may reach the job later. */
+  const giveUp = (key) => retry(`run ${key}: not abandoned yet`, () => link.abandon(key));
+
+  // ---- what the link sends only once ----
+  async function read(path, lists) {
+    const to = link.engine();
+    if (!to) throw new Error("the coordinator is not reachable");
+    const res = await fetch(`http://127.0.0.1:${to.port}/engine${path}`, { headers: to.headers, signal: AbortSignal.timeout(READ_MS) });
+    if (!res.ok) throw new Error(`coordinator ${path} ${res.status}`);
+    const body = await res.json();
+    if (!lists.every((name) => Array.isArray(body[name]))) throw new Error(`coordinator ${path}: unexpected answer`);
+    return body;
+  }
+
+  let connects = 0;
+  let heard = new Set(); // sessions whose status was passed on since the last connect, live ones included: what is read is older
+
+  async function readQuestions() {
+    const { questions, permissions } = await read("/_remote/pending", ["questions", "permissions"]);
+    for (const [kind, bodies] of [["question", questions], ["permission", permissions]]) {
+      for (const body of bodies) await question({ ask: { askId: body.id, kind, body } });
+    }
+  }
+
+  /** `done`: the sessions whose waiting messages are dealt with, kept over retries. */
+  async function readSessions(done) {
+    const { sessions } = await read("/_remote/sessions", ["sessions"]);
+    for (const s of sessions) {
+      if (heard.has(s.id)) continue;
+      await conv({ kind: "status", status: { id: s.id, parentID: s.parentID, state: s.running && !s.closed ? "busy" : "idle" } });
+      heard.add(s.id);
+    }
+    let failed;
+    for (const s of sessions) {
+      if (s.closed || done.has(s.id)) continue;
+      try {
+        const { data } = await read(`/api/session/${encodeURIComponent(s.id)}/inbox`, ["data"]);
+        const key = data.length ? await keyOfSession(s.id) : null;
+        if (key) await handlers.waiting({ key });
+        done.add(s.id);
+      } catch (e) {
+        failed = e; // the others are still read
+      }
+    }
+    if (failed) throw failed;
+  }
+
+  function connected() {
+    const connect = ++connects;
+    const wanted = () => connect === connects;
+    heard = new Set();
+    const done = new Set();
+    void renewAll(); // a login that was on its way when the server stopped
+    return Promise.all([
+      retry("the open questions are not read", readQuestions, wanted),
+      retry("the run states and waiting messages are not read", () => readSessions(done), wanted),
+    ]);
+  }
+
+  /** For `startCoordinator`'s handlers. A throw leaves a result or a usage row unacknowledged, so it comes again. */
+  const handlers = {
+    result: async (key, result) => {
+      end(key);
+      return engine().remoteResult(result.jobId, result.attempt, result);
+    },
+    usage: async (row) => engine().remoteUsage(`${row.jobId}:${row.attempt}`, row),
+    progress: async ({ key, progress }) => engine().remoteProgress(runOf(key).jobId, progress),
+    waiting: async ({ key }) => engine().remoteWaiting(runOf(key).jobId),
+    question: async (event) => question(event),
+    conv: async (event) => {
+      if (event.kind === "status") heard.add(event.status.id);
+      return conv(event);
+    },
+    connected,
+  };
+
+  /** `work(late)` within the time limit; `late()` says the answer was already given. Never throws. */
+  async function inTime(key, work) {
+    let over = false;
+    let timer;
+    const flight = work(() => over);
+    const timeout = new Promise((resolve) => (timer = setTimeout(() => ((over = true), resolve({ accepted: false, why: "no machine in time" })), launchMs)));
+    let answer;
+    try {
+      answer = await Promise.race([flight, timeout]);
+    } catch (e) {
+      answer = { accepted: false, why: String(e?.message ?? e) };
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!answer.accepted) {
+      log(`[workers] run ${key} is not on a machine: ${answer.why}`);
+      end(key);
+      // Always, also with nothing submitted: the same key may have been submitted before a restart. Not waited for: the answer is due
+      // now. A submission still on its way is abandoned again once it lands. A key is used once, so this never reaches a newer round.
+      const again = () => giveUp(key);
+      void giveUp(key);
+      if (over) void flight.then(again, again);
+    }
+    return answer;
+  }
+
+  async function submit(job, slug, { model, agent, permission, baseSha, text }, late) {
+    const { jobId, attempt } = runOf(job.place.key);
+    const s = settings();
+    const directory = job.parentDirectory;
+    const branch = branchOf(job);
+    // the record's own: the engine finds the round in the conversation by it
+    const messageId = job.launch?.messageId ?? `msg_${jobId}_${attempt}`;
+    const params = {
+      kind: "job",
+      convId: `job-${jobId}`,
+      projectId: slug,
+      workdir: { source: "bundle", localPath: directory, branch, baseSha, setup: s.projects[slug].setup, author: await author(directory) },
+      session: {
+        id: job.childSessionID,
+        agent,
+        model: `${model.providerID}/${model.modelID}${model.variant ? `#${model.variant}` : ""}`,
+        ruleset: machineRules(permission, home),
+        prompt: { messageId, text },
+        ...(job.title ? { title: job.title } : {}),
+        ...(job.parentSessionID ? { parentId: job.parentSessionID } : {}),
+      },
+      limits: { ceilingMs: job.ceilingMs ?? CEILING_MS, stallMs: STALL_MS },
+      credMode: "edge",
+    };
+    const login = await currentLogin(job, model);
+    const sources = await packFor(job, slug);
+    const packSources = sources?.definition ? { ...sources, definition: { name: agent, text: machineDefinition(sources.definition, home) } } : sources;
+    if (late()) return { accepted: false, why: "no machine in time" };
+    track(job.place.key, job, model, login.token);
+    let res;
+    try {
+      res = await link.submit({ jobId, attempt, params, login, packSources });
+    } catch (e) {
+      throw new Error(redact(e?.message ?? e, login.token));
+    }
+    if (!res.ok) return { accepted: false, why: redact(`${res.code}: ${res.error}`, login.token) };
+    void renew(job.place.key); // it may have changed while the machine was being made or woken
+    return { accepted: true, sessionId: job.childSessionID, fresh: res.fresh === true };
+  }
+
+  return {
+    async launch(job, { model, agent, prompt, permission, baseCommit }) {
+      const { fresh: _, ...answer } = await inTime(job.place.key, async (late) => {
+        const directory = job.parentDirectory;
+        const slug = await projectOf(directory);
+        const listed = slug && Object.hasOwn(settings()?.projects ?? {}, slug);
+        const [ready, capacity, baseExists] = await Promise.all([
+          listed ? link.prepare({ projectId: slug, repoDir: directory }) : { ready: false },
+          link.capacity(),
+          commitHere(directory, baseCommit),
+        ]);
+        const placed = placeRun({ ...job, launch: { ...job.launch, model } }, { settings: settings(), projectId: slug, snapshotReady: ready.ready, ...capacity, baseExists });
+        if (placed.on !== "machine") return { accepted: false, why: placed.why };
+        return submit(job, slug, { model, agent, permission, baseSha: baseCommit, text: prompt }, late);
+      });
+      return answer;
+    },
+
+    async nextRound(job, { text }) {
+      return inTime(job.place.key, async (late) => {
+        const directory = job.parentDirectory;
+        const slug = await projectOf(directory);
+        if (!slug || !settings()?.projects?.[slug]) return { accepted: false, why: "the project is not listed" };
+        const branch = branchOf(job);
+        // the round starts from what was delivered, so a new machine has it
+        const tip = await git(directory, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).then((o) => o.trim(), () => job.baseSha);
+        return submit(job, slug, { model: job.launch.model, agent: job.agent, permission: job.permission, baseSha: tip, text }, late);
+      });
+    },
+
+    stop: async (job) => void (await link.stop(job.place.key)),
+    pause: async (job) => void (await link.pause(job.place.key)),
+    remove: async (job) => void (await link.remove(job.place.key)),
+
+    handlers,
+  };
+}

@@ -19,6 +19,8 @@ import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
 import { readFile, rename, access } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 import {
   validateSource,
   parseSourceList,
@@ -44,6 +46,10 @@ const COULDNT_CHECK = "Couldn't check the sources for credentials; try again";
 const CORRUPT = "The saved research sources file is damaged, so research is paused. Settings → Research sources can start a new list; the damaged file is kept next to it";
 const UNREADABLE = "The saved research sources couldn't be read, so research is paused; check the permissions of ~/.manta/research-sources.json";
 const WIRE_ONLY_KEYS = ["builtin", "kind", "enabled", "secretRefs", "missingSecrets", "addedBy", "addedAt"];
+const STALE = "The list changed since this page loaded, so nothing was saved. It was reloaded; try again.";
+
+/** Which list a page was given: a save carrying another one was made from an older list. */
+const versionOf = (rows) => createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
 
 /**
  * The store can't be read. A ResearchError so the search tools relay its sentence; `safe` lets the outside check relay it too; `rpcStatus`
@@ -206,11 +212,12 @@ export function createResearchSources({
     } catch {
       shared = null; // display only: unknown reads as "nothing missing"
     }
-    const sources = withBuiltins(doc.sources).map(expand).map((s) => {
+    const stored = withBuiltins(doc.sources);
+    const sources = stored.map(expand).map((s) => {
       const secretRefs = secretNamesOf(s);
       return { ...s, secretRefs, missingSecrets: shared ? secretRefs.filter((n) => !shared.has(n)) : [] };
     });
-    return { sources, notices: Array.isArray(doc.migration?.notices) ? [...doc.migration.notices] : [] };
+    return { sources, notices: Array.isArray(doc.migration?.notices) ? [...doc.migration.notices] : [], version: versionOf(stored) };
   }
 
   /** Move the damaged file next to itself as `<file>.corrupt-<time>` (never over an earlier copy), so it can be recovered by hand. */
@@ -254,8 +261,112 @@ export function createResearchSources({
     return null;
   }
 
+  /** A user's source as given (with `enabled`), checked: `{ source, row }` (`row`: as it is stored) or `{ error }`. */
+  function userRow(input, old) {
+    const checked = validateSource(sourceFields(input));
+    if (!checked.ok) return { error: checked.error };
+    const source = checked.source;
+    if (input.enabled !== undefined && typeof input.enabled !== "boolean") return { error: `"${source.id}": enabled must be true or false` };
+    return { source, row: { ...source, kind: source.command ? "command" : "url", enabled: input.enabled !== false, addedBy: old?.addedBy ?? "user", addedAt: old?.addedAt ?? stamp() } };
+  }
+
+  // ---- one source at a time (the `research_source` tool) ----
+
   /**
-   * `research:sources-save`: the whole ordered list. `{ ok: true }` or `{ ok: false, error, id? }`; nothing is written on a refusal.
+   * What one change does to the stored document: `{ ok:true, sources, before, after, from, to, total }` (`before` / `after`: the stored row,
+   * null when there is none; `from` / `to`: its place from 1) or `{ ok:false, error }`. `fields` are those of the Settings dialog; only the
+   * ones given change. Writes nothing.
+   */
+  async function edit(doc, { action, id, fields = {}, position } = {}) {
+    const bad = (error) => ({ ok: false, error });
+    if (!["add", "update", "remove"].includes(action)) return bad('action must be "add", "update" or "remove"');
+    if (typeof id !== "string" || !id) return bad("Say which source: pass its id");
+    const list = withBuiltins(doc.sources);
+    const at = list.findIndex((r) => r.id === id);
+    const before = at < 0 ? null : list[at];
+    const given = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== null));
+    const unknown = Object.keys(given).find((k) => k !== "enabled" && (k === "id" || WIRE_ONLY_KEYS.includes(k)));
+    if (unknown) return bad(`"${unknown}" can't be set`);
+    if (action === "add" && before) return bad(before.kind === "builtin" ? `"${id}" is a built-in source id` : `There is already a source "${id}"; use update`);
+    if (action !== "add" && !before) return bad(`Unknown source "${id.slice(0, 40)}"`);
+    if (action === "remove") {
+      if (before.kind === "builtin") return bad(BUILTIN_NOT_REMOVABLE);
+      return { ok: true, sources: list.filter((r) => r !== before), before, after: null, from: at + 1, to: null, total: list.length - 1 };
+    }
+    if (action === "update" && Object.keys(given).length === 0 && position === undefined) return bad("Nothing to change: give a field or a position");
+
+    let row;
+    if (before?.kind === "builtin") {
+      const other = Object.keys(given).find((k) => k !== "enabled");
+      if (other) return bad(`"${id}" is a built-in source: it can only be turned on or off and moved`);
+      if (given.enabled !== undefined && typeof given.enabled !== "boolean") return bad(`"${id}": enabled must be true or false`);
+      row = { ...before, ...given };
+    } else {
+      const next = { ...(before ? sourceFields(before) : {}), enabled: before?.enabled !== false, ...given, id };
+      // a source is a command or a url: giving the other one replaces it and what goes with it
+      if (given.command !== undefined && given.url === undefined) {
+        delete next.url;
+        if (given.headers === undefined) delete next.headers;
+      }
+      if (given.url !== undefined && given.command === undefined) {
+        delete next.command;
+        if (given.env === undefined) delete next.env;
+      }
+      const checked = userRow(next, before);
+      if (checked.error) return bad(checked.error);
+      const refused = await credentialRefusal([checked.source]);
+      if (refused) return bad(refused.error);
+      row = checked.row;
+      if (action === "add" && list.filter(isUserRow).length >= SOURCES_MAX) return bad(`At most ${SOURCES_MAX} sources of your own`);
+    }
+    const rest = list.filter((r) => r !== before);
+    const total = rest.length + 1;
+    if (position !== undefined && !(Number.isInteger(position) && position >= 1 && position <= total)) return bad(`position must be a whole number from 1 to ${total}`);
+    const to = position ?? (before ? at + 1 : total);
+    rest.splice(to - 1, 0, row);
+    return { ok: true, sources: rest, before, after: row, from: before ? at + 1 : null, to, total };
+  }
+
+  /** What `change` would do, for the approval card: nothing is written. */
+  async function preview(input) {
+    try {
+      const { sources: _sources, ...out } = await edit(await readDoc(), input);
+      return out;
+    } catch (e) {
+      if (e instanceof SourcesError) return { ok: false, error: e.message };
+      throw e;
+    }
+  }
+
+  /**
+   * Change ONE source: read and written under the store's lock, so a save made in Settings at the same moment is not lost. `expect`: the
+   * row the user was shown when they were asked (null: there was none); a source that changed since is left alone. A damaged file is never
+   * replaced here (only the user's own save does that).
+   */
+  async function change(input, { expect } = {}) {
+    const res = await mutex.runExclusive(async () => {
+      let doc;
+      try {
+        doc = await readDoc();
+      } catch (e) {
+        if (e instanceof SourcesError) return { ok: false, error: e.message };
+        throw e;
+      }
+      if (expect !== undefined) {
+        const now = withBuiltins(doc.sources).find((r) => r.id === input.id) ?? null;
+        if (!isDeepStrictEqual(now, expect)) return { ok: false, error: `The source "${input.id}" changed since you were asked, so nothing was changed` };
+      }
+      const { sources, ...out } = await edit(doc, input);
+      if (out.ok) await writeDoc({ migration: doc.migration, sources });
+      return out;
+    });
+    if (res.ok) await changed();
+    return res;
+  }
+
+  /**
+   * `research:sources-save`: the whole ordered list. `{ ok: true, version }` or `{ ok: false, error, id?, stale? }`; nothing is written on a
+   * refusal. `version` (optional: older clients send none) is the one `list` gave; a list that changed since is refused as `stale`.
    * A built-in row is `{ id, enabled }` (anything else on it is ignored); a user row is a source plus `enabled`. A save clears the
    * migration's notices (the page has shown them).
    */
@@ -282,6 +393,7 @@ export function createResearchSources({
         doc = { version: 1, migration: {}, sources: [] };
         damaged = true;
       }
+      if (input.version !== undefined && input.version !== versionOf(withBuiltins(doc.sources))) return { ...bad(STALE), stale: true };
       const before = new Map(doc.sources.filter(isPlain).map((r) => [r.id, r]));
       const next = [];
       const seen = new Set();
@@ -294,21 +406,19 @@ export function createResearchSources({
           next.push({ id: r.id, kind: "builtin", enabled: r.enabled !== false });
           continue;
         }
-        const checked = validateSource(sourceFields(r));
-        if (!checked.ok) return bad(checked.error, typeof r.id === "string" ? r.id : undefined);
+        const checked = userRow(r, before.get(r.id));
+        if (checked.error) return bad(checked.error, typeof r.id === "string" ? r.id : undefined);
         const s = checked.source;
         if (seen.has(s.id)) return bad(`Two sources share the id "${s.id}"`, s.id);
         seen.add(s.id);
-        if (r.enabled !== undefined && typeof r.enabled !== "boolean") return bad(`"${s.id}": enabled must be true or false`, s.id);
-        const old = before.get(s.id);
         users.push(s);
-        next.push({ ...s, kind: s.command ? "command" : "url", enabled: r.enabled !== false, addedBy: old?.addedBy ?? "user", addedAt: old?.addedAt ?? stamp() });
+        next.push(checked.row);
       }
       const refused = await credentialRefusal(users);
       if (refused) return bad(refused.error, refused.id);
       if (damaged) await keepAside();
       await writeDoc({ migration: { ...doc.migration, notices: [] }, sources: next });
-      return { ok: true };
+      return { ok: true, version: versionOf(withBuiltins(next)) };
     }).then(async (res) => {
       if (res.ok) await changed();
       return res;
@@ -475,5 +585,5 @@ export function createResearchSources({
     }
   }
 
-  return { list, rows, enabledRows, webEnabled, save, migrate, test, file };
+  return { list, rows, enabledRows, webEnabled, save, preview, change, migrate, test, file };
 }

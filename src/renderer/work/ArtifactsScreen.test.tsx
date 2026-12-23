@@ -141,6 +141,12 @@ describe("the Artifacts screens", () => {
       expect(lastAsk()).toEqual({}); // the first read asks for everything
     });
 
+    it("a project with no row on the page still goes by its name: the box names every project it counts", async () => {
+      const answer = { rows: [ROWS[0]], nextCursor: null, counts: { byProject: { envie: 1, "box-26": 4, "misc-b7": 2 }, byKind: { text: 7 } }, projectNames: { envie: "Envie", "box-26": "Manta", "misc-b7": "misc" } };
+      await open(global(), { artifactsAll: () => Promise.resolve(answer) });
+      expect(chipsOf("Project")).toEqual(["All 7", "Envie 1", "Manta 4", "misc 2"]);
+    });
+
     it("chips within a row combine as any-of, and the two rows as and: the box is asked for exactly that, and the other row's counts follow it", async () => {
       await open(global());
       await press(chip("Project", "Envie"));

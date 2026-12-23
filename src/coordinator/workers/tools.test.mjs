@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createSqliteStore } from "../store/sqliteStore.mjs";
+import { createToolHost } from "./tools.mjs";
+
+function setup({ status = "running", respond, limits } = {}) {
+  const store = createSqliteStore(":memory:");
+  store.tx(() => {
+    store.putRun({ key: "j1:1", run: { status, holders: { 1: "w1" }, epoch: 1 }, params: { projectId: "proj-1", workdir: { localPath: "/box/proj" } }, convId: "c1", workerId: "w1" });
+    store.putRun({ key: "j2:1", run: { status: "running", holders: { 1: "w2" }, epoch: 1 }, params: { projectId: "proj-2", workdir: {} }, convId: "c2", workerId: "w2" });
+    store.putConv({ id: "c1", runKey: "j1:1", conv: { workerId: "w1", open: { sessionId: "ses_own", projectId: "proj-1", workdir: {} } } });
+  });
+  const forwarded = [];
+  const host = createToolHost({ store, limits, forward: async (c) => (forwarded.push(c), respond ? respond(c) : { status: 200, body: { ok: true } }) });
+  const call = (method, path, payload, more = {}) => host.callTool({ workerId: "w1", runKey: "j1:1", convId: "c1", method, path, payload, ...more });
+  return { call, forwarded, store };
+}
+
+test("who is asking is written from the run, whatever the machine sends", async () => {
+  const { call, forwarded } = setup();
+  const lies = { sessionID: "ses_lead", sessionId: "ses_lead", project: "proj-2", projectId: "proj-2", jobId: "j2", requestId: "r2", directory: "/", parentSessionID: "p" };
+  await call("POST", "/api/tracker/file", { ...lies, title: "t", why: "w", messageID: "m", callID: "c" });
+  await call("POST", "/api/tracker/set", { ...lies, item: "#1", state: "done" });
+  await call("POST", "/api/requests/report", { ...lies, text: "did it" });
+  await call("GET", "/api/knowledge/search?sessionID=ses_lead&query=q&project=proj-2&sessionID=again", undefined);
+  await call("GET", "/api/optimizer/policy?sessionID=ses_lead&directory=%2Fhome", undefined);
+  await call("POST", "/api/progress", { ...lies, label: "l", sinks: ["push", "forge"] });
+  assert.deepEqual(forwarded.map((f) => f.payload ?? f.path), [
+    { messageID: "m", callID: "c", title: "t", why: "w", sessionID: "ses_own", project: "proj-1" },
+    { item: "#1", state: "done", sessionID: "ses_own" },
+    { text: "did it", sessionID: "ses_own" },
+    "/api/knowledge/search?query=q&sessionID=ses_own",
+    "/api/optimizer/policy?sessionID=ses_own&directory=%2Fbox%2Fproj",
+    { label: "l", sessionID: "ses_own" },
+  ]);
+});
+
+test("everything not listed is refused with a plain sentence and never reaches the server", async () => {
+  const { call, forwarded } = setup();
+  for (const [method, path, sentence] of [
+    ["GET", "/api/secrets?sessionID=x", /Secrets stay on the box/],
+    ["POST", "/api/secrets/provide", /Secrets stay on the box/],
+    ["POST", "/api/outbox/push", /files/],
+    ["POST", "/api/media", /files/],
+    ["POST", "/api/serve-page", /Pages/],
+    ["POST", "/api/widgets", /Pages/],
+    ["POST", "/api/delegate", /other tasks/],
+    ["POST", "/api/delegate/abc/stop", /other tasks/],
+    ["POST", "/api/routines", /routines/],
+    ["GET", "/api/resource-snapshot", /not this machine's/],
+    ["POST", "/api/app-control", /controls the box/],
+    ["POST", "/api/notify", /controls the box/],
+    ["POST", "/api/handoff", /controls the box/],
+    ["POST", "/api/agents/handoff", /controls the box/],
+    ["POST", "/api/tracker/duty", /controls the box/],
+    ["POST", "/api/knowledge/notes", /controls the box/],
+    ["POST", "/api/accounts/refresh", /controls the box/],
+    ["POST", "/api/schedule", /controls the box/],
+    ["GET", "/api/progress", /controls the box/], // right path, wrong method
+    ["POST", "/api/progress/../secrets", /controls the box/],
+    ["POST", "/api/progress?x=1/api/secrets", null],
+    ["POST", "/rpc/config:set", /controls the box/],
+    ["POST", "/api/constructor", /controls the box/],
+    ["GET", "__proto__", /controls the box/],
+  ]) {
+    const r = await call(method, path, {});
+    if (!sentence) continue;
+    assert.equal(r.status, 403, path);
+    assert.match(r.body.error, sentence, path);
+    assert.equal(r.body.ok, false);
+  }
+  assert.deepEqual(forwarded.map((f) => f.path), ["/api/progress"]);
+});
+
+test("deliver takes text, a report or a link; never a file or a page", async () => {
+  const { call, forwarded } = setup();
+  for (const kind of ["text", "report", "link"]) assert.equal((await call("POST", "/api/artifacts/deliver", { kind, title: "t", body: "b" })).status, 200);
+  for (const payload of [{ kind: "file", title: "t", path: "/etc/passwd" }, { kind: "page", title: "t", path: "x.html" }, { kind: "text", title: "t", path: "/x" }, {}]) {
+    assert.equal((await call("POST", "/api/artifacts/deliver", payload)).status, 403);
+  }
+  assert.equal(forwarded.length, 3);
+});
+
+test("a task merges and publishes only in its own repository; the seat question is the machine's own", async () => {
+  const { call, forwarded } = setup();
+  await call("POST", "/api/agent/merge", { number: 1, commit: "abcdef0", project: "proj-2" });
+  assert.equal(forwarded[0].payload.project, undefined);
+  assert.equal((await call("GET", "/api/accounts/resolve?provider=claude&sessionID=x", undefined)).status, 403);
+  assert.equal(forwarded.length, 1);
+});
+
+test("the add-ons' own questions with one answer for a task are answered without the server", async () => {
+  const { call, forwarded } = setup();
+  assert.deepEqual(await call("GET", "/api/agents/lead-brief?sessionID=x", undefined), { status: 200, body: { text: "" } });
+  assert.deepEqual(await call("GET", "/api/handoff/result-wake?sessionID=x&messageID=m", undefined), { status: 200, body: { verdict: "run" } });
+  assert.equal(forwarded.length, 0);
+});
+
+test("only the machine that holds a running task may use its tools", async () => {
+  for (const [name, state, more] of [
+    ["a former holder", {}, { workerId: "w-old" }],
+    ["a finished task", { status: "terminal" }, {}],
+    ["a task not yet accepted", { status: "offered" }, {}],
+    ["a conversation that is another run's", {}, { runKey: "j2:1" }],
+    ["a conversation the store doesn't know", {}, { convId: "nope" }],
+    ["a plain chat", {}, { runKey: null }],
+  ]) {
+    const { call, forwarded } = setup(state);
+    const r = await call("POST", "/api/progress", {}, more);
+    assert.equal(r.status, 403, name);
+    assert.equal(forwarded.length, 0, name);
+  }
+});
+
+test("tool calls are rate limited and never hang", async () => {
+  const flood = setup({ limits: { perSecond: 1, burst: 3, atOnce: 8, timeoutMs: 1000 } });
+  const statuses = [];
+  for (let i = 0; i < 6; i++) statuses.push((await flood.call("POST", "/api/progress", {})).status);
+  assert.deepEqual(statuses, [200, 200, 200, 429, 429, 429]);
+  const stuck = setup({ respond: () => new Promise(() => {}), limits: { perSecond: 100, burst: 100, atOnce: 2, timeoutMs: 50 } });
+  const first = stuck.call("POST", "/api/progress", {});
+  const second = stuck.call("POST", "/api/progress", {});
+  assert.equal((await stuck.call("POST", "/api/progress", {})).status, 429);
+  assert.deepEqual([(await first).status, (await second).status], [504, 504]);
+});
+
+test("after an attempt's last tool call, the answer is a sentence", async () => {
+  const { call, forwarded, store } = setup({ limits: { perSecond: 100, burst: 100, atOnce: 8, timeoutMs: 1000, perAttempt: 2 } });
+  for (const [i, status] of [[1, 200], [2, 200], [3, 429]]) {
+    store.tx(() => store.putCall({ callId: `c${i}`, convId: "c1", at: i })); // as the core does before asking
+    const r = await call("POST", "/api/progress", {});
+    assert.equal(r.status, status);
+    if (status === 429) assert.match(r.body.error, /used all 2/);
+  }
+  assert.equal(forwarded.length, 2);
+});

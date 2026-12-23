@@ -1,0 +1,320 @@
+// Tasks on Freestyle machines, as the server sees them (docs/proposals/v3-briefs/M1-F-split.md): starts the coordinator's process,
+// passes `/worker/v1` through to it, and joins the job engine (`remote`), the session host and the server's own readers to it. Off (no
+// `workers.json` saying `enabled: true`, no task on a machine): nothing starts, no timer runs, no file is written.
+import { unwatchFile, watchFile } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startCoordinator } from "../coordinator/link/client.mjs";
+import { createSessionHost } from "../coordinator/link/sessionHost.mjs";
+import { createRemoteJobs } from "../coordinator/runs/remoteJobs.mjs";
+import { createWorkerSettings } from "../coordinator/runs/settings.mjs";
+import { statePath } from "../shared/paths.mjs";
+import { describeBuild } from "../cli/manta.mjs";
+import { CREDENTIALS_PATH } from "./claudeAuth.mjs";
+import { readClaudeCredentialsFile } from "./accounts.mjs";
+import { createAgentPublisher, REMOTE_CALL_CONFIG } from "./agentPublish.mjs";
+import { isDirectLoopbackRequest } from "./accountsRoute.mjs";
+import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { isQuestionForm } from "../shared/opencodeV2.mjs";
+import { readOpencodeConfig } from "./providers.mjs";
+
+const PLUGIN = fileURLToPath(new URL("../coordinator/runs/plugin.mjs", import.meta.url));
+const ASK_AGAIN_MS = 30_000; // one question reaches the server by its live event and by the link's own event
+const LOGIN_FILE_CHECK_MS = 5000;
+
+/** Test seam, as `opencode.mjs`'s `_setApiBase`: the fake Freestyle's plugin, a local forge remote, a public address, a way in once started. */
+let testOverrides = {};
+export function _setWorkerTestOverrides(next) {
+  testOverrides = next ?? {};
+}
+
+const isWorkerPath = (path) => path === "/worker/v1" || path.startsWith("/worker/v1/");
+const runRoot = (key) => key.slice(0, key.lastIndexOf(":"));
+const runAttempt = (key) => Number(key.slice(key.lastIndexOf(":") + 1));
+const onMachine = (job) => job.place?.on === "machine";
+const newestAttempt = (jobs) => jobs.reduce((a, b) => (runAttempt(b.place.key) > runAttempt(a.place.key) ? b : a));
+
+/**
+ * The server's own fetch of a project's forge, for a machine that asks: a second publisher that takes a folder, with its own bare
+ * copies. → `(directory) => { repo, branch }`. The forge login stays here.
+ */
+export function createForgeFetch({ git, copiesDir, storePath, allowLocalRemotes = false }) {
+  const publisher = createAgentPublisher({
+    git,
+    copiesDir,
+    store: { read: async () => readJsonSync(storePath, null), write: (s) => writeJsonAtomic(storePath, JSON.stringify(s)) },
+    sessionDirectory: (directory) => directory,
+    forge: {}, // fetch only
+    allowLocalRemotes,
+  });
+  return async (directory) => {
+    const res = await publisher.fetch({ sessionID: directory });
+    if (!res.ok) throw new Error(res.message);
+    const config = allowLocalRemotes ? [] : REMOTE_CALL_CONFIG;
+    const out = await git(["--git-dir", res.copyPath, ...config, "ls-remote", "--symref", "origin", "HEAD"], { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: "0" } });
+    const branch = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(String(out?.stdout ?? ""))?.[1];
+    if (!branch) throw new Error("the remote names no default branch");
+    return { repo: res.copyPath, branch };
+  };
+}
+
+/**
+ * An agent's OpenCode definition as this box has it now (the config block agents.mjs compiles, its prompt file read), for the machine
+ * that runs its task. Throws when it isn't there: the task then runs on the box.
+ */
+export async function agentDefinition(agent, { readConfig = readOpencodeConfig } = {}) {
+  const block = (await readConfig()).agent?.[agent];
+  const file = /^\{file:(.+)\}$/.exec(block?.prompt ?? "")?.[1];
+  const prompt = file
+    ? await readFile(file, "utf8").catch((e) => {
+        throw new Error(`the compiled prompt of "${agent}" can't be read (${e.code ?? e.message})`);
+      })
+    : block?.prompt;
+  if (!prompt?.trim()) throw new Error(`the box has no definition of "${agent}"`);
+  return { description: block.description, mode: block.mode, permission: block.permission, prompt };
+}
+
+/**
+ * deps, all read at call time: oc (opencode.mjs), engine() (the delegate engine), records() (the job records), git(args, opts),
+ * copiesDir, registry() (the knowledge registry, opened), seats() (the seat assigner), onAccounts(listener) → unsubscribe,
+ * publicUrl(), boxId(), api (this server's loopback address), releaseRoot, onEvent(raw) (the opencode event pump),
+ * resync(sessionIds) (the re-read after a stream reconnect), hasForm(formID).
+ */
+export async function createWorkers({ oc, engine, records, git, copiesDir, registry, seats, onAccounts, publicUrl, boxId, api, releaseRoot, onEvent, resync, hasForm, settingsFile = statePath("workers.json"), log = console.log, start = startCoordinator }) {
+  const read = createWorkerSettings({ file: settingsFile, log });
+  const enabled = () => read()?.enabled === true;
+  // tasks already on a machine finish, also when workers were turned off before this start
+  const busyAtBoot = async () => ((await records()) ?? []).some((j) => j.status === "running" && (onMachine(j) || j.launchState === "placing"));
+  const wantedAtBoot = enabled() || (await busyAtBoot());
+  const version = (await describeBuild(releaseRoot)).version;
+
+  let link = null;
+  let jobs = null;
+  let host = null; // the session host, with the sessions that went back to the box taken out
+  let unsubscribe = null;
+  let watched = null;
+  let sentSettings = "";
+  /** Sessions whose machine launch was refused or given up: they are this box's, whatever the coordinator once said of them. */
+  const boxed = new Set();
+  const asked = new Map(); // ask id → when it was passed on
+
+  const limits = (s) => ({ projects: s?.projects ?? {}, maxMachines: s?.maxMachines, dailyUsd: s?.dailyUsd });
+
+  /** A question or permission request of a machine's task takes the box's own path, as if its event had just arrived. */
+  async function question({ ask }) {
+    const now = Date.now();
+    for (const [id, at] of asked) if (now - at > ASK_AGAIN_MS) asked.delete(id);
+    if (asked.has(ask.askId)) return;
+    if (ask.kind === "question" && (await hasForm(ask.body.id))) return;
+    asked.set(ask.askId, now);
+    if (ask.kind === "question") onEvent({ type: "form.created", data: { form: ask.body } });
+    else onEvent({ type: "permission.asked", data: ask.body });
+  }
+
+  function liveEvent(evt) {
+    const d = evt.data;
+    if (boxed.has(d?.sessionID ?? d?.form?.sessionID ?? d?.info?.metadata?.sessionID)) return;
+    if (evt.type === "form.created" && isQuestionForm(d?.form)) asked.set(d.form.id, Date.now());
+    if (evt.type === "permission.asked" && d?.id) asked.set(d.id, Date.now());
+    onEvent(evt);
+  }
+
+  /** What was missed for these sessions is read again: the chats, then the questions nobody heard. */
+  async function onResync(sessionIds) {
+    const ids = sessionIds.filter((id) => !boxed.has(id));
+    await resync(ids);
+    for (const sid of ids) {
+      for (const body of await oc.listQuestionForms(sid, { strict: true })) await question({ ask: { askId: body.id, kind: "question", body } });
+      for (const body of await oc.listPermissions(sid)) await question({ ask: { askId: body.id, kind: "permission", body } });
+    }
+  }
+
+  /** The newest login of the seat that serves the task's conversation on this box. */
+  async function loginFor(job, model) {
+    const seat = await seats().resolve("claude", job.childSessionID, job.parentSessionID, { model: model.modelID });
+    if (!seat.live && !seat.credentialFile && seat.reason !== "no-seats") throw new Error("no seat can serve");
+    const creds = await readClaudeCredentialsFile(seat.live || !seat.credentialFile ? CREDENTIALS_PATH : seat.credentialFile);
+    return { token: creds?.accessToken };
+  }
+
+  function onLoginChange(listener) {
+    const accounts = onAccounts(listener);
+    watched = () => listener();
+    watchFile(CREDENTIALS_PATH, { interval: LOGIN_FILE_CHECK_MS, persistent: false }, watched);
+    unsubscribe = () => (accounts(), unwatchFile(CREDENTIALS_PATH, watched));
+  }
+
+  /** The newest record of the task whose machine run is `key`'s. */
+  const ofTask = async (key) => ((await records()) ?? []).filter((j) => onMachine(j) && runRoot(j.place.key) === runRoot(key));
+
+  /** A usage row of an attempt that no record names any more (the task was resumed) lands on the task's newest round, once. */
+  async function usage(key, row) {
+    const mine = await ofTask(key);
+    if (mine.some((j) => j.place.usageRows?.includes(row.id))) return;
+    const to = mine.some((j) => j.place.key === key) || mine.length === 0 ? key : newestAttempt(mine).place.key;
+    await engine().remoteUsage(to, row);
+  }
+
+  /** → the running link, started now if it isn't, or null when a machine could not reach this box. */
+  function ensure() {
+    if (link) return link;
+    const url = testOverrides.publicUrl ?? publicUrl();
+    if (!url) {
+      log("[workers] this box has no address a machine can reach, so tasks run on the box");
+      return null;
+    }
+    const s = read();
+    sentSettings = JSON.stringify(limits(s));
+    const sessions = createSessionHost({ engine: () => link?.engine() ?? null, onEvent: liveEvent, onResync });
+    host = {
+      ...sessions,
+      owns: (id) => !boxed.has(id) && sessions.owns(id),
+      running: () => sessions.running().filter((id) => !boxed.has(id)),
+    };
+    const forge = createForgeFetch({ git, copiesDir, storePath: statePath("coordinator-forge.json"), allowLocalRemotes: testOverrides.allowLocalRemotes });
+    const handlers = {};
+    link = start({
+      config: {
+        api,
+        dbPath: statePath("coordinator.sqlite"),
+        logDir: statePath("coordinator-logs"),
+        tmpDir: statePath("coordinator-tmp"),
+        // a kept machine may run an older release of this box
+        accept: { min: "0.0.0", max: version },
+        desired: { build: version, sha256: "0".repeat(64), url },
+        plugin: testOverrides.plugin ?? PLUGIN,
+        machines: { url, box: boxId(), stateFile: statePath("coordinator-machines.json"), keyFile: s?.keyFile, releaseRoot, settings: limits(s), ...testOverrides.machines },
+        ...testOverrides.config,
+      },
+      handlers,
+      fetchForge: forge,
+    });
+    jobs = createRemoteJobs({
+      link,
+      engine: () => ({
+        remoteResult: (...a) => engine().remoteResult(...a),
+        remoteProgress: (...a) => engine().remoteProgress(...a),
+        remoteWaiting: (...a) => engine().remoteWaiting(...a),
+        remoteUsage: usage,
+      }),
+      settings: read,
+      home: homedir(),
+      projectOf: async (directory) => (await (await registry())?.lookup(directory))?.slug ?? null,
+      author: async (directory) => {
+        const value = async (name) => String((await git(["-C", directory, "config", name]))?.stdout ?? "").trim();
+        return { name: await value("user.name"), email: await value("user.email") };
+      },
+      git: async (directory, args) => String((await git(["-C", directory, ...args]))?.stdout ?? ""),
+      loginFor,
+      onLoginChange,
+      liveRuns: async () => ((await records()) ?? []).filter((j) => j.status === "running" && onMachine(j)),
+      packFor: async (job, slug) => ({ home: homedir(), agent: job.agent.replace(/^agent-/, ""), seat: `${slug}.md`, definition: await agentDefinition(job.agent) }),
+      question,
+      conv: (event) => sessions.conv(event),
+      keyOfSession: async (sessionId) => {
+        const mine = ((await records()) ?? []).filter((j) => onMachine(j) && j.childSessionID === sessionId);
+        return mine.length ? newestAttempt(mine).place.key : null;
+      },
+    });
+    Object.assign(handlers, jobs.handlers, {
+      // both: each reads its own part of what the link sends only once
+      connected: (at) => Promise.all([jobs.handlers.connected(at), sessions.connected(at)]),
+    });
+    oc.setSessionHost(host);
+    return link;
+  }
+
+  /** The coordinator reads its limits once at its start: a change of the file is sent before the next placement. */
+  function sendSettings() {
+    const next = limits(read());
+    const text = JSON.stringify(next);
+    if (text === sentSettings) return;
+    sentSettings = text;
+    // not waited for: the placement has 20 seconds; a failure is sent again with the next one
+    link.settings(next).catch((e) => {
+      sentSettings = "";
+      log(`[workers] the new settings did not reach the coordinator: ${e?.message ?? e}`);
+    });
+  }
+
+  const UNREACHABLE = "this box has no address a machine can reach";
+  /** An accepted session is the machine's at once: asked before its first status arrives, the box would not have it. */
+  const claim = (res) => {
+    if (!res.accepted) return res;
+    boxed.delete(res.sessionId);
+    if (!host.owns(res.sessionId)) host.conv({ kind: "status", status: { id: res.sessionId, state: "busy" } });
+    return res;
+  };
+  const need = () => {
+    if (!ensure()) throw new Error(UNREACHABLE);
+    return jobs;
+  };
+
+  /** `deps.remote` of the job engine. */
+  const remote = {
+    async launch(job, options) {
+      let why = enabled() ? null : "workers are off";
+      if (!why && !ensure()) why = UNREACHABLE;
+      if (why) {
+        // the same key may have been submitted before a restart
+        link?.abandon(job.place.key).catch((e) => log(`[workers] run ${job.place.key}: not abandoned: ${e?.message ?? e}`));
+        boxed.add(job.childSessionID);
+        return { accepted: false, why };
+      }
+      sendSettings();
+      const res = await jobs.launch(job, options);
+      if (!res.accepted) boxed.add(job.childSessionID);
+      return claim(res);
+    },
+    async nextRound(job, options) {
+      if (!ensure()) return { accepted: false, why: UNREACHABLE };
+      sendSettings();
+      return claim(await jobs.nextRound(job, options));
+    },
+    stop: async (job) => need().stop(job),
+    pause: async (job) => need().pause(job),
+    async remove(job) {
+      need();
+      // a running task whose machine is removed goes on the box under the same session: given up for good, also after a restart
+      if (job.status !== "running") return jobs.remove(job);
+      await link.abandon(job.place.key);
+      boxed.add(job.childSessionID);
+    },
+  };
+
+  return {
+    /** The engine's `deps.remote`: nothing while workers are off and nothing was started. Read at every use. */
+    remote: () => (link || wantedAtBoot || enabled() ? remote : undefined),
+    /** Called once the server listens: with workers on, runs that survived a restart report to it from here on. */
+    start() {
+      if (wantedAtBoot) ensure();
+      testOverrides.started?.({ engine, registry });
+    },
+    /** `/worker/v1` goes to the coordinator, whose own token check decides. → false: not ours, the server's gates apply. */
+    pipeHttp(req, res, path) {
+      if (!link || !isWorkerPath(path)) return false;
+      link.pipeHttp(req, res);
+      return true;
+    },
+    pipeUpgrade(req, socket, head, path) {
+      if (!link || !isWorkerPath(path)) return false;
+      link.pipeUpgrade(req, socket, head);
+      return true;
+    },
+    /** The coordinator's own calls of the server's API for a machine's tools: its token, the allowlisted routes, this machine only. */
+    authorizes: (req) => Boolean(link) && isDirectLoopbackRequest(req) && link.authorizes(req),
+    /** Of these running sessions, the ones that run on this box. */
+    localSessions: (ids) => (host ? ids.filter((id) => !host.owns(id)) : ids),
+    /** Of these live task ids (a Set, taken from), the ones that run on this box. */
+    boxTasks(ids, jobRecords) {
+      for (const j of jobRecords) if (onMachine(j)) ids.delete(j.id);
+      return ids;
+    },
+    async close() {
+      unsubscribe?.();
+      await link?.close();
+    },
+  };
+}

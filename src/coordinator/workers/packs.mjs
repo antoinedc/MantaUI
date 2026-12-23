@@ -1,0 +1,97 @@
+// `params.pack`: the files an agent needs in the machine's home (its definition, brief, skills, the global instructions), by hash.
+// Only the folders listed here are read; the server's secret scanner runs over each file and a hit leaves the file out. The bytes that
+// were scanned are the bytes kept and served.
+import { createHash } from "node:crypto";
+import { readFile, readdir, realpath, stat } from "node:fs/promises";
+import { join, sep } from "node:path";
+import { createSecretScanner } from "../../server/knowledge/secretScan.mjs";
+
+export const PACK_LIMITS = Object.freeze({ fileBytes: 1048576, totalBytes: 16 * 1048576, files: 500, depth: 8 });
+/** Everything a pack may hold lies under one of these, relative to the home folder (the daemon refuses anything else). */
+export const PACK_ROOTS = Object.freeze([".config/opencode", ".agents", ".manta/agents"]);
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
+
+/** What one agent's task takes along. `seat`: the file name of the project's brief in the agent's `seats/`. */
+export function packSources({ agent, seat }) {
+  if (!NAME.test(agent ?? "") || (seat !== undefined && !NAME.test(seat))) throw new Error("pack: that is not an agent or brief name");
+  const own = `.manta/agents/${agent}`;
+  return [
+    `${own}/agent.md`,
+    `${own}/skills`,
+    ...(seat ? [`${own}/seats/${seat}`] : []),
+    ".config/opencode/AGENTS.md",
+    ".config/opencode/skills",
+    ".agents/skills",
+  ];
+}
+
+/**
+ * `definition`: { name, text } — the agent's OpenCode definition, written from the box's (not a file read here). Scanned like the
+ * others, but never left out: without it no task of the agent can run, so this throws.
+ * → { pack: [{ path, sha256, bytes }], skipped: [{ path, reason }] }. The files are stored in `store` under their hash.
+ * Throws when the secret scanner can't run: nothing leaves this box unchecked.
+ */
+export async function buildPack({ home, agent, seat, definition, store, scanner = createSecretScanner(), limits = PACK_LIMITS, log = () => {} }) {
+  const scan = scanner.snapshot();
+  const pack = [];
+  const skipped = [];
+  const blobs = new Map();
+  const realRoots = [];
+  for (const root of PACK_ROOTS) realRoots.push(await realpath(join(home, root)).catch(() => null));
+  const inside = (p) => realRoots.some((r) => r && (p === r || p.startsWith(r + sep)));
+  const skip = (path, reason) => {
+    skipped.push({ path, reason });
+    log("warn", `pack: ${path} is left out (${reason})`);
+  };
+  let total = 0;
+
+  async function take(path, depth) {
+    let real;
+    let info;
+    try {
+      real = await realpath(join(home, path));
+      info = await stat(real);
+    } catch (e) {
+      if (e.code === "ENOENT") return;
+      return skip(path, "unreadable");
+    }
+    if (!inside(real)) return skip(path, "a link that leaves the allowed folders");
+    if (info.isDirectory()) {
+      if (depth >= limits.depth) return skip(path, "nested too deeply");
+      for (const name of (await readdir(real)).sort()) {
+        // hidden files (.env, .git) and installed packages are never part of an agent's instructions
+        if (!name.startsWith(".") && name !== "node_modules") await take(`${path}/${name}`, depth + 1);
+      }
+      return;
+    }
+    if (!info.isFile()) return skip(path, "not a file");
+    if (info.size > limits.fileBytes) return skip(path, "too large");
+    const why = await keep(path, await readFile(real));
+    if (why) skip(path, why);
+  }
+
+  /** Scanned and kept, or the reason it isn't. */
+  async function keep(path, data) {
+    if (data.length > limits.fileBytes) return "too large";
+    if (pack.length >= limits.files || total + data.length > limits.totalBytes) return "the pack is full";
+    const verdict = await scan.scan(data.toString("utf8"));
+    if (verdict.unavailable) throw new Error("pack: the secret scanner can't run, so no file is sent to a machine");
+    if (!verdict.clean) return "it looks like it holds a secret";
+    const sha256 = createHash("sha256").update(data).digest("hex");
+    total += data.length;
+    blobs.set(sha256, data);
+    pack.push({ path, sha256, bytes: data.length });
+  }
+
+  const sources = packSources({ agent, seat });
+  if (definition) {
+    if (!NAME.test(definition.name)) throw new Error("pack: that is not an agent or brief name");
+    const why = await keep(`.config/opencode/agents/${definition.name}.md`, Buffer.from(definition.text));
+    if (why) throw new Error(`pack: the definition of "${definition.name}" is not sent (${why})`);
+  }
+  for (const source of sources) await take(source, 0);
+  store.tx(() => {
+    for (const [sha256, data] of blobs) store.putBlob(sha256, data);
+  });
+  return { pack, skipped };
+}

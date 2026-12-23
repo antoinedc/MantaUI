@@ -86,5 +86,6 @@ export async function loadArtifacts(f: Filter, pages: number): Promise<Artifacts
     cursor = page.nextCursor;
     if (!cursor) break;
   }
-  return { rows: mergePages(got), nextCursor: cursor, counts: (first as ArtifactsAll).counts };
+  const { counts, projectNames } = first as ArtifactsAll;
+  return { rows: mergePages(got), nextCursor: cursor, counts, ...(projectNames ? { projectNames } : {}) };
 }
