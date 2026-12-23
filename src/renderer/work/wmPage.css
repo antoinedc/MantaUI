@@ -35,7 +35,7 @@ dialog.wm-sheet[data-wide] > .wm-pagecol { flex: 1 1 auto; min-height: 0; margin
 .wm-pver-btn { padding-inline: 10px; }
 
 /* the band under the head: an older version on screen, and what changed in this one (a line each, whole, wrapping) */
-.wm-pold { margin: 0; padding: 8px 24px; background: var(--wait-bg); color: var(--wait); font-size: 13px; overflow-wrap: anywhere; }
+.wm-pold { margin: 0; padding: 8px 24px; background: var(--wait-bg); color: var(--wait); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 .wm-pold > span { display: block; }
 
 /* the page: the frame fills what the head and the band leave. It stays light in a dark app (its own colours; an opaque white behind a page that paints none). */
