@@ -1253,6 +1253,12 @@ test("a handler whose session still has a command running is not finished: nothi
   await expectMovedOnQuietly(w, id, state);
 });
 
+test("a handler whose command the box stopped at its end is not still working: it gets the follow-up at once", async (t) => {
+  const { w, spec, state } = await itemHandled(t);
+  await w.engine.jobEnded(endJob(w, spec, { commandsAtEnd: { checked: true, stopped: "wait", running: [{ command: "make test", startedAt: T0 }] } }));
+  assert.equal(state.nudges.length, 1);
+});
+
 test("a handler that is idle once its command ended, and still names nothing, gets the one follow-up and then the hold", async (t) => {
   const { w, id, spec, state } = await itemHandled(t, { working: true });
   await w.engine.jobEnded(endJob(w, spec, { commandsAtEnd: { checked: true, running: [{ command: "make test", startedAt: T0 }] } }));
