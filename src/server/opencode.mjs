@@ -14,7 +14,7 @@
 import { spawn as cpSpawn } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { readFileSync, existsSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import http from "node:http";
 import { expandTilde, patchPath } from "../shared/paths.mjs";
@@ -449,6 +449,26 @@ const { call: ocCall } = createOcClient({ send: (url, init) => ocFetch(url, init
  *  @param {{ directory: string, title?: string, permission?: Array<{ permission: string, pattern: string, action: "allow"|"deny"|"ask" }>, metadata?: object, signal?: AbortSignal, id?: string, parentID?: string, agent?: string, model?: { providerID: string, modelID: string, variant?: string }, permissions?: Array<{ action: string, resource: string, effect: "allow"|"deny"|"ask" }> }} opts
  *  @returns {Promise<{ id: string, title: string, directory: string, projectID: string }>}
  */
+// OpenCode 2.6.7 posts EVERY child session's reply into its parent as a `<background-result kind="subagent">` message, and wakes the parent
+// (its session/execution/subagent-report.ts; 2.0.30 reported only the children its own `subagent` tool started). Manta's child sessions are
+// tasks whose result the box posts itself, so each one carries OpenCode's own "quiet child" mark (its Code Mode agent marker, which names the
+// session it is on: a subagent below that session inherits the metadata but not the mark, and still reports).
+const QUIET_CHILD_KEY = "codemodeAgent";
+const quietChildMark = (sessionId) => ({ childID: sessionId, structured: false, kind: "agent" });
+
+/**
+ * Give an existing Manta child session the quiet mark (tasks made before the upgrade). `marked`, or `skipped` (gone, not a child, already marked).
+ * Throws when it can't be read or written.
+ */
+export async function quietChildSession(sessionId) {
+  const read = await readSession(sessionId);
+  if (read.state === "unknown") throw new Error(`could not read session ${sessionId}`);
+  const s = /** @type {any} */ (read.state === "found" ? read.session : null);
+  if (!s?.parentID || s.metadata?.[QUIET_CHILD_KEY]?.childID === sessionId) return "skipped";
+  await ocCall("updateSession", (c, o) => c.session.update({ sessionID: sessionId, metadata: { ...s.metadata, [QUIET_CHILD_KEY]: quietChildMark(sessionId) } }, o), { ignoreBody: true });
+  return "marked";
+}
+
 // opencode requires an ABSOLUTE directory: given `~/projects/x` it resolves
 // the tilde against its own server cwd ($HOME), persisting the corrupt
 // `/home/<user>/~/projects/x`. resolveProjectCwd-fed callers (/clear) pass tilde
@@ -464,7 +484,10 @@ export async function createSession({ directory, title = "", permission, metadat
   // location). `agent`/`model` are set explicitly so the session never falls
   // back to inheritance.
   if (id) body.id = id;
-  if (parentID) body.parentID = parentID;
+  if (parentID) {
+    body.parentID = parentID;
+    body.id ??= `ses_${randomUUID().replaceAll("-", "")}`; // the quiet mark names the session, so a child's id is always minted here
+  }
   if (agent) body.agent = agent;
   if (model?.providerID && model?.modelID) {
     body.model = { providerID: model.providerID, id: model.modelID, ...(model.variant ? { variant: model.variant } : {}) };
@@ -494,6 +517,16 @@ export async function createSession({ directory, title = "", permission, metadat
       throw new Error("opencode createSession metadata must be a plain object");
     }
     body.metadata = metadata;
+  }
+  if (parentID) {
+    // OpenCode copies the parent's metadata onto a child created without its own, so that copy is made here when the mark is added to it.
+    let own = metadata;
+    if (own === undefined) {
+      const parent = await readSession(parentID, { signal });
+      if (parent.state === "unknown") throw new Error(`could not read the parent session ${parentID}`);
+      own = /** @type {any} */ (parent.state === "found" ? parent.session : null)?.metadata;
+    }
+    body.metadata = { ...own, [QUIET_CHILD_KEY]: quietChildMark(body.id) };
   }
   // The numeric `err.status` (set by ocCall) lets callers distinguish a
   // DEFINITIVE rejection (4xx — nothing was created) from an unknown outcome

@@ -1,6 +1,6 @@
 // The Code Mode trial for the rare Manta tools (docs/superpowers/specs/2026-12-16-token-savings-wave1.md, initiative 5).
 //
-// What OpenCode 2.0.30 does (proven by scripts/opencode-v2/codemode.e2e.mjs on the pinned binary):
+// What OpenCode 2.6.7 does (proven by scripts/opencode-v2/codemode.e2e.mjs on the pinned binary):
 //   - a plugin tool registered `codemode: true` is NOT in the request's tool list: it is one entry of the Code Mode catalog, a block of the
 //     system prompt, and the model reaches it from inside the generic `execute` tool as `tools.<namespace>.<name>(…)`;
 //   - a tool registered twice, once direct and once with `{ codemode: true, namespace }`, coexists: the direct one is in `event.tools`
@@ -46,42 +46,39 @@ export function armOf(sessionID: string): Arm {
   return n % 2 === 0 ? "codemode" : "direct";
 }
 
-// What OpenCode 2.0.30 prints for a PARTIAL catalog (a catalog too big for its budget lists some tools and sends the model to `search`) and for a
-// COMPLETE one. Cutting our group leaves the namespaces OpenCode brings itself, which fit: its block is then the complete form. Both forms were read
-// from the pinned binary's output (codemode.e2e.mjs checks the rewritten block equals the one a request without the trial carries, byte for byte).
-const PARTIAL_INTRO = /They cannot be called directly, and neither can `search`\. Both only work/;
-const COMPLETE_INTRO = "They cannot be called directly. They only work";
-const PARTIAL_BODY = /The catalog is partial\.[^\n]*Do not guess tool names\.\n\n- search\(\{[\s\S]*?\n\n(?=## Available tools)/;
-const COMPLETE_BODY = "The catalog is complete. Do not guess tool names.\n\n";
+// How OpenCode 2.6.7 prints the catalog (its codemode/catalog.ts; checked against the pinned binary by codemode.e2e.mjs): namespaces are
+// listed by name only, one line each (`- manta`, `- opencode // …`), in a list under "## Namespaces" that ends at a blank line. A line that
+// starts with two spaces belongs to the entry above it (its description, or a tool OpenCode pins under it).
+const NAMESPACES = "## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n\n";
 
-/** Where a `- <namespace> (` group starts in a catalog, or -1. A group is a line at column 0 (`- name (N tools)`), its entries are indented. */
-function groupStart(text: string, ns: string): number {
-  const marker = `\n- ${ns} (`;
-  const i = text.indexOf(marker);
-  return i < 0 ? -1 : i + 1;
+/** Where the entry of namespace `ns` is in the list: [start, end) of its lines, plus the bounds of the list. Null when it isn't listed. */
+function findGroup(text: string, ns: string): { start: number; end: number; listStart: number; listEnd: number } | null {
+  const head = text.indexOf(NAMESPACES);
+  if (head < 0) return null;
+  const listStart = head + NAMESPACES.length;
+  const blank = text.indexOf("\n\n", listStart);
+  const listEnd = blank < 0 ? text.length : blank;
+  let at = listStart;
+  while (at < listEnd) {
+    let end = at;
+    do {
+      const nl = text.indexOf("\n", end + 1);
+      end = nl < 0 || nl > listEnd ? listEnd : nl;
+    } while (end < listEnd && text.startsWith("  ", end + 1));
+    const line = text.slice(at, end).split("\n", 1)[0];
+    if (line === `- ${ns}` || line.startsWith(`- ${ns} `)) return { start: at, end, listStart, listEnd };
+    at = end + 1;
+  }
+  return null;
 }
 
-/**
- * `text` without the group of ours in its Code Mode catalog, or null when it has none. A group is a column-0 `- <ns> (` line and the entries under
- * it; it ends at the next column-0 `- ` line (a group follows) or at a blank line / the end (it was the last one).
- */
+/** `text` without our namespace in its Code Mode catalog, or null when it isn't listed there. A list left empty goes with its heading. */
 export function cutGroup(text: string, ns: string = CODE_MODE_NAMESPACE): string | null {
-  const start = groupStart(text, ns);
-  if (start < 0) return null;
-  const m = /\n- |\n\n/.exec(text.slice(start));
-  if (m && m[0] === "\n- ") return text.slice(0, start) + text.slice(start + m.index + 1); // another group follows: drop ours and its line break
-  const end = m ? start + m.index : text.length;
-  return text.slice(0, start - 1) + text.slice(end); // the last group: drop the line break before it
-}
-
-/**
- * The Code Mode block as OpenCode prints it when the catalog is complete (the form a request without our group carries). A complete block is
- * returned as it is. A block whose OTHER groups are still cut short (`- name (9 tools, 4 shown)`: a box with many MCP tools, partial even without
- * ours) stays partial: calling it complete would be false.
- */
-export function asCompleteCatalog(text: string): string {
-  if (/^- .+ \(\d+ tools?, \d+ shown\)/m.test(text)) return text;
-  return text.replace(PARTIAL_INTRO, COMPLETE_INTRO).replace(PARTIAL_BODY, COMPLETE_BODY);
+  const g = findGroup(text, ns);
+  if (!g) return null;
+  if (g.start === g.listStart && g.end === g.listEnd) return text.slice(0, g.listStart - NAMESPACES.length).replace(/\n\n$/, "") + text.slice(g.listEnd);
+  if (g.end === g.listEnd) return text.slice(0, g.start - 1) + text.slice(g.end); // the last entry: drop the line break before it
+  return text.slice(0, g.start) + text.slice(g.end + 1);
 }
 
 const textOf = (b: any): string | null => (typeof b === "string" ? b : typeof b?.text === "string" ? b.text : null);
@@ -90,7 +87,7 @@ const textOf = (b: any): string | null => (typeof b === "string" ? b : typeof b?
 function findHolder(system: any[]): { i: number; text: string } | null {
   for (let i = 0; i < system.length; i++) {
     const text = textOf(system[i]);
-    if (text !== null && text.includes("Code Mode") && groupStart(text, CODE_MODE_NAMESPACE) >= 0) return { i, text };
+    if (text !== null && text.includes("Code Mode") && findGroup(text, CODE_MODE_NAMESPACE)) return { i, text };
   }
   return null;
 }
@@ -185,8 +182,7 @@ export function createCodeMode(deps: CodeModeDeps) {
         if (holder) {
           const cut = cutGroup(holder.text);
           if (cut !== null) {
-            const text = asCompleteCatalog(cut);
-            system[holder.i] = typeof system[holder.i] === "string" ? text : { ...system[holder.i], text };
+            system[holder.i] = typeof system[holder.i] === "string" ? cut : { ...system[holder.i], text: cut };
             write(sid, intended, "direct", true, "cut");
             return;
           }

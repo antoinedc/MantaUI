@@ -16,6 +16,8 @@ import {
   contentText,
   toolOutputText,
   normalizeToolMetadata,
+  backgroundResultText,
+  isBackgroundSubagent,
   sessionFromV2,
   permissionFromV2,
   isQuestionForm,
@@ -543,4 +545,17 @@ test("mapTimeline: a task an agent started from its conversation carries its pro
   assert.equal(p.isolation, "worktree");
   const bad = part({ jobId: "j1", startedFrom: "mention", project: { slug: 3 }, branch: 7, isolation: "weird" });
   for (const k of ["startedFrom", "project", "branch", "isolation"]) assert.equal(k in bad, false, k);
+});
+
+test("OpenCode 2.6.7's background-result envelope is peeled like the older one, also without metadata", () => {
+  const text = '<background-result kind="subagent" sessionID="ses_c" state="completed" description="say <hi>">\nran a </subagent> b\n</background-result>';
+  assert.equal(backgroundResultText(text, { childID: "ses_c", state: "completed", description: "say <hi>" }), "ran a </subagent> b");
+  assert.equal(backgroundResultText(text, {}), "ran a </subagent> b");
+});
+
+test("a subagent is a background one when asked to be, or (2.6.7, no such input) while its result says the child is running", () => {
+  assert.equal(isBackgroundSubagent({ background: true }, {}), true);
+  assert.equal(isBackgroundSubagent({ agent: "general" }, { sessionID: "ses_c", status: "running" }), true);
+  assert.equal(isBackgroundSubagent({ agent: "general" }, { sessionID: "ses_c", status: "completed" }), false);
+  assert.equal(normalizeToolMetadata("subagent", { sessionID: "ses_c", status: "running" }, {}).background, true);
 });

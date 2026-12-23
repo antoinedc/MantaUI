@@ -45,6 +45,14 @@ function shellEvent(text, extra = {}) {
   };
 }
 
+// A result OpenCode 2.6.7 already cut: the two ends of the output with a note between them, `truncated` and the file in the structured result.
+function cutByOpencode(whole, file) {
+  const text = `${whole.slice(0, 1_500)}\n\n[lines 30-500 of 2000 cut (8 KB); full output saved to ${file}]\n\n${whole.slice(-49_500)}`;
+  const event = shellEvent(text);
+  Object.assign(event.result.output, { truncated: true, fullOutputPath: file });
+  return event;
+}
+
 const on = async () => "on";
 const capWith = (over = {}) => createShellCap({ armOf: on, save: (text) => saveFullOutput(text, scratch), ...over });
 const seenText = (event) => event.result.content[0].text;
@@ -78,20 +86,20 @@ describe("AC6.1: a long shell result is capped, with the failure and the way bac
     const whole = log(60_000, 150); // the failure is on line 150 (~6,700 characters in): past the kept start, inside the first 9,000 OpenCode drops
     const osFile = join(scratch, "sh_opencode.out");
     writeFileSync(osFile, whole);
-    const arrived = `${whole.slice(-51_000)}\n[showing lines 400-2000 of 2000; full output saved to ${osFile}]`;
-    const event = shellEvent(arrived);
+    const event = cutByOpencode(whole, osFile);
+    const arrived = event.result.content[0].text;
     await capWith({ save: () => assert.fail("no copy is made when OpenCode already named the file") }).afterExecute(event);
     const seen = seenText(event);
     assert.ok(seen.length <= SHELL_CAP_LIMIT);
     assert.ok(seen.includes(`Full output: ${osFile} `));
-    assert.ok(!seen.includes("[showing lines"), "OpenCode's own note is replaced, not repeated");
+    assert.ok(!seen.includes("[lines 30-500"), "OpenCode's own note is replaced, not repeated");
     assert.ok(seen.startsWith(whole.slice(0, SHELL_CAP_HEAD)), "the true start of the output");
     assert.ok(whole.indexOf("FAIL src/parser") > SHELL_CAP_HEAD && whole.indexOf("FAIL src/parser") < 9_000, "fixture: the failure is in what OpenCode dropped");
     assert.ok(!arrived.includes("FAIL src/parser"), "and not in what it sent");
     assert.ok(seen.includes("FAIL src/parser.test.mjs"), "the failure in the part OpenCode dropped");
     assert.ok(seen.endsWith(whole.slice(-SHELL_CAP_TAIL)));
     // its file unreadable: the result is left exactly as OpenCode cut it, and the failure is logged
-    const gone = shellEvent(`${whole.slice(-51_000)}\n[showing lines 400-2000 of 2000; full output saved to ${join(scratch, "nope.out")}]`);
+    const gone = cutByOpencode(whole, join(scratch, "nope.out"));
     const before = structuredClone(gone);
     const logged = [];
     await capWith({ log: (tag) => logged.push(tag) }).afterExecute(gone);

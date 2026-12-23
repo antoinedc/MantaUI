@@ -248,11 +248,11 @@ try {
     console.log("\n[AC6] the connection drops after part of a text reply");
     const t = await turn({ faults: [{ drop: "text", text: "partial reply" }], text: "Reply with exactly: fine" });
     check("AC6 the turn ends succeeded", t.endType === "succeeded", j({ end: t.endType, error: t.endError }));
-    const second = t.reqs[1]?.body.messages ?? [];
-    const textOf = (m) => (typeof m.content === "string" ? [m.content] : (m.content ?? []).filter((c) => c.type === "text").map((c) => c.text)).join("");
-    const lastUser = [...second].reverse().find((m) => m.role === "user");
-    check("AC6 exactly two requests; the second carries the partial assistant text", t.reqs.length === 2 && second.some((m) => m.role === "assistant" && textOf(m).includes("partial reply")), j(second).slice(0, 600));
-    check("AC6 and the synthetic 'continue' message, last", /^The previous response was interrupted\. Continue from where you left off without repeating completed content\.$/.test(lastUser ? textOf(lastUser) : ""), lastUser ? textOf(lastUser) : "no user message");
+    // OpenCode 2.6.7 (session/runner/step.ts): a reply cut after its output began is marked failed and generated again from the start;
+    // the partial text is not sent back and no "continue" message is added (2.0.30 did both). Text only: a tool call is AC7.
+    const sent = (r) => JSON.stringify((r?.body.messages ?? []).map((m) => [m.role, typeof m.content === "string" ? m.content : (m.content ?? []).map((c) => c.text)]));
+    check("AC6 exactly two requests; the second asks for the reply again, without the partial text", t.reqs.length === 2 && sent(t.reqs[1]) === sent(t.reqs[0]) && !sent(t.reqs[1]).includes("partial reply"), sent(t.reqs[1]).slice(0, 600));
+    check("AC6 the new reply arrives whole", t.replies.includes("fine"), j(t.replies));
     check("AC6 one 'continued' line (retries=1), preceded by its retry line (provider.transport), and no recovered line", outcomeOf(t, "continued").length === 1 && t.lines.at(-1) === `[model-retry] continued session=${t.sid} retries=1` && retryLinesOf(t).length === 1 && / type=provider\.transport /.test(t.lines[0]) && outcomeOf(t, "recovered").length === 0, j(t.lines));
   }
 

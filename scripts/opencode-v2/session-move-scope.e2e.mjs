@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A chat's project is where it STARTED (src/server/projectScope.mjs): moving it with OpenCode's own `session_move` gives it no other
+// A chat's project is where it STARTED (src/server/projectScope.mjs): moving it with OpenCode's own `session.move` gives it no other
 // project. On the REAL pinned OpenCode V2 binary: a scripted stand-in plays the model and calls the real move tool from `execute`; the
 // box side is the real project registry, the real record of where a chat started (fed from the server's real event stream) and the real
 // checks of the agents engine. No API spend.
@@ -126,11 +126,11 @@ try {
   const folderOf = async (id) => (await getSession(id))?.directory;
   /** The model calls the real move tool; returns once OpenCode has stored the new folder. */
   const move = async (id, to) => {
-    await turn(id, `RUNCODE return await tools.opencode.session_move({ directory: ${JSON.stringify(to)} })`);
+    await turn(id, `RUNCODE return await tools.opencode.session.move({ directory: ${JSON.stringify(to)} })`);
     for (let i = 0; i < 100 && (await folderOf(id)) !== to; i++) await new Promise((r) => setTimeout(r, 100));
     if ((await folderOf(id)) !== to) {
       const part = JSON.stringify(mock.requests.at(-1)?.body?.messages?.slice(-2));
-      throw new Error(`session_move did not move the chat to ${to}: ${part?.slice(0, 700)}`);
+      throw new Error(`session.move did not move the chat to ${to}: ${part?.slice(0, 700)}`);
     }
   };
   const repositoryAllowed = async (sessionID, repoName) => !(await agents.forgeRulesScope({ sessionID, repo: `github.com/acme/${repoName}` })).error;
@@ -152,7 +152,7 @@ try {
   for (const [where, to] of [["another project", mantaui.path], ["a plain folder", plain], ["the home folder", home]]) {
     await move(id, to);
     const r = await refusals(id);
-    check(`moved to ${where} with session_move: still held to Ronda, nothing changes`, allMoved(r) && !(await repositoryAllowed(id, "ronda")), JSON.stringify(r));
+    check(`moved to ${where} with session.move: still held to Ronda, nothing changes`, allMoved(r) && !(await repositoryAllowed(id, "ronda")), JSON.stringify(r));
   }
 
   await move(id, mantaui.path);

@@ -249,8 +249,8 @@ try {
   check("the background command survived and its result reached the session", readFileSync(`${D.bg}/marker`, "utf8").trim() === "BG-RESULT" && /state=\\"completed\\"[^}]*BG-RESULT/.test(await timeline(bg)));
   await wait(turn);
   check("the turn in flight finished", /TURN-RESULT\\n/.test(await timeline(turn)));
-  await until("the subagent's result reaches its parent", async () => /subagent sessionID=[^}]*completed/.test(await timeline(parent)), 90_000);
-  check("the subagent's result reached its parent, whose folder was unloaded", /subagent sessionID=[^}]*completed/.test(await timeline(parent)));
+  await until("the subagent's result reaches its parent", async () => /kind=\\?"subagent\\?" sessionID=[^}]*completed/.test(await timeline(parent)), 90_000);
+  check("the subagent's result reached its parent, whose folder was unloaded", /kind=\\?"subagent\\?" sessionID=[^}]*completed/.test(await timeline(parent)));
 
   // a queued message and a scheduled wake-up (Manta's schedule is a prompt sent later) both run in the unloaded folder
   await prompt(queued, "go on");

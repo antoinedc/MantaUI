@@ -116,7 +116,8 @@ const codeModeBlock = (body) => {
   const t = systemText(body).find((x) => x.includes("# Code Mode")) ?? null;
   return t && t.replace(/\/tmp\/manta-v2-sandbox-[A-Za-z0-9]+/g, "<sandbox>");
 };
-const catalogOf = (block) => (block ? block.slice(block.indexOf("## Available tools")) : "");
+const catalogOf = (block) => (block ? block.slice(block.indexOf("## Namespaces")) : "");
+const GROUP_LINE = new RegExp(`\\n- ${CODE_MODE_NAMESPACE}(?=\\n| |$)`);
 const namesOf = (main) => (main ? main.body.tools.map((t) => t.name) : null);
 const mantaBytes = (main) => main.body.tools.filter((t) => MANTA_NAMES.has(t.name)).reduce((n, t) => n + sizeOf(t), 0);
 const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -137,7 +138,7 @@ try {
   const refBlock = codeModeBlock(ref.main.body);
   const refTask = await turn(off, { session: { permissions: [{ action: "*", resource: "*", effect: "deny" }, { action: "read", resource: "*", effect: "allow" }, { action: "progress_report", resource: "*", effect: "allow" }, { action: "research_fetch", resource: "*", effect: "allow" }] }, answer: { keep: [] } });
   check("reference (trial off): every Manta tool is listed directly", CODE_MODE_TOOLS.every((n) => refNames.includes(n)));
-  check("reference (trial off): the catalog has no `manta` group", !refBlock.includes(`- ${CODE_MODE_NAMESPACE} (`), catalogOf(refBlock).slice(0, 300));
+  check("reference (trial off): the catalog has no `manta` group", !GROUP_LINE.test(refBlock), catalogOf(refBlock).slice(0, 300));
   numbers.reference = { tools: refNames.length, mantaToolTokens: tokens(mantaBytes(ref.main)), codeModeBlockTokens: tokens(Buffer.byteLength(refBlock)), requestTokens: tokens(sizeOf(ref.main.body)) };
   await off.stop();
   off = null;
@@ -164,11 +165,11 @@ try {
   check('arm "codemode": the tools used on >= 1% of calls, and the one a direct neighbour passes for, are still listed directly', [...KEPT_DIRECT_BY_USE, ...KEPT_DIRECT_BY_NEIGHBOUR].every((n) => cNames.includes(n)));
   check('arm "codemode": OpenCode\'s own tools and `execute` are still there', ["read", "edit", "shell", "grep", "glob", "execute"].every((n) => cNames.includes(n)));
   const inCatalog = CODE_MODE_TOOLS.filter((n) => cBlock.includes(`tools.${CODE_MODE_NAMESPACE}.${n}(`));
-  const partial = /The catalog is partial/.test(cBlock);
+  const partial = /call `search\(\.\.\.\)` first/.test(cBlock); // OpenCode 2.6.7 lists a namespace by name only and says to search it
   check('arm "codemode": the tool scoping still removes what the box drops (the Architect\'s agent_propose) while the lead\'s agent_handoff stays', !cNames.includes("agent_propose") && !dNames.includes("agent_propose") && cNames.includes("agent_handoff"), JSON.stringify({ codemode: cNames.filter((n) => /^agent_/.test(n)), direct: dNames.filter((n) => /^agent_/.test(n)) }));
-  check('arm "codemode": the catalog holds the `manta` group', cBlock.includes(`- ${CODE_MODE_NAMESPACE} (`));
+  check('arm "codemode": the catalog holds the `manta` group', GROUP_LINE.test(cBlock), catalogOf(cBlock).slice(0, 400));
   check('arm "codemode": every moved tool is reachable: listed in the catalog, or the catalog says to `search` for it', inCatalog.length === CODE_MODE_TOOLS.length || partial, `${inCatalog.length}/${CODE_MODE_TOOLS.length} listed, partial=${partial}`);
-  numbers.samples = { codeModeBlockHead: cBlock.slice(0, 1500), mantaGroup: cBlock.slice(cBlock.indexOf(`- ${CODE_MODE_NAMESPACE} (`), cBlock.indexOf(`- ${CODE_MODE_NAMESPACE} (`) + 2500), refBlockHead: refBlock.slice(0, 900) };
+  numbers.samples = { codeModeBlockHead: cBlock.slice(0, 1500), mantaGroup: catalogOf(cBlock).slice(0, 2500), refBlockHead: refBlock.slice(0, 900) };
   numbers.codemode = { tools: cNames.length, mantaToolTokens: tokens(mantaBytes(c.main)), codeModeBlockTokens: tokens(Buffer.byteLength(cBlock)), requestTokens: tokens(sizeOf(c.main.body)), catalogListed: inCatalog.length, catalogPartial: partial };
 
   check('arm "codemode": the whole request is at least 4,000 tokens smaller than the "direct" arm\'s (the catalog it adds is paid for)', numbers.direct.requestTokens - numbers.codemode.requestTokens >= 4000, JSON.stringify({ direct: numbers.direct.requestTokens, codemode: numbers.codemode.requestTokens }));
@@ -237,7 +238,7 @@ try {
   check("a record holds no text: only time, session id, arm and three facts", lines.every((l) => Object.keys(l).sort().join() === "applied,catalog,execute,intended,sid,t,v"));
 
   console.log("numbers:", JSON.stringify(numbers, null, 1));
-  if (process.env.CODEMODE_E2E_OUT) writeFileSync(process.env.CODEMODE_E2E_OUT, JSON.stringify({ numbers, cutGroupSample: cutGroup("x\n- manta (1 tool)\n  - a\n- other (1 tool)\n  - b") }, null, 1));
+  if (process.env.CODEMODE_E2E_OUT) writeFileSync(process.env.CODEMODE_E2E_OUT, JSON.stringify({ numbers, cutGroupSample: cutGroup("x\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n\n- manta\n- other") }, null, 1));
 } finally {
   const failed = results.filter((x) => !x.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

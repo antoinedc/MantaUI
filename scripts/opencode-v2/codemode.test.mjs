@@ -18,7 +18,7 @@ import { mantaPlanAgentBlock } from "../../src/server/providers.mjs";
 
 const { tree, imp } = await loadManta("9a8b".repeat(8));
 after(() => tree.cleanup());
-const { armOf, trialEnabled, cutGroup, asCompleteCatalog, createCodeMode, TRIAL_ENV } = await imp("lib/codemode.mjs");
+const { armOf, trialEnabled, cutGroup, createCodeMode, TRIAL_ENV } = await imp("lib/codemode.mjs");
 const { createToolScope } = await imp("lib/toolScope.mjs");
 const { CODE_MODE_TOOLS, KEPT_DIRECT_BY_NAME, KEPT_DIRECT_BY_USE, KEPT_DIRECT_BY_NEIGHBOUR, CODE_MODE_NAMESPACE, isCodeModeTool } = await imp("tools/codemode.mjs");
 const { allTools } = await imp("tools/index.mjs");
@@ -235,41 +235,38 @@ describe("the arm of a session", () => {
 
 // ------------------------------------------------------------------------------------------------------ the catalog text
 
-// What OpenCode 2.0.30 printed (copied from the pinned binary's request, codemode.e2e.mjs): a partial catalog and the complete one.
-const OPENCODE_GROUP = "- opencode (2 tools) // Tools for managing OpenCode itself.\n  - tools.opencode.worktree_list(): Promise<{ worktrees: Array<{ directory: string }> }> // List a repository's worktrees.\n  - tools.opencode.worktree_create({\n  name: string,\n}): Promise<{ directory: string }> // Create a named worktree.";
-const MANTA_GROUP = `- ${CODE_MODE_NAMESPACE} (43 tools, 17 shown)\n  - tools.manta.forge_rules_docs(): Promise<string | null> // Return the full forge-rules authoring guide...\n  - tools.manta.knowledge_read({\n  /** The ref of a hit from knowledge_search. */\n  ref: string,\n}): Promise<string | null> // Read one knowledge page...`;
-const COMPLETE_BLOCK = `# Code Mode\n\nUse the \`execute\` tool to call the tools listed below. They cannot be called directly. They only work inside code you pass to \`execute\`.\n\nThe catalog is complete. Do not guess tool names.\n\n## Available tools\n\n${OPENCODE_GROUP}\n\nSkills provide specialized instructions.`;
-const PARTIAL_BLOCK = `# Code Mode\n\nUse the \`execute\` tool to call the tools listed below. They cannot be called directly, and neither can \`search\`. Both only work inside code you pass to \`execute\`.\n\nThe catalog is partial. Inside \`execute\`, use \`search(...)\` to find a tool, then call it by the \`path\` in the result. \`search\` is synchronous. Call it without \`await\`; it does not return a Promise. Do not guess tool names.\n\n- search({\n  query?: string,\n  /** @integer @minimum 0 */\n  offset?: number,\n}): {\n  items: Array<{\n      path: string,\n    }>,\n}\n\n## Available tools\n\n${MANTA_GROUP}\n${OPENCODE_GROUP}\n\nSkills provide specialized instructions.`;
+// What OpenCode 2.6.7 prints (its codemode/catalog.ts; the pinned binary's request is checked in codemode.e2e.mjs): namespaces by name only.
+const HEAD = "# Code Mode\n\nThe tools and namespaces below, and `search`, cannot be called directly: they only work as JavaScript inside `execute`.\n\n## Namespaces\n\nA namespace is not a tool. Call `search({ namespace })` to find its tools.\n\n";
+const JOB_ENTRY = "- job // Wait for background work instead of waiting, sleeping or polling.";
+const MANTA_ENTRY = `- ${CODE_MODE_NAMESPACE}`;
+const OPENCODE_ENTRY = "- opencode // Tools for managing OpenCode itself.\n  // A second line of its description.";
+const TAIL = "\n\nSkills provide specialized instructions.\n- manta-release // a skill, not a namespace";
+const catalog = (...entries) => HEAD + entries.join("\n") + TAIL;
+const WITHOUT = catalog(JOB_ENTRY, OPENCODE_ENTRY);
+const WITH = catalog(JOB_ENTRY, MANTA_ENTRY, OPENCODE_ENTRY);
 
 describe("cutting our group out of the catalog", () => {
-  test("a group followed by another is removed with its own line break; the rest is untouched", () => {
-    const cut = cutGroup(PARTIAL_BLOCK);
-    assert.ok(cut.includes(OPENCODE_GROUP) && !cut.includes("tools.manta."));
-    assert.ok(cut.includes("## Available tools\n\n- opencode (2 tools)"), "no blank line is left where the group was");
+  test("cut, the block is byte for byte the one without the trial, wherever our entry sits", () => {
+    assert.equal(cutGroup(WITH), WITHOUT);
+    assert.equal(cutGroup(catalog(JOB_ENTRY, OPENCODE_ENTRY, MANTA_ENTRY)), WITHOUT);
+    assert.equal(cutGroup(catalog(MANTA_ENTRY, JOB_ENTRY, OPENCODE_ENTRY)), WITHOUT);
   });
 
-  test("the last group of the list is removed with the line break before it", () => {
-    const text = `## Available tools\n\n${OPENCODE_GROUP}\n${MANTA_GROUP}\n\nSkills provide specialized instructions.`;
-    assert.equal(cutGroup(text), `## Available tools\n\n${OPENCODE_GROUP}\n\nSkills provide specialized instructions.`);
+  test("its description and pinned tool lines go with our entry", () => {
+    const entry = `${MANTA_ENTRY} // Manta. (more: search)\n  // more words\n  - tools.manta.knowledge_read(input): Promise<string>`;
+    assert.equal(cutGroup(catalog(JOB_ENTRY, entry, OPENCODE_ENTRY)), WITHOUT);
   });
 
-  test("a catalog without our group gives null", () => {
-    assert.equal(cutGroup(COMPLETE_BLOCK), null);
+  test("ours was the only namespace: the heading goes too", () => {
+    assert.equal(cutGroup(catalog(MANTA_ENTRY)), "# Code Mode\n\nThe tools and namespaces below, and `search`, cannot be called directly: they only work as JavaScript inside `execute`." + TAIL);
   });
 
-  test("a partial block with our group cut is the complete block, byte for byte (what a request without the trial carries)", () => {
-    assert.equal(asCompleteCatalog(cutGroup(PARTIAL_BLOCK)), COMPLETE_BLOCK);
-  });
-
-  test("a complete block is returned as it is", () => {
-    assert.equal(asCompleteCatalog(COMPLETE_BLOCK), COMPLETE_BLOCK);
-  });
-
-  test("a block whose OTHER groups are still cut short stays partial (it was partial before us: calling it complete would be false)", () => {
-    const long = `# Code Mode\n\nThey cannot be called directly, and neither can \`search\`. Both only work.\n\nThe catalog is partial. Use \`search(...)\`. Do not guess tool names.\n\n- search({\n}): {}\n\n## Available tools\n\n- axiom (60 tools, 12 shown)\n  - tools.axiom.a(): x\n\nend`;
-    assert.equal(asCompleteCatalog(long), long);
+  test("a catalog without our group gives null (a line elsewhere that merely starts with our name is not it)", () => {
+    assert.equal(cutGroup(WITHOUT), null);
+    assert.equal(cutGroup(catalog("- manta-extra", OPENCODE_ENTRY)), null);
   });
 });
+
 
 // ------------------------------------------------------------------------------------------------------ what each arm does to a request
 
@@ -282,7 +279,7 @@ const idOf = (arm, tag = "") => {
     if (armOf(id) === arm) return id;
   }
 };
-const request = (sid, over = {}) => ({ sessionID: sid, system: [{ type: "text", text: "base" }, { type: "text", text: PARTIAL_BLOCK }, { type: "text", text: "tail" }], messages: [], tools: tools(), ...over });
+const request = (sid, over = {}) => ({ sessionID: sid, system: [{ type: "text", text: "base" }, { type: "text", text: WITH }, { type: "text", text: "tail" }], messages: [], tools: tools(), ...over });
 const trial = (over = {}) => {
   const records = [];
   const cm = createCodeMode({ enabled: true, record: (r) => records.push(r), now: () => 42, ...over });
@@ -299,7 +296,7 @@ describe('arm "codemode"', () => {
     for (const n of CODE_MODE_TOOLS) assert.ok(!(n in e.tools), `${n} is still listed directly`);
     for (const n of ALL.filter((x) => !CODE_MODE_TOOLS.includes(x))) assert.ok(n in e.tools, `${n} was removed`);
     for (const n of OPENCODE_OWN) assert.ok(n in e.tools, n);
-    assert.equal(blockOf(e), PARTIAL_BLOCK, "the catalog is left as OpenCode built it");
+    assert.equal(blockOf(e), WITH, "the catalog is left as OpenCode built it");
   });
 
   test("AC5.4: a box that could not answer keeps every tool direct, and the request is today's", () => {
@@ -308,7 +305,7 @@ describe('arm "codemode"', () => {
     const { cm, records } = trial();
     cm.onContext(e, { answered: false });
     assert.deepEqual(sorted(Object.keys(e.tools)), sorted([...ALL, ...OPENCODE_OWN]));
-    assert.equal(blockOf(e), COMPLETE_BLOCK, "our group is cut out of the catalog: the prefix is what it was");
+    assert.equal(blockOf(e), WITHOUT, "our group is cut out of the catalog: the prefix is what it was");
     assert.equal(records[0].intended, "codemode");
     assert.equal(records[0].applied, "direct", "recorded as what the session got, not what its id says");
   });
@@ -325,7 +322,7 @@ describe('arm "codemode"', () => {
 
   test("no tool is removed when the catalog does not hold our group (a removed direct copy would have no way to be reached)", () => {
     const sid = idOf("codemode");
-    for (const system of [[{ type: "text", text: COMPLETE_BLOCK }], [], undefined, [{ type: "text", text: "no catalog here" }]]) {
+    for (const system of [[{ type: "text", text: WITHOUT }], [], undefined, [{ type: "text", text: "no catalog here" }]]) {
       const e = request(sid, { system });
       const { cm, records } = trial();
       cm.onContext(e, { answered: true });
@@ -340,12 +337,12 @@ describe('arm "direct"', () => {
   test("every tool stays and our group is cut out of the catalog; a block that is a plain string is handled too", () => {
     const sid = idOf("direct");
     for (const asString of [false, true]) {
-      const e = request(sid, asString ? { system: ["base", PARTIAL_BLOCK] } : {});
+      const e = request(sid, asString ? { system: ["base", WITH] } : {});
       const { cm } = trial();
       cm.onContext(e, { answered: true });
       assert.deepEqual(sorted(Object.keys(e.tools)), sorted([...ALL, ...OPENCODE_OWN]));
       const text = asString ? e.system[1] : blockOf(e);
-      assert.equal(text, COMPLETE_BLOCK);
+      assert.equal(text, WITHOUT);
     }
   });
 
@@ -369,7 +366,7 @@ describe("the trial switched off, and bad input", () => {
     assert.deepEqual(records, []);
   });
 
-  test("a request that is not the 2.0.30 shape is left alone and never throws", () => {
+  test("a request that is not the expected shape is left alone and never throws", () => {
     const { cm, records } = trial();
     for (const e of [undefined, null, {}, { sessionID: "" }, { sessionID: "ses_x" }, { sessionID: "ses_x", tools: [] }, { sessionID: "ses_x", tools: "x" }, { sessionID: 3, tools: {} }]) {
       assert.doesNotThrow(() => cm.onContext(e, { answered: true }));

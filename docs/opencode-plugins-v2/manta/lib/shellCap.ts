@@ -49,9 +49,6 @@ const FAILURE = new RegExp(
 );
 const ZERO_SUMMARY = /\b(?:0|no|zero) (?:fail(?:ed|ures?)|errors?)\b/gi;
 
-// OpenCode's own cut of an over-long shell result (it keeps the tail and names the file holding all of it).
-const OPENCODE_NOTE = /\n?\[showing lines [^\]\n]*; full output saved to ([^\]\s]+)\]\s*$/;
-
 const n = (x: number) => x.toLocaleString("en-US");
 
 export interface CapResult {
@@ -181,14 +178,15 @@ export function createShellCap(deps: ShellCapDeps) {
       if (big.length === 0) return; // the common case: nothing to ask about
       const sessionID = typeof event.sessionID === "string" ? event.sessionID : "";
       if (!sessionID || (await deps.armOf(sessionID)) !== "on") return;
+      const out = event.result?.output as any;
       for (const part of big) {
         const original = part.text as string;
-        const note = OPENCODE_NOTE.exec(original);
-        // OpenCode already cut this one (it keeps only the last 51,200 bytes) and named the file holding all of it: cut from that file, so the
-        // start and any failure in the part OpenCode dropped are kept too; when it can't be read the result is left alone. Otherwise the full text is
-        // what we hold, so we keep a copy for the path.
-        const fullPath = note ? note[1] : save(original);
-        const body = note ? readFull(fullPath) : original;
+        // OpenCode already cut this one (its result says so: it keeps the two ends and names the file holding all of it): cut from that
+        // file, so a failure in the part OpenCode dropped is kept too; when it can't be read the result is left alone. Otherwise the
+        // full text is what we hold, so we keep a copy for the path.
+        const opencodeFile = out?.truncated === true && out.output === original && typeof out.fullOutputPath === "string" ? out.fullOutputPath : null;
+        const fullPath: string = opencodeFile ?? save(original);
+        const body = opencodeFile ? readFull(fullPath) : original;
         if (body === null) {
           // OpenCode's file can't be read back (gone, unreadable, over 16 MB): its own cut stays as it is
           deps.log?.("shell_cap_error", { msg: `couldn't read ${fullPath}; the result was left as OpenCode cut it` });
@@ -197,7 +195,6 @@ export function createShellCap(deps: ShellCapDeps) {
         const capped = capShellText(body, fullPath);
         if (!capped || capped.text.length >= original.length) continue;
         part.text = capped.text;
-        const out = event.result?.output as any;
         if (out && typeof out === "object" && out.output === original) out.output = capped.text;
         else if (event.result && event.result.output === original) event.result.output = capped.text;
         deps.log?.("shell_cap", { before: original.length, after: capped.text.length, cut: capped.cut });
