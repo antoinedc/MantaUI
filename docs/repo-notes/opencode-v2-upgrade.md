@@ -157,3 +157,13 @@ injected I/O (`upgradeV2.test.mjs`); real runs use the sandbox harness
 control stubbed. Never point a test at `:4096` / `~/.config/opencode` /
 `~/.local/share/opencode`.
 
+
+## 2.0.30 → 2.6.7 (what a box depends on)
+
+- The config Manta merges (`upgradeV2Prepare.mjs` `mergeV2Config`) sets `experimental.part_rows: false`: without it replies go to a new
+  `session_part` table that neither Manta's history readers nor 2.0.30 read. A project config with its own `experimental` block and no
+  `part_rows` turns it back on for that project. Recheck it at the next version bump (`scripts/opencode-v2/db-readers.e2e.mjs`).
+- Every child session reports into its parent since 2.6.x: a child Manta creates carries the quiet mark (`opencode.mjs` `createSession`,
+  `quietChildren.mjs` for older ones; `child-report.e2e.mjs`).
+- A newer binary replacing an older one needs free room (`assertRoomToUpgrade`) and keeps the old one as `~/.opencode/bin/opencode-previous`.
+  `upgrade-measure.mjs` measures a migration and tries the old binary on the migrated file (run it on a throwaway VM).
