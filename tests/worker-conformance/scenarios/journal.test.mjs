@@ -94,17 +94,17 @@ scenario('busy-stream-is-acked', async s => {
 
 scenario('journal-full-keeps-the-result', async s => {
   await s.prompt('chat', 'baseline')
-  const id = await s.submitJob({ ceilingMs: 10000 })
-  await s.reach(id, 'run', 'running')
+  const ids = [await s.submitJob({ ceilingMs: 10000 }), await s.submitJob({ ceilingMs: 10000 })]
+  for (const id of ids) await s.reach(id, 'job', 'running')
   await s.disconnect('w1', 60000)
   for (let i = 0; i < 100; i++) await s.producePart('chat', `${i}`.padEnd(100, 'x'), true) // small ones: what is left free is less than the ending needs
   await s.advance(12000)
   assert.ok(s.backlog('w1') > 0, 'the journal must really be full')
-  assert.ok(s.journalled().some(f => f.type === 'job.result'), 'the result found its reserve')
+  assert.equal(s.journalled().filter(f => f.type === 'job.result').length, 2, 'both results found their reserve')
   await s.settle()
-  assert.equal(s.results()[0].outcome, 'timed_out')
+  assert.deepEqual(s.results().map(r => r.outcome), ['timed_out', 'timed_out'])
   assert.equal(s.storedParts('chat').length, 101, 'and every waiting part arrived')
-}, { capBytes: 24000 })
+}, { capBytes: 24000, slots: 2 })
 
 scenario('message-while-ending', async s => {
   const id = await s.submitJob()
