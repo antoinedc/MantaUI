@@ -1,6 +1,6 @@
 // inventory.check.mjs — no server needed. Run: node --import ./scripts/testSandbox.mjs --test tests/app-contract/*.check.mjs
 //
-// 1. inventory.json equals what inventory.mjs builds from the code RIGHT NOW (a channel, route or event added to an app without a case
+// 1. inventory.json lists the surfaces inventory.mjs finds in the code RIGHT NOW (a channel, route or event added to an app without a case
 //    or a stated reason fails here);
 // 2. every surface has a case or a reason, every case claims real surfaces, the required areas have cases, and ≥ 90 % of the surfaces
 //    the desktop or iOS app uses have a case.
@@ -10,15 +10,17 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildInventory, stable } from "./inventory.mjs";
+import { buildInventory } from "./inventory.mjs";
 import { CASES } from "./cases/index.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const recorded = JSON.parse(readFileSync(join(HERE, "inventory.json"), "utf8"));
 const { inventory, stale } = await buildInventory();
 
-test("inventory.json equals the inventory built from the code", () => {
-  assert.equal(stable(inventory), readFileSync(join(HERE, "inventory.json"), "utf8"), "run: node tests/app-contract/inventory.mjs --write");
+test("inventory.json lists the surfaces the code uses today", () => {
+  // (which files use them is information, not contract: it may lag until the next --write)
+  const core = (inv) => inv.surfaces.map((s) => `${s.id} → ${s.case ?? "no case"}`);
+  assert.deepEqual(core(recorded), core(inventory), "run: node tests/app-contract/inventory.mjs --write");
 });
 
 test("every surface has a case or a stated reason; every case claims surfaces that exist", () => {

@@ -44,16 +44,11 @@ Always close proxies and stop processes in close(), also on setup failure.
   use a private bridge for the proxy, probe a worker-only sentinel from the
   coordinator namespace and audit coordinator filesystem reads during the job.
 
-## Reducer binding assumptions
+## What `reducers` runs
 
-The reducer run needs `src/shared/workerProtocol` (tested against `118ddc7c`),
-not vendored here. A daemon kill restores job checkpoints and reloads the actual
-journal. Lost active execution feeds `opencodeLost`; a checkpoint already in
-finishing resumes its finish step, not the original work. This models recovery,
-not durability of a real daemon's checkpoints.
+The real coordinator core, worker cores and journal of `src/shared/workerProtocol`, on a memory disk that can die in the middle of a
+write, with a fake engine that is its own process: `kill(id, { engine })` kills the daemon with or without it. Only the socket, the
+engine, git and the store file are fake. Observations are taken at the wire, at the engine and at the parent, never read back from a core.
 
-`producePart(convId, text, final, messageId?, partId?, rev?)` returns the worker
-export body. To test backpressure, a rejected append surfaces `JournalFull`;
-the fixture retries that rejected final from the export after trim. It never
-repairs admitted frames. `compact-revision-gap` tests a different case: if an
-unacknowledged draft is compacted away, the subsequent final must still arrive.
+`producePart` isn't awaited to the disk: with a full journal it waits for the coordinator, as the daemon's reader does (`backlog(id)`).
+`mutations.mjs` plants defects in a copy of the package and expects red; a new rule comes with its defect.

@@ -32,6 +32,7 @@ export default defineConfig({
       "src/gateway/**",
       "src/cli/**", // node:test (the manta entry point)
       "scripts/**",
+      "tests/worker-conformance/**", // node:test and its own runner
       ".claude/**",
       "video/**",
     ],

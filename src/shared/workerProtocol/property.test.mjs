@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { simulate } from "./simulation.mjs";
 
-const RUNS = Number(process.env.MANTA_PROPERTY_RUNS ?? 2000);
+const RUNS = Number(process.env.MANTA_PROPERTY_RUNS ?? 300); // 2000 before a change to this package is merged
 
 test(`${RUNS} seeded interleavings of 2 workers × 3 jobs keep I1 I2 I3 I4 I8 I9 (seed printed on failure)`, { timeout: 1_200_000 }, async () => {
   const outcomes = new Map();

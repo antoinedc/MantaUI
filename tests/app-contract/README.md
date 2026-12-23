@@ -9,12 +9,12 @@ unchanged, against the new stack (U7, U9, U11, U14).
 
 | File | What |
 |---|---|
-| `inventory.mjs` / `inventory.json` | Every surface (rpc channel, http route, /events kind and stream sub, /pty message) the three consumers use, built from their code; `case` or `notCovered` for each; request/response schemas folded in from `schemas.json` |
+| `inventory.mjs` / `inventory.json` | Every surface (rpc channel, http route, /events kind and stream sub, /pty message) the three consumers use, built from their code; `case` or `notCovered` for each |
 | `notcovered.mjs` | The stated reason for each surface without a case |
 | `cases/*.mjs`, `cases/index.mjs` | The cases, grouped by area, in run order |
 | `fixture/build.mjs`, `fixture/seed.mjs` | The deterministic fixture: git repos, AI-CLI stand-ins, files (build); chats, tool calls, a question, schedule, routine, webhook, secret, page, widget, outbox file (seed, through the server's own API) |
 | `lib/harness.mjs`, `lib/preload.mjs` | A sandboxed stack of today's server for recording |
-| `record.mjs` | Boots the stack, seeds, runs every case, writes `recordings/<case>.json` and `schemas.json` |
+| `record.mjs` | Boots the stack, seeds, runs every case, writes `recordings/<case>.json` |
 | `run.mjs` | Replays the cases against any server and fails on any difference |
 | `inventory.check.mjs`, `lib.check.mjs` | Server-free tests: the inventory equals the code; the suite's own machinery |
 
@@ -24,7 +24,7 @@ Heavy: record and replay boot tmux, opencode and the server. Run them on Freesty
 
 ```sh
 FSRUN_OUT=<dir> ~/.local/bin/fs-run.sh mantaui <worktree> \
-  'ln -s /root/repo/node_modules node_modules; node tests/app-contract/record.mjs && node tests/app-contract/run.mjs --local' dev-manta-base
+  'npm ci --no-audit --no-fund; node tests/app-contract/record.mjs && node tests/app-contract/run.mjs --local' dev-manta-base
 ```
 
 * `record.mjs [--only <area|case,…>] [--keep] [--verbose]` — a full record needs a full run (cases depend on earlier cases); `--only`
@@ -43,6 +43,11 @@ refuses to start (`lib/preload.mjs`) if its home or state dir is outside it, and
 The model is the scripted mock (no provider is contacted); `MANTA_GATEWAY_BASE` points at a closed port; the box's public address is
 a fixed `.invalid` name. After a run `assertRealStateUntouched` compares the real `~/.manta` identity/secret/webhook stores before
 and after.
+
+## What is stored
+
+One line per step, and only what a replay compares: the body for `exact`, the shape for `schema`, the status for `status`. The first
+version stored every body (103,941 lines, 3.4 MB); one model catalogue that nothing compared was 574 KB of it.
 
 ## How a case compares
 
@@ -97,19 +102,13 @@ neither, and when fewer than 90 % of the app-used surfaces have a case. Summary 
 Listed per surface in `notcovered.mjs` (network to third parties, a paid provider, a subscription seat, the self-update, a flow that
 needs a model failure on demand).
 
-## Coverage at the time of recording
+## Coverage (recorded 2026-12-23 on main b4562bee23)
 
-416 surfaces in the inventory (desktop 348, iOS 218, tools 55; some are used by several): 264 `/rpc` channels, 81 HTTP routes,
-65 `/events` kinds and stream subs, 6 `/pty` surfaces. 383 have a case (258/264 rpc, 78/81 http, 41/65 events, 6/6 pty); 330 of the
-363 surfaces the desktop or iOS app use (91 %). 36 cases, 502 recorded steps. The 33 surfaces without a case each carry their reason in
-`notcovered.mjs` (network to a third party, a paid provider, a subscription seat, the self-update, events that need a provider failure).
+436 surfaces; 346 of the 382 the desktop or iOS app use have a case (91 %). Every other one has its reason in `notcovered.mjs`.
 
-Depth differs by case: the chat, job, terminal, routine, schedule, webhook, secret, page, widget, file, tracker and tool cases drive a
-real flow and assert its meaning; the long tail of settings channels (`cases/channels.mjs`) is recorded with arguments the box refuses
-or that change nothing, so it pins that the channel exists, checks its arguments and answers in the same shape/class, not what a
-successful call does.
+What changed in the contract since the first recording (14 Dec), each checked against the change that made it: questions no longer hold a
+turn, the box keeps them and the answer comes back as a message (#1934); `send_file` works in project chats (#1932); topics left the apps
+and work items, artifacts and the needs-you context came (#1963–#1990); Codex and Kimi are no longer launchers (#2139). The Code Mode
+trial is switched off in the sandbox: it hides tools from half of the chats, picked by session id.
 
-Two findings from recording, left as they are (this unit changes no product code): `send_file` from a project chat the request
-tracker has enrolled is refused ("Couldn't verify this file/page call": the tool part carries `filePath` next to `path`), so no
-`agentFile` frame can be produced — the refusal is what is recorded; and `stream/commandExecuted` was not produced for a slash command
-run through `opencode:run-command` in the sandbox.
+`stream/commandExecuted` is still not produced for a slash command run in the sandbox (known gap).
