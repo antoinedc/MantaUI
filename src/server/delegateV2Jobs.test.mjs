@@ -7034,3 +7034,11 @@ test("a folder that comes back is asked about again before it is removed, and a 
   await reconcileV2Jobs(w.deps);
   assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.rmWorktree.length], [[WT, WT], true, 1]);
 });
+
+test("wait: Stop on a task that posts no result stops its commands at once too, not at the next pass", async () => {
+  const t = await waitingWorld({ extra: { deliverResult: false } });
+  await t.pass();
+  assert.equal((await stopJob(t.id, t.w.deps)).ok, true);
+  assert.deepEqual(t.w.removed, ["sh_1"]);
+  assert.equal(t.job().stopOwed, undefined);
+});
