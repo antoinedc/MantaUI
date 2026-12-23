@@ -16,8 +16,7 @@ import { createCheck } from "./e2e-check.mjs";
 import { sleep } from "./shell-kit.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
-import { ocReadDeps } from "./oc-read-deps.mjs";
-import { MODES } from "../../src/server/autonomy.mjs";
+import { probeEngineDeps } from "./e2e-engine.mjs";
 import { mergeV2Config } from "../../src/server/upgradeV2Prepare.mjs";
 
 const { results, check } = createCheck({ max: 1500 });
@@ -80,41 +79,10 @@ async function onBox(config, scenarios) {
     const windows = [];
     const posted = [];
     const engine = delegate.createDelegateEngine({
-      redactText: async (t) => t,
-      load: () => delegate.loadJobs(jobsFile),
-      save: (jobs) => delegate.saveJobs(jobs, jobsFile),
-      publish: () => {},
-      liveness: createJobLiveness(),
-      autonomyPolicy: async () => ({ ...MODES.balanced }),
-      home: join(sb.root, "home"),
-      listProjects: async () => [{ tmuxSession: "probe", defaultCwd: repo, windows: windows.map((w) => ({ ...w, paneCurrentPath: repo })) }],
-      newWindow: async ({ existingSessionId }) => {
-        const index = 10 + windows.length;
-        windows.push({ index, opencodeSessionId: existingSessionId });
-        return { sessionId: existingSessionId, windowIndex: index };
-      },
-      killWindow: async () => {},
-      stampOwner: async () => {},
-      getWindowOption: async () => "job",
-      clearProgress: async () => {},
-      readProgress: async () => null,
-      listMessages: (sid) => oc.listMessages(sid),
-      abortSession: (sid) => oc.abortSession(sid),
-      rejectQuestion: (a) => oc.rejectQuestion(a),
-      listQuestions: (sid) => oc.listQuestions(sid),
-      listPermissions: (sid) => oc.listPermissions(sid),
-      ...ocReadDeps(oc),
+      ...probeEngineDeps({ oc, delegate, liveness: createJobLiveness(), jobsFile, home: join(sb.root, "home"), repo, windows }),
       listRunningShells: (directory) => oc.listRunningShells({ directory }),
       removeShell: (shell) => oc.removeShell(shell),
-      cancelInboxItem: (sid, id) => oc.cancelInboxItem(sid, id),
-      createChildSession: (i) => oc.createSession(i),
-      moveSession: (sid, dir) => oc.moveSession(sid, dir),
-      sendChildPrompt: (i) => oc.sendPrompt(i),
-      sessionExists: (sid) => oc.sessionExists(sid),
-      deliver: async () => undefined,
       postSynthetic: async (sid, body) => (posted.push({ sid, body }), oc.postSynthetic(sid, body)),
-      openCommandWindows: () => [],
-      oc,
     });
     for (const [scenario, final] of scenarios) {
       const chat = await oc.createSession({ directory: repo, model: MODEL });

@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
+import { runTurn, toolResultCount } from "./scripted-turn.mjs";
 import { jobRules, DENIAL_TEXT_RE } from "../../src/server/autonomy.mjs";
 import { buildReadOnlyAgentRuleset, buildWorktreeAgentRuleset, buildArchitectRuleset, normalizeJobRuleset, mintSessionId } from "../../src/server/delegate.mjs";
 import { buildAgentBlock } from "../../src/server/agents.mjs";
@@ -47,16 +48,11 @@ const j = (v) => JSON.stringify(v);
 
 // ---- the scripted "model": step N = the N-th tool call of SCRIPT ----
 let SCRIPT = [];
-const stepOf = (body) => {
-  let n = 0;
-  for (const m of body.messages ?? []) if (Array.isArray(m.content)) n += m.content.filter((c) => c.type === "tool_result").length;
-  return n;
-};
 const toolName = (body, re) => (body.tools ?? []).map((t) => t.name).find((n) => re.test(n));
 let offered = [];
 const decideFn = (body) => {
   offered = (body.tools ?? []).map((t) => t.name);
-  const step = stepOf(body);
+  const step = toolResultCount(body);
   const call = SCRIPT[step];
   if (!call) return { kind: "text", text: "done" };
   const name = toolName(body, call.re);
@@ -149,8 +145,7 @@ try {
     // the child's id is minted up front (as the delegate engine does) so its rules can name its own secrets folder
     const rules = normalizeJobRuleset([...baseRules, ...jobRules(policy, { home, agentDir, projectPatterns: pp, sessionID: sessionId })], { allowQuestion: true });
     const sess = await oc.createSession({ id: sessionId, directory: cwd, agent: "build", model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, permission: rules, title: "probe" });
-    await api("POST", `/api/session/${sess.id}/prompt`, { text: "go" });
-    await Promise.race([api("POST", `/api/experimental/session/${sess.id}/wait`), new Promise((_, rej) => setTimeout(() => rej(new Error("turn timed out")), 90_000))]);
+    await runTurn(api, sess.id);
     const msgs = await oc.listMessages(sess.id, { limit: 200 });
     return msgs.flatMap((m) => m.parts ?? []).filter((p) => p.type === "tool");
   }
@@ -348,8 +343,7 @@ try {
     const sessionId = mintSessionId();
     const rules = job ? normalizeJobRuleset(buildArchitectRuleset({ policy: balanced, agentDir: ARCH_DIR, home, projectPatterns: [], sessionID: sessionId }), { allowQuestion: true }) : undefined;
     const sess = await oc.createSession({ id: sessionId, directory: cwd, agent, model: { providerID: "anthropic", modelID: "claude-haiku-4-5" }, ...(rules ? { permission: rules } : {}), title: "architect probe" });
-    await api("POST", `/api/session/${sess.id}/prompt`, { text: "go" });
-    await Promise.race([api("POST", `/api/experimental/session/${sess.id}/wait`), new Promise((_, rej) => setTimeout(() => rej(new Error("turn timed out")), 90_000))]);
+    await runTurn(api, sess.id);
     const msgs = await oc.listMessages(sess.id, { limit: 200 });
     const part = msgs.flatMap((m) => m.parts ?? []).find((p) => p.type === "tool");
     return { part, offered: [...offered], toolFor: (re) => offered.find((n) => re.test(n)) };
