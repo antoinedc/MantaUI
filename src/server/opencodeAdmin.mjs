@@ -241,9 +241,11 @@ export async function restartOpencode(exec = execFileAsync) {
  * each run) and exits non-zero before the restart. We watch the child for up
  * to `timeoutMs` (20s default): if it exits non-zero inside that window we
  * resolve `{ ok:false, error: <last line of the log> }`; if it is still
- * running at the timeout (the normal case — it has reached the restart, which
- * killed us in a sibling process) we resolve `{ ok:true }`. The promise always
- * settles within `timeoutMs` regardless of the child's eventual fate.
+ * running at the timeout we resolve `{ ok:true }`. The promise always settles
+ * within `timeoutMs` regardless of the child's eventual fate. If the script then
+ * fails while this process is still alive (slow download, disk full, a new Node
+ * that can't start), `publish` gets one `serverUpdateFailed` with the log's last
+ * line, since the caller has already had its answer.
  *
  * `spawnFile` is injectable for tests; defaults to the real execFileCb (the
  * callback variant, since we DON'T want the promisified form — we need the
@@ -283,6 +285,7 @@ export async function runServerSelfUpdate(
       // determinate progress bar. Optional — no `publish`, no polling. Every
       // read is defensive: a missing/unreadable log must never throw.
       let highestStep = 0;
+      let stillRunningAtTimeout = false;
       let pollTimer = null;
       if (typeof publish === "function") {
         pollTimer = setInterval(() => {
@@ -312,11 +315,18 @@ export async function runServerSelfUpdate(
         if (settled) return;
         settled = true;
         clearPoll();
-        // Still running at the watch window → it reached the server restart.
+        stillRunningAtTimeout = true;
         resolve({ ok: true });
       }, timeoutMs);
-      const finish = (ok, err) => {
-        if (settled) return;
+      const finish = (ok, err, signal) => {
+        if (settled) {
+          // SIGTERM is the server restart stopping the script along with us, not a failed update.
+          if (stillRunningAtTimeout && !ok && signal !== "SIGTERM") {
+            stillRunningAtTimeout = false;
+            publish?.({ kind: "serverUpdateFailed", payload: { error: lastLogLine(logPath, err) } });
+          }
+          return;
+        }
         settled = true;
         clearTimeout(timer);
         clearPoll();
@@ -324,7 +334,7 @@ export async function runServerSelfUpdate(
       };
       if (typeof child.once === "function") {
         child.once("error", (e) => finish(false, e));
-        child.once("exit", (code) => finish(code === 0, code));
+        child.once("exit", (code, signal) => finish(code === 0, code, signal));
       }
     });
   } catch (e) {

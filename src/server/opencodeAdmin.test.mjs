@@ -4,9 +4,10 @@
 
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { execFile } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import {
   restartOpencode,
   runServerSelfUpdate,
@@ -160,16 +161,7 @@ describe("runServerSelfUpdate", () => {
     mkdirSync(dirname(logPath), { recursive: true });
     writeFileSync(logPath, "▸ self-update: fetching manifest\n✗ self-update: manifest fetch failed: https://mantaui.com/releases/\n");
 
-    const child = new EventEmitter();
-    child.pid = 4242;
-    child.unref = () => {};
-    const spawn = () => {
-      // Emit the exit asynchronously so runServerSelfUpdate has attached its
-      // listener before the event fires.
-      setImmediate(() => setTimeout(() => child.emit("exit", 1), 0));
-      return child;
-    };
-    const result = await runServerSelfUpdate("/abs/scripts/self-update.sh", spawn, {
+    const result = await runServerSelfUpdate("/abs/scripts/self-update.sh", exitingChild(1), {
       timeoutMs: 500,
     });
     assert.equal(result.ok, false);
@@ -189,14 +181,7 @@ describe("runServerSelfUpdate", () => {
       "\u001b[31m✗ release payload: copy failed for runtime: cp: No space left on device\u001b[0m\n",
     );
 
-    const child = new EventEmitter();
-    child.pid = 4242;
-    child.unref = () => {};
-    const spawn = () => {
-      setImmediate(() => setTimeout(() => child.emit("exit", 1), 0));
-      return child;
-    };
-    const result = await runServerSelfUpdate("/abs/scripts/self-update.sh", spawn, {
+    const result = await runServerSelfUpdate("/abs/scripts/self-update.sh", exitingChild(1), {
       timeoutMs: 500,
     });
     assert.equal(result.ok, false);
@@ -234,6 +219,47 @@ describe("runServerSelfUpdate", () => {
     assert.equal(result.ok, true);
     // And the child was detached + unref'd even though it kept running.
     assert.equal(calls[0].opts.detached, true);
+  });
+
+  // #288: after the watch window the caller has already been told "ok", so a later failure must go out on the bus.
+  // Real script and real execFile: it is the child outliving the answer that matters.
+  async function runLateScript(exitCode) {
+    const logPath = statePath("self-update.log");
+    mkdirSync(dirname(logPath), { recursive: true });
+    writeFileSync(logPath, "");
+    const script = join(dirname(logPath), "late-update.sh");
+    writeFileSync(
+      script,
+      `#!/bin/sh\nsleep 0.3\necho "✗ self-update: download failed" > "${logPath}"\nexit ${exitCode}\n`,
+      { mode: 0o755 },
+    );
+    const events = [];
+    let child;
+    const spawn = (...args) => (child = execFile(...args));
+    const result = await runServerSelfUpdate(script, spawn, { timeoutMs: 50, publish: (e) => events.push(e) });
+    assert.deepEqual(events, [], "nothing to report while the script is still running");
+    await once(child, "close");
+    return { result, events };
+  }
+
+  it("publishes serverUpdateFailed with the log's reason when the script fails after the watch window", async () => {
+    const { result, events } = await runLateScript(1);
+    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(events, [{ kind: "serverUpdateFailed", payload: { error: "self-update: download failed" } }]);
+  });
+
+  it("publishes no failure when the script succeeds after the watch window", async () => {
+    const { events } = await runLateScript(0);
+    assert.deepEqual(events, []);
+  });
+
+  it("publishes no failure when the server restart's SIGTERM stops the script", async () => {
+    const child = new EventEmitter();
+    child.unref = () => {};
+    const events = [];
+    await runServerSelfUpdate("/abs/scripts/self-update.sh", () => child, { timeoutMs: 5, publish: (e) => events.push(e) });
+    child.emit("exit", null, "SIGTERM");
+    assert.deepEqual(events, []);
   });
 
   it("publishes each new progress step in ascending order and never republishes one already sent", async () => {

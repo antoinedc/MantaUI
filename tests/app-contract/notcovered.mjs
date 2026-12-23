@@ -26,7 +26,7 @@ const RULES = [
   [is("event:usage.alert"), "published when a provider's real usage crosses 90 % / the limit; the sandbox has no provider usage numbers"],
   [is("event:handoff"), "published while an auto-handoff runs, which needs the cold-cache summary run of a real model"],
   [is("event:screenshot"), "the desktop app's own OS screenshot hook relays it through its main process; manta-server never emits it"],
-  [is("event:serverUpdateAvailable", "event:serverUpdateProgress"), "published only by the update poller and the self-update, which need a newer release to exist"],
+  [is("event:serverUpdateAvailable", "event:serverUpdateProgress", "event:serverUpdateFailed"), "published only by the update poller and the self-update, which need a newer release to exist"],
   [is("event:upgrade"), "published only while the box migrates its chat engine (the K3 upgrade), which needs a prior-generation install"],
   [is("event:usage.updated", "event:usage-stopped.needs-attention", "event:provider-health.needs-attention"), "published by the usage / provider-health pollers from the providers' own usage endpoints, which need a connected subscription"],
   [is("event:stream/autoRename"), "published after the box names a chat with a summary-model run (not scripted by the mock)"],
