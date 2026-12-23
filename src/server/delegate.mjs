@@ -1720,7 +1720,7 @@ export function chooseSubagentModel({
 // background job from inside a background job's session) and the box-wide cap.
 // A session Manta merely observes (origin "observed") neither counts toward the cap nor
 // makes its session a "background job" for nesting purposes.
-function launchRefusal(jobs, parentSessionID, input = null) {
+function launchRefusal(jobs, parentSessionID, input, at) {
   if (jobs.find((j) => j.childSessionID === parentSessionID && countsTowardCap(j))) {
     return { ok: false, error: "a background job cannot start another background job" };
   }
@@ -1729,21 +1729,22 @@ function launchRefusal(jobs, parentSessionID, input = null) {
   }
   // The tracker's own launch keeps a lane for the work a person asked for: it holds at most TRACKER_MAX_RUNNING slots, and it never takes
   // a slot that a queued chat task is waiting for. Both read as "no capacity", which the tracker already waits on.
-  if (trackerRefOf(input) && trackerLaneFull(jobs)) return { ok: false, error: CAP_ERROR };
+  if (trackerRefOf(input) && trackerLaneFull(jobs, at)) return { ok: false, error: CAP_ERROR };
   return null;
 }
 
 // The tracker's lane: it holds at most TRACKER_MAX_RUNNING slots and never takes one a queued chat task waits for. A launch and a resume of the
 // tracker's task ask the same question.
-const trackerLaneFull = (jobs) => jobs.filter((j) => countsTowardCap(j) && j.tracker).length >= TRACKER_MAX_RUNNING || jobs.some(waitsForSlot);
+const trackerLaneFull = (jobs, at) => jobs.filter((j) => countsTowardCap(j) && j.tracker).length >= TRACKER_MAX_RUNNING || jobs.some((j) => waitsForSlot(j, at));
 // Every cap a tracker launch can be refused by (`launchRefusal`'s two), as one question: may the tracker start a task now?
-const trackerHasSlot = (jobs) => jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !trackerLaneFull(jobs);
+const trackerHasSlot = (jobs, at) => jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !trackerLaneFull(jobs, at);
 
 // ---- the queue: a launch a chat asked for that found the box full (`queueIfFull`) is a `queued` record until a slot frees ----
 const isQueued = (j) => j?.status === "queued";
 // a queued record held back by the budget waits for that, not for a slot: it does not block the tracker's launches
-// (nor does one held back because its project's notes couldn't be loaded: `notesRetryAt`)
-const waitsForSlot = (j) => isQueued(j) && j.waitReason !== "budget" && !j.notesRetryAt;
+// (nor does one whose project's notes couldn't be loaded, until it is due to be tried again: `notesRetryAt`)
+const notesHeld = (j, at) => (j.notesRetryAt ?? 0) > at;
+const waitsForSlot = (j, at) => isQueued(j) && j.waitReason !== "budget" && !notesHeld(j, at);
 // How long a record a machine could not take waits before it is offered to one again (a freed machine place ends the wait at once).
 const MACHINE_RETRY_MS = 5 * 60_000;
 const machineRefused = new Map(); // record id → when it may be offered to a machine again
@@ -3030,7 +3031,7 @@ async function queuePass(deps) {
     // with the box's slots taken only a machine can start something: a record it can take passes older ones, which only the box can run
     const full = jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
     if (full && !deps.remote) break;
-    const next = full ? await nextForMachine(waiting, held, deps) : waiting.find((j) => !held.has(j.id) && !((j.notesRetryAt ?? 0) > now()));
+    const next = full ? await nextForMachine(waiting, held, deps) : waiting.find((j) => !held.has(j.id) && !notesHeld(j, now()));
     if (!next) break;
     if (startingQueued.has(next.id)) continue; // another pass took it while the machine was being asked about
     if (typeof deps.queuedStartGate === "function") {
@@ -3055,6 +3056,8 @@ async function queuePass(deps) {
         await patchJob(next.id, { notesRetryAt: now() + NOTES_RETRY_MS }, deps, { onlyIf: isQueued });
         continue;
       }
+      // loaded: a record that stays queued from here on is waiting for a slot again
+      if (next.notesRetryAt) await patchJob(next.id, { notesRetryAt: undefined }, deps, { onlyIf: isQueued });
       res = await startQueuedJob(next, deps, { machineOnly: full });
     } catch (e) {
       res = { ok: false, error: `couldn't start: ${e?.message ?? e}` };
@@ -3088,7 +3091,8 @@ async function queuePass(deps) {
 async function machineRoom(record, deps) {
   const input = record.queued?.input ?? {};
   // (a queued follow-up round belongs to a task on the box: one on a machine is never queued)
-  if (record.queued?.continuation || input.isolation !== "worktree" || (machineRefused.get(record.id) ?? 0) > (deps.now ?? Date.now)()) return "no";
+  const at = (deps.now ?? Date.now)();
+  if (record.queued?.continuation || input.isolation !== "worktree" || (machineRefused.get(record.id) ?? 0) > at || notesHeld(record, at)) return "no";
   try {
     return await deps.remote.room({ ...record, ...input, agent: record.agent });
   } catch (e) {
@@ -3744,7 +3748,7 @@ export async function resumeJob(id, deps = {}) {
     // paused and let the caller retry.
     const running = jobs.filter(countsTowardCap).length;
     // (a resumed tracker task is in the tracker's lane like a new one: at most 8 of them, and not into a slot a queued chat task waits for)
-    if (!onMachine(job) && (running >= MAX_RUNNING_JOBS || (trackerRefOf(job) && trackerLaneFull(jobs)))) {
+    if (!onMachine(job) && (running >= MAX_RUNNING_JOBS || (trackerRefOf(job) && trackerLaneFull(jobs, (deps.now ?? Date.now)())))) {
       return { ok: false, error: CAP_ERROR, retriable: true };
     }
     return registerV2Resume(jobs, idx, job, preparedResume, deps);
@@ -6475,6 +6479,7 @@ async function withinPinTime(deps, lookup) {
  */
 async function notesDelayed(knowledgeProject, directory, deps) {
   if (!knowledgeProject || typeof deps.checkKnowledgeNotes !== "function") return false;
+  if (!(await pathExistsVia(deps, directory))) return false; // a missing project folder has nothing to wait for
   try {
     const found = await withinPinTime(deps, () => deps.checkKnowledgeNotes({ directory }));
     if (found?.disabled === true || found?.slug) return false; // (another project's slug: the pin refuses it)
@@ -6519,7 +6524,7 @@ function pinRefusal(job, { unchecked = false } = {}) {
   return Object.assign(new Error(`Couldn't attach ${name}'s notes to the task; nothing was sent to it`), { status: 400, pinRefused: true, pinUnchecked: unchecked });
 }
 
-async function submitCommand(job, deps, { reconciled = false, undo = {}, resend = false, mayWait = false } = {}) { // `mayWait`: the caller's launch may be kept waiting
+async function submitCommand(job, deps, { reconciled = false, undo = {}, resend = false, mayWait = false, sentBefore = false } = {}) { // `mayWait`: the caller's launch may be kept waiting; `sentBefore`: an earlier send may have gone out
   const delegate = !!job.launch;
   const continuation = !!job.launch?.continuation;
   const run = job.commandRun ?? {};
@@ -6555,7 +6560,8 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
   } catch (e) {
     // Notes that couldn't be checked while a launch is being recovered, or one that may wait, prove nothing: nothing was sent, so it stays
     // unconfirmed and is tried again for as long as a lost create would be. (A first live call that may not wait still refuses.)
-    if (e?.pinUnchecked && (reconciled || resend || mayWait) && (continuation || isFirstLaunch(job, ["submitting", "uncertain"]))) {
+    const keep = reconciled || resend || (mayWait && (await pathExistsVia(deps, job.parentDirectory))); // (no waiting for a missing folder)
+    if (e?.pinUnchecked && keep && (continuation || isFirstLaunch(job, ["submitting", "uncertain"]))) {
       console.warn(`[delegate] ${job.id}: ${String(e.message)} (couldn't check them yet)`);
       if (resend) return { ok: true, job, uncertain: true, unchecked: true };
       if (launchTooOld(job, deps)) {
@@ -6564,8 +6570,8 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
         else await releaseLaunch(job, "The project's notes couldn't be checked for 30 minutes", deps);
         return { ok: false, error: String(e.message) };
       }
-      // (nothing went out: the next pass takes it up as a launch still to be finished)
-      const waiting = (await patchJob(job.id, { launchState: "uncertain", submittedAt: null }, deps, { onlyIf: (j) => !isTerminal(j) })) ?? job;
+      // (nothing ever went out: the next pass takes it up as a launch still to be finished)
+      const waiting = (await patchJob(job.id, { launchState: "uncertain", ...(sentBefore ? {} : { submittedAt: null }) }, deps, { onlyIf: (j) => !isTerminal(j) })) ?? job;
       return { ok: true, job: waiting, uncertain: true };
     }
     // A re-send of the same message id answered "conflict" means opencode already holds it: that is not a refusal, and nothing is rolled back
@@ -7006,7 +7012,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // a chat's round that finds the box full (or older queued work waiting) is kept as a queued round, like a new launch
       const full = !onMachine(recheck.job) && jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
       if (stub && full) return { ok: false, error: CAP_ERROR, stillQueued: true };
-      const queueIt = !stub && input?.queueIfFull === true && !onMachine(recheck.job) && (full || notesLater || jobs.some(waitsForSlot));
+      const queueIt = !stub && input?.queueIfFull === true && !onMachine(recheck.job) && (full || notesLater || jobs.some((j) => waitsForSlot(j, now())));
       if (full && !queueIt) return { ok: false, status: 409, error: CAP_ERROR };
       const old = recheck.job;
       if (admit) {
@@ -7365,7 +7371,7 @@ async function recoverContinuation(job, deps) {
       }
       if (active.includes(current.childSessionID)) return; // someone is driving it: look again next tick
       // not there and nothing running: send it again — SAME message id, which opencode admits once
-      await submitCommand(current, deps, { reconciled: true });
+      await submitCommand(current, deps, { reconciled: true, sentBefore: true });
     });
   } catch (e) {
     console.warn(`[delegate] recovering the continuation ${job.id} failed:`, e?.message ?? e);
@@ -7832,11 +7838,11 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       // a duplicate on a full box is still a duplicate, and the lead must hear "already running", not "no slot"
       const twin = findDuplicateLaunch(jobs, { input, prompt, parentDirectory }, now());
       if (twin) return { ok: false, code: ALREADY_RUNNING, jobId: twin.job.id, error: twin.error };
-      const refused = launchRefusal(jobs, parentSessionID, input);
+      const refused = launchRefusal(jobs, parentSessionID, input, now());
       if (refused) {
         if (input?.queueIfFull === true && refused.error === CAP_ERROR && !trackerRefOf(input)) queueIt = true;
         else return refused;
-      } else if (input?.queueIfFull === true && jobs.some(waitsForSlot)) queueIt = true; // older queued work starts first: never jump the line
+      } else if (input?.queueIfFull === true && jobs.some((j) => waitsForSlot(j, now()))) queueIt = true; // older queued work starts first: never jump the line
       if (notesLater) queueIt = true;
     }
     // The caller's admission check (a generic hook: a refusal leaves nothing allocated) runs BEFORE anything is allocated, so a
@@ -8436,7 +8442,7 @@ async function startOnBox(job, deps, { input } = {}) {
     if (wt.worktree) await deps.gitRemoveWorktree?.({ path: wt.worktree, force: false });
     return { ok: false, error: "the job was stopped before it started" };
   }
-  return launchDelegate(next, deps, { reconciled: !input });
+  return launchDelegate(next, deps, { reconciled: !input, mayWait: !!job.requeue }); // (`requeue`: a launch that may wait)
 }
 
 /** The queued record a placing one goes back to, without the prompt its own record holds. */
@@ -8454,7 +8460,7 @@ async function takeLocalSlot(id, deps) {
     const at = jobs.findIndex((j) => j.id === id && j.status === "running");
     if (at === -1) return {};
     const { noSlot: _noSlot, ...job } = jobs[at];
-    const older = job.requeue && queuedInOrder(jobs).some((j) => waitsForSlot(j) && j.queuedAt <= job.requeue.queuedAt);
+    const older = job.requeue && queuedInOrder(jobs).some((j) => waitsForSlot(j, now()) && j.queuedAt <= job.requeue.queuedAt);
     if (jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !older) {
       jobs[at] = job;
       await save(jobs);
@@ -10220,7 +10226,7 @@ export function createDelegateEngine(baseDeps) {
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
     loadRecordsStrict: async () => (await readOnlyStrictLoader(deps)()) ?? [],
     /** Asked by the tracker before it prepares a launch, on the shared copy; the launch itself asks again under the jobs lock. */
-    trackerSlotFree: async () => trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? []),
+    trackerSlotFree: async () => trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? [], (deps.now ?? Date.now)()),
     /**
      * Is `sessionId` the child session of a Manta-owned job (a record that is not merely observed and whose result Manta posts)? `"live"`
      * while that job runs or is paused, `"ended"` once every record for the session is done / failed / stopped, `"none"` when it is no job's.
