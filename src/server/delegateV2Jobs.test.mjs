@@ -7042,3 +7042,21 @@ test("wait: Stop on a task that posts no result stops its commands at once too, 
   assert.deepEqual(t.w.removed, ["sh_1"]);
   assert.equal(t.job().stopOwed, undefined);
 });
+
+test("wait: an OpenCode restart while a resumed task waits, with every slot taken, asks for no second resume and queues nothing", async () => {
+  const t = await waitingWorld();
+  const resumed = [];
+  t.w.deps.autoResume = async (job) => resumed.push(job.id);
+  Object.assign(t.w.jobs[0], { autoResumedFrom: "round_before", origin: "delegate" }); // the box's own resume of a cut round
+  for (let i = 1; i < MAX_RUNNING_JOBS; i++) t.w.jobs.push({ ...structuredClone(t.w.jobs[0]), id: `full_${i}`, childSessionID: `ses_full_${i}`, launchState: "creating-elsewhere", pauseRequested: false });
+  await t.pass();
+  t.w.shells.length = 0; // the restart: the command died, the session keeps its ended turn and runs nothing
+  for (const m of [1, 2, 3, 5, 10]) {
+    t.at(m * MINUTE);
+    await t.pass();
+  }
+  assert.equal(t.job().status, "running", "an ended turn is not a cut one");
+  assert.deepEqual(resumed, []);
+  assert.equal(t.w.jobs.filter((j) => j.status === "queued").length, 0);
+  assert.equal(t.w.calls.send.length, opening + 1, "told once");
+});
