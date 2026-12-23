@@ -99,6 +99,21 @@ describe("rule 6: the wake never comes", () => {
     like(decide({ waiting: told.waiting, now: gone + GONE_GRACE_MS }), { action: "stop", reason: "wait-over", commands: [cmd("a")] });
   });
 
+  it("one unreadable look does not forget that they went", () => {
+    const gone = T + WAIT_MS - 10_000;
+    const first = decide({ waiting: held(), now: gone });
+    const blind = decide({ waiting: first.waiting, readable: false, now: T + WAIT_MS + 5000 });
+    assert.equal(blind.action, "hold");
+    assert.equal(decide({ waiting: blind.waiting, now: gone + WAKE_CHECK_MS }).action, "nudge");
+  });
+
+  it("gone early: a silent task is still held to its hour", () => {
+    const first = decide({ waiting: held(), now: T + 600_000 });
+    const told = decide({ waiting: first.waiting, now: T + 600_000 + WAKE_CHECK_MS });
+    assert.equal(told.action, "nudge");
+    assert.equal(decide({ waiting: told.waiting, now: T + 1_200_000 }).action, "hold");
+  });
+
   it("gone only at the hour it is not sent: the task ends and the commands are named", () => {
     like(decide({ waiting: held(), now: T + WAIT_MS }), { action: "stop", commands: [cmd("a")] });
   });

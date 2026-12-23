@@ -6943,6 +6943,59 @@ test("wait: an OpenCode restart just before the hour: the task is told and goes 
   assert.equal(t.job().result, "Ran it again: green.");
 });
 
+// what OpenCode 2.6.7 leaves behind when it is stopped: read from the inbox of a real task (23 Dec)
+const killedNotice = (command) => ({
+  id: "msg_killed", type: "synthetic", delivery: "steer",
+  payload: { text: "Command was killed: the process daemon stopped", description: command, metadata: { source: "shell", shellID: "sh_1", state: "completed", killed: true } },
+});
+
+for (const [name, minute] of [["well before the hour", 10], ["just before the hour", 59]]) {
+  test(`wait: a restart ${name} leaves an unread 'killed' notice: the task is told and goes on`, async () => {
+    const t = await waitingWorld();
+    await t.pass();
+    t.w.shells.length = 0;
+    t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
+    t.at(minute * MINUTE);
+    await t.pass();
+    assert.equal(t.w.calls.send.length, opening, "not at the first look");
+    t.at((minute + 2) * MINUTE);
+    await t.pass();
+    assert.equal(t.job().status, "running");
+    assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
+    t.w.inboxes.set(t.child, []);
+    t.w.say(t.child, "Ran it again: green.");
+    t.w.finish(t.child, "succeeded", T0 + (minute + 3) * MINUTE);
+    t.at((minute + 3) * MINUTE + 1);
+    await t.pass();
+    assert.equal(t.job().status, "done");
+    assert.equal(t.job().result, "Ran it again: green.");
+  });
+}
+
+test("wait: a restart before any look saw the command: the notice says what the task was waiting for", async () => {
+  const t = await waitingWorld();
+  t.w.shells.length = 0;
+  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
+  await t.pass();
+  assert.equal(t.job().status, "running");
+  t.at(MINUTE);
+  await t.pass();
+  assert.match(t.w.calls.send.at(-1).text, /- sleep 360; echo gate/);
+});
+
+test("wait: a killed notice the task never reads ends it after the hour, it is not held for ever", async () => {
+  const t = await waitingWorld();
+  await t.pass();
+  t.w.shells.length = 0;
+  t.w.inboxes.set(t.child, [killedNotice("sleep 360; echo gate")]);
+  t.w.deps.sendChildPrompt = async () => {}; // accepted, but no turn starts
+  for (const m of [10, 12, 61, 62]) {
+    t.at(m * MINUTE);
+    await t.pass();
+  }
+  assert.equal(t.job().status, "done");
+});
+
 test("wait: a waiting task is not stalled after 16 minutes, and neither is one whose OpenCode can't be read", async () => {
   const t = await waitingWorld();
   t.w.deps.liveness = createJobLiveness({ now: () => t.w.state.now });

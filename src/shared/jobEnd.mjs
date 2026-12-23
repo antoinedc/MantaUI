@@ -53,14 +53,15 @@ export function decideEnd({ turnEnd, active, commands, inbox, idleSince, now, ce
   if (gone && !unwoken) return answer("settle", "done");
 
   const hour = idleSince + waitMs;
-  const waitEnds = unwoken && same.goneAt !== null && same.goneAt < hour ? Math.max(hour, same.goneAt + GONE_GRACE_MS) : hour;
+  const goneAt = unwoken || !readable ? (same?.goneAt ?? null) : null; // (one unreadable look doesn't forget that they went)
+  const waitEnds = goneAt !== null ? Math.max(hour, goneAt + GONE_GRACE_MS) : hour;
   const limit = now >= ceilingAt ? "time-limit" : idleSince !== null && now >= waitEnds ? "wait-over" : null;
   const seen = running.length ? running : (same?.commands ?? null);
   if (limit) return answer("stop", limit, null, { commands: seen ?? [], checked: readable }); // rule 3
 
-  const keep = { idleSince: /** @type {number} */ (idleSince), commands: seen, goneAt: null, nudged: same?.nudged ?? false };
+  const keep = { idleSince: /** @type {number} */ (idleSince), commands: seen, goneAt, nudged: same?.nudged ?? false };
   if (!unwoken) return answer("hold", readable ? "waiting" : "unreadable", keep); // rule 1
-  keep.goneAt = same.goneAt ?? now;
+  keep.goneAt = goneAt ?? now;
   if (!keep.nudged && now - keep.goneAt >= WAKE_CHECK_MS) return answer("nudge", "no-wake", { ...keep, nudged: true }, { commands: seen });
   return answer("hold", "no-wake", keep);
 }
