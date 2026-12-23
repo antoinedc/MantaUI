@@ -315,17 +315,22 @@ async function jobRecords() {
 }
 
 // `branches` plus those a job of THIS repository still names (branch names are shared by all of a repository's checkouts).
+// Git is asked once per folder, not per record: a box keeps hundreds of records in a handful of folders, and the add lock is held here.
 async function claimedBranches(records, repoRoot, git) {
   const commonDir = async (dir) => ((await git(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"])).stdout ?? "").trim();
   const here = await commonDir(repoRoot);
   const claimed = new Set();
+  const dirs = new Map(); // parentDirectory -> its repository
   for (const { branch, parentDirectory } of records) {
     if (!branch || claimed.has(branch)) continue;
-    let there;
-    try {
-      there = await commonDir(parentDirectory);
-    } catch {
-      there = here; // that checkout can't be read (it may be a removed worktree of this repository): keep the name reserved
+    let there = dirs.get(parentDirectory);
+    if (there === undefined) {
+      try {
+        there = await commonDir(parentDirectory);
+      } catch {
+        there = here; // that checkout can't be read (it may be a removed worktree of this repository): keep the name reserved
+      }
+      dirs.set(parentDirectory, there);
     }
     if (there === here) claimed.add(branch);
   }
