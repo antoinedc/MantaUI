@@ -220,7 +220,9 @@ struct ComposerView: View {
                     durationMs: recording.durationMs,
                     error: recording.error,
                     tokens: tokens,
-                    onRetry: recording.error != nil ? { deliverVoice(recording.id) } : nil
+                    onRetry: recording.error != nil ? { deliverVoice(recording.id) } : nil,
+                    // Not once the box has the audio: that row is Retry only.
+                    onDiscard: recording.noteID == nil ? { discardVoice(recording.id) } : nil
                 )
                 .transition(.opacity)
             }
@@ -1191,6 +1193,14 @@ struct ComposerView: View {
             case .failed(let message): hintState(message)
             case .busy: break
             }
+        }
+    }
+
+    private func discardVoice(_ id: String) {
+        if voiceOutbox.discard(id) {
+            UIAccessibility.post(notification: .announcement, argument: "Recording discarded")
+        } else {
+            hintState("Couldn't delete the recording — try again")
         }
     }
 

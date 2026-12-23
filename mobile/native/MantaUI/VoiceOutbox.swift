@@ -58,7 +58,8 @@ enum VoiceDelivery: Equatable {
     case transcript(String)
     case noSpeech
     case failed(String)
-    /// Already being sent, or not something to send.
+    /// Nothing to report: already being sent, not something to send, or
+    /// discarded while it was being sent.
     case busy
 }
 
@@ -74,7 +75,8 @@ final class VoiceOutbox {
     private(set) var recordings: [VoiceRecording] = []
 
     private let root: URL
-    private var sending: Set<String> = []
+    /// Sends under way, so a Discard can stop one.
+    private var sending: [String: Task<String, Error>] = [:]
     /// Conversations replaced by another one (clear, handoff), old → new.
     private var moved: [String: String] = [:]
 
@@ -146,51 +148,89 @@ final class VoiceOutbox {
         return try? Data(contentsOf: url(recording.id, name))
     }
 
+    /// The user's Discard: stops a send under way and deletes the audio and its
+    /// record. False when the files couldn't be deleted (the row stays).
+    func discard(_ id: String) -> Bool {
+        sending[id]?.cancel()
+        do {
+            try FileManager.default.removeItem(at: root.appendingPathComponent(id, isDirectory: true))
+        } catch CocoaError.fileNoSuchFile {
+            // Never reached the disk.
+        } catch {
+            return false
+        }
+        recordings.removeAll { $0.id == id }
+        return true
+    }
+
     /// Send a waiting recording. It leaves the phone only once the box has it.
     func deliver(_ id: String, using transport: VoiceTransport) async -> VoiceDelivery {
-        guard !sending.contains(id),
+        guard sending[id] == nil,
               var recording = recordings.first(where: { $0.id == id }),
               recording.state == .waiting else { return .busy }
-        sending.insert(id)
-        defer { sending.remove(id) }
         recording.error = nil
         keep(recording)
+        let send = Task { [recording] in try await self.transcript(of: recording, using: transport) }
+        sending[id] = send
+        defer { sending[id] = nil }
 
         do {
-            let transcript: String
-            if let noteID = recording.noteID {
-                transcript = try await transport.transcribe(noteID)
-            } else {
-                if recording.segments.count > 1 {
-                    let joined = "joined-\(newRecordingID()).m4a"
-                    let parts = recording.segments
-                    try await transport.join(parts.map { url(id, $0) }, url(id, joined))
-                    recording.segments = [joined]
-                    try save(recording)
-                    delete(parts, of: id)
-                }
-                guard let name = recording.segments.first,
-                      FileManager.default.fileExists(atPath: url(id, name).path) else {
-                    remove(id)
-                    return .failed("The recording's audio is missing from this phone")
-                }
-                transcript = try await transport.upload(recording, Data(contentsOf: url(id, name)))
-            }
+            // A transcript means the box has it, even if Discard came meanwhile.
+            let transcript = try await send.value
             remove(id)
             let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
             return words.isEmpty ? .noSpeech : .transcript(words)
-        } catch MantaError.storedButUntranscribed(let noteID) where recording.noteID != nil || !noteID.isEmpty {
+        } catch {
+            // Discarded meanwhile: it must not be saved again.
+            guard var recording = recordings.first(where: { $0.id == id }) else {
+                remove(id)
+                return .busy
+            }
+            return failed(&recording, error)
+        }
+    }
+
+    private struct AudioMissing: Error {}
+
+    private func transcript(of recording: VoiceRecording, using transport: VoiceTransport) async throws -> String {
+        var recording = recording
+        let id = recording.id
+        if let noteID = recording.noteID {
+            return try await transport.transcribe(noteID)
+        }
+        if recording.segments.count > 1 {
+            let joined = "joined-\(newRecordingID()).m4a"
+            let parts = recording.segments
+            try await transport.join(parts.map { url(id, $0) }, url(id, joined))
+            try Task.checkCancellation()
+            recording.segments = [joined]
+            try save(recording)
+            delete(parts, of: id)
+        }
+        try Task.checkCancellation()
+        guard let name = recording.segments.first,
+              FileManager.default.fileExists(atPath: url(id, name).path) else { throw AudioMissing() }
+        return try await transport.upload(recording, Data(contentsOf: url(id, name)))
+    }
+
+    /// What a failed send leaves behind.
+    private func failed(_ recording: inout VoiceRecording, _ error: Error) -> VoiceDelivery {
+        switch error {
+        case MantaError.storedButUntranscribed(let noteID) where recording.noteID != nil || !noteID.isEmpty:
             // The box has the audio; only the words are still missing.
             recording.noteID = recording.noteID ?? noteID
-            delete(recording.segments, of: id)
+            delete(recording.segments, of: recording.id)
             recording.segments = []
             recording.error = "transcription failed"
             keep(recording)
             return .failed("Transcription failed")
-        } catch is VoiceRecordingGone {
-            remove(id)
+        case is VoiceRecordingGone:
+            remove(recording.id)
             return .failed("The box no longer has this recording")
-        } catch {
+        case is AudioMissing:
+            remove(recording.id)
+            return .failed("The recording's audio is missing from this phone")
+        default:
             let stored = recording.noteID != nil
             recording.error = stored ? "transcription failed" : "upload failed — saved on this phone"
             keep(recording)

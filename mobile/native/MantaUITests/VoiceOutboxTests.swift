@@ -12,6 +12,9 @@ final class FakeVoiceBox {
     var uploads: [(id: String, sessionId: String, audio: String)] = []
     var retried: [String] = []
     var joinFails = false
+    /// Runs while an upload (or a join) is under way.
+    var duringUpload: (@MainActor () async throws -> Void)?
+    var duringJoin: (@MainActor () async throws -> Void)?
 
     var transport: VoiceTransport {
         VoiceTransport(
@@ -26,15 +29,17 @@ final class FakeVoiceBox {
             })
     }
 
-    private func upload(_ recording: VoiceRecording, _ audio: Data) throws -> String {
+    private func upload(_ recording: VoiceRecording, _ audio: Data) async throws -> String {
         uploads.append((recording.id, recording.sessionId, String(decoding: audio, as: UTF8.self)))
+        try await duringUpload?()
         return try answers.removeFirst().get()
     }
     private func transcribe(_ noteID: String) throws -> String {
         retried.append(noteID)
         return try answers.removeFirst().get()
     }
-    private func join(_ parts: [URL], _ output: URL) throws {
+    private func join(_ parts: [URL], _ output: URL) async throws {
+        try await duringJoin?()
         if joinFails { throw CocoaError(.fileWriteUnknown) }
         var all = Data()
         for part in parts { all.append(try Data(contentsOf: part)) }
@@ -160,6 +165,103 @@ final class VoiceOutboxTests: XCTestCase {
         guard case .failed = result else { return XCTFail("expected a failure, got \(result)") }
         XCTAssertEqual(files(recording), ["meta.json", "part-0.m4a", "part-1.m4a"])
         XCTAssertTrue(box.uploads.isEmpty)
+    }
+
+    func testDiscardRemovesTheRecordingForGood() async throws {
+        let outbox = makeOutbox()
+        let recording = try record(outbox)
+
+        XCTAssertTrue(outbox.discard(recording.id))
+        XCTAssertTrue(outbox.waiting(sessionId: "ses_a").isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(recording.id).path))
+        XCTAssertTrue(VoiceOutbox(root: root).waiting(sessionId: "ses_a").isEmpty, "not back after a restart")
+    }
+
+    func testDiscardingOneLeavesTheOthers() async throws {
+        let outbox = makeOutbox()
+        let first = try record(outbox, parts: ["first"])
+        let second = try record(outbox, parts: ["second"])
+
+        XCTAssertTrue(outbox.discard(first.id))
+        XCTAssertEqual(outbox.waiting(sessionId: "ses_a").map(\.id), [second.id])
+        XCTAssertEqual(files(second), ["meta.json", "part-0.m4a"])
+        XCTAssertEqual(VoiceOutbox(root: root).waiting(sessionId: "ses_a").map(\.id), [second.id])
+    }
+
+    /// Starts sending and returns once the box is receiving it.
+    private func startSending(_ recording: VoiceRecording, _ outbox: VoiceOutbox,
+                              _ box: FakeVoiceBox) async -> Task<VoiceDelivery, Never> {
+        let send = Task { await outbox.deliver(recording.id, using: box.transport) }
+        while box.uploads.isEmpty { await Task.yield() }
+        return send
+    }
+
+    func testDiscardDuringAnUploadStopsIt() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("never heard")]
+        box.duringUpload = { try await Task.sleep(nanoseconds: 5_000_000_000) }
+        let recording = try record(outbox)
+        let send = await startSending(recording, outbox, box)
+
+        let started = Date()
+        XCTAssertTrue(outbox.discard(recording.id))
+        let result = await send.value
+        XCTAssertLessThan(Date().timeIntervalSince(started), 4, "the upload was cancelled, not waited out")
+        XCTAssertEqual(result, .busy, "nothing to send or report")
+        XCTAssertTrue(outbox.waiting(sessionId: "ses_a").isEmpty)
+        XCTAssertEqual(files(recording), [])
+    }
+
+    func testAnUploadTheBoxAlreadyAcceptedIsStillSentAsAMessage() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("too late")]
+        // The answer is already on its way: cancelling changes nothing.
+        box.duringUpload = { try? await Task.sleep(nanoseconds: 100_000_000) }
+        let recording = try record(outbox)
+        let send = await startSending(recording, outbox, box)
+
+        XCTAssertTrue(outbox.discard(recording.id))
+        let result = await send.value
+        XCTAssertEqual(result, .transcript("too late"))
+        XCTAssertEqual(files(recording), [])
+    }
+
+    func testAFailureArrivingAfterDiscardDoesNotBringItBack() async throws {
+        for failure in [offline, MantaError.storedButUntranscribed(noteID: "n1")] {
+            let outbox = makeOutbox()
+            let box = FakeVoiceBox()
+            box.answers = [.failure(failure)]
+            box.duringUpload = { try? await Task.sleep(nanoseconds: 100_000_000) }
+            let recording = try record(outbox)
+            let send = await startSending(recording, outbox, box)
+
+            XCTAssertTrue(outbox.discard(recording.id))
+            let result = await send.value
+            XCTAssertEqual(result, .busy)
+            XCTAssertTrue(outbox.waiting(sessionId: "ses_a").isEmpty)
+            XCTAssertEqual(files(recording), [])
+        }
+    }
+
+    func testDiscardWhileThePartsAreBeingJoinedSendsNothing() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        var joining = false
+        box.duringJoin = {
+            joining = true
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let recording = try record(outbox, parts: ["one;", "two;"])
+        let send = Task { await outbox.deliver(recording.id, using: box.transport) }
+        while !joining { await Task.yield() }
+
+        XCTAssertTrue(outbox.discard(recording.id))
+        let result = await send.value
+        XCTAssertEqual(result, .busy)
+        XCTAssertTrue(box.uploads.isEmpty)
+        XCTAssertEqual(files(recording), [])
     }
 
     func testADraftIsNeverSent() async throws {
