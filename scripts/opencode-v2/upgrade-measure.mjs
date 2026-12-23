@@ -5,7 +5,8 @@
 //
 // The old binary writes a few real conversations (text, a tool call, inline images), which are then copied until the file is <size> GB with
 // about a quarter of it images. The pinned binary opens it (timed, disk sampled), reads an old conversation, continues it and starts a new one.
-// Then the old binary is started again on the same file, with no backup: what it can read and write is printed. Config: the one Manta merges.
+// Then the old binary is started again on the same file, with no backup, after the one thing self-update.sh does to it (compactionRecent.mjs):
+// what it can read and write, a chat the new version compacted included, is printed. Config: the one Manta merges.
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -17,6 +18,7 @@ import { OPENCODE_V2_VERSION } from "./version.mjs";
 import { basicAuthHeader, freePort, sandboxEnv, spawnServe } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { writeMantaConfig } from "./e2e-check.mjs";
+import { fillCompactionRecent } from "../../src/server/compactionRecent.mjs";
 
 const [OLD, sizeArg = "15.5", root = "/var/tmp/upgrade-measure"] = process.argv.slice(2);
 const TARGET = Number(sizeArg) * 1024 ** 3;
@@ -46,6 +48,8 @@ for (const d of [env.HOME, join(env.XDG_CONFIG_HOME, "opencode"), env.XDG_DATA_H
 const decideFn = (body) => {
   const last = body.messages.at(-1);
   const text = JSON.stringify(last?.content ?? "");
+  // OpenCode asks for a compaction summary with its section headings
+  if (text.includes("## Next Move")) return { kind: "text", text: "## Objective\n- COMPACTED-MARK\n\n## Next Move\n1. continue" };
   if (text.includes("RUNTOOL") && !text.includes("tool_result")) return { kind: "tool", name: "shell", input: { command: "echo tool-ran" } };
   return { kind: "text", text: "reply " + "lorem ipsum dolor sit amet ".repeat(20) };
 };
@@ -159,6 +163,13 @@ check("an old conversation continues", (await readable(s, seed)).includes("reply
 const fresh = await newSession(s);
 await turn(s, fresh, "hello from the new version");
 check("a new conversation works", (await readable(s, fresh)).includes("reply lorem"));
+const compacted = await newSession(s);
+await turn(s, compacted, "hello before compaction");
+await s.api("POST", `/api/session/${compacted}/compact`, {});
+await s.api("POST", `/api/experimental/session/${compacted}/wait`);
+for (let i = 0; i < 100 && !(await readable(s, compacted)).includes("COMPACTED-MARK"); i++) await new Promise((r) => setTimeout(r, 100));
+await turn(s, compacted, "after compaction");
+check("a conversation is compacted on the new version", (await readable(s, compacted)).includes("COMPACTED-MARK"), await readable(s, compacted));
 await s.stop();
 s = await serve(OPENCODE_V2_VERSION);
 console.log(`[upgrade] second start ${(s.readyMs / 1000).toFixed(1)} s`);
@@ -172,6 +183,7 @@ const attempt = async (name, fn) => {
     check(name, false, e?.message ?? e);
   }
 };
+console.log(`[rollback] compaction records given a \`recent\`: ${fillCompactionRecent(file)}`);
 try {
   s = await serve(OLD);
   console.log(`[rollback] ${OLD} ready after ${(s.readyMs / 1000).toFixed(1)} s`);
@@ -180,6 +192,11 @@ try {
     await turn(s, fresh, "back on the old version RUNTOOL");
     const all = await readable(s, fresh);
     return all.includes("back on the old version") && all.split("reply lorem").length >= 3;
+  });
+  await attempt(`rollback: ${OLD} opens and continues the compacted conversation`, async () => {
+    await turn(s, compacted, "compacted, back on the old version");
+    const all = await readable(s, compacted);
+    return all.includes("COMPACTED-MARK") && all.includes("compacted, back on the old version") && all.split("reply lorem").length >= 2;
   });
   await attempt(`rollback: ${OLD} starts a new conversation`, async () => {
     const id = await newSession(s);
@@ -195,6 +212,7 @@ await attempt("upgraded again after the rollback", async () => {
   await turn(s, seed, "and again");
   return (await readable(s, seed)).includes("and again");
 });
+await attempt("the compacted conversation still opens after upgrading again", async () => (await readable(s, compacted)).includes("COMPACTED-MARK"));
 await s.stop();
 execFileSync("bash", ["-c", `grep -h -i -E "no such table|SqliteError|Failed query" ${root}/serve-*.log | cut -c1-300 | sort | uniq -c | head -10 || true`], { stdio: "inherit" });
 await mock.close();
