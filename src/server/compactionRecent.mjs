@@ -7,7 +7,7 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-/** Give every completed compaction record in the history at `dbPath` an empty `recent` if it has none (a failed one needs none). Returns how many it filled. */
+/** Give every compaction record in the history at `dbPath` an empty `recent` if it has none (a failed one never has it). Returns how many it filled. */
 export function fillCompactionRecent(dbPath) {
   if (!existsSync(dbPath)) return 0;
   const db = new DatabaseSync(dbPath);
@@ -23,7 +23,7 @@ export function fillCompactionRecent(dbPath) {
            UNION ALL SELECT (SELECT min(session_id) FROM session_message WHERE session_id > chats.id) FROM chats WHERE chats.id IS NOT NULL
          )
          SELECT m.id FROM chats JOIN session_message m ON m.session_id = chats.id AND m.type = 'compaction'
-         WHERE json_extract(m.data, '$.status') = 'completed' AND json_extract(m.data, '$.recent') IS NULL`,
+         WHERE json_extract(m.data, '$.status') IS NOT 'failed' AND json_extract(m.data, '$.recent') IS NULL`,
       )
       .all();
     const fill = db.prepare("UPDATE session_message SET data = json_set(data, '$.recent', '') WHERE id = ? AND json_extract(data, '$.recent') IS NULL");
