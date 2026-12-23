@@ -605,11 +605,20 @@ export function createTrackerEngine({
    * whose label allows no next label is a terminal step: nothing is meant to follow it (work that shipped is closed out, not restarted), so it
    * is never sent to the sorter; the box's setup says which labels those are. An earlier due marker (the item was already due when the
    * terminal round began, e.g. filed and assigned straight away) is cleared too, or the sorter would re-label finished work before the
-   * landed check runs.
+   * landed check runs. Only an EARLIER one: a marker made after the terminal round began belongs to another round that ended meanwhile
+   * (parallel handlers, jobs settling out of order) and is that round's request for a next step, so it stays. `round`: the round that
+   * ended, when the caller knows it (else the latest round of each closed label).
    */
-  function markNoNextStep(itemId, closed) {
+  function markNoNextStep(itemId, closed, round = null) {
     if (![closed].flat().some((l) => l && parse(l.next).length > 0)) {
-      if (openLabels(itemId).length === 0) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId);
+      if (openLabels(itemId).length === 0) {
+        const began = [closed].flat().filter(Boolean).map((l) => get(
+          `SELECT added_at AS at FROM item_label WHERE item_id=? AND label_id=? AND removed_at IS NOT NULL ${round == null ? "" : "AND round=?"} ORDER BY rowid DESC LIMIT 1`,
+          ...[itemId, l.id, ...(round == null ? [] : [round])])?.at);
+        // a round whose start can't be found clears as it always did
+        const since = began.length && began.every((at) => at != null) ? Math.max(...began) : Number.MAX_SAFE_INTEGER;
+        run("UPDATE item SET sort_due_at=NULL WHERE id=? AND sort_due_at<=?", itemId, since);
+      }
       return false;
     }
     const i = itemRow(itemId);
@@ -1530,7 +1539,7 @@ export function createTrackerEngine({
       } else if (!stillOpen) {
         // the handler closed its round (with or without a next label, a code version's rule included): an item left with no label goes to the sorter.
         // A round still open here is settled by the flow above, which enrolls the item only when it ends with no label (see `label`, a late close)
-        markNoNextStep(i.id, lab);
+        markNoNextStep(i.id, lab, d.round);
       }
       // a task's end frees a slot: a launch that was refused for want of one is tried now, not when its back-off (up to 10 minutes) runs out
       run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
