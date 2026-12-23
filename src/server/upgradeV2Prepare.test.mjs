@@ -186,6 +186,13 @@ describe("mergeV2Config", () => {
     assert.equal(b.permission, "allow");
     assert.deepEqual(b.instructions, ["docs/x.md", "CLAUDE.md"]);
   });
+  test("OpenCode 2.6.7 keeps writing replies where Manta (and 2.0.30) read them, unless the user chose otherwise", () => {
+    assert.equal(JSON.parse(mergeV2Config("").text).experimental.part_rows, false);
+    const own = mergeV2Config('{"experimental":{"mcp_timeout":5}}');
+    assert.deepEqual(JSON.parse(own.text).experimental, { mcp_timeout: 5, part_rows: false });
+    assert.equal(mergeV2Config(own.text).changed, false);
+    assert.equal(JSON.parse(mergeV2Config('{"experimental":{"part_rows":true}}').text).experimental.part_rows, true);
+  });
   test("empty input → a fresh config; garbage is reported corrupt and left alone", () => {
     assert.equal(JSON.parse(mergeV2Config("").text).permission.external_directory, "ask");
     const bad = mergeV2Config("{ not json");
