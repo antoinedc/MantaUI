@@ -1,0 +1,30 @@
+# The worker daemon on a task machine. Installed by provision.sh, neither enabled nor started there: a snapshot holds no
+# running worker and no engine. src/coordinator/machines enables it once it has written the machine's enrol code.
+[Unit]
+Description=manta worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=manta-worker
+WorkingDirectory=/home/manta-worker
+ExecStart=/usr/local/bin/node /opt/manta/src/cli/manta.mjs worker run
+Environment=HOME=/home/manta-worker
+Environment=PATH=/home/manta-worker/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=C.UTF-8
+Environment=MANTA_OPENCODE_BIN=/opt/opencode/opencode
+Environment=MANTA_WORKER_CLONE=/home/manta-worker/project
+# the model login is added outside the machine, by a proxy whose certificate is in the system store
+Environment=NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+Environment=GIT_TERMINAL_PROMPT=0
+Environment=COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+NoNewPrivileges=true
+Restart=always
+# 3 = "worker not built into this release"
+RestartPreventExitStatus=3
+RestartSec=1
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

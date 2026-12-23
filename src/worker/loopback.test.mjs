@@ -1,0 +1,107 @@
+// The add-ons' server address by itself: a stand-in core.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createLoopback } from "./loopback.mjs";
+
+async function setup(t, result, deliver = async () => {}) {
+  const sent = [];
+  const loopback = createLoopback({
+    core: { toolCall: async (call) => (sent.push(call), result()) },
+    ready: Promise.resolve(),
+    ulid: () => `call-${sent.length + 1}`,
+    conversationOf: async (sessionId) => (sessionId === "ses-1" ? "conv-1" : null),
+    flush: async () => {},
+    deliver,
+    rootConversation: () => "conv-1",
+  });
+  const url = await loopback.listen(0);
+  t.after(() => loopback.close());
+  const ask = async (path, method = "GET", body = { sessionID: "ses-1" }) => {
+    const res = await fetch(`${url}${path}`, { method, ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
+    return [res.status, await res.json()];
+  };
+  return { sent, ask };
+}
+
+test("the Claude add-on's seat questions are answered on the machine: no seat, the login is live", async (t) => {
+  const { sent, ask } = await setup(t, () => assert.fail("sent"));
+  const none = [200, { seatId: null, live: true }];
+  assert.deepEqual(await ask("/api/accounts/resolve?sessionID=ses-1&provider=anthropic"), none);
+  assert.deepEqual(await ask("/api/accounts/limit", "POST"), none);
+  assert.deepEqual(await ask("/api/accounts/refresh", "POST"), none);
+  assert.equal(sent.length, 0);
+});
+
+test("a file write is allowed on the machine itself, also with the link down", async (t) => {
+  const { sent, ask } = await setup(t, () => ({ error: "unreachable" }));
+  assert.deepEqual(await ask("/api/agent/write-check", "POST", { sessionID: "ses-1", paths: ["/home/manta-worker/work/a.mjs"] }), [200, { refuse: null }]);
+  assert.equal(sent.length, 0);
+});
+
+test("an answer without a body passes; a refusal shows the server's own message", async (t) => {
+  let next = { status: 200, body: null };
+  const { sent, ask } = await setup(t, () => next);
+  assert.deepEqual(await ask("/api/progress", "POST"), [200, null]);
+  for (const [error, status] of [["denied", 403], ["too_large", 413], ["failed", 502]]) {
+    next = { error, message: `why ${error}` };
+    assert.deepEqual(await ask("/api/progress", "POST"), [status, { error: `why ${error}` }]);
+  }
+  assert.equal(new Set(sent.map((c) => c.callId)).size, sent.length, "a new callId for every request");
+});
+
+test("a session nobody knows has no conversation, and only a GET may go without one: it goes under the task's root", async (t) => {
+  const { sent, ask } = await setup(t, () => ({ status: 200, body: {} }));
+  assert.equal((await ask("/api/progress?sessionID=ses-2"))[0], 409);
+  for (const method of ["POST", "DELETE"]) assert.equal((await ask("/api/progress", method, {}))[0], 409, method);
+  assert.equal(sent.length, 0);
+  assert.equal((await ask("/api/optimizer/prices"))[0], 200);
+  assert.deepEqual(sent.map((c) => [c.method, c.path, c.convId]), [["GET", "/api/optimizer/prices", "conv-1"]]);
+});
+
+test("publishing waits for the machine's commits to be on the box before the call is sent", async (t) => {
+  const order = [];
+  let delivered;
+  const { ask, sent } = await setup(t, () => (order.push("sent"), { status: 200, body: { ok: true } }), async (convId) => {
+    order.push(`delivering ${convId}`);
+    await new Promise((r) => (delivered = r));
+    order.push("delivered");
+  });
+  const answer = ask("/api/agent/publish", "POST");
+  for (let i = 0; i < 400 && !delivered; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(delivered, "no delivery was asked for");
+  assert.equal(sent.length, 0);
+  delivered();
+  assert.deepEqual(await answer, [200, { ok: true }]);
+  assert.deepEqual(order, ["delivering conv-1", "delivered", "sent"]);
+});
+
+test("a delivery that fails publishes nothing and tells the task why", async (t) => {
+  const { ask, sent } = await setup(t, () => assert.fail("sent"), async () => {
+    throw new Error("the upload to the box failed");
+  });
+  const [status, body] = await ask("/api/agent/publish", "POST");
+  assert.equal(status, 200);
+  assert.equal(body.ok, false);
+  assert.equal(body.error, "delivery_failed");
+  assert.match(body.message, /Nothing was published.*the upload to the box failed/);
+  assert.equal(sent.length, 0);
+});
+
+test("a publish after delivered commits were rewritten says so and how to mend it, not to try again", async (t) => {
+  const { ask, sent } = await setup(t, () => assert.fail("sent"), async () => {
+    throw Object.assign(new Error("the history of manta/job-1 was rewritten; nothing was sent"), { code: "rewritten", delivered: "c".repeat(40) });
+  });
+  const [, body] = await ask("/api/agent/publish", "POST");
+  assert.equal(body.ok, false);
+  assert.match(body.message, /amended or rebased/);
+  assert.ok(body.message.includes(`git merge -s ours ${"c".repeat(40)}`), body.message);
+  assert.match(body.message, /to remove a secret or private file, do not run the command below and do not publish.*git merge -s ours/); // merging the old commit back would push the secret
+  assert.doesNotMatch(body.message, /Try git_publish again/);
+  assert.equal(sent.length, 0);
+});
+
+test("no other call waits for a delivery", async (t) => {
+  const { ask, sent } = await setup(t, () => ({ status: 200, body: {} }), async () => assert.fail("delivered"));
+  await ask("/api/progress", "POST");
+  assert.equal(sent.length, 1);
+});

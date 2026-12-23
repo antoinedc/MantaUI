@@ -241,7 +241,27 @@ async function ocFetch(url, init) {
   }
 }
 
+// Sessions that run on a machine (src/coordinator/link/sessionHost.mjs). None set: every session is this box's opencode's.
+/** @type {null | { owns: (id: any) => boolean, ownsCommand: (id: any) => boolean, noteCommand: (id: string) => void, fetch: (url: string, init?: any) => Promise<Response>, running: () => string[], pending: (opts: { strict?: boolean, signal?: AbortSignal }) => Promise<Record<string, any[]>> }} */
+let remote = null;
+
+/** Send the requests of the host's sessions to it, and add what runs or waits there to the box-wide lists. Pass null to stop.
+ *  @param {typeof remote} host */
+export function setSessionHost(host) {
+  remote = host;
+}
+
+/** The session a request is about: `/api/session/{id}…`, or the parent whose children are listed. */
+function sessionOfRequest(url) {
+  const { pathname, searchParams } = new URL(url);
+  return /^\/api\/session\/([^/]+)/.exec(pathname)?.[1] ?? (/^\/api\/session$/.test(pathname) ? searchParams.get("parentID") : null);
+}
+
+/** The command a request reads: `/api/shell/{id}/…`. */
+const commandOfRequest = (url) => /^\/api\/shell\/([^/]+)/.exec(new URL(url).pathname)?.[1];
+
 async function sendToOpencode(url, init) {
+  if (remote && (remote.owns(sessionOfRequest(url)) || remote.ownsCommand(commandOfRequest(url)))) return remote.fetch(url, init);
   const authed = await withAuth(init);
   // The request's source (a poller, an rpc channel: ocSource.mjs) may have only so many requests in flight: the rest wait in its own queue,
   // not in the pool's. The slot is held until the response is finished (the real transport releases it when the body is done; a test stub
@@ -703,7 +723,7 @@ async function hydrateRunningShells(messages, sessionId) {
       if (typeof id === "string" && id) {
         jobs.push(
           dirOf()
-            .then((dir) => readShellOutput({ shellID: id, cursor: 0, directory: dir }))
+            .then((dir) => readShellOutput({ shellID: id, cursor: 0, directory: dir, sessionId }))
             .then((out) => {
               if (typeof out?.output === "string") p.state.metadata = { ...p.state.metadata, output: out.output };
             })
@@ -1224,7 +1244,8 @@ async function readActive({ timeoutMs = 8000, strict = false } = {}) {
   if (strict && !(map && Object.entries(data).every(([id, run]) => id.startsWith("ses_") && typeof run?.type === "string"))) {
     throw new Error("opencode session/active: unexpected answer");
   }
-  return map ? data : {};
+  if (!remote) return map ? data : {};
+  return { ...(map ? data : {}), ...Object.fromEntries(remote.running().map((id) => [id, { type: "running" }])) };
 }
 
 /** Ids of every session with a turn in flight right now (GET /api/session/active). Throws on failure.
@@ -1240,23 +1261,27 @@ export async function listActiveSessionIds({ timeoutMs, strict } = {}) {
  * `GET /api/shell/{id}/output?cursor=N` → only the bytes after N.
  * Shell resources are LOCATION-scoped: without the session's directory the
  * route answers 404 (ShellNotFound) for a shell that exists.
- * @param {{ shellID: string, cursor?: number, directory?: string }} a
+ * A command of a remote session is read where it runs, and no answer from there throws: it is never "gone" or empty.
+ * @param {{ shellID: string, cursor?: number, directory?: string, sessionId?: string }} a  `sessionId`: the session that runs it
  * @returns {Promise<{ output: string, cursor: number, truncated: boolean }|null>} null once the shell is gone
  */
-export async function readShellOutput({ shellID, cursor = 0, directory }) {
+export async function readShellOutput({ shellID, cursor = 0, directory, sessionId }) {
+  if (remote?.owns(sessionId)) remote.noteCommand(shellID);
+  const elsewhere = remote?.ownsCommand(shellID) === true;
   const body = await ocCall(
     "readShellOutput",
     (c, o) => c.shell.output({ id: shellID, cursor: Math.max(0, cursor | 0), ...(directory ? { location: { directory } } : {}) }, o),
     {
       signal: AbortSignal.timeout(8000),
       onHttpError: (f) => {
-        if (f.status === 404) return null;
+        if (f.status === 404 && !elsewhere) return null;
         throw plainError("readShellOutput", f);
       },
     },
   );
   if (body === null) return null;
   const data = body?.data;
+  if (elsewhere && typeof data?.output !== "string") throw new Error("opencode readShellOutput: the task machine sent no output");
   return data && typeof data.output === "string"
     ? { output: data.output, cursor: Number.isFinite(data.cursor) ? data.cursor : cursor, truncated: data.truncated === true }
     : null;
@@ -1280,7 +1305,10 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
     },
   });
   if (!Array.isArray(body?.data)) throw new Error("opencode listRunningShells: unexpected answer");
-  return body.data.map((s) => ({
+  const elsewhere = remote ? (await remote.pending({ strict: true, signal: AbortSignal.timeout(timeoutMs) })).commands : [];
+  // Only those of a session known to be in this folder: one whose folder is unknown would show under every folder asked.
+  const here = elsewhere.filter((s) => sessionDirectoryCache.get(s?.metadata?.sessionID) === directory);
+  return [...body.data, ...here].map((s) => ({
     id: typeof s?.id === "string" ? s.id : null,
     status: typeof s?.status === "string" ? s.status : null,
     command: typeof s?.command === "string" ? s.command : "",
@@ -1291,6 +1319,8 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
 
 /** `DELETE /api/shell/{id}`: end a running command, its whole process group included. A 204 also when it is already gone. */
 export async function removeShell({ id, directory, timeoutMs = 8000 }) {
+  // This box's opencode doesn't have it and would answer "gone", which reads as stopped.
+  if (remote?.ownsCommand(id)) throw new Error("This command runs on a task machine, so it can't be stopped on its own. Stopping the task stops it.");
   await ocCall("removeShell", (c, o) => c.shell.remove({ id, location: { directory } }, o), {
     signal: AbortSignal.timeout(timeoutMs),
     ignoreBody: true,
@@ -2249,7 +2279,7 @@ function extractAssistantText(msgs) {
  *    (the periodic reconcile must never clear state because opencode answered badly); `sessionId`: the session the listing is for (a gone folder is remembered per session).
  *  @returns {Promise<any[]>}
  */
-async function fetchPendingList(read, label, { strict = false, signal, sessionId } = {}) {
+async function fetchPendingList(read, label, /** @type {{ strict?: boolean, signal?: AbortSignal, sessionId?: string, pendingKind?: string }} */ { strict = false, signal, sessionId, pendingKind = "questions" } = {}) {
   const gone = sessionId ? goneLocations.get(sessionId) : undefined;
   if (gone) {
     if (!existsSync(gone.directory)) {
@@ -2276,7 +2306,9 @@ async function fetchPendingList(read, label, { strict = false, signal, sessionId
     },
   });
   const all = body && typeof body === "object" && !Array.isArray(body) ? body.data : body;
-  return Array.isArray(all) ? all : [];
+  const list = Array.isArray(all) ? all : [];
+  if (sessionId || !remote) return list; // one session's list is already its own side's
+  return [...list, ...(await remote.pending({ strict, signal }))[pendingKind]];
 }
 
 // A session whose folder is gone (a deleted worktree: its task ended and the worktree was removed) answers every read of its pending
@@ -2314,7 +2346,7 @@ export async function listPermissions(sessionId, opts) {
   const list = await fetchPendingList(
     sessionId ? (c, o) => c.permission.list({ sessionID: sessionId }, o) : (c, o) => c.permission.request.list(undefined, o),
     "listPermissions",
-    { ...opts, sessionId },
+    { ...opts, sessionId, pendingKind: "permissions" },
   );
   return list.map(permissionFromV2).filter((p) => !sessionId || p.sessionID === sessionId);
 }

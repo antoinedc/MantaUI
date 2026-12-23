@@ -1,0 +1,333 @@
+// Code to and from a machine, as git bundles (HTTP.base, HTTP.work). A machine has no login and no path into the repository: what it
+// uploads is opened in a throwaway repository that only borrows the box's objects, checked there (object format, one head, descent from
+// the run's base and from what was delivered before), and only then moves ONE ref, the run's own branch, forward, by compare-and-set.
+// Every git command is the server's hardened runner (no hook, argv never parsed by a shell) in a child process.
+import { createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createGitRunner } from "../../server/gitExec.mjs";
+import { statePath } from "../../shared/paths.mjs";
+
+export const MAX_BUNDLE_BYTES = 200 * 1048576;
+/** Of the objects an upload brings, once unpacked: a small bundle can hold a huge file. */
+export const MAX_UNPACKED_BYTES = 1024 * 1048576;
+const FORGE_EVERY_MS = 60_000;
+const GIT_TIMEOUT_MS = 5 * 60_000;
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const SAFE_TRANSFER = ["-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true"];
+
+export class BundleError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+const refuse = (status, message) => {
+  throw new BundleError(status, message);
+};
+
+/** A pipeline step that stops an upload over `max` bytes; `seen(n)` is told how many came. */
+export const capped = (max, seen = () => {}) =>
+  async function* (source) {
+    let bytes = 0;
+    for await (const chunk of source) {
+      seen((bytes += chunk.length));
+      if (bytes > max) refuse(413, "The upload is over the size limit.");
+      yield chunk;
+    }
+  };
+
+/** The header of a bundle file: its heads. Read from the file, never more than 64 KiB of it. */
+async function bundleHeads(file) {
+  const h = await open(file, "r");
+  try {
+    const buf = Buffer.alloc(65536);
+    const { bytesRead } = await h.read(buf, 0, buf.length, 0);
+    const text = buf.subarray(0, bytesRead).toString("latin1");
+    const end = text.indexOf("\n\n");
+    const [signature, ...lines] = text.slice(0, Math.max(end, 0)).split("\n");
+    if (end < 0 || !/^# v[23] git bundle$/.test(signature)) refuse(400, "That upload is not a complete git bundle.");
+    const heads = [];
+    for (const line of lines) {
+      if (line.startsWith("-") || /^@object-format=sha(1|256)$/.test(line)) continue;
+      const [sha, ref, ...rest] = line.split(" ");
+      if (!SHA.test(sha) || !ref || rest.length) refuse(400, "That bundle's header is not one this server reads.");
+      heads.push({ sha, ref });
+    }
+    return heads;
+  } finally {
+    await h.close();
+  }
+}
+
+export function createBundles({ store, repoDir, git = createGitRunner({ defaultTimeoutMs: GIT_TIMEOUT_MS }), tmpRoot = () => statePath("coordinator-tmp"), maxBytes = MAX_BUNDLE_BYTES, maxUnpackedBytes = MAX_UNPACKED_BYTES, maxParallel = 3, fetchForge, now = Date.now, log = () => {} }) {
+  const out = async (dir, ...args) => (await git(["-C", dir, ...args])).stdout.trim();
+  /** → the command's answer, or null when git says no. */
+  const tryOut = async (dir, ...args) => {
+    try {
+      return await out(dir, ...args);
+    } catch {
+      return null;
+    }
+  };
+  const isAncestor = async (dir, a, b) => (await tryOut(dir, "merge-base", "--is-ancestor", a, b)) !== null;
+
+  /** A project folder a task can run from: refused before any machine exists otherwise. */
+  async function checkProject(dir) {
+    const head = typeof dir === "string" && isAbsolute(dir) ? await tryOut(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}") : null;
+    if (!head) refuse(409, "This project's folder isn't a git repository with a commit, so its task can't run on a machine.");
+    return { headSha: head };
+  }
+
+  // A few transfers in flight per run; the git work itself is one at a time per run and a few in the whole server. A slow machine holds
+  // only its own run's places: nothing of the server's turn is spent while bytes are on the wire.
+  const inFlight = new Map();
+  async function admit(key, fn) {
+    const n = inFlight.get(key) ?? 0;
+    if (n >= 3) refuse(429, "Too many transfers at once; try again shortly.");
+    inFlight.set(key, n + 1);
+    try {
+      return await fn();
+    } finally {
+      if (inFlight.get(key) === 1) inFlight.delete(key);
+      else inFlight.set(key, inFlight.get(key) - 1);
+    }
+  }
+  const tails = new Map();
+  let free = maxParallel;
+  const waiting = [];
+  async function inTurn(key, fn) {
+    const job = (tails.get(key) ?? Promise.resolve()).then(async () => {
+      if (free > 0) free -= 1;
+      else await new Promise((r) => waiting.push(r));
+      try {
+        return await fn();
+      } finally {
+        if (waiting.length) waiting.shift()();
+        else free += 1;
+      }
+    });
+    const tail = job.catch(() => {});
+    tails.set(key, tail);
+    void tail.then(() => tails.get(key) === tail && tails.delete(key));
+    return job;
+  }
+
+  function plan(run) {
+    const { branch, baseSha } = run.params.workdir ?? {};
+    const dir = repoDir(run);
+    if (!dir || !SHA.test(baseSha ?? "") || typeof branch !== "string" || !branch || branch.startsWith("-")) refuse(409, "This task has no code to transfer.");
+    return { dir, branch, baseSha, ref: `refs/heads/${branch}` };
+  }
+
+  async function scratch(fn) {
+    const root = tmpRoot();
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const dir = await mkdtemp(join(root, "bundle-"));
+    try {
+      return await fn(dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** A bare repository that reads the box's objects and writes only into itself. */
+  async function quarantine(dir, repo, ...others) {
+    const q = join(dir, "q.git");
+    const format = await out(repo, "rev-parse", "--show-object-format");
+    await git(["init", "--quiet", "--bare", `--object-format=${format}`, q]);
+    const lent = [];
+    for (const from of [repo, ...others]) lent.push(join(resolve(from, await out(from, "rev-parse", "--git-common-dir")), "objects"));
+    await writeFile(join(q, "objects", "info", "alternates"), `${lent.join("\n")}\n`);
+    return q;
+  }
+
+  /** The size of what `q` itself holds (its borrowed objects put aside for the count). */
+  async function unpackedBytes(q) {
+    const alternates = join(q, "objects", "info", "alternates");
+    await rename(alternates, `${alternates}.aside`);
+    try {
+      const sizes = await out(q, "cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objectsize)");
+      return sizes.split("\n").reduce((n, s) => n + Number(s), 0);
+    } catch {
+      return Infinity; // too many objects even to list
+    } finally {
+      await rename(`${alternates}.aside`, alternates);
+    }
+  }
+
+  /** Build a bundle in turn (`make(dir)` → file, or null when nothing is missing), then stream it from the open file. */
+  async function offer(run, send, make) {
+    return admit(run.key, async () => {
+      const bundle = await inTurn(run.key, () =>
+        scratch(async (dir) => {
+          const file = await make(dir);
+          return file && open(file, "r"); // stays readable after the scratch folder is gone
+        }),
+      );
+      if (!bundle) return false;
+      try {
+        const { size } = await bundle.stat();
+        await send(bundle.createReadStream({ autoClose: false }), size);
+      } finally {
+        await bundle.close();
+      }
+      return true;
+    });
+  }
+
+  async function write(q, dir, refs, exclude) {
+    const file = join(dir, "out.bundle");
+    await git(["-C", q, "bundle", "create", "--quiet", file, ...refs, ...exclude]);
+    return file;
+  }
+
+  /** Those of `have` that are commits `q` knows. */
+  async function known(q, have) {
+    const found = [];
+    for (const sha of have.filter((s) => SHA.test(s)).slice(0, 64)) if ((await tryOut(q, "cat-file", "-e", `${sha}^{commit}`)) !== null) found.push(sha);
+    return found;
+  }
+  const covered = async (q, tip, have) => {
+    for (const sha of have) if (await isAncestor(q, tip, sha)) return true;
+    return false;
+  };
+
+  /** The bundle that brings a clone holding `have` up to the run's base; `send(stream, size)` sends it. → false: nothing is missing. */
+  async function base(run, have, send) {
+    const { dir: repo, branch, baseSha, ref } = plan(run);
+    return offer(run, send, async (dir) => {
+      await git(["check-ref-format", "--branch", branch]);
+      const q = await quarantine(dir, repo);
+      const held = await known(q, have);
+      if (await covered(q, baseSha, held)) return null;
+      await git(["-C", q, "update-ref", ref, baseSha]);
+      return write(q, dir, [ref], held.map((sha) => `^${sha}`));
+    });
+  }
+
+  // one fetch of the forge a minute per project, shared by every task that asks in it
+  const fetched = new Map();
+  function forge(repo) {
+    const last = fetched.get(repo);
+    if (last && now() - last.at < FORGE_EVERY_MS) return last.answer;
+    const answer = Promise.resolve().then(() => fetchForge(repo));
+    answer.catch(() => {});
+    fetched.set(repo, { at: now(), answer });
+    return answer;
+  }
+
+  /**
+   * `positions([{ sha, ref }])` is told where both branches are before anything is sent, also when nothing is missing.
+   * The default branch as the forge has it now, and this run's branch, for a clone holding `have`. Both refs are always in it: a tip the
+   * clone already has is sent as that one commit, so that it learns where the branch stands. → false: the clone has both tips.
+   */
+  async function latest(run, have, send, positions) {
+    const { dir: repo, ref } = plan(run);
+    let copy;
+    try {
+      copy = await forge(repo);
+    } catch (e) {
+      log("warn", `run ${run.key}: the forge could not be fetched: ${e?.message ?? e}`);
+      refuse(503, "The server could not fetch the forge; try again later.");
+    }
+    return offer(run, send, async (dir) => {
+      const main = `refs/heads/${copy.branch}`;
+      const tips = new Map();
+      for (const [name, from] of [[main, copy.repo], [ref, repo]]) {
+        const sha = await tryOut(from, "rev-parse", "--verify", "--quiet", `${name}^{commit}`);
+        if (sha) tips.set(name, sha);
+      }
+      if (!tips.has(main)) refuse(503, "The server's copy of the forge has no default branch.");
+      positions([...tips].map(([name, sha]) => ({ sha, ref: name })));
+      const q = await quarantine(dir, repo, copy.repo);
+      for (const [name, sha] of tips) await git(["-C", q, "update-ref", name, sha]);
+      let held = await known(q, have);
+      let missing = false;
+      const without = [];
+      for (const tip of tips.values()) {
+        if (await covered(q, tip, held)) without.push(tip);
+        else missing = true;
+      }
+      if (!missing) return null;
+      // an excluded commit takes its ref out of a bundle: what contains a tip is replaced by that tip's parents
+      for (const tip of without) {
+        const holding = [];
+        for (const sha of held) if (await isAncestor(q, tip, sha)) holding.push(sha);
+        held = held.filter((sha) => !holding.includes(sha));
+      }
+      return write(q, dir, [...tips.keys()], [...held.map((sha) => `^${sha}`), ...without.map((tip) => `^${tip}^@`)]);
+    });
+  }
+
+  /** May the run's branch be moved at all? Never the default branch, never one somebody has checked out, never a ref that points elsewhere. */
+  async function guardBranch(repo, branch, ref) {
+    if ((await tryOut(repo, "check-ref-format", "--branch", branch)) === null) refuse(409, "That branch name can't be used.");
+    const remote = await tryOut(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD");
+    const defaults = ["main", "master", remote?.replace("refs/remotes/origin/", ""), await tryOut(repo, "config", "init.defaultBranch")];
+    if (defaults.some((d) => d && d.toLowerCase() === branch.toLowerCase())) refuse(409, "A task never moves the default branch.");
+    const worktrees = await out(repo, "worktree", "list", "--porcelain");
+    if (worktrees.split("\n").includes(`branch ${ref}`)) refuse(409, "The task's branch is checked out on this box; it is not moved under somebody's feet.");
+    if ((await tryOut(repo, "symbolic-ref", "-q", ref)) !== null) refuse(409, "The task's branch points at another ref; it is not moved.");
+  }
+
+  /**
+   * Take the run's new commits. `stream` is the upload, `head` the commit the machine says it is at, `stillHolds` is asked again right
+   * before the branch moves. → { headSha, commits }; `count(bytes)` is told what was uploaded.
+   */
+  async function receive(run, stream, head, stillHolds, count = () => {}) {
+    const { dir: repo, branch, baseSha, ref } = plan(run);
+    if (!SHA.test(head ?? "")) refuse(400, "The upload must name its head commit.");
+    return admit(run.key, () =>
+      scratch(async (dir) => {
+        const file = join(dir, "work.bundle");
+        let bytes = 0;
+        await pipeline(
+          stream,
+          capped(maxBytes, (n) => (bytes = n)),
+          createWriteStream(file, { mode: 0o600 }),
+        )
+          .catch((e) => (e instanceof BundleError ? Promise.reject(e) : refuse(400, "The upload was cut off.")))
+          .finally(() => count(bytes));
+
+        return inTurn(run.key, () => apply(dir, file));
+      }),
+    );
+
+    async function apply(dir, file) {
+      const heads = await bundleHeads(file);
+      if (heads.length !== 1 || ![ref, "HEAD"].includes(heads[0].ref) || heads[0].sha !== head) refuse(409, "The bundle must hold exactly the task's own branch at the named head.");
+      const q = await quarantine(dir, repo);
+      const fetch = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules"];
+      // big files are streamed to disk, never held in memory
+      if ((await tryOut(q, ...SAFE_TRANSFER, "-c", "core.bigFileThreshold=8m", ...fetch, file, `${heads[0].ref}:refs/quarantine/head`)) === null) refuse(400, "The bundle is incomplete or damaged.");
+      if ((await unpackedBytes(q)) > maxUnpackedBytes) refuse(413, "The upload is too large once unpacked.");
+      if ((await out(q, "cat-file", "-t", "refs/quarantine/head")) !== "commit" || (await out(q, "rev-parse", "refs/quarantine/head")) !== head) refuse(409, "The bundle's head is not that commit.");
+
+      const current = await tryOut(repo, "rev-parse", "--verify", "--quiet", ref);
+      for (const [from, sentence] of [
+        [baseSha, "These commits don't descend from the commit the task started from."],
+        [store.getDelivered(run.key), "These commits don't contain what the task delivered before."],
+        [current, "The task's branch has commits these don't contain."],
+      ]) {
+        if (from && !(await isAncestor(q, from, head))) refuse(409, sentence);
+      }
+      await guardBranch(repo, branch, ref);
+      // the objects first, under no ref: the check of every object runs again as they arrive
+      if ((await tryOut(repo, ...SAFE_TRANSFER, ...fetch, "--no-write-fetch-head", "--no-auto-maintenance", q, "refs/quarantine/head")) === null)
+        refuse(400, "These commits hold objects git refuses (a damaged or unsafe object).");
+      if (!stillHolds()) refuse(403, "This machine no longer holds that task.");
+      if (current !== head) {
+        const moved = await tryOut(repo, "update-ref", "--no-deref", "-m", "manta: delivered by the task's machine", ref, head, current ?? "0".repeat(head.length));
+        if (moved === null) refuse(409, "The task's branch changed while the commits were on their way.");
+      }
+      store.tx(() => store.putDelivered(run.key, head));
+      const commits = Number(await out(repo, "rev-list", "--count", `${baseSha}..${head}`));
+      log("info", `run ${run.key}: ${commits} commit(s) delivered`);
+      return { headSha: head, commits };
+    }
+  }
+
+  return { base, latest, receive, checkProject };
+}

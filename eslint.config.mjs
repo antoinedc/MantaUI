@@ -34,7 +34,7 @@ export default [
   // these dirs, which is why main stayed green.
   { ignores: ["out/**", "dist/**", "mobile/android/**/build/**", "coverage/**"] },
   {
-    files: ["src/server/**/*.mjs"],
+    files: ["src/server/**/*.mjs", "src/coordinator/**/*.mjs"],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: "module",

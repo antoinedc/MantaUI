@@ -1,0 +1,167 @@
+// workers.mjs beside the end-to-end run (workers.e2e.mjs): what a real start can't easily show, with the coordinator's link faked.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { gitRun } from "./gitExec.mjs";
+import { _setWorkerTestOverrides, agentDefinition, createForgeFetch, createWorkers } from "./workers.mjs";
+
+const temp = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manta-workers-unit-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+async function world(t, { settings, jobs = [], forms = [] } = {}) {
+  const dir = temp(t);
+  const settingsFile = join(dir, "workers.json");
+  if (settings) writeFileSync(settingsFile, JSON.stringify(settings));
+  const seen = { starts: [], abandoned: [], removed: [], usage: [], host: null, events: [], resynced: [] };
+  const link = {
+    engine: () => null,
+    abandon: async (key) => (seen.abandoned.push(key), { ok: true }),
+    remove: async (key) => (seen.removed.push(key), { ok: true }),
+    prepare: async () => ({ ready: false }),
+    capacity: async () => ({ machines: 0, spentUsd: 0 }),
+    settings: async () => {},
+    close: async () => {},
+    authorizes: () => true,
+    pipeHttp: () => {},
+  };
+  _setWorkerTestOverrides({ publicUrl: "https://box.example" });
+  t.after(() => _setWorkerTestOverrides(null));
+  const workers = await createWorkers({
+    oc: { setSessionHost: (h) => (seen.host = h), listQuestionForms: async (sid) => forms.filter((f) => f.sessionID === sid), listPermissions: async () => [] },
+    engine: () => ({ remoteUsage: async (key, row) => void seen.usage.push([key, row.id]) }),
+    records: async () => jobs,
+    git: async (args) => ({ stdout: execFileSync("git", args, { encoding: "utf8" }) }),
+    copiesDir: join(dir, "copies"),
+    registry: async () => ({ lookup: async () => ({ slug: "proj" }) }),
+    seats: () => ({}),
+    onAccounts: () => () => {},
+    publicUrl: () => "",
+    boxId: () => "box-1",
+    api: "http://127.0.0.1:1",
+    releaseRoot: join(import.meta.dirname, "..", ".."),
+    onEvent: (e) => seen.events.push(e),
+    resync: async (ids) => void seen.resynced.push(ids),
+    hasForm: async () => false,
+    settingsFile,
+    log: () => {},
+    start: (opts) => (seen.starts.push(opts), link),
+  });
+  t.after(() => workers.close());
+  return { workers, seen, settingsFile, dir };
+}
+
+const ON = { enabled: true, agents: ["dev"], maxMachines: 3, dailyUsd: 30, projects: { proj: { setup: "true" } } };
+const onMachine = (id, key, more = {}) => ({ id, status: "done", childSessionID: `ses_${id}`, place: { on: "machine", key, tried: 1, ...more } });
+
+test("off: no coordinator, no remote, every gate and list as today", async (t) => {
+  const { workers, seen } = await world(t);
+  workers.start();
+  assert.equal(workers.remote(), undefined);
+  assert.equal(seen.starts.length, 0);
+  assert.equal(seen.host, null);
+  assert.equal(workers.pipeHttp({}, {}, "/worker/v1/enroll"), false);
+  assert.equal(workers.authorizes({ socket: { remoteAddress: "127.0.0.1" }, headers: {} }), false);
+  assert.deepEqual(workers.localSessions(["a"]), ["a"]);
+});
+
+test("turned on in the file while the server runs: there is a remote at the next use", async (t) => {
+  const { workers, settingsFile } = await world(t);
+  assert.equal(workers.remote(), undefined);
+  writeFileSync(settingsFile, JSON.stringify(ON));
+  assert.ok(workers.remote());
+});
+
+test("turned off with a task still on a machine: it is started again after a restart, to finish", async (t) => {
+  const { workers, seen } = await world(t, { jobs: [{ ...onMachine("j1", "j1:1"), status: "running" }] });
+  workers.start();
+  assert.equal(seen.starts.length, 1);
+});
+
+test("a usage row of an attempt no record names lands on the task's newest round, once", async (t) => {
+  const jobs = [onMachine("j1", "j1:2"), onMachine("j2", "j1:3"), onMachine("k", "k:1", { usageRows: [9] })];
+  const { workers, seen } = await world(t, { settings: ON, jobs });
+  workers.start();
+  const { handlers } = seen.starts[0];
+  await handlers.usage({ id: 1, jobId: "j1", attempt: 1 });
+  await handlers.usage({ id: 2, jobId: "j1", attempt: 2 });
+  await handlers.usage({ id: 9, jobId: "k", attempt: 1 });
+  assert.deepEqual(seen.usage, [["j1:3", 1], ["j1:2", 2]]);
+});
+
+test("a refused launch leaves the session to this box, whatever the coordinator says of it", async (t) => {
+  const { workers, seen, dir } = await world(t, { settings: ON });
+  workers.start();
+  seen.starts[0].handlers.conv({ kind: "status", status: { id: "ses_a", state: "busy" } });
+  seen.starts[0].handlers.conv({ kind: "status", status: { id: "ses_b", state: "busy" } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(workers.localSessions(["ses_a", "ses_b"]), []);
+  const job = { id: "a", childSessionID: "ses_a", parentDirectory: dir, agent: "agent-dev", isolation: "worktree", place: { on: "machine", key: "a:1" } };
+  const res = await workers.remote().launch(job, { model: { providerID: "anthropic", modelID: "m" }, baseCommit: "0".repeat(40) });
+  assert.equal(res.accepted, false);
+  assert.equal(seen.host.owns("ses_a"), false);
+  assert.deepEqual(seen.host.running(), ["ses_b"]);
+  assert.deepEqual(workers.localSessions(["ses_a", "ses_b"]), ["ses_a"]);
+  // and its late events never reach the server
+  seen.starts[0].handlers.conv({ kind: "event", event: { event: { type: "x", data: { sessionID: "ses_a" } } } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(seen.events, []);
+});
+
+test("removing a running task's machine (it goes on the box) gives the run up for good; an ended one only removes", async (t) => {
+  const { workers, seen } = await world(t, { settings: ON });
+  workers.start();
+  const remote = workers.remote();
+  await remote.remove({ ...onMachine("a", "a:1"), status: "running" });
+  await remote.remove(onMachine("b", "b:1"));
+  assert.deepEqual([seen.abandoned, seen.removed], [["a:1"], ["b:1"]]);
+  assert.equal(seen.host.owns("ses_a"), false);
+});
+
+test("tasks on machines don't count as running on this box", async (t) => {
+  const { workers } = await world(t);
+  assert.deepEqual([...workers.boxTasks(new Set(["a", "b"]), [onMachine("a", "a:1"), { id: "b" }])], ["b"]);
+});
+
+test("the forge fetch answers with a copy holding the remote's default branch", async (t) => {
+  const dir = temp(t);
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
+  const [origin, repo] = [join(dir, "origin.git"), join(dir, "repo")];
+  git("init", "--quiet", "--bare", "-b", "trunk", origin);
+  git("clone", "--quiet", origin, repo);
+  git("-C", repo, "-c", "user.name=a", "-c", "user.email=a@b", "commit", "--quiet", "--allow-empty", "-m", "one");
+  git("-C", repo, "push", "--quiet", "origin", "HEAD:trunk");
+  const sha = git("-C", repo, "rev-parse", "HEAD");
+  const fetch = createForgeFetch({ git: gitRun, copiesDir: join(dir, "copies"), storePath: join(dir, "forge.json"), allowLocalRemotes: true });
+  const res = await fetch(repo);
+  assert.equal(res.branch, "trunk");
+  assert.equal(git("--git-dir", res.repo, "rev-parse", "refs/heads/trunk"), sha);
+  // without the test's switch a folder is never a remote
+  await assert.rejects(createForgeFetch({ git: gitRun, copiesDir: join(dir, "c2"), storePath: join(dir, "f2.json") })(repo), /no remote/);
+});
+
+test("after a cut only the named sessions are read again, and a question heard twice reaches the server once", async (t) => {
+  const form = (id, sessionID) => ({ id, sessionID, mode: "form", metadata: { kind: "question" }, fields: [] });
+  const { workers, seen } = await world(t, { settings: ON, forms: [form("frm_a", "ses_a"), form("frm_b", "ses_b")] });
+  workers.start();
+  const { handlers } = seen.starts[0];
+  await handlers.conv({ kind: "resync", sessions: ["ses_a"] });
+  await handlers.question({ ask: { askId: "frm_a", kind: "question", body: form("frm_a", "ses_a") } });
+  assert.deepEqual(seen.resynced, [["ses_a"]]);
+  assert.deepEqual(seen.events.map((e) => [e.type, e.data.form.id]), [["form.created", "frm_a"]]);
+});
+
+test("an agent's definition is the box's block with its compiled prompt; missing either is an error", async (t) => {
+  const file = join(temp(t), ".compiled.md");
+  writeFileSync(file, "You are Dev.\n");
+  const block = { mode: "all", description: "Dev", prompt: `{file:${file}}`, model: "anthropic/x", permission: { edit: { "/a/**": "deny" } } };
+  const readConfig = async () => ({ agent: { "agent-dev": block, "agent-gone": { ...block, prompt: `{file:${file}.not}` } } });
+  assert.deepEqual(await agentDefinition("agent-dev", { readConfig }), { description: "Dev", mode: "all", permission: block.permission, prompt: "You are Dev.\n" });
+  await assert.rejects(agentDefinition("agent-ops", { readConfig }), /no definition of "agent-ops"/);
+  await assert.rejects(agentDefinition("agent-gone", { readConfig }), /compiled prompt of "agent-gone"/);
+});

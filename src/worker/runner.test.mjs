@@ -1,0 +1,577 @@
+// The runner's branches the real engine can't easily be made to take (runner.e2e.mjs covers it on the real one): the real worker and
+// coordinator cores and real git, with a fake engine and a moved clock.
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { joinRecords } from "../shared/workerProtocol/index.mjs";
+import { createEngine } from "./engine.mjs";
+import { recordSetup } from "./runner.mjs";
+import { createStack, makeGit, makeRepos } from "./testStack.mjs";
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const MARKER = "MARKER-SECRET";
+
+/** The few matchers these tests use, on node:assert. `toMatchObject`: the named keys, and arrays of the same length. */
+function match(actual, expected) {
+  if (!expected || typeof expected !== "object" || expected instanceof RegExp) return assert.deepEqual(actual, expected);
+  if (Array.isArray(expected)) assert.equal(actual?.length, expected.length);
+  else assert.ok(actual && typeof actual === "object", `${actual} is not an object`);
+  for (const key of Object.keys(expected)) match(actual[key], expected[key]);
+}
+function expect(actual) {
+  return {
+    toBe: (v) => assert.equal(actual, v),
+    toEqual: (v) => assert.deepEqual(actual, v),
+    toMatchObject: (v) => match(actual, v),
+    toContain: (v) => assert.ok(actual.includes(v), `${JSON.stringify(actual)} does not contain ${v}`),
+    toHaveLength: (n) => assert.equal(actual.length, n),
+    toMatch: (re) => assert.match(actual, re),
+    toThrow: () => assert.throws(actual),
+    not: {
+      toContain: (v) => assert.ok(!actual.includes(v), `${JSON.stringify(actual)} contains ${v}`),
+      toThrow: () => assert.doesNotThrow(actual),
+    },
+    rejects: { toThrow: (part) => assert.rejects(actual, (e) => e.message.includes(part)) },
+  };
+}
+
+/** Sessions with a turn the test ends by hand. */
+function fakeEngine(now) {
+  const { facts } = createEngine({ binary: "none", env: { HOME: "/nonexistent" }, cwd: "/nonexistent", logFile: "/nonexistent/log" });
+  const sessions = new Map();
+  const e = {
+    info: { version: "2.0.30", records: "opencode-2.0" },
+    facts,
+    sessions,
+    unreadable: false,
+    stoppedIds: [],
+    answered: 0,
+    prompts: [],
+    answers: [],
+    pending: [],
+    listeners: new Set(),
+    emit: (event) => e.listeners.forEach((fn) => fn(event)),
+    subscribe: (fn) => {
+      e.listeners.add(fn);
+      return { stop: () => e.listeners.delete(fn) };
+    },
+    async alive() {
+      return true;
+    },
+    async start() {},
+    logFile: "/var/log/engine.log",
+    parents: new Map(), // subagent session → its parent
+    reaped: [],
+    async reapOrphans(ids) {
+      e.reaped.push(ids);
+      return 0;
+    },
+    async session(sid) {
+      return { parentId: e.parents.get(sid) ?? null, title: "review", agent: "general" };
+    },
+    async createSession({ id }) {
+      if (!sessions.has(id)) sessions.set(id, { records: [], active: false, outcome: null, idle: null, commands: [] });
+      return id;
+    },
+    async prompt(sid, { id, parts }) {
+      const s = sessions.get(sid);
+      e.prompts.push({ sid, id, text: parts[0].text, parts });
+      if (s.records.some((r) => r.id === id)) return;
+      s.records.push({ id, type: "user", text: parts[0].text });
+      s.active = true;
+    },
+    /** The turn of `sid` ends with a message. */
+    reply(sid, text, outcome = "succeeded", extra = {}) {
+      const s = sessions.get(sid);
+      const id = `msg_a${++e.answered}`; // unique across sessions, as the engine's are
+      s.records.push({ id, type: "assistant", time: { created: now(), completed: now() }, model: { providerID: "p", id: "m" }, tokens: { input: 10, output: 5, reasoning: 7, cache: { read: 1, write: 2 } }, content: [{ type: "text", text }], ...extra });
+      Object.assign(s, { active: false, outcome, idle: now() });
+      e.emit({ kind: "status", state: outcome === "failed" ? "error" : "idle", outcome, sessionId: sid, raw: { type: `session.execution.${outcome}` } });
+    },
+    async records(sid, { after = -1 } = {}) {
+      return sessions.get(sid).records.map((record, seq) => ({ seq, record: structuredClone(record) })).slice(after + 1);
+    },
+    async state(sid) {
+      const s = sessions.get(sid);
+      const below = [...e.parents].filter(([, p]) => p === sid).map(([child]) => child);
+      return { sessions: [sid, ...below], active: [sid, ...below].some((id) => sessions.get(id).active), turnEnd: s.outcome, idleSince: s.idle, inbox: 0, directory: "/w" };
+    },
+    async commands(sid) {
+      if (e.unreadable) throw new Error("list failed");
+      return sessions.get(sid).commands.map((c) => ({ ...c }));
+    },
+    async stopCommand(id) {
+      e.stoppedIds.push(id);
+      for (const s of sessions.values()) s.commands = s.commands.filter((c) => c.id !== id);
+    },
+    async abort(sid) {
+      const s = sessions.get(sid);
+      if (s.active) Object.assign(s, { active: false, outcome: "interrupted", idle: now() });
+    },
+    async answer(sid, askId, value) {
+      e.answers.push({ askId, value });
+    },
+    async asks(sid) {
+      return e.pending.filter((a) => (a.sid ?? sid) === sid);
+    },
+  };
+  return e;
+}
+
+let root, repos, git, stack, engine, logs, fetched, restarts;
+const SID = (id) => `ses_${id.padEnd(26, "0")}`;
+const command = (id, text = "npm test") => ({ id, command: text, startedAt: stack.now() });
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "manta-runner-"));
+  repos = makeRepos(root);
+  git = makeGit(root, repos);
+  engine = fakeEngine(() => stack.now());
+  logs = [];
+  fetched = [];
+  restarts = 0;
+  const startEngine = async () => void restarts++;
+  const sendLog = async (a) => logs.push({ ...a, finished: stack.results.has(a.jobId) });
+  const fetchAttachment = async (a) => {
+    fetched.push(a);
+    return join(root, `attached ${a.sha256}`);
+  };
+  stack = createStack({ engine, git, repos, root, subscribe: engine.subscribe, runnerOptions: { tickMs: 100, settleMs: 20, quietMs: 20, progressMs: 0, sendLog, fetchAttachment, startEngine } });
+  await stack.startDaemon();
+});
+afterEach(async () => {
+  stack.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+/** A task whose turn is running. */
+async function running(id, opts) {
+  stack.submit(id, `do ${id}`, opts);
+  await stack.until(() => stack.jobState(id) === "running" && engine.sessions.get(SID(id))?.active, 10_000, `${id} to run`);
+  return engine.sessions.get(SID(id));
+}
+const settleTime = () => new Promise((r) => setTimeout(r, 400));
+
+describe("the end of a turn", () => {
+  it("ends the task with the last message, and reports reasoning tokens on their own", async () => {
+    await running("plain");
+    engine.reply(SID("plain"), "all done");
+    const r = await stack.result("plain", 10_000);
+    expect(r).toMatchObject({ outcome: "done", endCode: "completed", resultText: "all done", git: { delivered: true, commits: 0 } });
+    expect(stack.store.usage()).toMatchObject([{ usageSeq: 1, model: "p/m", tokens: { input: 10, output: 5, reasoning: 7, cacheRead: 1, cacheWrite: 2 } }]);
+  });
+
+  it("nudges once, 30 s after the commands vanished without a wake, then ends with the next message", async () => {
+    const s = await running("nudge");
+    s.commands = [command("sh_1")];
+    engine.reply(SID("nudge"), "waiting for tests");
+    await settleTime();
+    s.commands = [];
+    await settleTime();
+    expect(engine.prompts).toHaveLength(1);
+    stack.advance(31_000);
+    await stack.until(() => engine.prompts.length === 2, 10_000, "the nudge");
+    expect(engine.prompts[1].text).toContain("- npm test");
+    await settleTime();
+    expect(engine.prompts).toHaveLength(2);
+    engine.reply(SID("nudge"), "they had passed");
+    expect((await stack.result("nudge", 10_000)).resultText).toBe("they had passed");
+  });
+
+  it("holds while the command list can't be read, and says so when it still can't at the hour", async () => {
+    await running("blind");
+    engine.unreadable = true;
+    engine.reply(SID("blind"), "maybe done");
+    await settleTime();
+    expect(stack.results.size).toBe(0);
+    stack.advance(HOUR + MIN);
+    await stack.until(() => stack.jobState("blind") === "finishing", 10_000, "the end");
+    engine.unreadable = false; // stopping what may still run needs the list again
+    expect((await stack.result("blind", 10_000)).resultText).toBe("maybe done\n\nCouldn't check for commands still running");
+  });
+
+  it("ends a failed turn at once and stops what it left running an hour later", async () => {
+    const s = await running("failed");
+    s.commands = [command("sh_1", `TOKEN=${MARKER} serve`)];
+    engine.reply(SID("failed"), "", "failed", { error: { type: "provider.invalid-request", message: `no: Authorization: Bearer ${MARKER}` } });
+    const r = await stack.result("failed", 10_000);
+    expect(r).toMatchObject({ outcome: "failed", endCode: "agent-failed" });
+    expect(r.endReason).toContain("provider.invalid-request");
+    expect(r.endReason).not.toContain(MARKER);
+    expect(engine.stoppedIds).toEqual([]);
+    stack.advance(HOUR + MIN);
+    await stack.until(() => engine.stoppedIds.includes("sh_1"), 10_000, "the late stop");
+  });
+
+  it("is not taken when a message came in while it was being looked at", async () => {
+    await running("late");
+    const read = engine.state;
+    let sent = false;
+    engine.state = async (sid) => {
+      const seen = await read(sid); // the turn has ended, nothing is waiting: by this look the task is over
+      if (!sent && seen.turnEnd) {
+        sent = true;
+        stack.coordinator.conv("conv-late", "prompt", { messageId: "msg_more", parts: [{ type: "text", text: "one more" }] });
+        await stack.until(() => engine.prompts.length === 2, 5000, "the message");
+      }
+      return seen;
+    };
+    engine.reply(SID("late"), "first answer");
+    await stack.until(() => sent && engine.prompts.length === 2, 10_000, "the message");
+    await settleTime();
+    expect(stack.results.size).toBe(0);
+    engine.reply(SID("late"), "second answer");
+    expect((await stack.result("late", 10_000)).resultText).toBe("second answer");
+  });
+});
+
+describe("publishing", () => {
+  const work = (file) => {
+    const path = join(root, "work", "pub.1");
+    writeFileSync(join(path, file), "x\n");
+    for (const args of [["add", file], ["commit", "-qm", file]]) execFileSync("git", ["-C", path, ...args]);
+    return execFileSync("git", ["-C", path, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  };
+
+  it("has a commit made just before on the box when it returns", async () => {
+    await running("pub");
+    const head = work("last.txt");
+    await stack.daemon().runner.publishDelivery("conv-pub");
+    expect(git.head("task/pub")).toBe(head);
+  });
+
+  it("fails when the commits can't be delivered", async () => {
+    await running("pub");
+    work("last.txt");
+    git.failures = 1;
+    await expect(stack.daemon().runner.publishDelivery("conv-pub")).rejects.toThrow("upload failed");
+  });
+});
+
+describe("limits on the machine", () => {
+  it("stops a silent turn after 15 minutes", async () => {
+    await running("silent");
+    stack.advance(16 * MIN);
+    expect((await stack.result("silent", 10_000)).endCode).toBe("stalled");
+  });
+
+  it("counts a running command as progress for as long as its own timeout", async () => {
+    await running("long");
+    engine.emit({ kind: "toolStarted", sessionId: SID("long"), callId: "c1", input: { command: "npm test", timeout: 30 * MIN }, raw: null });
+    stack.advance(16 * MIN);
+    await settleTime();
+    expect(stack.results.size).toBe(0);
+    stack.advance(20 * MIN);
+    expect((await stack.result("long", 10_000)).endCode).toBe("stalled");
+  });
+
+  it("ends a working task at its time limit, with its commands, named", async () => {
+    const s = await running("slow", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
+    s.commands = [command("sh_1", "sleep 9999")];
+    stack.advance(HOUR + MIN);
+    const r = await stack.result("slow", 10_000);
+    expect(r).toMatchObject({ outcome: "timed_out", endCode: "time-limit", stoppedCommands: [{ id: "sh_1", command: "sleep 9999" }] });
+    expect(engine.stoppedIds).toEqual(["sh_1"]);
+  });
+});
+
+describe("the token limit", () => {
+  // the reply's step: input 10, output 5, reasoning 7, cache writes 2 = 24; what is read from the cache does not count
+  const step = { tokens: { input: 10, output: 5, reasoning: 7, cache: { read: 5_000_000, write: 2 } } };
+
+  it("does not count what was read from the cache", async () => {
+    await running("cached", { limits: { maxTokens: 24 } });
+    engine.reply(SID("cached"), "done", "succeeded", step);
+    expect((await stack.result("cached", 10_000)).endCode).toBe("completed");
+  });
+
+  it("ends a task that used more than it may", async () => {
+    await running("over", { limits: { maxTokens: 23 } });
+    engine.reply(SID("over"), "done", "succeeded", step);
+    expect((await stack.result("over", 10_000)).endCode).toBe("token-limit");
+  });
+});
+
+describe("a dead engine", () => {
+  it("is started again through the daemon, which also listens to it anew, and its task is cut off", async () => {
+    await running("dead");
+    let ownStarts = 0;
+    engine.start = async () => void ownStarts++;
+    engine.alive = async () => restarts > 0;
+    expect((await stack.result("dead", 10_000)).endCode).toBe("engine-lost");
+    await stack.until(() => restarts === 1, 10_000, "the restart");
+    expect(ownStarts).toBe(0);
+  });
+
+  it("is waited for before the cut-off task's conversation is read, which is then complete", async () => {
+    await running("cut");
+    let backAt = null;
+    const up = () => backAt !== null && Date.now() >= backAt;
+    engine.alive = async () => {
+      if (restarts > 0) backAt ??= Date.now() + 500; // it takes a moment to answer
+      return up();
+    };
+    for (const name of ["state", "records"]) {
+      const real = engine[name];
+      engine[name] = async (...args) => {
+        if (!up()) throw new Error("the engine is dead");
+        return real(...args);
+      };
+    }
+    const r = await stack.result("cut", 10_000);
+    expect(r).toMatchObject({ endCode: "engine-lost", complete: true });
+  });
+});
+
+describe("while it runs", () => {
+  it("says what it waits for", async () => {
+    const s = await running("waits");
+    s.commands = [command("sh_1")];
+    engine.reply(SID("waits"), "waiting");
+    await stack.until(() => stack.progress.some((p) => p.waiting?.[0]?.command === "npm test"), 10_000, "the waiting command");
+    expect(stack.results.size).toBe(0);
+  });
+
+  it("passes a question on once and its answer back", async () => {
+    await running("ask");
+    engine.pending = [{ askId: "frm_1", kind: "question", body: { title: "Fruit?" } }];
+    engine.emit({ kind: "ask", sessionId: SID("ask"), raw: null });
+    engine.emit({ kind: "ask", sessionId: SID("ask"), raw: null });
+    await stack.until(() => stack.asks.length, 10_000, "the question");
+    await settleTime();
+    expect(stack.asks).toHaveLength(1);
+    stack.coordinator.conv("conv-ask", "answer", { askId: "frm_1", answer: { q0: "Apple" } });
+    await stack.until(() => engine.answers.length, 10_000, "the answer");
+    expect(engine.answers).toEqual([{ askId: "frm_1", value: { q0: "Apple" } }]);
+  });
+
+  it("gives the engine a stop after the messages said before it, and before those said after it", async () => {
+    await running("order");
+    const order = [];
+    const { prompt, abort } = engine;
+    engine.prompt = async (sid, message) => {
+      if (message.id === "msg_before") await new Promise((r) => setTimeout(r, 300)); // still on its way when the stop arrives
+      order.push(message.id);
+      return prompt(sid, message);
+    };
+    engine.abort = async (sid) => (order.push("stop"), abort(sid));
+    const say = (messageId) => stack.coordinator.conv("conv-order", "prompt", { messageId, parts: [{ type: "text", text: messageId }] });
+    say("msg_before");
+    stack.coordinator.conv("conv-order", "abort");
+    say("msg_after");
+    await stack.until(() => order.length === 3, 10_000, "all three");
+    expect(order).toEqual(["msg_before", "stop", "msg_after"]);
+  });
+
+  it("reports a stop of a conversation with no running turn as over, so it can't stop a later message", async () => {
+    const s = await running("quiet");
+    s.commands = [command("sh_1")]; // the turn is over, the task waits for this
+    engine.reply(SID("quiet"), "waiting");
+    await stack.until(() => stack.statuses.some((x) => x.convId === "conv-quiet" && x.state === "idle"), 10_000, "the turn's end");
+    stack.coordinator.conv("conv-quiet", "abort");
+    expect(stack.store.getConv("conv-quiet").conv.stop).toBe(true);
+    await stack.until(() => !stack.store.getConv("conv-quiet").conv.stop, 10_000, "the stop to be settled");
+  });
+
+  it("measures a step's first output from when the engine began waiting for the model", async () => {
+    await running("first");
+    const { normalise } = createEngine({ binary: "none", env: { HOME: "/nonexistent" }, cwd: "/nonexistent", logFile: "/nonexistent/log" });
+    const emit = (type, at, data = {}) => engine.emit(normalise({ type, created: at, data: { sessionID: SID("first"), ...data } }));
+    // the order the pinned engine says it in, with a model that takes 3 s each time (evidence: owner-review/first-output.mjs)
+    emit("session.execution.started", 1000);
+    emit("session.inbox.delivered", 1030);
+    emit("session.step.started", 4090, { assistantMessageID: "msg_1" });
+    emit("session.tool.input.started", 4100, { assistantMessageID: "msg_1" });
+    emit("session.step.ended", 4300, { assistantMessageID: "msg_1" });
+    emit("session.step.started", 7350, { assistantMessageID: "msg_2" });
+    emit("session.text.delta", 7360, { assistantMessageID: "msg_2" });
+    const waits = () => stack.statuses.filter((x) => x.detail?.firstOutput).map((x) => x.detail.firstOutput.ms);
+    await stack.until(() => waits().length === 2, 10_000, "both waits");
+    expect(waits()).toEqual([3070, 3060]);
+  });
+
+  it("keeps a retried model step visible", async () => {
+    await running("retry");
+    engine.emit({ kind: "retry", sessionId: SID("retry"), messageId: "msg_x", attempt: 2, error: { type: "provider.internal", status: 529 }, raw: null });
+    await stack.until(() => stack.statuses.some((x) => x.state === "retry"), 10_000, "the retry");
+    expect(stack.statuses.find((x) => x.state === "retry").detail).toEqual({ messageId: "msg_x", attempt: 2, error: { type: "provider.internal", status: 529 } });
+  });
+});
+
+describe("delivery and preparation", () => {
+  it("tries three times, then reports the commits as not delivered", async () => {
+    await running("keep");
+    const path = join(root, "work", "keep.1");
+    writeFileSync(join(path, "a.txt"), "a");
+    execFileSync("git", ["-C", path, "add", "-A"]);
+    execFileSync("git", ["-C", path, "commit", "-qm", "a"]);
+    git.failures = 3;
+    engine.reply(SID("keep"), "done");
+    const r = await stack.result("keep", 15_000);
+    expect(r.git).toMatchObject({ delivered: false, commits: 1 });
+    expect(r.git.headSha).toMatch(/^[0-9a-f]{40}$/);
+    expect(git.failures).toBe(0);
+  });
+
+  it("runs the setup command only when the lock file differs from what was set up", async () => {
+    const setup = "echo ran >> ../setup-runs";
+    const path = join(root, "work", "warm.1");
+    await git.checkout({ jobId: "warm", attempt: 1, workdir: { branch: "task/warm", baseSha: repos.baseSha } });
+    await recordSetup(path, setup); // what the snapshot does after installing
+    await running("warm", { setup });
+    expect(() => execFileSync("cat", [join(root, "work", "setup-runs")], { stdio: "ignore" })).toThrow();
+    await running("cold", { setup });
+    expect(execFileSync("cat", [join(root, "work", "setup-runs")], { encoding: "utf8" })).toBe("ran\n");
+  });
+});
+
+describe("subagents", () => {
+  const CHILD = "ses_child000000000000000000000";
+  async function withChild(id) {
+    const s = await running(id);
+    engine.parents.set(CHILD, SID(id));
+    await engine.createSession({ id: CHILD });
+    await engine.prompt(CHILD, { id: "msg_child_in", parts: [{ type: "text", text: "review it" }] });
+    engine.emit({ kind: "child", sessionId: CHILD, parentId: SID(id), raw: { type: "session.created" } });
+    return s;
+  }
+
+  it("has a subagent's live events sent while its root conversation is watched, from the first", async () => {
+    await running("seen");
+    stack.coordinator.watch("w1", ["conv-seen"]);
+    await settleTime();
+    engine.parents.set(CHILD, SID("seen"));
+    await engine.createSession({ id: CHILD });
+    engine.emit({ kind: "child", sessionId: CHILD, parentId: SID("seen"), raw: { type: "session.created" } });
+    engine.emit({ kind: "other", sessionId: CHILD, raw: { type: "session.first.event" } });
+    await stack.until(() => stack.events.filter((e) => e.convId === `conv-seen/${CHILD}`).length === 2, 10_000, "the subagent's events");
+    stack.coordinator.watch("w1", ["conv-seen"], false);
+    await settleTime();
+    const sent = stack.events.length;
+    engine.emit({ kind: "other", sessionId: CHILD, raw: { type: "session.later.event" } });
+    await settleTime();
+    expect(stack.events).toHaveLength(sent);
+  });
+
+  it("are conversations of their own: parts, status and questions, and their spend is the task's", async () => {
+    await withChild("sub");
+    const convId = `conv-sub/${CHILD}`;
+    engine.pending = [{ sid: CHILD, askId: "frm_c", kind: "question", body: {} }];
+    engine.emit({ kind: "ask", sessionId: CHILD, raw: null });
+    await stack.until(() => stack.asks.length, 10_000, "the question");
+    expect(stack.asks[0]).toMatchObject({ convId, askId: "frm_c" });
+    stack.coordinator.conv(convId, "answer", { askId: "frm_c", answer: "yes" });
+    await stack.until(() => engine.answers.length, 10_000, "the answer");
+    engine.pending = [];
+    engine.reply(CHILD, "looks good");
+    engine.reply(SID("sub"), "reviewed");
+    const r = await stack.result("sub", 10_000);
+    expect(r.resultText).toBe("reviewed");
+    expect(stack.store.parts(convId).every((p) => p.sessionId === CHILD)).toBe(true);
+    expect(joinRecords(stack.store.parts(convId))).toEqual(engine.sessions.get(CHILD).records);
+    expect(joinRecords(stack.store.parts("conv-sub"))).toEqual(engine.sessions.get(SID("sub")).records);
+    expect(stack.statuses.some((x) => x.convId === convId && x.outcome === "succeeded")).toBe(true);
+    expect(stack.store.usage()).toHaveLength(2);
+  });
+
+  it("are announced once when the daemon asks for one", async () => {
+    await running("asked");
+    engine.parents.set(CHILD, SID("asked"));
+    await engine.createSession({ id: CHILD });
+    const runner = stack.daemon().runner;
+    expect(await Promise.all([runner.conversationOf(CHILD), runner.conversationOf(CHILD)])).toEqual([`conv-asked/${CHILD}`, `conv-asked/${CHILD}`]);
+    await expect(runner.conversationOf("ses_stranger")).rejects.toThrow("belongs to no conversation");
+  });
+});
+
+describe("finishing", () => {
+  it("names what is in no commit, leaves it there, and sends the log before the result", async () => {
+    await running("dirty");
+    const path = join(root, "work", "dirty.1");
+    writeFileSync(join(path, "package-lock.json"), "changed");
+    execFileSync("git", ["-C", path, "mv", "package-lock.json", "moved.json"]);
+    writeFileSync(join(path, "new file.txt"), MARKER);
+    engine.reply(SID("dirty"), "done");
+    const r = await stack.result("dirty", 10_000);
+    expect(r.git.uncommitted).toEqual({ count: 2, paths: ["moved.json", "new file.txt"] });
+    expect(readFileSync(join(path, "new file.txt"), "utf8")).toBe(MARKER);
+    expect(logs).toEqual([{ jobId: "dirty", attempt: 1, file: "/var/log/engine.log", finished: false }]);
+    expect(engine.reaped).toEqual([]);
+  });
+
+  it("says nothing was left where no folder was made", async () => {
+    git.checkout = async () => {
+      throw new Error("no such commit");
+    };
+    stack.submit("nofolder", "x");
+    const r = await stack.result("nofolder", 10_000);
+    expect(r).toMatchObject({ endCode: "prepare-failed", git: { uncommitted: { count: 0, paths: [] } } });
+  });
+
+  it("skips a frame the core refuses and goes on", async () => {
+    const s = await running("bad");
+    s.records.push({ id: 5, type: "user", text: "an id that can't travel" });
+    engine.reply(SID("bad"), "done all the same");
+    const r = await stack.result("bad", 10_000);
+    expect(r).toMatchObject({ outcome: "done", resultText: "done all the same", complete: false });
+    expect(joinRecords(stack.store.parts("conv-bad")).map((x) => x.id)).not.toContain(5);
+  });
+});
+
+describe("a pause", () => {
+  it("that the turn outran ends as the turn did", async () => {
+    const s = await running("outran");
+    s.commands = [command("sh_1")];
+    engine.reply(SID("outran"), "waiting for tests");
+    await settleTime();
+    stack.coordinator.command("outran:1", "pause");
+    await stack.until(() => stack.jobState("outran") === "pausing", 5000, "the pause");
+    s.commands = [];
+    engine.reply(SID("outran"), "all passed");
+    const r = await stack.result("outran", 10_000);
+    expect(r).toMatchObject({ outcome: "done", endCode: "completed", resultText: "all passed" });
+  });
+
+  it("that the time limit overtakes is interrupted as a limit, and ends paused", async () => {
+    await running("overtaken", { limits: { ceilingMs: HOUR, stallMs: 4 * HOUR } });
+    stack.coordinator.command("overtaken:1", "pause");
+    await stack.until(() => stack.jobState("overtaken") === "pausing", 5000, "the pause");
+    stack.advance(HOUR + MIN);
+    const r = await stack.result("overtaken", 10_000);
+    expect(r).toMatchObject({ outcome: "paused", endReason: "limit:ceiling" });
+  });
+});
+
+describe("the harness's link", () => {
+  it("comes back after the coordinator dropped it for silence, and the result still arrives", async () => {
+    await running("quiet", { limits: { ceilingMs: 4 * HOUR, stallMs: 2 * HOUR } });
+    stack.advance(5 * MIN);
+    await settleTime();
+    await new Promise((r) => setTimeout(r, 1500)); // the coordinator's own tick
+    engine.reply(SID("quiet"), "still here");
+    expect((await stack.result("quiet", 10_000)).resultText).toBe("still here");
+  });
+});
+
+describe("attachments", () => {
+  const sha = "a".repeat(64);
+  const attachments = [{ sha256: sha, bytes: 3, name: "notes.txt" }];
+
+  it("stand where the first message and later ones name them", async () => {
+    stack.submit("files", `read manta-attachment:${sha}`, { attachments });
+    await stack.until(() => engine.sessions.get(SID("files"))?.active, 10_000, "the launch");
+    const path = join(root, `attached ${sha}`);
+    expect(engine.prompts[0].parts).toEqual([{ type: "text", text: `read ${path}` }, { type: "file", uri: pathToFileURL(path).href, name: "notes.txt" }]);
+    await stack.until(() => stack.jobState("files") === "running", 10_000, "running");
+    stack.coordinator.conv("conv-files", "prompt", { messageId: "msg_two", parts: [{ type: "text", text: "and this" }, { type: "file", url: `manta-attachment:${sha}`, filename: "b.txt" }], attachments });
+    await stack.until(() => engine.prompts.length === 2, 10_000, "the message");
+    expect(engine.prompts[1].parts[1]).toEqual({ type: "file", uri: pathToFileURL(path).href, name: "b.txt" });
+    expect(fetched).toEqual([{ jobId: "files", attempt: 1, sha256: sha }, { jobId: "files", attempt: 1, sha256: sha }]);
+  });
+});

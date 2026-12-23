@@ -1,0 +1,176 @@
+// How the code comes onto the machine and the commits leave it (R1 D8): git bundles over HTTPS with the worker's own credential. The
+// machine has no forge login, its clone's remotes point nowhere, and nothing here ever commits: what is not committed stays.
+//
+//   checkout({ jobId, attempt, workdir, signal }) → { path, baseSha }
+//   deliver({ jobId, attempt, path, branch, baseSha }) → { headSha, commits, delivered }     delivered:false = the upload failed
+//   fetchCopy({ jobId, attempt }) → { ok: true, copyPath, updated }                          what `git_fetch` gives the agent: `HTTP.latest`
+//
+// A branch that was rewritten is reported (an error with code "rewritten"), never forced.
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
+import { HEAD_HEADER, HTTP, parseRefs, REFS_HEADER } from "../shared/workerProtocol/index.mjs";
+
+const run = promisify(execFile);
+/** The address every remote of the machine's clone is given: it resolves to nothing. */
+const NO_ADDRESS = "manta://no-address";
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+/** How many ref tips a request names as "already here". */
+const HAVE_LIMIT = 200;
+// The daemon's own git runs nothing of the repository's (hooks, monitor), and downloads nothing: submodules stay empty and LFS
+// files stay pointers, so no step asks the network for a login.
+const SAFE_CONFIG = [
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+  "submodule.recurse=false",
+  "filter.lfs.smudge=",
+  "filter.lfs.process=",
+  "filter.lfs.required=false",
+].flatMap((c) => ["-c", c]);
+
+const failure = (code, message) => Object.assign(new Error(message), { code });
+export const runPath = (template, { jobId, attempt }) => template.replace(":jobId", encodeURIComponent(jobId)).replace(":attempt", String(attempt));
+
+export function createGit({ repo, api, tmp, log = () => {} }) {
+  const copy = join(dirname(repo), "remote.git");
+  let last = Promise.resolve();
+  // one git operation at a time: a delivery after a tool step and the one at the end must not interleave
+  const serial = (fn) => {
+    const p = last.then(fn, fn);
+    last = p.catch(() => {});
+    return p;
+  };
+
+  async function git(dir, args, { signal } = {}) {
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1" };
+    const { stdout } = await run("git", ["-C", dir, ...SAFE_CONFIG, ...args], { env, signal, maxBuffer: 1 << 26 });
+    return stdout.trim();
+  }
+  const revParse = (dir, rev) => git(dir, ["rev-parse", "-q", "--verify", `${rev}^{commit}`]).catch((e) => (e.code === 1 ? null : Promise.reject(e)));
+  const isAncestor = (dir, a, b) => git(dir, ["merge-base", "--is-ancestor", a, b]).then(() => true, (e) => (e.code === 1 ? false : Promise.reject(e)));
+  const tips = async (dir) => (await git(dir, ["for-each-ref", `--count=${HAVE_LIMIT}`, "--sort=-committerdate", "--format=%(objectname)"])).split("\n").filter(Boolean);
+
+  async function scratch(name, fn) {
+    await mkdir(tmp, { recursive: true, mode: 0o700 });
+    const file = join(tmp, `${name}-${process.pid}.bundle`);
+    try {
+      return await fn(file);
+    } finally {
+      await rm(file, { force: true });
+    }
+  }
+
+  /** Ask the coordinator for the commits we lack and add them to `dir`. → the response, for its headers. */
+  function download(dir, route, ids, have, signal) {
+    return scratch("base", async (file) => {
+      const query = have.length ? `?have=${[...new Set(have)].slice(0, HAVE_LIMIT).join(",")}` : "";
+      const res = await api(`${runPath(route, ids)}${query}`, { signal });
+      if (res.status !== 204) {
+        if (!res.ok) throw failure("download", `the code could not be fetched (HTTP ${res.status})`);
+        await pipeline(Readable.fromWeb(res.body), createWriteStream(file, { mode: 0o600 }), { signal });
+        if ((await stat(file)).size) await git(dir, ["bundle", "unbundle", file], { signal });
+      }
+      return res;
+    });
+  }
+
+  async function detachRemotes() {
+    for (const name of (await git(repo, ["remote"])).split("\n").filter(Boolean)) {
+      await git(repo, ["remote", "set-url", name, NO_ADDRESS]);
+      await git(repo, ["config", "--unset-all", `remote.${name}.pushurl`]).catch((e) => (e.code === 5 ? null : Promise.reject(e)));
+    }
+  }
+
+  async function checkout({ jobId, attempt, workdir, signal }) {
+    const { source, branch, baseSha } = workdir;
+    if (source !== "bundle") throw failure("unsupported", `this worker only takes code as a bundle, not from "${source}"`);
+    if (!SHA.test(baseSha ?? "")) throw failure("bad_request", "the base of the run is not a commit id");
+    if (typeof branch !== "string" || branch.startsWith("-")) throw failure("bad_request", "the branch of the run is not a branch name");
+    if (!existsSync(join(repo, ".git"))) {
+      await mkdir(repo, { recursive: true });
+      await git(repo, ["init", "-q"]);
+    }
+    await git(repo, ["check-ref-format", `refs/heads/${branch}`]).catch(() => Promise.reject(failure("bad_request", "the branch of the run is not a branch name")));
+    await detachRemotes();
+    // commits are made as the box makes them for this project
+    for (const key of ["name", "email"]) {
+      if (workdir.author) await git(repo, ["config", "--local", "--", `user.${key}`, workdir.author[key]]);
+    }
+    if (!(await revParse(repo, baseSha))) {
+      await download(repo, HTTP.base, { jobId, attempt }, await tips(repo), signal);
+      if (!(await revParse(repo, baseSha))) throw failure("download", "the fetched code does not hold the run's base commit");
+    }
+    const tip = await revParse(repo, `refs/heads/${branch}`);
+    if (!tip) await git(repo, ["checkout", "-q", "-b", branch, baseSha], { signal });
+    else if (await isAncestor(repo, baseSha, tip)) await git(repo, ["checkout", "-q", branch], { signal }); // done before: keep what was made since
+    else if (await isAncestor(repo, tip, baseSha)) {
+      await git(repo, ["checkout", "-q", branch], { signal });
+      await git(repo, ["merge", "-q", "--ff-only", baseSha], { signal });
+    } else throw failure("rewritten", `branch ${branch} and the run's base have gone different ways; it is left as it is`);
+    return { path: repo, baseSha };
+  }
+
+  async function deliver({ jobId, attempt, path, branch, baseSha }) {
+    const headSha = await git(path, ["rev-parse", "HEAD"]);
+    const mark = `refs/manta/delivered/${createHash("sha256").update(jobId).digest("hex").slice(0, 16)}-${attempt}`;
+    const sent = await revParse(path, mark);
+    if (!(await isAncestor(path, baseSha, headSha)) || (sent && !(await isAncestor(path, sent, headSha)))) {
+      // (`delivered`: the commit the new history has to hold again)
+      throw Object.assign(failure("rewritten", `the history of ${branch} was rewritten; nothing was sent`), { delivered: sent ?? baseSha });
+    }
+    const commits = Number(await git(path, ["rev-list", "--count", `${baseSha}..${headSha}`]));
+    const done = { headSha, commits, delivered: true };
+    if (headSha === (sent ?? baseSha)) return done;
+    return scratch("work", async (file) => {
+      await git(path, ["bundle", "create", file, `${baseSha}..HEAD`]);
+      let res;
+      try {
+        res = await api(runPath(HTTP.work, { jobId, attempt }), {
+          method: "PUT",
+          headers: { "content-type": "application/octet-stream", "content-length": String((await stat(file)).size), [HEAD_HEADER]: headSha },
+          body: Readable.toWeb(createReadStream(file)),
+          duplex: "half",
+        });
+      } catch (e) {
+        log("warn", `the commits of ${branch} could not be sent: ${e?.cause?.code ?? e?.name}`);
+        return { ...done, delivered: false };
+      }
+      if (res.status === 409) throw failure("rewritten", `the server refused ${branch}: it no longer descends from what it has`);
+      if (!res.ok) {
+        log("warn", `the commits of ${branch} could not be sent (HTTP ${res.status})`);
+        return { ...done, delivered: false };
+      }
+      await git(path, ["update-ref", mark, headSha]);
+      return done;
+    });
+  }
+
+  async function fetchCopy({ jobId, attempt }) {
+    if (!existsSync(join(copy, "HEAD"))) await git(dirname(repo), ["init", "-q", "--bare", copy]);
+    await mkdir(join(copy, "objects", "info"), { recursive: true });
+    await writeFile(join(copy, "objects", "info", "alternates"), `${join(repo, ".git", "objects")}\n`);
+    const heads = async () => Object.fromEntries((await git(copy, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"])).split("\n").filter(Boolean).map((l) => l.split(" ")));
+    const before = await heads();
+    const res = await download(copy, HTTP.latest, { jobId, attempt }, [...(await tips(repo)), ...(await tips(copy))]);
+    // the branches move by what the server says, never by the bundle: main may have moved to a commit already here
+    const refs = parseRefs(res.headers.get(REFS_HEADER));
+    if (!refs) throw failure("download", "the server did not say where its branches are (no usable positions)");
+    for (const { sha, ref } of refs) {
+      if (!(await revParse(copy, sha))) throw failure("download", `the commit of ${ref} did not arrive`);
+    }
+    for (const { sha, ref } of refs) await git(copy, ["update-ref", ref, sha]);
+    const after = await heads();
+    return { ok: true, copyPath: copy, updated: Object.keys(after).filter((r) => before[r] !== after[r]).sort() };
+  }
+
+  return {
+    checkout: (args) => serial(() => checkout(args)),
+    deliver: (args) => serial(() => deliver(args)),
+    fetchCopy: (args) => serial(() => fetchCopy(args)),
+  };
+}

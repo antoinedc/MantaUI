@@ -3,7 +3,8 @@
 // Agent work runs as the box owner today and will run without the owner's git credentials once isolation is on (PRs B and C), so a push
 // can't be done by the agent. Instead Manta does it, from a Manta-owned bare copy of the project's repository (never inside the folder the
 // agent can write), under fixed rules:
-//   - the branch is the session's CURRENT branch, read from the session's folder, never from the tool's input;
+//   - the branch is the session's CURRENT branch, read from the session's folder, never from the tool's input; a task on a machine has
+//     no folder of its own here (the session's is the project's main checkout), so its branch comes from the task's record;
 //   - it isn't the remote's default branch;
 //   - it is new on the remote, or this route created it for this project earlier (the allow-list, recorded in `store`);
 //   - the push is a fast-forward and there is something new;
@@ -20,6 +21,7 @@
 //   deps: git(args, { timeoutMs?, env? }) → { stdout }, copiesDir, store { read() → state, write(state) },
 //         sessionDirectory(sessionID) → dir | null (the folder the branch is read from; the agent can write it),
 //         projectDirectory?(sessionID) → dir | null (the project Manta knows the session belongs to: a job's launching folder; default: the session's folder),
+//         machineBranch?(sessionID) → the branch of the session's task when it runs on a machine, else null,
 //         jobAllowsPr(sessionID) → boolean (default: yes), allowLocalRemotes? (tests only: a remote that is a folder),
 //         forge { findOpenPullRequest(target, head), createPullRequest(target, input) } (repo-addressed, forge/index.mjs),
 //         realpath?, now?, log?
@@ -103,7 +105,7 @@ export async function ensureBareCopy(git, { copiesDir, copy, commonDir, remoteUr
 /** Every call that reaches a remote switches git's file transport off (see NET_CONFIG). */
 export const REMOTE_CALL_CONFIG = NET_CONFIG;
 
-export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, projectDirectory = async () => null, jobAllowsPr = async () => true, allowLocalRemotes = false, forge, realpath = fsRealpath, now = Date.now, log = console.warn } = {}) {
+export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, projectDirectory = async () => null, machineBranch = async () => null, jobAllowsPr = async () => true, allowLocalRemotes = false, forge, realpath = fsRealpath, now = Date.now, log = console.warn } = {}) {
   if (!git || !copiesDir || !store || !sessionDirectory || !forge) throw new Error("createAgentPublisher: git, copiesDir, store, sessionDirectory and forge are required");
   const locks = new Map();
   const serial = (key, fn) => {
@@ -128,10 +130,17 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
   /**
    * The project a session works in: Manta's own knowledge of it (a job's launching folder, else the session's folder) decides the pin's
    * key, the repository the objects are read from and the remote; the session's folder only supplies the branch, and must belong to
-   * the same repository. A refusal is returned, not thrown.
+   * the same repository. A refusal is returned, not thrown. A task on a machine: `taskBranch` is the branch to publish, and the
+   * session's folder is never read.
    */
   async function resolve(sessionID) {
-    const dir = typeof sessionID === "string" && sessionID ? await sessionDirectory(sessionID) : null;
+    const known = typeof sessionID === "string" && sessionID;
+    const taskBranch = known ? await machineBranch(sessionID) : null;
+    if (taskBranch) {
+      const projectDir = await projectDirectory(sessionID);
+      return projectDir ? { ...(await resolveFolders(projectDir, projectDir)), taskBranch } : { refusal: fail("not_a_git_project") };
+    }
+    const dir = known ? await sessionDirectory(sessionID) : null;
     if (!dir) return { refusal: fail("not_a_git_project") };
     return resolveFolders(dir, (await projectDirectory(sessionID)) || dir);
   }
@@ -194,13 +203,19 @@ export function createAgentPublisher({ git, copiesDir, store, sessionDirectory, 
   async function publishLocked({ sessionID, title, body }) {
     const ctx = await resolve(sessionID);
     if (ctx.refusal) return { result: ctx.refusal };
-    let branch = "";
-    try {
-      branch = await out(["-C", ctx.dir, "branch", "--show-current"]);
-    } catch {
-      return { result: fail("not_a_git_project") };
+    let branch = ctx.taskBranch ?? "";
+    if (branch) {
+      // the machine's commits arrive on this ref: a task that made none has no branch here yet
+      const refs = await out(["-C", ctx.dir, "for-each-ref", "--format=%(refname)", `refs/heads/${branch}`]);
+      if (!refs.split("\n").includes(`refs/heads/${branch}`)) return { result: fail("nothing_to_publish", branch), branch };
+    } else {
+      try {
+        branch = await out(["-C", ctx.dir, "branch", "--show-current"]);
+      } catch {
+        return { result: fail("not_a_git_project") };
+      }
+      if (!branch) return { result: fail("detached_head") };
     }
-    if (!branch) return { result: fail("detached_head") };
     const remoteRefusal = await checkRemote(ctx);
     if (remoteRefusal) return { result: remoteRefusal, branch };
     await ensureCopy(ctx);

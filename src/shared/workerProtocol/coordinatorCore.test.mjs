@@ -63,3 +63,49 @@ test("addWorker again changes nothing", () => {
   core.addWorker({ id: "w1", kind: "local", jobId: "other" });
   assert.deepEqual(store.getWorker("w1"), row);
 });
+
+for (const restarted of [false, true]) {
+  test(`a stop during a link cut takes effect after it${restarted ? ", also across a coordinator restart" : ""}, and doesn't stop a later message`, () => {
+    const store = memStore();
+    let n = 0;
+    const id = () => String(++n).padStart(26, "0");
+    const sent = [];
+    const boot = () => createCoordinatorCore({
+      store, ulid: id, setTimer() {}, clearTimer() {}, now: () => 1, kinds: ["local"], accept: { min: "1.0.0", max: "1.0.0" }, desired: { build: "1.0.0", sha256: "", url: "" },
+      transmit: (_w, f) => sent.push(f), close() {}, host: { pick: () => [], onResult() {}, callTool() {} },
+    });
+    let core = boot();
+    let conn, seq = 0, epoch = 1;
+    const f = (type, body, durable = true) => ({ v: 1, type, id: id(), ...(durable ? { seq: ++seq } : {}), body });
+    const connect = () => {
+      conn = core.connected("w1");
+      core.onFrame(conn, f("hello", { protocol: 1, build: "1.0.0", workerId: "w1", kind: "local", credMode: "local", os: "", arch: "", capacity: { slots: 1, ptys: 0 }, opencode: { version: "2", records: "r" }, lastAck: 0, runs: [{ jobId: "j", attempt: 1, epoch, state: "running" }], convs: [], ptys: [] }, false));
+    };
+    const prompt = (messageId) => core.conv("c", "prompt", { messageId, parts: [{ type: "text", text: messageId }] });
+    core.addWorker({ id: "w1", kind: "local" });
+    const key = core.submit({ jobId: "j", attempt: 1, params: { ...OFFER_PARAMS, convId: "c" } });
+    connect();
+    core.offer(key, "w1");
+    core.onFrame(conn, f("accept", { jobId: "j", attempt: 1, epoch }));
+    core.onFrame(conn, f("job.state", { jobId: "j", attempt: 1, epoch, state: "running", at: 1 }));
+    core.onFrame(conn, f("conv.status", { convId: "c", state: "busy", at: 1 }));
+
+    core.disconnected(conn);
+    prompt("before");
+    core.conv("c", "abort");
+    prompt("after");
+    if (restarted) {
+      core = boot();
+      core.restore();
+    }
+    sent.length = 0;
+    connect();
+    const said = () => sent.filter((x) => x.type === "conv.prompt" || x.type === "conv.abort").map((x) => x.body.messageId ?? "stop");
+    assert.deepEqual(said(), ["before", "stop", "after"]);
+    core.onFrame(conn, f("conv.status", { convId: "c", state: "idle", outcome: "interrupted", at: 2 }));
+    core.disconnected(conn);
+    sent.length = 0;
+    connect();
+    assert.ok(!said().includes("stop"), "the turn is over");
+  });
+}

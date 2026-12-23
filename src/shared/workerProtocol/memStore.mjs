@@ -52,6 +52,7 @@ export function memStore() {
     runsOf: (workerId) => clone(Object.values(d.runs).filter((r) => r.workerId === workerId && r.run.status !== "terminal")),
     getConv: (id) => clone(d.convs[id]),
     putConv: (row) => put("convs", row.id, row),
+    convs: () => Object.values(d.convs).map((r) => ({ id: r.id, runKey: r.runKey ?? null, parent: r.parent ?? null, sessionId: r.conv.open?.sessionId ?? null })),
     convsOf: (workerId) => clone(Object.values(d.convs).filter((c) => c.conv.workerId === workerId)),
     putPart(body, writer) {
       must();

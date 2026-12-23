@@ -1,0 +1,371 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { LINK_HEADER } from "../link/common.mjs";
+import { createRemoteJobs } from "./remoteJobs.mjs";
+
+const job = { id: "j1", name: "fix", agent: "agent-dev", isolation: "worktree", parentDirectory: "/repo", childSessionID: "ses_1", launch: { messageId: "msg_1" }, place: { on: "machine", key: "j1:1", tried: 1 } };
+const opts = { model: { providerID: "anthropic", modelID: "claude-x", variant: "high" }, agent: "agent-dev", prompt: "go", baseCommit: "abc", permission: [{ permission: "*", pattern: "**", action: "deny" }, { permission: "external_directory", pattern: "/home/me/x/*", action: "allow" }] };
+
+function setup(over = {}, extra = {}) {
+  const calls = [];
+  const link = {
+    prepare: async () => ({ ready: true }),
+    capacity: async () => ({ machines: 0, spentUsd: 0 }),
+    submit: async (s) => (calls.push(["submit", s]), { ok: true, key: "j1:1", fresh: true }),
+    abandon: async (key) => (calls.push(["abandon", key]), { ok: true }),
+    stop: async (key) => calls.push(["stop", key]),
+    ...over,
+  };
+  const engine = { remoteResult: async (...a) => calls.push(["result", ...a]) };
+  const remote = createRemoteJobs({
+    link,
+    engine: () => engine,
+    settings: () => ({ enabled: true, projects: { p: { setup: "npm ci" } }, agents: ["dev"], maxMachines: 3, dailyUsd: 30 }),
+    home: "/home/me",
+    projectOf: async () => "p",
+    author: async () => ({ name: "n", email: "e@x" }),
+    git: async () => "tip\n",
+    loginFor: async () => ({ token: "box-login" }),
+    packFor: async () => undefined,
+    log: () => {},
+    wait: () => new Promise((r) => setImmediate(r)),
+    onLoginChange: () => {},
+    liveRuns: async () => [],
+    question: async (e) => void calls.push(["question", e]),
+    conv: async (e) => void calls.push(["conv", e]),
+    keyOfSession: async (id) => ({ ses_1: "j1:1", ses_2: "j2:3" })[id] ?? null,
+    ...extra,
+  });
+  return { remote, calls, engine };
+}
+
+test("a launch submits the whole model, the author, and rules moved to the machine with no subagent", async () => {
+  const { remote, calls } = setup();
+  assert.deepEqual(await remote.launch(job, opts), { accepted: true, sessionId: "ses_1" });
+  const { params, jobId, attempt } = calls[0][1];
+  assert.deepEqual([jobId, attempt, params.session.model], ["j1", 1, "anthropic/claude-x#high"]);
+  assert.deepEqual(params.workdir.author, { name: "n", email: "e@x" });
+  assert.deepEqual(params.session.ruleset, [
+    { action: "*", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: "/home/manta-worker/x/*", effect: "allow" },
+    { action: "subagent", resource: "*", effect: "deny" },
+  ]);
+});
+
+test("a repeated launch submits the same run", async () => {
+  const { remote, calls } = setup();
+  assert.deepEqual(await remote.launch(job, opts), await remote.launch(job, opts));
+  assert.deepEqual(calls[0][1], calls[1][1]);
+});
+
+test("a submission that does not answer in time is refused and abandoned", async () => {
+  const { remote, calls } = setup({ submit: () => new Promise(() => {}) }, { launchMs: 30 });
+  assert.deepEqual(await remote.launch(job, opts), { accepted: false, why: "no machine in time" });
+  assert.equal(calls.some(([n, k]) => n === "abandon" && k === "j1:1"), true);
+});
+
+test("a refused or failing submission is abandoned; a box placement submits nothing", async () => {
+  for (const submit of [async () => ({ ok: false, code: "no-snapshot", error: "none" }), async () => Promise.reject(new Error("link down"))]) {
+    const { remote, calls } = setup({ submit });
+    assert.equal((await remote.launch(job, opts)).accepted, false);
+    assert.equal(calls[0][0], "abandon");
+  }
+  const { remote, calls } = setup({ capacity: async () => ({ machines: 3, spentUsd: 0 }) });
+  assert.deepEqual(await remote.launch(job, opts), { accepted: false, why: "the machine limit" });
+  // nothing is submitted; the key is given up, because a launch repeated after a restart may find its own run counted in the limit
+  assert.deepEqual(calls, [["abandon", "j1:1"]]);
+});
+
+test("the next round is the next attempt, from the delivered tip", async () => {
+  const { remote, calls } = setup();
+  const answer = await remote.nextRound({ ...job, place: { on: "machine", key: "j1:2" }, launch: { model: opts.model }, permission: [] }, { text: "again" });
+  assert.deepEqual(answer, { accepted: true, sessionId: "ses_1", fresh: true });
+  assert.deepEqual([calls[0][1].attempt, calls[0][1].params.workdir.baseSha], [2, "tip"]);
+});
+
+test("a result is taken only when the engine stored it; stop names the run of the record", async () => {
+  const { remote, calls, engine } = setup();
+  const result = { jobId: "j1", attempt: 1 };
+  engine.remoteResult = async () => Promise.reject(new Error("disk"));
+  await assert.rejects(remote.handlers.result("j1:1", result), /disk/);
+  await remote.stop({ ...job, place: { on: "machine", key: "j1:4" } });
+  assert.deepEqual(calls, [["stop", "j1:4"]]);
+});
+
+test("the key of the record names the run in every call, also for a follow-up with its own job id", async () => {
+  const { remote, calls } = setup({ pause: async (key) => calls.push(["pause", key]), remove: async (key) => calls.push(["remove", key]) });
+  const follow = { ...job, id: "j9", attempt: 7, launch: { model: opts.model }, permission: [], place: { on: "machine", key: "j1:3", tried: 3 } };
+  await remote.launch(follow, opts);
+  await remote.nextRound(follow, { text: "again" });
+  for (const [, sent] of calls) {
+    assert.deepEqual([sent.jobId, sent.attempt, sent.params.convId, sent.params.session.prompt.messageId, sent.params.workdir.branch], ["j1", 3, "job-j1", "msg_j1_3", "fix-j1"]);
+  }
+  calls.length = 0;
+  await remote.stop(follow);
+  await remote.pause(follow);
+  await remote.remove(follow);
+  assert.deepEqual(calls, [["stop", "j1:3"], ["pause", "j1:3"], ["remove", "j1:3"]]);
+});
+
+test("the opening message of a run has the record's message id", async () => {
+  const { remote, calls } = setup();
+  await remote.nextRound({ ...job, id: "j9", launch: { model: opts.model, messageId: "msg_round" }, permission: [], place: { on: "machine", key: "j1:2" } }, { text: "again" });
+  assert.equal(calls[0][1].params.session.prompt.messageId, "msg_round");
+});
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const round = (key) => ({ ...job, launch: { model: opts.model }, permission: [], place: { on: "machine", key } });
+
+test("work that is late before the submission never submits", async () => {
+  let release;
+  const { remote, calls } = setup({}, { launchMs: 30, loginFor: () => new Promise((r) => (release = () => r({ token: "t" }))) });
+  assert.deepEqual(await remote.launch(job, opts), { accepted: false, why: "no machine in time" });
+  release();
+  await pause(20);
+  assert.deepEqual(calls.filter(([n]) => n === "submit"), []);
+});
+
+test("a round that lands late is abandoned by its own key only, never the newer round", async () => {
+  let land;
+  const { remote, calls } = setup(
+    { submit: (s) => (s.attempt === 2 ? new Promise((r) => (land = () => r({ ok: true, fresh: false }))) : Promise.resolve({ ok: true, fresh: false })) },
+    { launchMs: 30 },
+  );
+  assert.equal((await remote.nextRound(round("j1:2"), { text: "a" })).accepted, false);
+  assert.equal((await remote.nextRound(round("j1:3"), { text: "b" })).accepted, true);
+  land();
+  await pause(20);
+  assert.deepEqual(calls, [["abandon", "j1:2"], ["abandon", "j1:2"]]);
+});
+
+test("a usage row goes to the run it names, and is taken only when the engine stored it", async () => {
+  const { remote, calls, engine } = setup();
+  const row = { id: 7, jobId: "j1", attempt: 2, usd: 0.1 };
+  engine.remoteUsage = async (...a) => calls.push(["usage", ...a]);
+  await remote.handlers.usage(row);
+  assert.deepEqual(calls, [["usage", "j1:2", row]]);
+  engine.remoteUsage = async () => Promise.reject(new Error("disk"));
+  await assert.rejects(remote.handlers.usage(row), /disk/);
+});
+
+/** A box login that can be renewed, a link that records what reached which run. */
+function logins(over = {}, extra = {}) {
+  const box = { token: "tok-1", renew: null };
+  const sent = [];
+  const s = setup(
+    { login: async ({ key, token }) => sent.push([key, token]), ...over },
+    { loginFor: async () => ({ token: box.token }), onLoginChange: (cb) => (box.renew = () => cb()), ...extra },
+  );
+  return { ...s, box, sent };
+}
+
+test("a renewed login goes to every live run, also one from before a restart, and to no ended one", async () => {
+  const before = { ...job, launch: { model: opts.model }, place: { on: "machine", key: "j8:2" } };
+  const { remote, box, sent, engine } = logins({}, { liveRuns: async () => [before] });
+  engine.remoteResult = async () => {};
+  await remote.launch(job, opts);
+  box.token = "tok-2";
+  box.renew();
+  await pause(20);
+  assert.deepEqual(sent.sort(), [["j1:1", "tok-2"], ["j8:2", "tok-2"]]);
+  await remote.handlers.result("j1:1", { jobId: "j1", attempt: 1 });
+  await remote.handlers.result("j8:2", { jobId: "j8", attempt: 2 });
+  sent.length = 0;
+  box.token = "tok-3";
+  box.renew();
+  await pause(20);
+  assert.deepEqual(sent, []);
+});
+
+test("a login is retried with growing pauses until accepted, and the newest one wins", async () => {
+  const pauses = [];
+  let box;
+  const taken = [];
+  const s = logins(
+    {
+      login: async ({ token }) => {
+        if (pauses.length === 2) box.token = "tok-3";
+        if (pauses.length < 3) throw new Error("no running machine for that task");
+        taken.push(token);
+      },
+    },
+    { wait: async (ms) => void pauses.push(ms) },
+  );
+  box = s.box;
+  await s.remote.launch(job, opts);
+  box.token = "tok-2";
+  box.renew();
+  await pause(20);
+  assert.deepEqual(pauses, [1000, 2000, 4000]);
+  assert.deepEqual(taken, ["tok-3"]);
+});
+
+test("a login that changed while the machine was being made is sent once the run is accepted", async () => {
+  const { remote, box, sent } = logins({ submit: async () => ((box.token = "tok-2"), { ok: true, fresh: true }) });
+  await remote.launch(job, opts);
+  await pause(20);
+  assert.deepEqual(sent, [["j1:1", "tok-2"]]);
+});
+
+test("retrying a login ends with the run", async () => {
+  let tries = 0;
+  const { remote, box, engine } = logins({ login: async () => Promise.reject(new Error(`try ${++tries}`)) }, { wait: () => pause(2) });
+  engine.remoteResult = async () => {};
+  await remote.launch(job, opts);
+  box.token = "tok-2";
+  box.renew();
+  await pause(20);
+  assert.ok(tries > 1);
+  await remote.handlers.result("j1:1", { jobId: "j1", attempt: 1 });
+  await pause(10);
+  const after = tries;
+  await pause(30);
+  assert.equal(tries, after);
+});
+
+test("a login value is in no log line and no refusal", async () => {
+  const lines = [];
+  const log = (l) => lines.push(l);
+  const secret = "MARKER-login";
+  const echo = async () => Promise.reject(new Error(`bad ${secret}`));
+  for (const over of [{ submit: echo }, { submit: async () => ({ ok: false, code: "x", error: secret }) }]) {
+    const { remote } = setup(over, { log, loginFor: async () => ({ token: secret }) });
+    lines.push((await remote.launch(job, opts)).why);
+  }
+  const unreadable = setup({}, { log, loginFor: echo });
+  lines.push((await unreadable.remote.launch(job, opts)).why);
+  const { remote, box } = logins({ login: async ({ token }) => Promise.reject(new Error(`refused ${token}`)) }, { log, wait: () => pause(5) });
+  await remote.launch(job, opts);
+  box.token = secret;
+  box.renew();
+  await pause(20);
+  assert.ok(lines.some((l) => l.includes("refused [login]")));
+  assert.deepEqual(lines.filter((l) => l.includes(secret)), []);
+  box.token = "tok-1"; // ends the retries: nothing left to send
+});
+
+/** The coordinator's engine answers (`sessions/remoteHost.mjs`), and a link that points at them. `answers[path]` missing = 500. */
+async function engineAnswers(t, answers) {
+  const server = createServer((req, res) => {
+    const body = req.headers[LINK_HEADER] === "s" && answers[req.url];
+    res.writeHead(body ? 200 : 500).end(JSON.stringify(body || {}));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  return { engine: () => ({ port: server.address().port, headers: { [LINK_HEADER]: "s" } }) };
+}
+const sessions = {
+  sessions: [
+    { id: "ses_1", parentID: "lead", running: true, closed: false },
+    { id: "ses_2", parentID: "lead", running: false, closed: false },
+    { id: "ses_gone", parentID: "lead", running: false, closed: true },
+  ],
+};
+const answers = () => ({
+  "/engine/_remote/pending": { questions: [{ id: "q1", sessionID: "ses_1" }], permissions: [{ id: "p1", sessionID: "ses_1" }], commands: [] },
+  "/engine/_remote/sessions": sessions,
+  "/engine/api/session/ses_1/inbox": { data: [] },
+  "/engine/api/session/ses_2/inbox": { data: [{ id: "msg_w" }] },
+});
+const sorted = (calls) => calls.map((c) => JSON.stringify(c)).sort();
+const status = (id, state) => ["conv", { kind: "status", status: { id, parentID: "lead", state } }];
+const everything = () => [
+  ["question", { ask: { askId: "q1", kind: "question", body: { id: "q1", sessionID: "ses_1" } } }],
+  ["question", { ask: { askId: "p1", kind: "permission", body: { id: "p1", sessionID: "ses_1" } } }],
+  status("ses_1", "busy"),
+  status("ses_2", "idle"),
+  status("ses_gone", "idle"),
+  ["waiting", "j2"],
+];
+
+test("every connect reads what is sent only once and passes it to the live handlers", async (t) => {
+  const { remote, calls, engine } = setup(await engineAnswers(t, answers()));
+  engine.remoteWaiting = async (jobId) => void calls.push(["waiting", jobId]);
+  for (const reconnect of [false, true]) {
+    calls.length = 0;
+    await remote.handlers.connected({ reconnect });
+    assert.deepEqual(sorted(calls), sorted(everything()));
+  }
+});
+
+test("an unread answer settles nothing and is read again", async (t) => {
+  const served = {};
+  const all = answers();
+  let tries = 0;
+  const { remote, calls, engine } = setup(await engineAnswers(t, served), {
+    wait: async () => {
+      // one answer more each time round, the unreadable list first
+      tries++;
+      if (tries === 2) {
+        assert.deepEqual(calls, []);
+        served["/engine/_remote/sessions"] = sessions;
+        served["/engine/api/session/ses_1/inbox"] = {};
+      }
+      if (tries === 6) Object.assign(served, all);
+      await pause(2);
+    },
+  });
+  engine.remoteWaiting = async (jobId) => void calls.push(["waiting", jobId]);
+  served["/engine/_remote/sessions"] = { sessions: "?" };
+  await remote.handlers.connected({ reconnect: false });
+  assert.deepEqual(sorted(calls), sorted(everything()));
+});
+
+test("a status heard live while the lists are read is not overwritten by the older answer", async (t) => {
+  const link = await engineAnswers(t, answers());
+  const { remote, calls, engine } = setup(link);
+  engine.remoteWaiting = async () => {};
+  const reading = remote.handlers.connected({ reconnect: true });
+  await remote.handlers.conv({ kind: "status", status: { id: "ses_1", state: "idle" } });
+  await reading;
+  assert.deepEqual(
+    calls.filter(([n, e]) => n === "conv" && e.status.id === "ses_1"),
+    [["conv", { kind: "status", status: { id: "ses_1", state: "idle" } }]],
+  );
+});
+
+test("progress and a waiting message reach the task named by the run's key", async () => {
+  const { remote, calls, engine } = setup();
+  engine.remoteProgress = async (...a) => calls.push(["progress", ...a]);
+  engine.remoteWaiting = async (...a) => calls.push(["waiting", ...a]);
+  await remote.handlers.progress({ key: "j1:3", progress: { label: "testing" } });
+  await remote.handlers.waiting({ key: "j1:3", messageIds: ["m"] });
+  assert.deepEqual(calls, [["progress", "j1", { label: "testing" }], ["waiting", "j1"]]);
+});
+
+test("pause and remove resolve when the coordinator has it, and fail when it does not", async () => {
+  const taken = setup({ pause: async (key) => taken.calls.push(["pause", key]), remove: async (key) => taken.calls.push(["remove", key]) });
+  await taken.remote.pause(job);
+  await taken.remote.remove(job);
+  assert.deepEqual(taken.calls, [["pause", "j1:1"], ["remove", "j1:1"]]);
+  const down = async () => Promise.reject(new Error("link down"));
+  const lost = setup({ pause: down, remove: down });
+  await assert.rejects(lost.remote.pause(job), /link down/);
+  await assert.rejects(lost.remote.remove(job), /link down/);
+});
+
+test("a next round that can't start is refused and gives up its own key only; the kept machine is never removed", async () => {
+  for (const [over, extra, why] of [
+    [{ submit: async () => ({ ok: false, code: "no-snapshot", error: "none" }) }, {}, /no-snapshot/],
+    [{ submit: async () => Promise.reject(new Error("link down")) }, {}, /link down/],
+    [{}, { projectOf: async () => null }, /not listed/],
+    [{}, { packFor: async () => Promise.reject(new Error("no pack")) }, /no pack/],
+  ]) {
+    const { remote, calls } = setup({ ...over, remove: async (key) => calls.push(["remove", key]) }, extra);
+    const answer = await remote.nextRound(round("j1:2"), { text: "again" });
+    assert.equal(answer.accepted, false);
+    assert.match(answer.why, why);
+    assert.deepEqual(calls.filter(([n]) => n !== "submit"), [["abandon", "j1:2"]]);
+  }
+});
+
+test("the definition goes with the pack as the machine's agent file, the box's home rewritten and nothing else", async () => {
+  const definition = { description: "Dev", mode: "all", permission: { external_directory: { "/home/me/.manta/agents/dev/**": "allow" } }, prompt: "File: /home/me/.manta/agents/dev/skills/x/SKILL.md\nHome is /home/me. Not /home/meadow/a or /srv/home/me.\n" };
+  const { remote, calls } = setup({}, { packFor: async () => ({ home: "/home/me", agent: "dev", definition }) });
+  await remote.launch(job, opts);
+  assert.deepEqual(calls[0][1].packSources.definition, {
+    name: "agent-dev",
+    text: '---\n{"description":"Dev","mode":"all","permission":{"external_directory":{"/home/manta-worker/.manta/agents/dev/**":"allow"}}}\n---\nFile: /home/manta-worker/.manta/agents/dev/skills/x/SKILL.md\nHome is /home/manta-worker. Not /home/meadow/a or /srv/home/me.\n',
+  });
+});
