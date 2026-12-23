@@ -57,8 +57,6 @@ export const WAIT_NOTE_EVERY_MS = 12 * HOUR;
 /** Why a launch didn't start (`tracker_wait.kind`), as a fact the launch refusal carries: the background budget said wait, every task slot was busy, the handler's plan is at its limit until a known time (`limits.mjs`), or something else (the sentence it gave). */
 export const WAIT_KINDS = Object.freeze({ BUDGET: "budget", SLOTS: "slots", LIMIT: "limit", OTHER: "other" });
 const waitKindOf = (code) => (code === "BUDGET" ? WAIT_KINDS.BUDGET : code === "CAPACITY" ? WAIT_KINDS.SLOTS : WAIT_KINDS.OTHER);
-/** A follow-up turn that still isn't in the handler's session this long after it was claimed (and the session is idle) is given up: the item is held. */
-export const NUDGE_GIVE_UP_MS = 5 * 60_000;
 const REPORT_MAX = 600; // the handler's last message, as far as a hold carries it
 const READ_PAGE = 50;
 
@@ -142,7 +140,7 @@ export function createTrackerEngine({
   // A handler's session is not finished while it has work running, and one that ends idle without naming what comes next is asked once.
   sessionWorking = null, // ({ sessionId, jobId }) → true while the session has a turn or a command running; throws when it can't be read
   nudge = null, // ({ sessionId, messageId, text, itemId, project }) → sends the session ONE follow-up turn (the same messageId again is the same message); throws when it can't be sent
-  nudgeState = null, // ({ sessionId, messageId }) → "found" (the message is in the session) | "missing" | "unknown" (couldn't ask)
+  nudgeState = null, // ({ sessionId, messageId }) → "answered" (its turn has a finished reply) | "found" (in the session, no finished reply yet) | "missing" | "unknown" (couldn't ask)
   lastReport = null, // ({ sessionId, jobId }) → the handler's last message (text) or null; throws when it can't be read
   instructionsFor = async () => "",
   ask = async () => ({ ok: false, code: "unavailable" }),
@@ -1593,6 +1591,8 @@ export function createTrackerEngine({
   // Every pass asks again until the label closes or the item is held. A read that fails is "not known", never "idle".
   // ---------------------------------------------------------------------------------------------------------------------------
   const SYSTEM_DISPATCHER = Object.freeze({ kind: "system", id: "dispatcher" });
+  /** A send the session definitely won't take (a 4xx other than timeout / conflict / rate limit). A thrown transport error or a 5xx is just "not delivered yet". */
+  const isRefusal = (e) => Number.isInteger(e?.status) && e.status >= 400 && e.status < 500 && ![408, 409, 425, 429].includes(e.status);
   const handlerMarks = (d) => {
     const marks = { owed: null, nudged: null, settled: false };
     for (const e of all("SELECT kind, at, data FROM item_event WHERE item_id=? AND kind IN ('handler-owed','handler-nudged','handler-settled') ORDER BY seq", d.item_id)) {
@@ -1631,9 +1631,16 @@ export function createTrackerEngine({
     }
     if (working) return { settled: false, working: true };
     const allowed = parse(lab.next).map((id) => labelRow(id)?.name).filter(Boolean);
-    const send = (messageId) => nudge({ sessionId, messageId, text: followUpText(i, lab, allowed), itemId: i.id, project: i.project_slug }).catch((e) => {
-      log.warn?.(`[tracker] the follow-up to the handler of "${lab.name}" on #${i.number} couldn't be sent (it is looked for again on the next pass): ${e?.message ?? e}`);
-    });
+    // Sends the follow-up. `refused`: the session definitely won't take it (the error is returned); any other failure is "not delivered yet".
+    const send = async (messageId) => {
+      try {
+        await nudge({ sessionId, messageId, text: followUpText(i, lab, allowed), itemId: i.id, project: i.project_slug });
+        return {};
+      } catch (e) {
+        log.warn?.(`[tracker] the follow-up to the handler of "${lab.name}" on #${i.number} couldn't be sent (${isRefusal(e) ? "refused" : "it is looked for again on the next pass"}): ${e?.message ?? e}`);
+        return isRefusal(e) ? { refused: e } : {};
+      }
+    };
     if (!marks.nudged) {
       if (!allowed.length || typeof nudge !== "function" || typeof nudgeState !== "function") return holdUnnamed(d, { job, cause });
       const messageId = mint("msg");
@@ -1645,19 +1652,25 @@ export function createTrackerEngine({
         return true;
       });
       if (!mine) return { settled: false };
-      await send(messageId);
+      const sent = await send(messageId);
+      if (sent.refused) return holdUnnamed(d, { job, cause, sessionId, sendError: sent.refused?.message ?? "the follow-up was refused" });
       return { settled: false, nudged: true };
     }
-    // the follow-up was claimed: is it in the session (sent), and has its turn ended (the session is idle again, checked above)?
+    // The follow-up was claimed. Held only when its turn has ENDED with no label, or when it definitely can't be delivered. The session reading
+    // idle and the message being in it is not an ending: the turn may be starting between those two reads, or still be queued behind work.
     let seen;
     try { seen = await nudgeState({ sessionId, messageId: marks.nudged.messageId }); } catch (e) {
       log.warn?.(`[tracker] couldn't tell whether the follow-up to the handler of "${lab.name}" on #${i.number} arrived: ${e?.message ?? e}`);
       return { settled: false, unknown: true };
     }
-    if (seen === "found") return holdUnnamed(d, { job, cause, sessionId });
+    if (seen === "answered") return holdUnnamed(d, { job, cause, sessionId });
+    // In the session with no finished reply yet: its turn is queued, starting or running. Not an ending, however long it takes; the next pass asks again.
+    if (seen === "found") return { settled: false, waiting: true };
     if (seen !== "missing") return { settled: false, unknown: true };
-    if (now() >= marks.nudged.at + NUDGE_GIVE_UP_MS) return holdUnnamed(d, { job, cause, sessionId, sendError: "the follow-up turn never reached its session" });
-    await send(marks.nudged.messageId);
+    // Not in the session: not delivered yet (a send the service accepted can still be queued or lost). Sent again under the same message id, which
+    // is the same message, on every pass; only a refusal for good ends it.
+    const sent = await send(marks.nudged.messageId);
+    if (sent.refused) return holdUnnamed(d, { job, cause, sessionId, sendError: sent.refused?.message ?? "the follow-up was refused" });
     return { settled: false, nudged: true };
   }
 

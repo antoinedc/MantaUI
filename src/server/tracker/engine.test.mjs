@@ -6,7 +6,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
-import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, NUDGE_GIVE_UP_MS, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine, liveJobIds } from "./engine.mjs";
+import { ACTIVE_MS, BUDGET_RETRY_MS, DAY_MS as DAY, HOUR, SORT_DEBOUNCE_MS, UNSORTED_MS, createTrackerEngine, liveJobIds } from "./engine.mjs";
+/** Longer than any clock the tracker used to hold on: no amount of waiting is a verdict on a reminder. */
+const LONG = 60 * 60_000;
 import { parseSetup } from "./setup.mjs";
 import { effectivePolicy } from "../autonomy.mjs";
 
@@ -111,10 +113,12 @@ async function itemHandled(t, { working = false, ...extra } = {}) {
   const w = world(t, {
     nudge: async (n) => {
       state.nudges.push(n);
+      if (state.refuse) throw state.refuse;
       if (state.failSends > 0) { state.failSends -= 1; throw new Error("opencode is down"); }
       state.inSession.add(n.messageId);
     },
-    nudgeState: async (n) => { if (state.reads.state) throw state.reads.state; return state.inSession.has(n.messageId) ? "found" : "missing"; },
+    // "answered" = the follow-up's own turn has produced its completed reply (`state.answered`); "found" = in the session, no completed reply yet
+    nudgeState: async (n) => { if (state.reads.state) throw state.reads.state; return !state.inSession.has(n.messageId) ? "missing" : state.answered ? "answered" : "found"; },
     sessionWorking: async (n) => {
       state.workingAsked.push(n.sessionId);
       if (state.reads.working) throw state.reads.working;
@@ -1138,8 +1142,9 @@ test("an idle handler that ended without naming next gets exactly one follow-up 
   w.now += 600_000;
   await w.engine.tick();
   assert.equal(w.engine.item(id).held, null);
-  // the turn has ended, the session is idle and the label is still open: now it is held
+  // the turn has ended (its reply is complete), the session is idle and the label is still open: now it is held
   state.working = false;
+  state.answered = true;
   await w.engine.tick();
   const held = w.engine.item(id).held;
   assert.equal(held.reason, "no-next-label");
@@ -1150,9 +1155,10 @@ test("an idle handler that ended without naming next gets exactly one follow-up 
   assert.equal(events(w, id, "held").length, 1);
 });
 
-test("the hold falls back to the report the job ended with when the session can't be read; a follow-up that never reaches the session is retried as the same message and held only after the give-up time", async (t) => {
+test("the hold falls back to the report the job ended with when the session can't be read; a follow-up that can't be sent is retried as the same message, however long, and held only when it is definitely refused", async (t) => {
   const first = await itemHandled(t, { lastReport: async () => { throw new Error("opencode is down"); } });
   await first.w.engine.jobEnded(endJob(first.w, first.spec, { result: "Ended with: all green, ship it." }));
+  first.state.answered = true;
   await first.w.engine.tick();
   assert.match(first.w.engine.item(first.id).held.text, /Ended with: all green, ship it\./);
   const broken = await itemHandled(t);
@@ -1165,12 +1171,87 @@ test("the hold falls back to the report the job ended with when the session can'
   assert.equal(broken.state.nudges.length >= 2, true, "sent again on the next pass");
   assert.equal(new Set(broken.state.nudges.map((n) => n.messageId)).size, 1, "always the same message id");
   assert.equal(broken.w.warnings.some((m) => /follow-up/.test(m)), true, "loudly");
-  broken.w.now += NUDGE_GIVE_UP_MS;
+  // an outage that lasts longer than the old give-up time is still an outage, not a verdict: the first pass after it sends again
+  broken.w.now += LONG;
+  await broken.w.engine.tick();
+  assert.equal(broken.w.engine.item(broken.id).held, null, "a transport failure is retried, never turned into a hold by the clock");
+  // the service answers, but the session refuses the message for good (it is gone): that is a definite failure
+  broken.state.failSends = 0;
+  broken.state.refuse = Object.assign(new Error("opencode sendPrompt 404: no such session"), { status: 404 });
   await broken.w.engine.tick();
   const held = broken.w.engine.item(broken.id).held;
   assert.equal(held.reason, "no-next-label");
-  assert.match(held.text, /never reached its session/);
+  assert.match(held.text, /no such session/);
   assert.match(held.text, /Verdict: approve, tests pass\./);
+});
+
+test("the first pass after an outage longer than five minutes sends the follow-up again instead of holding, and the turn it starts is judged when it has ended", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  state.failSends = 2; // the claim is made, then opencode is unreachable for a while
+  await w.engine.jobEnded(endJob(w, spec));
+  w.now += LONG;
+  await w.engine.tick(); // its second failed send: still down
+  assert.equal(w.engine.item(id).held, null);
+  w.now += LONG;
+  await w.engine.tick(); // back up: delivered
+  assert.equal(w.engine.item(id).held, null, "delivered, its turn has not ended");
+  assert.equal(state.inSession.size, 1);
+  assert.equal(new Set(state.nudges.map((n) => n.messageId)).size, 1, "always the same message");
+  state.answered = true;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held.reason, "no-next-label", "held once the reminder's turn has ended with no label");
+});
+
+test("a follow-up that is in the session but has no finished turn yet is never an ending, however long: only a finished reply to it holds the item", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  await w.engine.jobEnded(endJob(w, spec)); // sent and in the session; the session reads idle, and the turn has not shown up yet
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null, "idle + delivered is not 'its turn has ended': it may be starting between the two checks");
+  w.now += LONG; // still no turn: queued behind other work the activity check can't see
+  await w.engine.tick();
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null, "a turn that is slow to start is not a turn that ended with no label");
+  state.working = true; // the turn starts and runs a long time
+  w.now += LONG;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null, "a running turn is never judged");
+  state.working = false; // it ends without a label and its reply is complete
+  state.answered = true;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
+  assert.equal(state.nudges.length, 1, "never a second follow-up");
+});
+
+test("a follow-up that waited more than five minutes behind a running turn is not given up on when the session goes idle", async (t) => {
+  const { w, id, spec, state } = await itemHandled(t);
+  state.failSends = 1; // not delivered at the end
+  await w.engine.jobEnded(endJob(w, spec));
+  state.working = true; // the handler's own work (e.g. a command it started) runs for ten minutes
+  w.now += LONG;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null);
+  state.working = false;
+  await w.engine.tick(); // idle again: the message is sent (again), not held
+  assert.equal(w.engine.item(id).held, null);
+  assert.equal(state.inSession.size, 1);
+});
+
+test("a follow-up the service accepted but that is not in the session is not a definite failure: it is sent again as the same message on every pass, never held by the clock", async (t) => {
+  let appears = false;
+  const { w, id, spec, state } = await itemHandled(t, { nudge: async (n) => { state.nudges.push(n); if (appears) state.inSession.add(n.messageId); } });
+  await w.engine.jobEnded(endJob(w, spec));
+  assert.equal(state.nudges.length, 1);
+  w.now += LONG;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null, "accepted and missing for a long time is still 'not delivered yet'");
+  assert.equal(state.nudges.length >= 2, true, "sent again");
+  assert.equal(new Set(state.nudges.map((n) => n.messageId)).size, 1, "as the same message");
+  appears = true; // it is delivered at last
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held, null, "in the session, its turn has not ended");
+  state.answered = true;
+  await w.engine.tick();
+  assert.equal(w.engine.item(id).held.reason, "no-next-label");
 });
 
 test("a follow-up that was claimed but not sent before a restart is sent once afterwards, as the same message, and not judged before it is in the session", async (t) => {
@@ -1187,6 +1268,8 @@ test("a follow-up that was claimed but not sent before a restart is sent once af
   assert.equal(state.inSession.size, 1, "one follow-up turn in the session");
   await w.engine.tick();
   assert.equal(state.nudges.length, 2, "once it is in the session it is not sent again");
+  state.answered = true;
+  await w.engine.tick();
   assert.equal(w.engine.item(id).held.reason, "no-next-label", "and when its turn has ended the item is held");
 });
 
@@ -1214,6 +1297,7 @@ test("a handler that resumed in a new session is watched, reminded and reported 
   await w.engine.tick();
   assert.equal(state.nudges.length, 1);
   assert.equal(state.nudges[0].sessionId, "ses_resumed");
+  state.answered = true;
   await w.engine.tick();
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
   assert.equal(state.reportAsked, "ses_resumed");
@@ -1273,6 +1357,7 @@ test("a handler that is idle once its command ended, and still names nothing, ge
   await w.engine.tick();
   assert.equal(w.engine.item(id).held, null, "a turn in flight is not an ending");
   state.working = false;
+  state.answered = true;
   await w.engine.tick();
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
   assert.equal(state.nudges.length, 1);
@@ -2770,6 +2855,7 @@ test("an idle handler that named no next label is not sent to the sorter at its 
   await w.engine.tick();
   assert.equal(dueAt(w, id), null, "nor while the nudged turn runs");
   state.working = false;
+  state.answered = true; // its turn has ended with a reply, and still no label
   await w.engine.tick();
   assert.equal(w.engine.item(id).held.reason, "no-next-label");
   assert.equal(dueAt(w, id), w.now, "the hold is the sorter's to settle: the item is due for it");

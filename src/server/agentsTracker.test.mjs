@@ -118,7 +118,18 @@ test("the follow-up send treats OpenCode's 'already there' as delivered and any 
   const posted = [];
   const asked = [];
   const g = await fixture({
-    oc: { readMessageStrict: async (sid, mid) => (asked.push([sid, mid]), { state: mid === "msg_here" ? "found" : mid === "msg_gone" ? "missing" : "unknown" }) },
+    oc: {
+      readMessageStrict: async (sid, mid) => (asked.push([sid, mid]), { state: mid.startsWith("msg_here") || mid === "msg_done" || mid === "msg_aborted" ? "found" : mid === "msg_gone" ? "missing" : "unknown" }),
+      // the session's newest messages: one assistant reply is finished and answers msg_done, another is still running for msg_here_running
+      listMessages: async () => [
+        { info: { role: "user", id: "msg_done" }, parts: [] },
+        { info: { role: "assistant", parentID: "msg_done", time: { created: 1, completed: 2 } }, parts: [] },
+        { info: { role: "user", id: "msg_here_running" }, parts: [] },
+        { info: { role: "assistant", parentID: "msg_here_running", time: { created: 3 } }, parts: [] },
+        { info: { role: "user", id: "msg_aborted" }, parts: [] },
+        { info: { role: "assistant", parentID: "msg_aborted", time: { created: 4 }, error: { name: "MessageAbortedError" } }, parts: [] },
+      ],
+    },
     extra: { postPrompt: async (i) => { posted.push(i); if (i.messageID === "msg_dup") throw Object.assign(new Error("exists"), { status: 409 }); if (i.messageID === "msg_bad") throw Object.assign(new Error("down"), { status: 500 }); } },
   });
   try {
@@ -126,7 +137,10 @@ test("the follow-up send treats OpenCode's 'already there' as delivered and any 
     assert.deepEqual([posted[0].origin, posted[0].sourceRef], ["tracker", "itm_9"], "the follow-up is the tracker's message too");
     await assert.rejects(g.host.nudge({ sessionId: "ses_a", messageId: "msg_bad", text: "t" }), /down/);
     assert.deepEqual(posted.map((p) => [p.sessionId, p.messageID, p.delivery]), [["ses_a", "msg_dup", "queue"], ["ses_a", "msg_bad", "queue"]]);
-    assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_here" }), "found");
+    assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_here" }), "found", "in the session, no reply to it at all");
+    assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_here_running" }), "found", "a reply that has not finished is not an ended turn");
+    assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_done" }), "answered", "its turn produced a finished reply");
+    assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_aborted" }), "answered", "a reply that ended in an error (an aborted turn) is an ended turn too");
     assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_gone" }), "missing");
     assert.equal(await g.host.nudgeState({ sessionId: "ses_a", messageId: "msg_x" }), "unknown");
     assert.deepEqual(asked[0], ["ses_a", "msg_here"]);
