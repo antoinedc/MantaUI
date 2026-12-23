@@ -39,8 +39,9 @@ const TTL_MS = 10 * 60_000;
 // DB read that never settles) must never block a caller past this, and must
 // never hold the single memo slot forever — callers stop waiting at the budget
 // while the slow build may still finish and populate the cache. They then get the
-// last good summary; { supported:false } only when there has never been one (it
-// would read as a 5-minute cache lifetime and compact a warm chat). Deliberately a
+// last good summary, as after a failed build. With none (right after a restart)
+// they get { supported:false } plus the last saved `ttl`: without it they would
+// assume a 5-minute cache lifetime and compact a warm chat. Deliberately a
 // source constant, not user-tunable; keep it wide (~16× the observed ~620 ms
 // full build). Do not tighten it to chase measured latency.
 const BUILD_BUDGET_MS = 10_000;
@@ -254,6 +255,13 @@ function num(v) {
   return typeof v === "number" && Number.isFinite(v) ? v : 0;
 }
 
+// The answer when a build can't deliver in time, or at all.
+function lastGood(ttlStore) {
+  if (cache) return cache.value;
+  const ttl = ttlStore?.load();
+  return ttl ? { supported: false, ttl } : { supported: false };
+}
+
 // Memo slot — mirrors the routing-services cache shape (single slot, one ledger
 // on the box, keyed on nothing) with an added in-flight guard so concurrent
 // calls share one build instead of stampeding the DB. BET-1360 bounds that
@@ -268,7 +276,8 @@ let building = null; // { startedAt, promise } — the in-flight build, if any
  * (null → { supported:false }); `now` (a number or a zero-arg fn, for tests)
  * is the clock used for both the window and the TTL; `counterfactualStore` is
  * the observe-mode store from counterfactual.mjs (null when not wired — the
- * summary then degrades to empty counterfactual). The returned async
+ * summary then degrades to empty counterfactual); `ttlStore` ({ load, save })
+ * keeps the last built `ttl` across restarts. The returned async
  * function memoizes the built summary for TTL_MS with an in-flight guard.
  */
 // Clears the memo + in-flight slot. Test-only: not part of the runtime API.
@@ -277,12 +286,12 @@ export function _resetSummaryMemo() {
   building = null;
 }
 
-export function createOptimizerSummary({ getDb, now, counterfactualStore = null, usageSnapshots, usageHistory, readCacheTtl, activityStore = null, pressureWindows, compactionStat, meteredEndpoints, fetchRows: fetchRowsDep = fetchLedgerRows }) {
+export function createOptimizerSummary({ getDb, now, counterfactualStore = null, usageSnapshots, usageHistory, readCacheTtl, activityStore = null, pressureWindows, compactionStat, meteredEndpoints, fetchRows: fetchRowsDep = fetchLedgerRows, ttlStore = null }) {
   const nowMs = () => (typeof now === "function" ? num(now()) : num(now ?? Date.now()));
   return async function optimizerSummary() {
     const t = nowMs();
     if (cache && t - cache.at < TTL_MS) return cache.value;
-    if (building) return raceBudget(building, t);
+    if (building) return raceBudget(building, t, ttlStore);
 
     const b = { startedAt: t, promise: null };
     b.promise = (async () => {
@@ -302,12 +311,17 @@ export function createOptimizerSummary({ getDb, now, counterfactualStore = null,
           meteredEndpoints,
         });
         cache = { at: t, value };
+        try {
+          await ttlStore?.save(value.ttl);
+        } catch (e) {
+          console.warn("[optimizer] cache-TTL save failed:", e?.message ?? e);
+        }
         return value;
       } catch (e) {
-        // Query error: log once, degrade to { supported:false } — never an
-        // exception, never a cached error. Mirrors modelLedger.ledgerSummary.
+        // Query error: log once, answer with the last good data — never an
+        // exception, never a cached error.
         console.error("[optimizer] summary build failed:", e?.message ?? e);
-        return { supported: false };
+        return lastGood(ttlStore);
       }
     })().finally(() => {
       // Only clear the slot if it is still OURS — a stale build must never
@@ -315,16 +329,16 @@ export function createOptimizerSummary({ getDb, now, counterfactualStore = null,
       if (building === b) building = null;
     });
     building = b;
-    return raceBudget(b, t);
+    return raceBudget(b, t, ttlStore);
   };
 }
 
 // Share the in-flight build, but never wait past its budget. A build that
 // blows the budget keeps running (it may still populate the cache and clear
 // its own slot); callers just stop waiting on it (BET-1360) and get the last
-// good summary, however old, or { supported:false } if there is none.
-function raceBudget(b, t) {
-  const overBudget = () => cache?.value ?? { supported: false };
+// good data, however old (lastGood).
+function raceBudget(b, t, ttlStore) {
+  const overBudget = () => lastGood(ttlStore);
   const remaining = b.startedAt + BUILD_BUDGET_MS - t;
   if (remaining <= 0) return Promise.resolve(overBudget());
   return new Promise((resolve) => {
@@ -335,7 +349,11 @@ function raceBudget(b, t) {
     timer.unref?.();
     b.promise.then(
       (v) => { clearTimeout(timer); resolve(v); },
-      () => { clearTimeout(timer); resolve({ supported: false }); },
+      (e) => {
+        clearTimeout(timer);
+        console.error("[optimizer] summary build failed:", e?.message ?? e);
+        resolve(overBudget());
+      },
     );
   });
 }

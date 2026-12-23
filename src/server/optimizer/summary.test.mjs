@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildOptimizerSummary, createOptimizerSummary, WINDOW_DAYS, BUILD_BUDGET_MS, TTL_MS, _resetSummaryMemo } from "./summary.mjs";
+import { optimizerCacheTtlMs } from "../../shared/optimizerPolicy.mjs";
 import { createCounterfactualStore } from "./counterfactual.mjs";
 
 // A promise plus the resolve/reject to settle it on demand — lets tests drive
@@ -674,4 +675,86 @@ test("BET-1360: a rejecting build degrades to {supported:false} and never caches
 test("BET-1360: BUILD_BUDGET_MS is exported so tests reference it, not a magic number", () => {
   assert.equal(typeof BUILD_BUDGET_MS, "number");
   assert.ok(BUILD_BUDGET_MS > 0);
+});
+
+// #346 — no last good summary (right after a restart) must not read as a
+// 5-minute cache: the last built `ttl` survives the restart.
+
+function memoryTtlStore() {
+  let saved = null;
+  return { load: () => saved, save: async (ttl) => { saved = ttl; } };
+}
+
+// Turns 10 minutes apart that stay warm → a measured 1h cache.
+function warmTurns() {
+  return sessionTurns({ count: 8 }).map((r) => ({ ...r, cacheRead: 20_000 }));
+}
+
+// One good build, then a "restart": the memo is gone, the store is not.
+async function restartAfterGoodBuild(ttlStore) {
+  _resetSummaryMemo();
+  const good = await createOptimizerSummary({ getDb: async () => ({}), fetchRows: async () => warmTurns(), ttlStore })();
+  assert.equal(optimizerCacheTtlMs(good.ttl), 3_600_000);
+  _resetSummaryMemo();
+}
+
+test("after a restart, a first build past the budget still answers with the last cache lifetime", async () => {
+  const ttlStore = memoryTtlStore();
+  await restartAfterGoodBuild(ttlStore);
+  let t = 1_000_000;
+  const hung = deferred();
+  const summary = createOptimizerSummary({ getDb: () => hung.promise, now: () => t, ttlStore });
+  const first = summary();
+  t += BUILD_BUDGET_MS + 1;
+  const result = await withTimeout(summary(), 2000);
+  assert.equal(result.supported, false);
+  assert.equal(optimizerCacheTtlMs(result.ttl), 3_600_000);
+  hung.resolve(null);
+  await withTimeout(first, 2000);
+});
+
+test("after a restart, a failed first build still answers with the last cache lifetime", async () => {
+  const ttlStore = memoryTtlStore();
+  await restartAfterGoodBuild(ttlStore);
+  for (const deps of [
+    { getDb: async () => ({}), fetchRows: async () => { throw new Error("query failed"); } },
+    { getDb: async () => { throw new Error("open failed"); } },
+  ]) {
+    const result = await createOptimizerSummary({ ...deps, ttlStore })();
+    assert.equal(result.supported, false);
+    assert.equal(optimizerCacheTtlMs(result.ttl), 3_600_000);
+  }
+});
+
+test("a failed rebuild answers with the last good summary and retries on the next call", async () => {
+  _resetSummaryMemo();
+  let t = 1_000_000;
+  let builds = 0;
+  const summary = createOptimizerSummary({
+    getDb: async () => ({}),
+    fetchRows: async () => {
+      builds += 1;
+      if (builds > 1) throw new Error("query failed");
+      return [];
+    },
+    now: () => t,
+  });
+  const good = await summary();
+  t += TTL_MS + 1;
+  assert.equal(await summary(), good);
+  assert.equal(await summary(), good);
+  assert.equal(builds, 3, "a failure is never cached");
+});
+
+test("a failed cache-lifetime save is logged and does not lose the summary", async () => {
+  _resetSummaryMemo();
+  const summary = createOptimizerSummary({
+    getDb: async () => ({}),
+    fetchRows: async () => [],
+    ttlStore: { load: () => null, save: async () => { throw new Error("disk full"); } },
+  });
+  let result;
+  const warns = await captureWarns(async () => { result = await summary(); });
+  assert.equal(result.supported, true);
+  assert.ok(warns.some((w) => w.includes("cache-TTL save failed")));
 });
