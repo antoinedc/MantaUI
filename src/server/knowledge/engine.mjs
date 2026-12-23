@@ -382,7 +382,7 @@ export function createKnowledgeEngine(deps = {}) {
    */
   async function enablement() {
     try {
-      await ready();
+      await registryOpened(); // a task's start asks this: the notes refresh takes many seconds after a restart and changes nothing here
     } catch {
       return "unknown";
     }
@@ -401,12 +401,17 @@ export function createKnowledgeEngine(deps = {}) {
    * The pin a launching task needs, with the boundary kept closed: the mapping when the layer is on, `{ disabled: true }` ONLY when it is
    * explicitly off, and a throw when that can't be told (the caller refuses the launch). A null from the pin itself is the caller's to judge.
    */
-  async function pinForTask(args) {
+  async function whenOnForTask(lookup) {
     const state = await enablement();
     if (state === "off") return { disabled: true };
-    if (state !== "on") throw new Error("couldn't check whether shared knowledge is on");
-    return pinSession(args);
+    // `permanent`: the layer failed to start and stays down until the server restarts; anything else may pass
+    if (state !== "on") throw Object.assign(new Error("couldn't check whether shared knowledge is on"), { permanent: initError !== null });
+    return lookup();
   }
+  const pinForTask = (args) => whenOnForTask(() => pinSession(args));
+
+  /** `pinForTask` without a session, for a launch that hasn't made one: which project's notes would a task in `directory` get? */
+  const checkForTask = ({ directory }) => whenOnForTask(() => c.registry.identify(directory, { userOpened: true })); // as the pin's own lookup
 
   /**
    * Pin a session to its project from an explicit directory — the hook for the prompt chokepoint
@@ -452,13 +457,14 @@ export function createKnowledgeEngine(deps = {}) {
 
   const search = async (args) => (await requireOn()).search.search(args);
   const readPage = async (args) => (await requireOn()).search.page(args);
+  // (a task's first request: the briefing is composed on demand when the refresh hasn't reached its project yet)
   const briefing = async (args) => {
-    await ready();
+    await registryOpened();
     if (!c) return { text: "", token: null };
     return c.briefings.request(args);
   };
   const briefingAck = async (args) => {
-    await ready();
+    await registryOpened();
     if (!c) throw new KnowledgeError("stale-token", "That briefing token is no longer current.", { status: 409 });
     return c.briefings.ack(args);
   };
@@ -608,6 +614,7 @@ export function createKnowledgeEngine(deps = {}) {
     chatOrigin,
     inheritChatOrigin,
     pinForTask,
+    checkForTask,
     enablement,
     isEnabled,
     enqueueNote,

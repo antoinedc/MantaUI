@@ -600,7 +600,8 @@ test("through the real delegate: a cross-project handoff takes the TARGET projec
 });
 
 test("through the real delegate: a knowledge-pin refusal removes the record, child, window and worktree, takes back the seat it made, and returns the definite sentence", async () => {
-  for (const pin of [async () => ({ slug: MANTAUI }), async () => null, async () => { throw new Error("knowledge exploded"); }]) {
+  // permanent problems only: a passing one (no answer, an error) keeps the task waiting instead (delegateQueue.test.mjs, "notes: …")
+  for (const pin of [async () => ({ slug: MANTAUI }), async () => { throw Object.assign(new Error("knowledge never started"), { permanent: true }); }]) {
     const f = await realFixture((ctx) => ({ git: new Set([ctx.folders[RONDA], ctx.folders[MANTAUI]]), pin }));
     try {
       const r = await f.engine.handoff(hCall(f, { project: RONDA }));
