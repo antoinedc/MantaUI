@@ -70,11 +70,20 @@ export const CLAUDE_AUTH_FAMILY = "opencode-claude-auth";
 export function migrationStatePath() {
   return join(stateHome(), STATE_DIRNAME, "v2-migration.json");
 }
+/** Exists while an update has not finished preparing OpenCode: the next `self-update.sh` run completes it instead of reporting "already at". */
+export function unfinishedUpdatePath() {
+  return join(stateHome(), STATE_DIRNAME, "opencode-prepare-unfinished");
+}
 export function v1BackupDir() {
   return join(stateHome(), STATE_DIRNAME, "v1-opencode-backup");
 }
 export function opencodeConfigDir(home = homedir()) {
   return join(home, ".config", "opencode");
+}
+
+/** The history file a V2 box uses: a finished copy-mode migration's own file, else V1's path. */
+function historyDbPath(state, { env = process.env, home = homedir() } = {}) {
+  return state?.state === "completed" && state?.mode === "copy" && state.targetDb ? state.targetDb : resolveV1DbPath({ env, home });
 }
 
 /** Where V1 kept its history DB (and where V2 looks by default). */
@@ -165,23 +174,17 @@ export function mergeV2Config(existingText) {
   return { text: out, changed: out !== raw, corrupt: false };
 }
 
-/**
- * Free space asked for before a newer OpenCode opens the history the older one wrote: at least 5 GB, and on a big history 40% of its size
- * (about a quarter of a history is inline images; 1.5 times that, should a version move them out).
- */
-export function upgradeSpaceNeeded(dbBytes) {
-  return Math.max(5 * 1024 ** 3, Math.ceil(Number(dbBytes) * 0.4));
-}
+/** Free space asked for before a newer OpenCode opens the history the older one wrote (measured: a 16 GB history grew by 0.01 GB). */
+export const UPGRADE_FREE_BYTES = 1024 ** 3;
 
 const gigabytes = (n) => `${(n / 1024 ** 3).toFixed(1)} GB`;
 
 /** Throws, before anything is changed, when the disk holding `db` has not the room to upgrade. No history file: nothing to check. */
 export async function assertRoomToUpgrade({ db, fs = nodeFs, freeSpace = defaultFreeSpace }) {
   if (!(await exists(fs, db))) return;
-  const need = upgradeSpaceNeeded((await fs.stat(db)).size);
   const free = await freeSpace(dirname(db));
-  if (free < need) {
-    throw new Error(`OpenCode was not upgraded: the disk holding its history has ${gigabytes(free)} free and the upgrade needs ${gigabytes(need)}. Nothing about OpenCode was changed: free up space, then update again.`);
+  if (free < UPGRADE_FREE_BYTES) {
+    throw new Error(`OpenCode was not upgraded: the disk holding its history has ${gigabytes(free)} free and the upgrade needs ${gigabytes(UPGRADE_FREE_BYTES)}. Nothing about OpenCode was changed: free up space, then update again.`);
   }
 }
 
@@ -422,8 +425,7 @@ export async function prepareOpencodeV2({
   // A newer OpenCode 2 replacing an older one: check the room for it first, and keep the old binary as the way back.
   const upgradingV2 = installedMajor === 2 && (await sha256Of(fs, v2Bin)) !== (await sha256Of(fs, vendorSrc));
   if (upgradingV2) {
-    const db = state?.state === "completed" && state?.mode === "copy" && state.targetDb ? state.targetDb : resolveV1DbPath({ env, home });
-    await assertRoomToUpgrade({ db, fs, freeSpace });
+    await assertRoomToUpgrade({ db: historyDbPath(state, { env, home }), fs, freeSpace });
     await fs.copyFile(v2Bin, `${v2Bin}-previous`);
     await fs.chmod(`${v2Bin}-previous`, 0o755);
   }
@@ -475,6 +477,7 @@ export async function prepareOpencodeV2({
 // ------------------------------------------------------------- CLI bridge
 // node upgradeV2Prepare.mjs prepare --home <MANTA_HOME>   → KEY='value' lines for `eval`
 // node upgradeV2Prepare.mjs db-env                         → the OPENCODE_DB the service must keep ('' = none)
+// node upgradeV2Prepare.mjs history-db                     → the history file OpenCode uses
 
 const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -484,7 +487,13 @@ async function cli(argv) {
   for (let i = 0; i < rest.length; i += 2) flags[rest[i].replace(/^--/, "")] = rest[i + 1];
   if (cmd === "prepare") {
     const mantaHome = flags.home || join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    const r = await prepareOpencodeV2({ mantaHome, log: (m) => process.stderr.write(`${m}\n`) });
+    const r = await prepareOpencodeV2({ mantaHome, log: (m) => process.stderr.write(`${m}\n`) }).catch(async (e) => {
+      // Reported, not thrown: the reason preparing failed must stay the error (the updater shows the last line).
+      await nodeFs
+        .writeFile(unfinishedUpdatePath(), "")
+        .catch((w) => process.stderr.write(`[prepare] could not record the unfinished update: ${w.message}\n`));
+      throw e;
+    });
     // Turn on opencode tool-output pruning once (scripts/migrate-opencode-prune.mjs).
     // It lives HERE, not in self-update.sh: the updater that performs an update is the
     // OLD script on disk, but it runs this command from the NEW payload, so the first
@@ -515,7 +524,11 @@ async function cli(argv) {
     process.stdout.write(db);
     return 0;
   }
-  process.stderr.write("usage: upgradeV2Prepare.mjs <prepare --home DIR | db-env>\n");
+  if (cmd === "history-db") {
+    process.stdout.write(historyDbPath(await readJson(nodeFs, migrationStatePath())));
+    return 0;
+  }
+  process.stderr.write("usage: upgradeV2Prepare.mjs <prepare --home DIR | db-env | history-db>\n");
   return 2;
 }
 

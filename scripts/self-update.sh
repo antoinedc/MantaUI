@@ -94,6 +94,11 @@ if [ -n "$TO_SHA" ]; then
 fi
 PREV_RELEASE_FILE="$STATE_HOME/.manta/previous-release.json"
 
+# Left by upgradeV2Prepare.mjs when preparing OpenCode failed (too little free disk): the release is on disk but the update is not
+# finished, so this run completes it and restarts both services, even though there is nothing new to download.
+UNFINISHED_FILE="$STATE_HOME/.manta/opencode-prepare-unfinished"
+UNFINISHED=0; [ -f "$UNFINISHED_FILE" ] && UNFINISHED=1
+
 # While this file names a live process, the server leaves Claude Code alone (its background update,
 # src/server/claudeAutoUpdate.mjs): no upgrade runs during a server update.
 UPDATE_PID_FILE="$STATE_HOME/.manta/self-update.pid"
@@ -239,6 +244,17 @@ fi
 # this single flag to decide opencode-and-server vs opencode-only vs nothing.
 PAYLOAD_REPLACED=0
 
+# --- Keep compacted chats openable after a rollback --------------------------
+# Read NOW, run from memory just before OpenCode restarts: a rollback installs a release without this code
+# (src/server/compactionRecent.mjs says why).
+RECENT_FIX=""
+if [ -x "$NODE_CMD" ] && [ -f "$MANTA_HOME/src/server/compactionRecent.mjs" ]; then
+  RECENT_FIX="$(cat "$MANTA_HOME/src/server/compactionRecent.mjs")"
+  # Not fatal: this update may be what repairs a box where it fails.
+  HISTORY_DB="$("$NODE_CMD" "$MANTA_HOME/src/server/upgradeV2Prepare.mjs" history-db)" \
+    || { RECENT_FIX=""; warn "self-update: could not locate the OpenCode history file, so compacted chats are not prepared for a rollback"; }
+fi
+
 echo "MANTA_PROGRESS 3/7 Downloading update"
 if [ "$INSTALL_KIND" = "git" ]; then
   # A git checkout has no vendored runtime under version control — the box runs
@@ -338,7 +354,7 @@ else
     # that reused the version number overwrites it, and installing that would not be a rollback.
     release_sha_matches "$TO_SHA" "$TARBALL_GIT_SHA" \
       || die "self-update: release host no longer has commit $TO_SHA (manta-${TO_VERSION}.txt is now commit ${TARBALL_GIT_SHA:-unknown}) — cannot roll back to it"
-    if release_sha_matches "$TO_SHA" "$INSTALLED_GIT_SHA"; then
+    if [ "$UNFINISHED" = "0" ] && release_sha_matches "$TO_SHA" "$INSTALLED_GIT_SHA"; then
       ok "self-update: already at $TARBALL_VERSION ($TARBALL_GIT_SHA)"
       exit 0
     fi
@@ -351,7 +367,7 @@ else
   # being current AND no CLI having changed (BET-1016, generalised in BET-1097)
   # — a CLI-only upgrade must fall through to the restart below, never be
   # swallowed here.
-  if [ -z "$TO_SHA" ] && should_skip_self_update "$INSTALLED_VERSION" "$INSTALLED_GIT_SHA" "$TARBALL_VERSION" "$TARBALL_GIT_SHA" "$CLIS_CHANGED_FLAG"; then
+  if [ -z "$TO_SHA" ] && [ "$UNFINISHED" = "0" ] && should_skip_self_update "$INSTALLED_VERSION" "$INSTALLED_GIT_SHA" "$TARBALL_VERSION" "$TARBALL_GIT_SHA" "$CLIS_CHANGED_FLAG"; then
     if [ -n "$INSTALLED_GIT_SHA" ] && [ -n "$TARBALL_GIT_SHA" ]; then
       ok "self-update: already at $TARBALL_VERSION ($TARBALL_GIT_SHA)"
     else
@@ -369,12 +385,13 @@ else
   # CLI-only upgrade must NOT set PAYLOAD_REPLACED — that would restart both
   # services and kill every running agent turn for no reason.
   if [ -z "$TO_SHA" ] && release_is_current "$INSTALLED_VERSION" "$INSTALLED_GIT_SHA" "$TARBALL_VERSION" "$TARBALL_GIT_SHA"; then
-    # Box is already current; we only got here because a CLI changed. Fall
+    # Box is already current; we only got here because a CLI changed or the last update did not finish. Fall
     # through to deps/tools/restart WITHOUT touching the payload.
+    if [ "$UNFINISHED" = "1" ]; then _why="finishing the last update"; else _why="CLI(s) updated"; fi
     if [ -n "$TARBALL_GIT_SHA" ]; then
-      ok "self-update: already at $TARBALL_VERSION ($TARBALL_GIT_SHA); CLI(s) updated → no payload swap"
+      ok "self-update: already at $TARBALL_VERSION ($TARBALL_GIT_SHA); $_why → no payload swap"
     else
-      ok "self-update: already at $TARBALL_VERSION; CLI(s) updated → no payload swap"
+      ok "self-update: already at $TARBALL_VERSION; $_why → no payload swap"
     fi
   else
     if [ -n "$INSTALLED_GIT_SHA" ] && [ -n "$TARBALL_GIT_SHA" ]; then
@@ -438,6 +455,15 @@ else
   fi
 fi
 
+# --- Finish an unfinished update ----------------------------------------------
+# Nothing new was downloaded, but the services never restarted into what the last run put on disk: treat it as replaced. Its
+# dependencies were installed before it failed, so they are left alone (a packaged box may have no toolchain to reinstall them).
+DEPS_DONE=0
+if [ "$UNFINISHED" = "1" ] && [ "$PAYLOAD_REPLACED" = "0" ]; then
+  DEPS_DONE=1
+  PAYLOAD_REPLACED=1
+fi
+
 # --- Re-source the lib the swap just shipped (BET-1503) ----------------------
 # This script sources scripts/lib/release.sh at the top, i.e. the copy that was
 # on disk BEFORE the payload swap — so a helper added by the very release being
@@ -454,7 +480,7 @@ if [ "$PAYLOAD_REPLACED" = "1" ] && [ -f "$MANTA_HOME/scripts/lib/release.sh" ];
 fi
 
 echo "MANTA_PROGRESS 4/7 Installing dependencies"
-install_prod_deps "$MANTA_HOME"
+[ "$DEPS_DONE" = "1" ] || install_prod_deps "$MANTA_HOME"
 
 # --- Prepare OpenCode V2 (slice C3) ---------------------------------------------
 # Replaces the V1 tool/plugin refresh steps that lived here and the
@@ -472,6 +498,7 @@ install_prod_deps "$MANTA_HOME"
 # on a new release with half-installed V2 pieces is worse than a failed update.
 echo "MANTA_PROGRESS 5/7 Preparing OpenCode"
 MIGRATION_NEEDED=0
+PREPARE_OK=0
 OPENCODE_BINARY_CHANGED=0
 OPENCODE_PLUGINS_CHANGED=0
 if [ -x "$NODE_CMD" ] && [ -f "$MANTA_HOME/src/server/upgradeV2Prepare.mjs" ]; then
@@ -479,6 +506,7 @@ if [ -x "$NODE_CMD" ] && [ -f "$MANTA_HOME/src/server/upgradeV2Prepare.mjs" ]; t
   if PREPARE_OUT="$("$NODE_CMD" "$MANTA_HOME/src/server/upgradeV2Prepare.mjs" prepare --home "$MANTA_HOME" 2>"$PREPARE_ERR")"; then
     cat "$PREPARE_ERR" >&2; rm -f "$PREPARE_ERR"
     eval "$PREPARE_OUT"
+    PREPARE_OK=1
     log "self-update: OpenCode prepared (migration needed: $MIGRATION_NEEDED, binary changed: $OPENCODE_BINARY_CHANGED, plugins changed: $OPENCODE_PLUGINS_CHANGED)"
   else
     # The reason (not enough free disk, a failed integrity check) is the last line: it is what the update reports to the user.
@@ -544,6 +572,10 @@ restart_opencode() {
   # must degrade to the previous behaviour rather than kill the update.
   if declare -F ensure_opencode_cli_version >/dev/null 2>&1; then
     ensure_opencode_cli_version
+  fi
+  if [ -n "$RECENT_FIX" ]; then
+    "$NODE_CMD" --input-type=module -e "$RECENT_FIX"$'\n''fillCompactionRecent(process.argv[1]);' "$HISTORY_DB" \
+      || warn "self-update: could not prepare compacted chats for a rollback (they may not open on an older OpenCode)"
   fi
   if command -v systemctl >/dev/null 2>&1; then
     echo "▸ self-update: restarting opencode-serve"
@@ -652,5 +684,8 @@ case "$(opencode_restart_plan "$PAYLOAD_REPLACED" "$OPENCODE_CHANGED" "$PLUGINS_
     echo "✓ self-update: CLI(s) updated; no restart needed (payload untouched, opencode and plugins unchanged)"
     ;;
 esac
+
+# Only now: a restart or health check that failed above leaves the mark, so the next run restarts again.
+if [ "$PREPARE_OK" = "1" ]; then rm -f "$UNFINISHED_FILE"; fi
 
 echo "✓ self-update: complete"
