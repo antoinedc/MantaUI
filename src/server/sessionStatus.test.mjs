@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { computeJobNesting, annotateJobs, sessionsWithActiveWork, deriveWindowStatus, runningChildCounts, descendantSummary, createSessionStatus, sessionRole } from "./sessionStatus.mjs";
+import { createWorld } from "./handoff/testWorld.mjs";
 import { createFixtureDb, sqliteAvailable, withFixtureDb } from "./fixtures/opencodeV2DbFixture.mjs";
 import { runDbTask, _setOffloadMode, _shutdownOffload, _stats } from "./dbOffload.mjs";
 
@@ -348,23 +349,26 @@ test("rootIds is cleared at the start of each hydration (bounded)", async () => 
 test("sessions.nesting: published once, AFTER the sync delta that carries the new nesting; never for activity-only changes", () => {
   const h = harness({ windowed: ["p"] });
   const proj = [mkProject("proj", [{ index: 0, opencodeSessionId: "p" }, { index: 1, opencodeSessionId: "c" }])];
+  const nestings = () => h.published.filter((e) => e.kind === "sessions.nesting").length;
+  const flush = () => {
+    h.st.annotateProjects(proj);
+    h.st.observe({ kind: "sync", payload: { changed: { projects: [] } } });
+  };
   h.st.annotateProjects(proj); // baseline
-  assert.equal(h.published.filter((e) => e.kind === "sessions.nesting").length, 0);
+  assert.equal(nestings(), 0);
   h.st._state.jobs = [{ id: "j1", status: "running", parentSessionID: "p", childSessionID: "c", activity: "a" }];
   h.st.annotateProjects(proj);
-  assert.equal(h.published.filter((e) => e.kind === "sessions.nesting").length, 0, "not before the list is readable");
+  assert.equal(nestings(), 0, "not before the list is readable");
   h.st.observe({ kind: "sync", payload: { changed: { projects: [] } } });
-  assert.equal(h.published.filter((e) => e.kind === "sessions.nesting").length, 1);
+  assert.equal(nestings(), 1);
   // Activity text changes: the nesting is the same → nothing.
   h.st._state.jobs = [{ id: "j1", status: "running", parentSessionID: "p", childSessionID: "c", activity: "b" }];
-  h.st.annotateProjects(proj);
-  h.st.observe({ kind: "sync", payload: { changed: { projects: [] } } });
-  assert.equal(h.published.filter((e) => e.kind === "sessions.nesting").length, 1);
+  flush();
+  assert.equal(nestings(), 1);
   // The job finishes: the nested window's job status changes → one more.
   h.st._state.jobs = [{ id: "j1", status: "done", parentSessionID: "p", childSessionID: "c" }];
-  h.st.annotateProjects(proj);
-  h.st.observe({ kind: "sync", payload: { changed: { projects: [] } } });
-  assert.equal(h.published.filter((e) => e.kind === "sessions.nesting").length, 2);
+  flush();
+  assert.equal(nestings(), 2);
 });
 
 test("direct-child counts are computed once per flush (runningChildCounts) and match deriveWindowStatus", () => {
@@ -695,7 +699,7 @@ function treeHarness({ projects, sessions = {}, timelines = {}, jobRecords = [],
       calls.timeline.push(parent);
       return h.timelines[parent] ?? [];
     },
-    isHandoffSuccessor: isSuccessor,
+    handoffSuccessors: isSuccessor && (() => ({ has: isSuccessor })),
     linkOf: (sid) => state.links[sid],
     linkEndpoints: () => Object.entries(state.links).flatMap(([c, l]) => [c, l.parent].filter(Boolean)),
     pendingAskSessionIds: () => state.asks,
@@ -1228,7 +1232,7 @@ test("tree: production wiring supplies session reads, exclusions, pending asks a
   for (const text of [
     "readSession: (sid) => oc.readSession(sid)",
     "listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts)",
-    "isHandoffSuccessor: (sid) => handoffEngine.isSuccessor(sid)",
+    "handoffSuccessors: () => handoffEngine.successorsStarting()",
     "isInternalSession: (sid) => isInternalSession(sid)",
     "pendingAskSessionIds: () => streamInterp.knownSessionIds()",
     "state?.questions?.length > 0 || state?.permissions?.length > 0",
@@ -2087,11 +2091,15 @@ test("conversation: a change republishes the list once (the usual nesting refres
   assert.ok(h.published.every((e) => e.kind === "stream" || e.kind === "sessions.nesting"), "no new kind of event");
 });
 
+const chatAndManta = () => ({
+  projects: [pj("p", [w(0, "chat")]), pj("manta-agents", [w(0, "m")], "/home/x/.manta/agents/manta/home")],
+  sessions: { chat: { directory: "/work/p" }, m: { directory: "/home/x/.manta/agents/manta/home" } },
+  threads: [thread("proj", "chat")],
+});
+
 test("conversation: facts are read in the background once, never per pass — loaders are not asked again inside the minute; a stale answer is renewed after it", async () => {
   const h = convHarness({
-    projects: [pj("p", [w(0, "chat")]), pj("manta-agents", [w(0, "m")], "/home/x/.manta/agents/manta/home")],
-    sessions: { chat: { directory: "/work/p" }, m: { directory: "/home/x/.manta/agents/manta/home" } },
-    threads: [thread("proj", "chat")],
+    ...chatAndManta(),
     manta: { sessionId: "m", lineage: ["m"] },
     folders: { "/work/p": "proj" },
   });
@@ -2115,9 +2123,7 @@ test("conversation: facts are read in the background once, never per pass — lo
 test("conversation: nothing is guessed while a fact is missing — not-ready loaders leave the field off and are asked again on the next pass", async () => {
   let ready = false;
   const h = convHarness({
-    projects: [pj("p", [w(0, "chat")]), pj("manta-agents", [w(0, "m")], "/home/x/.manta/agents/manta/home")],
-    sessions: { chat: { directory: "/work/p" }, m: { directory: "/home/x/.manta/agents/manta/home" } },
-    threads: [thread("proj", "chat")],
+    ...chatAndManta(),
     folders: { "/work/p": "proj" },
     deps: {
       loadTopicRoles: async () => (ready ? topicFacts([thread("proj", "chat")]) : null),
@@ -2199,4 +2205,29 @@ test("conversation: the workspace's folder is the directory the workspace starte
   });
   await old.boot();
   assert.equal(conversations(old.annotate()).p.sessionId, "nchat");
+});
+
+test("tree: one pass asks the handoff engine for its successors once, however many sessions it gates", async () => {
+  const engine = createWorld().build();
+  const records = engine._state.records;
+  let reads = 0;
+  Object.defineProperty(engine._state, "records", { get: () => (reads++, records) });
+  const ids = Array.from({ length: 100 }, (_, i) => `s${i}`);
+  const h = treeHarness({ projects: [pj("p", [])], active: ids, sessions: Object.fromEntries(ids.map((id) => [id, { directory: "/work/p" }])),
+    deps: { isHandoffSuccessor: (sid) => engine.isSuccessor(sid), handoffSuccessors: () => engine.successorsStarting() } });
+  await h.boot();
+  for (let i = 0; i < 5; i++) await h.settle(); // the gates are read a bounded number at a time
+  reads = 0;
+  assert.equal(h.tree().length, 100);
+  assert.equal(reads, 1);
+});
+
+test("tree: successors that can't be read exclude every windowless row, and no window's", async () => {
+  let broken = false;
+  const h = treeHarness({ projects: [pj("p", [w(1, "D")])], active: ["C"], sessions: { D: {}, C: { directory: "/work/p" } },
+    deps: { handoffSuccessors: () => { if (broken) throw new Error("unreadable"); return new Set(); } } });
+  await h.boot();
+  assert.equal(show(h.tree()), "w1 v:C");
+  broken = true;
+  assert.equal(show(h.tree()), "w1");
 });

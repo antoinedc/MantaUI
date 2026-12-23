@@ -1595,7 +1595,8 @@ const delegateEngine = createDelegateEngine({
     // Architect v2 §5.1: a finished agent task is read for the user's corrections 30 minutes from now (never blocks, never throws)
     if (agentLearningSink) await Promise.resolve(agentLearningSink(job)).catch((e) => console.warn("[agent-learning] noting a finished task failed:", e?.message ?? e));
     // a task the tracker's dispatcher started: its end is recorded on the item (and a launch that threw is settled at the next sweep if this fails)
-    if (job?.tracker && trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
+    // every end, not only the tracker's own tasks: the slot it frees is what the tracker's waiting launches are held for
+    if (trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
     // a run that left commits while a PR is open for its branch records a link artifact (work modes W6). One forge question, never waited on: the
     // 10-minute catch-up pass finds what this misses.
     if (pullArtifactsSink) void pullArtifactsSink(job).catch((e) => console.warn("[pull-artifacts] couldn't record a PR for a finished task:", e?.message ?? e));
@@ -1804,7 +1805,7 @@ const sessionStatus = createSessionStatus({
   getSessionParent: (id) => oc.getSessionParent(id),
   readSession: (sid) => oc.readSession(sid),
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
-  isHandoffSuccessor: (sid) => handoffEngine.isSuccessor(sid),
+  handoffSuccessors: () => handoffEngine.successorsStarting(),
   pendingAskSessionIds: () => streamInterp.knownSessionIds().filter((sid) => {
     const state = streamInterp.getState(sid);
     return state?.questions?.length > 0 || state?.permissions?.length > 0;
@@ -3084,6 +3085,7 @@ const agentsEngine = createAgentsEngine({
     return posted;
   },
   trackerFleetView: (opts) => trackerEngine.fleetView(opts), // Fleet and Needs you read what the tracker holds (the engine is built further down)
+  trackerItemsOfJobs: (jobIds) => trackerEngine.itemsOfJobs(jobIds),
   trackerWaitAnswer: (input) => trackerEngine.answerWait(input), // Needs you: the user's inline answer to a question the tracker holds
   trackerWaitDismiss: (input) => trackerEngine.dismissWait(input),
   trackerItemDetail: (itemId) => trackerEngine.itemDetail(itemId), // View item
@@ -3480,6 +3482,7 @@ const trackerEngine = createTrackerEngine({
   capabilities: trackerHost.capabilities,
   instructionsFor: trackerHost.instructionsFor,
   launch: trackerHost.launch,
+  slotFree: () => delegateEngine.trackerSlotFree(),
   // one hidden, internal conversation per project: the parent of every task the dispatcher starts (never led, never tracked as a request)
   ensureTrackerSession: async (project, existing) => {
     if (existing) {

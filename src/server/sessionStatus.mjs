@@ -302,7 +302,7 @@ const boundMap = (m, cap) => {
  *   the title / directory / internal marker are cached with the parent edge (the tree needs them for virtual rows)
  * @param {(id: string, opts: {type: string}) => Promise<object[]>} [d.listRawTimeline]  a session's raw timeline (the inline-`task`
  *   classification reads the PARENT's assistant records; absent → every parented windowless session is treated as inline)
- * @param {(sid: string) => boolean} [d.isHandoffSuccessor]  an uncommitted handoff successor is never a row
+ * @param {() => Set<string>} [d.handoffSuccessors]  the uncommitted handoff successors (never rows), read once per tree pass
  * @param {(sid: string) => ({parent: string|null}|undefined)} [d.linkOf]  rule 3: the explicit link entry of a session
  *   (`undefined` = none; `{parent: null}` = a suppression: no explicit edge — the child is a root)
  * @param {() => Iterable<string>} [d.linkEndpoints]  every session a link names (hydration candidates)
@@ -758,15 +758,9 @@ export function createSessionStatus(d) {
    * a provenance-internal session, an uncommitted handoff successor, an inline foreground `task` child. A
    * child of a live job record is exempt (the record is the row). `need` collects the sessions a background read would resolve.
    */
-  function gateOf(node, graph, need) {
+  function gateOf(node, graph, need, successors) {
     const { members } = graph.chainInfo(node);
-    for (const m of members) {
-      try {
-        if (d.isHandoffSuccessor?.(m)) return "excluded";
-      } catch {
-        return "excluded";
-      }
-    }
+    if (!successors || members.some((m) => successors.has(m))) return "excluded";
     const inf = info.get(node);
     // A record can place an unread job child, but cannot override a known exclusion.
     const liveJob = members.some((m) => graph.rec.liveChildren.has(m));
@@ -858,7 +852,17 @@ export function createSessionStatus(d) {
   }
 
   /** The hydrated tree: shown sessions, nesting, root placement, order. `annotated` is the list after `job` annotation. */
+  /** The handoff successors for one tree pass; `null` when they can't be read, which excludes every windowless row. */
+  function readSuccessors() {
+    try {
+      return d.handoffSuccessors?.() ?? new Set();
+    } catch {
+      return null;
+    }
+  }
+
   function layoutTree(projects, graph) {
+    const successors = readSuccessors();
     const t = now();
     const need = new Set();
     const projectByName = new Map();
@@ -908,7 +912,7 @@ export function createSessionStatus(d) {
     for (const sid of candidates) {
       const n = graph.canon(sid);
       if (shown.has(n) || gone(n)) continue;
-      if (gateOf(n, graph, need) === "ok") shown.set(n, virtualNode(n));
+      if (gateOf(n, graph, need, successors) === "ok") shown.set(n, virtualNode(n));
     }
     // -- structural retention: an ancestor (by the edges) of a shown session stays while the descendant is shown
     for (const N of [...shown.values()]) {
@@ -916,7 +920,7 @@ export function createSessionStatus(d) {
       if (walk.end === "cycle") continue;
       for (const a of walk.path) {
         if (shown.has(a) || gone(a)) continue;
-        if (gateOf(a, graph, need) === "ok") shown.set(a, virtualNode(a));
+        if (gateOf(a, graph, need, successors) === "ok") shown.set(a, virtualNode(a));
       }
     }
 
@@ -988,7 +992,7 @@ export function createSessionStatus(d) {
         // its project, the one the tracker posts into. With no such chat row it stays a root and the client folds it into one "Agent work" line.
         if (!parent && walk.end !== "cycle" && d.loadLedChats && walk.path.length > 0) {
           const slug = projectSlugOf(N);
-          if (slug && gateOf(walk.path[0], graph, need) === "excluded") {
+          if (slug && gateOf(walk.path[0], graph, need, successors) === "excluded") {
             needLed.add(slug);
             const led = ledChats.get(slug);
             const ln = led ? graph.canon(led) : null;
