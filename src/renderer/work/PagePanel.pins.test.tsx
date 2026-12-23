@@ -780,6 +780,19 @@ describe("pinned feedback in the page panel", () => {
       await finishSend();
       expect(getPageNotes("lin_onboarding").map((n) => [n.text, n.sent !== null])).toEqual([["First.", true], ["Second.", false]]);
     });
+
+    it("a note still being written when the send finishes stays open with its words: the list does not open over it", async () => {
+      const finishSend = await commentingWithSendInFlight();
+      await addNote(freePin(), "First.");
+      await press(sendBtn());
+      await fromFrame(headlinePin());
+      await type(editor()!.querySelector("textarea")!, "Half a thou");
+      popoverShown = [];
+      await finishSend();
+      expect(getPageNotes("lin_onboarding")[0].sent).toEqual({ version: 3 });
+      expect(popoverShown).not.toContain(notesList());
+      expect(editor()!.querySelector("textarea")!.value).toBe("Half a thou");
+    });
   });
 
   describe("a new version: resolved, earlier and not placed", () => {
@@ -924,6 +937,17 @@ describe("pinned feedback in the page panel", () => {
       await loadFrame();
       await newVersionArrives();
       expect(popoverShown).toContain(notesList());
+    });
+
+    it("...but not over a note being written: it stays open with its words", async () => {
+      putNote("lin_onboarding", note(1, { sent: { version: 3 } }));
+      await commenting();
+      await fromFrame(freePin());
+      await type(editor()!.querySelector("textarea")!, "Half a thou");
+      popoverShown = [];
+      await newVersionArrives();
+      expect(popoverShown).not.toContain(notesList());
+      expect(editor()!.querySelector("textarea")!.value).toBe("Half a thou");
     });
 
     it("...and stays shut when there are no notes (nothing to see)", async () => {

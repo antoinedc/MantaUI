@@ -187,8 +187,12 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
     notesTrigger.current?.focus();
   };
   const { adding, stopAdding, listOpen, edit, back, wentBack } = pins;
-  // the list opening by itself (after Send, on a new version) ends adding: the two are never both on
+  // the list opening by itself (after Send, on a new version) ends adding: the two are never both on. Never over an open note: that would close it and lose the words not yet added
+  // (a ref, because a Send that finishes calls the function it was started with)
+  const noteOpen = useRef(false);
+  noteOpen.current = edit !== null;
   const openNotes = useCallback(() => {
+    if (noteOpen.current) return;
     stopAdding();
     showList();
   }, [stopAdding, showList]);
