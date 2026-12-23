@@ -2631,7 +2631,8 @@ export function createTrackerEngine({
     // an item a chat handed over (`linkWork`) is worked on by that task while it runs, label or none
     const handedOver = new Set();
     if (runningJobIds?.size) {
-      for (const r of all("SELECT e.item_id AS itemId, json_extract(e.data,'$.jobId') AS jobId FROM item_event e JOIN item i ON i.id=e.item_id WHERE e.kind='work-started' AND json_extract(e.data,'$.handoff')=1 AND i.state_category IN ('open','active')")) if (runningJobIds.has(r.jobId)) handedOver.add(r.itemId);
+      // from the running tasks' links (a handoff writes the link with its event), not from every start the history holds
+      for (const r of all("SELECT DISTINCT e.item_id AS itemId FROM item_link l CROSS JOIN item i ON i.id=l.item_id CROSS JOIN item_event e INDEXED BY item_event_item ON e.item_id=l.item_id WHERE l.kind='job' AND l.ref IN (SELECT value FROM json_each(?)) AND i.state_category IN ('open','active') AND e.kind='work-started' AND json_extract(e.data,'$.handoff')=1 AND json_extract(e.data,'$.jobId')=l.ref", JSON.stringify([...runningJobIds]))) handedOver.add(r.itemId);
     }
     const labelsOf = new Map(); // item id → [label rows]
     for (const r of all("SELECT il.item_id AS itemId, l.* FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.removed_at IS NULL ORDER BY il.rowid")) labelsOf.set(r.itemId, [...(labelsOf.get(r.itemId) ?? []), r]);
@@ -2644,6 +2645,8 @@ export function createTrackerEngine({
     // why a queued task hasn't started, and since when (only a launch that was refused has a reason): the oldest per project is told to the page
     const waitOf = new Map(); // item id → { since, kind } of its oldest refused waiting launch (a plan limit also says until when, and whose plan)
     for (const r of all("SELECT d.item_id AS itemId, w.since AS since, w.kind AS kind, tl.resets_at AS until, tl.provider_label AS label FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id LEFT JOIN tracker_limit tl ON tl.dispatch_id=w.dispatch_id WHERE d.state='waiting' ORDER BY w.since DESC")) waitOf.set(r.itemId, { since: Number(r.since), kind: r.kind, ...(r.kind === WAIT_KINDS.LIMIT && r.until != null ? { until: Number(r.until), label: r.label } : {}) });
+    // the items with a queued task that a person is behind (`humanLinked`), for all of them in one query
+    const personBehind = new Set(all("SELECT i.id AS id FROM item i WHERE i.id IN (SELECT item_id FROM dispatch WHERE state='waiting') AND (i.filer_kind='user' OR EXISTS (SELECT 1 FROM item_link l WHERE l.item_id=i.id AND l.kind='request'))").map((r) => r.id));
     const mantaLabel = new Map(); // label id → is it a label only Manta handles
     const isManta = (l) => { if (!mantaLabel.has(l.id)) mantaLabel.set(l.id, handlerOf(l, {}) === "manta"); return mantaLabel.get(l.id); };
     const out = {};
@@ -2662,7 +2665,7 @@ export function createTrackerEngine({
       else if (mantas.length > 0) { const m = (mantaBy[i.p] ??= new Map()); m.set(mantas[0].name, (m.get(mantas[0].name) ?? 0) + 1); }
       else if (labels.length > 0 || live.size > 0) {
         w.waiting += 1;
-        if (live.has("waiting") && !humanLinked(i.id)) w.waitingBackground += 1; // queued, not started: a task already launched (running, paused, just ended) is not held by the budget
+        if (live.has("waiting") && !personBehind.has(i.id)) w.waitingBackground += 1; // queued, not started: a task already launched (running, paused, just ended) is not held by the budget
         const waited = waitOf.get(i.id);
         if (waited && (!w.oldestWait || waited.since < w.oldestWait.since)) w.oldestWait = waited;
         const m = (marks[i.p] ??= new Map());
@@ -2677,11 +2680,21 @@ export function createTrackerEngine({
 
   /** Reasons whose sentence the screen words itself; the box's own text for them is left out of the wire so it isn't said twice. */
   const SCREEN_WORDED = new Set(["no-project", "duty-conflict"]);
+  /** The open item each of these tasks is for (the dispatcher's launch, or a handoff that named it): `{ jobId: { number, title } }`. */
+  function itemsOfJobs(jobIds) {
+    const ids = JSON.stringify(jobIds);
+    const out = {};
+    for (const r of all(`SELECT d.job_id AS job, i.number AS number, i.title AS title FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.job_id IN (SELECT value FROM json_each(?)) AND d.state IN ('claimed','launched') AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL
+      UNION SELECT l.ref, i.number, i.title FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND l.ref IN (SELECT value FROM json_each(?)) AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL`, ids, ids)) out[r.job] = { number: r.number, title: r.title };
+    return out;
+  }
+
   /**
-   * The read the Fleet page needs: per project how many items are open and where each stands (`work`); the item a running task is for; every question the
-   * tracker holds for the user. `runningJobIds`: the tasks running now (not paused, not ended), so an item whose task runs, or a chat handed over, is told apart from one nobody works on. Throws when the store can't be read (the caller then leaves the tracker out of the page).
+   * The read the Fleet page needs: per project how many items are open and where each stands (`work`), and every question the
+   * tracker holds for the user (`only: "waits"`, what Needs you shows: the questions alone). `runningJobIds`: the tasks running now (not paused, not ended), so an item whose task runs, or a chat handed over, is told apart from one nobody works on. Throws when the store can't be read (the caller then leaves the tracker out of the page).
    */
-  function fleetView({ runningJobIds = null } = {}) {
+  function fleetView({ runningJobIds = null, only = null } = {}) {
+    if (only === "waits") return { waits: userWaits() };
     const t = now();
     const projects = {};
     const entry = (p) => (projects[p] ??= { open: 0, active: 0, dueFollowUps: 0 });
@@ -2695,9 +2708,11 @@ export function createTrackerEngine({
     for (const r of all("SELECT DISTINCT project_slug AS p FROM item WHERE project_slug IS NOT NULL")) entry(r.p);
     const work = workSplit(t, runningJobIds);
     for (const [p, e] of Object.entries(projects)) e.work = work[p] ?? emptySplit();
-    const itemOfJob = {};
-    for (const r of all(`SELECT d.job_id AS job, i.number AS number, i.title AS title FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state IN ('claimed','launched') AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL
-      UNION SELECT l.ref, i.number, i.title FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL`)) itemOfJob[r.job] = { number: r.number, title: r.title };
+    return { projects, waits: userWaits() };
+  }
+
+  function userWaits() {
+    const t = now();
     // Only what the user can answer: a model's, an agent's or the lead's real ask (and the box's own "no project" question). Bookkeeping and a task's failure are the lead's.
     const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since'), id").filter((i) => holdIsForUser(parse(i.held))).map((i) => {
       const held = parse(i.held);
@@ -2721,7 +2736,7 @@ export function createTrackerEngine({
         waitId: `duty:${n.project_slug}:${data.duty}`, holdSeq: Number(n.rid), question: "", choiceOnly: true, next: { kind: "apply" }, surfacedAt: n.at, refreshes: 0,
       });
     }
-    return { projects, itemOfJob, waits };
+    return waits;
   }
 
   /** What an agent does in the tracker, per project (the agent page's one line): `null` when nothing. Projects are slugs. */
@@ -2888,7 +2903,7 @@ export function createTrackerEngine({
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,
-    ensureProject, takeNotes, fleetView, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
+    ensureProject, takeNotes, fleetView, itemsOfJobs, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
     /** Boot: settle what a restart left, then run a pass (which re-arms the timer). */
     async start() { await tick(); },
     stop() { disposed = true; if (timer) { clearTimer(timer); timer = null; } },

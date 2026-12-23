@@ -2467,7 +2467,7 @@ test("the Fleet read: counts per project, the item a running task is for, and wh
   const v = w.engine.fleetView();
   assert.equal(v.projects[P].active, 1, "the one with a task running");
   assert.equal(v.projects[P].open + v.projects[P].active, 4, "all four visible items");
-  assert.deepEqual(v.itemOfJob[spec.ids.jobId], { number: 2, title: "Being built" });
+  assert.deepEqual(w.engine.itemsOfJobs([spec.ids.jobId]), { [spec.ids.jobId]: { number: 2, title: "Being built" } });
   const wait = v.waits.find((x) => x.itemId === held);
   assert.deepEqual({ reason: wait.reason, text: wait.text, title: wait.title, number: wait.number }, { reason: "scope", text: "which part?", title: "Needs a call", number: 3 });
   assert.ok(Number.isFinite(wait.since));
@@ -2479,7 +2479,7 @@ test("the Fleet read: counts per project, the item a running task is for, and wh
   assert.ok(dated && future);
   // a handoff that names an item links its task: the row shows the item too
   await w.engine.linkWork({ item: "#3", project: P, jobId: "job_handoff" });
-  assert.deepEqual(w.engine.fleetView().itemOfJob.job_handoff, { number: 3, title: "Needs a call" });
+  assert.deepEqual(w.engine.itemsOfJobs(["job_handoff"]).job_handoff, { number: 3, title: "Needs a call" });
 });
 
 /** The sorter had its day and settled nothing: the pass hands its bookkeeping holds to the project's lead. */
@@ -4478,4 +4478,61 @@ test("production wiring: the tracker asks the task engine for a slot, and hears 
   const index = readFileSync(new URL("../index.mjs", import.meta.url), "utf8");
   assert.ok(index.includes("slotFree: () => delegateEngine.trackerSlotFree(),"));
   assert.ok(index.includes("    if (trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job))"));
+});
+
+// ---- the overview reads only what is shown ---------------------------------------------------------------------
+
+/** Held, queued (with and without a person behind it), handed over, dated, and a duty conflict: one of each. */
+async function overviewWorld(t) {
+  const w = world(t, { capabilities: async () => [{ slug: "h1", duties: ["handle L1", "sort"] }, { slug: "h2", duties: ["sort"] }] });
+  w.launchResult = () => ({ ok: false, code: "CAPACITY", error: "limit" });
+  const held = await idOf(w, "Held");
+  await w.engine.set(you, { item: held, ask: { reason: "scope", text: "which part?" } });
+  const queue = async (title, caller) => {
+    const id = await idOf(w, title, caller);
+    await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+    return id;
+  };
+  await queue("Queued for agents", filer("a"));
+  await queue("Queued for you", you);
+  const linked = await queue("Queued for a request", filer("b"));
+  w.store.trackerHandle().run("INSERT INTO item_link(item_id,kind,ref) VALUES (?,'request','req_1')", linked);
+  await w.engine.dispatchDue();
+  await w.engine.linkWork({ item: await idOf(w, "Handed over"), project: P, jobId: "job_on" });
+  await w.engine.linkWork({ item: await idOf(w, "Handed to a task that ended"), project: P, jobId: "job_off" });
+  await w.engine.file(filer("c"), { title: "Dated", why: "w", notBefore: "2099-01-01" });
+  w.now += DAY + 1;
+  return { w, held };
+}
+
+test("overview: the questions alone are the same as with the counts, and every item is counted where it stands", async (t) => {
+  const { w, held } = await overviewWorld(t);
+  const full = w.engine.fleetView({ runningJobIds: new Set(["job_on"]) });
+  assert.deepEqual(w.engine.fleetView({ only: "waits" }), { waits: full.waits });
+  assert.deepEqual(full.waits.map((x) => [x.itemId, x.reason]).sort(), [[null, "duty-conflict"], [held, "scope"]]);
+  assert.deepEqual(full.projects[P], {
+    open: 4, active: 2, dueFollowUps: 0,
+    work: { ...ZERO, you: 1, running: 1, waiting: 3, waitingBackground: 1, waitingMarks: [{ label: "L1", count: 3 }], noNext: 1, noNextSorting: 1, noNextItems: [6], oldestWait: { since: T0, kind: "slots" } },
+  });
+});
+
+test("overview: the number of queries grows with neither the queued tasks nor the history", async (t) => {
+  const { w } = await overviewWorld(t);
+  let queries = 0;
+  const count = () => {
+    const real = createRequestStore({ path: w.path, now: () => w.now });
+    const h = real.trackerHandle();
+    const counted = (fn) => (...a) => (queries++, fn(...a));
+    const engine = w.restart({ requestStore: { ...real, trackerHandle: () => ({ ...h, get: counted(h.get), all: counted(h.all) }) } });
+    queries = 0;
+    engine.fleetView({ runningJobIds: new Set(["job_on"]) });
+    return queries;
+  };
+  const before = count();
+  for (let i = 0; i < 30; i++) {
+    const id = await idOf(w, `More ${i}`, filer(`more-${i}`));
+    await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+    await w.engine.linkWork({ item: id, project: P, jobId: `job_more_${i}` });
+  }
+  assert.equal(count(), before);
 });

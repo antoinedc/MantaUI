@@ -1433,7 +1433,8 @@ export function createAgentsEngine({
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLandedRecheckMs = 60_000, // how long a "not landed" answer (and a repository's default branch) is reused before git is asked again; tests pass 0
   trackerHasItem = null, // ({ item, project }) → boolean: is this item (`#n` or `itm_…`) one of the project's? A launch that names one that isn't is refused (the run binder attaches every run to its item)
-  trackerFleetView = null, // ({ runningJobIds }) → the tracker's Fleet read ({ projects, itemOfJob, waits }); throws when its store can't be read (the page then leaves the tracker out)
+  trackerFleetView = null, // ({ runningJobIds, only }) → the tracker's Fleet read ({ projects, waits }; `only: "waits"`: the questions alone); throws when its store can't be read (the page then leaves the tracker out)
+  trackerItemsOfJobs = null, // (jobIds) → { jobId: { number, title } }: the item each of these tasks is for; throws when the store can't be read
   topicsLead = null, // topics (phase 3c): { projectChatOf(sessionId) → {slug, liveSessionId} | null } — null (no topics on this box) → no topic rules, the topic tools refuse
   trackerWaitAnswer = null, // (input) → { ok, route }: the user's inline answer to a question the tracker holds (Needs you); throws RequestError (STALE, NOT_FOUND, INVALID, UNAVAILABLE)
   trackerWaitDismiss = null, // (input) → { ok, route }: the user's dismissal of one
@@ -7672,7 +7673,7 @@ export function createAgentsEngine({
     }
     for (const job of rounds) if (isOpenDecision(job, reviewed)) noteDecision(projectByJob.get(job.id));
     // the tracker: an item waiting on the user's OK makes its project a decision project; a project with items is listed (Quiet when nothing else is going on)
-    const { view: tracked, failed: trackerFailed } = readTracker({ runningJobIds: new Set(rounds.filter((j) => j.status === "running").map((j) => j.id)) });
+    let { view: tracked, failed: trackerFailed } = readTracker({ runningJobIds: new Set(rounds.filter((j) => j.status === "running").map((j) => j.id)) });
     const itemProjects = new Map();
     for (const w of tracked?.waits ?? []) if (w.project) noteDecision({ slug: w.project, name: names.get(w.project) ?? w.project });
     for (const [slug, c] of Object.entries(tracked?.projects ?? {})) if (c.open + c.active > 0) itemProjects.set(slug, names.get(slug) ?? slug);
@@ -7707,8 +7708,15 @@ export function createAgentsEngine({
     if (tracked) {
       for (const p of projects) if (tracked.projects[p.slug]) p.items = tracked.projects[p.slug];
       // a running row serves the item its task was started for (the dispatcher's launch) or was handed over for (a handoff that named it)
+      let itemOfJob = {};
+      try {
+        itemOfJob = trackerItemsOfJobs?.(shaped.running.flatMap((row) => [row.jobId, row.rootJobId]).filter(Boolean)) ?? {};
+      } catch (e) {
+        log.warn?.(`[agents] couldn't read the items of the running tasks: ${e?.message ?? e}`);
+        trackerFailed = true;
+      }
       shaped.running = shaped.running.map((row) => {
-        const item = tracked.itemOfJob[row.jobId] ?? tracked.itemOfJob[row.rootJobId] ?? null;
+        const item = itemOfJob[row.jobId] ?? itemOfJob[row.rootJobId] ?? null;
         return item ? { ...row, item } : row;
       });
     }
@@ -7946,7 +7954,7 @@ export function createAgentsEngine({
    * question of a duty conflict as a sentence. `undefined` when the tracker can't be read (the page then shows nothing of it and counts none).
    */
   async function itemWaitsOf() {
-    const tracked = readTrackerView();
+    const tracked = readTrackerView({ only: "waits" });
     if (!tracked) return undefined;
     if (tracked.waits.length === 0) return [];
     const [names, { entries }] = await Promise.all([projectNames(), scan()]);

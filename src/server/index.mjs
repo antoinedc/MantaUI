@@ -3078,6 +3078,7 @@ const agentsEngine = createAgentsEngine({
     return posted;
   },
   trackerFleetView: (opts) => trackerEngine.fleetView(opts), // Fleet and Needs you read what the tracker holds (the engine is built further down)
+  trackerItemsOfJobs: (jobIds) => trackerEngine.itemsOfJobs(jobIds),
   trackerWaitAnswer: (input) => trackerEngine.answerWait(input), // Needs you: the user's inline answer to a question the tracker holds
   trackerWaitDismiss: (input) => trackerEngine.dismissWait(input),
   trackerItemDetail: (itemId) => trackerEngine.itemDetail(itemId), // View item
