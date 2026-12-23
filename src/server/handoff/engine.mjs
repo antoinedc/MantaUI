@@ -390,6 +390,13 @@ export function createHandoffEngine(deps = {}) {
     return { id, args: { ...args, messageID: id } };
   }
 
+  /** Settles when the held item `id` has gone out (or was refused). */
+  function awaitDelivery(id) {
+    const done = new Promise((resolve, reject) => waiters.set(id, { resolve, reject }));
+    done.catch(() => {});
+    return done;
+  }
+
   async function enqueue(target, kind, args, id) {
     (state.held[target] ??= []).push({ id, kind, args, at: now() });
     await persist();
@@ -598,17 +605,21 @@ export function createHandoffEngine(deps = {}) {
       return { deliveredTo, held: true, messageId: id };
     }
     if (queued) {
-      if (endsHold) releasing.add(target); // the start must see it before the save below finishes
+      if (!endsHold) {
+        await enqueue(target, kind, args, id);
+        return { deliveredTo: target, held: true, messageId: id };
+      }
+      releasing.add(target); // the start must see it before the save below finishes
+      const sent = awaitDelivery(id); // its sender is told if opencode refuses it, as when nothing is held
       await enqueue(target, kind, args, id);
-      if (endsHold) detach(`drain:${target}`, () => drainHeld(target));
-      return { deliveredTo: target, held: true, messageId: id };
+      detach(`drain:${target}`, () => drainHeld(target));
+      return { ...(await sent), messageId: id };
     }
     // First admission to an armed successor: it claims the preamble. Its own
     // queue entry makes the claim durable and orders everything behind it.
     (state.held[target] ??= []).push({ id, kind, args, at: now() });
     releasing.add(target);
-    const done = new Promise((resolve, reject) => waiters.set(id, { resolve, reject }));
-    done.catch(() => {});
+    const done = awaitDelivery(id);
     await persist();
     detach(`drain:${target}`, () => drainHeld(target));
     return { ...(await done), messageId: id };
@@ -1537,6 +1548,8 @@ export function createHandoffEngine(deps = {}) {
    */
   async function cancelPendingSends(sessionId) {
     let changed = false;
+    const sid = followReplacement(sessionId);
+    const endsHold = writing.delete(sid);
     for (const r of recordsFor(followReplacement(sessionId))) {
       if (!isSendRecord(r)) continue;
       if (r.state === "requested" || r.state === "generating") {
@@ -1557,6 +1570,12 @@ export function createHandoffEngine(deps = {}) {
           changed = true;
         }
       }
+    }
+    if (endsHold && queueLen(sid) > 0) {
+      // Given back now, not when the writing returns: the interrupt that follows a stop then catches the turn they start.
+      releasing.add(sid);
+      await persist();
+      await drainHeld(sid);
     }
     if (!changed) return false;
     await persist();

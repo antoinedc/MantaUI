@@ -16,8 +16,9 @@ async function turn(engine) {
 }
 
 /** A world whose automatic handoff is parked inside the model call. */
-async function writingWorld() {
+async function writingWorld(over) {
   const w = standardWorld();
+  if (over) w.engine = w.build(over(w));
   let finish;
   const text = new Promise((r) => (finish = r));
   w.generateText = () => text;
@@ -100,4 +101,59 @@ test("an automatic attempt that finds the conversation busy gives back the finis
   assert.equal(records(w)[0].id, card.id);
   assert.equal(records(w)[0].state, "ready");
   assert.match(records(w)[0].text, /## Goal/);
+});
+
+test("a prompt that ends the hold and is refused by opencode tells its sender", async () => {
+  const { w, finish } = await writingWorld();
+  await w.engine.admitSynthetic("ses_p", result("msg_a"));
+  w.failures.send.push(null, { status: 400 }); // the held result lands, the prompt is refused
+  await assert.rejects(w.engine.admitPrompt({ sessionId: "ses_p", text: "hello", messageID: "msg_u" }));
+  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a"]);
+  await finish();
+});
+
+test("stopping a job during the writing gives the held results back before the stop returns, and nothing wakes it later", async () => {
+  const { w, finish } = await writingWorld();
+  await w.engine.admitSynthetic("ses_p", result("msg_a"));
+  await w.engine.cancelPendingSends("ses_p");
+  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a"]);
+  await finish();
+  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a"]);
+  assert.equal(w.created.length, 0);
+});
+
+test("a slash command is refused once the start has fenced the conversation", async () => {
+  let seen;
+  const { finish } = await writingWorld((w) => ({
+    hooks: {
+      step: async (name) => {
+        if (name !== "fence") return;
+        try {
+          w.engine.guardCommand("ses_p");
+          seen = "allowed";
+        } catch (e) {
+          seen = e.code;
+        }
+      },
+    },
+  }));
+  await finish();
+  assert.equal(seen, "busy");
+});
+
+test("a prompt that lands while the start is being saved, with a result held, makes the start stand back", async () => {
+  let landed = null;
+  const { w, finish } = await writingWorld((x) => ({
+    save: async (state) => {
+      x.disk.json = JSON.stringify(state);
+      if (landed || !Object.values(state.records).some((r) => r.state === "starting")) return;
+      landed = x.engine.admitPrompt({ sessionId: "ses_p", text: "hello", messageID: "msg_u" });
+    },
+  }));
+  await w.engine.admitSynthetic("ses_p", result("msg_a"));
+  await finish();
+  await landed;
+  assert.equal(w.created.length, 0);
+  assert.equal(records(w)[0].reason, "you kept working");
+  assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a", "msg_u"]);
 });
