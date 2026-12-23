@@ -142,10 +142,91 @@ export function buildApnsRequest({ cfg, deviceToken, payload, jwt }) {
   };
 }
 
+// Apple refuses a remote notification payload over this (Live Activity
+// updates have the same 4 KB limit).
+export const APNS_MAX_PAYLOAD_BYTES = 4096;
+
+export const fitsApns = (envelope) =>
+  Buffer.byteLength(JSON.stringify(envelope)) <= APNS_MAX_PAYLOAD_BYTES;
+
+// ---------------------------------------------------------------------------
+// The optional alert fields (iPhone app spec, contract C4). A value of the
+// wrong shape is left out: the new fields never fail an alert.
+// ---------------------------------------------------------------------------
+
+// Both only address something on the box, so anything this long is not one.
+const ANSWER_REF_ID_MAX_CHARS = 256;
+const TARGET_MAX_BYTES = 512;
+
+const isText = (v) => typeof v === "string" && v.length > 0;
+
+export const isCount = (v) => Number.isSafeInteger(v) && v >= 0;
+
+// A payload that only sets the icon number: nothing to show.
+export const isBadgeOnly = (payload) =>
+  payload?.badge !== undefined && !payload.title && !payload.body;
+
+// All or nothing: the app answers by position, so dropping one bad entry
+// would send another one's answer.
+const answersOf = (v) => (Array.isArray(v) && v.length > 0 && v.every(isText) ? v : null);
+
+function answerRefOf(v) {
+  const { type, id, holdSeq } = v ?? {};
+  if (type !== "question" && type !== "wait") return null;
+  if (!isText(id) || id.length > ANSWER_REF_ID_MAX_CHARS) return null;
+  if (holdSeq === undefined) return { type, id };
+  return isCount(holdSeq) ? { type, id, holdSeq } : null;
+}
+
+function targetOf(v) {
+  const usable = isText(v) || (v !== null && typeof v === "object" && !Array.isArray(v));
+  return usable && Buffer.byteLength(JSON.stringify(v)) <= TARGET_MAX_BYTES ? v : null;
+}
+
+function addAlertFields(envelope, payload) {
+  const answers = answersOf(payload?.answers);
+  if (answers) {
+    envelope.answers = answers;
+    // Lets the app's notification extension turn the answers into buttons.
+    envelope.aps["mutable-content"] = 1;
+  }
+  const answerRef = answerRefOf(payload?.answerRef);
+  if (answerRef) envelope.answerRef = answerRef;
+  if (typeof payload?.confirm === "boolean") envelope.confirm = payload.confirm;
+  const target = targetOf(payload?.target);
+  if (target) envelope.target = target;
+  if (isCount(payload?.badge)) envelope.aps.badge = payload.badge;
+  if (payload?.timeSensitive === true) envelope.aps["interruption-level"] = "time-sensitive";
+}
+
+// Bring an alert under Apple's limit: the answers go first, then the end of
+// the body (cut between code points, so no character is broken).
+function fitAlert(envelope) {
+  if (fitsApns(envelope)) return envelope;
+  delete envelope.answers;
+  delete envelope.aps["mutable-content"];
+  if (fitsApns(envelope)) return envelope;
+  const chars = Array.from(envelope.aps.alert.body);
+  const cutTo = (n) => {
+    envelope.aps.alert.body = `${chars.slice(0, n).join("")}…`;
+  };
+  let keep = 0;
+  let tooMany = chars.length;
+  while (tooMany - keep > 1) {
+    const mid = Math.floor((keep + tooMany) / 2);
+    cutTo(mid);
+    if (fitsApns(envelope)) keep = mid;
+    else tooMany = mid;
+  }
+  cutTo(keep);
+  return envelope;
+}
+
 // Map an internal notification payload to the APNs `aps` envelope.
 // Apple requires the title/body under `aps.alert`. `thread-id` groups
 // notifications from the same session into one stack on the lock screen.
 export function buildApnsPayload(payload) {
+  if (isBadgeOnly(payload)) return { aps: { badge: payload.badge } };
   const title = typeof payload?.title === "string" ? payload.title : "";
   const body = typeof payload?.body === "string" ? payload.body : "";
   const sessionId =
@@ -161,13 +242,42 @@ export function buildApnsPayload(payload) {
   if (sessionId) aps["thread-id"] = sessionId;
   // Category names an iOS-side pre-registered UNNotificationCategory. Only
   // permission has one: its three reply actions are static. Question answers
-  // have per-ask titles, which APNs categories cannot express — questions
-  // stay tap-through on iOS.
+  // have per-ask titles, so they travel as `answers` for the app's
+  // notification extension to register.
   if (kind === "permission" && requestId) aps.category = "MANTA_PERMISSION";
   const envelope = { aps, sessionId };
   if (kind) envelope.kind = kind;
   if (requestId) envelope.requestId = requestId;
-  return envelope;
+  addAlertFields(envelope, payload);
+  return fitAlert(envelope);
+}
+
+// ---------------------------------------------------------------------------
+// Lock screen card (Live Activity) updates (iPhone app spec, contract C7)
+// ---------------------------------------------------------------------------
+
+// `state` is the box's card content, passed through as `content-state`. The
+// times are Unix seconds. There is deliberately no way to add an `alert`.
+export function buildActivityPayload(
+  { event, state, staleAt, dismissAt },
+  { now = Math.floor(Date.now() / 1000) } = {},
+) {
+  const aps = { timestamp: now, event, "content-state": state, "stale-date": staleAt };
+  if (dismissAt !== undefined) aps["dismissal-date"] = dismissAt;
+  return { aps };
+}
+
+export function buildActivityRequest({ cfg, deviceToken, payload, priority, jwt }) {
+  const req = buildApnsRequest({ cfg, deviceToken, payload, jwt });
+  return {
+    ...req,
+    headers: {
+      ...req.headers,
+      "apns-topic": `${cfg.bundleId}.push-type.liveactivity`,
+      "apns-push-type": "liveactivity",
+      "apns-priority": String(priority),
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -200,7 +310,6 @@ export async function sendApns({ token, payload }, apnsConfig, fetchImpl) {
   }
   if (!apnsConfig) throw new Error("sendApns: apnsConfig required");
 
-  const useFetch = fetchImpl ?? defaultApnsSender;
   const jwt = await getApnsJwt(apnsConfig);
   const envelope = buildApnsPayload(payload);
   const req = buildApnsRequest({
@@ -209,7 +318,19 @@ export async function sendApns({ token, payload }, apnsConfig, fetchImpl) {
     payload: envelope,
     jwt,
   });
+  return deliver(req, fetchImpl);
+}
 
+// Send ONE card update to ONE activity token; same result shape as sendApns.
+export async function sendActivity({ token, payload, priority }, apnsConfig, fetchImpl) {
+  const jwt = await getApnsJwt(apnsConfig);
+  const req = buildActivityRequest({ cfg: apnsConfig, deviceToken: token, payload, priority, jwt });
+  return deliver(req, fetchImpl);
+}
+
+// Hand a built request to Apple and classify the answer.
+async function deliver(req, fetchImpl) {
+  const useFetch = fetchImpl ?? defaultApnsSender;
   let res;
   try {
     res = await useFetch(req);

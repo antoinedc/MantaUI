@@ -13,6 +13,8 @@
 //   POST /push          — fan out a notification to the box's registered
 //                          APNs device tokens. Returns per-token results
 //                          so the box can prune its own token store.
+//   POST /push-activity — update or end a lock screen card (Live Activity):
+//                          same auth, limits and per-token results as /push.
 //
 // Pure + injected I/O: every dependency (loadStore / saveStore / fetchImpl /
 // createOrUpdate / sendApns / now) is parameterizable for tests; production
@@ -33,7 +35,15 @@ import {
   hostFor,
 } from "./store.mjs";
 import { createOrUpdate, cloudflareCredsFromEnv, ovhSubDomainFor } from "./dns.mjs";
-import { sendApns, loadApnsConfig } from "./apns.mjs";
+import {
+  sendApns,
+  sendActivity,
+  buildActivityPayload,
+  fitsApns,
+  loadApnsConfig,
+  isBadgeOnly,
+  isCount,
+} from "./apns.mjs";
 
 // 10 registrations per source IP per hour. Same shape as the relay's pair
 // rate limiter (src/relay/server.mjs). The window is one hour, the cap is
@@ -231,20 +241,10 @@ export async function handleRegister({
   return { status: 200, json: { host, gateway_token } };
 }
 
-// Handle POST /push. Stateless about device tokens — returns per-token
-// `{token, ok, prune}` so the box can prune its own store.
-export async function handlePush({
-  body,
-  store,
-  apnsConfig,
-  // The APNs sender: takes a built request object → { status, body }. In
-  // production this is UNDEFINED so sendApns falls back to its own HTTP/2
-  // `defaultApnsSender`. Tests inject an APNs-shaped fake here. It is NOT the
-  // DNS/global `fetch` — passing global fetch here breaks with "Failed to
-  // parse URL from [object Object]" because fetch expects a URL, not a req.
-  apnsSender,
-}) {
-  const { box_id, tokens, payload } = body ?? {};
+// What /push and /push-activity check first: the box, its bearer and the
+// device tokens. Returns the refusal, or null to go on.
+function refuseSender(body, store) {
+  const { box_id, tokens } = body ?? {};
   if (!isValidBoxId(box_id)) {
     return { status: 400, json: { error: "invalid_box_id" } };
   }
@@ -267,18 +267,16 @@ export async function handlePush({
       return { status: 400, json: { error: "invalid_token" } };
     }
   }
-  if (!payload || typeof payload !== "object") {
-    return { status: 400, json: { error: "payload_required" } };
-  }
-  if (!apnsConfig) {
-    return { status: 503, json: { error: "apns_disabled" } };
-  }
-  // Fan out — best-effort, every token gets its own result. Order
-  // preserved so the box can correlate results[tokens[i]] by index.
+  return null;
+}
+
+// Fan out — best-effort, every token gets its own result. Order preserved so
+// the box can correlate results[tokens[i]] by index.
+async function fanOut(tokens, send) {
   const results = [];
   for (const token of tokens) {
     try {
-      const r = await sendApns({ token, payload }, apnsConfig, apnsSender);
+      const r = await send(token);
       results.push({ token, ok: r.ok, prune: r.prune });
     } catch (e) {
       results.push({ token, ok: false, prune: false });
@@ -286,6 +284,60 @@ export async function handlePush({
     }
   }
   return { status: 200, json: { results } };
+}
+
+// Handle POST /push. Stateless about device tokens — returns per-token
+// `{token, ok, prune}` so the box can prune its own store.
+export async function handlePush({
+  body,
+  store,
+  apnsConfig,
+  // The APNs sender: takes a built request object → { status, body }. In
+  // production this is UNDEFINED so sendApns falls back to its own HTTP/2
+  // `defaultApnsSender`. Tests inject an APNs-shaped fake here. It is NOT the
+  // DNS/global `fetch` — passing global fetch here breaks with "Failed to
+  // parse URL from [object Object]" because fetch expects a URL, not a req.
+  apnsSender,
+}) {
+  const refusal = refuseSender(body, store);
+  if (refusal) return refusal;
+  const { tokens, payload } = body;
+  if (!payload || typeof payload !== "object") {
+    return { status: 400, json: { error: "payload_required" } };
+  }
+  // A badge-only push with no usable badge would go out as an empty alert.
+  if (isBadgeOnly(payload) && !isCount(payload.badge)) {
+    return { status: 400, json: { error: "invalid_badge" } };
+  }
+  if (!apnsConfig) {
+    return { status: 503, json: { error: "apns_disabled" } };
+  }
+  return fanOut(tokens, (token) => sendApns({ token, payload }, apnsConfig, apnsSender));
+}
+
+// Unix seconds. The upper bound catches a time sent in milliseconds, which
+// Apple would read as a date thousands of years away.
+const isUnixSeconds = (v) => isCount(v) && v < 1e11;
+
+// Handle POST /push-activity: one card state to each activity token.
+export async function handlePushActivity({ body, store, apnsConfig, apnsSender }) {
+  const refusal = refuseSender(body, store);
+  if (refusal) return refusal;
+  const { tokens, event, state, priority, staleAt, dismissAt } = body;
+  const invalid = (error) => ({ status: 400, json: { error } });
+  if (event !== "update" && event !== "end") return invalid("invalid_event");
+  if (!state || typeof state !== "object" || Array.isArray(state)) return invalid("invalid_state");
+  if (priority !== 5 && priority !== 10) return invalid("invalid_priority");
+  if (!isUnixSeconds(staleAt)) return invalid("invalid_stale_at");
+  if (dismissAt !== undefined && !isUnixSeconds(dismissAt)) return invalid("invalid_dismiss_at");
+  if (!apnsConfig) {
+    return { status: 503, json: { error: "apns_disabled" } };
+  }
+  const payload = buildActivityPayload({ event, state, staleAt, dismissAt });
+  if (!fitsApns(payload)) {
+    return { status: 413, json: { error: "payload_too_large" } };
+  }
+  return fanOut(tokens, (token) => sendActivity({ token, payload, priority }, apnsConfig, apnsSender));
 }
 
 // ---------------------------------------------------------------------------
@@ -362,7 +414,7 @@ export function createGatewayServer({
       return sendJson(res, 404, { error: "not_found" });
     }
 
-    if (url !== "/register" && url !== "/push") {
+    if (url !== "/register" && url !== "/push" && url !== "/push-activity") {
       return sendJson(res, 404, { error: "not_found" });
     }
 
@@ -397,8 +449,8 @@ export function createGatewayServer({
           });
           return sendJson(res, r.status, r.json);
         }
-        // /push
-        const r = await handlePush({
+        const send = url === "/push" ? handlePush : handlePushActivity;
+        const r = await send({
           body,
           store,
           apnsConfig,
