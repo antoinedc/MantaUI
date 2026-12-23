@@ -2736,6 +2736,13 @@ async function chaserAsks(w, id, text) {
   assert.ok(w.asks.some((p) => /made no progress/.test(p)), "the chaser ran");
 }
 
+// the sort that is due runs, and the sorter answers with L2 as the next step
+const sorterPicksL2 = async (w) => {
+  w.now += SORT_DEBOUNCE_MS + 1;
+  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "normal", labels: ["L2"] }]) });
+  await w.engine.tick();
+};
+
 test("a handler's round that ends with no label added makes the item due for the sorter, which then picks a next step", async (t) => {
   const w = world(t);
   const id = await idOf(w, "Needs a next step");
@@ -2746,9 +2753,7 @@ test("a handler's round that ends with no label added makes the item due for the
   assert.equal(dueAt(w, id), null, "not yet: the task is still ending, and a code version may still add the next step");
   await w.engine.jobEnded(endJob(w, w.launches[0]));
   assert.equal(dueAt(w, id), T0, "due as a new item is");
-  w.now += SORT_DEBOUNCE_MS + 1;
-  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "normal", labels: ["L2"] }]) });
-  await w.engine.tick();
+  await sorterPicksL2(w);
   assert.equal(w.asks.length, 1);
   assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L2"], "the sorter picked a next step");
   assert.equal(dueAt(w, id), null);
@@ -2811,9 +2816,7 @@ test("a terminal round that settles late doesn't clear a sort requested by a new
   w.now += 60_000;
   await w.engine.jobEnded(endJob(w, terminal)); // the older, terminal job settles last
   assert.equal(dueAt(w, id), requested, "the newer sort request is kept");
-  w.now += SORT_DEBOUNCE_MS + 1;
-  w.askResult = () => ({ ok: true, text: JSON.stringify([{ item: 1, priority: "normal", labels: ["L2"] }]) });
-  await w.engine.tick();
+  await sorterPicksL2(w);
   assert.equal(w.asks.length, 1, "the sorter is asked");
   assert.deepEqual(w.engine.item(id).labels.map((l) => l.name), ["L2"], "and the item has a next step");
 });
