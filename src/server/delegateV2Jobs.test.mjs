@@ -7309,3 +7309,58 @@ test("index.mjs gives the permission pump and the status reconciler the parent-r
   assert.match(src, /const claimUnattendedSession = async \(sid\) => agentTrials\.ownsSession\(sid\) \|\| \(await delegateEngine\.claimSession\(sid\)\);/);
   assert.equal(src.match(/ownsSession: claimUnattendedSession,/g)?.length, 2);
 });
+
+// ---------------------------------------------------------------------------
+// a chat whose folder was deleted (parentFolder.mjs): moved before a child is created under it
+// ---------------------------------------------------------------------------
+
+const GONE = "/gone-worktree";
+
+/** The parent chat sits in a deleted folder, and OpenCode refuses a child under it, as it does. `main`: the project's folder is there. */
+function goneFolderWorld({ main = true } = {}) {
+  const w = world();
+  w.sessions.set(PARENT, { ...w.sessions.get(PARENT), directory: GONE });
+  const there = (p) => p === "/" || (main && (p === REPO || p.startsWith("/wt")));
+  const missing = () => Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  w.deps.parentFolders = {
+    chatProjectOf: async () => "app",
+    projectOf: async () => "app",
+    projectFolders: async () => [REPO],
+    lstat: async (p) => { if (!there(p)) throw missing(); },
+    stat: async (p) => { if (!there(p)) throw missing(); return { isDirectory: () => true }; },
+    unmountedDisks: async () => [],
+    env: {},
+  };
+  const { createChildSession } = w.deps;
+  w.deps.createChildSession = async (input) => {
+    if (w.sessions.get(input.parentID)?.directory === GONE) throw httpErr(400, `Session folder ${GONE} no longer exists.`);
+    return createChildSession(input);
+  };
+  return w;
+}
+
+const parentMoves = (w) => w.calls.move.filter((m) => m.sid === PARENT);
+
+test("a handed-off task under a chat whose folder was deleted: the chat is moved, then the child is created and runs", async () => {
+  const w = goneFolderWorld();
+  const id = await start(w);
+  assert.deepEqual(parentMoves(w), [{ sid: PARENT, directory: REPO }]);
+  assert.equal(w.job(id).status, "running");
+  assert.equal(w.calls.send.length, 1);
+});
+
+test("two tasks started at once under such a chat: one move, both start", async () => {
+  const w = goneFolderWorld();
+  await Promise.all([start(w), start(w, { prompt: "Write the release notes", name: "release notes" })]);
+  assert.equal(parentMoves(w).length, 1);
+  assert.equal(w.calls.send.length, 2);
+});
+
+test("a task under such a chat with no main folder left is refused with the reason, and nothing is created", async () => {
+  const w = goneFolderWorld({ main: false });
+  const res = await startJob(input(), w.deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error, /\/gone-worktree no longer exists, and there is no main folder/);
+  assert.equal(w.calls.create.length, 0);
+  assert.equal(parentMoves(w).length, 0);
+});

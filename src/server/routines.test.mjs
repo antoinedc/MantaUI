@@ -119,6 +119,7 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
     chatId: "ses_chat1",
     tails: new Map(),
     posted: [],
+    moves: [], // the chats the engine moved out of a deleted folder
     // the folders that belong to a project with a folder on this box (only in a world made with `projectFolders`); the rest belong to none
     projectFolders,
     folderLookups: [],
@@ -147,6 +148,11 @@ function makeWorld({ concurrency = 2, shared = true, backupStore = null, jobMode
       w.prompts.push(a);
     },
     readSession: async (id) => (w.sessions.has(id) ? { state: "found", session: w.sessions.get(id) } : { state: "missing" }),
+    moveSession: async (id, to) => {
+      if (w.moveFail) throw new Error(w.moveFail);
+      w.moves.push({ id, to, startedBefore: w.startedJobs.length });
+      w.sessions.get(id).directory = to;
+    },
     listActiveSessionIds: async () => [...w.active],
     abortSession: async (id) => void w.aborted.push(id),
     deleteSessionRaw: async (id) => {
@@ -3072,6 +3078,36 @@ async function jobRun(extra = {}, opts = {}) {
   await w.tickAt(at(9, 0, 10));
   return { w, r, run: w.runs(r.id)[0] };
 }
+/** A routine whose project chat sits in a folder that was deleted; `folder` is the routine's own, which is also the project's main folder. */
+async function deletedChatFolder(t, { moveFail = null } = {}) {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "manta-routine-chat-")));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const w = makeWorld({ jobMode: true, projectFolders: {} });
+  w.dirs.add(folder);
+  w.projectOf[folder] = { slug: "app", name: "App" };
+  w.projectFolders[folder] = folder;
+  w.chatId = "ses_chat";
+  w.sessions.set(w.chatId, { id: w.chatId, directory: join(folder, "deleted") });
+  w.moveFail = moveFail;
+  const r = await w.make({ directory: folder });
+  await w.tickAt(at(9, 0, 10));
+  return { w, folder, run: w.runs(r.id)[0] };
+}
+
+test("a run whose project chat's folder was deleted: the chat moves to the routine's folder before the task starts", async (t) => {
+  const { w, folder, run } = await deletedChatFolder(t);
+  assert.deepEqual(w.moves, [{ id: "ses_chat", to: folder, startedBefore: 0 }]);
+  assert.equal(w.startedJobs.length, 1);
+  assert.equal(run.status, "running");
+});
+
+test("a run whose chat can't be moved starts no task and fails with the reason", async (t) => {
+  const { w, run } = await deletedChatFolder(t, { moveFail: "the move was refused" });
+  assert.equal(w.startedJobs.length, 0);
+  assert.equal(run.status, "failed");
+  assert.match(JSON.stringify(run), /the move was refused/);
+});
+
 /** Another run of the routine, started now. */
 async function nextJobRun(w, r) {
   const run = await w.engine.runNow(r.id).then((x) => x.run);

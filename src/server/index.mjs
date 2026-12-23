@@ -1704,6 +1704,8 @@ const delegateEngine = createDelegateEngine({
   listRawTimeline: (sid, opts) => oc.listRawTimeline(sid, opts),
   listInbox: (sid, opts) => oc.listInbox(sid, opts),
   createChildSession: (input) => oc.createSession(input),
+  // a chat whose folder was deleted is moved before a child is created under it (parentFolder.mjs): the project it started in and its main folders
+  parentFolders: { chatProjectOf: async (sid, dir) => { const at = await knowledgeEngine.chatOrigin(sid, dir); return at?.slug && at.canonicalId !== "box" ? at.slug : null; }, projectOf: async (dir) => (await knowledgeEngine.registry?.lookup?.(dir))?.slug ?? null, projectFolders: (slug) => agentsEngine.registeredFoldersOf(slug) },
   // C1: a delegate job's child is moved into its worktree, then gets its opening
   // prompt DIRECTLY (not through promptDelivery, which swallows the failure the
   // launch has to classify as refused-vs-unknown).
