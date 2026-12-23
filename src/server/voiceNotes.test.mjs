@@ -274,30 +274,22 @@ test("retryTranscript 404s on unknown id and on expired record", async () => {
       [{ id: ID, sessionId: "s", transcript: "", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt: 10, audioAvailable: true }],
       store,
     );
-    // Unknown id.
-    const unknown = await retryTranscript("c".repeat(32), {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async () => Buffer.from("x"),
-      transcribe: async () => ({ text: "t" }),
-      apiKey: "k",
-      model: "m",
-      now: () => 5000,
-    });
-    assert.equal(unknown.ok, false);
-    assert.equal(unknown.status, 404);
-    // Expired id (expiresAt 10 < now 5000).
-    const expired = await retryTranscript(ID, {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async () => Buffer.from("x"),
-      transcribe: async () => ({ text: "t" }),
-      apiKey: "k",
-      model: "m",
-      now: () => 5000,
-    });
-    assert.equal(expired.ok, false);
-    assert.equal(expired.status, 404);
+    const retry = (id) =>
+      retryTranscript(id, {
+        load: () => loadNotes(store),
+        save: (n) => saveNotes(n, store),
+        readAudio: async () => Buffer.from("x"),
+        transcribe: async () => ({ text: "t" }),
+        apiKey: "k",
+        model: "m",
+        now: () => 5000,
+      });
+    // An unknown id, then an expired one (expiresAt 10 < now 5000).
+    for (const id of ["c".repeat(32), ID]) {
+      const r = await retry(id);
+      assert.equal(r.ok, false);
+      assert.equal(r.status, 404);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
