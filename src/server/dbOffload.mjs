@@ -170,8 +170,11 @@ function pump(lane) {
  * `timeoutMs` counted from this call), else "background".
  * `replaceKey`: this job makes any job with the same key that is still QUEUED
  * pointless; those are rejected "superseded" (a running one can't be stopped).
+ * `replaceOrder`: the caller's own counter for that key. Only a job with a
+ * LOWER number is pointless (a late older one must not drop a newer one); with
+ * no number on either side nothing is dropped.
  */
-export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "background", replaceKey } = {}) {
+export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "background", replaceKey, replaceOrder } = {}) {
   const askedAt = Date.now();
   if (typeof TASKS[task] !== "function") throw new DbOffloadError("task_failed", `unknown db task: ${task}`);
   const lane = Object.hasOwn(lanes, laneName) ? lanes[laneName] : null;
@@ -186,9 +189,9 @@ export async function runDbTask(task, args = {}, { timeoutMs, lane: laneName = "
   if (lane.abandoned >= MAX_ABANDONED) throw new DbOffloadError("busy", "too many abandoned db workers; refusing new jobs");
   const budget = Number.isFinite(args.budgetMs) ? args.budgetMs : 15_000;
   return new Promise((resolve, reject) => {
-    const job = { id: nextId++, task, path, args, resolve, reject, replaceKey, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
+    const job = { id: nextId++, task, path, args, resolve, reject, replaceKey, replaceOrder, timeoutMs: timeoutMs ?? budget + GRACE_MS, deadlineAt: Infinity, timer: null };
     if (replaceKey) {
-      for (const old of lane.queue.filter((j) => j.replaceKey === replaceKey)) {
+      for (const old of lane.queue.filter((j) => j.replaceKey === replaceKey && replaceOrder > j.replaceOrder)) {
         lane.queue.splice(lane.queue.indexOf(old), 1);
         clearTimeout(old.timer);
         old.reject(new DbOffloadError("superseded", `db task ${old.task} replaced by a newer one`));

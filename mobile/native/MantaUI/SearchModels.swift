@@ -24,6 +24,9 @@ struct SearchRequest: Encodable, Equatable, Sendable {
     /// The search screen asking: the box drops its still-queued searches when a
     /// newer one arrives.
     let screenId: String
+    /// The ticket's `seq`: tells the box which of this screen's searches is
+    /// newer, whatever order they arrive in.
+    let screenSeq: Int
 }
 
 struct TranscriptHit: Decodable, Equatable, Hashable, Sendable {
@@ -252,7 +255,7 @@ struct SearchQueryState: Equatable, Sendable {
     }
 
     func request(for ticket: SearchTicket) -> SearchRequest {
-        SearchRequest(query: ticket.query, scope: "all", primarySessionId: primarySessionId, screenId: screenId)
+        SearchRequest(query: ticket.query, scope: "all", primarySessionId: primarySessionId, screenId: screenId, screenSeq: ticket.seq)
     }
 
     private mutating func settle(_ phase: Phase, _ groups: [TranscriptHitGroup], _ truncated: Bool) {

@@ -84,7 +84,7 @@ export function SearchPalette({
   const [reply, setReply] = useState<SearchReplyView | null>(null);
   const [loading, setLoading] = useState(false);
   const seqRef = useRef(0);
-  // Lets the box drop this palette's queued searches when a newer one arrives.
+  // With seqRef, lets the box drop this palette's queued searches for a newer one.
   const [screenId] = useState(() => crypto.randomUUID());
 
   useEffect(() => {
@@ -102,6 +102,7 @@ export function SearchPalette({
           scope: "all",
           primarySessionId: sessionId,
           screenId,
+          screenSeq: seq,
         });
         if (seqRef.current !== seq) return; // stale — a newer query superseded us
         setReply(classifySearchReply(res));

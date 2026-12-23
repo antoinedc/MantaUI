@@ -201,14 +201,19 @@ test("an unknown lane is refused", async () =>
     await assert.rejects(runDbTask("sessionsById", { ids: [] }, { lane: "usr" }), (e) => e.code === "task_failed");
   }));
 
+// The app's conversation search over one window, on fake workers.
+function appSearch() {
+  const made = fakeWorkers();
+  const syncState = { everSucceeded: () => true, snapshot: () => ({ projects: [{ tmuxSession: "p", windows: [{ index: 0, name: "w", opencodeSessionId: "ses_0" }] }] }) };
+  const search = buildHandlers({ syncState })["opencode:search-messages"];
+  return { made, search, jobs: () => made.flatMap((w) => w.jobs) };
+}
+
 test("a person's read answers while several app searches are still running and queued", async () =>
   withDb(async () => {
-    const made = fakeWorkers();
-    const syncState = { everSucceeded: () => true, snapshot: () => ({ projects: [{ tmuxSession: "p", windows: [{ index: 0, name: "w", opencodeSessionId: "ses_0" }] }] }) };
-    const search = buildHandlers({ syncState })["opencode:search-messages"];
+    const { made, search, jobs } = appSearch();
     let ended = 0;
     const searches = Array.from({ length: 5 }, () => search({ query: "needle", scope: "all" }).finally(() => ended++));
-    const jobs = () => made.flatMap((w) => w.jobs);
     for (let i = 0; i < 400 && jobs().length + _stats().queued < searches.length; i++) await new Promise((r) => setTimeout(r, 5)); // every search asked
     assert.equal(jobs().length, 2, "two searches running");
     assert.equal(_stats().queued, 3, "three queued");
@@ -226,21 +231,18 @@ test("a person's read answers while several app searches are still running and q
 
 test("a newer search from a screen drops that screen's queued searches, and no one else's", async () =>
   withDb(async () => {
-    const made = fakeWorkers();
-    const syncState = { everSucceeded: () => true, snapshot: () => ({ projects: [{ tmuxSession: "p", windows: [{ index: 0, name: "w", opencodeSessionId: "ses_0" }] }] }) };
-    const search = buildHandlers({ syncState })["opencode:search-messages"];
-    const jobs = () => made.flatMap((w) => w.jobs);
+    const { made, search, jobs } = appSearch();
     const answers = new Map();
-    const ask = async (query, screenId) => {
+    const ask = async (query, screenId, screenSeq) => {
       const before = jobs().length + _stats().queued;
-      const done = search({ query, scope: "all", screenId }).then((r) => answers.set(query, r));
+      const done = search({ query, scope: "all", screenId, screenSeq }).then((r) => answers.set(query, r));
       // wait until it is running, queued, or has replaced a queued one
       for (let i = 0; i < 40 && jobs().length + _stats().queued === before; i++) await new Promise((r) => setTimeout(r, 5));
       return done;
     };
     const all = [];
-    for (const [query, screen] of [["a1", "A"], ["a2", "A"], ["a3", "A"], ["b1", "B"], ["old1", undefined], ["old2", undefined], ["a4", "A"]]) {
-      all.push(ask(query, screen));
+    for (const [query, screen, seq] of [["a1", "A", 1], ["a2", "A", 2], ["a3", "A", 3], ["b1", "B", 1], ["old1"], ["old2"], ["a4", "A", 4]]) {
+      all.push(ask(query, screen, seq));
       await new Promise((r) => setTimeout(r, 40));
     }
     // a1, a2 are running; a3 was still queued when a4 arrived.
@@ -255,6 +257,33 @@ test("a newer search from a screen drops that screen's queued searches, and no o
     }
     await Promise.all(all);
     assert.deepEqual(jobs().map((j) => j.args.pattern).sort(), ["%a1%", "%a2%", "%a4%", "%b1%", "%old1%", "%old2%"], "a3 never reached a worker");
+  }));
+
+test("an older search that arrives after a newer one does not drop it", async () =>
+  withDb(async () => {
+    const { made, search, jobs } = appSearch();
+    const ask = (query, screenSeq) => search({ query, scope: "all", screenId: "A", screenSeq });
+    const asked = async (n) => {
+      for (let i = 0; i < 400 && jobs().length + _stats().queued < n; i++) await new Promise((r) => setTimeout(r, 5));
+    };
+    const busy = [search({ query: "x1", scope: "all" }), search({ query: "x2", scope: "all" })];
+    await asked(2); // both search workers are taken
+    let newestAnswer;
+    const newest = ask("newest", 2).then((r) => (newestAnswer = r));
+    await asked(3);
+    const older = ask("older", 1); // typed before "newest", delayed on the way
+    await asked(4);
+    assert.equal(newestAnswer, undefined, "the newest search was not dropped");
+
+    let ended = false;
+    const all = Promise.all([...busy, newest, older]).then(() => (ended = true));
+    for (let i = 0; i < 400 && !ended; i++) {
+      for (const w of made) if (w.jobs.length) w.emit("message", { id: w.jobs.at(-1).id, ok: true, result: { rows: [], complete: true } });
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await all;
+    assert.ok(jobs().some((j) => j.args.pattern === "%newest%"), "the newest search reached a worker");
+    assert.equal(newestAnswer.degraded, undefined);
   }));
 
 // The wiring lives in index.mjs and rpc.mjs, which can't be imported without booting the server.

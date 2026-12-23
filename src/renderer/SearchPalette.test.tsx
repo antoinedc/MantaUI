@@ -87,7 +87,7 @@ describe("SearchPalette", () => {
     render();
     await type("  needle ");
     expect(search).toHaveBeenCalledTimes(1);
-    expect(search).toHaveBeenCalledWith({ query: "needle", scope: "all", primarySessionId: "cur", screenId: expect.any(String) });
+    expect(search).toHaveBeenCalledWith({ query: "needle", scope: "all", primarySessionId: "cur", screenId: expect.any(String), screenSeq: expect.any(Number) });
     expect(Object.keys(search.mock.calls[0][0] as object)).not.toContain("sessionIds");
   });
 

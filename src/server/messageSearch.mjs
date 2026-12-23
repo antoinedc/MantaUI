@@ -132,10 +132,11 @@ const DEGRADED = () => ({ supported: true, hits: [], groups: [], degraded: true 
 // The only exported entry point used by rpc.mjs and box_read.
 //
 // Two input forms:
-//   • { query, scope:"all", primarySessionId?, screenId? } — the box enumerates
+//   • { query, scope:"all", primarySessionId?, screenId?, screenSeq? } — the box enumerates
 //     the windows itself (deps.listProjects) and labels/groups the answer.
-//     `screenId` names the search screen asking: its newer search drops its
-//     still-queued older ones (answered `degraded`; that screen has moved on).
+//     `screenId` names the search screen asking and `screenSeq` counts its
+//     searches: a newer one drops its still-queued older ones (answered
+//     `degraded`; that screen has moved on). Without `screenSeq` nothing drops.
 //   • legacy { query, sessionIds, … } — sessionIds[0] is the primary; the
 //     scope and caps come only from these arguments. deps.listProjects is used
 //     solely to label the groups and a failure there never changes the hits.
@@ -152,6 +153,7 @@ export async function searchMessages(input = {}, deps = {}) {
     maxTotal = 200,
     budgetMs = SEARCH_BUDGET_MS,
     screenId,
+    screenSeq,
   } = input ?? {};
   const run = deps?.runDbTask ?? runDbTask;
   const listProjects = typeof deps?.listProjects === "function" ? deps.listProjects : null;
@@ -203,7 +205,10 @@ export async function searchMessages(input = {}, deps = {}) {
       limit,
       perSessionLimit: Math.min(limit, Math.max(maxPrimary, maxPerSession) * 4),
       budgetMs: Math.min(Number.isFinite(budgetMs) ? budgetMs : SEARCH_BUDGET_MS, SEARCH_BUDGET_MS),
-    }, { replaceKey: typeof screenId === "string" && screenId !== "" ? `search:${screenId}` : undefined });
+    }, {
+      replaceKey: typeof screenId === "string" && screenId !== "" ? `search:${screenId}` : undefined,
+      replaceOrder: Number.isFinite(screenSeq) ? screenSeq : undefined,
+    });
     const hits = buildHits(rows, q, {
       sessionIds: scope,
       primarySessionId: scope[0],
