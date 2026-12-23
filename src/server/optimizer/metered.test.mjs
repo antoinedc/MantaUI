@@ -58,3 +58,22 @@ test("a credit account with credits bought is listed, marked, beside pay-per-tok
     ["mistral · m", "pay-per-token endpoint"],
   ]);
 });
+
+test("an account with a balance but no window, not declared credit, is listed unmarked", () => {
+  const snapshots = [snap("codex", ["openai"], { windows: [], balance: 5 })];
+  const rows = meteredRows({ models: [model("openai", "b")], snapshots });
+  assert.deepEqual(rows.map((r) => [r.name, r.role]), [["openai · b", "pay-per-token endpoint"]]);
+});
+
+test("only the eight most expensive are listed, most expensive first", () => {
+  // Each model's price grows with its number; given out of order.
+  const models = [3, 9, 1, 7, 5, 2, 8, 4, 6].map((n) => ({
+    providerID: "mistral",
+    id: `m${n}`,
+    cost: { input: n, output: n },
+  }));
+  assert.deepEqual(
+    names(meteredRows({ models })),
+    [9, 8, 7, 6, 5, 4, 3, 2].map((n) => `mistral · m${n}`),
+  );
+});
