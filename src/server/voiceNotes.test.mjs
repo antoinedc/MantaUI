@@ -274,30 +274,22 @@ test("retryTranscript 404s on unknown id and on expired record", async () => {
       [{ id: ID, sessionId: "s", transcript: "", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt: 10, audioAvailable: true }],
       store,
     );
-    // Unknown id.
-    const unknown = await retryTranscript("c".repeat(32), {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async () => Buffer.from("x"),
-      transcribe: async () => ({ text: "t" }),
-      apiKey: "k",
-      model: "m",
-      now: () => 5000,
-    });
-    assert.equal(unknown.ok, false);
-    assert.equal(unknown.status, 404);
-    // Expired id (expiresAt 10 < now 5000).
-    const expired = await retryTranscript(ID, {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async () => Buffer.from("x"),
-      transcribe: async () => ({ text: "t" }),
-      apiKey: "k",
-      model: "m",
-      now: () => 5000,
-    });
-    assert.equal(expired.ok, false);
-    assert.equal(expired.status, 404);
+    const retry = (id) =>
+      retryTranscript(id, {
+        load: () => loadNotes(store),
+        save: (n) => saveNotes(n, store),
+        readAudio: async () => Buffer.from("x"),
+        transcribe: async () => ({ text: "t" }),
+        apiKey: "k",
+        model: "m",
+        now: () => 5000,
+      });
+    // An unknown id, then an expired one (expiresAt 10 < now 5000).
+    for (const id of ["c".repeat(32), ID]) {
+      const r = await retry(id);
+      assert.equal(r.ok, false);
+      assert.equal(r.status, 404);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -335,77 +327,48 @@ test("retryTranscript 409s when transcription fails again", async () => {
 // playback + prune-on-missing-file
 // ---------------------------------------------------------------------------
 
-test("resolvePlayback returns bytes for a valid unexpired note", async () => {
+/** `resolvePlayback` over a store holding one note, with that audio on disk. */
+async function playStored({ expiresAt = null, readAudio }, check) {
   const dir = await mkdtemp(join(tmpdir(), "voicenotes-"));
   try {
     const store = join(dir, "voice-notes.json");
     await saveNotes(
-      [{ id: ID, sessionId: "s", transcript: "t", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt: null, audioAvailable: true }],
+      [{ id: ID, sessionId: "s", transcript: "t", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt, audioAvailable: true }],
       store,
     );
-    const r = await resolvePlayback(ID, {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async (fp) => Buffer.from("BYTES"),
-      now: () => 5000,
-    });
+    assert.equal(loadNotes(store).length, 1);
+    const r = await resolvePlayback(ID, { load: () => loadNotes(store), save: (n) => saveNotes(n, store), readAudio, now: () => 5000 });
+    check(r, loadNotes(store));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("resolvePlayback returns bytes for a valid unexpired note", () =>
+  playStored({ readAudio: async () => Buffer.from("BYTES") }, (r) => {
     assert.equal(r.ok, true);
     assert.equal(r.note.id, ID);
     assert.equal(String(r.bytes), "BYTES");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+  }));
 
-test("resolvePlayback prunes a record whose file vanished externally", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "voicenotes-"));
-  try {
-    const store = join(dir, "voice-notes.json");
-    await saveNotes(
-      [{ id: ID, sessionId: "s", transcript: "t", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt: null, audioAvailable: true }],
-      store,
-    );
-    const before = loadNotes(store);
-    assert.equal(before.length, 1);
-    const r = await resolvePlayback(ID, {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async () => {
-        throw new Error("ENOENT");
-      },
-      now: () => 5000,
-    });
+test("resolvePlayback prunes a record whose file vanished externally", () => {
+  const readAudio = async () => {
+    throw new Error("ENOENT");
+  };
+  return playStored({ readAudio }, (r, left) => {
     assert.equal(r.ok, false);
     assert.equal(r.status, 404);
-    // The missing-file record is pruned.
-    assert.equal(loadNotes(store).length, 0);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+    assert.equal(left.length, 0);
+  });
 });
 
-test("resolvePlayback 404s on an expired record (file may still exist)", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "voicenotes-"));
-  try {
-    const store = join(dir, "voice-notes.json");
-    await saveNotes(
-      [{ id: ID, sessionId: "s", transcript: "t", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt: 10, audioAvailable: true }],
-      store,
-    );
-    const r = await resolvePlayback(ID, {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async () => Buffer.from("x"),
-      now: () => 5000, // > expiresAt 10
-    });
+test("resolvePlayback 404s on an expired record (file may still exist)", () =>
+  playStored({ expiresAt: 10, readAudio: async () => Buffer.from("x") }, (r, left) => {
     assert.equal(r.ok, false);
     assert.equal(r.status, 404);
     // Record kept (sweep handles audio separately).
-    assert.equal(loadNotes(store).length, 1);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+    assert.equal(left.length, 1);
+  }));
 
 // ---------------------------------------------------------------------------
 // sweep — delete audio, keep records, flip audioAvailable
@@ -464,4 +427,151 @@ test("sweep is a no-op (no save) when nothing is expired", async () => {
   });
   await sweep();
   assert.equal(saveCalled, false);
+});
+
+// ---------------------------------------------------------------------------
+// a client-chosen note id: sending the same recording again stores one note
+// ---------------------------------------------------------------------------
+
+function memoryStore() {
+  let notes = [];
+  const written = new Map();
+  return {
+    notes: () => notes,
+    written,
+    deps: {
+      load: () => structuredClone(notes),
+      save: async (n) => {
+        notes = n;
+      },
+      writeAudio: async (fp, b) => written.set(fp, b),
+      now: () => 1000,
+    },
+  };
+}
+
+const CLIENT_UPLOAD = {
+  sessionId: "ses_x",
+  mime: "audio/mp4",
+  bytes: Buffer.from("ABC"),
+  apiKey: "k",
+  noteId: "c".repeat(32),
+};
+
+test("sending the same recording again returns the stored note, not a second one", async () => {
+  const store = memoryStore();
+  let calls = 0;
+  const deps = { ...store.deps, transcribe: async () => ({ text: `take ${++calls}` }) };
+  const first = await uploadVoiceNote(CLIENT_UPLOAD, deps);
+  const second = await uploadVoiceNote(CLIENT_UPLOAD, deps);
+  assert.equal(first.record.id, "c".repeat(32));
+  assert.equal(second.status, 200);
+  assert.equal(second.record.transcript, "take 1");
+  assert.equal(store.notes().length, 1);
+});
+
+test("a resend while the first upload is still transcribing stores one note", async () => {
+  const store = memoryStore();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const deps = { ...store.deps, transcribe: () => gate };
+  const first = uploadVoiceNote(CLIENT_UPLOAD, deps);
+  const second = uploadVoiceNote(CLIENT_UPLOAD, deps);
+  release({ text: "hello" });
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map((r) => r.record.transcript), ["hello", "hello"]);
+  assert.equal(store.notes().length, 1);
+});
+
+test("resending a note whose transcription failed transcribes it again in place", async () => {
+  const store = memoryStore();
+  let fail = true;
+  const deps = {
+    ...store.deps,
+    transcribe: async () => {
+      if (fail) throw new Error("groq down");
+      return { text: "now it works" };
+    },
+  };
+  assert.equal((await uploadVoiceNote(CLIENT_UPLOAD, deps)).status, 409);
+  fail = false;
+  const again = await uploadVoiceNote(CLIENT_UPLOAD, deps);
+  assert.equal(again.record.transcript, "now it works");
+  assert.equal(store.notes().length, 1);
+});
+
+test("a malformed client note id is refused before anything is written", async () => {
+  const store = memoryStore();
+  const res = await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: "../../x" }, store.deps);
+  assert.equal(res.status, 400);
+  assert.equal(store.written.size, 0);
+});
+
+// REVIEW REPRO (PR #2200): the phone deletes its audio on a 409 because the box
+// "has" the recording; the box must then still have the record.
+async function fileStoreDeps() {
+  const store = join(await mkdtemp(join(tmpdir(), "voicenotes-")), "voice-notes.json");
+  return { load: () => loadNotes(store), save: (n) => saveNotes(n, store), writeAudio: async () => {} };
+}
+const groqDown = async () => {
+  throw new Error("groq down");
+};
+/** `id` is stored without a transcript, and its Retry is transcribing until `release`. */
+async function retryInFlight(id, deps) {
+  await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: id }, { ...deps, transcribe: groqDown });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const retry = retryTranscript(id, { ...deps, readAudio: async () => Buffer.from("x"), transcribe: () => gate, apiKey: "k", model: "m" });
+  await new Promise((r) => setTimeout(r, 5));
+  return { retry, release };
+}
+
+test("two different recordings whose transcriptions fail together are both kept", async () => {
+  const deps = { ...(await fileStoreDeps()), transcribe: groqDown };
+  const ids = ["a".repeat(32), "b".repeat(32)];
+  const results = await Promise.all(ids.map((noteId) => uploadVoiceNote({ ...CLIENT_UPLOAD, noteId }, deps)));
+  assert.deepEqual(results.map((r) => r.status), [409, 409]);
+  assert.deepEqual(deps.load().map((n) => n.id).sort(), ids);
+});
+
+test("a recording stored while another one's Retry is transcribing is kept", async () => {
+  const deps = await fileStoreDeps();
+  const [a, c] = ["a".repeat(32), "c".repeat(32)];
+  const { retry, release } = await retryInFlight(a, deps);
+  await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: c }, { ...deps, transcribe: groqDown });
+  release({ text: "hello" });
+  await retry;
+  assert.deepEqual(deps.load().map((n) => n.id).sort(), [a, c]);
+});
+
+test("a record deleted while its retry was transcribing is not brought back", async () => {
+  const deps = await fileStoreDeps();
+  const a = "a".repeat(32);
+  const { retry, release } = await retryInFlight(a, deps);
+  await deps.save([]);
+  release({ text: "hello" });
+  assert.equal((await retry).status, 404);
+  assert.deepEqual(deps.load(), []);
+});
+
+test("a recording stored while the sweep or a playback prune is at work is kept", async () => {
+  const deps = await fileStoreDeps();
+  const [a, b, c] = ["a".repeat(32), "b".repeat(32), "c".repeat(32)];
+  const add = (noteId, ttlHours) =>
+    uploadVoiceNote({ ...CLIENT_UPLOAD, noteId, ttlHours }, { ...deps, transcribe: groqDown });
+
+  await add(a, 1);
+  const { sweep } = createVoiceSweep({ ...deps, now: () => new Date(Date.now() + 10 * 3600 * 1000), rmAudio: () => add(b, 100) });
+  await sweep();
+  assert.deepEqual(deps.load().map((n) => [n.id, n.audioAvailable]), [[a, false], [b, true]]);
+
+  const playback = await resolvePlayback(b, {
+    ...deps,
+    readAudio: async () => {
+      await add(c, 100);
+      throw new Error("gone");
+    },
+  });
+  assert.equal(playback.status, 404);
+  assert.deepEqual(deps.load().map((n) => n.id), [a, c]);
 });

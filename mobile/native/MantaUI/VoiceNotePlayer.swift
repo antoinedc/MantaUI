@@ -354,17 +354,19 @@ struct VoiceNotePlayerRow: View {
 // MARK: - Pending voice-note row
 
 /// The not-yet-real row shown in the composer while a take uploads +
-/// transcribes, and the Retry affordance when transcription failed (the 409
-/// path). The recording is KEPT — a stored-but-untranscribed note is offered a
-/// Retry, never discarded (BET-1029 decision #3).
+/// transcribes, and the Retry affordance when either failed. The recording is
+/// KEPT and offered a Retry; only the user's confirmed Discard deletes it.
 struct VoiceNotePendingRow: View {
     let peaks: [UInt8]
     let durationMs: Int
-    /// Non-nil once the upload resolved to a stored-but-untranscribed note —
-    /// surfaces a Retry against its id.
+    /// Non-nil once sending failed — surfaces a Retry.
     let error: String?
     let tokens: Tokens
     let onRetry: (() -> Void)?
+    /// Nil once the box has the audio.
+    let onDiscard: (() -> Void)?
+
+    @State private var confirmingDiscard = false
 
     private var discDiameter: CGFloat { Metrics.spacing.sp6 + Metrics.spacing.sp1 }
 
@@ -384,35 +386,15 @@ struct VoiceNotePendingRow: View {
             }
             .opacity(0.6)
 
-            if let error {
+            // Large text moves the actions under the status instead of squeezing.
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: Metrics.spacing.sp2) {
-                    Text(error)
-                        .font(.manta(size: Metrics.type.xs, design: .monospaced))
-                        .foregroundColor(tokens.danger)
-                    if let onRetry {
-                        Button(action: onRetry) {
-                            Text("Retry")
-                                .font(.manta(size: Metrics.type.twoXS, weight: mantaFontWeight(Metrics.type.semibold)))
-                                .foregroundColor(tokens.tx2)
-                                .padding(.vertical, Metrics.spacing.sp1)
-                                .padding(.horizontal, Metrics.spacing.sp2)
-                                .background(tokens.inset, in: Capsule())
-                                .overlay {
-                                    Capsule().stroke(tokens.borderSubtle, lineWidth: Metrics.spacing.spPx)
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Retry transcription")
-                    }
+                    status
+                    actions
                 }
-            } else {
-                HStack(spacing: Metrics.spacing.sp1) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(tokens.accentTx)
-                    Text("transcribing…")
-                        .font(.manta(size: Metrics.type.xs, design: .monospaced))
-                        .foregroundColor(tokens.accentTx)
+                VStack(alignment: .leading, spacing: Metrics.spacing.sp2) {
+                    status
+                    HStack(spacing: Metrics.spacing.sp2) { actions }
                 }
             }
         }
@@ -424,6 +406,61 @@ struct VoiceNotePendingRow: View {
             RoundedRectangle(cornerRadius: Metrics.radius.md)
                 .stroke(tokens.borderSubtle, lineWidth: Metrics.spacing.spPx)
         }
+        .confirmationDialog("Discard this recording?", isPresented: $confirmingDiscard,
+                            titleVisibility: .visible) {
+            Button("Discard recording", role: .destructive) { onDiscard?() }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("It is deleted from this phone and can't be recovered.")
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if let error {
+            Text(error)
+                .font(.manta(size: Metrics.type.xs, design: .monospaced))
+                .foregroundColor(tokens.danger)
+        } else {
+            HStack(spacing: Metrics.spacing.sp1) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(tokens.accentTx)
+                Text("transcribing…")
+                    .font(.manta(size: Metrics.type.xs, design: .monospaced))
+                    .foregroundColor(tokens.accentTx)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if error != nil, let onRetry {
+            actionButton("Retry", color: tokens.tx2, label: "Retry transcription", action: onRetry)
+        }
+        if onDiscard != nil {
+            actionButton("Discard", color: tokens.danger, label: "Discard recording") {
+                confirmingDiscard = true
+            }
+        }
+    }
+
+    private func actionButton(_ title: String, color: Color, label: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.manta(size: Metrics.type.twoXS, weight: mantaFontWeight(Metrics.type.semibold)))
+                .foregroundColor(color)
+                .fixedSize()
+                .padding(.vertical, Metrics.spacing.sp1)
+                .padding(.horizontal, Metrics.spacing.sp2)
+                .background(tokens.inset, in: Capsule())
+                .overlay {
+                    Capsule().stroke(tokens.borderSubtle, lineWidth: Metrics.spacing.spPx)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

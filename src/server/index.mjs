@@ -4652,6 +4652,7 @@ const handoffHandler = createHandoffHandler({ engine: handoffEngine, readJson: (
 //   x-peaks (base64). Server writes the file then transcribes in one round
 //   trip — the client must not upload and transcribe separately. Then stores
 //   the note and replies { id, transcript, durationMs, expiresAt }.
+//   Optional x-note-id (32 hex): sending the same recording again stores one note.
 //
 // GET /api/voice/<id>
 //   Streams the audio with the record's mime + Cache-Control: private.
@@ -4672,6 +4673,7 @@ async function handleVoiceUpload(req, res, url) {
   const mime = typeof req.headers["x-mime"] === "string" ? req.headers["x-mime"] : "audio/webm";
   const durationMs = Number(req.headers["x-duration-ms"] ?? 0) || 0;
   const peaks = typeof req.headers["x-peaks"] === "string" ? req.headers["x-peaks"] : "";
+  const noteId = typeof req.headers["x-note-id"] === "string" ? req.headers["x-note-id"] : undefined;
   const result = await uploadVoiceNote(
     {
       sessionId,
@@ -4679,6 +4681,7 @@ async function handleVoiceUpload(req, res, url) {
       durationMs,
       peaks,
       bytes,
+      noteId,
       ttlHours: cfg.voiceNoteTtlHours ?? undefined,
       apiKey: cfg.groqApiKey,
       model: cfg.voiceTranscriptionModel,

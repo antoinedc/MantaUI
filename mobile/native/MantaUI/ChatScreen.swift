@@ -171,11 +171,13 @@ struct ChatScreen: View {
             // The old session is no longer on screen: drop its heavy-frame focus (the content's own release only
             // runs when the screen is popped, and an id swap is not a pop).
             onCleared: { newId in
+                VoiceOutbox.shared.reassign(from: sid, to: newId)
                 eventStore.clearFocus(owner: sid)
                 carryOver = nil
                 currentSessionId = newId
             },
             onHandedOff: { newId, carry in
+                VoiceOutbox.shared.reassign(from: sid, to: newId)
                 eventStore.clearFocus(owner: sid)
                 carryOver = carry
                 currentSessionId = newId
@@ -485,6 +487,11 @@ private struct ChatScreenContent: View {
                 // A new-session draft whose attachments couldn't all be carried
                 // over says so once (the notice is consumed).
                 if let notice = composer.consumeSeedNotice() { store.actionHint = notice }
+            }
+            // The box's replacement chain, however many handoffs happened while this
+            // chat was closed: recordings left under them belong here now.
+            .onChange(of: handoffStore.previous, initial: true) { _, previous in
+                VoiceOutbox.shared.adopt(previous, into: store.sessionId)
             }
             // Any successful insert/attach into the composer focuses it.
             .onChange(of: composer.focusRequest) { _, _ in

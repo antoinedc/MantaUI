@@ -489,7 +489,11 @@ final class TerminalContainerController: UIViewController {
 
     private func dictateBegan() {
         guard dictateAvailable else { return }
-        let rec = (recorder ?? VoiceRecorder())
+        // The terminal has no paused bar or waiting row: nothing is kept.
+        let rec = recorder ?? VoiceRecorder(
+            outbox: VoiceOutbox(root: FileManager.default.temporaryDirectory
+                .appendingPathComponent("terminal-dictation", isDirectory: true)),
+            keepsInterruptedTakes: false)
         recorder = rec
         Task {
             let granted = await rec.requestPermission()
@@ -498,9 +502,9 @@ final class TerminalContainerController: UIViewController {
     }
 
     private func dictateEnded() {
-        guard let rec = recorder, let take = rec.stop() else { return }
+        guard let rec = recorder, let take = rec.stop(), let audio = rec.outbox.takeAudio(take) else { return }
         Task { @MainActor [weak self] in
-            if let text = try? await self?.api.voiceTranscribe(data: take.data, mime: "audio/mp4"), !text.isEmpty {
+            if let text = try? await self?.api.voiceTranscribe(data: audio, mime: "audio/mp4"), !text.isEmpty {
                 self?.sendToShell(text)
             }
         }

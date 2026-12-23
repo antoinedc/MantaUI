@@ -22,12 +22,12 @@ import Foundation
 // Cancelling ── dragBack ──► RecordingHeld           │
 //            └─ release ──► .discard                 │
 // any ── elapsed ≥ 300_000ms ──► .send          (the take is KEPT)
-// any ── interrupted ──► .discard
+// any ── interrupted ──► Paused          (the take is KEPT; the user chooses)
 // ```
 //
 // Recording starts on PRESS (decision #4); the hold threshold only decides, at
 // release, whether the press was a tap or a hold. Reaching the cap SENDS the
-// take (decision #6). A release under `VOICE_MIN_DURATION_MS` discards
+// take (decision #6). An interrupted take is never sent by itself. A release under `VOICE_MIN_DURATION_MS` discards
 // silently (decision #7). Haptic intents are part of the machine's output so
 // the UI layer stays dumb: fire on arm, lock, cancel-armed, and send.
 // ===========================================================================
@@ -110,14 +110,11 @@ enum VoiceGesture {
         cancelThreshold: Double = Thresholds.cancel
     ) -> (VoicePhase, VoiceEffect) {
 
-        // An external interruption invalidates the take from any phase — it
-        // takes precedence over even the cap (a take torn apart by a phone
-        // call must never be transcribed).
+        // An external interruption (call, Siri, alarm, the input going away)
+        // puts the take in the paused hands-free bar, held or locked. It takes
+        // precedence over the cap: an interrupted take is never sent by itself.
         if input == .interrupted {
-            switch currentPhase {
-            case .idle: return (.idle, .none)
-            default: return (.idle, .discard)
-            }
+            return (currentPhase == .idle ? .idle : .paused, .none)
         }
 
         // Reaching the hard cap within a recording phase SENDS the take; it is
@@ -196,7 +193,7 @@ enum VoiceGesture {
 
         case .interrupted:
             // handled above (unreachable)
-            return (.idle, .discard)
+            return (currentPhase, .none)
         }
     }
 

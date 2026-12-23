@@ -25,7 +25,7 @@ import { randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
 import { mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { statePath, voiceRoot } from "../shared/paths.mjs";
-import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { createMutex, readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 import { startPoller } from "./startPoller.mjs";
 import { transcribeAudio, filenameFor } from "../shared/groq.mjs";
 
@@ -52,6 +52,20 @@ export function loadNotes(path = STORE_PATH) {
 
 export function saveNotes(notes, path = STORE_PATH) {
   return writeJsonAtomic(path, JSON.stringify({ notes }, null, 2));
+}
+
+// Every change to the list goes through here, one at a time: it is re-read
+// inside the lock and `change` touches only its own records, so overlapping
+// requests can't erase each other's. Return null to leave the store alone.
+// Transcription and audio reads stay outside the lock.
+const storeLock = createMutex();
+
+function updateNotes(load, save, change) {
+  return storeLock.runExclusive(async () => {
+    const next = change(load());
+    if (next) await save(next);
+    return next;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -115,6 +129,11 @@ async function defaultReadAudio(filePath) {
 // client must not upload and transcribe separately.
 // ---------------------------------------------------------------------------
 //
+// `noteId` (optional) is the client's own id for the recording: a phone that
+// cannot tell whether an upload landed sends it again under the same id, and
+// still ends up with one note. A stored transcript is returned as is; a stored
+// note without one is transcribed again in place.
+//
 // I/O is injectable ({load, save, writeAudio, transcribe, now, genId}) so tests
 // exercise the full flow with no live HTTP, no real Groq, no real FS.
 //
@@ -123,7 +142,28 @@ async function defaultReadAudio(filePath) {
 // Transcription failed → { ok:false, status:409, error, record } — audio + record
 //   are KEPT with transcript "", so the client retries against the existing id.
 //   A clip is never deleted because a network call failed.
-export async function uploadVoiceNote(
+const uploadsInFlight = new Map();
+
+export async function uploadVoiceNote(input, deps = {}) {
+  const { noteId } = input;
+  if (!noteId) return storeVoiceNote(input, deps);
+  if (!isValidVoiceId(noteId)) {
+    return { ok: false, status: 400, error: "invalid note id" };
+  }
+  let running = uploadsInFlight.get(noteId);
+  if (!running) {
+    const { load = loadNotes } = deps;
+    const stored = load().find((n) => n.id === noteId);
+    if (stored?.transcript) return { ok: true, status: 200, record: stored };
+    running = storeVoiceNote(input, { ...deps, genId: () => noteId }).finally(() =>
+      uploadsInFlight.delete(noteId),
+    );
+    uploadsInFlight.set(noteId, running);
+  }
+  return running;
+}
+
+async function storeVoiceNote(
   {
     sessionId,
     mime = "audio/webm",
@@ -165,6 +205,10 @@ export async function uploadVoiceNote(
   const expiresAt = resolveExpiry(ttlHours, createdAt);
   const base = { id, sessionId, mime, durationMs, peaks, createdAt, expiresAt };
 
+  // Replaces an earlier record of the same client id (see uploadVoiceNote).
+  const persist = (record) =>
+    updateNotes(load, save, (notes) => [...notes.filter((n) => n.id !== id), record]);
+
   const run = async () => {
     const fn =
       transcribe ??
@@ -179,12 +223,12 @@ export async function uploadVoiceNote(
   } catch (e) {
     // Keep audio + record; the client retries against this id.
     const record = { ...base, transcript: "", audioAvailable: true };
-    await save([...load(), record]);
+    await persist(record);
     return { ok: false, status: 409, error: String(e?.message ?? e), record };
   }
 
   const record = { ...base, transcript: text, audioAvailable: true };
-  await save([...load(), record]);
+  await persist(record);
   return { ok: true, status: 200, record };
 }
 
@@ -208,10 +252,8 @@ export async function retryTranscript(
   if (!apiKey || typeof apiKey !== "string") {
     return { ok: false, status: 400, error: "Groq API key not configured. Add it in Settings." };
   }
-  const notes = load();
-  const idx = notes.findIndex((n) => n.id === id);
-  if (idx < 0) return { ok: false, status: 404, error: "not found" };
-  const note = notes[idx];
+  const note = load().find((n) => n.id === id);
+  if (!note) return { ok: false, status: 404, error: "not found" };
   if (note.expiresAt && now() > note.expiresAt) {
     return { ok: false, status: 404, error: "expired" };
   }
@@ -226,10 +268,15 @@ export async function retryTranscript(
     (({ buffer, mime: m }) => transcribeAudio({ buffer, mime: m, apiKey, model }));
   try {
     const result = await fn({ buffer: bytes, mime: note.mime });
-    note.transcript = result?.text ?? "";
-    notes[idx] = note;
-    await save(notes);
-    return { ok: true, status: 200, transcript: note.transcript };
+    const transcript = result?.text ?? "";
+    // A record deleted while this was transcribing stays deleted.
+    const saved = await updateNotes(load, save, (notes) =>
+      notes.some((n) => n.id === id)
+        ? notes.map((n) => (n.id === id ? { ...n, transcript } : n))
+        : null,
+    );
+    if (!saved) return { ok: false, status: 404, error: "not found" };
+    return { ok: true, status: 200, transcript };
   } catch (e) {
     return { ok: false, status: 409, error: String(e?.message ?? e) };
   }
@@ -246,10 +293,8 @@ export async function resolvePlayback(
   { load = loadNotes, save = saveNotes, readAudio = defaultReadAudio, now = Date.now } = {},
 ) {
   if (!isValidVoiceId(id)) return { ok: false, status: 404 };
-  const notes = load();
-  const idx = notes.findIndex((n) => n.id === id);
-  if (idx < 0) return { ok: false, status: 404 };
-  const note = notes[idx];
+  const note = load().find((n) => n.id === id);
+  if (!note) return { ok: false, status: 404 };
   if (note.expiresAt && now() > note.expiresAt) {
     return { ok: false, status: 404 };
   }
@@ -257,9 +302,11 @@ export async function resolvePlayback(
   try {
     bytes = await readAudio(resolveAudioPath(id, note.mime));
   } catch {
-    // File gone externally → prune the record, best-effort.
-    notes.splice(idx, 1);
-    await save(notes).catch(() => {});
+    // File gone externally → prune the record, best-effort. Not one uploaded
+    // again since it was read: that one has new audio.
+    await updateNotes(load, save, (notes) =>
+      notes.filter((n) => n.id !== id || n.createdAt !== note.createdAt),
+    ).catch(() => {});
     return { ok: false, status: 404 };
   }
   return { ok: true, note, bytes };
@@ -283,23 +330,23 @@ export function createVoiceSweep({
     if (inFlight) return;
     inFlight = true;
     try {
-      const notes = load();
       const nowMs = now().getTime();
-      const expired = notes.filter((n) => n.expiresAt && nowMs > n.expiresAt);
+      const isExpired = (n) => n.expiresAt && nowMs > n.expiresAt;
+      const expired = load().filter(isExpired);
       if (expired.length === 0) return;
 
-      let changed = false;
       for (const note of expired) {
         try {
           await rmAudio(resolveAudioPath(note.id, note.mime));
         } catch {
           // best-effort per-note cleanup
         }
-        // The transcript + peaks survive; only the audio goes away.
-        note.audioAvailable = false;
-        changed = true;
       }
-      if (changed) await save(notes);
+      // The transcript + peaks survive; only the audio goes away.
+      const swept = new Set(expired.map((n) => n.id));
+      await updateNotes(load, save, (notes) =>
+        notes.map((n) => (swept.has(n.id) && isExpired(n) ? { ...n, audioAvailable: false } : n)),
+      );
     } finally {
       inFlight = false;
     }

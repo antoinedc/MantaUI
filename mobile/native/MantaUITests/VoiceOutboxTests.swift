@@ -1,0 +1,330 @@
+import XCTest
+@testable import MantaUI
+
+// A recording the box has not confirmed: kept on the phone, resent under the
+// same id, back after a restart, and removed once confirmed.
+
+/// The box, as the outbox sees it.
+@MainActor
+final class FakeVoiceBox {
+    /// What each upload/transcribe answers, in order.
+    var answers: [Result<String, Error>] = []
+    var uploads: [(id: String, sessionId: String, audio: String)] = []
+    var retried: [String] = []
+    var joinFails = false
+    /// Runs while an upload is under way, or once a join has written its file.
+    var duringUpload: (@MainActor () async throws -> Void)?
+    var duringJoin: (@MainActor () async throws -> Void)?
+
+    var transport: VoiceTransport {
+        VoiceTransport(
+            upload: { recording, audio in
+                try await self.upload(recording, audio)
+            },
+            transcribe: { noteID in
+                try await self.transcribe(noteID)
+            },
+            join: { parts, output in
+                try await self.join(parts, output)
+            })
+    }
+
+    private func upload(_ recording: VoiceRecording, _ audio: Data) async throws -> String {
+        uploads.append((recording.id, recording.sessionId, String(decoding: audio, as: UTF8.self)))
+        try await duringUpload?()
+        return try answers.removeFirst().get()
+    }
+    private func transcribe(_ noteID: String) throws -> String {
+        retried.append(noteID)
+        return try answers.removeFirst().get()
+    }
+    private func join(_ parts: [URL], _ output: URL) async throws {
+        if joinFails { throw CocoaError(.fileWriteUnknown) }
+        var all = Data()
+        for part in parts { all.append(try Data(contentsOf: part)) }
+        try all.write(to: output)
+        try await duringJoin?()
+    }
+}
+
+@MainActor
+final class VoiceOutboxTests: XCTestCase {
+
+    private var root: URL!
+
+    private func makeOutbox() -> VoiceOutbox {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("vo-\(UUID().uuidString)")
+        return VoiceOutbox(root: root)
+    }
+
+    private func record(_ outbox: VoiceOutbox, parts: [String] = ["audio"],
+                        state: VoiceRecording.State = .waiting) throws -> VoiceRecording {
+        var recording = VoiceRecording(id: outbox.newRecordingID(), sessionId: "ses_a", state: state)
+        for (index, part) in parts.enumerated() {
+            let name = "part-\(index).m4a"
+            try Data(part.utf8).write(to: outbox.segmentURL(recording.id, name))
+            recording.segments.append(name)
+        }
+        try outbox.save(recording)
+        return recording
+    }
+
+    private func files(_ recording: VoiceRecording) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(
+            atPath: root.appendingPathComponent(recording.id).path)) ?? []).sorted()
+    }
+
+    private let offline = MantaError.transport("timed out")
+
+    func testAFailedUploadKeepsTheRecordingAndRetrySendsTheSameOne() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.failure(offline), .success("hello there")]
+        let recording = try record(outbox)
+
+        let first = await outbox.deliver(recording.id, using: box.transport)
+        guard case .failed = first else { return XCTFail("expected a failure, got \(first)") }
+        XCTAssertNotNil(outbox.waiting(sessionId: "ses_a").first?.error)
+        XCTAssertEqual(files(recording), ["meta.json", "part-0.m4a"])
+
+        let second = await outbox.deliver(recording.id, using: box.transport)
+        XCTAssertEqual(second, .transcript("hello there"))
+        XCTAssertEqual(box.uploads.map(\.id), [recording.id, recording.id])
+        XCTAssertEqual(box.uploads.map(\.audio), ["audio", "audio"])
+        XCTAssertTrue(outbox.waiting(sessionId: "ses_a").isEmpty)
+        XCTAssertEqual(files(recording), [], "removed once the box has it")
+    }
+
+    func testAWaitingRecordingIsBackAfterARestart() async throws {
+        let recording = try record(makeOutbox())
+
+        let restarted = VoiceOutbox(root: root)
+        let waiting = restarted.waiting(sessionId: "ses_a")
+        XCTAssertEqual(waiting.map(\.id), [recording.id])
+        XCTAssertNotNil(waiting.first?.error, "so the row offers Retry")
+        XCTAssertTrue(restarted.waiting(sessionId: "ses_other").isEmpty)
+    }
+
+    func testAudioTheBoxStoredButCouldNotTranscribeLeavesThePhone() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.failure(MantaError.storedButUntranscribed(noteID: "n1")), .success("later")]
+        let recording = try record(outbox)
+
+        _ = await outbox.deliver(recording.id, using: box.transport)
+        XCTAssertEqual(files(recording), ["meta.json"])
+
+        let restarted = VoiceOutbox(root: root)
+        let result = await restarted.deliver(recording.id, using: box.transport)
+        XCTAssertEqual(result, .transcript("later"))
+        XCTAssertEqual(box.retried, ["n1"])
+        XCTAssertEqual(box.uploads.count, 1, "not uploaded again")
+        XCTAssertEqual(files(recording), [])
+    }
+
+    func testARecordingWithNoSpeechIsCleanedUp() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("  ")]
+        let recording = try record(outbox)
+
+        let result = await outbox.deliver(recording.id, using: box.transport)
+        XCTAssertEqual(result, .noSpeech)
+        XCTAssertEqual(files(recording), [])
+    }
+
+    func testARecordingTheBoxNoLongerHasIsRemoved() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.failure(MantaError.storedButUntranscribed(noteID: "n1")), .failure(VoiceRecordingGone())]
+        let recording = try record(outbox)
+
+        _ = await outbox.deliver(recording.id, using: box.transport)
+        _ = await outbox.deliver(recording.id, using: box.transport)
+        XCTAssertTrue(outbox.waiting(sessionId: "ses_a").isEmpty)
+        XCTAssertEqual(files(recording), [])
+    }
+
+    func testPartsAreJoinedIntoOneUpload() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("both")]
+        let recording = try record(outbox, parts: ["one;", "two;"])
+
+        _ = await outbox.deliver(recording.id, using: box.transport)
+        XCTAssertEqual(box.uploads.map(\.audio), ["one;two;"])
+    }
+
+    func testPartsThatCannotBeJoinedAreAllKept() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.joinFails = true
+        let recording = try record(outbox, parts: ["one;", "two;"])
+
+        let result = await outbox.deliver(recording.id, using: box.transport)
+        guard case .failed = result else { return XCTFail("expected a failure, got \(result)") }
+        XCTAssertEqual(files(recording), ["meta.json", "part-0.m4a", "part-1.m4a"])
+        XCTAssertTrue(box.uploads.isEmpty)
+    }
+
+    func testDiscardRemovesTheRecordingForGood() async throws {
+        let outbox = makeOutbox()
+        let recording = try record(outbox)
+
+        XCTAssertTrue(outbox.discard(recording.id))
+        XCTAssertTrue(outbox.waiting(sessionId: "ses_a").isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(recording.id).path))
+        XCTAssertTrue(VoiceOutbox(root: root).waiting(sessionId: "ses_a").isEmpty, "not back after a restart")
+    }
+
+    func testDiscardingOneLeavesTheOthers() async throws {
+        let outbox = makeOutbox()
+        let first = try record(outbox, parts: ["first"])
+        let second = try record(outbox, parts: ["second"])
+
+        XCTAssertTrue(outbox.discard(first.id))
+        XCTAssertEqual(outbox.waiting(sessionId: "ses_a").map(\.id), [second.id])
+        XCTAssertEqual(files(second), ["meta.json", "part-0.m4a"])
+        XCTAssertEqual(VoiceOutbox(root: root).waiting(sessionId: "ses_a").map(\.id), [second.id])
+    }
+
+    /// Starts sending and returns once the box is receiving it.
+    private func startSending(_ recording: VoiceRecording, _ outbox: VoiceOutbox,
+                              _ box: FakeVoiceBox) async -> Task<VoiceDelivery, Never> {
+        let send = Task { await outbox.deliver(recording.id, using: box.transport) }
+        while box.uploads.isEmpty { await Task.yield() }
+        return send
+    }
+
+    func testDiscardDuringAnUploadStopsIt() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("never heard")]
+        box.duringUpload = { try await Task.sleep(nanoseconds: 5_000_000_000) }
+        let recording = try record(outbox)
+        let send = await startSending(recording, outbox, box)
+
+        let started = Date()
+        XCTAssertTrue(outbox.discard(recording.id))
+        let result = await send.value
+        XCTAssertLessThan(Date().timeIntervalSince(started), 4, "the upload was cancelled, not waited out")
+        XCTAssertEqual(result, .busy, "nothing to send or report")
+        XCTAssertTrue(outbox.waiting(sessionId: "ses_a").isEmpty)
+        XCTAssertEqual(files(recording), [])
+    }
+
+    func testAnUploadTheBoxAlreadyAcceptedIsStillSentAsAMessage() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        box.answers = [.success("too late")]
+        // The answer is already on its way: cancelling changes nothing.
+        box.duringUpload = { try? await Task.sleep(nanoseconds: 100_000_000) }
+        let recording = try record(outbox)
+        let send = await startSending(recording, outbox, box)
+
+        XCTAssertTrue(outbox.discard(recording.id))
+        let result = await send.value
+        XCTAssertEqual(result, .transcript("too late"))
+        XCTAssertEqual(files(recording), [])
+    }
+
+    func testAFailureArrivingAfterDiscardDoesNotBringItBack() async throws {
+        for failure in [offline, MantaError.storedButUntranscribed(noteID: "n1")] {
+            let outbox = makeOutbox()
+            let box = FakeVoiceBox()
+            box.answers = [.failure(failure)]
+            box.duringUpload = { try? await Task.sleep(nanoseconds: 100_000_000) }
+            let recording = try record(outbox)
+            let send = await startSending(recording, outbox, box)
+
+            XCTAssertTrue(outbox.discard(recording.id))
+            let result = await send.value
+            XCTAssertEqual(result, .busy)
+            XCTAssertTrue(outbox.waiting(sessionId: "ses_a").isEmpty)
+            XCTAssertEqual(files(recording), [])
+        }
+    }
+
+    func testDiscardWhileThePartsAreBeingJoinedSendsNothing() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        var joining = false
+        box.duringJoin = {
+            joining = true
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let recording = try record(outbox, parts: ["one;", "two;"])
+        let send = Task { await outbox.deliver(recording.id, using: box.transport) }
+        while !joining { await Task.yield() }
+
+        XCTAssertTrue(outbox.discard(recording.id))
+        let result = await send.value
+        XCTAssertEqual(result, .busy)
+        XCTAssertTrue(box.uploads.isEmpty)
+        XCTAssertEqual(files(recording), [])
+    }
+
+    func testADraftIsNeverSent() async throws {
+        let outbox = makeOutbox()
+        let box = FakeVoiceBox()
+        let recording = try record(outbox, state: .draft)
+
+        let result = await outbox.deliver(recording.id, using: box.transport)
+        XCTAssertEqual(result, .busy)
+        XCTAssertTrue(box.uploads.isEmpty)
+    }
+
+    func testAHandoffTakesTheWaitingRecordingToTheNewConversation() async throws {
+        let outbox = makeOutbox()
+        let recording = try record(outbox)
+        outbox.reassign(from: "ses_a", to: "ses_b")
+
+        XCTAssertEqual(outbox.waiting(sessionId: "ses_b").map(\.id), [recording.id])
+        XCTAssertEqual(VoiceOutbox(root: root).waiting(sessionId: "ses_b").map(\.id), [recording.id])
+        // A take still in the old composer when the swap happens lands there too.
+        _ = try record(outbox, state: .draft)
+        XCTAssertNotNil(outbox.draft(sessionId: "ses_b"))
+    }
+
+    /// The chat was handed off while it wasn't open on the phone: the box's
+    /// links are all that says which conversation replaced which.
+    func testARecordingLeftUnderAReplacedChatShowsInItsSuccessorAfterTwoHandoffs() async throws {
+        let outbox = makeOutbox()
+        let oldest = try record(outbox) // under ses_a
+        var middle = VoiceRecording(id: outbox.newRecordingID(), sessionId: "ses_b", state: .draft)
+        middle.segments = []
+        try outbox.save(middle)
+        var origin = VoiceRecording(id: outbox.newRecordingID(), sessionId: "ses_origin", state: .waiting)
+        origin.segments = []
+        try outbox.save(origin)
+
+        // ses_origin branched into ses_a, which was handed off to ses_b, then ses_c.
+        let previous = HandoffPrevious.entries(lineage: [
+            (sessionId: "ses_c", links: HandoffLinks(replaces: "ses_b")),
+            (sessionId: "ses_b", links: HandoffLinks(replaces: "ses_a")),
+            (sessionId: "ses_a", links: HandoffLinks(branchedFrom: "ses_origin")),
+        ])
+        outbox.adopt(previous, into: "ses_c")
+
+        XCTAssertEqual(outbox.waiting(sessionId: "ses_c").map(\.id), [oldest.id])
+        XCTAssertEqual(outbox.draft(sessionId: "ses_c")?.id, middle.id)
+        XCTAssertEqual(outbox.waiting(sessionId: "ses_origin").map(\.id), [origin.id],
+                       "a branch origin was not replaced")
+        XCTAssertEqual(VoiceOutbox(root: root).waiting(sessionId: "ses_c").map(\.id), [oldest.id])
+    }
+
+    func testLeftoversWithoutARecordAreSweptAtStartButUnreadableRecordsAreKept() async throws {
+        _ = makeOutbox()
+        let orphan = root.appendingPathComponent("orphan")
+        let unreadable = root.appendingPathComponent("unreadable")
+        for folder in [orphan, unreadable] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try Data("half".utf8).write(to: orphan.appendingPathComponent("part-0.m4a"))
+        try Data("not json".utf8).write(to: unreadable.appendingPathComponent("meta.json"))
+
+        _ = VoiceOutbox(root: root)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unreadable.path))
+    }
+}

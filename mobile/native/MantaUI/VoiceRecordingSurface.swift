@@ -173,7 +173,7 @@ struct VoiceRecordingLockedView: View {
     /// morph into each other via `.glassEffectID` (BET-1089) rather than cutting
     /// — nil keeps the locked bar a standalone glass shape.
     var glassID: (id: String, namespace: Namespace.ID)? = nil
-    var onTake: (VoiceRecorder.Take) -> Void = { _ in }
+    var onTake: (VoiceRecording) -> Void = { _ in }
     var onDiscarded: () -> Void = {}
 
     private let buttonSize = Metrics.type.chatHeaderBtn
@@ -276,7 +276,7 @@ struct VoiceRecordingLockedView: View {
         .accessibilityIdentifier("voice-send")
     }
 
-    private func onTakeFrom(_ take: VoiceRecorder.Take?) {
+    private func onTakeFrom(_ take: VoiceRecording?) {
         if let take { onTake(take) }
     }
 }
@@ -315,7 +315,8 @@ struct VoiceFeedback: ViewModifier {
         let message: String? = switch (previous, current) {
         case (.idle, .recordingHeld), (.idle, .recordingLocked): "Recording started"
         case (.recordingHeld, .recordingLocked): "Recording locked"
-        case (.recordingLocked, .paused): "Recording paused"
+        case (.recordingLocked, .paused), (.recordingHeld, .paused),
+             (.lockArmed, .paused), (.cancelling, .paused): "Recording paused"
         case (.paused, .recordingLocked): "Recording resumed"
         case (.cancelling, .idle): "Recording discarded"
         default: nil
@@ -340,6 +341,42 @@ enum VoiceHapticPlayer {
         case .cancelArmed:
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
         }
+    }
+}
+
+/// What keeps a take from being lost, applied to the composer: the app or the
+/// chat going away pauses it like any interruption, a paused take on disk comes
+/// back (after a restart, or when a handoff moved it here), a capped take is
+/// sent and a recorder error is shown.
+@MainActor
+struct VoiceKeeping: ViewModifier {
+    @ObservedObject var recorder: VoiceRecorder
+    @ObservedObject var outbox: VoiceOutbox
+    let sessionId: String
+    let onCapped: @MainActor (String) -> Void
+    let onError: @MainActor (String) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: outbox.draft(sessionId: sessionId)?.id, initial: true) { _, _ in
+                recorder.sessionId = sessionId
+                if let draft = outbox.draft(sessionId: sessionId) { recorder.restore(draft) }
+            }
+            .onDisappear { recorder.interrupt() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { recorder.interrupt() }
+            }
+            .onChange(of: recorder.cappedTake?.id) { _, id in
+                guard let id else { return }
+                recorder.consumeCappedTake()
+                onCapped(id)
+            }
+            .onChange(of: recorder.lastError) { _, message in
+                guard let message else { return }
+                recorder.clearError()
+                onError(message)
+            }
     }
 }
 

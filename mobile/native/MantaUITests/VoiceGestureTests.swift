@@ -72,10 +72,10 @@ final class VoiceGestureTests: XCTestCase {
         XCTAssertEqual(effect, .send)
     }
 
-    func testInterruptedWhileArmedDiscards() {
+    func testInterruptedWhileArmedPauses() {
         let (phase, effect) = step(.lockArmed, .interrupted, elapsedMs: 2000)
-        XCTAssertEqual(phase, .idle)
-        XCTAssertEqual(effect, .discard)
+        XCTAssertEqual(phase, .paused)
+        XCTAssertEqual(effect, .none)
     }
 
     func testLockedTakeIgnoresFurtherDrags() {
@@ -121,24 +121,42 @@ final class VoiceGestureTests: XCTestCase {
         XCTAssertEqual(effect, .none)
     }
 
-    // MARK: - interrupted (any phase → discard)
+    // MARK: - interrupted (any live take → paused, never sent or discarded)
 
-    func testInterruptedWhileHeldDiscards() {
+    func testInterruptedWhileHeldPauses() {
         let (phase, effect) = step(.recordingHeld, .interrupted, elapsedMs: 2000)
-        XCTAssertEqual(phase, .idle)
-        XCTAssertEqual(effect, .discard)
+        XCTAssertEqual(phase, .paused)
+        XCTAssertEqual(effect, .none)
     }
 
-    func testInterruptedWhileLockedDiscards() {
+    func testInterruptedWhileLockedPauses() {
         let (phase, effect) = step(.recordingLocked, .interrupted, elapsedMs: 2000)
-        XCTAssertEqual(phase, .idle)
-        XCTAssertEqual(effect, .discard)
+        XCTAssertEqual(phase, .paused)
+        XCTAssertEqual(effect, .none)
     }
 
-    func testInterruptedWhilePausedDiscards() {
+    func testInterruptedWhilePausedPauses() {
         let (phase, effect) = step(.paused, .interrupted, elapsedMs: 2000)
-        XCTAssertEqual(phase, .idle)
-        XCTAssertEqual(effect, .discard)
+        XCTAssertEqual(phase, .paused)
+        XCTAssertEqual(effect, .none)
+    }
+
+    func testInterruptedWhileCancellingPauses() {
+        let (phase, effect) = step(.cancelling, .interrupted, elapsedMs: 2000)
+        XCTAssertEqual(phase, .paused)
+        XCTAssertEqual(effect, .none)
+    }
+
+    func testInterruptedAtTheCapDoesNotSend() {
+        let (phase, effect) = step(.recordingLocked, .interrupted, elapsedMs: Waveform.Constants.maxDurationMs)
+        XCTAssertEqual(phase, .paused)
+        XCTAssertEqual(effect, .none)
+    }
+
+    func testReleasingTheFingerAfterAnInterruptionKeepsThePausedTake() {
+        let (phase, effect) = step(.paused, .release, elapsedMs: 5000)
+        XCTAssertEqual(phase, .paused)
+        XCTAssertEqual(effect, .none)
     }
 
     func testInterruptedWhileIdleNoop() {

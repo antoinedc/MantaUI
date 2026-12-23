@@ -614,10 +614,13 @@ final class MantaAPIClient: Sendable {
     /// `x-mime`, `x-duration-ms` and `x-peaks` (base64 of the peak bytes) — the
     /// exact contract in `src/renderer/api/httpApi.ts` / `src/server/index.mjs`.
     ///
+    /// `noteID` is the phone's own id for the recording: the box stores one note
+    /// per id, so sending it again after an unclear failure adds no copy.
+    ///
     /// Throws `MantaError.storedButUntranscribed(id:)` for HTTP 409 — the clip
     /// WAS stored but transcription failed; the caller keeps the note (with its
     /// id) and offers Retry rather than discarding the recording.
-    func uploadVoiceNote(sessionId: String, audio: Data, mime: String,
+    func uploadVoiceNote(sessionId: String, noteID: String, audio: Data, mime: String,
                          durationMs: Int, peaks: [UInt8]) async throws -> VoiceNote {
         var url = serverURL.appendingPathComponent("api").appendingPathComponent("voice")
         url.append(queryItems: [URLQueryItem(name: "session", value: sessionId)])
@@ -629,6 +632,7 @@ final class MantaAPIClient: Sendable {
         }
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue(mime, forHTTPHeaderField: "x-mime")
+        request.setValue(noteID, forHTTPHeaderField: "x-note-id")
         request.setValue(String(durationMs), forHTTPHeaderField: "x-duration-ms")
         request.setValue(Data(peaks).base64EncodedString(), forHTTPHeaderField: "x-peaks")
         request.httpBody = audio
@@ -647,8 +651,13 @@ final class MantaAPIClient: Sendable {
         if let error = object["error"] as? String, !error.isEmpty {
             throw MantaError.server(error)
         }
+        // The phone deletes its copy on success, so success must be explicit.
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status), let storedID = object["id"] as? String, !storedID.isEmpty else {
+            throw MantaError.server("voice upload failed (\(status))")
+        }
         return VoiceNote(
-            id: object["id"] as? String ?? "",
+            id: storedID,
             sessionId: sessionId,
             transcript: object["transcript"] as? String ?? "",
             mime: mime,
@@ -701,6 +710,9 @@ final class MantaAPIClient: Sendable {
         }
         if let http = response as? HTTPURLResponse, http.statusCode == 409 {
             throw MantaError.storedButUntranscribed(noteID: id)
+        }
+        if let http = response as? HTTPURLResponse, http.statusCode == 404 {
+            throw VoiceRecordingGone()
         }
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             throw MantaError.server("retry failed (\(http.statusCode))")
