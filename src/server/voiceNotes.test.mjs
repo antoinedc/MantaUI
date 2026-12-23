@@ -538,3 +538,39 @@ test("a recording stored while another one's Retry is transcribing is kept", asy
   await retry;
   assert.deepEqual(deps.load().map((n) => n.id).sort(), [a, c]);
 });
+
+test("a record deleted while its retry was transcribing is not brought back", async () => {
+  const deps = await fileStoreDeps();
+  const a = "a".repeat(32);
+  await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: a }, { ...deps, transcribe: groqDown });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const retry = retryTranscript(a, { ...deps, readAudio: async () => Buffer.from("x"), transcribe: () => gate, apiKey: "k", model: "m" });
+  await new Promise((r) => setTimeout(r, 5));
+  await deps.save([]);
+  release({ text: "hello" });
+  assert.equal((await retry).status, 404);
+  assert.deepEqual(deps.load(), []);
+});
+
+test("a recording stored while the sweep or a playback prune is at work is kept", async () => {
+  const deps = await fileStoreDeps();
+  const [a, b, c] = ["a".repeat(32), "b".repeat(32), "c".repeat(32)];
+  const add = (noteId, ttlHours) =>
+    uploadVoiceNote({ ...CLIENT_UPLOAD, noteId, ttlHours }, { ...deps, transcribe: groqDown });
+
+  await add(a, 1);
+  const { sweep } = createVoiceSweep({ ...deps, now: () => new Date(10 * 3600 * 1000), rmAudio: () => add(b, 100) });
+  await sweep();
+  assert.deepEqual(deps.load().map((n) => [n.id, n.audioAvailable]), [[a, false], [b, true]]);
+
+  const playback = await resolvePlayback(b, {
+    ...deps,
+    readAudio: async () => {
+      await add(c, 100);
+      throw new Error("gone");
+    },
+  });
+  assert.equal(playback.status, 404);
+  assert.deepEqual(deps.load().map((n) => n.id), [a, c]);
+});
