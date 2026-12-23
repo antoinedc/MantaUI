@@ -3,22 +3,10 @@
 // engine (over its fake opencode/tmux) wired to the REAL seat assigner.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSeatAssigner } from "./seatAssignment.mjs";
+import { assignerOver, seat } from "./fixtures/twoOrgSeats.mjs";
 import { FULL_BODY, createWorld, readyRecord, settle } from "./handoff/testWorld.mjs";
 
 const HOUR = 60 * 60_000;
-const quiet = { warn() {}, log() {} };
-
-/** Seats 1–2 belong to org-a, seats 3–4 to org-b. */
-const seat = (n) => ({
-  seatId: `seat-${n}`,
-  accountId: n < 3 ? "acct-a" : "acct-b",
-  orgId: n < 3 ? "org-a" : "org-b",
-  live: false,
-  usable: true,
-  file: `/d/${n}/credentials.json`,
-  credential: {},
-});
 
 /** A box: one handoff world, one seat assigner over its own "disk"; `restart()` rebuilds both from disk. */
 function box() {
@@ -33,17 +21,7 @@ function box() {
   /** 5h load per seat number; `providerPct` for both providers. */
   b.load = (...pct) => (b.pct = Object.fromEntries(pct.map((p, i) => [`seat-${i + 1}`, p])));
   b.restart = () => {
-    b.seatSvc = createSeatAssigner({
-      accounts: { seatStates: async () => structuredClone(b.seats) },
-      listSeatSnapshots: () => ["claude", "codex"].flatMap((provider) => Object.entries(b.pct).map(([seatId, pct]) => ({ provider, seatId, windows: [{ kind: "session", pct }] }))),
-      refreshSeatCredentials: async () => ({ ok: true }),
-      load: () => (b.disk ? JSON.parse(b.disk) : null),
-      save: async (d) => void (b.disk = JSON.stringify(d)),
-      now: () => b.t,
-      notePluginSeen: () => {},
-      attribution: { record() {} },
-      log: quiet,
-    });
+    b.seatSvc = assignerOver(b);
     b.engine = b.w.build({ inheritSeat: (pred, succ) => b.seatSvc.inherit(pred, succ), hooks: { step: async (name) => b.onStep?.(name) } });
   };
   /** The seat a request of this conversation is served from. */

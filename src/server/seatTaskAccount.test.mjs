@@ -1,29 +1,16 @@
 // A task's own account (failed-tasks spec §7): chosen per task, the chat stays where it is, the task's helpers follow.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSeatAssigner, OWN_IDLE_TTL_MS, PIN_IDLE_TTL_MS } from "./seatAssignment.mjs";
+import { OWN_IDLE_TTL_MS, PIN_IDLE_TTL_MS } from "./seatAssignment.mjs";
 import { createAccountsRouteHandler } from "./accountsRoute.mjs";
+import { assignerOver, seat } from "./fixtures/twoOrgSeats.mjs";
 
-const quiet = { warn() {}, log() {} };
 const HOUR = 60 * 60_000;
-
-/** Seats 1–2 belong to org-a, seats 3–4 to org-b. */
-const seat = (n) => ({ seatId: `seat-${n}`, accountId: n < 3 ? "acct-a" : "acct-b", orgId: n < 3 ? "org-a" : "org-b", live: false, usable: true, file: `/d/${n}/credentials.json`, credential: {} });
 
 function box({ mode = "auto", activeSeatId = "seat-1" } = {}) {
   const b = { seats: { mode, activeSeatId, seats: [1, 2, 3, 4].map(seat) }, pct: { "seat-1": 5, "seat-2": 20, "seat-3": 30, "seat-4": 40 }, t: 1_000_000, disk: null };
   b.restart = () => {
-    b.svc = createSeatAssigner({
-      accounts: { seatStates: async () => structuredClone(b.seats) },
-      listSeatSnapshots: () => Object.entries(b.pct).map(([seatId, pct]) => ({ provider: "claude", seatId, windows: [{ kind: "session", pct }] })),
-      refreshSeatCredentials: async () => ({ ok: true }),
-      load: () => (b.disk ? JSON.parse(b.disk) : null),
-      save: async (d) => void (b.disk = JSON.stringify(d)),
-      now: () => b.t,
-      notePluginSeen: () => {},
-      attribution: { record() {} },
-      log: quiet,
-    });
+    b.svc = assignerOver(b);
   };
   b.ask = async (sid, parent = null) => (await b.svc.resolve("claude", sid, parent)).seatId;
   b.change = async (fn) => {
