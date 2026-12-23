@@ -4005,6 +4005,17 @@ test("question after a restart: a question being stored at that moment is left a
   await closeTq(w);
 });
 
+test("question after a restart: a background slash-command job's pending question is left alone — not stored, answered or rejected", async () => {
+  const { w } = await tqTask();
+  w.jobs.push({ id: "cmd00001", status: "running", engine: "v2", origin: "command", completionOwner: "manta", childSessionID: "ses_cmd", parentSessionID: PARENT, launchState: "running", startedAt: T0 });
+  await restartWithPending(w, [FORM("ses_cmd")]);
+  assert.notEqual(w.deps.liveness.get("cmd00001").reconstructedAt, null, "the command job was reconstructed, so its form was read");
+  assert.deepEqual(await w.tq.listOpen(), []);
+  assert.deepEqual(w.calls.replied, []);
+  assert.deepEqual(w.calls.rejected, []);
+  await closeTq(w);
+});
+
 test("question after a restart: pending forms that can't be read leave the job to the next sweep; a session that is gone has none", async () => {
   const { w, id, child } = await tqTask();
   w.deps.liveness.resetAll(w.jobs);
