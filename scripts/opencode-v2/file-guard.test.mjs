@@ -90,6 +90,39 @@ describe("the file write guard", () => {
     }
   });
 
+  test("a server that is shutting down is waited for: 503, then refused, then back, and the edit goes through", async () => {
+    const replies = [
+      () => new Response("{}", { status: 503 }),
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      answer(null),
+    ];
+    let asked = 0;
+    const guard = createFileGuard({ fetch: async () => replies[asked++](), retryMs: 5 });
+    await guard.beforeExecute({ tool: "edit", sessionID: "ses_x", input: { path: "a.txt" } });
+    assert.equal(asked, 3);
+  });
+
+  test("an interrupt ends the wait of its own chat only", async () => {
+    let up = false;
+    const guard = createFileGuard({
+      fetch: async () => {
+        if (!up) throw new TypeError("fetch failed");
+        return answer(null)();
+      },
+      retryMs: 5,
+      log: () => {},
+    });
+    const write = (sessionID) => guard.beforeExecute({ tool: "write", sessionID, input: { path: "a" } });
+    const stopped = assert.rejects(write("ses_a"), { message: /couldn't check which project/ });
+    const other = write("ses_b");
+    guard.onEvent({ type: "session.execution.interrupted", data: { sessionID: "ses_a" } });
+    await stopped;
+    up = true;
+    await other;
+  });
+
   test("the wait outlasts a restart (35 s was the longest seen) and the web guard's, and still ends in a refusal", async () => {
     assert.ok(FILE_GUARD_TIMEOUT_MS > 35_200 && FILE_GUARD_TIMEOUT_MS >= WEB_GUARD_TIMEOUT_MS);
     const down = async () => {

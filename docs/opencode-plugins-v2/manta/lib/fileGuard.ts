@@ -2,7 +2,8 @@
 // `execute.before` hook asks the box whether one of the files lands in another project's folder or in Manta's own; a sentence back is
 // THROWN, so nothing is written and the model reads why. The opposite of lib/mergeGuard.ts on failure: no answer, an error, an older
 // server or an input this can't read means NOTHING IS WRITTEN.
-// A refused or dropped connection is a server restarting, not an answer: asked again until the limit. OpenCode hands a tool hook no abort
+// A refused or dropped connection, or a 503 (it finishes its open requests first), is a server restarting, not an answer: asked again until
+// the limit. OpenCode hands a tool hook no abort
 // signal, so the session's interruption is heard on the plugin's event stream (onEvent).
 
 import { setTimeout as sleep } from "node:timers/promises";
@@ -45,7 +46,7 @@ export function createFileGuard(deps: {
   const log = deps.log ?? ((line: string) => console.log(line));
   const waiting = new Map<string, Set<AbortController>>();
 
-  /** The box's answer. Only a failed connection is asked again: whatever status comes back is the answer. */
+  /** The box's answer. Only a restarting server is asked again (no connection, or 503): any other status is the answer. */
   async function ask(body: { sessionID: string; paths: string[] }) {
     const stop = new AbortController();
     const calls = waiting.get(body.sessionID) ?? new Set<AbortController>();
@@ -60,11 +61,12 @@ export function createFileGuard(deps: {
             body: JSON.stringify(body),
             signal,
           });
-          return { ok: res.ok, status: res.status, text: await res.text() };
+          const text = await res.text();
+          if (res.status !== 503) return { ok: res.ok, status: res.status, text };
         } catch (e) {
           if (signal.aborted) throw e;
-          await sleep(deps.retryMs ?? FILE_GUARD_RETRY_MS, undefined, { signal });
         }
+        await sleep(deps.retryMs ?? FILE_GUARD_RETRY_MS, undefined, { signal });
       }
     } finally {
       calls.delete(stop);
