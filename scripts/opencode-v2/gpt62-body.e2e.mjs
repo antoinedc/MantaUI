@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
+import { loginFakeChatgpt, sandboxApi, sse } from "./openai-sandbox-kit.mjs";
 import { firstInputText, hasNativeSystemShape } from "./openai-shape.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -39,12 +40,8 @@ const MODEL = arg("model", "gpt-6.2-sol");
 const CODEX_MODEL = arg("codex-model", "gpt-6.2-sol");
 const OUT = arg("out", null);
 const TOKEN = "ab12".repeat(8);
-// A JWT-shaped FAKE ChatGPT access token (header.claims.signature, no real signature): OpenCode reads the claims to decide it is a plan login.
-const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const FAKE_JWT = `${b64({ alg: "none" })}.${b64({ "https://api.openai.com/auth": { chatgpt_account_id: "sandbox-acct", chatgpt_plan_type: "plus" }, exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
 
 // ---- the local recording server standing in for OpenAI ----
-const sse = (events) => events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
 const reply = (res) => {
   const response = { id: "resp_probe", object: "response", status: "completed", model: MODEL, output: [], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
   res.writeHead(200, { "content-type": "text/event-stream" });
@@ -117,27 +114,9 @@ async function run(label, { oauth, model, defaultUrl = false }) {
       ...(fake ? { MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN } : {}),
     },
   });
-  const api = async (method, path, body) => {
-    const r = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const text = await r.text();
-    if (!r.ok) throw new Error(`${method} ${path} → ${r.status} ${text.slice(0, 300)}`);
-    return text ? JSON.parse(text) : {};
-  };
+  const api = sandboxApi(sb);
   try {
-    if (oauth) {
-      const deadline = Date.now() + 30_000;
-      let method;
-      while (Date.now() < deadline && !method) {
-        const r = await api("GET", "/api/integration/openai").catch(() => null);
-        method = r?.data?.methods?.find((m) => m.type === "oauth");
-        if (!method) await new Promise((r) => setTimeout(r, 500));
-      }
-      await api("POST", "/api/credential", {
-        integrationID: "openai",
-        activate: true,
-        value: { type: "oauth", methodID: "chatgpt-browser", access: FAKE_JWT, refresh: "sandbox-refresh", expires: Date.now() + 3_600_000, metadata: { accountID: "sandbox-acct" } },
-      });
-    }
+    if (oauth) await loginFakeChatgpt(api);
     const models = (await api("GET", "/api/model")).data ?? [];
     const names = models.filter((m) => /gpt-6/.test(m.id ?? m.modelID ?? "")).map((m) => `${m.providerID ?? m.provider}/${m.id ?? m.modelID}`);
     console.log(`[${label}] gpt-6 models listed: ${names.join(", ") || "(none)"}`);

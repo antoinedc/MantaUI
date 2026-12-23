@@ -27,14 +27,13 @@ import { WebSocketServer } from "ws";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { startSandbox } from "./sandbox.mjs";
 import { startFakeMantaServer } from "./fake-manta-server.mjs";
+import { FAKE_JWT, loginFakeChatgpt, sandboxApi, sse } from "./openai-sandbox-kit.mjs";
 import { firstInputText, hasNativeSystemShape } from "./openai-shape.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLAUDE_MAX = process.env.MANTA_E2E_PLUGIN ?? join(HERE, "..", "..", "docs", "opencode-plugins-v2", "manta-claude-max");
 const MODEL = "gpt-6.2-sol";
 const TOKEN = "ef56".repeat(8);
-const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const FAKE_JWT = `${b64({ alg: "none" })}.${b64({ "https://api.openai.com/auth": { chatgpt_account_id: "sandbox-acct", chatgpt_plan_type: "plus" }, exp: Math.floor(Date.now() / 1000) + 3600 })}.sig`;
 
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -152,22 +151,10 @@ const sb = await startSandbox({
     MANTA_WS_REDIRECT: wsUrl, MANTA_HTTP_REDIRECT: httpUrl, MANTA_WS_SHAPES: shapesFile, MANTA_SERVER_URL: fake.url, MANTA_BOX_TOKEN: TOKEN, MANTA_CLAUDE_MAX_DEBUG: "1",
   },
 });
-const api = async (method, path, body) => {
-  const r = await fetch(sb.url + path, { method, headers: { authorization: sb.auth, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const text = await r.text();
-  if (!r.ok) throw new Error(`${method} ${path} → ${r.status} ${text.slice(0, 300)}`);
-  return text ? JSON.parse(text) : {};
-};
+const api = sandboxApi(sb);
 const lines = async (file) => (await readFile(file, "utf8").catch(() => "")).split("\n").filter(Boolean).map((l) => JSON.parse(l));
 try {
-  const deadline = Date.now() + 30_000;
-  let method;
-  while (Date.now() < deadline && !method) {
-    const r = await api("GET", "/api/integration/openai").catch(() => null);
-    method = r?.data?.methods?.find((m) => m.type === "oauth");
-    if (!method) await new Promise((r) => setTimeout(r, 500));
-  }
-  await api("POST", "/api/credential", { integrationID: "openai", activate: true, value: { type: "oauth", methodID: "chatgpt-browser", access: FAKE_JWT, refresh: "sandbox-refresh", expires: Date.now() + 3_600_000, metadata: { accountID: "sandbox-acct" } } });
+  await loginFakeChatgpt(api);
   for (const [id, seat] of Object.entries(SEATS)) {
     await mkdir(dirname(seatFile(id)), { recursive: true });
     await writeFile(seatFile(id), JSON.stringify({ openai: { type: "oauth", access: seat.token, accountId: seat.account, expires: Date.now() + 3_600_000 } }));
