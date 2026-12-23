@@ -53,6 +53,15 @@ export function sandboxEnv(root, { password, extra = {} } = {}) {
   };
 }
 
+/** `opencode serve` on `port` over a folder the caller keeps (the probes that restart it on the same history), logged to `logFile`. */
+export function spawnServe(binary, port, { cwd, env, logFile }) {
+  const child = spawn(binary, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const log = createWriteStream(logFile, { flags: "a" });
+  child.stdout.pipe(log, { end: false });
+  child.stderr.pipe(log, { end: false });
+  return child;
+}
+
 export function basicAuthHeader(password) {
   return `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`;
 }

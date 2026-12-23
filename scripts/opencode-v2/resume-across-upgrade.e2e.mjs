@@ -6,20 +6,18 @@
 //
 // Takes about two minutes: the judge waits out its grace in real time. SAFETY: sandbox only (own port, random password, own HOME/XDG).
 
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, createWriteStream } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { OPENCODE_V2_VERSION } from "./version.mjs";
-import { createCheck } from "./e2e-check.mjs";
+import { createCheck, writeMantaConfig } from "./e2e-check.mjs";
 import { sleep } from "./shell-kit.mjs";
-import { basicAuthHeader, freePort, sandboxEnv } from "./sandbox.mjs";
+import { basicAuthHeader, freePort, sandboxEnv, spawnServe } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
 import { ocReadDeps } from "./oc-read-deps.mjs";
 import { MODES } from "../../src/server/autonomy.mjs";
-import { mergeV2Config } from "../../src/server/upgradeV2Prepare.mjs";
 
 const [FROM = "2.0.30", TO = OPENCODE_V2_VERSION] = process.argv.slice(2);
 const { results, check } = createCheck({ max: 1500 });
@@ -42,19 +40,14 @@ const decideFn = (body) => {
   return { kind: "tool", name: "shell", input: { command: "sleep 302 && echo foreground-cmd", timeout: 600000 } };
 };
 const mock = await startMockAnthropic({ decideFn });
-const config = { ...JSON.parse(mergeV2Config("").text), provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, permission: { "*": "allow" } };
-delete config.instructions;
-writeFileSync(join(env.XDG_CONFIG_HOME, "opencode", "opencode.jsonc"), JSON.stringify(config));
+writeMantaConfig(env, mock.url);
 
 const oc = await import("../../src/server/opencode.mjs");
 let child;
 const port = await freePort(); // one address across the restart, as on a box
 async function serve(version) {
   const bin = await ensureBinary({ version });
-  child = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  const log = createWriteStream(join(root, `serve-${version}.log`), { flags: "a" });
-  child.stdout.pipe(log, { end: false });
-  child.stderr.pipe(log, { end: false });
+  child = spawnServe(bin, port, { cwd: repo, env, logFile: join(root, `serve-${version}.log`) });
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; ; i++) {
     try {

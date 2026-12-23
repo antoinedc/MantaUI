@@ -7,16 +7,16 @@
 // about a quarter of it images. The pinned binary opens it (timed, disk sampled), reads an old conversation, continues it and starts a new one.
 // Then the old binary is started again on the same file, with no backup: what it can read and write is printed. Config: the one Manta merges.
 
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ensureBinary } from "./fetch-binary.mjs";
 import { OPENCODE_V2_VERSION } from "./version.mjs";
-import { basicAuthHeader, freePort, sandboxEnv } from "./sandbox.mjs";
+import { basicAuthHeader, freePort, sandboxEnv, spawnServe } from "./sandbox.mjs";
 import { startMockAnthropic } from "./mock-anthropic.mjs";
-import { mergeV2Config } from "../../src/server/upgradeV2Prepare.mjs";
+import { writeMantaConfig } from "./e2e-check.mjs";
 
 const [OLD, sizeArg = "15.5", root = "/var/tmp/upgrade-measure"] = process.argv.slice(2);
 const TARGET = Number(sizeArg) * 1024 ** 3;
@@ -50,9 +50,7 @@ const decideFn = (body) => {
   return { kind: "text", text: "reply " + "lorem ipsum dolor sit amet ".repeat(20) };
 };
 const mock = await startMockAnthropic({ decideFn });
-const config = { ...JSON.parse(mergeV2Config("").text), provider: { anthropic: { options: { baseURL: `${mock.url}/v1`, apiKey: "mock" } } }, permission: { "*": "allow" } };
-delete config.instructions;
-writeFileSync(join(env.XDG_CONFIG_HOME, "opencode", "opencode.jsonc"), JSON.stringify(config));
+writeMantaConfig(env, mock.url);
 const data = join(env.XDG_DATA_HOME, "opencode");
 const file = join(data, "opencode.db");
 
@@ -60,10 +58,7 @@ async function serve(version) {
   const bin = await ensureBinary({ version });
   const port = await freePort();
   const t0 = Date.now();
-  const log = createWriteStream(join(root, `serve-${version}.log`), { flags: "a" });
-  const child = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], { cwd: join(root, "project"), env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  child.stdout.pipe(log, { end: false });
-  child.stderr.pipe(log, { end: false });
+  const child = spawnServe(bin, port, { cwd: join(root, "project"), env, logFile: join(root, `serve-${version}.log`) });
   const api = async (method, path, body) => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { authorization: basicAuthHeader(password), "content-type": "application/json" }, body: body && JSON.stringify(body) });
     const text = await r.text();
