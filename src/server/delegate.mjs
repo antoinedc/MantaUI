@@ -4713,7 +4713,7 @@ async function finishV2Tail(updated, deps, { segment, resourcesHeld, clearProgre
   const endedAs = updated.status;
   if (segment) void deps.livenessLog.appendSegment(segment);
   // first: the result says what was stopped, and queued work only starts once it is
-  if (updated.stopOwed) await finishOwedStop(updated.id, deps);
+  if (updated.stopOwed?.at <= clockOf(deps)) await finishOwedStop(updated.id, deps);
 
   await notifyJobEnded(updated, deps);
   if (updated.childSessionID) {
@@ -5169,7 +5169,7 @@ export async function deliverJobResult(id, deps = {}) {
   try {
     let job = (await load()).find((j) => j.id === id);
     if (!job || !isTerminal(job) || job.completionDelivery !== "pending") return { ok: true, skipped: "not-pending" };
-    if (job.stopOwed) {
+    if (job.stopOwed?.at <= clockOf(deps)) {
       await finishOwedStop(id, deps);
       job = (await load()).find((j) => j.id === id) ?? job;
     }

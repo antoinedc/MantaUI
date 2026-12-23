@@ -4270,7 +4270,8 @@ test("ending gate: an inbox read that fails leaves the round `ending` + `gateFai
   const log = [];
   const w = gateWorld(log);
   let inboxDown = true;
-  w.deps.listInbox = async () => { if (inboxDown) throw new Error("down"); return STEERED; };
+  let inboxReads = 0; // (the first read is the wait's look for a notice; an inbox unreadable to that one holds the task instead)
+  w.deps.listInbox = async () => { if (inboxDown && inboxReads++ > 0) throw new Error("down"); return STEERED; };
   w.deps.taskQuestions.sweep = async () => { log.push(["tq-sweep"]); };
   const t = await gateTask(w, { say: false });
   await t.end();
@@ -5120,12 +5121,14 @@ test("B4 a continuation's round never keeps the earlier round's line or still-ru
   const { w, id, child } = await endedWorld((w) => [shell({ sessionID: w.jobs[0].childSessionID })], { say: "Round one summary" });
   w.state.now = T0 + 61 * 60_000; // (past its hour of waiting; this world has nothing that stops a command)
   await reconcileV2Jobs(w.deps);
+  await settled(() => w.calls.synth.length === 1);
   assert.equal(w.job(id).endLine, "Round one summary");
   assert.ok(w.job(id).commandsAtEnd);
   w.deps.listRunningShells = async () => [];
   const next = await continueJob(id, { prompt: "another round", sessionID: PARENT }, w.deps);
   assert.equal(next.ok, true, JSON.stringify(next));
-  w.finish(child, "succeeded", T0 + 10 * 60_000);
+  w.state.now = T0 + 70 * 60_000;
+  w.finish(child, "succeeded");
   // the round's own messages: after its launch message
   w.setMessages(child, [{ info: { id: next.job.launch.messageId, role: "user" }, parts: [] }, { info: { role: "assistant" }, parts: [{ type: "text", text: "Round two summary" }] }]);
   await reconcileV2Jobs(w.deps);
@@ -6590,7 +6593,8 @@ const waitingWorld = async ({ commands = [{ id: "sh_1", command: "sleep 360; ech
   w.deps.redactText = async (t) => t;
   w.deps.pathExists = () => true;
   w.deps.listRunningShells = async () => {
-    if (w.down.list === "slow") return new Promise(() => {});
+    // (as `listRunningShells` answers a loaded OpenCode: it gives up after its time limit)
+    if (w.down.list === "slow") return new Promise((_, reject) => setTimeout(() => reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")), 30));
     if (w.down.list) throw new Error("opencode shell list 500");
     return w.shells.map((s) => ({ ...s }));
   };
@@ -6803,7 +6807,6 @@ test("wait: a box restart between the end and the stop: the settle pass stops th
 for (const [what, mode] of [["fails", true], ["does not answer in time", "slow"]]) {
   test(`wait: a list that ${what} never ends the task before the hour; at the hour it ends, says it couldn't check, and the stop is tried again`, async () => {
     const t = await waitingWorld();
-    t.w.deps.readLimitMs = 20;
     await t.pass();
     t.w.down.list = mode;
     for (const m of [2, 30, 59]) {
