@@ -111,6 +111,8 @@ export const ARCHITECT_NOT_STARTED =
 const withArchitectNote = (error) => `${String(error).replace(/[.\s]+$/, "")}. ${ARCHITECT_NOT_STARTED}`;
 
 const handoffError = (error, fallback) => (error === CAP_ERROR ? HANDOFF_BUSY : error || fallback);
+// what a launch's answer says about the task's effort: the level, and why an earlier one was not kept
+const effortAnswer = (res) => ({ ...(res.job?.effort ? { effort: res.job.effort } : {}), ...(res.effortNote ? { effortNote: res.effortNote } : {}) });
 const CONSUMED_MAX = 1000; // handoff invocations remembered, so a replayed tool call is refused
 const EXCERPT_FETCH = 60; // messages read to find EXCERPT_MESSAGES with text in them
 
@@ -815,7 +817,7 @@ const HANDOFF_VERIFY = {
   tool: "agent_handoff",
   couldnt: "Couldn't verify this handoff; try again",
   notLead: "Only the lead can hand off work",
-  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "project", "item", "topic", "base"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["agent", "title", "brief", "continueJob", "model", "effort", "project", "item", "topic", "base"].every((k) => same(given[k], b[k])),
 };
 // Topic tools (consolidated work, phase 3c): the three that still do something (`topic_start` is retired: it answers a sentence and is never bound), bound like `agent_handoff`. The fields each one
 // posts are the ones compared with the live running call (an omitted field is not the same as a present one, `same`).
@@ -881,7 +883,7 @@ const CHAT_START_VERIFY = {
   tool: "agent_start_task",
   couldnt: CHAT_COULDNT_VERIFY,
   notLead: OWN_CHAT_ONLY,
-  matches: (given, b) => ["project", "title", "brief", "continueJob", "item"].every((k) => same(given[k], b[k])),
+  matches: (given, b) => ["project", "title", "brief", "continueJob", "effort", "item"].every((k) => same(given[k], b[k])),
 };
 // Why a chat Manta doesn't lead isn't led, when the box knows: appended to the refusal so the lead can tell the user (`withWhy`).
 const NOT_LED_WHY = {
@@ -3179,6 +3181,7 @@ export function createAgentsEngine({
       brief: typeof input?.brief === "string" ? input.brief : "",
       continueJob: typeof input?.continueJob === "string" ? input.continueJob : "",
       model: typeof input?.model === "string" ? input.model.trim() : "",
+      effort: typeof input?.effort === "string" ? input.effort.trim() : "",
       project: typeof input?.project === "string" ? input.project : "",
       item: typeof input?.item === "string" ? input.item.trim() : "",
       topic: typeof input?.topic === "string" ? input.topic.trim() : "",
@@ -3305,12 +3308,13 @@ export function createAgentsEngine({
         ...topicFieldsOf(b, verified),
         ...(b.item ? { itemRef: { item: b.item, project: itemProject } } : {}),
         ...(named.model ? { model: named.model } : {}), // none: the round keeps the model the task last ran on
+        ...(b.effort ? { effort: b.effort } : {}), // none: the round keeps the task's effort
         ...(architect ? { architect: { mode: roundMode } } : {}),
         queueIfFull: true, // a full box queues the round (the same task, session and branch) instead of refusing it
       });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
-      if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position };
-      return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
+      if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position, ...effortAnswer(res) };
+      return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...effortAnswer(res), ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
     // a named project: its context by id (never re-derived from a folder); else the chat's own folder, as before
@@ -3343,6 +3347,7 @@ export function createAgentsEngine({
       // the branch the task stacks on, named by the lead; none: the remote's default branch
       ...(b.base ? { base: b.base } : {}),
       ...(named.model || agent.meta.model ? { model: named.model ?? agent.meta.model } : {}),
+      ...(b.effort ? { effort: b.effort } : {}),
       name,
       title,
       agentName: agent.meta.name,
@@ -3372,7 +3377,7 @@ export function createAgentsEngine({
       return { ...refuse(handoffError(res?.error, "The task couldn't be started")), ...(res?.code === ALREADY_RUNNING ? { code: ALREADY_RUNNING, jobId: res.jobId } : {}) };
     }
     // the same brief asked again while it waits: the record it already has, nothing new to count or link
-    if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position };
+    if (res.duplicate) return { ok: true, jobId: res.job.id, agentName: agent.meta.name, queued: true, position: res.position, ...effortAnswer(res) };
     if (target) await countLaunchForProject(slug, target.id);
     else await countLaunch(slug, directory);
     if (isBuiltInDev(agent)) {
@@ -3386,7 +3391,7 @@ export function createAgentsEngine({
       }
       noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project, chat: b.sessionID });
     }
-    return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
+    return { ok: true, jobId: res.job.id, agentName: agent.meta.name, ...effortAnswer(res), ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
   /**
@@ -3809,6 +3814,7 @@ export function createAgentsEngine({
       title: typeof input?.title === "string" ? input.title : "",
       brief: typeof input?.brief === "string" ? input.brief : "",
       continueJob: typeof input?.continueJob === "string" ? input.continueJob : "",
+      effort: typeof input?.effort === "string" ? input.effort.trim() : "",
       item: typeof input?.item === "string" ? input.item.trim() : "",
     };
     const refuse = (error) => ({ ok: false, error });
@@ -3877,9 +3883,9 @@ export function createAgentsEngine({
     const name = requestTitle(title, slug);
     if (stored) {
       // (a full box queues the round: `chatOwner` lets `restoreQueuedInput` rebuild the ownership check when it starts)
-      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug }, ...itemRef });
+      const res = await delegate.continueJob(stored.id, { prompt: b.brief, sessionID: b.sessionID, name, title, request: title, allowPr: false, admit, queueIfFull: true, chatOwner: { sessionID: b.sessionID, slug }, ...(b.effort ? { effort: b.effort } : {}), ...itemRef });
       if (!res?.ok) return refuse(handoffError(res?.error, "The task couldn't be continued"));
-      return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
+      return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: res.job.branch ?? null, isolation, ...effortAnswer(res), ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
     }
 
     // 6. the seat (read only: a seat this launch would create is written only once the launch is confirmed) and the project's own memory
@@ -3904,6 +3910,7 @@ export function createAgentsEngine({
       agentDir: agent.dir,
       isolation,
       ...(model ? { model } : {}),
+      ...(b.effort ? { effort: b.effort } : {}),
       name,
       title,
       agentName: agent.meta.name,
@@ -3924,14 +3931,14 @@ export function createAgentsEngine({
     const res = await startSpecialistTask(job, writer);
     if (writer && !res?.ok && (res?.error === "declined" || res?.error === "approval timed out")) return refuse("The user declined the task");
     if (!res?.ok) return { ...refuse(handoffError(res?.error, "The task couldn't be started")), ...(res?.code === ALREADY_RUNNING ? { code: ALREADY_RUNNING, jobId: res.jobId } : {}) };
-    if (res.duplicate) return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: null, isolation, queued: true, position: res.position };
+    if (res.duplicate) return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded: false, branch: null, isolation, queued: true, position: res.position, ...effortAnswer(res) };
 
     // 8. confirmed (the opening prompt was accepted) → the seat; an uncertain launch waits for the reconcile
     let seatAdded = false;
     if (res.job?.seatOwed && res.job.launchState === "running" && !res.uncertain) seatAdded = (await settleSeatOf(res.job)).created === true;
     await countLaunchForProject(slug, project.id);
     noteDevTask({ agent, jobId: res.job.id, title, brief: b.brief, project: project.id, chat: b.sessionID });
-    return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation, ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
+    return { ok: true, jobId: res.job.id, project: { id: project.id, name: project.name }, seatAdded, branch: res.job.branch ?? null, isolation, ...effortAnswer(res), ...(res.queued ? { queued: true, position: res.position } : {}), ...(res.uncertain ? { uncertain: true } : {}) };
   }
 
   /**

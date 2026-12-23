@@ -91,6 +91,8 @@ test("a delegate job's `base` reaches the launch trimmed; an absent or blank one
   assert.equal(started[0].base, "job-earlier");
   assert.equal("base" in started[1], false);
   assert.equal("base" in started[2], false);
+  await registration.launch.delegate({ ...body, effort: "high" });
+  assert.equal(started[3].effort, "high", "the asked-for effort reaches the launch too");
 });
 
 /** Two overlapping human messages in a tracked chat: a delegate call made while answering the first, after the second had arrived. */

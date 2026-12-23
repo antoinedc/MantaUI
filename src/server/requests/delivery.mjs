@@ -435,7 +435,7 @@ export function createRequestDelivery({ store, path, listMessages, readJobs, rea
   // ---- starting a failed handed-off task again, for the person (`work:run-again`)
   // The launch a failed run came from, as its conversation made it: the `agent_handoff` call's stored input (the brief as the lead wrote it) and the proof of that call. Found from the run's `job` receipt
   // by primary keys alone. null when none is kept: the task was launched untracked (no receipt), or by another tool.
-  const RERUN_FIELDS = ["sessionID", "agent", "title", "brief", "model", "project", "base", "source", "requestId"];
+  const RERUN_FIELDS = ["sessionID", "agent", "title", "brief", "model", "effort", "project", "base", "source", "requestId"];
   function storedLaunchOf(jobId) {
     const operationId = journal.get("job", jobId)?.tracking?.operationId;
     const rec = operationId ? journal.dispatchOfOperation(operationId) : null;

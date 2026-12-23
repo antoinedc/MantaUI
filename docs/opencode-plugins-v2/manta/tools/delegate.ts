@@ -24,6 +24,13 @@ export const BASE_DESCRIPTION =
   "e.g. another job's branch from `delegate_list`. Omit it: a job then starts from the remote's default branch, freshly " +
   "fetched, and its first message says which commit that was. A name that isn't a branch, remote branch or commit refuses the launch.";
 
+// The `effort` argument of `delegate`, `agent_handoff` and `agent_start_task`, and how their answers name it.
+export const EFFORT_DESCRIPTION =
+  'Optional reasoning effort level the task\'s model offers (e.g. "high"), kept by later rounds; set it only when the user asks or the work clearly needs more or less thinking.';
+export function effortText(effort: unknown, note?: unknown): string {
+  return (effort ? ` Effort: ${effort}.` : "") + (note ? ` ${note}` : "");
+}
+
 function humanMs(ms: number): string {
   const total = Math.max(0, Math.round(ms / 60_000));
   const h = Math.floor(total / 60);
@@ -40,6 +47,7 @@ function describeJob(j: any): string {
   if (agent) parts.push(`agent=${agent}`);
   if (j?.branch) parts.push(`branch=${j.branch}`);
   if (j?.worktree) parts.push(`worktree`);
+  if (j?.effort) parts.push(`effort=${j.effort}`);
   if (Number(j?.attempt) > 1) parts.push(`round ${j.attempt}`);
   const lines = [parts.join(" ")];
   const v = j?.view;
@@ -109,6 +117,7 @@ export const createTools = (call = serverCall) => ({
             "Omit to let Auto route the subagent on its own intent. " +
             "Not validated client-side.",
         ),
+        effort: str(EFFORT_DESCRIPTION),
         subagent_type: str(
           "The subagent type / role for this background job, passed to the " +
             "router as the job's intent ('general', 'explore', 'build', 'plan', " +
@@ -153,13 +162,14 @@ export const createTools = (call = serverCall) => ({
         base: str(BASE_DESCRIPTION),
         ...requestFields(),
       },
-      ["model", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", "base", ...requestOptional],
+      ["model", "effort", "subagent_type", "tools", "maxDurationMinutes", "topic", "item", "base", ...requestOptional],
     ),
     async execute(args, context) {
       const res = await call("POST", "/api/delegate", {
         prompt: args.prompt,
         model: args.model,
         subagent_type: args.subagent_type,
+        ...(args.effort ? { effort: args.effort } : {}),
         tools: args.tools,
         maxDurationMinutes: args.maxDurationMinutes,
         ...(args.topic ? { topic: args.topic } : {}),
@@ -174,7 +184,8 @@ export const createTools = (call = serverCall) => ({
       const name = res?.job?.name ?? res?.name ?? "background";
       if (res?.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Do not start another.`;
       const id = res?.job?.id ?? res?.id ?? "";
-      if (res?.queued === true) return queuedText(res.position, id);
+      const effort = effortText(res?.job?.effort, res?.effortNote);
+      if (res?.queued === true) return queuedText(res.position, id) + effort;
       if (res && res.ok === false) {
         // The job was declined (user picked "Not now") or the approval timed out.
         // Surface the reason so the model does not retry blindly.
@@ -184,7 +195,8 @@ export const createTools = (call = serverCall) => ({
         `Started background job "${name}" (id ${id}). It runs in its own session and\n` +
         "worktree; the main conversation is not blocked. You do NOT have its results yet\n" +
         "— they will arrive as a separate message when it finishes. Do not report or\n" +
-        "guess its findings before then."
+        "guess its findings before then." +
+        effort
       );
     },
   },
@@ -261,7 +273,8 @@ export const createTools = (call = serverCall) => ({
       return (
         `Sent another round to background job "${name}" (id ${id}). You do NOT have its\n` +
         "result yet — it will arrive as a separate message when this round finishes. Do\n" +
-        "not report or guess it before then."
+        "not report or guess it before then." +
+        effortText(res?.job?.effort, res?.effortNote)
       );
     },
   },

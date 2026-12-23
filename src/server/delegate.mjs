@@ -1459,6 +1459,56 @@ export function resolveNamedModel(model, catalog) {
   return { providerID: resolved.providerID, modelID: resolved.id };
 }
 
+// ---- reasoning effort (OpenCode calls a level a model "variant") ----
+// A level is checked against the model that will really run, from the levels OpenCode lists for it. Never dropped silently.
+
+const cleanEffort = (v) => String(v ?? "").trim();
+
+/**
+ * `effort` on `model` (null = the model OpenCode would use by itself in `at.directory` for `at.agent`): `{ model }` carrying the level as its variant, or `{ error }`, a
+ * plain sentence. `unsupported` is set when the model is known and simply doesn't offer the level.
+ */
+async function withEffort(model, effort, deps, at) {
+  let target = model;
+  let listed;
+  if (!target) {
+    let why = "";
+    try {
+      target = await deps.getTaskModel?.(at.directory, at.agent);
+    } catch (e) {
+      why = ` (${e?.message ?? e})`;
+    }
+    if (!target) return { error: `Couldn't read the project's default model${why}, so effort "${effort}" can't be checked. Name a model, or leave effort out.` };
+  }
+  try {
+    listed = ((await deps.listModels?.()) ?? []).find((m) => m.providerID === target.providerID && m.id === target.modelID);
+  } catch (e) {
+    return { error: `Couldn't check effort "${effort}": ${e?.message ?? e}` };
+  }
+  const name = `${target.providerID}/${target.modelID}`;
+  if (!listed) return { error: `Couldn't check effort "${effort}": "${name}" isn't in OpenCode's model list right now. Try again, or leave effort out.` };
+  const levels = (listed.variants ?? []).map((v) => v.id);
+  if (!levels.includes(effort)) {
+    return {
+      unsupported: name,
+      error: levels.length
+        ? `Model "${name}" has no effort level "${effort}". It has: ${levels.join(", ")}.`
+        : `Model "${name}" has no effort levels, so effort can't be set for it. Leave effort out.`,
+    };
+  }
+  return { model: { providerID: target.providerID, modelID: target.modelID, variant: effort } };
+}
+
+// An earlier round's level, carried to `model`: kept when the model has it, else the model's own default and a note that says so.
+async function carryEffort(model, effort, deps, at) {
+  const res = await withEffort(model, effort, deps, at);
+  if (!res.unsupported) return res;
+  return {
+    model: model ? { providerID: model.providerID, modelID: model.modelID } : null,
+    note: `"${res.unsupported}" has no effort level "${effort}", so this round uses the model's default effort.`,
+  };
+}
+
 // The closest models for a query that matched nothing. A whole "provider/model" key rarely appears inside an id, so when the plain
 // query finds nothing its own words (split at every non-alphanumeric) are tried before giving up.
 function closestModels(query, src) {
@@ -2149,11 +2199,28 @@ export async function startJob(input, deps = {}) {
     }
   }
 
-  const effectiveModel = input?.model ? deliverModel : routedModel;
+  let effectiveModel = input?.model ? deliverModel : routedModel;
+
+  // The effort asked for (or carried over from an earlier round), on the model picked above, before anything is created.
+  const asked = cleanEffort(input?.effort);
+  const carried = asked ? "" : cleanEffort(input?.inheritedEffort);
+  let effortNote;
+  // with no model picked, the level goes on the folder's own model; a worktree is asked again once it exists (it may differ)
+  const folderEffort = effectiveModel ? "" : asked || carried;
+  if (asked || carried) {
+    const at = { directory: parentDirectory, agent: launchAgentOf(input) };
+    const res = asked ? await withEffort(effectiveModel, asked, deps, at) : await carryEffort(effectiveModel, carried, deps, at);
+    if (res.error) return { ok: false, error: res.error };
+    effectiveModel = res.model;
+    effortNote = res.note;
+    // what the record says, and what a queued start is asked with again
+    input = { ...input, effort: res.model?.variant, inheritedEffort: undefined };
+  }
 
   // Every job is a real V2 child session moved
   // into its worktree, completing from raw execution outcomes.
-  return wireResult(await startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps));
+  const out = wireResult(await startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel, folderEffort }, deps));
+  return effortNote && out.ok ? { ...out, effortNote } : out;
 }
 
 // ---------------------------------------------------------------------------
@@ -3618,6 +3685,9 @@ export async function resumeJob(id, deps = {}) {
 // V2 jobs that were running when the box restarted are NOT handled here: their
 // state is read from opencode (reconcileV2Jobs), never guessed.
 // ---------------------------------------------------------------------------
+
+/** The model (and level) a task last ran on, else the one it named; null when it pinned none. */
+const lastModelOf = (job) => toDeliverModel(job.launch?.model) ?? parseModelString(job.requestedModel ?? job.model);
 
 /** "providerID/modelID" → {providerID, modelID} (the model id may itself contain "/"). */
 function parseModelString(value) {
@@ -6580,6 +6650,7 @@ function startAfresh(old, input, deps) {
   const itemRef = input.itemRef ?? (old.item ? { item: old.item.id, project: old.item.project } : old.itemRef);
   return startJob({ ...old, ...input, itemRef, parentSessionID: input.sessionID, parentDirectory: old.parentDirectory,
     prompt: input.prompt, permission: old.basePermission ?? old.permission, model: input.model ?? old.launch?.model,
+    effort: input.effort, inheritedEffort: input.effort ? undefined : old.effort,
     ...(old.specialist ? { autonomy: continuationAutonomy(deps, { autonomyKey: old.autonomyKey, writer: isWriterJob(old) }), continuationAutonomy: { autonomyKey: old.autonomyKey, writer: isWriterJob(old) } } : {}),
     isolation: old.isolation ?? "worktree", isolationRequired: old.isolation !== "none",
     // the shell-output cap trial: a follow-up round stays in its task's arm (a fresh session id must not re-draw it)
@@ -6651,6 +6722,8 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     }
   }
 
+  let effortNote;
+  const noted = (res) => (effortNote ? { ...res, effortNote } : res);
   return withSessionResources(child, async () => {
     // A specialist's task keeps the permissions it was created with (OpenCode installs them at creation), so another
     // round only runs under the very settings that started it (Agents Phase 3 §4).
@@ -6678,6 +6751,24 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     if (rs.state === "missing") return { ok: false, status: 409, error: "that job has no session to continue" };
     if (rs.state !== "found") return { ok: false, status: 500, error: "couldn't read the job's session — try again" };
     const sessionDirectory = rs.session?.directory || peeked.job.parentDirectory;
+
+    // The round's effort: the one asked for, else the task's own. (A queued round already carries its model and level.)
+    let effortModel = null;
+    const asked = cleanEffort(input?.effort);
+    if (!stub && (asked || (namedModel && peeked.job.effort && !namedModel.variant))) {
+      const last = lastModelOf(peeked.job);
+      // (a cleaned-up worktree is only put back further down: the project folder answers for it)
+      const directory = sessionDirectory === peeked.job.worktree && !(await pathExistsVia(deps, sessionDirectory)) ? peeked.job.parentDirectory : sessionDirectory;
+      const at = { directory, agent: peeked.job.agent };
+      const res = asked
+        ? await withEffort(namedModel ?? last ?? toDeliverModel(rs.session?.model), asked, deps, at)
+        : last?.providerID === namedModel.providerID && last?.modelID === namedModel.modelID
+          ? { model: { ...namedModel, variant: peeked.job.effort } }
+          : await carryEffort(namedModel, peeked.job.effort, deps, at);
+      if (res.error) return { ok: false, status: 400, error: res.error };
+      effortModel = res.model;
+      effortNote = res.note;
+    }
 
     // The record write: re-check everything against the LIVE store, then append the successor.
     const reg = await jobsLock.runExclusive(async () => {
@@ -6708,16 +6799,19 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
+        // (the effort is read off the model this round is sent on, below)
+        effort: _eff,
         // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
         autoResumedFrom, stopTried, ...inherited } = old;
       const baseCeiling = withLivenessDefaults(old).baseCeilingMs;
       // the model this round is sent on: the named one, else the one the task last ran on (nothing pinned when it named none)
-      const roundModel = namedModel ?? toDeliverModel(old.launch?.model) ?? parseModelString(old.requestedModel ?? old.model);
+      const roundModel = effortModel ?? namedModel ?? lastModelOf(old);
       const job = {
         ...inherited,
         ...(input?.boxResume === true ? { autoResumedFrom, stopTried } : {}),
         ...(namedModel ? { model: `${namedModel.providerID}/${namedModel.modelID}`, requestedModel: `${namedModel.providerID}/${namedModel.modelID}` } : {}),
         ...livenessFieldsAtLaunch(baseCeiling),
+        ...(roundModel?.variant ? { effort: roundModel.variant } : {}),
         id: jobId ?? genId(),
         attempt: (old.attempt ?? 1) + 1,
         continues: old.id,
@@ -6798,7 +6892,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
     reg.job = await bindRunFor(reg.job, deps, { named: input?.itemRef });
     if (reg.queued) {
       void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
-      return reg;
+      return noted(reg);
     }
 
     const job = reg.job;
@@ -6854,7 +6948,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       if (!claimed) return { ok: false, status: 409, error: "that job was stopped before the new round started" };
       const sent = await submitCommand(claimed, deps, { undo });
       if (!sent.ok) return { ok: false, status: 500, error: `couldn't send to the job: ${sent.error}` };
-      return { ok: true, job: sent.job, ...(sent.uncertain ? { uncertain: true } : {}) };
+      return noted({ ok: true, job: sent.job, ...(sent.uncertain ? { uncertain: true } : {}) });
     } finally {
       inLaunch.delete(job.id);
     }
@@ -7398,6 +7492,7 @@ function askedFieldsOf({ input, prompt, name, jobId, tracked, requestedModel }) 
     ...(typeof input?.projectKey === "string" && input.projectKey ? { projectKey: input.projectKey } : {}),
     model: requestedModel ?? null,
     requestedModel: requestedModel ?? null,
+    ...(input?.effort ? { effort: input.effort } : {}),
   };
 }
 
@@ -7449,7 +7544,7 @@ function queuedTicketOf(stub, deps) {
  * window → send. A definite refusal at any step undoes what was made; an UNKNOWN
  * outcome never rolls anything back (see launchDelegate).
  */
-async function startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel }, deps) {
+async function startJobV2({ input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel, folderEffort }, deps) {
   const { load = loadJobs, save = saveJobs, publish, listProjects, gitRemoveWorktree, now = () => Date.now() } = deps;
   for (const dep of ["createChildSession", "moveSession", "sendChildPrompt", "newWindow", "listProjects"]) {
     if (typeof deps[dep] !== "function") return { ok: false, error: `background jobs are not wired in this server (${dep} is missing)` };
@@ -7628,7 +7723,16 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (readOnly && tracked?.checkout) jobPermission.push({ permission: "external_directory", pattern: `${executionDirectory}/**`, action: "allow" });
 
     const t = now();
-    const launchModel = toDeliverModel(effectiveModel);
+    let launchModel = toDeliverModel(effectiveModel);
+    // the worktree holds only what is committed, so its default model can differ from the project folder's: the task runs on the worktree's
+    if (folderEffort && worktree) {
+      const res = await withEffort(null, folderEffort, deps, { directory: worktree, agent: jobAgent });
+      if (res.error) {
+        await gitRemoveWorktree?.({ path: worktree, force: false })?.catch((e) => console.warn(`[delegate] couldn't remove ${worktree}:`, e?.message ?? e));
+        return { ok: false, error: res.error };
+      }
+      launchModel = res.model;
+    }
     const ceilingMs = initialCeilingMs({ sweepAllowanceMs: input?.sweepAllowanceMs, maxDurationMinutes: input?.maxDurationMinutes });
     const launchText = buildJobPrompt({
       prompt,
