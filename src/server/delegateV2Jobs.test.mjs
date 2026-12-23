@@ -7182,3 +7182,26 @@ test("wait: a message still unread in an idle session holds the hour's end once,
   await settled(() => t.w.calls.synth.length === 1);
   assert.equal(t.job().status, "done");
 });
+
+// The same restart, for a permission ask (#268): the pump asks `claimSession` before trust mode or the user can see it.
+test("permission right after a restart: a subagent below a job's subagent is known as the job's, and each parent is read once", async () => {
+  const { w, child } = await tqTask();
+  w.sessions.set("ses_kid", { id: "ses_kid", parentID: child, time: {} });
+  w.sessions.set("ses_grandkid", { id: "ses_grandkid", parentID: "ses_kid", time: {} });
+  w.sessions.set("ses_chatkid", { id: "ses_chatkid", parentID: PARENT, time: {} });
+  const reads = [];
+  const engine = createDelegateEngine({ ...w.deps, taskQuestions: w.tq, readSession: (sid) => (reads.push(sid), w.deps.readSession(sid)) });
+  assert.equal(await engine.claimSession("ses_grandkid"), true);
+  assert.equal(engine.ownsSession("ses_grandkid"), true, "indexed for the callers that only read the index");
+  assert.equal(await engine.claimSession("ses_chatkid"), false);
+  const seen = reads.length;
+  assert.equal(await engine.claimSession("ses_chatkid"), false);
+  assert.equal(reads.length, seen, "a chat's next ask costs no read");
+  await closeTq(w);
+});
+
+test("index.mjs gives the permission pump and the status reconciler the parent-reading ownership check (production wiring)", async () => {
+  const src = await readFile(new URL("./index.mjs", import.meta.url), "utf8");
+  assert.match(src, /const claimUnattendedSession = async \(sid\) => agentTrials\.ownsSession\(sid\) \|\| \(await delegateEngine\.claimSession\(sid\)\);/);
+  assert.equal(src.match(/ownsSession: claimUnattendedSession,/g)?.length, 2);
+});
