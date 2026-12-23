@@ -140,6 +140,15 @@ final class VoiceOutbox {
         }
     }
 
+    /// Bring over what was left under the conversations `sessionId` replaced
+    /// (handoffs that happened while the chat wasn't open here). A branch origin
+    /// is still its own conversation.
+    func adopt(_ previous: [HandoffPreviousEntry], into sessionId: String) {
+        for entry in previous where entry.kind == .predecessor {
+            reassign(from: entry.sessionId, to: sessionId)
+        }
+    }
+
     /// The audio of a single-segment recording, removing it from the phone
     /// (terminal dictation, which keeps nothing).
     func takeAudio(_ recording: VoiceRecording) -> Data? {

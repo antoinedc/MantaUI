@@ -286,6 +286,33 @@ final class VoiceOutboxTests: XCTestCase {
         XCTAssertNotNil(outbox.draft(sessionId: "ses_b"))
     }
 
+    /// The chat was handed off while it wasn't open on the phone: the box's
+    /// links are all that says which conversation replaced which.
+    func testARecordingLeftUnderAReplacedChatShowsInItsSuccessorAfterTwoHandoffs() async throws {
+        let outbox = makeOutbox()
+        let oldest = try record(outbox) // under ses_a
+        var middle = VoiceRecording(id: outbox.newRecordingID(), sessionId: "ses_b", state: .draft)
+        middle.segments = []
+        try outbox.save(middle)
+        var origin = VoiceRecording(id: outbox.newRecordingID(), sessionId: "ses_origin", state: .waiting)
+        origin.segments = []
+        try outbox.save(origin)
+
+        // ses_origin branched into ses_a, which was handed off to ses_b, then ses_c.
+        let previous = HandoffPrevious.entries(lineage: [
+            (sessionId: "ses_c", links: HandoffLinks(replaces: "ses_b")),
+            (sessionId: "ses_b", links: HandoffLinks(replaces: "ses_a")),
+            (sessionId: "ses_a", links: HandoffLinks(branchedFrom: "ses_origin")),
+        ])
+        outbox.adopt(previous, into: "ses_c")
+
+        XCTAssertEqual(outbox.waiting(sessionId: "ses_c").map(\.id), [oldest.id])
+        XCTAssertEqual(outbox.draft(sessionId: "ses_c")?.id, middle.id)
+        XCTAssertEqual(outbox.waiting(sessionId: "ses_origin").map(\.id), [origin.id],
+                       "a branch origin was not replaced")
+        XCTAssertEqual(VoiceOutbox(root: root).waiting(sessionId: "ses_c").map(\.id), [oldest.id])
+    }
+
     func testLeftoversWithoutARecordAreSweptAtStartButUnreadableRecordsAreKept() async throws {
         _ = makeOutbox()
         let orphan = root.appendingPathComponent("orphan")

@@ -488,6 +488,11 @@ private struct ChatScreenContent: View {
                 // over says so once (the notice is consumed).
                 if let notice = composer.consumeSeedNotice() { store.actionHint = notice }
             }
+            // The box's replacement chain, however many handoffs happened while this
+            // chat was closed: recordings left under them belong here now.
+            .onChange(of: handoffStore.previous, initial: true) { _, previous in
+                VoiceOutbox.shared.adopt(previous, into: store.sessionId)
+            }
             // Any successful insert/attach into the composer focuses it.
             .onChange(of: composer.focusRequest) { _, _ in
                 composerFocused = true
