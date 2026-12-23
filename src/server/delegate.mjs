@@ -4234,6 +4234,14 @@ async function folderIsGone(dir, deps) {
   }
 }
 
+/** The job's session and its subagents', and whether the job's own is still there. Throws when that can't be read. */
+async function taskSessions(job, deps) {
+  const state = typeof deps.readSession === "function" ? (await deps.readSession(job.childSessionID))?.state : "found";
+  if (state !== "found" && state !== "missing") throw new Error("the session can't be read");
+  const kids = state === "found" && typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
+  return { state, sessions: new Set([job.childSessionID, ...kids.map((k) => k.id)]) };
+}
+
 /**
  * Why an ended task's work may not be over (its folder stays), or null. The job's session and its subagents are asked in the order an end travels:
  * a command ends → an inbox item → a turn. A list that can't be read counts as still working: a folder is never removed blind.
@@ -4243,10 +4251,7 @@ async function taskStillWorking(job, deps, { commandsOnly = false } = {}) {
   deps = limitReads(deps);
   let asking = COMMANDS_RUNNING; // (what an unreadable answer is recorded as)
   try {
-    const state = typeof deps.readSession === "function" ? (await deps.readSession(job.childSessionID))?.state : "found";
-    if (state !== "found" && state !== "missing") throw new Error("the session can't be read");
-    const kids = state === "found" && typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
-    const sessions = new Set([job.childSessionID, ...kids.map((k) => k.id)]);
+    const { state, sessions } = await taskSessions(job, deps);
     // (nothing can be removed from a folder that is gone, and a failed read about it, a loaded OpenCode's time limit, would keep the record for ever)
     if ((await listJobShells(job, deps, sessions, { skipGone: true }))?.length) return COMMANDS_RUNNING;
     if (state === "missing" || commandsOnly) return null; // nothing can reply or wait in a session that is not there
@@ -4376,7 +4381,7 @@ async function sendNoWake(job, wait, deps) {
     `${wait.commands.map((c) => `- ${c.command}`).join("\n")}\n\n${BEFORE_RUNNING_AGAIN}`;
   await withSessionResources(job.childSessionID, async () => {
     const live = ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id);
-    if (live?.status !== "running") return;
+    if (live?.status !== "running" || live.childSessionID !== job.childSessionID || deps.deferSettlement?.(live.childSessionID)) return;
     try {
       await deps.sendChildPrompt({ sessionId: job.childSessionID, text, messageID: noWakeId(job, wait.idleSince), delivery: "steer" });
     } catch (e) {
@@ -4455,10 +4460,7 @@ async function stopTaskCommands(job, deps) {
   const { why } = job.stopOwed;
   // a child ended for stalling or running out of time may still be working, and could start another command
   if ((job.endReason === "stalled" || job.endReason === "time-limit") && typeof deps.abortSession === "function") await deps.abortSession(job.childSessionID);
-  const state = typeof deps.readSession === "function" ? (await deps.readSession(job.childSessionID))?.state : "found";
-  if (state !== "found" && state !== "missing") throw new Error("the session can't be read");
-  const kids = state === "found" && typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
-  const sessions = new Set([job.childSessionID, ...kids.map((k) => k.id)]);
+  const { sessions } = await taskSessions(job, deps);
   const inFolder = async (dir) => (await deps.listRunningShells(dir)).map((x) => ({ ...x, directory: dir }));
   const listed = (await listJobShells(job, { ...deps, listRunningShells: inFolder }, sessions)) ?? [];
   const named = await ownedCommands(listed.filter((x) => x.id), sessions, deps, { startedBefore: job.finishedAt });

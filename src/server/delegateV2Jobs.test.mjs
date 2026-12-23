@@ -6594,7 +6594,7 @@ const waitingWorld = async ({ commands = [{ id: "sh_1", command: "sleep 360; ech
   w.deps.pathExists = () => true;
   w.deps.listRunningShells = async () => {
     // (as `listRunningShells` answers a loaded OpenCode: it gives up after its time limit)
-    if (w.down.list === "slow") return new Promise((_, reject) => setTimeout(() => reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")), 30));
+    if (w.down.list === "slow") return new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" })), 30));
     if (w.down.list) throw new Error("opencode shell list 500");
     return w.shells.map((s) => ({ ...s }));
   };
@@ -6618,6 +6618,11 @@ const waitingWorld = async ({ commands = [{ id: "sh_1", command: "sleep 360; ech
   const at = (ms) => (w.state.now = T0 + ms);
   const pass = () => reconcileV2Jobs(w.deps);
   return { w, id, child, at, pass, job: () => w.job(id), text: () => w.calls.synth[0]?.body.text ?? "" };
+};
+// a foreground subagent of the task, over per the task's own timeline
+const addSubagent = ({ w, child }) => {
+  w.sessions.set("ses_kid", { id: "ses_kid", parentID: child });
+  w.timelines.set(child, [...w.timelines.get(child), { type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_kid" } } }] }]);
 };
 const opening = 1; // the job's own opening prompt is the first thing sent to its child
 
@@ -6692,9 +6697,7 @@ test("wait: at the hour it ends normally with its last message, the commands are
 
 test("wait: a command of a subagent holds the task, and is stopped at the hour", async () => {
   const t = await waitingWorld({ commands: [] });
-  t.w.sessions.set("ses_kid", { id: "ses_kid", parentID: t.child });
-  // the foreground subagent is over, per the task's own timeline
-  t.w.timelines.set(t.child, [...t.w.timelines.get(t.child), { type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_kid" } } }] }]);
+  addSubagent(t);
   t.w.shells.push(shell({ id: "sh_kid", sessionID: "ses_kid", startedAt: T0, command: "make review" }), shell({ id: "sh_other", sessionID: "ses_other", command: "theirs" }));
   await t.pass();
   assert.equal(t.job().status, "running");
@@ -7063,8 +7066,7 @@ test("wait: an OpenCode restart while a resumed task waits, with every slot take
 
 test("wait: a subagent's turn in between keeps what was waited for, and the two looks are counted anew after it", async () => {
   const t = await waitingWorld();
-  t.w.sessions.set("ses_kid", { id: "ses_kid", parentID: t.child });
-  t.w.timelines.set(t.child, [...t.w.timelines.get(t.child), { type: "assistant", content: [{ type: "tool", state: { status: "completed", metadata: { sessionID: "ses_kid" } } }] }]);
+  addSubagent(t);
   await t.pass();
   t.w.shells.length = 0;
   t.at(MINUTE);
