@@ -232,7 +232,7 @@ npm data, 23 Dec 2026:
 | Many questions after a restart when the check can't run | It tries other providers first. Rare, accepted |
 | Two actors restart one task | One claim per row |
 | Wrong folder chosen | Only the project's own main folder, never another worktree |
-| The box asks about an account that isn't approved either | It is refused once more, recorded, and not offered again |
+| The box asks about an account that isn't approved either | It is refused once more and recorded. It is never offered again for that task; for other tasks it loses its automatic use but can still be picked, listed last before Drop. A success there restores it |
 
 ## 15. Briefs for @dev
 
@@ -297,6 +297,15 @@ Common to all: repo antoinedc/MantaUI, base `origin/main`, one pull request each
   - **Plan limit:** the recorded `provider.quota` type also suggests it, even when the error text is generic; a stored reset time must still confirm it. A success on another account of the same provider doesn't hide the limit.
   - **Parallel runs:** only a run created after the failure ended replaces it. Test: A fails while a younger B on the same item runs and succeeds; A still gets its row.
   - **Lost runs:** define and test what a `lost` newest run does to an open row; it must not stay `recovering` for ever.
+
+**Also required (owner review of brief 5, 24 Dec):**
+- **Always pin the account.** Every retry of a refused task, on the same account too, first calls the per-task choice. Without it, normal seat balancing can move the task to another organisation. If the choice is refused, don't start: work out the options again, or ask.
+- **Wait out the plugin's cache.** When the task continues in the same session, start it at least 30 s after the choice was saved. A new session needs no wait. Test: refusal, choice, restart of the box, first request on the chosen account.
+- **Chosen account stops working.** The task ends with a sign-in error and is never sent elsewhere. Ask again with the options that can run now.
+- **User's pick or box's pick.** Mark the choice as the user's only when it comes from an answer. In manual mode the box never picks another account.
+- **Automatic move** only for the same kind of refusal, to an organisation with a later success of that kind. Unknown kind: ask.
+- **OpenAI:** no account option until the plugin can block an OpenAI request.
+- **"Use {model}":** take the models the user approved for subagents. Remove every provider that refused this task, and every model made by the company whose model refused it, also when sold through another provider. Keep those that are signed in, not at a limit and healthy, and that meet the agent's minimum quality. The existing model router picks the best at the task's level, also when automatic routing is off. If none is left, leave the option out. Never start it without the user's answer.
 
 ### Brief 7: the desktop, and switching it on
 - **Build:** the approved mockup: Recovering rows and logo, the grouped card, routines, the confirmation line. Remove the Failed state, filter, red rows, and Resume, Run again and Drop. The last commit turns the constant on.
