@@ -34,6 +34,11 @@ test("a run the box ended (time limit) does not take the type of an earlier turn
   assert.deepEqual([done.failure.type, done.failure.status], [null, null]);
 });
 
+test("an error from an earlier attempt is ignored when this attempt's turn recorded none", async () => {
+  const done = await finish(job(), "failed", { rows: REFUSED.slice(0, 2) });
+  assert.deepEqual([done.failure.type, done.failure.status], [null, null]);
+});
+
 test("a history that can't be read leaves the type empty, keeps what the record knows, and the task still ends", async () => {
   const done = await finish(job(), "failed", { rows: new Error("opencode is down") });
   assert.equal(done.status, "failed");
