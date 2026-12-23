@@ -1432,6 +1432,7 @@ export function createAgentsEngine({
   backgroundGate = null, // the background budget: `check({workType, model})` → { ok, reason } — agent-only work the tracker starts waits when it says no; `status()` is the pause the Fleet page says once
   postPrompt = null, // (args) → Promise: writes a message into a chat through the handoff admission seam (a chat a handoff replaced is followed to its successor)
   trackerStillWanted = null, // (spec) → boolean | Promise<boolean>: is the tracker launch still wanted (its item open, its label round open, its claim live): asked after the user's approval, before the task is admitted
+  trackerRoundOf = null, // (sessionId) → { dispatchId, itemId, number, project, labelId, round, handler, jobId, state, open } | null: the tracker's own launch row whose current session this is (it outlives the task list's record of a finished task)
   trackerMantaTurn = null, // (messageId) → { project, itemId, labelId, round } | null: the tracker's own question to Manta that a lead's turn answers
   trackerLandedRecheckMs = 60_000, // how long a "not landed" answer (and a repository's default branch) is reused before git is asked again; tests pass 0
   trackerHasItem = null, // ({ item, project }) → boolean: is this item (`#n` or `itm_…`) one of the project's? A launch that names one that isn't is refused (the run binder attaches every run to its item)
@@ -3080,7 +3081,9 @@ export function createAgentsEngine({
     if (resumed?.tool === spec.tool && resumed.input.sessionID === b.sessionID && resumed.input.messageID === b.messageID && resumed.input.callID === b.callID) return resumed.verified;
     const COULDNT = spec.couldnt;
     const NOT_LEAD = spec.notLead;
-    if (!b.sessionID || !b.messageID || !b.callID) return { refused: NOT_LEAD };
+    // a call that is not the live one is a different failure from a session that isn't allowed: a spec that words them apart says so (`mismatch`)
+    const MISMATCH = spec.mismatch ?? NOT_LEAD;
+    if (!b.sessionID || !b.messageID || !b.callID) return { refused: MISMATCH, check: "no-call-ids" };
     let found = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt > 0) await sleep(retryDelayMs);
@@ -3097,12 +3100,12 @@ export function createAgentsEngine({
         if (part.state?.status === "running") break; // the live call
       }
     }
-    if (!found) return { refused: COULDNT };
+    if (!found) return { refused: COULDNT, check: "call-not-found" };
     const { msg, part } = found;
-    if (part.state?.status !== "running") return { refused: NOT_LEAD };
+    if (part.state?.status !== "running") return { refused: MISMATCH, check: "call-not-running" };
     const given = part.state?.input && typeof part.state.input === "object" ? part.state.input : {};
-    if (!spec.matches(given, b)) return { refused: NOT_LEAD };
-    if (!consume(`${b.messageID}:${b.callID}`)) return { refused: NOT_LEAD };
+    if (!spec.matches(given, b)) return { refused: MISMATCH, check: "arguments-differ" };
+    if (!consume(`${b.messageID}:${b.callID}`)) return { refused: MISMATCH, check: "call-already-used" };
     const model = typeof msg.info.providerID === "string" && msg.info.providerID && typeof msg.info.modelID === "string" && msg.info.modelID ? { providerID: msg.info.providerID, modelID: msg.info.modelID } : null;
     // `turnId`: the user message this assistant message answers — every call of one turn / round shares it (the research caps count by it)
     const turnId = typeof msg.info.parentID === "string" && msg.info.parentID ? msg.info.parentID : b.messageID;
@@ -9562,6 +9565,7 @@ export function createAgentsEngine({
     tool,
     couldnt: CHAT_COULDNT_VERIFY,
     notLead: "This session isn't connected to the tracker. Only a task, a routine run, an agent's own conversation or a chat Manta leads can use it",
+    mismatch: "This call couldn't be matched to a live tool call; call the tool again",
     // every argument the model sent is the argument the box was given
     matches: (given, b) => [...new Set([...Object.keys(given), ...Object.keys(b)])].filter((k) => !TRACKER_META.has(k)).every((k) => JSON.stringify(given[k] ?? null) === JSON.stringify(b[k] ?? null)),
   });
@@ -9581,6 +9585,15 @@ export function createAgentsEngine({
    * items only), then a filer: any other task, a routine run or an agent's own conversation. `{ caller }` or `{ refused }` (a sentence). `op` names the tool (`tracker_<op>`).
    */
   async function trackerCaller(op, input) {
+    const out = await trackerCallerChecked(op, input);
+    if (!out.refused) return out;
+    // a refusal is never silent: the tool, the session and the check that said no (the sentence alone can't tell two refusals of one wording apart)
+    log.warn?.(`[agents] tracker_${op} refused for session ${input?.sessionID ?? "(none)"}: ${out.check ?? "unspecified"} — ${out.refused}`);
+    return { refused: out.refused };
+  }
+
+  /** `trackerCaller` without the log: `{ caller }` or `{ refused, check }`. */
+  async function trackerCallerChecked(op, input) {
     const b = input && typeof input === "object" ? input : {};
     const bound = await bindTrackerCaller(op, b);
     if (bound.refused) return bound;
@@ -9597,29 +9610,50 @@ export function createAgentsEngine({
   }
   async function bindTrackerCaller(op, b) {
     const verified = await verifyInvocation(b, trackerVerify(`tracker_${op}`));
-    if (verified.refused) return { refused: verified.refused };
+    if (verified.refused) return { refused: verified.refused, check: verified.check ?? "call-not-verified" };
     let jobs;
     try {
       jobs = (await delegate.loadRecordsStrict()) ?? [];
     } catch {
-      return { refused: "Couldn't read the task list; try again" };
+      return { refused: "Couldn't read the task list; try again", check: "task-list-unreadable" };
     }
     const job = jobs.find((j) => j.childSessionID === b.sessionID && j.status === "running") ?? null;
     if (job?.tracker) {
       const root = job.rootJobId ?? job.id;
       return { caller: { kind: "duty", project: job.tracker.project, itemId: job.tracker.itemId, labelId: job.tracker.labelId, round: job.tracker.round, id: slugOfJob(job) ?? "agent", jobId: job.id, filerKind: "agent", filerId: slugOfJob(job) ?? "agent", capKey: root } };
     }
-    // A handler's job can end while its session still has work running (a command it started wakes it again to report) or after the box's
+    // A handler's task can end while its session still has work running (a command it started wakes it again to report) or after the box's
     // follow-up turn. That session may still close ITS round with tracker_label: the tracker checks the round is the one it handled and still open.
-    if (!job && op === "label") {
-      const ended = jobs.find((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
+    // Who the handler is comes from the task's record while the task list still has it (it is dropped about a minute after a task ends whose folder
+    // was cleaned up), and then from the tracker's own launch row, which stays: the session the row names now, as the agent the row names, while
+    // the round it launched is open. A row Manta handled binds nothing here (its own turn path exists).
+    let late = null;
+    const ended = jobs.find((j) => j.childSessionID === b.sessionID && j.tracker && ["done", "failed", "stopped"].includes(j.status));
+    if (ended) {
+      const root = ended.rootJobId ?? ended.id;
+      late = { agent: ended.agent, number: null, caller: { kind: "duty", late: true, project: ended.tracker.project, itemId: ended.tracker.itemId, labelId: ended.tracker.labelId, round: ended.tracker.round, id: slugOfJob(ended) ?? "agent", jobId: ended.id, filerKind: "agent", filerId: slugOfJob(ended) ?? "agent", capKey: root } };
+    } else if (typeof trackerRoundOf === "function") {
+      let row;
+      try {
+        row = await trackerRoundOf(b.sessionID);
+      } catch (e) {
+        log.warn?.(`[agents] couldn't read the tracker's launch row of ${b.sessionID}: ${e?.message ?? e}`);
+        return { refused: "Couldn't read the tracker's record of this session; try again", check: "launch-row-unreadable" };
+      }
+      if (row?.open && row.handler && row.handler !== "manta") {
+        late = { agent: agentKey(row.handler), number: row.number ?? null, caller: { kind: "duty", late: true, project: row.project, itemId: row.itemId, labelId: row.labelId, round: row.round, id: row.handler, jobId: row.jobId, filerKind: "agent", filerId: row.handler, capKey: row.jobId } };
+      }
+    }
+    if (late && op === "label") {
       // the session alone isn't the handler: the assistant making this live call must be the agent the round's task ran as (a finished
       // conversation can be continued under another agent)
-      if (ended && verified.callerAgent !== ended.agent) return { refused: "This session's task was handled by another agent, so this call can't close its round" };
-      if (ended) {
-        const root = ended.rootJobId ?? ended.id;
-        return { caller: { kind: "duty", late: true, project: ended.tracker.project, itemId: ended.tracker.itemId, labelId: ended.tracker.labelId, round: ended.tracker.round, id: slugOfJob(ended) ?? "agent", jobId: ended.id, filerKind: "agent", filerId: slugOfJob(ended) ?? "agent", capKey: root } };
-      }
+      if (verified.callerAgent !== late.agent) return { refused: "This session's task was handled by another agent, so this call can't close its round", check: "another-agent-than-the-handler" };
+      return { caller: late.caller };
+    }
+    // a late session may close its round and change nothing else (filing, commenting and asking stay refused): say so, so it closes its step instead
+    // of retrying. Reading changes nothing, so it binds below as any session's read does.
+    if (late && !job && op !== "read" && verified.callerAgent === late.agent) {
+      return { refused: `Your task${late.number != null ? ` for #${late.number}` : ""} has ended; you can still close your step with tracker_label`, check: "task-ended" };
     }
     if (job) {
       const project = job.project?.slug ?? (await trackerProjectOf(job.executionDirectory ?? job.parentDirectory));
@@ -9629,20 +9663,20 @@ export function createAgentsEngine({
     try {
       rs = await oc.readSession(b.sessionID);
     } catch {
-      return { refused: CHAT_COULDNT_CHECK };
+      return { refused: CHAT_COULDNT_CHECK, check: "conversation-unreadable" };
     }
-    if (rs?.state !== "found" || !rs.session) return { refused: CHAT_COULDNT_CHECK };
+    if (rs?.state !== "found" || !rs.session) return { refused: CHAT_COULDNT_CHECK, check: "conversation-unreadable" };
     const session = rs.session;
     const project = await trackerProjectOf(session.directory);
     const run = isMarkedInternal(session) ? routineRunOf(session) : null;
     if (run) return { caller: { kind: "filer", project, filerKind: "routine", filerId: run.routineId, runId: run.runId, capKey: run.runId } };
-    if (isMarkedInternal(session)) return { refused: trackerVerify().notLead };
+    if (isMarkedInternal(session)) return { refused: trackerVerify().notLead, check: "session-not-known-to-the-tracker" };
     const own = await ownChat(b.sessionID);
     if (own.slug) return { caller: { kind: "filer", project, filerKind: "agent", filerId: own.slug } };
     const lead = await leadEntry();
     const classified = lead ? await classify(b.sessionID, lead, rs) : { kind: "not-led" };
-    if (classified.kind === "unknown") return { refused: CHAT_COULDNT_CHECK };
-    if (classified.kind !== "led") return { refused: trackerVerify().notLead };
+    if (classified.kind === "unknown") return { refused: CHAT_COULDNT_CHECK, check: "conversation-unreadable" };
+    if (classified.kind !== "led") return { refused: trackerVerify().notLead, check: "session-not-known-to-the-tracker" };
     // The turn answers the tracker's own question to Manta about a label only Manta handles: it may close that label (and nothing else)
     if (typeof trackerMantaTurn === "function" && verified.turnId && LEAD_PRINCIPALS.has(verified.callerAgent)) {
       const turn = await trackerMantaTurn(verified.turnId);
