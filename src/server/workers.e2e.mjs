@@ -57,6 +57,8 @@ let mock, sandbox, binary, dir, home, repo, port, proxyUrl, serverChild, cut = f
 const serverLog = [];
 const refusedByBox = []; // what the box's OpenCode answered with an error, for a failure's message
 let boxUrl;
+let resultDelayMs = 0; // how long the box's OpenCode takes to be given a result
+let slowAsksFile; // while it exists, a machine reads its open questions slowly (slowAsks.fixture.mjs)
 const daemons = [];
 const machines = new Map(); // vmId → { down, up }
 const sockets = new Set();
@@ -158,6 +160,7 @@ before(async () => {
   dir = mkdtempSync(join(tmpdir(), "manta-workers-"));
   home = join(dir, "home");
   repo = join(dir, "project");
+  slowAsksFile = join(dir, "slow-asks");
   for (const d of [join(home, ".claude"), state(), join(dir, "release", "src")]) mkdirSync(d, { recursive: true });
   writeFileSync(join(dir, "release", "RELEASE.json"), JSON.stringify({ git_sha: "abc" }));
   writeLogin(LOGIN);
@@ -184,7 +187,8 @@ before(async () => {
     config: { providers: { anthropic: { settings: { baseURL: `${mock.url}/v1` } } }, agents: { "agent-dev": { mode: "primary", description: "Dev", system: "You are Dev." } } },
   });
   port = await freePort();
-  const spy = createServer((req, res) => {
+  const spy = createServer(async (req, res) => {
+    if (resultDelayMs && req.method === "POST" && /\/synthetic$/.test(req.url.split("?")[0])) await sleep(resultDelayMs);
     const out = request(new URL(req.url, sandbox.url), { method: req.method, headers: req.headers }, (answer) => {
       res.writeHead(answer.statusCode, answer.headers);
       if (answer.statusCode >= 400) answer.on("data", (d) => refusedByBox.push(`${req.method} ${req.url} ${answer.statusCode} ${String(d).slice(0, 600)}`));
@@ -220,7 +224,7 @@ before(async () => {
     const at = join(dir, `machine-${vmId}`);
     mkdirSync(at, { recursive: true });
     const run = () => {
-      const d = startDaemon({ dir: at, binary, mockUrl: mock.url, url, code, kind: "freestyle-task" });
+      const d = startDaemon({ dir: at, binary, mockUrl: mock.url, url, code, kind: "freestyle-task", nodeArgs: ["--import", join(HERE, "../coordinator/sessions/slowAsks.fixture.mjs")], env: { MANTA_E2E_SLOW_ASKS: slowAsksFile } });
       daemons.push(d);
       return d;
     };
@@ -393,13 +397,21 @@ test("a renewed login reaches the live run", { timeout: 300_000 }, async () => {
   assert.doesNotMatch(serverLog.join(""), /MARKER-login/);
 });
 
-test("a question asked on the machine appears, and its answer arrives there", { timeout: 300_000 }, async () => {
+test("a question asked on the machine appears, and its answer arrives there", { timeout: 300_000 }, async (t) => {
+  // both ways this went wrong, forced: the live event of the question far ahead of its stored copy, and an answer given before the round's result is delivered
+  writeFileSync(slowAsksFile, "");
+  resultDelayMs = 3000;
+  t.after(() => {
+    rmSync(slowAsksFile);
+    resultDelayMs = 0;
+  });
   const id = await startTask("ask");
   const mine = () => JSON.parse(readIf(state("agents", ".questions.json")) || '{"questions":[]}').questions.filter((q) => q.rootJobId === id);
   // well inside the box's own catch-up sweep for missed questions, which would find it too, later
   const [question] = await until("the question is the user's to answer", () => mine().length && mine(), 20_000);
   assert.match(JSON.stringify(question), /which one/);
   await until("the task's round ends", async () => (await job(id)).status === "done", 150_000);
+  assert.equal((await job(id)).completionDelivery, "pending", "the answer is given while the round's result is on its way");
   // the answer, as the app sends it
   const boxToken = JSON.parse(readFileSync(state("auth.json"), "utf8")).box_token;
   const res = await fetch(`http://127.0.0.1:${port}/rpc/agents%3Aquestion-answer`, { method: "POST", headers: { authorization: `Bearer ${boxToken}`, "content-type": "application/json" }, body: JSON.stringify({ args: [{ id: question.id, answers: [["two", "ANSWER-two"]] }] }) });

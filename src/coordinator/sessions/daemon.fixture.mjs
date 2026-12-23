@@ -11,7 +11,7 @@ export const shellStep = (command) => ({ kind: "tool", name: "shell", input: { c
 export const questionStep = { kind: "tool", name: "question", input: { questions: [{ header: "Pick", question: "which one?", options: [{ label: "one", description: "first" }, { label: "two", description: "second" }] }] } };
 
 /** → `{ home, clone, log, serviceFile(), stop() }`; the model is `mockUrl`'s script; `onLog` hears each chunk of output. */
-export function startDaemon({ dir, binary, mockUrl, url, code, kind, env = {}, onLog = () => {} }) {
+export function startDaemon({ dir, binary, mockUrl, url, code, kind, env = {}, nodeArgs = [], onLog = () => {} }) {
   const home = join(dir, "home");
   const clone = join(home, "project");
   const config = join(home, ".config", "opencode");
@@ -21,7 +21,7 @@ export function startDaemon({ dir, binary, mockUrl, url, code, kind, env = {}, o
   const profile = join(home, ".manta-worker", "default");
   mkdirSync(profile, { recursive: true, mode: 0o700 });
   writeFileSync(join(profile, "enroll.json"), JSON.stringify({ url, code, kind }));
-  const daemon = spawn(process.execPath, [join(REPO, "src/cli/manta.mjs"), "worker", "run"], {
+  const daemon = spawn(process.execPath, [...nodeArgs, join(REPO, "src/cli/manta.mjs"), "worker", "run"], {
     env: { PATH: process.env.PATH, LANG: "C.UTF-8", HOME: home, ANTHROPIC_API_KEY: "placeholder", MANTA_OPENCODE_BIN: binary, MANTA_WORKER_CLONE: clone, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });

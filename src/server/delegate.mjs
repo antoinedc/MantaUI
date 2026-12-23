@@ -7202,6 +7202,7 @@ const steerChild = (sessionId, text, messageID, deps) => deps.sendChildPrompt({ 
  *   - running, busy, not `ending` → STEERED into the turn (`{delivery:"steer"}`);
  *   - running but `ending`, or still idle after one 2 s re-read → `{delivery:"continue-pending"}`: the round ends first and `onRoundSettled` sends it (the
  *     round is marked `continueAfter`, which its terminal write reads);
+ *   - finished with its result still being delivered → `{delivery:"continue-pending"}`: taskQuestions' sweep sends it once the delivery is over;
  *   - finished (done / failed / stopped) → `continueJob` (`{delivery:"continue"}`). The lock is RELEASED first: `continueJob` takes it itself and it is not re-entrant;
  *   - paused / gone → a sentence.
  * `steerOnly` (a dismissal): never starts a round and never marks the task answered — anything but a steer is `{delivery:"none"}`.
@@ -7263,6 +7264,8 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
             return { out: { delivery: "continue-pending" } };
           }
           if (steerOnly) return { out: { delivery: "none" } };
+          // its result is still on its way to the parent: the answer waits for it (taskQuestions' sweep sends it), it is not the user's to send again
+          if (live.completionDelivery === "pending") return { out: { delivery: "continue-pending" } };
           return { continueRound: live };
         });
 
