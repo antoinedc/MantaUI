@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { meteredRows } from "./metered.mjs";
 import { readDescriptor } from "../../shared/accountDescriptor.mjs";
-import openrouter from "../accountDescriptors/openrouter.json" with { type: "json" };
+const openrouter = JSON.parse(readFileSync(new URL("../accountDescriptors/openrouter.json", import.meta.url), "utf8"));
 const model = (providerID, id) => ({ providerID, id, cost: { input: 2, output: 10 } });
 
 // The poller's snapshot shape: the reader's name plus the provider ids it covers.
