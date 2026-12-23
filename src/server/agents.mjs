@@ -9650,8 +9650,9 @@ export function createAgentsEngine({
       if (verified.callerAgent !== late.agent) return { refused: "This session's task was handled by another agent, so this call can't close its round", check: "another-agent-than-the-handler" };
       return { caller: late.caller };
     }
-    // a late session may close its round and nothing else (filing, commenting and asking stay refused): say so, so it closes its step instead of retrying
-    if (late && !job && verified.callerAgent === late.agent) {
+    // a late session may close its round and change nothing else (filing, commenting and asking stay refused): say so, so it closes its step instead
+    // of retrying. Reading changes nothing, so it binds below as any session's read does.
+    if (late && !job && op !== "read" && verified.callerAgent === late.agent) {
       return { refused: `Your task${late.number != null ? ` for #${late.number}` : ""} has ended; you can still close your step with tracker_label`, check: "task-ended" };
     }
     if (job) {

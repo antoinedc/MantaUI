@@ -121,7 +121,7 @@ const rowOf = (patch = {}) => (sid) => (sid === "ses_pruned" ? { ...ROW, ...patc
 test("a handler whose task record is gone from the task list still closes its own round, from the tracker's launch row: bound as the late handler", () => run(async (f) => {
   assert.equal(f.world.records.some((j) => j.childSessionID === "ses_pruned"), false, "no record of that task at all");
   const { caller } = await f.host.caller("label", call(f, "label", "ses_pruned", { item: "itm_9", next: "L3", note: "verdict" }));
-  assert.deepEqual(caller, { kind: "duty", late: true, project: RONDA, itemId: "itm_9", labelId: "lbl_9", round: 2, id: "dev", jobId: "job_gone", filerKind: "agent", filerId: "dev", capKey: "job_gone" });
+  assert.deepEqual(caller, { kind: "duty", late: true, project: RONDA, scope: IN_RONDA, itemId: "itm_9", labelId: "lbl_9", round: 2, id: "dev", jobId: "job_gone", filerKind: "agent", filerId: "dev", capKey: "job_gone" });
 }, { extra: { trackerRoundOf: rowOf() } }));
 
 test("a launch row binds only its handler's own agent, its open round and a current session; anything else falls through or says why", () => run(async (f) => {
@@ -159,6 +159,21 @@ test("an ended handler's other tools are refused with a sentence that says its t
   assert.match((await f.host.caller("label", body)).refused, /couldn't be matched to a live tool call/, "a call is used once");
   assert.match((await f.host.caller("label", { sessionID: "ses_pruned", note: "x" })).refused, /couldn't be matched to a live tool call/, "no message and call ids");
 }, { extra: { trackerRoundOf: rowOf() } }));
+
+test("an ended handler whose task record is kept can still read the tracker, with its round open or closed; writing stays refused", async () => {
+  for (const open of [true, false]) {
+    await run(async (f) => {
+      f.world.sessions.ses_pruned = { id: "ses_pruned", directory: f.folders[RONDA] };
+      f.world.records.push({ id: "job_gone", childSessionID: "ses_pruned", status: "done", agent: "agent-dev", rootJobId: "job_gone", tracker: { itemId: "itm_9", labelId: "lbl_9", label: "L2", round: 2, dispatchId: "dsp_9", project: RONDA } });
+      const read = await f.host.caller("read", call(f, "read", "ses_pruned", { item: "itm_9" }));
+      assert.equal(read.refused, undefined, `round open: ${open}`);
+      assert.deepEqual(read.caller, { kind: "filer", project: RONDA, scope: IN_RONDA, filerKind: "agent", filerId: "dev" }, `round open: ${open}`);
+      for (const op of ["file", "comment", "set"]) {
+        assert.match((await f.host.caller(op, call(f, op, "ses_pruned", { item: "itm_9", text: "t" }))).refused, /Your task has ended/, op);
+      }
+    }, { extra: { trackerRoundOf: rowOf({ open }) } });
+  }
+});
 
 test("every refusal is logged once with the tool, the session and which check refused", async () => {
   const lines = [];
