@@ -68,7 +68,7 @@ import { createCpuProfileRoute } from "./cpuProfileRoute.mjs";
 import { HOOK_SAFE_500_MESSAGE, respondSafe500 } from "./safeApiError.mjs";
 import { createLogShipper, captureConsole, resolveAxiomConfig } from "../shared/logShip.mjs";
 import { setTelemetrySink, shipCtxEvent } from "./optimizer/telemetry.mjs";
-import { blendedPrice } from "../shared/blendedPrice.mjs";
+import { meteredRows } from "./optimizer/metered.mjs";
 
 // BET-187: ship every console.* (and any startup banner / poller log) to
 // Axiom when MANTA_AXIOM_TOKEN is set in env AND AppConfig.shareAnalytics
@@ -2276,29 +2276,16 @@ const optimizerActivity = createActivityLog({
 
 // The metered (pay-per-token) endpoints for the dashboard's slim row: the
 // user's OWN endpoints (opencode's live per-provider view) that are NOT covered
-// by a subscription quota window, with their blended $/Mtok from the SHARED
+// by a usage window, with their blended $/Mtok from the SHARED
 // blendedPrice (never a guess — a model with no price is skipped). A metered
 // endpoint has no window and never resets, so there is nothing to fill — the
 // row is deliberately role+price, no gauge.
 // [] when the provider list or pricing is unavailable (the section is then
 // absent).
-async function readMeteredEndpoints({ windows = [], cacheShare = {} } = {}) {
+async function readMeteredEndpoints({ cacheShare = {} } = {}) {
   try {
-    // BET-1359: consume the windows/cacheShare the summary already computed,
-    // instead of re-awaiting optimizerSummary() — reading the summary it is a
-    // dependency of was a self-await deadlock.
-    const subProviders = new Set((windows ?? []).map((w) => w.provider));
-    const cs = cacheShare ?? {};
-    const denom = (cs.input ?? 0) + (cs.output ?? 0) + (cs.cacheRead ?? 0) + (cs.cacheWrite ?? 0);
-    const mix =
-      denom > 0
-        ? {
-            input: (cs.input ?? 0) / denom,
-            output: (cs.output ?? 0) / denom,
-            cacheRead: (cs.cacheRead ?? 0) / denom,
-            cacheWrite: (cs.cacheWrite ?? 0) / denom,
-          }
-        : { input: 0.5, output: 0.5, cacheRead: 0, cacheWrite: 0 };
+    // BET-1359: never await optimizerSummary() here — reading the summary this
+    // is a dependency of was a self-await deadlock.
     // BET-1367: "metered endpoints" means the USER'S OWN pay-per-token
     // endpoints — opencode's per-provider /provider view — NOT the
     // provider-agnostic models.dev catalogue (which listed ~360 models the
@@ -2320,30 +2307,7 @@ async function readMeteredEndpoints({ windows = [], cacheShare = {} } = {}) {
     } catch {
       /* provider list unavailable → no metered rows (the section is absent) */
     }
-    const seen = new Set();
-    const rows = [];
-    for (const model of models) {
-      const prov = typeof model?.providerID === "string" ? model.providerID : "";
-      if (!prov || subProviders.has(prov)) continue;
-      const id = typeof model?.id === "string" ? model.id : "";
-      if (!id) continue;
-      // The 3rd arg is a reference for judging a suspicious ZERO during
-      // ROUTING; here an unpriced endpoint is simply not listed, so pass null.
-      const bp = blendedPrice(model, mix, null);
-      if (!bp || bp.known !== true) continue;
-      const key = `${prov}/${id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      rows.push({
-        name: `${prov} · ${id}`,
-        role: "pay-per-token endpoint",
-        price: `$${bp.price.toFixed(2)} / Mtok blended`,
-        _price: bp.price,
-      });
-    }
-    // Show the eight most expensive — otherwise which eight appear is arbitrary.
-    rows.sort((a, b) => b._price - a._price);
-    return rows.slice(0, 8).map(({ _price, ...rest }) => rest);
+    return meteredRows({ models, snapshots: listSnapshots(), cacheShare });
   } catch {
     return [];
   }

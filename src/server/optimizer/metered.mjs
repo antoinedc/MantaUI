@@ -1,0 +1,48 @@
+// The dashboard's slim metered (pay-per-token) rows: role + price, no gauge.
+
+import { blendedPrice } from "../../shared/blendedPrice.mjs";
+
+/**
+ * PURE. The eight most expensive priced models that no usage window covers.
+ * `models` are normalised provider models, `snapshots` the usage readers' latest
+ * snapshots, `cacheShare` the summary's token totals (the price mix).
+ */
+export function meteredRows({ models = [], snapshots = [], cacheShare = {} } = {}) {
+  // A snapshot names its reader ("claude"); the models carry the provider ids that reader covers ("anthropic").
+  const covered = new Set(snapshots.filter((s) => s.windows?.length > 0).flatMap((s) => s.providerIDs ?? []));
+  const cs = cacheShare ?? {};
+  const denom = (cs.input ?? 0) + (cs.output ?? 0) + (cs.cacheRead ?? 0) + (cs.cacheWrite ?? 0);
+  const mix =
+    denom > 0
+      ? {
+          input: (cs.input ?? 0) / denom,
+          output: (cs.output ?? 0) / denom,
+          cacheRead: (cs.cacheRead ?? 0) / denom,
+          cacheWrite: (cs.cacheWrite ?? 0) / denom,
+        }
+      : { input: 0.5, output: 0.5, cacheRead: 0, cacheWrite: 0 };
+  const seen = new Set();
+  const rows = [];
+  for (const model of models) {
+    const prov = typeof model?.providerID === "string" ? model.providerID : "";
+    if (!prov || covered.has(prov)) continue;
+    const id = typeof model?.id === "string" ? model.id : "";
+    if (!id) continue;
+    // The 3rd arg is a reference for judging a suspicious ZERO during
+    // ROUTING; here an unpriced endpoint is simply not listed, so pass null.
+    const bp = blendedPrice(model, mix, null);
+    if (!bp || bp.known !== true) continue;
+    const key = `${prov}/${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push({
+      name: `${prov} · ${id}`,
+      role: "pay-per-token endpoint",
+      price: `$${bp.price.toFixed(2)} / Mtok blended`,
+      _price: bp.price,
+    });
+  }
+  // Show the eight most expensive — otherwise which eight appear is arbitrary.
+  rows.sort((a, b) => b._price - a._price);
+  return rows.slice(0, 8).map(({ _price, ...rest }) => rest);
+}
