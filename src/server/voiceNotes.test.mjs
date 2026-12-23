@@ -465,3 +465,81 @@ test("sweep is a no-op (no save) when nothing is expired", async () => {
   await sweep();
   assert.equal(saveCalled, false);
 });
+
+// ---------------------------------------------------------------------------
+// a client-chosen note id: sending the same recording again stores one note
+// ---------------------------------------------------------------------------
+
+function memoryStore() {
+  let notes = [];
+  const written = new Map();
+  return {
+    notes: () => notes,
+    written,
+    deps: {
+      load: () => structuredClone(notes),
+      save: async (n) => {
+        notes = n;
+      },
+      writeAudio: async (fp, b) => written.set(fp, b),
+      now: () => 1000,
+    },
+  };
+}
+
+const CLIENT_UPLOAD = {
+  sessionId: "ses_x",
+  mime: "audio/mp4",
+  bytes: Buffer.from("ABC"),
+  apiKey: "k",
+  noteId: "c".repeat(32),
+};
+
+test("sending the same recording again returns the stored note, not a second one", async () => {
+  const store = memoryStore();
+  let calls = 0;
+  const deps = { ...store.deps, transcribe: async () => ({ text: `take ${++calls}` }) };
+  const first = await uploadVoiceNote(CLIENT_UPLOAD, deps);
+  const second = await uploadVoiceNote(CLIENT_UPLOAD, deps);
+  assert.equal(first.record.id, "c".repeat(32));
+  assert.equal(second.status, 200);
+  assert.equal(second.record.transcript, "take 1");
+  assert.equal(store.notes().length, 1);
+});
+
+test("a resend while the first upload is still transcribing stores one note", async () => {
+  const store = memoryStore();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const deps = { ...store.deps, transcribe: () => gate };
+  const first = uploadVoiceNote(CLIENT_UPLOAD, deps);
+  const second = uploadVoiceNote(CLIENT_UPLOAD, deps);
+  release({ text: "hello" });
+  const results = await Promise.all([first, second]);
+  assert.deepEqual(results.map((r) => r.record.transcript), ["hello", "hello"]);
+  assert.equal(store.notes().length, 1);
+});
+
+test("resending a note whose transcription failed transcribes it again in place", async () => {
+  const store = memoryStore();
+  let fail = true;
+  const deps = {
+    ...store.deps,
+    transcribe: async () => {
+      if (fail) throw new Error("groq down");
+      return { text: "now it works" };
+    },
+  };
+  assert.equal((await uploadVoiceNote(CLIENT_UPLOAD, deps)).status, 409);
+  fail = false;
+  const again = await uploadVoiceNote(CLIENT_UPLOAD, deps);
+  assert.equal(again.record.transcript, "now it works");
+  assert.equal(store.notes().length, 1);
+});
+
+test("a malformed client note id is refused before anything is written", async () => {
+  const store = memoryStore();
+  const res = await uploadVoiceNote({ ...CLIENT_UPLOAD, noteId: "../../x" }, store.deps);
+  assert.equal(res.status, 400);
+  assert.equal(store.written.size, 0);
+});

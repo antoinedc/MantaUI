@@ -115,6 +115,11 @@ async function defaultReadAudio(filePath) {
 // client must not upload and transcribe separately.
 // ---------------------------------------------------------------------------
 //
+// `noteId` (optional) is the client's own id for the recording: a phone that
+// cannot tell whether an upload landed sends it again under the same id, and
+// still ends up with one note. A stored transcript is returned as is; a stored
+// note without one is transcribed again in place.
+//
 // I/O is injectable ({load, save, writeAudio, transcribe, now, genId}) so tests
 // exercise the full flow with no live HTTP, no real Groq, no real FS.
 //
@@ -123,7 +128,28 @@ async function defaultReadAudio(filePath) {
 // Transcription failed → { ok:false, status:409, error, record } — audio + record
 //   are KEPT with transcript "", so the client retries against the existing id.
 //   A clip is never deleted because a network call failed.
-export async function uploadVoiceNote(
+const uploadsInFlight = new Map();
+
+export async function uploadVoiceNote(input, deps = {}) {
+  const { noteId } = input;
+  if (!noteId) return storeVoiceNote(input, deps);
+  if (!isValidVoiceId(noteId)) {
+    return { ok: false, status: 400, error: "invalid note id" };
+  }
+  let running = uploadsInFlight.get(noteId);
+  if (!running) {
+    const { load = loadNotes } = deps;
+    const stored = load().find((n) => n.id === noteId);
+    if (stored?.transcript) return { ok: true, status: 200, record: stored };
+    running = storeVoiceNote(input, { ...deps, genId: () => noteId }).finally(() =>
+      uploadsInFlight.delete(noteId),
+    );
+    uploadsInFlight.set(noteId, running);
+  }
+  return running;
+}
+
+async function storeVoiceNote(
   {
     sessionId,
     mime = "audio/webm",
@@ -165,6 +191,9 @@ export async function uploadVoiceNote(
   const expiresAt = resolveExpiry(ttlHours, createdAt);
   const base = { id, sessionId, mime, durationMs, peaks, createdAt, expiresAt };
 
+  // Replaces an earlier record of the same client id (see uploadVoiceNote).
+  const persist = (record) => save([...load().filter((n) => n.id !== id), record]);
+
   const run = async () => {
     const fn =
       transcribe ??
@@ -179,12 +208,12 @@ export async function uploadVoiceNote(
   } catch (e) {
     // Keep audio + record; the client retries against this id.
     const record = { ...base, transcript: "", audioAvailable: true };
-    await save([...load(), record]);
+    await persist(record);
     return { ok: false, status: 409, error: String(e?.message ?? e), record };
   }
 
   const record = { ...base, transcript: text, audioAvailable: true };
-  await save([...load(), record]);
+  await persist(record);
   return { ok: true, status: 200, record };
 }
 
