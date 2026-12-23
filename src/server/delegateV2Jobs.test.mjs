@@ -6566,3 +6566,81 @@ test("B2 three tasks waiting for their commands: after the first pass, ten passe
   for (let i = 0; i < 10; i++) await reconcileV2Jobs(w.deps);
   assert.deepEqual([saves, published], [0, 0]);
 });
+
+// ---- a folder that is verifiably gone is not asked about (68 records that never closed) ----
+
+// an ended task whose folder was removed by someone else, git no longer listing it, on a box where OpenCode's command list times out
+const goneAndSlow = async () => {
+  const t = await keptDirty();
+  t.w.deps.env = {};
+  t.w.deps.pathExists = (p) => p !== WT;
+  const run = t.w.deps.gitRun;
+  t.w.deps.gitRun = async (args) => (args.includes("list") && args.includes("--porcelain") ? { stdout: `worktree ${REPO}\n` } : run(args));
+  t.asked = [];
+  t.w.deps.listRunningShells = async (dir) => {
+    t.asked.push(dir);
+    throw new Error("The operation was aborted");
+  };
+  t.w.calls.kill.length = 0;
+  return t;
+};
+
+test("a finished task whose folder is gone closes without asking OpenCode about the folder, and later passes ask nothing", async () => {
+  const t = await goneAndSlow();
+  const { w, id } = t;
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [[], true, 1, 0]);
+  let reads = 0;
+  for (const name of ["readSession", "listChildSessions", "listInbox", "listActiveIds"]) {
+    const read = w.deps[name];
+    w.deps[name] = async (...a) => (reads++, read(...a));
+  }
+  for (let i = 1; i <= 10; i++) {
+    at(w, 6 + i * 6);
+    await reconcileV2Jobs(w.deps);
+  }
+  assert.deepEqual([t.asked, reads], [[], 0]);
+});
+
+test("a task whose folder is gone still keeps its window while a message waits in its session's inbox", async () => {
+  const t = await goneAndSlow();
+  t.w.inboxes.set(t.child, [{ id: "msg_x", type: "user" }]);
+  at(t.w, 6);
+  await reconcileV2Jobs(t.w.deps);
+  assert.deepEqual([t.w.job(t.id).cleanedUp, t.w.calls.kill.length], [false, 0]);
+});
+
+for (const [what, doubt] of [
+  ["its parent folder is missing too (a disk that is not mounted)", (deps) => (deps.pathExists = (p) => p !== WT && p !== "/wt")],
+  ["its path cannot be read", (deps) => (deps.lstat = async () => { throw Object.assign(new Error("permission denied"), { code: "EACCES" }); })],
+  ["something is still at its path (a link to nowhere)", (deps) => (deps.lstat = async () => ({}))],
+]) {
+  test(`a task's missing folder is still asked about, and kept when that fails, while ${what}`, async () => {
+    const { w, id } = await endedWorld(new Error("The operation was aborted"));
+    w.deps.env = {};
+    w.deps.pathExists = (p) => p !== WT;
+    doubt(w.deps);
+    await settleV2Job(w.job(id), w.deps);
+    assert.ok(w.shellReads.includes(WT), "asked, as before");
+    assert.deepEqual([w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [false, 0, 0]);
+  });
+}
+
+test("a folder that comes back is asked about again before it is removed, and a failed read keeps it", async () => {
+  const t = await goneAndSlow();
+  const { w, id, child } = t;
+  w.inboxes.set(child, [{ id: "msg_x", type: "user" }]); // not over yet while the folder was away
+  at(w, 6);
+  await reconcileV2Jobs(w.deps);
+  w.inboxes.set(child, []);
+  w.deps.pathExists = () => true;
+  w.fail.dirty = false;
+  at(w, 12);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.kill.length, w.calls.rmWorktree.length], [[WT], false, 0, 0]);
+  w.deps.listRunningShells = async (dir) => (t.asked.push(dir), []);
+  at(w, 18);
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([t.asked, w.job(id).cleanedUp, w.calls.rmWorktree.length], [[WT, WT], true, 1]);
+});
