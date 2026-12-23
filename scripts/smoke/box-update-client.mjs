@@ -16,7 +16,17 @@ async function rpc(ch, ...args) {
   return v && typeof v === "object" && "result" in v ? v.result : v;
 }
 const what = process.argv[2];
-if (what === "rpc") console.log(JSON.stringify(await rpc(process.argv[3], ...JSON.parse(process.argv[4] ?? "[]")) ?? null).slice(0, 600));
+if (what === "rpc") {
+  const channel = process.argv[3];
+  try {
+    console.log(JSON.stringify(await rpc(channel, ...JSON.parse(process.argv[4] ?? "[]")) ?? null).slice(0, 600));
+  } catch (e) {
+    // The box's update restarts the server that is still answering this request, so a connection closed here is the
+    // update at work (the app treats it so too). box-update.sh's after checks judge whether the update happened.
+    if (channel !== "server:update-apply" || !["UND_ERR_SOCKET", "ECONNRESET"].includes(e?.cause?.code)) throw e;
+    console.log(`${channel}: the server closed the connection before answering (${e.cause.code}): it is restarting`);
+  }
+}
 if (what === "chat") {
   const p = await rpc("opencode:set-providers", { upsert: [{ id: "fake", name: "Fake", baseURL: "http://127.0.0.1:9100/v1", apiKey: "x", enabledModels: ["fake-1"] }] });
   if (p?.ok === false) throw new Error("set-providers " + JSON.stringify(p));

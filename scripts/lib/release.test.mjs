@@ -1049,6 +1049,53 @@ test("ensure_opencode_cli_version: an already-current unit is not rewritten and 
   }
 });
 
+// A launchd whose bootout is asynchronous: the agent stays listed for `teardown` more prints, and a bootstrap before it
+// is gone fails the way macOS does.
+function runMacCliVersionPatch(teardown) {
+  const dir = mkdtempSync(join(tmpdir(), "manta-ccver-mac-"));
+  const plist = join(dir, "com.mantaui.opencode.plist");
+  writeFileSync(plist, "<plist/>");
+  writeFileSync(join(dir, "PlistBuddy"), `#!/bin/sh\ncase "$2" in Print*) exit 1 ;; esac\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "listed"), "");
+  writeFileSync(
+    join(dir, "launchctl"),
+    `#!/bin/sh
+cd '${dir}'
+case "$1" in
+  bootout) echo ${teardown} > leaving ;;
+  print)
+    if [ -f leaving ]; then
+      left=$(($(cat leaving) - 1)); echo $left > leaving
+      [ $left -ge 0 ] && exit 0
+      rm -f leaving listed
+    fi
+    [ -f listed ] ;;
+  bootstrap)
+    if [ -f listed ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi
+    : > listed ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  try {
+    const r = sourceAndRun(
+      `ensure_opencode_cli_version '2.1.257' '${join(dir, "absent.service")}' '${plist}' '${join(dir, "PlistBuddy")}'`,
+      { preamble: `export PATH='${dir}':"$PATH"\nsleep() { :; }` },
+    );
+    // Loaded = listed, with no teardown still pending.
+    return { ...r, loaded: existsSync(join(dir, "listed")) && !existsSync(join(dir, "leaving")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("ensure_opencode_cli_version: macOS waits for bootout to finish, so the opencode agent stays loaded (#251)", () => {
+  // 100 polls of 0.2 s = 20 s, launchd's default grace before it kills a job that is slow to stop.
+  const r = runMacCliVersionPatch(100);
+  assert.equal(r.status, 0);
+  assert.equal(r.loaded, true, r.stdout);
+});
+
 test("drift guard: the shipped opencode template carries the placeholder, and install.sh substitutes it", () => {
   // The two halves of the fix must stay wired together: a template that lost
   // its placeholder, or an installer that stopped substituting one, would ship

@@ -143,7 +143,7 @@ memory before || die "the published release did not come back after a restart"
 
 # 2. update through the server's own action, the one behind the app's button
 OLD_PID="$(server_pid)"
-as "'$NODE' '$WORK/box-update-client.mjs' rpc server:update-apply" || die "the update action was refused"
+as "'$NODE' '$WORK/box-update-client.mjs' rpc server:update-apply" || { diagnostics; die "the update action was refused"; }
 finished=""
 # On macOS the server restart also stops the updater before it can log "complete", so an updater that is gone counts too.
 for _ in $(seq 200); do
