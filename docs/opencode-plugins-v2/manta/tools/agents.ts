@@ -21,7 +21,7 @@ import { call } from "../lib/server.ts";
 import { arr, input, noInput, obj, oneOf, str } from "../lib/schema.ts";
 import type { ToolDef } from "../lib/types.ts";
 import { requestArgs, requestFields, requestOptional } from "../lib/requestFields.ts";
-import { queuedText } from "./delegate.ts";
+import { EFFORT_DESCRIPTION, effortText, queuedText } from "./delegate.ts";
 
 const nullableStr = (description: string): Record<string, unknown> => ({ type: ["string", "null"], description });
 
@@ -162,6 +162,7 @@ export const tools: ToolDef[] = [
           'Optional: a "provider/model" the user approved for agents, to run this task (or fix round) on instead of the agent\'s own model. ' +
             "A fix round keeps the model the task last ran on when this is empty.",
         ),
+        effort: str(EFFORT_DESCRIPTION),
         project: str(
           "Optional: where the task runs, the project's id from agent_projects (not its name). Empty: the project of this chat; a project's chat " +
             "can name no other. Required in your own conversation, which has no project. A fix round (continueJob) stays in its task's project.",
@@ -174,7 +175,7 @@ export const tools: ToolDef[] = [
         ),
         ...requestFields(),
       },
-      ["continueJob", "model", "project", "item", "topic", "base", ...requestOptional],
+      ["continueJob", "model", "effort", "project", "item", "topic", "base", ...requestOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -188,6 +189,7 @@ export const tools: ToolDef[] = [
           brief: args.brief,
           ...(args.continueJob ? { continueJob: args.continueJob } : {}),
           ...(args.model ? { model: args.model } : {}),
+          ...(args.effort ? { effort: args.effort } : {}),
           ...(args.project ? { project: args.project } : {}),
           ...(args.item ? { item: args.item } : {}),
           ...(args.topic ? { topic: args.topic } : {}),
@@ -199,11 +201,11 @@ export const tools: ToolDef[] = [
       }
       if (res?.ok === true) {
         if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
-        if (res.queued === true) return queuedText(res.position, res.jobId);
+        if (res.queued === true) return queuedText(res.position, res.jobId) + effortText(res.effort, res.effortNote);
         const independent = args.agent.replace(/^@/, "").toLowerCase() === "architect"
           ? ", except for today's independent work alongside an Architect consultation. Never guess its result."
           : ".";
-        return `Handed to ${res.agentName} (job ${res.jobId}). Its result will arrive as a later message; tell the user in one line and stop${independent}`;
+        return `Handed to ${res.agentName} (job ${res.jobId}). Its result will arrive as a later message; tell the user in one line and stop${independent}${effortText(res.effort, res.effortNote)}`;
       }
       return `Not handed off: ${res?.error ?? "the handoff was refused"}`;
     },
@@ -290,10 +292,11 @@ export const tools: ToolDef[] = [
           "The self-contained brief: goal, why, done when, output wanted, scope (in / out), decisions made in this conversation. The task has NOT seen this conversation.",
         ),
         continueJob: str("Optional: the id of a FINISHED task you started from this conversation, to send it another round (same session and branch)."),
+        effort: str(EFFORT_DESCRIPTION),
         item: str("Optional: pass the item this work is for (its id or #number); without one the box uses the task it continues, or files one from your title. An item that isn't in the project refuses the task."),
         ...requestFields(),
       },
-      ["continueJob", "item", ...requestOptional],
+      ["continueJob", "effort", "item", ...requestOptional],
     ),
     async execute(args, context) {
       let res: any;
@@ -306,6 +309,7 @@ export const tools: ToolDef[] = [
           title: args.title,
           brief: args.brief,
           ...(args.continueJob ? { continueJob: args.continueJob } : {}),
+          ...(args.effort ? { effort: args.effort } : {}),
           ...(args.item ? { item: args.item } : {}),
           ...requestArgs(args),
         });
@@ -313,11 +317,11 @@ export const tools: ToolDef[] = [
         return `Not started: ${e?.message ?? e}`;
       }
       if (res?.ok === true) {
-        if (res.queued === true) return queuedText(res.position, res.jobId);
+        if (res.queued === true) return queuedText(res.position, res.jobId) + effortText(res.effort, res.effortNote);
         const where = res.branch ? `branch ${res.branch}` : "read-only in its folder";
         if (res.status === "pending_binding") return `Request binding pending (operation ${res.operationId}); no job has started. Manta will reconcile this operation; do not launch another.`;
         const seat = res.seatAdded ? ` You now have a seat in ${res.project?.name}.` : "";
-        return `Started "${String(args.title).trim().slice(0, 80)}" in ${res.project?.name} (task ${res.jobId}, ${where}).${seat} Its result will arrive as a later message; tell the user in one line which project you picked and stop.`;
+        return `Started "${String(args.title).trim().slice(0, 80)}" in ${res.project?.name} (task ${res.jobId}, ${where}).${seat} Its result will arrive as a later message; tell the user in one line which project you picked and stop.${effortText(res.effort, res.effortNote)}`;
       }
       return `Not started: ${res?.error ?? "the task was refused"}`;
     },

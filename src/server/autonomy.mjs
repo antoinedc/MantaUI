@@ -3,6 +3,7 @@
 // background task gets. Pure. The table itself (kinds, levels, modes, labels) is shared with the renderer.
 
 import { join } from "node:path";
+import { SERVER_ONLY_DIRNAME } from "../shared/paths.mjs";
 import {
   LEVELS,
   ACTION_KINDS,
@@ -128,6 +129,7 @@ const PROTECTED_BASH_OTHER = [
   ".manta/secrets.json",
   ".manta/config.json",
   "opencode-password",
+  SERVER_ONLY_DIRNAME, // Manta's GitHub sign-in folder (serverOnlyRoot); the service name `manta-server` has no leading dot, so it doesn't match
   ".config/opencode",
   "127.0.0.1:8787",
   "localhost:8787",
@@ -251,7 +253,7 @@ function protectedPaths(home) {
     files: [
       ...PROTECTED_FILES.map((f) => join(home, ".manta", f)),
     ],
-    trees: [join(home, ".manta-secrets"), join(home, ".config", "opencode")],
+    trees: [join(home, ".manta-secrets"), join(home, SERVER_ONLY_DIRNAME), join(home, ".config", "opencode")],
     writeTrees: [join(home, ".manta")],
   };
 }
@@ -765,8 +767,8 @@ export function actionLines({ toldActions, blockedActions, exceededActions, self
   return lines;
 }
 
-/** Manta's own folders: `~/.manta`, `~/.manta-secrets`, `~/.config/opencode`. */
-export const mantaFolders = (home) => [join(home, ".manta"), join(home, ".manta-secrets"), join(home, ".config", "opencode")];
+/** Manta's own folders: `~/.manta`, `~/.manta-secrets`, `~/.manta-server`, `~/.config/opencode`. */
+export const mantaFolders = (home) => [join(home, ".manta"), join(home, ".manta-secrets"), join(home, SERVER_ONLY_DIRNAME), join(home, ".config", "opencode")];
 
 /** Is `path` inside one of Manta's own folders? */
 export function isInsideMantaFolders(path, home) {

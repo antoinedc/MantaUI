@@ -23,6 +23,7 @@ import {
   taskFooter,
   parseSelfReport,
   isInsideMantaFolders,
+  mantaFolders,
   AutonomyError,
   SETTINGS_RULE,
 } from "./autonomy.mjs";
@@ -129,11 +130,14 @@ test("jobRules: only deny rules (plus the secret-file allows and one allow for t
         assert.ok(rules.some((r) => r.permission === permission && r.pattern === `${HOME}/.manta/${f}`), `${permission} ${f}`);
       }
       assert.ok(rules.some((r) => r.permission === permission && r.pattern === `${HOME}/.manta-secrets/**`), `${permission} secrets`);
+      for (const pattern of [`${HOME}/.manta-server`, `${HOME}/.manta-server/**`]) {
+        assert.ok(rules.some((r) => r.permission === permission && r.pattern === pattern && r.action === "deny"), `${permission} server-only folder ${pattern}`);
+      }
       assert.ok(rules.some((r) => r.permission === permission && r.pattern === `${HOME}/.config/opencode/**`), `${permission} opencode`);
     }
     for (const permission of ["edit", "write"]) assert.ok(rules.some((r) => r.permission === permission && r.pattern === `${HOME}/.manta/**`));
     assert.ok(!rules.some((r) => ["read", "glob", "grep", "list"].includes(r.permission) && r.pattern === `${HOME}/.manta/**`), "reads elsewhere under ~/.manta stay allowed");
-    for (const f of [".manta/auth.json", ".manta/devices.json", ".manta/secrets.json", ".manta/config.json", "opencode-password", ".manta-secrets", ".config/opencode", "127.0.0.1:8787", "localhost:8787"]) {
+    for (const f of [".manta/auth.json", ".manta/devices.json", ".manta/secrets.json", ".manta/config.json", "opencode-password", ".manta-secrets", ".manta-server", ".config/opencode", "127.0.0.1:8787", "localhost:8787"]) {
       assert.ok(rules.some((r) => r.permission === "bash" && r.pattern === `*${f}*`), f);
     }
     for (const m of ["gh pr merge*", "glab mr merge*"]) {
@@ -200,6 +204,25 @@ test("matchKinds: commands (compound too), tools and protected paths; the allowe
   assert.deepEqual(matchKinds({ tool: "write", state: { input: { path: `${HOME}/.manta/new.txt` } } }, { home: HOME }), [{ kind: "protected", summary: "Manta settings or credentials" }]);
   assert.deepEqual(matchKinds({ tool: "read", state: { input: { path: "/repo/a.txt" } } }, { home: HOME }), []);
   assert.deepEqual(matchKinds(null), []);
+});
+
+// Tracker #132 (isolation spec FR-002a): Manta's GitHub sign-in lives in the server-only folder, which no task may read, search or write.
+test("the server-only folder (Manta's GitHub sign-in) is protected for every file tool and every shell command that names it", () => {
+  const PROT = [{ kind: "protected", summary: "Manta settings or credentials" }];
+  for (const tool of ["read", "glob", "grep", "list", "edit", "write", "apply_patch"]) {
+    for (const path of [`${HOME}/.manta-server`, `${HOME}/.manta-server/forge-signin.json`, "~/.manta-server/forge-signin.json"]) {
+      assert.deepEqual(matchKinds({ tool, state: { input: { path } } }, { home: HOME }), PROT, `${tool} ${path}`);
+    }
+  }
+  for (const cmd of [`cat ${HOME}/.manta-server/forge-signin.json`, "cat ~/.manta-server/forge-signin.json", "ls ~/.manta-server", "echo x > ~/.manta-server/forge-signin.json", "cd ~/.manta-server && cat forge-signin.json"]) {
+    assert.deepEqual(matchKinds(bashPart(cmd), { home: HOME }), PROT, cmd);
+    const rules = jobRules(MODES.balanced, { home: HOME, sessionID: "ses_own" });
+    assert.equal(verdict(rules, "bash", cmd), "deny", cmd);
+  }
+  // the Manta service's own name is not the folder
+  assert.deepEqual(matchKinds(bashPart("systemctl --user status manta-server"), { home: HOME }), []);
+  assert.deepEqual(matchKinds(bashPart("journalctl --user -u manta-server -n 50"), { home: HOME }), []);
+  assert.equal(verdict(jobRules(MODES.balanced, { home: HOME }), "bash", "systemctl --user status manta-server"), "allow");
 });
 
 test("extractActions: told = completed calls at Tell; blocked = denial text + a kind at Ask/Never (or protected / merge); ordinary failures are neither", () => {
@@ -734,7 +757,8 @@ test("settingsOf / validateAutonomyInput: the wire shapes", () => {
 });
 
 test("isInsideMantaFolders", () => {
-  for (const p of [`${HOME}/.manta`, `${HOME}/.manta/agents/manta/home`, `${HOME}/.manta-secrets/x`, `${HOME}/.config/opencode`, `${HOME}/.config/opencode/skills`]) assert.equal(isInsideMantaFolders(p, HOME), true, p);
+  assert.ok(mantaFolders(HOME).includes(`${HOME}/.manta-server`)); // the project lock reads this list too
+  for (const p of [`${HOME}/.manta`, `${HOME}/.manta/agents/manta/home`, `${HOME}/.manta-secrets/x`, `${HOME}/.manta-server`, `${HOME}/.manta-server/forge-signin.json`, `${HOME}/.config/opencode`, `${HOME}/.config/opencode/skills`]) assert.equal(isInsideMantaFolders(p, HOME), true, p);
   for (const p of [`${HOME}/projects/x`, `${HOME}/.mantaui`, `${HOME}/.config/other`, "/tmp/x", ""]) assert.equal(isInsideMantaFolders(p, HOME), false, p);
 });
 

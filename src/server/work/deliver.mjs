@@ -25,7 +25,8 @@ export const TEXT_MAX_BYTES = 64 * 1024;
 export const REPORT_MAX_BYTES = 256 * 1024;
 export const URL_MAX = 2048;
 export const PREVIEW_CHARS = 240;
-const ARGS = ["kind", "title", "body", "url", "path", "for_user"];
+export const CHANGES_MAX = 300;
+const ARGS = ["kind", "title", "body", "url", "path", "for_user", "changes"];
 
 /** A refusal with the status the route sends and a sentence for the model. */
 export class DeliverError extends Error {
@@ -40,16 +41,17 @@ export const normaliseTitle = (title) => String(title).toLowerCase().replace(/[^
 export function parseDeliverArgs(args) {
   if (!args || typeof args !== "object" || Array.isArray(args)) throw bad("deliver needs its arguments");
   for (const k of Object.keys(args)) if (!ARGS.includes(k)) throw bad(`Unknown argument "${k}"`);
-  const { kind, title, body, url, path, for_user: forUser } = args;
+  const { kind, title, body, url, path, for_user: forUser, changes } = args;
   if (!DELIVER_KINDS.includes(kind)) throw bad(`kind must be one of ${DELIVER_KINDS.join(", ")}`);
   if (typeof title !== "string" || !title.trim()) throw bad("title is required");
   if (title.trim().length > TITLE_MAX) throw bad(`title is at most ${TITLE_MAX} characters`);
   if (forUser !== undefined && typeof forUser !== "boolean") throw bad("for_user must be true or false");
+  if (changes !== undefined && (typeof changes !== "string" || !changes.trim() || changes.trim().length > CHANGES_MAX)) throw bad(`changes must be 1 to ${CHANGES_MAX} characters of plain text`);
   const only = { text: ["body"], report: ["body"], link: ["url"], file: ["path"], page: ["path"] }[kind];
   for (const k of ["body", "url", "path"]) {
     if (args[k] !== undefined && !only.includes(k)) throw bad(`${k} is not used by kind "${kind}" (it takes ${only[0]})`);
   }
-  const spec = { kind, title: title.trim(), forUser: forUser !== false };
+  const spec = { kind, title: title.trim(), forUser: forUser !== false, ...(changes !== undefined ? { changes: changes.trim() } : {}) };
   if (kind === "text" || kind === "report") {
     if (typeof body !== "string" || !body.trim()) throw bad(`body is required for kind "${kind}"`);
     const max = kind === "text" ? TEXT_MAX_BYTES : REPORT_MAX_BYTES;
@@ -210,7 +212,7 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
         out = book.record({
           id, sourceKey: `deliver:${sessionID}:${messageID}:${callID}`, versionKey: `deliver:${who.scope}:${spec.kind === "page" ? "page:" : ""}${normaliseTitle(spec.title)}`, // (a page's versions are pages: the picker lists them)
           project: who.project, itemId: who.itemId, requestId: who.requestId, jobId: who.jobId, sessionId: sessionID,
-          kind: spec.kind, source: "deliver", title: spec.title, preview, payload, size,
+          kind: spec.kind, source: "deliver", title: spec.title, preview, payload: spec.changes ? { ...payload, changes: spec.changes } : payload, size,
           agent: who.agent, agentName: who.agentName, model: who.model, forUser, createdAt: now(), expiresAt,
         });
       } catch (e) {
@@ -219,7 +221,9 @@ export function createDeliver({ book, recorder, listMessages, sessionFolder, pus
       }
       // a retried call is answered with the artifact the first one made; the body this retry wrote is not needed
       if (!out.created) await discard();
-      return { status: 200, body: { ok: true, id: out.row.id, title: out.row.title } };
+      // a later version of a page with no `changes`: it is delivered, and the model is told (only a page's screen shows the text)
+      const noChanges = spec.kind === "page" && !spec.changes && out.previous;
+      return { status: 200, body: { ok: true, id: out.row.id, title: out.row.title, ...(noChanges ? { noChanges: true } : {}) } };
     } catch (e) {
       if (e instanceof DeliverError) return { status: e.status, body: { error: e.message } };
       throw e;

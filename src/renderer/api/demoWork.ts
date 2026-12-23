@@ -81,7 +81,7 @@ const PROJECTS: ProjectSeed[] = LIVE ? LIVE_PROJECTS : MIXED_PROJECTS;
 
 // ---- artifacts ---------------------------------------------------------------------------------------------------------------------------------------------
 
-type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action" | "research"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing"; pageId?: string; superseded?: boolean; /** A research report: the library entry its task saved (the row says "Research · N sources", the Read panel shows the block). */ library?: ArtifactResearch };
+type ArtifactSeed = Omit<ArtifactRow, "projectName" | "ready" | "seenAt" | "dismissedAt" | "action" | "research"> & { seen: boolean; body?: string; availability?: "available" | "expired" | "missing"; pageId?: string; superseded?: boolean; /** A page version: what changed since the previous one. */ changes?: string; /** A research report: the library entry its task saved (the row says "Research · N sources", the Read panel shows the block). */ library?: ArtifactResearch };
 const ACTION = { text: "copy", link: "open", file: "download", report: "read", page: "open" } as const;
 const ART = (a: Omit<ArtifactSeed, "source">): ArtifactSeed => ({ source: "demo", ...a });
 
@@ -104,7 +104,8 @@ export const WM_INLINE_WIDE = typeof window !== "undefined" && new URLSearchPara
 export const DEMO_PAGE_IDS = { v1: "1".repeat(64), v2: "2".repeat(64), v3: "3".repeat(64) } as const;
 const PAGE_SEEDS: ArtifactSeed[] = WM_PAGES
   ? (["v1", "v2", "v3"] as const).map((v, i) => ART({ id: `art_p${i + 1}`, project: "envie", kind: "page", title: "Onboarding checklist: mockup", itemId: "itm_212", number: 212, agent: "product-designer", agentName: "Product designer", model: MODEL.opus,
-      createdAt: [ago(26 * 60), ago(2 * 60), ago(25)][i], seen: v !== "v3", superseded: v !== "v3", pageId: DEMO_PAGE_IDS[v], size: 4_000 }))
+      createdAt: [ago(26 * 60), ago(2 * 60), ago(25)][i], seen: v !== "v3", superseded: v !== "v3", pageId: DEMO_PAGE_IDS[v], size: 4_000,
+      changes: [undefined, "The headline now says what Envie does, and there is a new second step: connect your bank.", "Get paid: the three steps are reordered so the invoice comes first, and the button at the bottom now says “Send my first invoice”. The help link under the steps is gone."][i] }))
   : [];
 
 /**
@@ -178,7 +179,7 @@ const readyState = new Map<string, { seenAt?: number; dismissedAt?: number }>();
 const isReady = (a: ArtifactSeed) => !LIVE && WM_STATE !== "empty" && WM_PROJECT_STATE !== "empty" && !a.seen && !readyState.get(a.id)?.seenAt && !readyState.get(a.id)?.dismissedAt && a.project !== "mantaui";
 
 function rowOf(a: ArtifactSeed): ArtifactRow {
-  const { seen: _seen, body: _body, availability: _availability, pageId: _pageId, superseded: _superseded, library, ...rest } = a;
+  const { seen: _seen, body: _body, availability: _availability, pageId: _pageId, superseded: _superseded, changes: _changes, library, ...rest } = a;
   const st = readyState.get(a.id) ?? {};
   const seenAt = st.seenAt ?? (a.seen ? a.createdAt + MIN : undefined);
   return { ...rest, ...(library?.state === "ok" ? { research: { sourceCount: library.sourceCount } } : {}), projectName: nameOf(a.project), action: ACTION[a.kind], ready: isReady(a), ...(seenAt ? { seenAt } : {}), ...(st.dismissedAt ? { dismissedAt: st.dismissedAt } : {}) };
@@ -471,8 +472,8 @@ const artifactsAll = async (input?: ArtifactsAllInput): Promise<ArtifactsAll> =>
 /** A page's address and its versions (every seed with the same title, oldest first = v1). */
 function pageOf(a: ArtifactSeed): ArtifactPage {
   const line = ARTIFACT_SEEDS.filter((x) => x.kind === "page" && x.title === a.title).sort((x, y) => x.createdAt - y.createdAt);
-  const versions = line.map((x, i) => ({ id: x.id, version: i + 1, createdAt: x.createdAt })).reverse();
-  return { url: `${WM_PAGES}/artifact-pages/${a.pageId}`, lineage: `demo-${a.title.replace(/\W+/g, "-").toLowerCase()}`, version: versions.find((v) => v.id === a.id)?.version ?? 1, latestId: versions[0].id, versions, feedback: [{ id: "headline", ask: "Does this say what Envie does?" }, { id: "steps", ask: "Are these the right steps?" }] };
+  const versions = line.map((x, i) => ({ id: x.id, version: i + 1, createdAt: x.createdAt, ...(x.changes ? { changes: x.changes } : {}) })).reverse();
+  return { url: `${WM_PAGES}/artifact-pages/${a.pageId}`, lineage: `demo-${a.title.replace(/\W+/g, "-").toLowerCase()}`, version: versions.find((v) => v.id === a.id)?.version ?? 1, latestId: versions[0].id, versions, ...(a.changes ? { changes: a.changes } : {}), feedback: [{ id: "headline", ask: "Does this say what Envie does?" }, { id: "steps", ask: "Are these the right steps?" }] };
 }
 /** What the demo does with a page's Share and feedback: nothing leaves the page; the answers are the box's shapes. */
 const demoPageWrites: Pick<Api, "artifactsSharePage" | "artifactsFeedbackTarget" | "artifactsSendFeedback"> = {

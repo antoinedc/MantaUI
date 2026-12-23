@@ -1,6 +1,7 @@
 // The page panel (HTML artifacts step 1; mockup `page-panel.html`, spec §4.A): a page opens FULLY EXPANDED over the main section (the shared `Sheet`, expanded, and not held to the text measure), the app's
 // sidebar hidden for the room, and the panel's own Collapse can shrink it to the side panel, which is then remembered for the session like any other panel. The head is ONE row: the title, the version (`v3 ▾`,
-// a popover listing the versions when there is more than one), the page's controls, Expand / Collapse and ×. An older version on screen says so in a band. Then the page in its locked frame (`PageFrame`), with
+// a popover listing the versions when there is more than one), the page's controls, Expand / Collapse and ×. Under it one band says that an older version is on screen and what changed in the one on screen
+// (each version's text is in the menu too; plain text). Then the page in its locked frame (`PageFrame`), with
 // the note composer (`PageComposer`) floating over its foot; the frame is asked to leave that much room at its end (`usePageEndSpace`).
 //
 // Pinned feedback (step 4) is in the head and on the page: the Comment toggle (aria-pressed), the Notes button with its count (always there, Comment on or off) and the list it opens (`PageNotes.tsx`), and the note
@@ -75,7 +76,7 @@ function VersionMenu({ page, shownId, onPick }: { page: NonNullable<ArtifactGet[
         {versionLabel(page.version)}
         <ChevronDown size={14} aria-hidden="true" />
       </button>
-      <div id={id} ref={pop} className="wm-pmenu" aria-label="Versions of this page" {...({ popover: "auto" } as object)}>
+      <div id={id} ref={pop} className="wm-pmenu wm-pvers" aria-label="Versions of this page" {...({ popover: "auto" } as object)}>
         {page.versions.map((v) => (
           <button
             key={v.id}
@@ -87,11 +88,14 @@ function VersionMenu({ page, shownId, onPick }: { page: NonNullable<ArtifactGet[
               onPick(v.id);
             }}
           >
-            <span>
-              {versionLabel(v.version)}
-              {v.id === page.latestId ? " · latest" : ""}
+            <span className="wm-pmi-line">
+              <span>
+                {versionLabel(v.version)}
+                {v.id === page.latestId ? " · latest" : ""}
+              </span>
+              <small>{agoText(v.createdAt, now)}</small>
             </span>
-            <small>{agoText(v.createdAt, now)}</small>
+            {v.changes && <span className="wm-pmi-changes">{v.changes}</span>}
           </button>
         ))}
       </div>
@@ -218,9 +222,18 @@ function PageBody({ shownId, onPick, read, bar }: { shownId: string; onPick: (id
           </div>,
           bar,
         )}
-      {page && latest && page.version !== latest.version && (
+      {page && latest && (page.version !== latest.version || page.changes) && (
         <p className="wm-pold" role="status">
-          You’re looking at {versionLabel(page.version)}. Feedback goes to the latest version, {versionLabel(latest.version)}.
+          {page.version !== latest.version && (
+            <span>
+              You’re looking at {versionLabel(page.version)}. Feedback goes to the latest version, {versionLabel(latest.version)}.
+            </span>
+          )}
+          {page.changes && (
+            <span>
+              Changed since {versionLabel(page.version - 1)}: {page.changes}
+            </span>
+          )}
         </p>
       )}
       <div className="wm-pview" data-noroom={room.noRoom || undefined} style={room.noRoom ? ({ "--wm-pfloat-h": `${room.height}px` } as CSSProperties) : undefined}>

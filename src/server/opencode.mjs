@@ -2663,6 +2663,32 @@ export async function getDefaultModel() {
 }
 
 /**
+ * The model a task of `agent` in `directory` runs on when none is named, as OpenCode picks it: the agent's configured model, else the
+ * folder's, else OpenCode's default. Never cached. The configured ones are read from the folder's config, which answers at once; for a
+ * moment after OpenCode opens a folder `/api/model/default` there ignores it. Null or a throw when it can't be told.
+ * @returns {Promise<{ providerID: string, modelID: string }|null>}
+ */
+export async function getTaskModel(directory, agent, { tries = 20, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  const location = { directory: expandTilde(directory) };
+  let folderModel;
+  let agentModel;
+  // documents come in precedence order: a later one wins
+  for (const doc of await readList("folderConfig", (c, o) => c.config.get({ location }, o))) {
+    folderModel = doc?.info?.model ?? folderModel;
+    agentModel = doc?.info?.agents?.[agent]?.model ?? agentModel;
+  }
+  const set = agentModel ?? folderModel;
+  if (set) return { providerID: set.providerID, modelID: set.model };
+  // nothing configured. A folder only just opened has no default yet, so ask again for a few seconds.
+  for (let i = 0; i < tries; i++) {
+    const d = (await readStrict("folderDefaultModel", (c, o) => c.model.default({ location }, o)))?.data;
+    if (d?.providerID) return { providerID: d.providerID, modelID: d.modelID ?? d.id };
+    await sleep(250);
+  }
+  return null;
+}
+
+/**
  * List all models from CONNECTED providers only.
  * Strips raw API keys by reconstructing the model shape (normalizeProviderModel).
  * Routes through `getProviders()` so the live `/provider` fetch lives in

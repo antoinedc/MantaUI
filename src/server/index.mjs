@@ -852,7 +852,8 @@ await boxTimeZone.start();
 await migrateLegacyInternalSessions();
 await removeLegacyCtoData();
 // Manta's own GitHub sign-in used to be the shared secret GITHUB_TOKEN, which every agent can ask for: move it into Manta's private store,
-// once (never throws; a failure keeps the shared entry and retries at the next start). Tracker #119.
+// once (never throws; a failure keeps the shared entry and retries at the next start). Tracker #119. It first empties the store's old place in
+// the state folder, so no sign-in file is left there (#324).
 await moveSharedSignIn();
 
 // Temp files of an interrupted atomic store write (a crash, or a full disk before writeJsonAtomic cleaned up after itself) are never
@@ -1625,6 +1626,8 @@ const delegateEngine = createDelegateEngine({
     return oc.generateText({ instruction: buildTitleInstruction(text), model: { providerID: writer.providerID, modelID: writer.modelID } });
   },
   listModels: (overrides) => oc.listModels(overrides),
+  // the model a task with none pinned runs on, in its own folder: what an asked-for effort level is checked against
+  getTaskModel: (directory, agent) => oc.getTaskModel(directory, agent),
   // BET-1220: routing inputs for the subagent model decision in startJob.
   // configGet supplies the modelRouting policy (absent on a conversation that
   // has not asked to route → the spawn passes the incumbent through);

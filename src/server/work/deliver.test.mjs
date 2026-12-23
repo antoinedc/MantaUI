@@ -370,6 +370,49 @@ test("delivering the same page title again supersedes the older version, which s
   } finally { r.close(); }
 });
 
+test("`changes` is stored with the version that was delivered with it, and ignored on a first version", async () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    const first = await r.call(page({ changes: "Everything is new." }));
+    const second = await r.call(page({ changes: "  The headline is shorter.  " }), { ids: { ...IDS, callID: "call_2" } });
+    const third = await r.call(page({ changes: "Step 2 moved up." }), { ids: { ...IDS, callID: "call_3" } });
+    const stored = (o) => JSON.parse(r.fx.handle.get("SELECT payload FROM artifact WHERE id=?", o.body.id).payload).changes;
+    assert.deepEqual([stored(first), stored(second), stored(third)], [undefined, "The headline is shorter.", "Step 2 moved up."]);
+    assert.deepEqual([first.body.noChanges, second.body.noChanges, third.body.noChanges], [undefined, undefined, undefined]);
+  } finally { r.close(); }
+});
+
+test("a second version of a page without `changes` is delivered and says so; a first version and a retried first call don't", async () => {
+  const r = rig();
+  try {
+    writeFileSync(join(r.work, "mock.html"), PAGE_HTML());
+    const first = await r.call(page());
+    assert.equal(first.body.noChanges, undefined);
+    assert.equal((await r.call(page())).body.noChanges, undefined, "the same call again is still the first version");
+    const second = await r.call(page(), { ids: { ...IDS, callID: "call_2" } });
+    assert.deepEqual([second.status, second.body.noChanges], [200, true]);
+    assert.equal(r.rows().length, 2);
+  } finally { r.close(); }
+});
+
+test("a second report stores `changes` too, and is never told the person sees none: no screen shows it for a report", async () => {
+  const r = rig();
+  try {
+    const report = { kind: "report", title: "Audit", body: "words" };
+    await r.call(report);
+    const second = await r.call({ ...report, changes: "A new finding in part 2." }, { ids: { ...IDS, callID: "call_2" } });
+    assert.equal(JSON.parse(r.fx.handle.get("SELECT payload FROM artifact WHERE id=?", second.body.id).payload).changes, "A new finding in part 2.");
+    assert.equal((await r.call(report, { ids: { ...IDS, callID: "call_3" } })).body.noChanges, undefined);
+  } finally { r.close(); }
+});
+
+test("`changes` is 1 to 300 characters of text", () => {
+  const args = (changes) => ({ kind: "page", title: "x", path: "a.html", changes });
+  assert.equal(parseDeliverArgs(args("c".repeat(300))).changes.length, 300);
+  for (const bad of ["c".repeat(301), "", "   ", 5]) assert.throws(() => parseDeliverArgs(args(bad)), /changes must be 1 to 300 characters of plain text/);
+});
+
 test("a page of the same title as a report is a different artifact: they don't supersede each other", async () => {
   const r = rig();
   try {

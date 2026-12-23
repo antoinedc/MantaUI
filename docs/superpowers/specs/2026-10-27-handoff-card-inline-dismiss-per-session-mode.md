@@ -52,13 +52,15 @@ native iOS client is NOT changed here (it keeps working; see §6).
 - Every handoff card in state `ready` or `failed` has a dismiss control: an `×`
   icon button at the right of the card header (`aria-label="Dismiss handoff"`,
   title "Dismiss — don't suggest a handoff again in this session").
-- Dismissing (a) hides that card, and (b) marks the **session** dismissed. While
-  a session is dismissed, nothing *unasked* is proposed or started in it:
-  - no automatic trigger at turn end, in either `suggest` or `auto` mode;
-  - an agent `handoff` tool call (either action) does not create a card or
-    start anything (see error below);
-  - the optimizer plugin's budget note sees the session as mode `off`
-    (`policyFor` reports `mode: "off"`), so it stops nudging the agent.
+- Dismissing (a) hides that card, and (b) marks the **session** dismissed. A
+  dismissal silences **suggestions** only (no handoffs at all is the mode `off`).
+  While a session is dismissed:
+  - mode `suggest`: no card at turn end; an agent `handoff` tool call (either
+    action) creates nothing (see error below); `policyFor` reports `mode: "off"`,
+    so the optimizer plugin stops nudging the agent;
+  - mode `auto`: the automatic trigger, the budget `policyFor` reports and the
+    agent's `handoff` action work as usual; only an agent `suggest` (a card) is
+    refused.
 - Explicit user requests still work: `/handoff [goal]` and the "Hand off"
   button create a card as today. Doing so does NOT clear the dismissal.
 - The dismissal is per session and never carried over: a session created by
@@ -76,8 +78,8 @@ native iOS client is NOT changed here (it keeps working; see §6).
   `state.dismissedSessions[fromSessionId] = <now>` (persisted in
   `handoffs.json`; old files without the key load fine), persists, publishes
   the normal `handoff` bus event. Returns the public record.
-- `maybeAuto`: return early when the session is dismissed.
-- `create` with `trigger: "agent"` on a dismissed session: throw
+- `maybeAuto`: return early when the session is dismissed and its mode is `suggest`.
+- `create` with `trigger: "agent"` that would make a card on a dismissed session: throw
   `HandoffError("dismissed", "The user dismissed handoff suggestions in this conversation. Do not suggest a handoff again unless the user asks.")`
   — new error code `dismissed` → HTTP 409 in `ERROR_STATUS`. The agent tool
   relays this message to the model.
@@ -170,10 +172,10 @@ null (no automatic trigger), as before. Update `policy.test.mjs` accordingly.
   already ignores terminal records for its pinned card. Follow-up ticket.
 
 ## 7. Tests (minimum)
-- Server: dismiss transitions + errors; dismissed session suppresses
-  `maybeAuto` (suggest and auto) and agent create (`dismissed` code), while
-  `user`/`button` create still works; successor not dismissed; `policyFor`
-  reports `off` when dismissed. Per-session mode: set/get, default fallback,
+- Server: dismiss transitions + errors; a dismissed `suggest` session suppresses
+  `maybeAuto` and agent create (`dismissed` code), while `user`/`button` create
+  still works, and `policyFor` reports `off`; a dismissed `auto` session still
+  hands off; successor not dismissed. Per-session mode: set/get, default fallback,
   two sessions independent, successor inherits, `/clear`-style new session does
   not, `create`/`maybeAuto` use the session's mode; compaction eligibility per
   session. Default is `suggest`; migration: unmarked `auto`/absent → `suggest`
