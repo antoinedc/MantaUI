@@ -471,6 +471,23 @@ test("two pages of different titles are two version lines; a page whose box has 
   } finally { fx.close(); }
 });
 
+test("get on a page answers what changed, for the version asked for and for each listed one; the oldest version has none", async () => {
+  const fx = openFixture({ now: () => T0 + 10_000 });
+  try {
+    const book = createArtifactBook({ handle: fx.handle, now: () => T0 + 10_000, warn: () => {}, pageUrl: (id) => `https://box.test/artifact-pages/${id}`, hasPage: async () => true });
+    const changed = (n, changes) => pageInput(n, { payload: { ...pagePayload(n), ...(changes ? { changes } : {}) } });
+    // (v1 carries a text as a row left first by retention would: there is no previous version to compare it with)
+    const v1 = book.record(changed(1)).row;
+    fx.handle.run("UPDATE artifact SET payload=json_set(payload,'$.changes','Older than what is left.') WHERE id=?", v1.id);
+    const v2 = book.record(changed(2, "The headline is shorter.")).row, v3 = book.record(changed(3)).row;
+    const got = (await book.get({ id: v2.id })).page;
+    assert.equal(got.changes, "The headline is shorter.");
+    assert.deepEqual(got.versions.map((v) => [v.version, v.changes]), [[3, undefined], [2, "The headline is shorter."], [1, undefined]]);
+    assert.equal(Object.hasOwn((await book.get({ id: v3.id })).page, "changes"), false);
+    assert.equal(Object.hasOwn((await book.get({ id: v1.id })).page, "changes"), false);
+  } finally { fx.close(); }
+});
+
 test("pageIdOf gives the box the store id of a page, and refuses any other kind", () => {
   const fx = openFixture();
   try {

@@ -44,7 +44,7 @@ export const STATEMENTS = Object.freeze({
   bySourceKey: "SELECT * FROM artifact WHERE source_key=?",
   byId: "SELECT * FROM artifact WHERE id=?",
   versionCount: "SELECT COUNT(*) AS n FROM artifact WHERE version_key=?",
-  versionsNewest: "SELECT id, created_at FROM artifact WHERE version_key=? ORDER BY created_at DESC, id DESC LIMIT ?",
+  versionsNewest: "SELECT id, created_at, json_extract(payload, '$.changes') AS changes FROM artifact WHERE version_key=? ORDER BY created_at DESC, id DESC LIMIT ?",
   versionsBefore: "SELECT COUNT(*) AS n FROM artifact WHERE version_key=? AND (created_at<? OR (created_at=? AND id<?))",
   newerVersion: "SELECT id FROM artifact WHERE version_key=? AND created_at>? AND id<>? ORDER BY created_at DESC LIMIT 1",
   supersedeOlder: "UPDATE artifact SET superseded_by=? WHERE version_key=? AND id<>? AND superseded_by IS NULL AND created_at<=?",
@@ -163,23 +163,27 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
    * `versionKey` supersedes the older ones in the same transaction. `seen:true` (the one-time backfill) records it already seen.
    * `ping` (optional, not stored) tells the pings how this one announces itself: `false` = never, `{ title, requestKey }` = its words and grouping (a routine's report).
    * `id` (optional, `art_` + uuid) is for a writer that stored the body file first, under that id.
+   * `previous` in the answer: an older version of this one exists. A first version has nothing to compare with, so its `payload.changes` is not stored.
    */
   function record(input) {
     const t = now();
     const createdAt = Number.isFinite(input.createdAt) ? input.createdAt : t;
     const out = handle.tx(() => {
       const existing = handle.get(STATEMENTS.bySourceKey, input.sourceKey);
-      if (existing) return { created: false, row: existing };
+      if (existing) return { created: false, row: existing, previous: handle.get(STATEMENTS.versionsBefore, existing.version_key, existing.created_at, existing.created_at, existing.id).n > 0 };
       const id = input.id ?? `art_${randomUUID()}`; // a writer that stores a body file first names the id it wrote the file under
+      const previous = handle.get(STATEMENTS.versionCount, input.versionKey).n > 0;
+      const { changes, ...unchanged } = input.payload ?? {};
+      const payload = previous && changes ? { ...unchanged, changes } : unchanged;
       handle.run(STATEMENTS.insert, id, input.sourceKey, input.versionKey, input.project, input.itemId ?? null, input.requestId ?? null, input.jobId ?? null, input.sessionId ?? null,
-        input.kind, input.source, input.title, input.preview ?? null, JSON.stringify(input.payload ?? {}), input.size ?? null,
+        input.kind, input.source, input.title, input.preview ?? null, JSON.stringify(payload), input.size ?? null,
         input.agent ?? null, input.agentName ?? null, input.model ?? null, input.forUser ? 1 : 0, createdAt, input.expiresAt ?? null, input.seen ? t : null);
       // an artifact for the person gets a context text, written once, later (the 60 s pass): the row is raised in this very transaction. One already seen (the backfill) gets none.
       if (input.forUser && !input.seen) raiseContext(handle, { key: artifactKey(id), itemId: input.itemId ?? null }, t);
       const newer = handle.get(STATEMENTS.newerVersion, input.versionKey, createdAt, id);
       if (newer) handle.run(STATEMENTS.supersedeSelf, newer.id, id);
       else handle.run(STATEMENTS.supersedeOlder, id, input.versionKey, id, createdAt);
-      return { created: true, row: handle.get(STATEMENTS.byId, id) };
+      return { created: true, row: handle.get(STATEMENTS.byId, id), previous };
     });
     const row = wireAll([out.row])[0];
     if (out.created) {
@@ -187,7 +191,7 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
       // what the pings need (S3): the row and the facts it was recorded with (the request, the session, whether it is for the person and not already seen)
       announce(row, { requestId: input.requestId ?? null, sessionId: input.sessionId ?? null, forUser: !!input.forUser, seen: !!input.seen, ping: input.ping });
     }
-    return { created: out.created, row };
+    return { created: out.created, row, previous: out.previous };
   }
 
   function announce(row, facts) {
@@ -415,13 +419,16 @@ export function createArtifactBook({ handle, now = Date.now, publish = () => {},
   function pageOf(r, payload) {
     const total = handle.get(STATEMENTS.versionCount, r.version_key).n;
     const newest = handle.all(STATEMENTS.versionsNewest, r.version_key, VERSIONS_MAX);
-    const versions = newest.map((v, i) => ({ id: v.id, version: total - i, createdAt: v.created_at }));
+    // v1 has nothing to compare with, whatever it was delivered with (retention can make a later row the oldest)
+    const changesOf = (number, changes) => (number > 1 && typeof changes === "string" && changes ? { changes } : {});
+    const versions = newest.map((v, i) => ({ id: v.id, version: total - i, createdAt: v.created_at, ...changesOf(total - i, v.changes) }));
     const before = handle.get(STATEMENTS.versionsBefore, r.version_key, r.created_at, r.created_at, r.id).n;
     return {
       url: typeof payload.pageId === "string" ? pageUrl(payload.pageId) : null,
       // `lineage` names the page across its versions (a hash of the version key, which also holds the project or task scope): the app keeps an unsent note under it, so a new version or another version of the same page keeps it and another page never gets it
       lineage: createHash("sha256").update(r.version_key).digest("hex").slice(0, 24),
       version: before + 1, latestId: versions[0]?.id ?? r.id, versions,
+      ...changesOf(before + 1, payload.changes),
       feedback: Array.isArray(payload.feedback) ? payload.feedback : [],
     };
   }

@@ -133,6 +133,26 @@ describe("the page panel", () => {
     expect(dialog().querySelector(".wm-pold")).toBeNull();
   });
 
+  it("says what changed in the version on screen, under the head and under each version in the menu; an older version says both in one band; text with HTML in it shows as text", async () => {
+    const texts: Partial<Record<N, string>> = { 2: "The <b>headline</b> is **shorter**.", 3: "Step 2 moved up." };
+    const withChanges = (n: N) => {
+      const out = got(n);
+      out.page = { ...out.page!, ...(texts[n] ? { changes: texts[n] } : {}), versions: out.page!.versions.map((v) => ({ ...v, ...(texts[v.version as N] ? { changes: texts[v.version as N] } : {}) })) };
+      return out;
+    };
+    await mountPanel({ artifactsGet: ({ id }: { id: string }) => Promise.resolve(withChanges(Number(id.slice(-1)) as N)) });
+    await show();
+    const band = () => [...dialog().querySelectorAll(".wm-pold")].map((p) => [...p.children].map((c) => c.textContent));
+    const items = () => [...dialog().querySelectorAll<HTMLButtonElement>(".wm-pmenu .wm-pmi")];
+    expect(band()).toEqual([["Changed since v2: Step 2 moved up."]]);
+    expect(items().map((i) => i.querySelector(".wm-pmi-changes")?.textContent)).toEqual(["Step 2 moved up.", "The <b>headline</b> is **shorter**.", undefined]);
+    await press(items()[1]);
+    expect(band()).toEqual([["You’re looking at v2. Feedback goes to the latest version, v3.", "Changed since v1: The <b>headline</b> is **shorter**."]]);
+    expect(dialog().querySelector(".wm-pold b, .wm-pold strong, .wm-pvers b, .wm-pvers strong")).toBeNull();
+    await press(items()[2]);
+    expect(band()).toEqual([["You’re looking at v1. Feedback goes to the latest version, v3."]]);
+  });
+
   it("draws no version menu for a page that has one version", async () => {
     await mountPanel({ artifactsGet: () => Promise.resolve(got(1, {}, 1)) });
     await show(rowOf(1));

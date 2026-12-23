@@ -299,6 +299,9 @@ app.whenReady().then(async () => {
     const menuOpen = await js(`document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pmenu').matches(':popover-open')`);
     const menuItems = await js(`[...document.querySelectorAll('dialog[data-testid="wm-artifact-page"] .wm-pmenu .wm-pmi')].map((b) => b.textContent)`);
     check(`${scheme}: the version picker opens a popover listing the versions (newest first)`, menuOpen && menuItems.length === 3 && menuItems[0].startsWith("v3 · latest") && menuItems[2].startsWith("v1"), JSON.stringify(menuItems));
+    // what changed: the band on the version on screen (v3), and each version's text under its line in the menu, the menu inside the window
+    const changed = await js(`(() => { const d = document.querySelector('dialog[data-testid="wm-artifact-page"]'); const b = d.querySelector('.wm-pold'); const m = d.querySelector('.wm-pvers').getBoundingClientRect(); return { band: b?.textContent ?? "", cut: b ? b.scrollWidth > b.clientWidth + 1 : true, texts: d.querySelectorAll('.wm-pvers .wm-pmi-changes').length, inside: m.left >= 0 && m.right <= window.innerWidth && m.bottom <= window.innerHeight }; })()`);
+    check(`${scheme}: what changed is under the head (whole) and under each later version in the menu`, /^Changed since v2: Get paid/.test(changed.band) && !changed.cut && changed.texts === 2 && changed.inside, JSON.stringify(changed));
     await shot("version-menu");
     await js(`document.querySelectorAll('dialog[data-testid="wm-artifact-page"] .wm-pmenu .wm-pmi')[1].click()`);
     await until(`!!document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pold')`, "the older-version band");
@@ -345,7 +348,13 @@ app.whenReady().then(async () => {
     check(`${scheme}: collapsed to the side, the sidebar is back`, (await mainLeft()) === before0.left, `${await mainLeft()}`);
     const narrowHead = await headParts();
     check(`${scheme}: at the side panel's width nothing in the header overlaps, and it is still one row`, narrowHead.bad.length === 0 && narrowHead.head <= 46, JSON.stringify(narrowHead));
+    const sideBand = await js(`(() => { const b = document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pold'); return { lines: b.children.length, cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1 }; })()`);
+    check(`${scheme}: at the side panel's width both facts are in one band, wrapped, nothing cut`, sideBand.lines === 2 && !sideBand.cut, JSON.stringify(sideBand));
     await shot("collapsed");
+    await js(`document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pver-btn').click()`);
+    await sleep(300);
+    await shot("collapsed-menu");
+    await js(`document.querySelector('dialog[data-testid="wm-artifact-page"] .wm-pvers').hidePopover()`);
     await js(`document.querySelector('dialog[data-testid="wm-artifact-page"] button[aria-label="Expand"]').click()`);
     await sleep(500);
     check(`${scheme}: expanded again, the sidebar goes again`, (await mainLeft()) === 0);
