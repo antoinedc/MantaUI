@@ -1002,7 +1002,7 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // it is never sent on. `basePermission` is the specialist task's ruleset before autonomy (kept to recompute it on a resume).
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, commandWait: _cw, stopOwed: _so, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
@@ -4401,6 +4401,40 @@ async function keepWaiting(job, deps) {
 }
 
 /**
+ * The session is running, or ran, a turn after the held turn end `idleSince`: that end is no longer the task's last word. Kept on the record, so
+ * a session found idle on it again (OpenCode died in the later turn, which left no end of its own) is a cut run, not a finished one.
+ */
+async function noteMovedOn(job, idleSince, deps) {
+  await patchJob(job.id, { commandWait: undefined, movedOnFrom: idleSince }, deps, { onlyIf: (j) => j.status === "running" });
+  deps.jobViews?.notify(job.id);
+}
+
+/**
+ * At the hour, a last look before the task is ended: `true` holds it, because a turn runs or something waits in its inbox (a message the box
+ * accepted during the look). `ending` goes first, under the lock a send takes, so nothing can be accepted after this look. An inbox item no
+ * turn has taken up holds the same turn end once only: it can't keep the task for ever.
+ */
+async function busyAtTheHour(job, idleAt, deps) {
+  return withSessionResources(job.childSessionID, async () => {
+    const running = (j) => j.status === "running";
+    if (!(await patchJob(job.id, { ending: true }, deps, { onlyIf: running }))) return false;
+    let active = false;
+    let unread = false;
+    try {
+      const { sessions } = await taskSessions(job, deps);
+      active = (await deps.listActiveIds()).some((sid) => sessions.has(sid));
+      if (!active && typeof deps.listInbox === "function") unread = ((await deps.listInbox(job.childSessionID)) ?? []).some((i) => i?.type !== "move");
+    } catch (e) {
+      // (the design's rule for what can't be read: at the hour the task ends)
+      console.warn(`[delegate] couldn't look once more before ending ${job.id}:`, e?.message ?? e);
+    }
+    if (!active && !(unread && job.heldAtHour !== idleAt)) return false;
+    await patchJob(job.id, { ending: undefined, heldAtHour: idleAt }, deps, { onlyIf: running });
+    return true;
+  });
+}
+
+/**
  * A turn of a Manta task ended well, and nothing is running a turn. `{ hold: true }`: the task is not done (the settle step leaves it running).
  * Otherwise `owed` is the stop its end owes (null: nothing is left to stop). `idleSince`: when that turn ended (opencode's own clock).
  */
@@ -4420,7 +4454,16 @@ async function holdForCommands(job, idleSince, deps) {
     waiting,
   });
   if (end.action === "settle") return { hold: false, owed: null };
-  if (end.action === "stop") return { hold: false, owed: !end.checked || end.commands.length > 0 ? { why: "wait", commands: end.commands } : null };
+  if (end.action === "stop") return { hold: false, atHour: true, owed: !end.checked || end.commands.length > 0 ? { why: "wait", commands: end.commands } : null };
+  // its commands are gone: a turn no look saw means the task was woken, and that turn cut. Its history shows it by the turn's reply, or (a killed
+  // OpenCode doesn't save that) by the notice the turn took up: an inbox item enters the history only when a turn takes it.
+  if (end.reason === "no-wake" && typeof deps.listRawTimeline === "function") {
+    const records = (await deps.listRawTimeline(job.childSessionID)) ?? [];
+    if (records.some((r) => ["assistant", "synthetic", "user"].includes(r?.type) && r.time?.created > idleSince)) {
+      await noteMovedOn(job, idleSince, deps);
+      return { hold: true };
+    }
+  }
   await noteCommandWait(job, end.action === "nudge" ? { ...end.waiting, nudged: false } : end.waiting, deps);
   if (end.action === "nudge") await sendNoWake(job, end.waiting, deps);
   return { hold: true };
@@ -5632,11 +5675,12 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
     await clearResultUnread(job, deps);
     if (job.commandWait) {
       deps.liveness?.progressed(job.id); // woken: its 15 minutes without progress start now
-      await noteCommandWait(job, null, deps);
+      await noteMovedOn(job, job.commandWait.idleSince, deps);
     }
     return { settled: false, reason: "active" };
   }
-  if (!outcome || !fresh) return judgeLostRun(job, session, active, deps, { confirmed });
+  // idle again on a turn end another turn already followed: that turn was cut (and resumes as any cut run does)
+  if (!outcome || !fresh || (manta && idleAt != null && job.movedOnFrom === idleAt)) return judgeLostRun(job, session, active, deps, { confirmed });
   lostRuns.delete(job.id);
 
   // (An interrupted run is never going to reply to a descendant's result, so the
@@ -5696,7 +5740,7 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
   let waited = null;
   if (manta && outcome === "succeeded" && !(await hasDecision(job, deps))) {
     const held = await holdForCommands(job, idleAt, deps);
-    if (held.hold) return { settled: false, reason: "waiting" };
+    if (held.hold || (held.atHour && (await busyAtTheHour(job, idleAt, deps)))) return { settled: false, reason: "waiting" };
     waited = held.owed;
   }
   // A specialist's round that finished well may hold an answer to its own question (steered in, or waiting for the round to end): the gate runs
@@ -6661,7 +6705,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae,
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
@@ -8704,7 +8748,7 @@ async function judgeLiveness(job, deps) {
   const settled = await settleFirst();
   if (settled?.settled || settled?.reason === "result-unread") return; // (an unreadable result is retried, never failed as stalled; the time limit above still ends it)
   // a task waiting for its commands is not stalled, and an unreadable OpenCode doesn't make it so
-  if (settled?.reason === "waiting" || (job.commandWait && (!settled || settled.reason === "unknown"))) return;
+  if (settled?.reason === "waiting" || (job.commandWait && (!settled || settled.reason === "unknown")) || (job.movedOnFrom && settled?.reason === "lost-pending")) return;
   const message = stallMessage(verdict, deps.jobViews?.headlineFor(job) ?? "");
   const res = await finishV2Job(job, "failed", message, deps, {
     endReason: "stalled",

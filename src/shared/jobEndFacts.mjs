@@ -12,8 +12,8 @@ const SHOWN_COMMANDS = 3;
 export const END_LINE_PREFIX = "Its own line: ";
 export const STILL_RUNNING_PREFIX = "Still running when it ended: ";
 export const COULDNT_CHECK_COMMANDS = "Couldn't check for commands still running";
-// what the box stopped: after an hour's wait for them, or with the task (Stop, time limit, stall)
-export const STOPPED_PREFIXES = { wait: "Stopped after an hour's wait: ", with: "Stopped with it: " };
+// what the box stopped: after waiting for them, or with the task (Stop, time limit, stall)
+export const STOPPED_PREFIXES = { wait: "Stopped after waiting for it: ", with: "Stopped with it: " };
 /** How a task is told to go on after its commands were cut short. */
 export const BEFORE_RUNNING_AGAIN =
   "Before running a command again: check for partial output (files, logs, git state), then check whether anything it sends, publishes or deploys already took effect. Then pick up where you left off, from your branch's current state. Don't start over and don't redo what is already done. When you finish, report as you normally do.";

@@ -75,7 +75,7 @@ export function ownCommands(list, sessionIds, { startedBefore = Infinity } = {})
 const oneLine = (command) => firstLine(redactCommandSecrets(command), 120);
 
 /**
- * The result's line for commands that were stopped: after the hour's wait (rule 3), or with the task (rule 4). null when there is none.
+ * The result's line for commands that were stopped: after the wait (rule 3), or with the task (rule 4). null when there is none.
  * @param {Command[]} commands
  * @param {{ afterWait: boolean, endedAt?: number }} a
  */
