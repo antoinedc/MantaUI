@@ -2,7 +2,7 @@
 // product code carries no label name, so a test that needed a real one would be testing a setup, not the engine. The box's setup and its agents' declarations are fixtures here.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequestStore } from "../requests/store.mjs";
@@ -4403,4 +4403,79 @@ test("needs-you cleanup: the holds the old rules sent to the user are the lead's
   const total = sql(w, "SELECT COUNT(*) AS n FROM item_event").n;
   await w.engine.tick();
   assert.equal(sql(w, "SELECT COUNT(*) AS n FROM item_event").n, total, "idempotent");
+});
+
+// ---- a full box: no launch is prepared for a row already waiting for a slot ------------------------------------
+
+/** `n` items with a step open, each refused once for want of a slot and due again. */
+async function waitingForSlot(t, n, extra = {}) {
+  const box = { free: true, asked: 0 };
+  const w = world(t, { slotFree: async () => (box.asked++, box.free), ...extra });
+  w.launchResult = () => ({ ok: false, code: "CAPACITY", error: "limit" });
+  const ids = [];
+  for (let i = 0; i < n; i++) {
+    const id = await idOf(w, `Item ${i}`, filer(`agent-${i}`));
+    await w.engine.label(you, { item: id, add: ["L1"], note: "n" });
+    ids.push(id);
+    w.now += 1000;
+  }
+  while (w.engine.dispatchRows(ids.at(-1))[0].attempts === 0) await w.engine.dispatchDue();
+  w.now += 11 * 60_000; // every back-off has run out
+  w.launches.length = 0;
+  return { w, ids, box };
+}
+const waitRow = (w, id) => sql(w, "SELECT w.kind AS kind, w.reason AS reason, w.since AS since, d.attempts AS attempts, d.next_at AS nextAt FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id WHERE d.item_id=?", id);
+
+test("a full box: 200 rows waiting for a slot cause no launch, and keep their reason, since and attempts", async (t) => {
+  const { w, ids, box } = await waitingForSlot(t, 200);
+  const before = waitRow(w, ids[0]);
+  box.free = false;
+  for (let pass = 0; pass < 3; pass++) await w.engine.dispatchDue();
+  assert.equal(w.launches.length, 0);
+  const after = waitRow(w, ids[0]);
+  assert.deepEqual({ ...after, nextAt: 0 }, { ...before, nextAt: 0 });
+  assert.equal(after.nextAt, w.now + 60_000);
+});
+
+test("a slot freed with 200 waiting: one launch, the oldest, and no refused one", async (t) => {
+  const { w, ids, box } = await waitingForSlot(t, 200);
+  box.free = false;
+  await w.engine.dispatchDue();
+  // a task the tracker did not start ends: its slot is free all the same, and the waiting rows are due at once
+  box.free = true;
+  w.launchResult = () => ((box.free = false), { ok: true });
+  await w.engine.jobEnded({ id: "job_of_a_chat", status: "done" });
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.launches.map((s) => s.itemId), [ids[0]]);
+});
+
+test("a full box: a new row still hears why, and rows waiting for something else are tried as before", async (t) => {
+  const { w, box } = await waitingForSlot(t, 1);
+  box.free = false;
+  const fresh = await idOf(w, "New");
+  await w.engine.label(you, { item: fresh, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.launches.map((s) => s.itemId), [fresh]);
+  assert.equal(waitRow(w, fresh).kind, "slots");
+  const budget = await idOf(w, "Budget", filer("agent-budget"));
+  w.launchResult = (spec) => (spec.itemId === budget ? { ok: false, code: "BUDGET", error: "wait" } : { ok: false, code: "CAPACITY", error: "limit" });
+  await w.engine.label(you, { item: budget, add: ["L1"], note: "n" });
+  await w.engine.dispatchDue();
+  w.now += 11 * 60_000;
+  w.launches.length = 0;
+  await w.engine.dispatchDue();
+  assert.deepEqual(w.launches.map((s) => s.itemId), [budget]);
+});
+
+test("a slot question that can't be answered is said, and the launches are tried as before", async (t) => {
+  const { w } = await waitingForSlot(t, 1);
+  await w.restart({ slotFree: async () => { throw new Error("unreadable"); } }).dispatchDue();
+  assert.equal(w.launches.length, 1);
+  assert.match(w.warnings.join("\n"), /couldn't tell whether a task slot is free.*unreadable/);
+});
+
+test("production wiring: the tracker asks the task engine for a slot, and hears every task's end", () => {
+  const index = readFileSync(new URL("../index.mjs", import.meta.url), "utf8");
+  assert.ok(index.includes("slotFree: () => delegateEngine.trackerSlotFree(),"));
+  assert.ok(index.includes("    if (trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job))"));
 });

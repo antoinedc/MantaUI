@@ -216,3 +216,23 @@ test("admitted launches parse the store only when it changed, and each still see
   assert.equal(seen.at(-1), "", "a missing file is empty");
   rmSync(d, { recursive: true });
 });
+
+test("trackerSlotFree: the box's cap, the tracker's share and a chat's queued task each say no", async () => {
+  const d = dir();
+  const path = join(d, "delegate-jobs.json");
+  const engine = createDelegateEngine({ storePath: path, publish: () => {}, now: () => NOW });
+  const running = (n, extra) => Array.from({ length: n }, (_, i) => rec(`r${i}`, { status: "running", ...extra }));
+  for (const [jobs, free] of [
+    [[], true],
+    [running(9), true],
+    [running(10), false],
+    [running(7, { tracker: { itemId: "i" } }), true],
+    [running(8, { tracker: { itemId: "i" } }), false], // the tracker's share is full, the box is not
+    [[rec("q", { status: "queued" })], false],
+    [[rec("q", { status: "queued", waitReason: "budget" })], true],
+  ]) {
+    await saveJobs(jobs, path);
+    assert.equal(await engine.trackerSlotFree(), free, JSON.stringify(jobs.map((j) => [j.id, j.status])));
+  }
+  rmSync(d, { recursive: true });
+});

@@ -30,6 +30,7 @@ export const LABEL_REPEAT_LIMIT = 3; // the third time the same label would be a
 export const CHASES_BEFORE_STUCK = 2;
 export const DAY_MS = 24 * HOUR;
 const BACKOFF_MAX_MS = 10 * 60_000;
+const SLOT_HOLD_MS = 60_000; // how long a row already waiting for a slot is put off while there is none (a task's end makes it due at once)
 const BATCH_RETRY_MS = 30 * 60_000;
 /** After the background budget says wait, no model call (sorter or chaser) is made for this long; the items stay due. */
 export const BUDGET_RETRY_MS = 5 * 60_000;
@@ -135,6 +136,7 @@ export function createTrackerEngine({
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
   ensureTrackerSession = async () => { throw new Error("no tracker conversation maker is wired"); },
   launch = async () => ({ ok: false, error: "launching is not wired" }),
+  slotFree = async () => true, // () → may a tracker task take a slot now? (`delegate.trackerSlotFree`: the launch's own cap rule, asked before a launch is prepared)
   jobById = async () => null,
   runningJobs = async () => new Set(), // () → the ids of the tasks live now, running or queued (`liveJobIds` over the job store); throws when it can't be read. A task a chat handed an item to (`linkWork`) keeps that item's queued launches from starting while it runs.
   // A handler's session is not finished while it has work running, and one that ends idle without naming what comes next is asked once.
@@ -1195,6 +1197,25 @@ export function createTrackerEngine({
   /** Work for an item no person is behind (filed by an agent or a routine, no request linked) is background work; the rest is ordinary work. */
   const humanLinked = (itemId) => !!get("SELECT 1 AS x FROM item WHERE id=? AND filer_kind='user'", itemId) || !!get("SELECT 1 AS x FROM item_link WHERE item_id=? AND kind='request' LIMIT 1", itemId);
 
+  /**
+   * While no slot is free, the due rows already recorded as waiting for one are put off, so no launch is prepared only to be refused.
+   * Only their time changes (the reason, its "since" and the attempt count stay). A row with no recorded wait, or waiting for something
+   * else, is launched as usual and hears the refusal; the launch itself always asks again.
+   */
+  async function holdSlotWaits() {
+    let free;
+    try {
+      free = await slotFree();
+    } catch (e) {
+      log.warn?.(`[tracker] couldn't tell whether a task slot is free, so the waiting launches are tried: ${e?.message ?? e}`);
+      return;
+    }
+    if (free) return;
+    h.tx(() => run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at<=? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now() + SLOT_HOLD_MS, now(), WAIT_KINDS.SLOTS));
+  }
+  /** A slot freed: the rows refused for want of one are due now, not when their back-off (up to 10 minutes) runs out. In a transaction. */
+  const wakeSlotWaits = () => run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
+
   const dispatching = new Set();
   /** Launches what is due. Safe to call concurrently and from stale candidate lists: each row is claimed by `claimRow`, and the launch carries ids minted when the label committed. */
   async function dispatchDue() {
@@ -1202,12 +1223,14 @@ export function createTrackerEngine({
     await readRemoved();
     await applyLimits(); // a row whose handler's plan is at its limit waits for the reset: it is never launched to find out
     await readHandedOver();
+    await holdSlotWaits();
     for (const row of launchable()) {
       if (dispatching.has(row.id)) continue;
       const claim = claimRow(row.id);
       if (!claim) continue;
       dispatching.add(row.id);
       try { results.push(await launchRow(claim)); } finally { dispatching.delete(row.id); }
+      await holdSlotWaits(); // that launch may have taken the last slot
     }
     wrote({ kick: false });
     await tellLeads();
@@ -1479,11 +1502,15 @@ export function createTrackerEngine({
     return said.size;
   }
 
-  /** A task the dispatcher started has ended (idempotent: only the live launch of a row counts). */
+  /** A task ended (idempotent: for one the dispatcher started, only the live launch of a row counts). Any task's end frees a slot. */
   async function jobEnded(job) {
     const ref = job?.tracker;
     const d = (ref?.dispatchId ? get("SELECT * FROM dispatch WHERE id=?", ref.dispatchId) : null) ?? get("SELECT * FROM dispatch WHERE job_id=?", job?.id);
-    if (!d || d.job_id !== job.id || d.state === "ended" || d.state === "waiting") return { handled: false };
+    if (!d || d.job_id !== job.id || d.state === "ended" || d.state === "waiting") {
+      // a task someone else started: nothing to record, but its slot is free (the rows put off by `holdSlotWaits` would wait it out)
+      if (!job?.tracker) transact(wakeSlotWaits);
+      return { handled: false };
+    }
     const i = itemRow(d.item_id);
     const seats = await seatsFor(i.project_slug);
     let background = false;
@@ -1532,8 +1559,7 @@ export function createTrackerEngine({
         // A round still open here is settled by the flow above, which enrolls the item only when it ends with no label (see `label`, a late close)
         markNoNextStep(i.id, lab);
       }
-      // a task's end frees a slot: a launch that was refused for want of one is tried now, not when its back-off (up to 10 minutes) runs out
-      run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
+      wakeSlotWaits();
       return { handled: true };
     });
     if (settle) await settleEnded(settle.dispatchId, { job, cause: settle.cause });

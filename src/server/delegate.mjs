@@ -1666,6 +1666,8 @@ function launchRefusal(jobs, parentSessionID, input = null) {
 // The tracker's lane: it holds at most TRACKER_MAX_RUNNING slots and never takes one a queued chat task waits for. A launch and a resume of the
 // tracker's task ask the same question.
 const trackerLaneFull = (jobs) => jobs.filter((j) => countsTowardCap(j) && j.tracker).length >= TRACKER_MAX_RUNNING || jobs.some(waitsForSlot);
+// Every cap a tracker launch can be refused by (`launchRefusal`'s two), as one question: may the tracker start a task now?
+const trackerHasSlot = (jobs) => jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !trackerLaneFull(jobs);
 
 // ---- the queue: a launch a chat asked for that found the box full (`queueIfFull`) is a `queued` record until a slot frees ----
 const isQueued = (j) => j?.status === "queued";
@@ -8654,6 +8656,8 @@ export function createDelegateEngine(baseDeps) {
     loadRecords: async () => (await (deps.load ?? (() => loadJobsShared(deps.storePath ?? STORE_PATH)))()) ?? [],
     /** The raw job records, throwing when the store can't be read (a missing file is `[]`) — the lead's checks use it. */
     loadRecordsStrict: async () => (await readOnlyStrictLoader(deps)()) ?? [],
+    /** Asked by the tracker before it prepares a launch, on the shared copy; the launch itself asks again under the jobs lock. */
+    trackerSlotFree: async () => trackerHasSlot((await readOnlyStrictLoader(deps)()) ?? []),
     /**
      * Is `sessionId` the child session of a Manta-owned job (a record that is not merely observed and whose result Manta posts)? `"live"`
      * while that job runs or is paused, `"ended"` once every record for the session is done / failed / stopped, `"none"` when it is no job's.
