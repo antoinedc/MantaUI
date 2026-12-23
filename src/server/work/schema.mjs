@@ -29,7 +29,28 @@ export const WORK_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS item_run_started ON item_run(project_slug, started_at); -- the project feed: runs that began in a time range (W4)
   CREATE INDEX IF NOT EXISTS request_project  ON request(project_slug, created_at);  -- the project feed: requests in a time range (W4; spec §3.3)
   CREATE TABLE IF NOT EXISTS work_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS project_mark (project_slug TEXT PRIMARY KEY, last_looked_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);`;
+  CREATE TABLE IF NOT EXISTS project_mark (project_slug TEXT PRIMARY KEY, last_looked_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  -- the recovery ledger (work/recovery): one row per failing piece of work, its item or else its root task; active until state='settled'
+  CREATE TABLE IF NOT EXISTS recovery (
+    id TEXT PRIMARY KEY,
+    project_slug TEXT NOT NULL,
+    item_id TEXT, root_job_id TEXT NOT NULL, latest_job_id TEXT NOT NULL, routine_id TEXT, run_id TEXT,
+    cause TEXT NOT NULL, subject TEXT, group_key TEXT,
+    state TEXT NOT NULL, step TEXT, step_at INTEGER,
+    first_failed_at INTEGER NOT NULL, deadline_at INTEGER,
+    claimed_by TEXT, outside_effect TEXT, question_id TEXT, settled_as TEXT,
+    quiet INTEGER NOT NULL DEFAULT 0);
+  CREATE UNIQUE INDEX IF NOT EXISTS recovery_item ON recovery(item_id) WHERE state<>'settled' AND item_id IS NOT NULL;
+  CREATE UNIQUE INDEX IF NOT EXISTS recovery_root ON recovery(root_job_id) WHERE state<>'settled' AND item_id IS NULL;
+  CREATE INDEX IF NOT EXISTS recovery_active ON recovery(state) WHERE state<>'settled';
+  CREATE INDEX IF NOT EXISTS recovery_latest ON recovery(latest_job_id);
+  CREATE TABLE IF NOT EXISTS recovery_question (
+    id TEXT PRIMARY KEY, group_key TEXT NOT NULL, seq INTEGER NOT NULL, options TEXT NOT NULL, tried_options TEXT NOT NULL,
+    state TEXT NOT NULL, answer TEXT);
+  CREATE UNIQUE INDEX IF NOT EXISTS recovery_question_open ON recovery_question(group_key) WHERE state='open';
+  CREATE TABLE IF NOT EXISTS account_refusal (
+    provider TEXT NOT NULL, organisation TEXT NOT NULL, kind TEXT NOT NULL, refused_at INTEGER, passed_at INTEGER,
+    PRIMARY KEY(provider, organisation, kind));`;
 
 /**
  * Creates the run table, its indexes and `work_meta` on an open request-store handle that is already at schema 4 (it needs `item_link`). The project feed (W4)

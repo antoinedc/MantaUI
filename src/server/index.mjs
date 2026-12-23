@@ -213,7 +213,7 @@ import {
   startCapSweeper,
 } from "./capabilities.mjs";
 import { notifyCapSession } from "./capNotifier.mjs";
-import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf } from "./delegate.mjs";
+import { LOST_RUN_MESSAGE, createDelegateEngine, buildPermissionRuleset as delegateBuildPermissionRuleset, resolveForgeOwner, resolveOwner, completionOwnerOf as delegateCompletionOwnerOf, loadJobsShared as loadDelegateJobsShared, loadJobsStrictShared as loadDelegateJobsStrictShared, newestRecordFor as newestDelegateRecordFor, rootJobOf as delegateRootJobOf, volumeInDoubt } from "./delegate.mjs";
 import { buildTitleInstruction, displayTitle as jobDisplayTitle } from "./jobTitle.mjs";
 import {
   reportProgress,
@@ -303,6 +303,7 @@ import { createDeliveryBridge, registerRequestDelivery } from "./requests/regist
 import { createHandoffHandler } from "./handoffRoute.mjs";
 import { AGENTS_TMUX_SESSION, createAgentsEngine, currentBranch, isDefaultBranch } from "./agents.mjs";
 import { createRunBinder } from "./work/runItem.mjs";
+import { createRecoveryLedger } from "./work/recovery/ledger.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
 import { createReadMemos } from "./work/needsMemo.mjs";
@@ -1556,6 +1557,7 @@ let architectJobEndedSink = null;
 let agentLearningSink = null; // set once the agents engine exists (Architect v2 §5.1)
 let trackerJobEndedSink = null; // set once the work-item tracker exists: a task its dispatcher started has ended
 let runItemSink = null; // set once the work-item tracker exists: binds every run of a project to its item (src/server/work/runItem.mjs)
+let recoverySink = null; // set once the request store exists: the recovery ledger (src/server/work/recovery), which only records failures
 let questionContext = null; // set once the request store exists (work modes W5b, work/contextKeys.mjs): the raise and settle sites of the questions' context text
 const earlyContext = []; // what happened before that (a job that ended, a question stored during start-up): kept in order and applied the moment it exists
 const withQuestionContext = (fn) => { if (questionContext) fn(questionContext); else earlyContext.push(fn); };
@@ -1615,6 +1617,7 @@ const delegateEngine = createDelegateEngine({
   // were released — it settles a refresh routine's run, and tells the Fleet page something changed.
   // every run of a project has an item (spec 2026-12-18-work-modes-backend §1.3): bound when its record is made, settled when it ends and by the 60 s sweep
   bindRun: (job, ctx) => runItemSink?.bindRun(job, ctx),
+  seatOf: (sessionId) => seatAssigner.sessionAssignment(sessionId)?.assignment?.seatId ?? null,
   workSweep: (records) => runItemSink?.sweep(records),
   dropRun: (jobId) => runItemSink?.dropRun(jobId),
   afterJobEnded: async (job) => {
@@ -1627,6 +1630,8 @@ const delegateEngine = createDelegateEngine({
     // a task the tracker's dispatcher started: its end is recorded on the item (and a launch that threw is settled at the next sweep if this fails)
     // every end, not only the tracker's own tasks: the slot it frees is what the tracker's waiting launches are held for
     if (trackerJobEndedSink) await Promise.resolve(trackerJobEndedSink(job)).catch((e) => console.warn("[tracker] recording a finished task failed:", e?.message ?? e));
+    // after the tracker, which has by now closed or kept the step the task was for; not awaited, so the result isn't held up
+    if (recoverySink) void recoverySink.jobEnded(job).catch((e) => console.warn("[recovery] recording an end failed (the sweep tries again):", e?.message ?? e));
     // a run that left commits while a PR is open for its branch records a link artifact (work modes W6). One forge question, never waited on: the
     // 10-minute catch-up pass finds what this misses.
     if (pullArtifactsSink) void pullArtifactsSink(job).catch((e) => console.warn("[pull-artifacts] couldn't record a PR for a finished task:", e?.message ?? e));
@@ -3597,6 +3602,22 @@ void (async () => {
     console.warn("[work] the run backfill couldn't run; it will at the next boot:", e?.message ?? e);
   }
 })();
+// every failed task is recorded with its confirmed cause (src/server/work/recovery); nothing acts on the record yet
+recoverySink = createRecoveryLedger({
+  handle: requestsEngine.store.trackerHandle(),
+  loadJobs: () => delegateEngine.loadRecordsStrict(),
+  folderState: async (path) => ({ exists: existsSync(path), mounted: !(await volumeInDoubt(path, {})) }),
+  usableAccounts: async (providerID) => {
+    const states = await accountsService.seatStates(adapterForProviderID(providerID));
+    return states?.seats.length ? states.seats.filter((s) => s.usable).length : null; // no connected seat: an API key, or not ours to tell
+  },
+  planLimit: (job) => providerLimits.limitOfJob(job),
+  processStartedAt: async () => {
+    const uptime = await readServeUptimeMs({ supervisor: opencodeService.supervisor });
+    return uptime === null ? null : Date.now() - uptime;
+  },
+});
+startPoller(() => recoverySink.sweep(), { intervalMs: 60_000, label: "recovery-sweep", immediate: false });
 const trackerRoute = createTrackerRoute({ engine: trackerEngine, notes: (sessionID) => trackerHost.notesFor(sessionID), bind: (op, body) => trackerHost.caller(op, body), readJsonBody: (req) => readJsonBody(req), respondJson });
 // boot: settle what a restart left (a launch whose outcome is unknown, a task that ended meanwhile), arm the timer; the sweep is the backstop
 void trackerEngine.start().catch((e) => console.error("[tracker] boot pass failed:", e?.message ?? e));

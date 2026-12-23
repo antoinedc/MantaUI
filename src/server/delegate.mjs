@@ -4791,6 +4791,8 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   // never a reason to delay or change the end: a failed read is recorded as "couldn't check".
   const commandsAtEnd = !onMachine(job) && completionOwnerOf(job) === "manta" && !(interrupted && job.pauseRequested) ? await readCommandsAtEnd(job, deps) : undefined;
 
+  const failure = status === "failed" && !onMachine(job) ? await readFailure(job, endReason, deps) : undefined;
+
   let paused = null;
   let guardSkipped = false;
   let segment = null;
@@ -4852,6 +4854,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       stopRequested,
       endedBlocked,
       endReason: outcome.status === "failed" ? endReason : null,
+      failure: outcome.status === "failed" ? failure : undefined,
       ...(actions ? { toldActions: actions.toldActions, blockedActions: actions.blockedActions, exceededActions: actions.exceededActions, selfReport: actions.selfReport } : {}),
       completionMessageId: manta ? (live.completionMessageId ?? mintMessageId()) : (live.completionMessageId ?? null),
       // `deferred`: a finished round that an answer to the task's question will CONTINUE — its result is not posted (the continuation's is the one the
@@ -4897,6 +4900,38 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     return { ok: true, status: endedAs };
   }
   return tail();
+}
+
+/**
+ * What a failed end was, typed: `{ type, status, provider, model, seatId }`. Never the provider's text. The type and status are the
+ * session's last turn's, and only when that turn itself failed this attempt (a job ended by the box, `endReason`, has none). A read
+ * that fails leaves them null (the cause is then not confirmed) and says so.
+ */
+async function readFailure(job, endReason, deps) {
+  const cut = typeof job.model === "string" ? job.model.indexOf("/") : -1;
+  const failure = {
+    type: null,
+    status: null,
+    provider: cut > 0 ? job.model.slice(0, cut) : null,
+    model: cut > 0 ? job.model.slice(cut + 1) : null,
+    seatId: null,
+  };
+  try {
+    failure.seatId = deps.seatOf?.(job.childSessionID) ?? null;
+    if (job.childSessionID && job.submittedAt != null && typeof deps.listRawTimeline === "function") {
+      const rows = ((await deps.listRawTimeline(job.childSessionID, { maxPages: 1, limit: 20 })) ?? []).filter((r) => r?.time?.created >= job.submittedAt);
+      const step = rows.findLast((r) => r.type === "assistant" && r.model);
+      if (step) Object.assign(failure, { provider: step.model.providerID ?? failure.provider, model: step.model.id ?? failure.model });
+      const end = rows.findLast((r) => r.type === "idle");
+      if (!endReason && end?.outcome === "failed") {
+        const error = end.error ?? step?.error;
+        Object.assign(failure, { type: error?.type ?? null, status: error?.status ?? null });
+      }
+    }
+  } catch (e) {
+    console.warn(`[delegate] couldn't read what ${job.id} failed on:`, e?.message ?? e);
+  }
+  return failure;
 }
 
 /** What follows a job's terminal write: hooks, the post to the parent, cleanup. */
@@ -6487,7 +6522,7 @@ async function submitCommand(job, deps, { reconciled = false, undo = {}, resend 
 // A missing worktree folder that git still has registered may only be on a disk that is not mounted: its parent folder is gone too, or it sits
 // directly in MANTA_WORKTREE_ROOT, which can be there without its volume (the empty mount point). The same rule as the retention sweep's
 // (worktreeGc.mjs). Recreating it there would run on without its uncommitted work and hide the real folder.
-async function volumeInDoubt(worktree, deps) {
+export async function volumeInDoubt(worktree, deps) {
   const parent = dirname(worktree);
   if (!(await pathExistsVia(deps, parent))) return true;
   let root;
