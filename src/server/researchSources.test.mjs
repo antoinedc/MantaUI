@@ -565,3 +565,123 @@ test("a user's own source whose id a built-in took keeps its definition as `<id>
     await w.cleanup();
   }
 });
+
+// ---- one source at a time (the `research_source` tool) --------------------------------------------------------------------------
+
+const wiki = { name: "Wiki", description: "The wiki.", command: ["wiki-search", "{query}"] };
+const add = (id, fields = wiki, position) => ({ action: "add", id, fields, ...(position ? { position } : {}) });
+const own = async (w) => (await w.store.list()).sources.filter((s) => !s.builtin);
+
+test("change: add puts a source at the end, or at the position given, and leaves the other rows as they were", async () => {
+  const w = await fixture();
+  try {
+    assert.equal((await w.store.change(add("wiki"))).ok, true);
+    const before = (await stored(w)).sources;
+    assert.equal(before.at(-1).id, "wiki");
+    const r = await w.store.change(add("docs", { ...wiki, private: false, enabled: false }, 2));
+    assert.deepEqual([r.ok, r.to, r.total], [true, 2, DEFAULT_IDS.length + 2]);
+    const after = (await stored(w)).sources;
+    assert.deepEqual(after.map((s) => s.id), ["web", "docs", ...DEFAULT_IDS.slice(1), "wiki"]);
+    assert.deepEqual(after.filter((s) => s.id !== "docs"), before);
+    assert.equal(after[1].enabled, false);
+    assert.equal(after[1].private, false);
+    assert.equal(after[1].addedBy, "user");
+    assert.ok(w.changes >= 2, "the agents are recompiled");
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("change: add refuses a taken id, a built-in's id, a bad position and a literal credential; nothing is written", async () => {
+  const w = await fixture({ secrets: [{ key: "K", scope: "shared", value: "sk-literal-value-123456" }] });
+  try {
+    await w.store.change(add("wiki"));
+    const before = await readFile(w.file, "utf-8");
+    for (const [input, re] of [
+      [add("wiki"), /already/],
+      [add("web"), /built-in/],
+      [add("docs", wiki, 99), /position/],
+      [add("docs", { ...wiki, env: { API_KEY: "plain" } }), /Secrets/],
+      [add("docs", { ...wiki, command: ["lookup", "sk-literal-value-123456", "{query}"] }), /credential/],
+      [{ action: "add", id: "docs", fields: { name: "No command", description: "x" } }, /command or url/],
+    ]) {
+      const r = await w.store.change(input);
+      assert.equal(r.ok, false, JSON.stringify(input));
+      assert.match(r.error, re);
+    }
+    assert.equal(await readFile(w.file, "utf-8"), before);
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("change: update replaces only the fields given; a url replaces a command and its variables", async () => {
+  const w = await fixture();
+  try {
+    await w.store.change(add("wiki", { ...wiki, env: { MODE: "fast" }, private: false }));
+    assert.equal((await w.store.change({ action: "update", id: "wiki", fields: { description: "New." } })).ok, true);
+    let [s] = await own(w);
+    assert.deepEqual([s.description, s.name, s.command, s.env, s.private], ["New.", "Wiki", wiki.command, { MODE: "fast" }, false]);
+    await w.store.change({ action: "update", id: "wiki", fields: { url: "https://wiki.example.com/s?q={query}", headers: { Authorization: "Bearer {secret:YC_TOKEN}" } } });
+    [s] = await own(w);
+    assert.deepEqual([s.kind, s.command, s.env, s.url], ["url", undefined, undefined, "https://wiki.example.com/s?q={query}"]);
+    assert.deepEqual(s.secretRefs, ["YC_TOKEN"]);
+    const none = await w.store.change({ action: "update", id: "wiki", fields: {} });
+    assert.deepEqual([none.ok, /Nothing to change/.test(none.error)], [false, true]);
+    assert.match((await w.store.change({ action: "update", id: "nope", fields: { name: "x" } })).error, /Unknown source/);
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("change: built-ins are turned on or off and moved, never removed or redefined; a user's source can be removed", async () => {
+  const w = await fixture();
+  try {
+    await w.store.change(add("wiki"));
+    assert.equal((await w.store.change({ action: "update", id: "hn", fields: { enabled: false }, position: 1 })).ok, true);
+    let rows = (await w.store.list()).sources;
+    assert.deepEqual([rows[0].id, rows[0].enabled], ["hn", false]);
+    assert.match((await w.store.change({ action: "remove", id: "hn" })).error, /turned off, not removed/);
+    assert.match((await w.store.change({ action: "update", id: "hn", fields: { name: "Mine" } })).error, /built-in/i);
+    assert.equal((await w.store.change({ action: "remove", id: "wiki" })).ok, true);
+    rows = (await w.store.list()).sources;
+    assert.equal(rows.some((s) => s.id === "wiki"), false);
+    assert.equal(rows.length, DEFAULT_IDS.length);
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("change: changes made at the same moment, and a Settings save among them, lose nothing", async () => {
+  const w = await fixture();
+  try {
+    const listed = (await w.store.list()).sources;
+    const settings = { sources: [...listed.map((s) => ({ id: s.id, enabled: s.enabled })), user("fromsettings")] };
+    const results = await Promise.all([w.store.save(settings), w.store.change(add("one")), w.store.change(add("two")), w.store.change({ action: "update", id: "hn", fields: { enabled: false } })]);
+    assert.ok(results.every((r) => r.ok), JSON.stringify(results));
+    const rows = (await w.store.list()).sources;
+    for (const id of ["fromsettings", "one", "two"]) assert.ok(rows.some((s) => s.id === id), id);
+    assert.equal(rows.find((s) => s.id === "hn").enabled, false);
+  } finally {
+    await w.cleanup();
+  }
+});
+
+test("change: preview writes nothing, and an approved change is refused when the source changed since it was shown", async () => {
+  const w = await fixture();
+  try {
+    await w.store.change(add("wiki"));
+    const before = await readFile(w.file, "utf-8");
+    const input = { action: "update", id: "wiki", fields: { name: "Renamed" } };
+    const p = await w.store.preview(input);
+    assert.deepEqual([p.ok, p.before.name, p.after.name], [true, "Wiki", "Renamed"]);
+    assert.equal(await readFile(w.file, "utf-8"), before);
+    await w.store.change({ action: "update", id: "wiki", fields: { command: ["other", "{query}"] } });
+    const r = await w.store.change(input, { expect: p.before });
+    assert.equal(r.ok, false);
+    assert.match(r.error, /changed since/);
+    assert.equal((await own(w))[0].name, "Wiki");
+  } finally {
+    await w.cleanup();
+  }
+});

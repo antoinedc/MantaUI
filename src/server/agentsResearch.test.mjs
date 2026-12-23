@@ -504,7 +504,7 @@ test("stripArchitectSources removes the key as a recorded `migration` change wit
 test("agent_change / agent_propose with draft.sources are refused with the Settings sentence (FR-005)", async () => {
   const f = await chatWorld();
   try {
-    const refusal = "Research sources are set in Settings → Research sources";
+    const refusal = "Research sources aren't part of an agent: they are changed with the research_source tool (Manta, in a chat it leads) or in Settings → Research sources";
     const r = await f.engine.trialPlan({ action: "update", agent: "dev", draft: { sources: [] }, baseHash: "x" }, { dir: "/t/x" });
     assert.equal(r.error, refusal);
     const { checkDraft } = await import("./agents.mjs");

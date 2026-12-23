@@ -1121,7 +1121,7 @@ describe("agent_change tool", () => {
     assert.deepEqual(tool.input.properties.action.enum, ["create", "update"]);
     const d = tool.input.properties.draft;
     assert.equal(d.additionalProperties, false);
-    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties", "sources"]);
+    assert.deepEqual(Object.keys(d.properties), ["name", "description", "isolation", "instructions", "useWhen", "notFor", "model", "color", "trackerDuties"]);
     assert.equal(d.required, undefined, "an update names only the fields that change");
     assert.deepEqual(d.properties.isolation.enum, ["worktree", "none"]);
     for (const k of ["useWhen", "notFor", "model", "color", "trackerDuties"]) assert.deepEqual(d.properties[k].type, ["string", "null"]);
@@ -1358,13 +1358,9 @@ describe("agent_propose tool (Phase 5A)", () => {
     assert.equal(await tool.execute(args, CTX), "Not proposed: the proposal was refused");
   });
 
-  test("agent_change's draft now carries the optional sources (an array or null) with required keys first inside a source", () => {
+  test("agent_change's draft offers no research sources: they are changed with research_source", () => {
     const change = allTools.find((t) => t.name === "agent_change");
-    const s = change.input.properties.draft.properties.sources;
-    assert.deepEqual(s.type, ["array", "null"]);
-    assert.deepEqual(Object.keys(s.items.properties).slice(0, 3), ["id", "name", "description"]);
-    assert.deepEqual(s.items.required, ["id", "name", "description"]);
-    assert.equal(s.items.additionalProperties, false);
+    assert.equal(change.input.properties.draft.properties.sources, undefined);
   });
 });
 

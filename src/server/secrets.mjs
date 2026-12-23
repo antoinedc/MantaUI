@@ -33,7 +33,7 @@ import { writeFile, mkdir, chmod, rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { join, dirname } from "node:path";
 import { statePath, secretsRoot } from "../shared/paths.mjs";
-import { readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
+import { createMutex, readJsonSync, writeJsonAtomic } from "./jsonStore.mjs";
 
 const STORE_PATH = statePath("secrets.json");
 // Where `secret_provide` writes the materialized value files. Shared secrets go
@@ -222,10 +222,15 @@ function genId() {
 // CRUD — I/O injectable via {load, save, publish} for tests
 // ---------------------------------------------------------------------------
 
+// Every change reads the whole list and writes it back, so changes take turns: two at once would lose one.
+const writes = createMutex();
+const oneAtATime = (fn) => (...args) => writes.runExclusive(() => fn(...args));
+
 // Upsert a secret. Identity = (scope, sessionID, key). Re-setting an existing
 // key replaces its value/hint and bumps updatedAt. Returns { ok, meta } or
 // { ok:false, error }. The returned meta NEVER includes the value.
-export async function setSecret(
+export const setSecret = oneAtATime(setSecretNow);
+async function setSecretNow(
   { key, value, scope = "shared", sessionID = null, project = null, hint = "", now = () => Date.now() },
   { load = loadSecrets, save = saveSecrets, publish } = {},
 ) {
@@ -288,7 +293,8 @@ export async function setSecret(
 // previously materialized file is removed when the key or value changes so a
 // stale name/value can't be re-read off disk. Returns { ok, meta } or
 // { ok:false, error }; the meta never includes the value.
-export async function updateSecret(
+export const updateSecret = oneAtATime(updateSecretNow);
+async function updateSecretNow(
   id,
   patch,
   { load = loadSecrets, save = saveSecrets, publish, now = () => Date.now(), dir = SECRETS_DIR } = {},
@@ -379,7 +385,8 @@ export async function sessionInfoFor(ids, readSession, { max = SESSION_INFO_MAX 
 
 // Delete by store id (the UI passes the id from a listed meta). Also removes
 // any materialized value file. Returns { ok, deleted }.
-export async function deleteSecret(id, { load = loadSecrets, save = saveSecrets, publish } = {}) {
+export const deleteSecret = oneAtATime(deleteSecretNow);
+async function deleteSecretNow(id, { load = loadSecrets, save = saveSecrets, publish } = {}) {
   const secrets = load();
   const idx = secrets.findIndex((s) => s.id === id);
   if (idx === -1) return { ok: true, deleted: false };
@@ -394,6 +401,60 @@ export async function deleteSecret(id, { load = loadSecrets, save = saveSecrets,
   }
   publish?.({ kind: "secrets.updated", payload: { sessionID: removed?.sessionID ?? null } });
   return { ok: true, deleted: true };
+}
+
+// ---------------------------------------------------------------------------
+// Share — move a project or conversation secret into the shared namespace
+// ---------------------------------------------------------------------------
+
+const sharedClash = (key) => `A shared secret named ${key} already exists, so nothing was changed`;
+
+/**
+ * Which project or conversation secret `key` means: `{ entry }` or `{ error }` (a sentence, never a value). `project` picks among
+ * projects; several conversations holding the name are told apart only by being this one (`sessionID`).
+ */
+export function findShareable(secrets, { key, project = null, sessionID = null }) {
+  if (!isValidKey(key)) return { error: "That isn't a valid secret name" };
+  const list = Array.isArray(secrets) ? secrets : [];
+  let found = list.filter((s) => s.key === key && s.scope !== "shared");
+  if (project) found = found.filter((s) => s.scope === "project" && s.project === project);
+  if (found.length === 0) return { error: `No project or conversation secret named ${key}${project ? ` in ${project}` : ""}` };
+  if (list.some((s) => s.key === key && s.scope === "shared")) return { error: sharedClash(key) };
+  if (found.length === 1) return { entry: found[0] };
+  const projects = found.filter((s) => s.scope === "project").map((s) => s.project);
+  if (projects.length > 0) return { error: `Several secrets are named ${key}; say which project's: ${projects.join(", ")}` };
+  const own = found.find((s) => s.sessionID === sessionID);
+  return own ? { entry: own } : { error: `Several conversations hold a secret named ${key}; ask in the conversation whose secret it is` };
+}
+
+// The move, in ONE write: the same entry (value, hint) becomes shared, so the narrow copy is gone with it. The store is read
+// strictly (an unreadable one is never saved over) and its error is never passed on: a parse error quotes the file.
+export const shareSecret = oneAtATime(shareSecretNow);
+async function shareSecretNow(
+  id,
+  { key },
+  { load = loadSecretsStrict, save = saveSecrets, publish, now = () => Date.now(), dir = SECRETS_DIR, log = console } = {},
+) {
+  let current;
+  try {
+    const secrets = load();
+    const idx = secrets.findIndex((s) => s.id === id && s.key === key && s.scope !== "shared");
+    if (idx === -1) return { ok: false, error: `The secret ${key} is no longer there, so nothing was changed` };
+    if (secrets.some((s) => s.key === key && s.scope === "shared")) return { ok: false, error: sharedClash(key) };
+    current = secrets[idx];
+    secrets[idx] = { ...current, scope: "shared", sessionID: null, project: null, updatedAt: now() };
+    await save(secrets);
+  } catch {
+    log.warn?.(`[secrets] couldn't share ${key}: the secrets store couldn't be read or written`);
+    return { ok: false, error: "Couldn't read or write the secrets store, so nothing was changed" };
+  }
+  try {
+    await rm(materializedPath(current, dir), { force: true });
+  } catch {
+    log.warn?.(`[secrets] couldn't remove the old file of ${key}`);
+  }
+  publish?.({ kind: "secrets.updated", payload: { sessionID: current.sessionID ?? null, project: current.project ?? null } });
+  return { ok: true };
 }
 
 // List metadata visible to a caller (values stripped). includeAll → every

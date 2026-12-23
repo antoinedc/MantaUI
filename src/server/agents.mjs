@@ -57,6 +57,7 @@ import { bytesOf } from "./contextReport.mjs";
 import { DECISION_MARKER } from "./taskDecision.mjs";
 import { SPECIALIST_RESEARCH_TOOLS } from "../shared/researchTools.mjs";
 import * as autonomy from "./autonomy.mjs";
+import { SETTINGS_OFF } from "./chatSettings.mjs";
 import { decisionQuestionsOf, isFinishedTask, isOpenDecision } from "./openDecision.mjs";
 import { holdKey, questionKey, reviewKey } from "./work/contextKeys.mjs";
 import { loadSecretsStrict } from "./secrets.mjs";
@@ -853,6 +854,16 @@ const CHANGE_VERIFY = {
   couldnt: "Couldn't verify this change; try again",
   notLead: CHANGE_NOT_LEAD,
   matches: changeInputMatches,
+};
+
+// `research_source` / `secret_share` (chatSettings.mjs): changes to Manta's own settings, by Manta in a chat it leads.
+export const SETTINGS_TOOLS_NOT_LEAD = "Only Manta, in a chat it leads, can change research sources or share secrets";
+export const settingsNeedUser = (project) =>
+  `This chat works on ${project} only, and research sources and shared secrets are shared by every project, so they are changed here only when the user asks for it in the message being answered. Nothing was changed. Tell the user in one line; they can ask here or in Manta's own conversation.`;
+const SETTINGS_PLAN_MODE = "You're in plan mode: don't change settings now; propose the change instead";
+const SETTINGS_TOOL_KEYS = {
+  research_source: ["action", "id", "name", "description", "private", "enabled", "command", "url", "headers", "env", "position"],
+  secret_share: ["name", "project"],
 };
 
 // Agent chat tasks (docs/superpowers/specs/2026-11-28-agent-chat-tasks.md §6.2): the two tools of an agent's own conversation.
@@ -3736,6 +3747,41 @@ export function createAgentsEngine({
     }
     fleetChanged();
     return { ok: true, project: slug, name, kept: "The folder, the git repository and the project's tracker items were not touched: the items stay stored under this id and can be moved to another project with tracker_set. The project is listed again if a conversation is opened in its folder." };
+  }
+
+  /**
+   * The binding of `research_source` / `secret_share`: the lead's own live call in a chat it leads. For a change (`changes`), also
+   * what `agent_change` asks of something every project shares: from a project's chat the user's own message, not in plan mode, and
+   * the user's "change Manta's settings" setting. `{ project, level }` or `{ refused }`; never throws.
+   */
+  async function bindSettingsTool(input, tool, { changes }) {
+    const str = (k) => (typeof input?.[k] === "string" ? input[k] : "");
+    const b = { sessionID: str("sessionID"), messageID: str("messageID"), callID: str("callID"), raw: input?.input && typeof input.input === "object" ? input.input : {} };
+    const refused = (sentence) => ({ refused: sentence });
+    const spec = { tool, couldnt: CHAT_COULDNT_VERIFY, notLead: SETTINGS_TOOLS_NOT_LEAD, matches: keyedInputMatches(SETTINGS_TOOL_KEYS[tool]) };
+    const verified = await verifyInvocation(b, spec);
+    if (verified.refused) return refused(verified.refused);
+    if (!LEAD_PRINCIPALS.has(verified.callerAgent)) return refused(SETTINGS_TOOLS_NOT_LEAD);
+    const lead = await leadEntry();
+    if (!lead) return refused(SETTINGS_TOOLS_NOT_LEAD);
+    const classified = await classify(b.sessionID, lead);
+    if (classified.kind === "unknown") return refused(CHAT_COULDNT_CHECK);
+    if (classified.kind !== "led") return refused(withWhy(SETTINGS_TOOLS_NOT_LEAD, classified.why));
+    if (!changes) return {};
+    const scope = await projectScope(b.sessionID);
+    if (scope.kind === "unreadable") return refused(scope.error);
+    if (scope.kind === "project" && !(await typedByUser(verified, b.sessionID))) return refused(settingsNeedUser(scope.name));
+    if (isPlanName(verified.callerAgent)) return refused(SETTINGS_PLAN_MODE);
+    let policy;
+    try {
+      policy = await autonomyPolicy();
+    } catch (e) {
+      log.warn?.(`[agents] couldn't read the autonomy settings: ${e?.message ?? e}`);
+      return refused(autonomy.SETTINGS_UNREADABLE);
+    }
+    const level = autonomy.decide("settings", policy);
+    if (level === "never") return refused(SETTINGS_OFF);
+    return { level, project: scope.kind === "project" ? scope.project : null };
   }
 
   /**
@@ -10297,6 +10343,7 @@ export function createAgentsEngine({
     chatProjects,
     chatStart,
     projectRemove,
+    bindSettingsTool,
     bindTopicCall,
     trackerHost,
     registeredFoldersOf,

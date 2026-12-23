@@ -25,7 +25,12 @@ page + profile line (slice 3) are separate.
   collide with a new built-in renamed `-mine` (`-mine-2`, … deterministic) → every source forced private → validated against the NEW rules →
   written first, state `pending-strip` → the key stripped from the Architect's file as a recorded `migration` change (`agents.stripArchitectSources`,
   a version snapshot, Restore works, NOT gated by "Change an agent") → `done`. A failed strip is retried each boot; the import never repeats.
-  `agent_change` / `agent_propose` with `draft.sources` are refused: "Research sources are set in Settings → Research sources".
+  `agent_change` / `agent_propose` with `draft.sources` are refused with a sentence naming the `research_source` tool and Settings.
+- **From chat** (`src/server/chatSettings.mjs`; V2 tools `research_source`, `secret_share`; Manta in a chat it leads only): `research_source`
+  lists, tests, adds, updates or removes ONE source (`researchSources.preview` / `change`, under the store's lock); `secret_share` moves a
+  project / conversation secret to shared in one write (`secrets.shareSecret`), never over a shared one. Changes follow "change Manta's
+  settings" (Ask: the question card holds the change in its `box`, and a source changed since the card was shown is left alone) and, like
+  `agent_change`, need the user's own message from a project's chat.
 - **The outside-query check** — `src/server/research/outsideQuery.mjs`, ONE function (`createOutsideCheck`), called in-process by
   `research_search` (every built-in, every user source not marked private, `skills`) and `research_fetch`, and over `POST
   /api/research/outside-check {sessionID, tool, input:{query}|{url}}` by the plugin hook. It checks the WHOLE query / the WHOLE URL (user-info,

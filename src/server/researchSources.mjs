@@ -19,6 +19,7 @@ import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
 import { readFile, rename, access } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   validateSource,
   parseSourceList,
@@ -254,6 +255,109 @@ export function createResearchSources({
     return null;
   }
 
+  /** A user's source as given (with `enabled`), checked: `{ source, row }` (`row`: as it is stored) or `{ error }`. */
+  function userRow(input, old) {
+    const checked = validateSource(sourceFields(input));
+    if (!checked.ok) return { error: checked.error };
+    const source = checked.source;
+    if (input.enabled !== undefined && typeof input.enabled !== "boolean") return { error: `"${source.id}": enabled must be true or false` };
+    return { source, row: { ...source, kind: source.command ? "command" : "url", enabled: input.enabled !== false, addedBy: old?.addedBy ?? "user", addedAt: old?.addedAt ?? stamp() } };
+  }
+
+  // ---- one source at a time (the `research_source` tool) ----
+
+  /**
+   * What one change does to the stored document: `{ ok:true, sources, before, after, from, to, total }` (`before` / `after`: the stored row,
+   * null when there is none; `from` / `to`: its place from 1) or `{ ok:false, error }`. `fields` are those of the Settings dialog; only the
+   * ones given change. Writes nothing.
+   */
+  async function edit(doc, { action, id, fields = {}, position } = {}) {
+    const bad = (error) => ({ ok: false, error });
+    if (!["add", "update", "remove"].includes(action)) return bad('action must be "add", "update" or "remove"');
+    if (typeof id !== "string" || !id) return bad("Say which source: pass its id");
+    const list = withBuiltins(doc.sources);
+    const at = list.findIndex((r) => r.id === id);
+    const before = at < 0 ? null : list[at];
+    const given = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== null));
+    const unknown = Object.keys(given).find((k) => k !== "enabled" && (k === "id" || WIRE_ONLY_KEYS.includes(k)));
+    if (unknown) return bad(`"${unknown}" can't be set`);
+    if (action === "add" && before) return bad(before.kind === "builtin" ? `"${id}" is a built-in source id` : `There is already a source "${id}"; use update`);
+    if (action !== "add" && !before) return bad(`Unknown source "${id.slice(0, 40)}"`);
+    if (action === "remove") {
+      if (before.kind === "builtin") return bad(BUILTIN_NOT_REMOVABLE);
+      return { ok: true, sources: list.filter((r) => r !== before), before, after: null, from: at + 1, to: null, total: list.length - 1 };
+    }
+    if (action === "update" && Object.keys(given).length === 0 && position === undefined) return bad("Nothing to change: give a field or a position");
+
+    let row;
+    if (before?.kind === "builtin") {
+      const other = Object.keys(given).find((k) => k !== "enabled");
+      if (other) return bad(`"${id}" is a built-in source: it can only be turned on or off and moved`);
+      if (given.enabled !== undefined && typeof given.enabled !== "boolean") return bad(`"${id}": enabled must be true or false`);
+      row = { ...before, ...given };
+    } else {
+      const next = { ...(before ? sourceFields(before) : {}), enabled: before?.enabled !== false, ...given, id };
+      // a source is a command or a url: giving the other one replaces it and what goes with it
+      if (given.command !== undefined && given.url === undefined) {
+        delete next.url;
+        if (given.headers === undefined) delete next.headers;
+      }
+      if (given.url !== undefined && given.command === undefined) {
+        delete next.command;
+        if (given.env === undefined) delete next.env;
+      }
+      const checked = userRow(next, before);
+      if (checked.error) return bad(checked.error);
+      const refused = await credentialRefusal([checked.source]);
+      if (refused) return bad(refused.error);
+      row = checked.row;
+      if (action === "add" && list.filter(isUserRow).length >= SOURCES_MAX) return bad(`At most ${SOURCES_MAX} sources of your own`);
+    }
+    const rest = list.filter((r) => r !== before);
+    const total = rest.length + 1;
+    if (position !== undefined && !(Number.isInteger(position) && position >= 1 && position <= total)) return bad(`position must be a whole number from 1 to ${total}`);
+    const to = position ?? (before ? at + 1 : total);
+    rest.splice(to - 1, 0, row);
+    return { ok: true, sources: rest, before, after: row, from: before ? at + 1 : null, to, total };
+  }
+
+  /** What `change` would do, for the approval card: nothing is written. */
+  async function preview(input) {
+    try {
+      const { sources: _sources, ...out } = await edit(await readDoc(), input);
+      return out;
+    } catch (e) {
+      if (e instanceof SourcesError) return { ok: false, error: e.message };
+      throw e;
+    }
+  }
+
+  /**
+   * Change ONE source: read and written under the store's lock, so a save made in Settings at the same moment is not lost. `expect`: the
+   * row the user was shown when they were asked (null: there was none); a source that changed since is left alone. A damaged file is never
+   * replaced here (only the user's own save does that).
+   */
+  async function change(input, { expect } = {}) {
+    const res = await mutex.runExclusive(async () => {
+      let doc;
+      try {
+        doc = await readDoc();
+      } catch (e) {
+        if (e instanceof SourcesError) return { ok: false, error: e.message };
+        throw e;
+      }
+      if (expect !== undefined) {
+        const now = withBuiltins(doc.sources).find((r) => r.id === input.id) ?? null;
+        if (!isDeepStrictEqual(now, expect)) return { ok: false, error: `The source "${input.id}" changed since you were asked, so nothing was changed` };
+      }
+      const { sources, ...out } = await edit(doc, input);
+      if (out.ok) await writeDoc({ migration: doc.migration, sources });
+      return out;
+    });
+    if (res.ok) await changed();
+    return res;
+  }
+
   /**
    * `research:sources-save`: the whole ordered list. `{ ok: true }` or `{ ok: false, error, id? }`; nothing is written on a refusal.
    * A built-in row is `{ id, enabled }` (anything else on it is ignored); a user row is a source plus `enabled`. A save clears the
@@ -294,15 +398,13 @@ export function createResearchSources({
           next.push({ id: r.id, kind: "builtin", enabled: r.enabled !== false });
           continue;
         }
-        const checked = validateSource(sourceFields(r));
-        if (!checked.ok) return bad(checked.error, typeof r.id === "string" ? r.id : undefined);
+        const checked = userRow(r, before.get(r.id));
+        if (checked.error) return bad(checked.error, typeof r.id === "string" ? r.id : undefined);
         const s = checked.source;
         if (seen.has(s.id)) return bad(`Two sources share the id "${s.id}"`, s.id);
         seen.add(s.id);
-        if (r.enabled !== undefined && typeof r.enabled !== "boolean") return bad(`"${s.id}": enabled must be true or false`, s.id);
-        const old = before.get(s.id);
         users.push(s);
-        next.push({ ...s, kind: s.command ? "command" : "url", enabled: r.enabled !== false, addedBy: old?.addedBy ?? "user", addedAt: old?.addedAt ?? stamp() });
+        next.push(checked.row);
       }
       const refused = await credentialRefusal(users);
       if (refused) return bad(refused.error, refused.id);
@@ -475,5 +577,5 @@ export function createResearchSources({
     }
   }
 
-  return { list, rows, enabledRows, webEnabled, save, migrate, test, file };
+  return { list, rows, enabledRows, webEnabled, save, preview, change, migrate, test, file };
 }
