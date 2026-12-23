@@ -133,8 +133,8 @@ describe("plugin entry: the execute.before hook", () => {
   test("registers the guard as the first blocking `execute.before` hook; the default guard asks this box's manta-server and throws a refusal", async () => {
     const registered = [];
     await pluginDef.setup(ctxWith(async (name, fn) => void registered.push({ name, fn })));
-    // beside it: the shell-wait rule's and the merge guard's `execute.before` (shell-wait / merge-guard tests) and the shell-output cap's `execute.after` (shell-cap.test.mjs)
-    assert.deepEqual(registered.map((r) => r.name).filter((name) => name.endsWith(".before")), ["execute.before", "execute.before", "execute.before"]);
+    // beside it: the file, shell-wait and merge guards' `execute.before` (file-guard / shell-wait / merge-guard tests) and the shell-output cap's `execute.after` (shell-cap.test.mjs)
+    assert.deepEqual(registered.map((r) => r.name).filter((name) => name.endsWith(".before")), ["execute.before", "execute.before", "execute.before", "execute.before"]);
     const seen = [];
     globalThis.fetch = async (url, init) => {
       seen.push({ url: String(url), body: JSON.parse(init.body), headers: init.headers });
@@ -155,11 +155,12 @@ describe("plugin entry: the execute.before hook", () => {
     return { updates, ctx: { location: { directory: "/work/proj" }, tool: { transform: async (cb) => cb(editor), ...(toolHook ? { hook: toolHook } : {}) } } };
   }
 
-  test("FAIL CLOSED: an instance without a tool hook, or one whose registration throws, still sets up — but websearch and webfetch are replaced by tools that refuse with the 'couldn't check' sentence", async () => {
+  test("FAIL CLOSED: an instance without a tool hook, or one whose registration throws, still sets up — but websearch and webfetch (and the file tools, which have their own guard on that hook) are replaced by tools that refuse with the 'couldn't check' sentence", async () => {
     for (const toolHook of [null, async () => { throw new Error("no such hook"); }]) {
       const { ctx, updates } = editorCtx(toolHook);
       await pluginDef.setup(ctx);
-      assert.deepEqual(Object.keys(updates).sort(), ["webfetch", "websearch"]);
+      assert.deepEqual(Object.keys(updates).sort(), ["apply_patch", "edit", "patch", "webfetch", "websearch", "write"]);
+      await assert.rejects(updates.write.execute({ path: "a" }, {}), { message: /couldn't check which project/ });
       for (const id of ["websearch", "webfetch"]) await assert.rejects(updates[id].execute({ query: "x", url: "https://example.com/" }, {}), { message: CHECK_UNAVAILABLE }, id);
     }
   });

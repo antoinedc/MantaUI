@@ -356,6 +356,10 @@ export function createProjectRegistry({ resolver, load, save, now = Date.now } =
       const p = byId(await ensure(), r.canonicalId);
       return p ? { slug: p.slug, canonicalId: p.canonicalId, displayName: p.displayName } : null;
     },
+    /** The first commit of the repository `directory` is in today, else null. A read: nothing is registered. */
+    async rootCommitOf(directory) {
+      return (await (await resolver.resolve(directory))?.rootCommitOf?.()) ?? null;
+    },
     /**
      * Resolve `directory` to its registered project, registering it on first
      * sight. `movedFrom` (an old directory) lets a caller that knows a

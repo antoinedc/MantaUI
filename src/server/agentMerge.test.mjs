@@ -556,22 +556,92 @@ test("another branch rule unmet: refused and named, nothing merged, also when it
   w.otherRule = "a code owner's review";
   const r = await w.call();
   assert.equal(r.ok, false);
-  assert.match(r.message, /a code owner's review.*merge it on GitHub/);
+  assert.match(r.message, /a code owner's review.*Try again in a minute; if it says the same, the user has to merge it on GitHub/);
 
   w.required = [{ name: "ci", state: "pending" }];
   assert.equal((await w.call({ whenChecksPass: true })).status, "waiting", "while a check runs, the rule can't be told apart from it");
   await w.flush();
   w.required = [{ name: "ci", state: "passed" }];
   await w.tick();
-  assert.match(w.posts.at(-1).text, /has not merged.*a code owner's review/);
+  assert.equal(w.posts.length, 0, "one pass is not enough: the forge can say blocked for a moment after the checks pass");
+  w.time += 30_000;
+  await w.tick();
+  assert.match(w.posts.at(-1).text, /has not merged.*a code owner's review.*the user has to merge it on GitHub/);
 
   const asked = world({ level: "ask" });
   await asked.call();
   asked.otherRule = "code scanning results";
   await asked.answer("Merge");
+  await asked.flush();
+  await asked.tick();
+  assert.equal(asked.posts.length, 0, "two passes at once are not 30 s apart");
+  w.time += 30_000;
+  asked.time += 30_000;
   await asked.tick();
   assert.match(asked.posts.at(-1).text, /code scanning results/);
   assert.equal(w.merged.length + asked.merged.length, 0);
+});
+
+test("a rule that was unmet for one pass only ends nothing: the two have to be in a row", async () => {
+  const w = world();
+  w.required = [{ name: "ci", state: "pending" }];
+  await w.call({ whenChecksPass: true });
+  await w.flush();
+  w.required = [{ name: "ci", state: "passed" }];
+  w.otherRule = "code scanning results";
+  await w.tick();
+  w.time += 30_000;
+  w.required = [{ name: "ci", state: "pending" }];
+  w.otherRule = null;
+  await w.tick();
+  w.time += 30_000;
+  w.required = [{ name: "ci", state: "passed" }];
+  w.otherRule = "code scanning results";
+  await w.tick();
+  assert.equal(w.posts.length, 0);
+  w.otherRule = null;
+  await w.tick();
+  assert.equal(w.merged.length, 1);
+});
+
+test("a lost answer to the merge (dropped connection or 5xx): it couldn't be told, never 'has not merged'; a waiting request reads again", async () => {
+  for (const error of ["network", "http_502"]) {
+    const w = world();
+    w.mergeAnswer = { ok: false, error, message: "The forge couldn't be reached." };
+    const r = await w.call();
+    assert.equal(r.ok, false, error);
+    assert.match(r.message, /couldn't tell whether it merged.*call git_merge again to check/i, error);
+    assert.doesNotMatch(r.message, /has not merged/, error);
+
+    w.required = [{ name: "ci", state: "pending" }];
+    await w.call({ whenChecksPass: true });
+    await w.flush();
+    w.required = [{ name: "ci", state: "passed" }];
+    await w.tick();
+    assert.equal(w.posts.length, 0, `${error}: the request is kept`);
+    // it had merged after all: the next pass reads that
+    w.pr.state = "merged";
+    await w.tick();
+    assert.match(w.posts.at(-1).text, /^Merged /, error);
+  }
+});
+
+test("a lost answer on a pull request that then can't be read for 6 hours ends saying it couldn't be told", async () => {
+  let readable = true;
+  const w = world();
+  const gate = w.deps.forge.gate;
+  w.deps.forge.gate = async (...args) => (readable ? gate(...args) : { ok: false, error: "network", message: "Couldn't reach the forge." });
+  w.required = [{ name: "ci", state: "pending" }];
+  await w.call({ whenChecksPass: true });
+  await w.flush();
+  w.required = [{ name: "ci", state: "passed" }];
+  w.mergeAnswer = { ok: false, error: "http_503", message: "The forge couldn't be reached." };
+  await w.tick();
+  readable = false;
+  w.time += 6 * 3_600_000 + 1;
+  await w.tick();
+  assert.match(w.posts.at(-1).text, /couldn't tell whether it merged/i);
+  assert.doesNotMatch(w.posts.at(-1).text, /has not merged/);
 });
 
 test("nothing required, a check already passed: nothing merges until 2 minutes after the last change; a failed one refuses at once", async () => {
