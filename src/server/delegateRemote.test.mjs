@@ -62,13 +62,7 @@ function world({ remote = fakeRemote(), jobs: seed = [] } = {}) {
     sleep: async () => {},
     ...jobStoreFakes({ jobs, state }),
     listProjects: listProjectsFake({ windows, cwd: REPO }),
-    newWindow: async (i) => {
-      calls.window.push(i);
-      const idx = state.nextWindow++;
-      windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
-      return { sessionId: i.existingSessionId, windowIndex: idx };
-    },
-    ...windowFakes({ calls, windows }),
+    ...windowFakes({ calls, windows, state }),
     gitAddWorktree: async ({ name }) => {
       calls.addWorktree.push(name);
       return { path: `/wt/${name}`, branch: `job/${name}`, base: { ref: "origin/main", sha: BASE, source: "remote" } };
@@ -848,4 +842,259 @@ test("publishing: a task on the box, or a session that is no task, names no bran
   const job = await start(w);
   assert.equal(await w.engine.jobMachineBranch(job.childSessionID), null);
   assert.equal(await w.engine.jobMachineBranch(PARENT), null);
+});
+
+// ---- machines add places: a box whose ten slots are taken still starts what a machine can take ----
+
+/** `fakeRemote` with a limit of task machines and a say on which tasks they take. A run holds its place until `ended(key)`. */
+function placedRemote({ max = 3, eligible = () => true } = {}) {
+  const r = fakeRemote();
+  const up = new Set();
+  const launch = r.launch;
+  r.ended = (key) => up.delete(key);
+  r.up = up;
+  r.room = async (job) => (up.size >= max ? "full" : eligible(job) ? "yes" : "no");
+  r.launch = async (job, opts) => {
+    const answer = up.size >= max || !eligible(job) ? { accepted: false, why: "no" } : await launch(job, opts);
+    if (answer.accepted) up.add(job.place.key);
+    else r.calls.push(["refused", job.place.key]);
+    return answer;
+  };
+  return r;
+}
+const boxTask = (i) => ({ id: `box${i}`, name: `box ${i}`, status: "running", origin: "delegate", launchState: "running", parentSessionID: "ses_other", childSessionID: `ses_box${i}`, completionOwner: "manta", engine: "v2" });
+const fullBox = (remote) => world({ remote, jobs: Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => boxTask(i)) });
+const ask = (w, over = {}) => startJobEngine(input({ queueIfFull: true, ...over }), w.deps);
+const other = (n, over = {}) => ({ prompt: `Another piece of work, number ${n}`, name: `work ${n}`, ...over });
+const onBox = (w) => w.jobs.filter(countsTowardCap).length;
+const nothingOnTheBox = (w) => assert.equal(w.calls.create.length + w.calls.addWorktree.length + w.calls.send.length, 0, "no task started on the box");
+const freeSlot = async (w) => {
+  w.job("box0").status = "done";
+  await w.engine.startQueued();
+};
+
+test("ten running on the box: a task a machine can take starts on a machine", async () => {
+  const w = fullBox(placedRemote());
+  const res = await ask(w);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.queued, undefined);
+  const job = w.job(res.job.id);
+  assert.equal(job.status, "running");
+  assert.equal(job.launchState, "running");
+  assert.equal(job.place.on, "machine");
+  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+  nothingOnTheBox(w);
+});
+
+test("ten running on the box and no machine place: the task waits, as without machines", async () => {
+  const w = fullBox(placedRemote({ max: 0 }));
+  const res = await ask(w);
+  assert.equal(res.queued, true);
+  assert.equal(res.position, 1);
+  assert.equal(w.job(res.job.id).status, "queued");
+  assert.equal(w.remote.named("launch").length, 0);
+  nothingOnTheBox(w);
+});
+
+test("a machine that refuses with the box full: back in the queue, one record, no error, not asked again at once", async () => {
+  const remote = placedRemote();
+  remote.refuse = "the machine could not be made";
+  const w = fullBox(remote);
+  const res = await ask(w);
+  assert.deepEqual([res.ok, res.queued, res.position], [true, true, 1], JSON.stringify(res));
+  const waiting = w.job(res.job.id);
+  assert.deepEqual([waiting.status, waiting.noSlot], ["queued", undefined]);
+  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  await w.engine.startQueued();
+  await settled();
+  assert.equal(remote.named("launch").length, 1);
+  assert.deepEqual(texts(w), []);
+  nothingOnTheBox(w);
+
+  remote.refuse = null;
+  await freeSlot(w);
+  const job = w.job(res.job.id);
+  assert.equal(job.status, "running");
+  assert.equal(job.childSessionID, waiting.childSessionID);
+  assert.equal(job.completionMessageId, waiting.completionMessageId);
+  // (the first key was given up: a second ask is a new run)
+  assert.equal(job.place.key, `${job.id}:2`);
+  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+});
+
+test("a machine that can't be prepared with the box full: the task waits, never an eleventh on the box", async () => {
+  const w = fullBox(placedRemote());
+  const job = w.job((await ask(w)).job.id);
+  await report(w, job, { outcome: "failed", endCode: "prepare-failed", endReason: "setup failed", git: undefined, resultText: "" });
+  const waiting = w.job(job.id);
+  assert.equal(waiting.status, "queued");
+  assert.equal(waiting.place, undefined);
+  assert.equal(waiting.queuedAt, job.requeue.queuedAt);
+  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  assert.deepEqual(w.remote.named("remove"), [["remove", `${job.id}:1`]]);
+  assert.deepEqual(texts(w), []);
+  nothingOnTheBox(w);
+
+  w.remote.refuse = "still no machine";
+  await freeSlot(w);
+  assert.equal(w.job(job.id).status, "running");
+  assert.equal(w.job(job.id).worktree, "/wt/fix-the-bug");
+  assert.equal(w.calls.send.length, 1);
+  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+});
+
+test("a queued task a machine can take passes older ones it can't, only onto a machine; a free slot goes to the oldest", async () => {
+  const remote = placedRemote({ max: 0, eligible: (job) => !job.prompt.includes("number 1") });
+  const w = fullBox(remote);
+  const older = (await ask(w, other(1))).job.id;
+  w.state.now += 1000;
+  const younger = (await ask(w, other(2))).job.id;
+  remote.room = async (job) => (job.prompt.includes("number 1") ? "no" : "yes");
+  remote.launch = placedRemote({ eligible: (job) => !job.prompt.includes("number 1") }).launch;
+  await w.engine.startQueued();
+  assert.equal(w.job(younger).status, "running");
+  assert.equal(w.job(younger).place.on, "machine");
+  assert.equal(w.job(older).status, "queued");
+  nothingOnTheBox(w);
+  await freeSlot(w);
+  assert.equal(w.job(older).status, "running");
+  assert.equal(w.job(older).place, undefined);
+});
+
+test("a new task goes to a machine past queued ones only the box can run", async () => {
+  const w = fullBox(placedRemote({ eligible: (job) => job.name !== "work-1" }));
+  const older = await ask(w, other(1));
+  assert.equal(older.queued, true);
+  const younger = await ask(w, other(2));
+  assert.equal(younger.queued, undefined);
+  assert.equal(w.job(younger.job.id).place.on, "machine");
+  assert.equal(w.job(older.job.id).status, "queued");
+});
+
+test("a freed machine place starts the next queued task", async () => {
+  const remote = placedRemote({ max: 1 });
+  const w = fullBox(remote);
+  const first = w.job((await ask(w, other(1))).job.id);
+  const second = await ask(w, other(2));
+  assert.equal(second.queued, true);
+  remote.ended(first.place.key);
+  await report(w, first);
+  await settled(() => w.job(second.job.id).status === "running");
+  assert.equal(w.job(second.job.id).status, "running");
+  assert.equal(w.job(second.job.id).place.on, "machine");
+});
+
+test("two launches at the same time don't pass the machine limit", async () => {
+  const remote = placedRemote({ max: 1 });
+  const w = fullBox(remote);
+  const both = await Promise.all([ask(w, other(1)), ask(w, other(2))]);
+  await settled();
+  assert.equal(remote.up.size, 1);
+  assert.deepEqual(both.map((r) => w.job(r.job.id).status).sort(), ["queued", "running"]);
+  assert.equal(onBox(w), MAX_RUNNING_JOBS);
+  nothingOnTheBox(w);
+});
+
+test("workers off: a full box queues, and the record and the pass are as they were", async () => {
+  const w = fullBox(undefined);
+  delete w.deps.remote;
+  const res = await ask(w);
+  assert.equal(res.queued, true);
+  for (const key of ["requeue", "noSlot", "placeAttempt", "place"]) assert.equal(key in w.job(res.job.id), false, key);
+  assert.equal(await w.engine.startQueued(), 0);
+  assert.deepEqual(w.calls.git, []);
+  nothingOnTheBox(w);
+});
+
+test("restart while a task is asked for with the box full: the same key is asked again, else it waits", async () => {
+  for (const refuse of [null, "no machine"]) {
+    const w = fullBox(placedRemote());
+    w.deps.deferSettlement = (sid) => sid.startsWith("ses_box"); // (the box's ten are not this test's)
+    const launch = w.remote.launch;
+    w.remote.launch = async () => Promise.reject(new Error("killed"));
+    const restart = killAt(w, (next) => next.some((j) => j.place));
+    await assert.rejects(ask(w), /killed/);
+    const cut = w.jobs.at(-1);
+    assert.equal(cut.launchState, "placing");
+    w.remote.launch = launch;
+    w.remote.refuse = refuse;
+    restart();
+    await w.engine.reconcileV2();
+    const job = w.job(cut.id);
+    assert.deepEqual(w.remote.named("launch").map((c) => c[1]), [`${cut.id}:1`]);
+    assert.equal(job.status, refuse ? "queued" : "running");
+    assert.equal(onBox(w), MAX_RUNNING_JOBS);
+    assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+    nothingOnTheBox(w);
+  }
+});
+
+test("a queued task being asked for can't be paused, and one sent back to the queue can be stopped", async () => {
+  const remote = placedRemote();
+  const w = fullBox(remote);
+  let answer;
+  remote.launch = () => new Promise((resolve) => (answer = resolve));
+  const pending = ask(w);
+  await settled(() => answer);
+  const id = w.jobs.at(-1).id;
+  const paused = await w.engine.pauseJob(id);
+  assert.equal(paused.ok, false);
+  assert.equal(paused.error, "pause isn't available for this job");
+  answer({ accepted: false, why: "no" });
+  assert.equal((await pending).queued, true);
+  assert.equal((await w.engine.stopJob(id)).ok, true);
+  assert.equal(w.job(id), undefined);
+  assert.deepEqual(texts(w), []);
+});
+
+test("a queued task with no base commit for a machine stays queued, and isn't worked out again at once", async () => {
+  const w = fullBox(placedRemote());
+  let asked = 0;
+  w.deps.resolveJobBase = async () => {
+    asked++;
+    throw new Error("no default branch");
+  };
+  const res = await ask(w);
+  assert.equal(res.queued, true);
+  await settled();
+  const before = asked;
+  await w.engine.startQueued();
+  await w.engine.startQueued();
+  assert.equal(asked, before);
+  assert.equal(w.job(res.job.id).status, "queued");
+  nothingOnTheBox(w);
+});
+
+test("a task launched on a free slot that goes back to the queue is still the same task", async () => {
+  const w = world({ remote: placedRemote() });
+  const job = w.job((await ask(w)).job.id);
+  w.jobs.push(...Array.from({ length: MAX_RUNNING_JOBS }, (_, i) => boxTask(i)));
+  await report(w, job, { outcome: "failed", endCode: "prepare-failed", git: undefined });
+  const [waiting] = w.jobs.filter((j) => j.status === "queued");
+  const ids = (j) => [j.id, j.rootJobId, j.childSessionID, j.completionMessageId, j.launch.messageId];
+  assert.deepEqual(ids(waiting), ids(job));
+  assert.equal(w.jobs.length, MAX_RUNNING_JOBS + 1);
+});
+
+test("a queued task pinned to a code version keeps the pin when its machine refuses and the box starts it", async () => {
+  const PIN = "c".repeat(40);
+  const queued = {
+    id: "pinned01", name: "pinned", prompt: "Review it", status: "queued", queuedAt: T0, launchState: "request-reserved", agent: "agent-dev",
+    parentSessionID: PARENT, parentDirectory: REPO, childSessionID: "ses_pinned", completionMessageId: "msg_result", launch: { messageId: "msg_open" },
+    requestTracking: { operationId: "op", attemptId: "att" }, requestCheckout: { commitSha: PIN },
+    queued: { input: { parentSessionID: PARENT, parentDirectory: REPO, isolation: "worktree", name: "pinned" } },
+  };
+  const remote = placedRemote();
+  remote.refuse = "no machine";
+  const w = world({ remote, jobs: [queued] });
+  const bases = [];
+  const add = w.deps.gitAddWorktree;
+  w.deps.gitAddWorktree = async (i) => (bases.push(i.base), add(i));
+  w.deps.requestDelivery = { jobPrepared: async () => {}, queuedStarted: () => {} };
+  w.engine = w.newEngine();
+  await w.engine.startQueued();
+  assert.equal(w.job("pinned01").status, "running");
+  assert.deepEqual(bases, [PIN]);
 });

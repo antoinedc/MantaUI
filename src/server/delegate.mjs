@@ -1014,7 +1014,7 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // it is never sent on. `basePermission` is the specialist task's ruleset before autonomy (kept to recompute it on a resume).
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, requeue: _rq, noSlot: _ns, placeAttempt: _pa, reportedStarted: _rep, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
@@ -1743,6 +1743,9 @@ const trackerHasSlot = (jobs) => jobs.filter(countsTowardCap).length < MAX_RUNNI
 const isQueued = (j) => j?.status === "queued";
 // a queued record held back by the budget waits for that, not for a slot: it does not block the tracker's launches
 const waitsForSlot = (j) => isQueued(j) && j.waitReason !== "budget";
+// How long a record a machine could not take waits before it is offered to one again (a freed machine place ends the wait at once).
+const MACHINE_RETRY_MS = 5 * 60_000;
+const machineRefused = new Map(); // record id → when it may be offered to a machine again
 // (records queued in the same millisecond keep the order they were stored in: the sort is stable)
 const byQueuedAt = (a, b) => (a.queuedAt ?? 0) - (b.queuedAt ?? 0);
 /** The queued records in the order they start: oldest first, across every project. */
@@ -2873,7 +2876,7 @@ const SUPERSEDED_DROPS = ["basePermission", "projectPatterns", "autonomyPolicy",
  */
 export function slimJobRecord(j, superseded = false) {
   if (!j || typeof j !== "object" || !isTerminal(j) || j.launchState !== "running") return j;
-  const dropKeys = ["permission", ...(superseded ? SUPERSEDED_DROPS : [])].filter((k) => j[k] !== undefined);
+  const dropKeys = ["permission", "requeue", ...(superseded ? SUPERSEDED_DROPS : [])].filter((k) => j[k] !== undefined);
   const trimLaunch = j.launch && typeof j.launch === "object" && (j.launch.text !== undefined || j.launch.restore !== undefined);
   if (dropKeys.length === 0 && !trimLaunch) return j;
   const out = { ...j };
@@ -3000,6 +3003,11 @@ const startingQueued = new Set(); // queued records a pass is starting right now
  * @returns {Promise<number>} how many records it started
  */
 export async function startQueued(deps = {}) {
+  // (a pass is often set off from inside a launch: a queued record it starts must not take that launch's request identity)
+  return outsideRequestLaunch(() => queuePass(deps));
+}
+
+async function queuePass(deps) {
   const { load = loadJobs, now = () => Date.now() } = deps;
   const held = new Set(); // refused by the gate in this pass: asked again at the next one
   let started = 0;
@@ -3018,9 +3026,12 @@ export async function startQueued(deps = {}) {
       }
       continue;
     }
-    if (jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) break;
-    const next = waiting.find((j) => !held.has(j.id));
+    // with the box's slots taken only a machine can start something: a record it can take passes older ones, which only the box can run
+    const full = jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS;
+    if (full && !deps.remote) break;
+    const next = full ? await nextForMachine(waiting, held, deps) : waiting.find((j) => !held.has(j.id));
     if (!next) break;
+    if (startingQueued.has(next.id)) continue; // another pass took it while the machine was being asked about
     if (typeof deps.queuedStartGate === "function") {
       let verdict;
       try {
@@ -3038,17 +3049,24 @@ export async function startQueued(deps = {}) {
     startingQueued.add(next.id);
     let res;
     try {
-      res = await startQueuedJob(next, deps);
+      res = await startQueuedJob(next, deps, { machineOnly: full });
     } catch (e) {
       res = { ok: false, error: `couldn't start: ${e?.message ?? e}` };
     } finally {
       startingQueued.delete(next.id);
     }
     if (res?.ok) {
-      started++;
+      if (res.queued) held.add(next.id); // its machine could not take it and no slot is free: back in line, asked again later
+      else started++;
       continue;
     }
-    if (res?.stillQueued) break; // a slot was taken between the look and the start
+    if (res?.stillQueued) {
+      if (!full) break; // a slot was taken between the look and the start
+      // it could not be offered at all (no base commit for a machine): finding that out costs git calls, so not on every pass
+      machineRefused.set(next.id, now() + MACHINE_RETRY_MS);
+      held.add(next.id);
+      continue;
+    }
     if (res?.code === QUEUE_GONE) continue; // stopped meanwhile
     startingQueued.add(next.id);
     try {
@@ -3060,12 +3078,37 @@ export async function startQueued(deps = {}) {
   return started;
 }
 
+/** "yes": a machine can take this queued record now. "no": not this one. "full": no machine for anything. */
+async function machineRoom(record, deps) {
+  const input = record.queued?.input ?? {};
+  // (a queued follow-up round belongs to a task on the box: one on a machine is never queued)
+  if (record.queued?.continuation || input.isolation !== "worktree" || (machineRefused.get(record.id) ?? 0) > (deps.now ?? Date.now)()) return "no";
+  try {
+    return await deps.remote.room({ ...record, ...input, agent: record.agent });
+  } catch (e) {
+    console.warn(`[delegate] couldn't ask whether a machine can take ${record.id}; it waits for a slot:`, e?.message ?? e);
+    return "no";
+  }
+}
+
+/** The oldest queued record a machine can take now, or null. A record it can't is added to `held`. */
+async function nextForMachine(waiting, held, deps) {
+  for (const record of waiting) {
+    if (held.has(record.id)) continue;
+    const room = await machineRoom(record, deps);
+    if (room === "full") return null;
+    if (room === "yes") return record;
+    held.add(record.id);
+  }
+  return null;
+}
+
 // One record's start: its stored input, back as the launch's own, through startJob.
-async function startQueuedJob(stub, deps) {
+async function startQueuedJob(stub, deps, { machineOnly = false } = {}) {
   // a launch whose checks live in the agents engine waits until that engine has handed them over (a boot pass can come first)
   const input0 = stub.queued?.input ?? {};
   if ((input0.autonomyFlags || input0.chatOwner) && typeof deps.restoreQueuedInput !== "function") return { ok: false, stillQueued: true, error: "the box is still starting" };
-  let input = { ...(stub.queued?.input ?? {}), prompt: stub.prompt, queuedJobId: stub.id };
+  let input = { ...(stub.queued?.input ?? {}), prompt: stub.prompt, queuedJobId: stub.id, ...(machineOnly ? { machineOnly } : {}) };
   // a specialist's follow-up round that was started as a new launch keeps the settings it must run under as data
   if (input.continuationAutonomy) input.autonomy = continuationAutonomy(deps, input.continuationAutonomy);
   if (typeof deps.restoreQueuedInput === "function") input = await deps.restoreQueuedInput(input);
@@ -3075,7 +3118,7 @@ async function startQueuedJob(stub, deps) {
   // a request-bound launch that is now running: its operation leaves `launching` (the end of the job settles it from there). One that
   // got no answer is unconfirmed instead, like a live call's: the request's own reconcile confirms or gives it back.
   const mark = res?.uncertain ? deps.requestDelivery?.queuedUnconfirmed : deps.requestDelivery?.queuedStarted;
-  if (res?.ok && stub.requestTracking?.operationId && mark) {
+  if (res?.ok && !res.queued && stub.requestTracking?.operationId && mark) {
     try {
       mark(stub.requestTracking.operationId);
     } catch (e) {
@@ -3128,6 +3171,12 @@ async function cancelQueuedJob(id, deps) {
     const jobs = (await load()) ?? [];
     const job = jobs.find((j) => j.id === id && isQueued(j));
     if (!job) return null;
+    if (job.reportedStarted) {
+      const { queued: _input, waitReason: _w, waitDetail: _d, reportedStarted: _r, ...rest } = job;
+      const ended = { ...rest, status: "stopped", error: "stopped by user", launchState: "never_started", finishedAt: (deps.now ?? Date.now)(), completionDelivery: resultDeliveryFor(rest, true), cleanedUp: true };
+      await save(jobs.map((j) => (j.id === id ? ended : j)));
+      return { ...ended, reportedStarted: true };
+    }
     // a queued round of an existing task: the task's last round is listed again
     await save(jobs.filter((j) => j.id !== id).map((j) => {
       if (j.id !== job.continues || j.supersededBy !== id) return j;
@@ -3138,6 +3187,12 @@ async function cancelQueuedJob(id, deps) {
     return job;
   });
   if (!removed) return null;
+  if (removed.reportedStarted) {
+    publish?.({ kind: "delegate.updated", payload: { id, status: removed.status, launchState: removed.launchState } });
+    await notifyJobEnded(removed, deps, { kickQueue: false });
+    if (removed.completionDelivery === "pending") await deliverJobResult(id, deps);
+    return removed;
+  }
   try {
     deps.dropRun?.(id); // it never started: nothing of it stays on the item
   } catch (e) {
@@ -3240,7 +3295,8 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
     now = () => Date.now(),
   } = deps;
   // A queued task never started: stopping it takes the record away and posts nothing.
-  if (await cancelQueuedJob(id, deps)) return { ok: true, queued: true };
+  const cancelled = await cancelQueuedJob(id, deps);
+  if (cancelled) return cancelled.reportedStarted ? { ok: true } : { ok: true, queued: true };
   // Cancel a handoff pending on the job's session BEFORE the abort below ends its turn: the
   // turn end would otherwise find the handoff and carry on with it.
   await cancelPendingHandoffOf(id, ["running", "paused"], deps);
@@ -3375,7 +3431,12 @@ export async function deleteJob(id, deps = {}, opts = {}) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const peek = (await load()).find((j) => j.id === id);
     if (!peek) return { ok: false, error: "not found" };
-    if (isQueued(peek)) return (await cancelQueuedJob(id, deps)) ? { ok: true } : { ok: false, error: "not found" };
+    if (isQueued(peek)) {
+      const gone = await cancelQueuedJob(id, deps);
+      if (!gone) return { ok: false, error: "not found" };
+      if (!gone.reportedStarted) return { ok: true };
+      continue; // it was ended, not taken away: now it is deleted as any ended job
+    }
     const outcome = await withSessionResources(peek.childSessionID, () => deleteJobLocked(id, peek.childSessionID, deps, opts));
     if (!outcome.moved) return outcome;
   }
@@ -3498,7 +3559,10 @@ async function deleteJobLocked(id, lockedChild, deps, opts) {
 export async function pauseJob(id, deps = {}) {
   const { save = saveJobs, publish } = deps;
   await cancelPendingHandoffOf(id, ["running"], deps); // before the flag: a handoff still starting must see the pause
-  if (onMachine(((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === id))) return askMachine(id, "pause", deps);
+  const target = ((await (deps.load ?? loadJobs)()) ?? []).find((j) => j.id === id);
+  if (onMachine(target)) return askMachine(id, "pause", deps);
+  // (asking for a machine with no slot to fall back on: it may go back to the queue, where there is nothing to pause)
+  if (target?.noSlot && target.status === "running") return { ok: false, error: "pause isn't available for this job" };
   const res = await withRunningJob(id, deps, async (jobs, idx, job) => {
     // V2 owns a background command's / subagent's lifecycle: there is nothing
     // to park, so the control is refused rather than half-working.
@@ -3896,7 +3960,7 @@ const isTerminal = (j) => j?.status === "done" || j?.status === "failed" || j?.s
 
 /** The ONE accounting predicate: does this record use one of the box-wide job slots? A session Manta merely observes never does. */
 export function countsTowardCap(job) {
-  return job?.status === "running" && job?.origin !== "observed" && !onMachine(job);
+  return job?.status === "running" && job?.origin !== "observed" && !onMachine(job) && !job.noSlot;
 }
 
 /** Who reports this job's result to its parent. Records from before the field existed: adopted subagents were always opencode's. */
@@ -4873,7 +4937,10 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
   });
   deps = cleanupDeps;
   if (guardSkipped) return { ok: true, skipped: "guard" };
+  // a machine's place is free: what it refused is offered again (the end of a task runs the queue pass below, a pause here)
+  if (onMachine(job) && (paused || updated)) machineRefused.clear();
   if (paused) {
+    if (onMachine(paused)) void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
     pauseInterrupts.delete(paused.id);
     await unlockRunWorktree(paused, deps); // a parked run is not in progress; resuming it locks the worktree again
     // an Architect's round that is parked stops the trial runs it started (they cost money and hold a copy of a project), as when it ends
@@ -6882,7 +6949,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah,
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah, requeue: _rq, noSlot: _ns, placeAttempt: _pa,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // (the effort is read off the model this round is sent on, below)
@@ -7533,7 +7600,7 @@ const launchAgentOf = (input) => (typeof input?.agent === "string" && input.agen
 // What a start needs from the launch's own input, kept on the record as plain data. The functions of the input (the autonomy check, the
 // ownership check) are not data: the agents engine hands them back through `restoreQueuedInput` when the record starts.
 function queuedInputOf(input) {
-  const { prompt: _prompt, admit: _admit, autonomy: _autonomy, queueIfFull: _queue, queuedJobId: _id, ...rest } = input;
+  const { prompt: _prompt, admit: _admit, autonomy: _autonomy, queueIfFull: _queue, queuedJobId: _id, machineOnly: _machine, ...rest } = input;
   return JSON.parse(JSON.stringify(rest));
 }
 
@@ -7682,8 +7749,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     if (typeof input?.queuedJobId === "string" && !queuedStub) return { ok: false, code: QUEUE_GONE, error: "the queued task is no longer waiting" };
     // A launch a chat asked for (`queueIfFull`) that finds the box full is kept as a queued record instead of being refused
     let queueIt = false;
+    // (`machineOnly`: the queued record is offered to a machine and takes none of the box's slots, see `takeLocalSlot`)
+    const machineOnly = !!queuedStub && input.machineOnly === true;
     if (queuedStub) {
-      if (jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return { ok: false, error: CAP_ERROR, stillQueued: true };
+      if (!machineOnly && jobs.filter(countsTowardCap).length >= MAX_RUNNING_JOBS) return { ok: false, error: CAP_ERROR, stillQueued: true };
     } else {
       if (input?.queueIfFull === true) {
         // the same chat asking for the same work again gets the record it already has, with its place in line
@@ -7762,6 +7831,7 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
     const readOnly = input?.isolation === "none";
     // With machines on, the record is written first and the machine asked (`placeTask`); the worktree is made only if the box keeps the task.
     const placing = deps.remote && input?.isolation === "worktree" ? await machineBase({ input, parentDirectory, checkout: tracked?.checkout }, deps) : null;
+    if (machineOnly && !placing) return { ok: false, error: CAP_ERROR, stillQueued: true };
     const wt = placing
       ? { worktree: null, branch: null, baseSha: placing.sha, branchedFrom: placing.from, cwd: parentDirectory }
       : readOnly
@@ -7907,6 +7977,10 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       engine: "v2",
       completionOwner: "manta",
       attempt: 1,
+      // the record it goes back to when no machine takes it and no slot is free (`takeLocalSlot`); only a launch that may be queued has one
+      ...(placing && (queuedStub || input?.queueIfFull === true) ? { requeue: requeueOf(queuedStub ?? queuedRecordOf({ input, prompt, name, tracked, requestedModel, now: t })) } : {}),
+      ...(queuedStub?.placeAttempt ? { placeAttempt: queuedStub.placeAttempt } : {}),
+      ...(machineOnly ? { noSlot: true } : {}),
       launchState: placing ? "placing" : "creating",
       submittedAt: null,
       // minted once per JOB: a resume keeps it, so the job's one result has one id
@@ -7925,6 +7999,8 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
       contextReport,
       ...livenessFieldsAtLaunch(ceilingMs),
     };
+    // (the copy it may go back to the queue as is this very task: an untracked one's ids were made just above, not by the queued record)
+    if (job.requeue) Object.assign(job.requeue, { id: job.id, rootJobId: job.rootJobId, childSessionID: job.childSessionID, completionMessageId: job.completionMessageId, launch: { messageId: job.launch.messageId } });
     inLaunch.add(job.id); // from the moment it exists: a sweep must never read it as cut off
     let recordingRequest = false;
     try {
@@ -7976,17 +8052,48 @@ async function startJobV2({ input, prompt, parentSessionID, parentDirectory, req
   // its item, before the first network call (a queued record has one too; a duplicate of a record that waits already has its own)
   if (!reg.duplicate) reg.job = await bindRunFor(reg.job, deps, { named: input?.itemRef });
   if (reg.queued) {
+    // a machine takes it at once, without waiting for a slot of the box
+    if (!reg.duplicate && deps.remote) {
+      const taken = await startOnMachineNow(reg.job, { input, prompt, parentSessionID, parentDirectory, requestedModel, effectiveModel, folderEffort }, deps);
+      if (taken) return taken;
+    }
     // (older queued work may be waiting only because this call came first: the pass starts whatever a free slot can take)
     void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
     return reg;
   }
   titleLater(reg.job, titleSourceText(input, prompt), deps);
   try {
-    if (reg.job.launchState === "placing") return await placeTask(reg.job, deps, { input, checkout: launchTicket?.checkout });
+    if (reg.job.launchState === "placing") return await placeTask(reg.job, deps, { input });
     return await launchDelegate(reg.job, deps);
   } finally {
     inLaunch.delete(reg.job.id);
   }
+}
+
+/**
+ * A launch that was just queued, offered to a machine while the call still waits. null: it stays queued (no machine for it, or an older
+ * queued record a machine can take goes first).
+ */
+async function startOnMachineNow(record, launch, deps) {
+  if ((await machineRoom(record, deps)) !== "yes") return null;
+  const jobs = (await (deps.load ?? loadJobs)()) ?? [];
+  for (const older of queuedInOrder(jobs)) {
+    if (older.id === record.id) break;
+    if (!startingQueued.has(older.id) && (await machineRoom(older, deps)) === "yes") return null;
+  }
+  if (startingQueued.has(record.id)) return null;
+  startingQueued.add(record.id);
+  let res;
+  try {
+    const { admit: _admit, queueIfFull: _queue, ...input } = launch.input;
+    res = await startJobV2({ ...launch, input: { ...input, queuedJobId: record.id, machineOnly: true } }, deps);
+  } finally {
+    startingQueued.delete(record.id);
+  }
+  if (res.ok) return res;
+  // refused before anything started: the record still waits, and the queue pass deals with it
+  const still = ((await (deps.load ?? loadJobs)()) ?? []).some((j) => j.id === record.id && isQueued(j));
+  return still ? null : res;
 }
 
 /** `{project, projectName}` as the agents engine passes it (or the two named keys), or null. */
@@ -8079,8 +8186,9 @@ function logLostCreate(job, e) {
 // `deps.remote` (absent when workers are off) runs a task's conversation on a machine; its record, result and follow-ups stay here.
 // Every call passes the record with `place.key` = `${first job id}:${attempt}`, so asking twice for the same key is one run.
 
-const placeKey = (job) => `${rootJobOf(job)}:${job.attempt ?? 1}`;
-const placed = (job) => ({ ...job, place: { on: "machine", key: placeKey(job), tried: job.attempt ?? 1 } });
+// (`placeAttempt`: a first launch that went back to the queue asks under a new number, its earlier key was given up)
+const firstAttempt = (job) => job.placeAttempt ?? job.attempt ?? 1;
+const placed = (job) => ({ ...job, place: { on: "machine", key: `${rootJobOf(job)}:${firstAttempt(job)}`, tried: firstAttempt(job) } });
 // A key is used once: `place.tried` keeps the highest attempt ever asked for, also by a round that was refused.
 const nextAttempt = (job) => (onMachine(job) ? Math.max(job.place.tried ?? 1, job.attempt ?? 1) : (job.attempt ?? 1)) + 1;
 const roundPlace = (old) => ({ on: "machine", key: `${rootJobOf(old)}:${nextAttempt(old)}`, tried: nextAttempt(old) });
@@ -8160,7 +8268,7 @@ async function placeTask(job, deps, local = {}) {
   const now = (deps.now ?? (() => Date.now()))();
   const next = await patchJob(
     job.id,
-    { place: placeFor(asked, res.sessionId), childSessionID: res.sessionId, launchState: "running", submittedAt: now },
+    { place: placeFor(asked, res.sessionId), childSessionID: res.sessionId, launchState: "running", submittedAt: now, ...(job.noSlot ? { noSlot: undefined } : {}) },
     deps,
     { onlyIf: (j) => j.status === "running" && j.launchState === "placing" },
   );
@@ -8170,6 +8278,8 @@ async function placeTask(job, deps, local = {}) {
     return { ok: false, error: "the job was stopped before it started" };
   }
   deps.liveness?.rootChanged(next);
+  // (it held a slot of the box while the machine was asked)
+  if (!job.noSlot) void startQueued(deps).catch((e) => console.warn("[delegate] starting queued work failed:", e?.message ?? e));
   if (next.pauseRequested) await deps.remote.pause(next);
   return { ok: true, job: (await showWindow(next, deps)) ?? next };
 }
@@ -8188,7 +8298,8 @@ async function showWindow(job, deps) {
 }
 
 /** Today's launch for a record written before any worktree: make it, then launch as any local task. */
-async function startOnBox(job, deps, { input, checkout } = {}) {
+async function startOnBox(job, deps, { input } = {}) {
+  const checkout = job.requestCheckout; // the code version it is pinned to: a queued start has no launch ticket to read it from
   // (after a restart there is no call any more: the record has the commit and the isolation the worktree is made from)
   const from = input ?? { base: job.baseSha, isolation: job.isolation };
   const fail = async (refusal) => {
@@ -8202,6 +8313,13 @@ async function startOnBox(job, deps, { input, checkout } = {}) {
     settleRefusedLaunch(job, String(refusal.error), true);
     return refusal;
   };
+  if (job.noSlot) {
+    const slot = await takeLocalSlot(job.id, deps);
+    if (slot.queued) return slot;
+    if (slot.full) return fail({ ok: false, error: CAP_ERROR });
+    if (!slot.job) return { ok: false, error: "the job was stopped before it started" };
+    job = slot.job;
+  }
   const readOnly = job.isolation === "none";
   let wt;
   try {
@@ -8247,6 +8365,50 @@ async function startOnBox(job, deps, { input, checkout } = {}) {
     return { ok: false, error: "the job was stopped before it started" };
   }
   return launchDelegate(next, deps, { reconciled: !input });
+}
+
+/** The queued record a placing one goes back to, without the prompt its own record holds. */
+const requeueOf = ({ prompt: _prompt, ...queued }) => queued;
+
+/**
+ * Before the box takes a task that holds none of its slots (`noSlot`): one of them, under the lock, when one is free and no older queued
+ * work waits for it. Else the record goes back to the queue, in the place it had. → `{ job }`, `{ ok, queued, position, job }`,
+ * `{ full }` (a launch that can't be queued), or `{}` when the job is over.
+ */
+async function takeLocalSlot(id, deps) {
+  const { load = loadJobs, save = saveJobs, publish, now = () => Date.now() } = deps;
+  const out = await jobsLock.runExclusive(async () => {
+    const jobs = (await load()) ?? [];
+    const at = jobs.findIndex((j) => j.id === id && j.status === "running");
+    if (at === -1) return {};
+    const { noSlot: _noSlot, ...job } = jobs[at];
+    const older = job.requeue && queuedInOrder(jobs).some((j) => waitsForSlot(j) && j.queuedAt <= job.requeue.queuedAt);
+    if (jobs.filter(countsTowardCap).length < MAX_RUNNING_JOBS && !older) {
+      jobs[at] = job;
+      await save(jobs);
+      return { job };
+    }
+    if (!job.requeue) return { full: true };
+    const { item, itemPending, itemPendingAt, itemSkip } = job;
+    const waiting = {
+      ...job.requeue,
+      prompt: job.prompt,
+      ...JSON.parse(JSON.stringify({ item, itemPending, itemPendingAt, itemSkip })),
+      // a machine had accepted it, so its chat was told it started: stopping it now ends it with a result (`cancelQueuedJob`)
+      ...(job.launchState === "box-fallback" ? { reportedStarted: true, baseSha: job.baseSha, ...(job.requestTracking ? { executionDirectory: job.executionDirectory } : {}) } : {}),
+      placeAttempt: (job.place?.tried ?? firstAttempt(job)) + 1,
+    };
+    jobs[at] = waiting;
+    await save(jobs);
+    return { ok: true, queued: true, position: queuePositionOf(jobs, id), job: waiting, was: job };
+  });
+  if (!out.queued) return out;
+  const { was, ...reply } = out;
+  machineRefused.set(id, now() + MACHINE_RETRY_MS);
+  deps.liveness?.drop(id);
+  if (was.requestTracking && was.executionDirectory === evidenceDirectory(rootJobOf(was))) await removeEvidenceCheckout(was, deps);
+  publish?.({ kind: "delegate.updated", payload: { id, status: "queued", launchState: reply.job.launchState } });
+  return reply;
 }
 
 /**
@@ -8419,7 +8581,7 @@ async function remoteResult(jobId, attempt, result, deps) {
     return;
   }
   if (job.status !== "running") return;
-  if (result.endCode === "prepare-failed" && attempt === 1 && !job.stopRequested) return prepareFailed(job, result, deps);
+  if (result.endCode === "prepare-failed" && !job.continues && (job.attempt ?? 1) === 1 && !job.stopRequested) return prepareFailed(job, result, deps);
   const end = endOfResult(job, result);
   if (end.blocked) await patchJob(job.id, (j) => ({ jobProgress: { ...withLivenessDefaults(j).jobProgress, modelState: "blocked" } }), deps);
   if (end.status === "done") await runEndingGate(job, deps);
@@ -8446,7 +8608,8 @@ async function remoteResult(jobId, attempt, result, deps) {
 async function prepareFailed(job, result, deps) {
   console.info(`[delegate] ${job.id} runs on the box: its machine could not be prepared (${result.endReason ?? "no reason given"})`);
   // the decision first: whatever cuts the move off, the next pass goes on with it
-  const next = await patchJob(job.id, { launchState: "box-fallback" }, deps, { onlyIf: (j) => j.status === "running" && j.place?.key === job.place.key });
+  // (on its machine it holds none of the box's slots, and the move takes one only if one is free)
+  const next = await patchJob(job.id, { launchState: "box-fallback", noSlot: true }, deps, { onlyIf: (j) => j.status === "running" && j.place?.key === job.place.key });
   if (next) await recoverPlacement(next, deps);
 }
 

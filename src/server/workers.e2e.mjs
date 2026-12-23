@@ -31,6 +31,7 @@ const scripts = {
   cut: [shell("sleep 12; echo cut"), { kind: "text", text: "RESULT-cut" }],
   login: [shell("sleep 20; echo login"), { kind: "text", text: "RESULT-login" }],
   ask: [questionStep, { kind: "text", text: "asked" }],
+  hold: [shell("sleep 110"), shell("sleep 110"), shell("sleep 110"), { kind: "text", text: "RESULT-hold" }],
 };
 const modelSaw = [];
 const prompts = []; // the system prompt of every turn
@@ -136,8 +137,8 @@ const server = (op, args) =>
   });
 
 let lead;
-async function startTask(script) {
-  const res = await server("start", { prompt: `SCRIPT[${script}] do the ${script} task`, agent: "agent-dev", isolation: "worktree", model: MODEL, parentSessionID: lead, parentDirectory: repo, title: script });
+async function startTask(script, { note = "", ...extra } = {}) {
+  const res = await server("start", { ...extra, prompt: `SCRIPT[${script}] do the ${script} task${note}`, agent: "agent-dev", isolation: "worktree", model: MODEL, parentSessionID: lead, parentDirectory: repo, title: `${script}${note}` });
   assert.ok(res.ok, `${JSON.stringify(res)}\n${refusedByBox.slice(-5).join("\n")}\n${serverLog.join("").slice(-2000)}`);
   return res.job.id;
 }
@@ -384,4 +385,32 @@ test("a missing or secret-bearing definition sends the task to the box", { timeo
   }
   assert.equal(account().creates.filter((s) => s.includes("-task-")).length, made);
   assert.doesNotMatch(serverLog.join(""), /ghp_a1B2/);
+});
+
+test("ten running on the box: the next task runs on a machine; a refused one waits and gets a machine later", { timeout: 600_000 }, async () => {
+  const on = readFileSync(state("workers.json"), "utf8");
+  writeFileSync(state("workers.json"), JSON.stringify({ ...JSON.parse(on), enabled: false }));
+  const held = [];
+  for (let i = 0; i < 10; i++) held.push(await startTask("hold", { note: ` ${i}`, queueIfFull: true }));
+  writeFileSync(state("workers.json"), on);
+  const onBox = async () => (await server("records")).filter((j) => held.includes(j.id) && j.status === "running").length;
+  assert.equal(await onBox(), 10);
+
+  const eleventh = await startTask("plain", { note: " eleventh", queueIfFull: true });
+  assert.equal((await job(eleventh)).place?.on, "machine");
+  await until("its result", async () => (await job(eleventh)).status === "done", 150_000);
+
+  // refused with no slot free: it waits, then gets a machine under a new run
+  const compiled = state("agents", "dev", ".compiled.md");
+  const text = readFileSync(compiled, "utf8");
+  rmSync(compiled);
+  const waiting = await startTask("plain", { note: " waiting", queueIfFull: true });
+  assert.equal((await job(waiting)).status, "queued");
+  writeFileSync(compiled, text);
+  const another = await startTask("plain", { note: " another", queueIfFull: true });
+  await until("its result", async () => (await job(another)).status === "done", 150_000);
+  await until("the waiting one is done", async () => (await job(waiting)).status === "done", 150_000);
+  assert.equal((await job(waiting)).place.on, "machine");
+  assert.match((await job(waiting)).place.key, /:2$/);
+  assert.equal(await onBox(), 10);
 });

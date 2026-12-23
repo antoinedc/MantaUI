@@ -264,6 +264,25 @@ export function createRemoteJobs({ link, engine, settings, home, projectOf, auth
   }
 
   return {
+    /**
+     * Before a queued task is taken out of its line for a machine: is there one for it now? → "yes", "no" (not this task) or
+     * "full" (none for any). `launch` still decides; what only it knows (the routed model, the base commit) is taken as fine here.
+     */
+    async room(job) {
+      const s = settings();
+      const slug = await projectOf(job.parentDirectory);
+      const asTask = { ...job, launch: { model: { providerID: "anthropic" } }, continues: null };
+      const listed = placeRun(asTask, { settings: s, projectId: slug, snapshotReady: true, machines: 0, spentUsd: 0, baseExists: true });
+      if (listed.on !== "machine") return "no";
+      // the link's calls have no time limit of their own, and a launch waits for this answer
+      let timer;
+      const asked = Promise.all([link.prepare({ projectId: slug, repoDir: job.parentDirectory }), link.capacity()]);
+      const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("the coordinator did not answer in time")), launchMs)));
+      const [{ ready }, { machines, spentUsd }] = await Promise.race([asked, late]).finally(() => clearTimeout(timer));
+      if (!(machines < s.maxMachines) || !(spentUsd < s.dailyUsd)) return "full";
+      return ready ? "yes" : "no";
+    },
+
     async launch(job, { model, agent, prompt, permission, baseCommit }) {
       const { fresh: _, ...answer } = await inTime(job.place.key, async (late) => {
         const directory = job.parentDirectory;

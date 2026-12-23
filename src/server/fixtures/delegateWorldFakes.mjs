@@ -20,8 +20,19 @@ export function listProjectsFake({ windows, cwd }) {
 }
 
 /** Owner stamps and window kills recorded on `calls`; a killed window leaves `windows`. */
-export function windowFakes({ calls, windows }) {
+export function windowFakes({ calls, windows, state }) {
   return {
+    // (given `state`: new windows too, numbered from `state.nextWindow`)
+    ...(state
+      ? {
+          newWindow: async (i) => {
+            calls.window.push(i);
+            const idx = state.nextWindow++;
+            windows.push({ index: idx, opencodeSessionId: i.existingSessionId, paneCurrentPath: i.cwd });
+            return { sessionId: i.existingSessionId, windowIndex: idx };
+          },
+        }
+      : {}),
     stampOwner: async (...a) => calls.stamp.push(a),
     killWindow: async (i) => {
       calls.kill.push(i);
