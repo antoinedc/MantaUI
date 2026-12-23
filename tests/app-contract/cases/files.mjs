@@ -50,7 +50,7 @@ export const cases = [
     surfaces: [
       "http:POST /api/serve-page", "http:GET /api/serve-page", "http:DELETE /api/serve-page", "http:GET /pages/:param", "rpc:serve-page:list",
       "http:POST /api/widgets", "http:GET /widgets/:param", "event:widget",
-      "http:POST /api/outbox/push", "rpc:outbox:list", "rpc:artifacts:list",
+      "http:POST /api/outbox/push", "rpc:outbox:list", "event:agentFile", "rpc:artifacts:list",
       "http:POST /api/media", "event:media",
     ],
     async run(ctx) {
@@ -83,15 +83,15 @@ export const cases = [
       await ctx.http("POST", "/api/widgets", { body: { html: "" }, name: "a widget without html (refused)", mode: "status" });
 
       // an agent hands the user a file: it is in the chat's outbox, and the apps are told
-      const ev = ctx.client.events({});
-      await ev.opened();
+      const heard = ctx.client.events({});
+      await heard.opened();
       const sender = ctx.session("beta/Chat one");
       await toolCall(ctx, "beta/Chat one", "send_file", { path: `${ctx.fixture.uploadsDir}/notes.md`, ttlHours: 24, notify: true }, ["http:POST /api/outbox/push"], { mask: [/\/\S+/g, /expires \S+/g] });
       const box = await ctx.rpc("outbox:list", [sender.id], { name: "the outbox of the chat", mode: "schema" });
       ctx.expect(box.result.length === 1 && JSON.stringify(box.result[0]).includes("notes.md"), `the file is in the outbox: ${JSON.stringify(box.result)?.slice(0, 200)}`);
-      await ev.waitFor((f) => f.kind === "agentFile", { what: "the apps to hear of the file" });
-      ctx.observeEvents("the file's announcement", ["event:agentFile"], ev.frames, { chain: [], only: (k) => k === "agentFile" });
-      ev.close();
+      await heard.waitFor((f) => f.kind === "agentFile", { what: "the apps to hear of the file" });
+      ctx.observeEvents("the file's announcement", ["event:agentFile"], heard.frames, { chain: [], only: (k) => k === "agentFile" });
+      heard.close();
       await ctx.http("POST", "/api/outbox/push", { body: { filePath: "/definitely/not/here", sessionID: sid }, name: "send a missing file (refused)", mode: "status" });
 
       // media announcements: save → begin → show

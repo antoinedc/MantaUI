@@ -20,7 +20,7 @@
 //   binary    the body is bytes: recorded as { size, sha256 }
 
 import { createHash } from "node:crypto";
-import { inferSchema, stripRequired } from "./schema.mjs";
+
 import { keyOf, summarizeEvents } from "./events.mjs";
 
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
