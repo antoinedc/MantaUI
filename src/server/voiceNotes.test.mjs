@@ -335,77 +335,48 @@ test("retryTranscript 409s when transcription fails again", async () => {
 // playback + prune-on-missing-file
 // ---------------------------------------------------------------------------
 
-test("resolvePlayback returns bytes for a valid unexpired note", async () => {
+/** `resolvePlayback` over a store holding one note, with that audio on disk. */
+async function playStored({ expiresAt = null, readAudio }, check) {
   const dir = await mkdtemp(join(tmpdir(), "voicenotes-"));
   try {
     const store = join(dir, "voice-notes.json");
     await saveNotes(
-      [{ id: ID, sessionId: "s", transcript: "t", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt: null, audioAvailable: true }],
+      [{ id: ID, sessionId: "s", transcript: "t", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt, audioAvailable: true }],
       store,
     );
-    const r = await resolvePlayback(ID, {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async (fp) => Buffer.from("BYTES"),
-      now: () => 5000,
-    });
+    assert.equal(loadNotes(store).length, 1);
+    const r = await resolvePlayback(ID, { load: () => loadNotes(store), save: (n) => saveNotes(n, store), readAudio, now: () => 5000 });
+    check(r, loadNotes(store));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("resolvePlayback returns bytes for a valid unexpired note", () =>
+  playStored({ readAudio: async () => Buffer.from("BYTES") }, (r) => {
     assert.equal(r.ok, true);
     assert.equal(r.note.id, ID);
     assert.equal(String(r.bytes), "BYTES");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+  }));
 
-test("resolvePlayback prunes a record whose file vanished externally", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "voicenotes-"));
-  try {
-    const store = join(dir, "voice-notes.json");
-    await saveNotes(
-      [{ id: ID, sessionId: "s", transcript: "t", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt: null, audioAvailable: true }],
-      store,
-    );
-    const before = loadNotes(store);
-    assert.equal(before.length, 1);
-    const r = await resolvePlayback(ID, {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async () => {
-        throw new Error("ENOENT");
-      },
-      now: () => 5000,
-    });
+test("resolvePlayback prunes a record whose file vanished externally", () => {
+  const readAudio = async () => {
+    throw new Error("ENOENT");
+  };
+  return playStored({ readAudio }, (r, left) => {
     assert.equal(r.ok, false);
     assert.equal(r.status, 404);
-    // The missing-file record is pruned.
-    assert.equal(loadNotes(store).length, 0);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+    assert.equal(left.length, 0);
+  });
 });
 
-test("resolvePlayback 404s on an expired record (file may still exist)", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "voicenotes-"));
-  try {
-    const store = join(dir, "voice-notes.json");
-    await saveNotes(
-      [{ id: ID, sessionId: "s", transcript: "t", mime: "audio/webm", durationMs: 1, peaks: "", createdAt: 1, expiresAt: 10, audioAvailable: true }],
-      store,
-    );
-    const r = await resolvePlayback(ID, {
-      load: () => loadNotes(store),
-      save: (n) => saveNotes(n, store),
-      readAudio: async () => Buffer.from("x"),
-      now: () => 5000, // > expiresAt 10
-    });
+test("resolvePlayback 404s on an expired record (file may still exist)", () =>
+  playStored({ expiresAt: 10, readAudio: async () => Buffer.from("x") }, (r, left) => {
     assert.equal(r.ok, false);
     assert.equal(r.status, 404);
     // Record kept (sweep handles audio separately).
-    assert.equal(loadNotes(store).length, 1);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+    assert.equal(left.length, 1);
+  }));
 
 // ---------------------------------------------------------------------------
 // sweep — delete audio, keep records, flip audioAvailable

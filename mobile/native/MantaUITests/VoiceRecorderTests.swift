@@ -34,7 +34,7 @@ final class FakeCaptureDevice: VoiceCaptureDevice {
     }
 }
 
-final class TestClock: @unchecked Sendable {
+final class RecorderTestClock: @unchecked Sendable {
     var date = Date(timeIntervalSince1970: 1_000)
     func advance(_ seconds: Double) { date += seconds }
 }
@@ -44,12 +44,12 @@ final class VoiceRecorderTests: XCTestCase {
 
     private var root: URL!
     private var device: FakeCaptureDevice!
-    private var clock: TestClock!
+    private var clock: RecorderTestClock!
 
     private func makeRecorder(keepsInterruptedTakes: Bool = true) -> VoiceRecorder {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("vr-\(UUID().uuidString)")
         device = FakeCaptureDevice()
-        clock = TestClock()
+        clock = RecorderTestClock()
         let clock = clock!
         let recorder = VoiceRecorder(device: device, outbox: VoiceOutbox(root: root),
                                      keepsInterruptedTakes: keepsInterruptedTakes, now: { clock.date })

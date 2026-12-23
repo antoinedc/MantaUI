@@ -117,7 +117,7 @@ enum VoiceAudioJoiner {
             guard let source = try await asset.loadTracks(withMediaType: .audio).first else { continue }
             let range = try await source.load(.timeRange)
             try track.insertTimeRange(range, of: source, at: cursor)
-            cursor = cursor + range.duration
+            cursor = CMTimeAdd(cursor, range.duration)
         }
         guard cursor > .zero,
               let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
