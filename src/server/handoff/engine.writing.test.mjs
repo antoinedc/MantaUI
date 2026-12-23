@@ -115,7 +115,14 @@ test("a prompt that ends the hold and is refused by opencode tells its sender", 
 test("stopping a job during the writing gives the held results back before the stop returns, and nothing wakes it later", async () => {
   const { w, finish } = await writingWorld();
   await w.engine.admitSynthetic("ses_p", result("msg_a"));
-  await w.engine.cancelPendingSends("ses_p");
+  let land;
+  w.failures.send.push({ land: true, park: new Promise((r) => (land = r)) });
+  let stopped = false;
+  const stop = w.engine.cancelPendingSends("ses_p").then(() => (stopped = true));
+  await settle();
+  assert.equal(stopped, false, "the stop waits for the held result to land");
+  land();
+  await stop;
   assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a"]);
   await finish();
   assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a"]);
@@ -157,3 +164,26 @@ test("a prompt that lands while the start is being saved, with a result held, ma
   assert.equal(records(w)[0].reason, "you kept working");
   assert.deepEqual(w.acceptedIds("ses_p"), ["msg_a", "msg_u"]);
 });
+
+for (const at of ["send", "attach"]) {
+  test(`stopping a job once the successor has its first message (${at}) moves the held results there, not to the retired conversation`, async () => {
+    let stop = null;
+    const { w, finish } = await writingWorld((x) => ({
+      hooks: {
+        step: async (name) => {
+          if (name === at) stop ??= x.engine.cancelPendingSends("ses_p");
+          await settle(5);
+        },
+      },
+    }));
+    await w.engine.admitSynthetic("ses_p", result("msg_a"));
+    await finish();
+    await stop;
+    await settle(60);
+    const [rec] = records(w);
+    assert.ok(stop, "the stop ran");
+    assert.equal(rec.state, "committed");
+    assert.deepEqual(w.acceptedIds("ses_p"), []);
+    assert.deepEqual(w.acceptedIds(rec.successorId), [rec.messageId, "msg_a"]);
+  });
+}

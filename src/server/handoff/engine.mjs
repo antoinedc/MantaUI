@@ -1550,6 +1550,7 @@ export function createHandoffEngine(deps = {}) {
     let changed = false;
     const sid = followReplacement(sessionId);
     const endsHold = writing.delete(sid);
+    let moves = false; // a replacement past its first message commits, and takes the held results with it
     for (const r of recordsFor(followReplacement(sessionId))) {
       if (!isSendRecord(r)) continue;
       if (r.state === "requested" || r.state === "generating") {
@@ -1560,6 +1561,7 @@ export function createHandoffEngine(deps = {}) {
       } else if (r.state === "starting" && pointOfNoReturn(r)) {
         // The first message is (maybe) out: the handoff commits, and the successor's turn is interrupted once it has.
         // Only a replacement (the job record follows it): a branch is a user-made windowed session no stop reaches.
+        if (r.how === "clear") moves = true;
         if (r.how === "clear" && !r.internal.stopAfterCommit) {
           r.internal.stopAfterCommit = true;
           changed = true;
@@ -1571,7 +1573,7 @@ export function createHandoffEngine(deps = {}) {
         }
       }
     }
-    if (endsHold && queueLen(sid) > 0) {
+    if (endsHold && !moves && queueLen(sid) > 0) {
       // Given back now, not when the writing returns: the interrupt that follows a stop then catches the turn they start.
       releasing.add(sid);
       await persist();
