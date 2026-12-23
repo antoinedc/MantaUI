@@ -37,7 +37,10 @@ export function createJobViews({
 
   function body(job) {
     const running = job.status === "running";
-    const lv = running ? liveness?.snapshot(job.id) ?? null : null;
+    let lv = running ? liveness?.snapshot(job.id) ?? null : null;
+    // a task waiting for a command of its own shows it where a running command shows
+    const waited = running ? job.commandWait?.commands?.[0] : null;
+    if (waited && !lv?.tool) lv = { ...lv, tool: { tool: "shell", target: waited.command, startedAt: waited.startedAt } };
     return computeJobView(job, lv, { now: now(), manta: ownerOf(job) === "manta" });
   }
 

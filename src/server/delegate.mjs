@@ -103,7 +103,8 @@ import { checkoutState, hasNothingToBranchFrom, headIsReferenced } from "./gitSt
 import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
-import { END_LINE_PREFIX, commandsLines, endLineOf, cutShellCallsOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
+import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, endLineOf, cutShellCallsOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
+import { decideEnd, ownCommands, WAIT_MS } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree, markTaskWorktree } from "./worktreeLock.mjs";
@@ -549,7 +550,13 @@ export function buildJobPrompt({ prompt, worktree, branch, baseLine = "", ceilin
     "milestone. If you need the user to decide, use the question tool. It returns at once\n" +
     "with a note that the question is waiting; keep working on what doesn't depend on the\n" +
     "answer. The answer arrives later as a message from the user. Put what you found and\n" +
-    'what you recommend in the question itself (mark the option you recommend "(Recommended)").\n\n';
+    'what you recommend in the question itself (mark the option you recommend "(Recommended)").\n\n' +
+    // (only a task that can run commands has a command to leave behind)
+    (readOnly && !canRun
+      ? ""
+      : "If a command you started in the background is still running when your turn ends, you are not done yet: you are woken when it ends,\n" +
+        "and your last message then is your result. After an hour of waiting, what still runs is stopped and your task ends. Give a server\n" +
+        "a timeout, or stop it before you finish.\n\n");
   // a specialist's task (Agents Phase 3): what needs the user's go-ahead and what is not allowed
   const autonomySection = typeof autonomy === "string" && autonomy.trim() ? `${autonomy.trim()}\n\n` : "";
   // a specialist's one line on `deliver` (work modes W6): what the user should paste or read is handed over, not left in the transcript
@@ -995,7 +1002,7 @@ export function resolveForgeOwner(projects, parentDirectory) {
 // it is never sent on. `basePermission` is the specialist task's ruleset before autonomy (kept to recompute it on a resume).
 // `projectPatterns` (the project's own block rules) and `selfReport` (only drives a line of the result text) stay on the box too.
 // `ending` / `continueAfter` / `gateFailed` are the ending gate's marks (spec 2026-11-26 §4.3): server-only.
-function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, ...rest }) {
+function toWireRecord({ displayParentID: _retired, basePermission: _base, projectPatterns: _pp, selfReport: _sr, ending: _e, continueAfter: _ca, gateFailed: _gf, queued: _queued, commandWait: _cw, stopOwed: _so, movedOnFrom: _mo, heldAtHour: _hh, ...rest }) {
   // `modelUsed`: the model the task ran on ("provider/model"), for the cards and Fleet's Details
   const modelUsed = jobModelOf(rest);
   // (a resume in flight keeps the paused record's own copies in `launch.restore`)
@@ -3190,6 +3197,8 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
       pausedAt: null,
       completionMessageId: manta ? (job.completionMessageId ?? mintMessageId()) : (job.completionMessageId ?? null),
       completionDelivery: resultDeliveryFor(job, manta),
+      commandWait: undefined,
+      ...(manta && job.childSessionID ? { stopOwed: { why: "with", at: now() } } : {}),
     };
     jobs[idx] = updated;
     await save(jobs);
@@ -3201,6 +3210,7 @@ export async function stopJob(id, deps = {}, { error: stopError } = {}) {
     return { ok: true, deliver: updated.completionDelivery === "pending", stopped: updated };
   }, { allowPaused: true });
   if (stopped?.stopped) {
+    await finishOwedStop(id, deps);
     await unlockRunWorktree(stopped.stopped, deps);
     // where the branch was when it stopped, as every other end records it: a later round makes a deleted branch again there (read outside the jobs lock)
     const endHead = await readEndHead(stopped.stopped, deps);
@@ -4224,6 +4234,14 @@ async function folderIsGone(dir, deps) {
   }
 }
 
+/** The job's session and its subagents', and whether the job's own is still there. Throws when that can't be read. */
+async function taskSessions(job, deps) {
+  const state = typeof deps.readSession === "function" ? (await deps.readSession(job.childSessionID))?.state : "found";
+  if (state !== "found" && state !== "missing") throw new Error("the session can't be read");
+  const kids = state === "found" && typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
+  return { state, sessions: new Set([job.childSessionID, ...kids.map((k) => k.id)]) };
+}
+
 /**
  * Why an ended task's work may not be over (its folder stays), or null. The job's session and its subagents are asked in the order an end travels:
  * a command ends → an inbox item → a turn. A list that can't be read counts as still working: a folder is never removed blind.
@@ -4233,10 +4251,7 @@ async function taskStillWorking(job, deps, { commandsOnly = false } = {}) {
   deps = limitReads(deps);
   let asking = COMMANDS_RUNNING; // (what an unreadable answer is recorded as)
   try {
-    const state = typeof deps.readSession === "function" ? (await deps.readSession(job.childSessionID))?.state : "found";
-    if (state !== "found" && state !== "missing") throw new Error("the session can't be read");
-    const kids = state === "found" && typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
-    const sessions = new Set([job.childSessionID, ...kids.map((k) => k.id)]);
+    const { state, sessions } = await taskSessions(job, deps);
     // (nothing can be removed from a folder that is gone, and a failed read about it, a loaded OpenCode's time limit, would keep the record for ever)
     if ((await listJobShells(job, deps, sessions, { skipGone: true }))?.length) return COMMANDS_RUNNING;
     if (state === "missing" || commandsOnly) return null; // nothing can reply or wait in a session that is not there
@@ -4254,6 +4269,24 @@ async function taskStillWorking(job, deps, { commandsOnly = false } = {}) {
 }
 
 /**
+ * A command line can carry a secret the agent typed (a header, a token): each command goes through the box's secret scanner BEFORE it is cut to
+ * its first line (then through the shared pattern pass for credential forms the scanner has no rule for). With no scanner, or one that can't
+ * run, the command is withheld rather than shown.
+ */
+async function scanCommands(shells, deps) {
+  return Promise.all(
+    shells.map(async (x) => {
+      try {
+        const out = typeof deps.redactText === "function" ? await deps.redactText(String(x.command ?? "")) : null;
+        return { ...x, command: typeof out === "string" && out ? out : COMMAND_WITHHELD };
+      } catch {
+        return { ...x, command: COMMAND_WITHHELD };
+      }
+    }),
+  );
+}
+
+/**
  * The commands the job's session had started and OpenCode still lists as running, read when the job ends. `undefined`: nothing to say (nothing running, or no reader);
  * `{ checked: false }`: the read failed, so the result says it could not be checked. Never throws.
  */
@@ -4261,24 +4294,259 @@ async function readCommandsAtEnd(job, deps) {
   try {
     const ours = await listJobShells(job, deps);
     if (!ours) return undefined;
-    // a command line can carry a secret the agent typed (a header, a token): each of this session's commands goes through the box's secret
-    // scanner BEFORE it is cut to its first line, then through the shared pattern pass for credential forms the scanner has no rule for;
-    // with no scanner, or one that can't run, the command is withheld rather than shown
-    const scanned = await Promise.all(
-      ours.map(async (x) => {
-        try {
-          const out = typeof deps.redactText === "function" ? await deps.redactText(String(x.command ?? "")) : null;
-          return { ...x, command: typeof out === "string" && out ? out : COMMAND_WITHHELD };
-        } catch {
-          return { ...x, command: COMMAND_WITHHELD };
-        }
-      }),
-    );
-    const running = runningCommandsOf(scanned, job.childSessionID);
+    const running = runningCommandsOf(await scanCommands(ours, deps), job.childSessionID);
     return running.length > 0 ? { checked: true, running } : undefined;
   } catch (e) {
     console.warn(`[delegate] couldn't read the commands still running for ${job.id}:`, e?.message ?? e);
     return { checked: false, running: [] };
+  }
+}
+
+// ---- a task waits for its own commands (docs/reviews/2026-12-23-fix-design-task-waits-for-its-commands.md) ----
+// When a task is over is decided by `decideEnd` (src/shared/jobEnd.mjs, rules 1-8). Here: the reads it decides from, what the record keeps
+// between two looks (`commandWait`, its `waiting`), the one message of rule 6, and the stop. After the wait, and on Stop / time limit / stall,
+// what is left is stopped (`finishOwedStop`): the terminal write records that the stop is owed, so a crash in between is finished by the settle pass.
+
+// Removing a command wakes its session: it is interrupted until it was seen idle this many times in a row.
+const STOP_IDLE_LOOKS = 4;
+const STOP_LOOK_MS = 250;
+const STOP_MAX_LOOKS = 40;
+
+// (one per task and turn end: a second send is the same message)
+const noWakeId = (job, idleSince) => `msg_${createHash("sha256").update(`${job.id}:${idleSince}`).digest("hex").slice(0, 32)}`;
+
+/**
+ * The running commands of `sessions` among `shells`, as `decideEnd` and the record take them. Each command goes through the secret scanner
+ * first; one already `known` (by id) keeps the line it was given.
+ */
+async function ownedCommands(shells, sessions, deps, { known = [], startedBefore } = {}) {
+  const lines = new Map(known.map((c) => [c.id, c.command]));
+  const fresh = await scanCommands(shells.filter((x) => !lines.has(x.id)), deps);
+  for (const x of fresh) lines.set(x.id, x.command);
+  return ownCommands(shells.map((x) => ({ ...x, command: lines.get(x.id) })), sessions, { startedBefore });
+}
+
+const mergeById = (a, b) => [...new Map([...a, ...b].map((c) => [c.id, c])).values()];
+
+/** `taskStillWorking`, with the running commands and sessions of the task and its subagents it saw on the way (`shells` null: not read). */
+async function lookForCommands(job, idleSince, deps) {
+  const limited = limitReads(deps);
+  const sessions = new Set([job.childSessionID]);
+  const shells = [];
+  let read = false;
+  let failed = false;
+  const seeing = { ...limited };
+  // a notice is what OpenCode puts in an inbox. A person's (or an answer's) message left unread is the ending gate's to handle; only the box's own
+  // "your commands are gone" message is waited for.
+  if (typeof limited.listInbox === "function") {
+    seeing.listInbox = async (sid, opts) => ((await limited.listInbox(sid, opts)) ?? []).filter((i) => i?.type !== "user" || i.id === noWakeId(job, idleSince));
+  }
+  if (typeof limited.listChildSessions === "function") {
+    seeing.listChildSessions = async (sid, opts) => {
+      const kids = await limited.listChildSessions(sid, opts);
+      for (const k of kids) sessions.add(k.id);
+      return kids;
+    };
+  }
+  if (typeof limited.listRunningShells === "function") {
+    seeing.listRunningShells = async (dir) => {
+      try {
+        const listed = await limited.listRunningShells(dir);
+        shells.push(...listed);
+        read = true;
+        return listed;
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+    };
+  }
+  const still = await taskStillWorking(job, seeing);
+  const unique = [...new Map(shells.map((x) => [x.id, x])).values()];
+  return { still, sessions, shells: read && !failed ? unique : null };
+}
+
+/** Keep what the wait knows on the record (`null`: not waiting), written only when it changes. */
+async function noteCommandWait(job, wait, deps) {
+  if (JSON.stringify(job.commandWait ?? null) === JSON.stringify(wait)) return;
+  await patchJob(job.id, { commandWait: wait ?? undefined }, deps, { onlyIf: (j) => j.status === "running" });
+  deps.jobViews?.notify(job.id);
+}
+
+/** Rule 6's message. `wait` (with `nudged`) is recorded once it is sent; until then the next pass sends it again, under the same id. */
+async function sendNoWake(job, wait, deps) {
+  if (typeof deps.sendChildPrompt !== "function") return;
+  const text =
+    "Commands you started in the background are no longer running, and you were never told how they ended (OpenCode may have restarted).\n\n" +
+    `${wait.commands.map((c) => `- ${c.command}`).join("\n")}\n\n${BEFORE_RUNNING_AGAIN}`;
+  await withSessionResources(job.childSessionID, async () => {
+    const live = ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id);
+    if (live?.status !== "running" || live.childSessionID !== job.childSessionID || deps.deferSettlement?.(live.childSessionID)) return;
+    try {
+      await deps.sendChildPrompt({ sessionId: job.childSessionID, text, messageID: noWakeId(job, wait.idleSince), delivery: "steer" });
+    } catch (e) {
+      // (409: opencode already holds a message under this id)
+      if (e?.status !== 409) {
+        console.warn(`[delegate] couldn't tell ${job.id} its commands are gone; the next pass tries again:`, e?.message ?? e);
+        return;
+      }
+    }
+    await noteCommandWait(live, wait, deps);
+  });
+}
+
+/** A subagent is working: what the task waits for is kept, as the rule answers for a turn that is running. */
+async function keepWaiting(job, deps) {
+  if (job.commandWait) await noteCommandWait(job, decideEnd({ active: true, waiting: job.commandWait }).waiting, deps);
+}
+
+/**
+ * The session is running, or ran, a turn after the held turn end `idleSince`: that end is no longer the task's last word. Kept on the record, so
+ * a session found idle on it again (OpenCode died in the later turn, which left no end of its own) is a cut run, not a finished one.
+ */
+async function noteMovedOn(job, idleSince, deps) {
+  await patchJob(job.id, { commandWait: undefined, movedOnFrom: idleSince }, deps, { onlyIf: (j) => j.status === "running" });
+  deps.jobViews?.notify(job.id);
+}
+
+/**
+ * At the hour, a last look before the task is ended: `true` holds it, because a turn runs or something waits in its inbox (a message the box
+ * accepted during the look). `ending` goes first, under the lock a send takes, so nothing can be accepted after this look. An inbox item no
+ * turn has taken up holds the same turn end once only: it can't keep the task for ever.
+ */
+async function busyAtTheHour(job, idleAt, deps) {
+  return withSessionResources(job.childSessionID, async () => {
+    const running = (j) => j.status === "running";
+    if (!(await patchJob(job.id, { ending: true }, deps, { onlyIf: running }))) return false;
+    let active = false;
+    let unread = false;
+    try {
+      const { sessions } = await taskSessions(job, deps);
+      active = (await deps.listActiveIds()).some((sid) => sessions.has(sid));
+      if (!active && typeof deps.listInbox === "function") unread = ((await deps.listInbox(job.childSessionID)) ?? []).some((i) => i?.type !== "move");
+    } catch (e) {
+      // (the design's rule for what can't be read: at the hour the task ends)
+      console.warn(`[delegate] couldn't look once more before ending ${job.id}:`, e?.message ?? e);
+    }
+    if (!active && !(unread && job.heldAtHour !== idleAt)) return false;
+    await patchJob(job.id, { ending: undefined, heldAtHour: idleAt }, deps, { onlyIf: running });
+    return true;
+  });
+}
+
+/**
+ * A turn of a Manta task ended well, and nothing is running a turn. `{ hold: true }`: the task is not done (the settle step leaves it running).
+ * Otherwise `owed` is the stop its end owes (null: nothing is left to stop). `idleSince`: when that turn ended (opencode's own clock).
+ */
+async function holdForCommands(job, idleSince, deps) {
+  if (idleSince == null) return { hold: false, owed: null };
+  const waiting = job.commandWait ?? null;
+  const { still, shells, sessions } = await lookForCommands(job, idleSince, deps);
+  const end = decideEnd({
+    turnEnd: "succeeded",
+    active: false,
+    commands: await ownedCommands(shells ?? [], sessions, deps, { known: waiting?.commands ?? [] }),
+    inbox: still === SESSION_BUSY ? 1 : 0, // (a notice on its way, or a turn that has just started)
+    idleSince,
+    now: clockOf(deps),
+    ceilingAt: job.startedAt != null ? job.startedAt + withLivenessDefaults(job).ceilingMs : Infinity,
+    readable: shells !== null || still !== COMMANDS_RUNNING,
+    waiting,
+  });
+  if (end.action === "settle") return { hold: false, owed: null };
+  if (end.action === "stop") return { hold: false, atHour: true, owed: !end.checked || end.commands.length > 0 ? { why: "wait", commands: end.commands } : null };
+  // its commands are gone: a turn no look saw means the task was woken, and that turn cut. Its history shows it by the turn's reply, or (a killed
+  // OpenCode doesn't save that) by the notice the turn took up: an inbox item enters the history only when a turn takes it.
+  if (end.reason === "no-wake" && typeof deps.listRawTimeline === "function") {
+    const records = (await deps.listRawTimeline(job.childSessionID)) ?? [];
+    if (records.some((r) => ["assistant", "synthetic", "user"].includes(r?.type) && r.time?.created > idleSince)) {
+      await noteMovedOn(job, idleSince, deps);
+      return { hold: true };
+    }
+  }
+  await noteCommandWait(job, end.action === "nudge" ? { ...end.waiting, nudged: false } : end.waiting, deps);
+  if (end.action === "nudge") await sendNoWake(job, end.waiting, deps);
+  return { hold: true };
+}
+
+/** The stop a job's terminal write owes: `at` is when it is due. */
+function stopOwedAtEnd(job, outcome, { endReason, blocked, waited, endedAt }) {
+  if (completionOwnerOf(job) !== "manta" || !job.childSessionID) return undefined;
+  // held to the end of its wait, stopped, stalled or out of time: now
+  if (waited) return { ...waited, at: endedAt };
+  if (outcome.status === "stopped" || endReason === "stalled" || endReason === "time-limit") return { why: "with", at: endedAt };
+  // failed by itself, cut off, or ended on a question: its commands may finish, for no longer than an hour
+  if (outcome.status === "failed" || blocked) return { why: "wait", at: endedAt + WAIT_MS };
+  return undefined;
+}
+
+async function interruptUntilIdle(sid, deps) {
+  if (typeof deps.abortSession !== "function" || typeof deps.listActiveIds !== "function") return;
+  const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  await deps.abortSession(sid);
+  let idle = 0;
+  for (let look = 0; look < STOP_MAX_LOOKS; look++) {
+    await sleep(STOP_LOOK_MS);
+    if ((await deps.listActiveIds()).includes(sid)) {
+      idle = 0;
+      await deps.abortSession(sid);
+    } else if (++idle >= STOP_IDLE_LOOKS) return;
+  }
+  throw new Error(`the session ${sid} keeps running`);
+}
+
+/**
+ * Stop what an ended task's sessions still run: only commands OpenCode lists under their ids that were started before the task ended. Then
+ * interrupt each session that owned one (the removal wakes it). `commandsAtEnd` says what was stopped and why. Throws when not done.
+ */
+async function stopTaskCommands(job, deps) {
+  const { why } = job.stopOwed;
+  // a child ended for stalling or running out of time may still be working, and could start another command
+  if ((job.endReason === "stalled" || job.endReason === "time-limit") && typeof deps.abortSession === "function") await deps.abortSession(job.childSessionID);
+  const { sessions } = await taskSessions(job, deps);
+  const inFolder = async (dir) => (await deps.listRunningShells(dir)).map((x) => ({ ...x, directory: dir }));
+  const listed = (await listJobShells(job, { ...deps, listRunningShells: inFolder }, sessions)) ?? [];
+  const named = await ownedCommands(listed.filter((x) => x.id), sessions, deps, { startedBefore: job.finishedAt });
+  const ids = new Set(named.map((c) => c.id));
+  const own = [...new Map(listed.filter((x) => ids.has(x.id)).map((x) => [x.id, x])).values()];
+  const commands = mergeById(job.stopOwed.commands ?? [], named);
+  for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory });
+  const interrupt = [...new Set([...(job.stopOwed.sessions ?? []), ...own.map((x) => x.sessionID), ...(own.length ? [job.childSessionID] : [])])];
+  const commandsAtEnd = commands.length
+    ? { checked: true, stopped: why, running: commands.map(({ command, startedAt }) => ({ command, startedAt })) }
+    : job.commandsAtEnd?.stopped
+      ? job.commandsAtEnd
+      : undefined;
+  await patchJob(job.id, { commandsAtEnd, stopOwed: { ...job.stopOwed, commands, sessions: interrupt } }, deps);
+  for (const sid of interrupt) await interruptUntilIdle(sid, deps);
+}
+
+const stopping = new Map(); // job id → the stop in flight (the end's own tail, the delivery and the settle pass can all ask)
+
+/** Carry out the stop an ended task owes, if it is due. Never throws: a stop that could not be done stays owed, and the settle pass tries again. */
+function finishOwedStop(id, deps) {
+  if (!stopping.has(id)) stopping.set(id, finishOwedStopOnce(id, deps).finally(() => stopping.delete(id)));
+  return stopping.get(id);
+}
+
+async function finishOwedStopOnce(id, deps) {
+  try {
+    deps = limitReads(deps);
+    const job = ((await peekJobs(deps)) ?? []).find((j) => j.id === id);
+    if (!job?.stopOwed || !isTerminal(job) || job.stopOwed.at > clockOf(deps)) return;
+    const settled = () => patchJob(id, { stopOwed: undefined }, deps);
+    // (a continued task's session belongs to the new round, which waits for these commands itself)
+    if (job.supersededBy || typeof deps.listRunningShells !== "function" || typeof deps.removeShell !== "function") return void (await settled());
+    try {
+      await stopTaskCommands(job, deps);
+    } catch (e) {
+      console.warn(`[delegate] couldn't stop the commands of ${id}; the settle pass tries again:`, e?.message ?? e);
+      if (!job.commandsAtEnd) await patchJob(id, { commandsAtEnd: { checked: false, running: [] } }, deps, { onlyIf: (j) => !j.commandsAtEnd });
+      return;
+    }
+    await settled();
+  } catch (e) {
+    console.warn(`[delegate] stopping the commands of ${id} failed:`, e?.message ?? e);
   }
 }
 
@@ -4303,7 +4571,7 @@ async function readCommandsAtEnd(job, deps) {
  * (a launch / recovery that finishes its own record): the cleanup then runs its lock-held
  * variant instead of waiting on a lock it would never get.
  */
-export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, lostRun = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null, detachTail = false } = {}) {
+export async function finishV2Job(job, status, error, deps = {}, { interrupted = false, lostRun = false, resourcesHeld = false, resultFallback = null, endReason = null, onlyIf = null, settledBy = null, idleAt = null, detachTail = false, waited = null } = {}) {
   // The reads that come before the terminal write (the child's last text, its actions, the branch head, the file count) are time-limited
   // too: a hung read must not keep the finished job's slot. (The cleanup after the write keeps the unlimited git runner.)
   const cleanupDeps = deps;
@@ -4401,7 +4669,7 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
     const endedAt = now();
 
     if (interrupted && live.pauseRequested && completionOwnerOf(live) === "manta") {
-      const parked = { ...live, ...foldAtBoundary(live, deps, endedAt), status: "paused", pauseRequested: false, pausedAt: endedAt };
+      const parked = { ...live, ...foldAtBoundary(live, deps, endedAt), status: "paused", pauseRequested: false, pausedAt: endedAt, commandWait: undefined };
       jobs[idx] = parked;
       await save(jobs);
       deps.liveness?.drop(parked.id);
@@ -4434,6 +4702,8 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
       // this round's own one-liner and its commands still running (a continuation never keeps the earlier round's)
       endLine: outcome.status === "done" ? endLine : undefined,
       commandsAtEnd,
+      commandWait: undefined,
+      stopOwed: stopOwedAtEnd(live, outcome, { endReason, blocked: endedBlocked, waited, endedAt }),
       filesChanged: outcome.status === "done" ? filesChanged : null,
       finishedAt: endedAt,
       endHead: endHead ?? undefined,
@@ -4492,6 +4762,8 @@ export async function finishV2Job(job, status, error, deps = {}, { interrupted =
 async function finishV2Tail(updated, deps, { segment, resourcesHeld, clearProgress }) {
   const endedAs = updated.status;
   if (segment) void deps.livenessLog.appendSegment(segment);
+  // first: the result says what was stopped, and queued work only starts once it is
+  if (updated.stopOwed?.at <= clockOf(deps)) await finishOwedStop(updated.id, deps);
 
   await notifyJobEnded(updated, deps);
   if (updated.childSessionID) {
@@ -4840,6 +5112,9 @@ async function reclaimEndedTasks(deps) {
   if (reclaiming) return;
   reclaiming = true;
   try {
+    // stops an end owes and couldn't do, or whose hour has come
+    const owed = ((await peekJobs(deps)) ?? []).filter((j) => j.stopOwed && isTerminal(j) && j.stopOwed.at <= clockOf(deps));
+    await settlePool(owed, (job) => withSessionResources(job.childSessionID, () => finishOwedStop(job.id, deps)));
     const canRemove = typeof deps.gitRemoveWorktree === "function";
     const due = ((await peekJobs(deps)) ?? []).filter((j) => awaitsCleanup(j) && (canRemove || !j.worktree) && (cleanupRetryAt.get(j.id) ?? 0) <= clockOf(deps));
     const later = (id) => void cleanupRetryAt.set(id, clockOf(deps) + CLEANUP_RETRY_MS);
@@ -4942,8 +5217,12 @@ export async function deliverJobResult(id, deps = {}) {
   if (deliveringIds.has(id)) return { ok: true, skipped: "in-flight" };
   deliveringIds.add(id);
   try {
-    const job = (await load()).find((j) => j.id === id);
+    let job = (await load()).find((j) => j.id === id);
     if (!job || !isTerminal(job) || job.completionDelivery !== "pending") return { ok: true, skipped: "not-pending" };
+    if (job.stopOwed?.at <= clockOf(deps)) {
+      await finishOwedStop(id, deps);
+      job = (await load()).find((j) => j.id === id) ?? job;
+    }
     await retainRequestEvidence(job, deps);
     const markIfPending = (completionDelivery) =>
       patchJob(id, { completionDelivery }, deps, { onlyIf: (j) => j.completionDelivery === "pending" });
@@ -5394,9 +5673,14 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
   if (active.has(job.childSessionID)) {
     lostRuns.delete(job.id);
     await clearResultUnread(job, deps);
+    if (job.commandWait) {
+      deps.liveness?.progressed(job.id); // woken: its 15 minutes without progress start now
+      await noteMovedOn(job, job.commandWait.idleSince, deps);
+    }
     return { settled: false, reason: "active" };
   }
-  if (!outcome || !fresh) return judgeLostRun(job, session, active, deps, { confirmed });
+  // idle again on a turn end another turn already followed: that turn was cut (and resumes as any cut run does)
+  if (!outcome || !fresh || (manta && idleAt != null && job.movedOnFrom === idleAt)) return judgeLostRun(job, session, active, deps, { confirmed });
   lostRuns.delete(job.id);
 
   // (An interrupted run is never going to reply to a descendant's result, so the
@@ -5409,9 +5693,10 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
       console.warn(`[delegate] could not read the descendants of ${job.id}:`, e?.message ?? e);
       return { settled: false, reason: "unknown" };
     }
-    if (!tree.complete) return { settled: false, reason: "descendants" };
-    if (tree.newestSyntheticAt != null && !(idleAt != null && idleAt > tree.newestSyntheticAt)) {
-      return { settled: false, reason: "reply-pending" };
+    const replyPending = tree.newestSyntheticAt != null && !(idleAt != null && idleAt > tree.newestSyntheticAt);
+    if (!tree.complete || replyPending) {
+      await keepWaiting(job, deps);
+      return { settled: false, reason: tree.complete ? "reply-pending" : "descendants" };
     }
   }
   let t = outcomeToTerminal(outcome, { error: hint?.error });
@@ -5451,10 +5736,17 @@ async function settleV2JobInner(job, deps, { hint, settledBy = null, detachTail 
   if (job.launchState !== "running") {
     job = (await patchJob(job.id, { launchState: "running" }, deps, { onlyIf: (j) => !isTerminal(j) })) ?? job;
   }
+  // Its commands: not done while they run, for up to an hour from the end of this turn. (A turn that ended on a question the old way ends now.)
+  let waited = null;
+  if (manta && outcome === "succeeded" && !(await hasDecision(job, deps))) {
+    const held = await holdForCommands(job, idleAt, deps);
+    if (held.hold || (held.atHour && (await busyAtTheHour(job, idleAt, deps)))) return { settled: false, reason: "waiting" };
+    waited = held.owed;
+  }
   // A specialist's round that finished well may hold an answer to its own question (steered in, or waiting for the round to end): the gate runs
   // BEFORE the terminal write so that write can say `deferred` (spec §4.3).
   if (manta && t.status === "done" && !interrupted) await runEndingGate(job, deps);
-  const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt, detachTail });
+  const finished = await finishV2Job(job, t.status, t.error, deps, { interrupted, resultFallback, settledBy, idleAt, detachTail, waited });
   if (finished?.skipped === "result-unread") {
     await noteResultUnread(job, deps);
     return { settled: false, reason: "result-unread" };
@@ -6413,7 +6705,7 @@ async function continueJobRecord(id, input, deps, { stub = null, jobId = null } 
       // the previous record; the project patterns are inherited — the child keeps the permissions OpenCode gave it at creation)
       // (the ending gate's marks, the seat note and the questions the old round ended waiting on belong to that round alone)
       // (`routine`: a routine's own run reports through its card once; a round Manta adds later is an ordinary task's)
-      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w,
+      const { item: _it, itemPending: _ip, itemPendingAt: _ipa, itemSkip: _isk, routine: _rt, topicId: _tp, turnMessageId: _tm, supersededBy: _s, cleanupReason: _c, toldActions: _t, blockedActions: _b, exceededActions: _e, selfReport: _r, decision: _d, ending: _en, continueAfter: _ca, gateFailed: _gf, seatAdded: _sa, seatOwed: _so, waiting: _w, commandWait: _cw, stopOwed: _sow, commandsAtEnd: _cae, movedOnFrom: _mof, heldAtHour: _hah,
         // (the request tracking is the earlier round's: this round gets its own operation and attempt on the same request below, and the checkout it was pinned to is not this round's start)
         requestTracking: _rtk, inputHash: _ih, requestCheckout: _rck, requestReviewCheckout: _rrc,
         // a round someone asked for starts with its own automatic resume and no earlier Stop; only the box's own resume keeps them
@@ -6624,6 +6916,8 @@ export async function deliverToTask(rootJobId, text, { messageID, steerOnly = fa
               await patchJob(live.id, { continueAfter: true }, deps);
               return { out: { delivery: "continue-pending" } };
             }
+            // waiting for its commands, the session is idle: a message starts a turn at once
+            if (live.commandWait) return { out: await steerInto(live) };
             let busy;
             try {
               busy = (await deps.listActiveIds()).includes(live.childSessionID);
@@ -8422,7 +8716,18 @@ async function judgeLiveness(job, deps) {
     }
   };
 
+  // the settle step first, so a task waiting for its commands ends with what it did (not "reached its time limit")
+  const settleFirst = async () => {
+    try {
+      return await settleV2Job(job, deps, { settledBy: "sweep" });
+    } catch (e) {
+      console.warn(`[delegate] settling ${job.id} before judging it failed:`, e?.message ?? e);
+      return null;
+    }
+  };
+
   if (job.startedAt != null && clock() - job.startedAt > ceiling) {
+    if (completionOwnerOf(job) === "manta" && job.launchState === "running" && (await settleFirst())?.settled) return;
     const res = await finishV2Job(job, "failed", `reached its time limit of ${formatDuration(ceiling)}`, deps, {
       endReason: "time-limit",
       onlyIf: (live) => sameRun(live) && withLivenessDefaults(live).ceilingMs === ceiling && clock() - live.startedAt > ceiling,
@@ -8440,13 +8745,10 @@ async function judgeLiveness(job, deps) {
   // decides first. A settle already reading it here is left to finish (the next sweep judges again); otherwise the settle runs now, as it did
   // before the sweep and the settle pass became two pollers, and only a job it did not end goes on to the stall verdict.
   if (settling.has(job.id)) return;
-  let settled = null;
-  try {
-    settled = await settleV2Job(job, deps, { settledBy: "sweep" });
-  } catch (e) {
-    console.warn(`[delegate] settling ${job.id} before judging it stalled failed:`, e?.message ?? e);
-  }
+  const settled = await settleFirst();
   if (settled?.settled || settled?.reason === "result-unread") return; // (an unreadable result is retried, never failed as stalled; the time limit above still ends it)
+  // a task waiting for its commands is not stalled, and an unreadable OpenCode doesn't make it so
+  if (settled?.reason === "waiting" || (job.commandWait && (!settled || settled.reason === "unknown")) || (job.movedOnFrom && settled?.reason === "lost-pending")) return;
   const message = stallMessage(verdict, deps.jobViews?.headlineFor(job) ?? "");
   const res = await finishV2Job(job, "failed", message, deps, {
     endReason: "stalled",
