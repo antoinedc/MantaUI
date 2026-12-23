@@ -254,6 +254,12 @@ export async function createWorkers({ oc, engine, records, git, copiesDir, regis
 
   /** `deps.remote` of the job engine. */
   const remote = {
+    /** → "yes": a machine can take this task now; "no": not this task; "full": no machine for any. */
+    async room(job) {
+      if (!enabled() || !ensure()) return "full";
+      sendSettings();
+      return jobs.room(job);
+    },
     async launch(job, options) {
       let why = enabled() ? null : "workers are off";
       if (!why && !ensure()) why = UNREACHABLE;
