@@ -169,6 +169,14 @@ describe("unread first, and the search", () => {
     expect(rest.map((r) => r.id)).toEqual(all.filter((r) => !["mantadisk", "teamcheck", "rondapuls"].includes(r.id)).map((r) => r.id));
     expect(splitUnread(scheduleRows({ ...schedulesFixture().summary, unreadBy: {} }, NOW)).unread).toEqual([]);
   });
+  it("an unread row knows its newest unread run: the listed one, else the last run when that is the unread one, else none", () => {
+    const f = schedulesFixture().summary;
+    const last = f.lastRuns.mantadisk!;
+    const older = { ...last, id: "olderUnread", routineId: "rondapuls", endedAt: 100 };
+    const all = scheduleRows({ ...f, findings: [older, { ...older, id: "oldest", endedAt: 50 }], unreadBy: { rondapuls: 100, mantadisk: last.endedAt!, teamcheck: 200 } }, NOW);
+    const runOf = (id: string) => all.find((r) => r.id === id)!.unreadRunId;
+    expect([runOf("rondapuls"), runOf("mantadisk"), runOf("teamcheck"), runOf("leasebotq")]).toEqual(["olderUnread", last.id, null, null]);
+  });
   it("filterRows by what was typed: a routine's name or its project, any case, trimmed; with the chips", () => {
     const all = rows();
     expect(filterRows(all, { project: null, last: null, query: " DISK " }).map((r) => r.id)).toEqual(["mantadisk"]);

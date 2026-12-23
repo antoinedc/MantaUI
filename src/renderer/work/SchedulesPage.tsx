@@ -20,7 +20,8 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
   summary: RoutinesSummary | null;
   error: string | null;
   reload: () => Promise<void>;
-  onOpen: (id: string) => void;
+  /** Opens a routine's page, or with `run` that run's report. */
+  onOpen: (id: string, run?: string) => void;
   /** The narrow layout's ≡ (the sidebar is behind it): drawn in the top bar when given. */
   onOpenMenu?: () => void;
   menuOpen?: boolean;
@@ -112,7 +113,7 @@ export function SchedulesPage({ summary, error, reload, onOpen, onOpenMenu, menu
                         <section className="wm-card wm-dayc" aria-label="Unread" data-testid="wm-schedule-unread">
                           <h2 className="wm-dayh">Unread</h2>
                           {unread.map((r) => (
-                            <RoutineRow key={r.id} row={r} onOpen={onOpen} withProject />
+                            <RoutineRow key={r.id} row={r} onOpen={(id) => onOpen(id, r.unreadRunId ?? undefined)} withProject />
                           ))}
                         </section>
                       )}

@@ -160,7 +160,7 @@ describe("the list", () => {
   it("a row opens that schedule", async () => {
     const { onOpen } = await open();
     await press(qa('[data-testid="wm-schedule-row"]').find((r) => r.textContent!.includes("Weekly disk audit"))!);
-    expect(onOpen).toHaveBeenCalledWith("mantadisk");
+    expect(onOpen).toHaveBeenCalledWith("mantadisk", "runmantadisk"); // unread: straight to the report
   });
 
   it("New routine types 'Every Monday at 9, ' into Manta's conversation, nothing sent", async () => {

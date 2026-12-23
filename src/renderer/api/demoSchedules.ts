@@ -53,7 +53,11 @@ function withPulse(f: ReturnType<typeof schedulesFixture>, now: number): ReturnT
   return f;
 }
 
-const allRuns = (): RoutineRun[] => Object.values(fx().details).flatMap((d) => d.runs);
+// a routine with no page of its own has just its last run: the list's Unread card opens that one
+const allRuns = (): RoutineRun[] => {
+  const { summary, details } = fx();
+  return summary.routines.flatMap((r) => details[r.id]?.runs ?? summary.lastRuns[r.id] ?? []);
+};
 const queued: RoutineRun[] = [];
 
 const detailOf = (id: string): RoutineDetail => {

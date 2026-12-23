@@ -58,6 +58,14 @@ describe("SchedulesRoot", () => {
     expect(h!.container.querySelector('[data-screen="wm-schedule"]')).toBeNull();
   });
 
+  it("on the list, a row in the Unread card opens that report; any other row opens the routine's page", async () => {
+    const { setView } = await open({ page: "schedules" });
+    await press(h!.container.querySelector<HTMLElement>('[data-testid="wm-schedule-unread"] [data-id="mantadisk"]')!);
+    expect(setView).toHaveBeenLastCalledWith({ page: "schedule", id: "mantadisk", run: "runmantadisk" });
+    await press(h!.container.querySelector<HTMLElement>('[data-testid="wm-schedule-group"] [data-id="leasebotq"]')!);
+    expect(setView).toHaveBeenLastCalledWith({ page: "schedule", id: "leasebotq" });
+  });
+
   it("a run row on the schedule's page selects that run, and keeps the way back", async () => {
     const { setView } = await open({ page: "schedule", id: "rondapuls", back: BACK });
     await press(h!.container.querySelectorAll<HTMLElement>('[data-testid="wm-schedule-run"]')[2]);
