@@ -285,12 +285,18 @@ Common to all: repo antoinedc/MantaUI, base `origin/main`, one pull request each
 - **Forbidden:** reading or logging credentials, moving refused content by itself to an account with no recorded success, renderer.
 - **Checks:** the 7 real refusals replayed; one organisation only: no account option; other account signed out or full: not offered; manual account mode respected; the chat stays on its account; organisation refused after a success: no longer preferred.
 - **Independent case:** two personal accounts with no organisation.
+- **First commit (owner review of brief 1):** a follow-up round must not inherit the previous round's `failure`: drop it in `continueJobRecord` with the other per-round fields. Test: a refused task whose queued follow-up never starts reads `never-started`, not `refused`. Add the four missing ledger tests: errors from an earlier attempt are ignored; a stopped task settles its row; the adoption marker is held back when a row fails; failures of one restart share a group.
 
 ### Brief 6: recovering, asking and answering (switched off)
 - **Build:** the state machine and executors (§3), grouping, questions and answers (§7), contract (§8), adoption (§9), all behind one code constant that is **off**. When on, it replaces `STANDING_FAILURE` for counts and the "checks failed" notification.
 - **Owned:** `src/server/work/recovery/`, `statusReads.mjs`, `statusRule.mjs`, `feed.mjs`, `needsCounts.mjs`, `pings.mjs`, `pingReads.mjs`, `delegateView.mjs`, the item-wait calls in `agents.mjs`, `src/shared/types.ts`, `workTypes.ts`.
 - **Forbidden:** `src/renderer/` except type fallout, `mobile/`, a new RPC for answering, a user setting for the constant.
 - **Checks:** every row of §3's table; every "across the feature" line of §13 on the server side; off: byte-identical answers to today.
+- **Also required (owner review of brief 1):**
+  - **Switch-on:** the adoption marker is already used up by brief 1. When the constant turns on, rows older than 24 h are settled as history and the rest marked quiet. Test: 0 notifications.
+  - **Plan limit:** the recorded `provider.quota` type also suggests it, even when the error text is generic; a stored reset time must still confirm it. A success on another account of the same provider doesn't hide the limit.
+  - **Parallel runs:** only a run created after the failure ended replaces it. Test: A fails while a younger B on the same item runs and succeeds; A still gets its row.
+  - **Lost runs:** define and test what a `lost` newest run does to an open row; it must not stay `recovering` for ever.
 
 ### Brief 7: the desktop, and switching it on
 - **Build:** the approved mockup: Recovering rows and logo, the grouped card, routines, the confirmation line. Remove the Failed state, filter, red rows, and Resume, Run again and Drop. The last commit turns the constant on.
