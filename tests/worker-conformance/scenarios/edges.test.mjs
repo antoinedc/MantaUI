@@ -175,13 +175,12 @@ scenario('revoke-survives-a-rollback', async s => {
 scenario('newer-worker-unknown-method', async s => {
   const id = await s.submitJob()
   await s.reach(id, 'run', 'running')
-  s.translate(f => f.type === 'tool.call' ? { ...f, body: { ...f.body, method: 'PATCH' } } : f)
+  const run = ofRun(s.sent('offer')[0])
   for (const callId of ['a', 'b', 'c']) {
-    let answer
-    s.toolCall('w1', { callId, convId: id }).then(r => { answer = r })
+    await s.hostile('w1', 'tool.call', { callId, convId: id, afterSeq: 0, method: 'PATCH', path: '/x', run })
     await s.advance(100)
-    assert.equal(answer?.error, 'unsupported')
   }
+  assert.deepEqual(s.sent('tool.call').map(f => f.body.error), ['unsupported', 'unsupported', 'unsupported'])
   assert.equal(s.toolEffects().length, 0)
   await s.settle()
   assert.deepEqual(s.results().map(r => r.outcome), ['done'])
@@ -200,7 +199,7 @@ for (const [name, type, extra] of [['number-beyond-counting', 'future.thing', { 
   const id = await s.submitJob()
   await s.reach(id, 'run', 'running')
   const sessionId = s.sent('offer')[0].body.params.session.id
-  await s.hostile('w1', type, { convId: id, sessionId, messageId: 'm', messageSeq: 0, partId: 'm:0', ordinal: 0, rev: 1, final: true, part: JSON.parse('['.repeat(150) + ']'.repeat(150)) }, extra)
+  await s.hostile('w1', type, { convId: id, sessionId, messageId: 'm', messageSeq: 0, partId: 'm:0', ordinal: 0, rev: 1, final: true, part: type === 'conv.part' ? JSON.parse('['.repeat(150) + ']'.repeat(150)) : 1 }, extra)
   assert.equal(s.storedParts(id).length, 0)
   await s.settle()
   assert.deepEqual(s.results().map(r => r.outcome), ['done'])

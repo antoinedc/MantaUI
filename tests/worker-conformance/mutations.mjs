@@ -81,8 +81,10 @@ export const MUTATIONS = [
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: { seeds: { type: 'string', default: '10' }, only: { type: 'string' } } })
   const run = dir => new Promise(resolve => {
-    execFile(process.execPath, [join(ROOT, 'tests/worker-conformance/run.mjs'), '--seeds', values.seeds, '--bail'], { env: { ...process.env, MANTA_PROTOCOL_DIR: dir }, maxBuffer: 1 << 28, timeout: 600000 }, (error, stdout) =>
-      resolve([...stdout.matchAll(/^(\S+): \d+ passed \/ [1-9]\d* failed$/gm)].map(m => m[1]).concat(error && !stdout.includes('failed') ? ['(crashed)'] : [])))
+    execFile(process.execPath, [join(ROOT, 'tests/worker-conformance/run.mjs'), '--seeds', values.seeds, '--bail'], { env: { ...process.env, MANTA_PROTOCOL_DIR: dir }, maxBuffer: 1 << 28, timeout: 600000 }, (error, stdout) => {
+      const red = [...stdout.matchAll(/^(\S+): \d+ passed \/ [1-9]\d* failed$/gm)].map(m => m[1])
+      resolve(error && !red.length ? ['(crashed)'] : red)
+    })
   })
   let missed = 0
   const todo = MUTATIONS.filter(m => !values.only || m[0] === values.only)
