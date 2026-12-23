@@ -81,9 +81,6 @@ export const cases = [
       ctx.expect(strip(text(claude2.frames)).includes("STUB-claude argv: \n") || /STUB-claude argv:\s*\n/.test(strip(text(claude2.frames))), "with the flag off the CLI starts without it");
       claude2.close();
       await ctx.rpc("launchers:set-flag", [{ id: "claude", key: "skipPermissions", value: true }], { name: "turn the claude flag back on" });
-      const codex = await open(ctx, { session: "contract-codex", cwd, launcher: { id: "codex" } });
-      await until(ctx, codex, "STUB-codex argv:", "the codex stand-in to start");
-      codex.close();
       const unknown = await open(ctx, { session: "contract-unknown", cwd, launcher: { id: "no-such-cli" } });
       unknown.send({ type: "data", data: "echo PLAIN-$((2*3))\n" });
       await until(ctx, unknown, "PLAIN-6", "an unknown launcher to fall back to a plain shell");

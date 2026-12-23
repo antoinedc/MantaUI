@@ -167,6 +167,7 @@ export async function startStack({ log = () => {}, keepRoot = false } = {}) {
       ANTHROPIC_API_KEY: "mock",
       MANTA_SERVER_URL: baseUrl,
       MANTA_BOX_TOKEN: fixture.boxToken,
+      MANTA_CODEMODE_TRIAL: "0", // the trial hides tools from half of the chats, picked by session id: a coin toss per recording
     },
     logPath: join(root, "logs", "opencode.log"),
   });

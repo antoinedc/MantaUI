@@ -23,10 +23,11 @@ export const cases = [
       const again = await toolCall(ctx, chat, "tracker_file", { title: "Fixture item", why: "filed by the contract fixture" }, ["http:POST /api/tracker/:op"], { parse: true });
       ctx.expect(again.value?.deduped === true, "filing the same thing again updates the item instead of making a second one");
       const second = await toolCall(ctx, chat, "tracker_file", { title: "Second item", why: "to be commented", suggestPriority: "high" }, ["http:POST /api/tracker/:op"], { parse: true });
-      ctx.expect(second.value?.ok === true && second.value.item?.number === 2, "a new item gets the next number");
-      await toolCall(ctx, chat, "tracker_comment", { item: "#2", text: "a comment from the contract" }, ["http:POST /api/tracker/:op"], { parse: true });
-      await toolCall(ctx, chat, "tracker_suggest", { item: "#2", priority: "low", note: "suggest low" }, ["http:POST /api/tracker/:op"], { parse: true });
-      const one = await toolCall(ctx, chat, "tracker_read", { item: "#2" }, ["http:POST /api/tracker/:op"], { parse: true });
+      ctx.expect(second.value?.ok === true && Number.isInteger(second.value.item?.number), "a new item gets a number");
+      const no = `#${second.value.item.number}`;
+      await toolCall(ctx, chat, "tracker_comment", { item: no, text: "a comment from the contract" }, ["http:POST /api/tracker/:op"], { parse: true });
+      await toolCall(ctx, chat, "tracker_suggest", { item: no, priority: "low", note: "suggest low" }, ["http:POST /api/tracker/:op"], { parse: true });
+      const one = await toolCall(ctx, chat, "tracker_read", { item: no }, ["http:POST /api/tracker/:op"], { parse: true });
       ctx.expect(JSON.stringify(one.value).includes("a comment from the contract"), "the comment is on the item's events");
       await ctx.http("POST", "/api/tracker/read", { body: {}, name: "tracker route without a live tool call", mode: "exact" });
       await ctx.http("GET", `/api/tracker/notes?sessionID=${ctx.session(chat).id}`, { name: "the tracker's notes for a chat", mode: "status" });

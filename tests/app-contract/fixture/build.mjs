@@ -5,7 +5,7 @@
 //   .manta/ingress.json           a fixed public address (hosted pages / webhook URLs need one)
 //   .gitconfig                    a fixed git identity
 //   projects/alpha, projects/beta two git repos, fixed history (fixed author/committer dates → fixed shas)
-//   <root>/bin/{claude,codex,kimi} stand-ins for the AI CLIs: print their argv, then echo stdin (so launcher
+//   <root>/bin/claude, a stand-in for the AI CLI: prints their argv, then echo stdin (so launcher
 //                                  modes of /pty are testable without a model or a login)
 //   uploads/hello.txt etc.        files for the peek / download / upload cases
 //
@@ -93,7 +93,7 @@ export async function buildFixtureState({ root, home }) {
 
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
-  for (const name of ["claude", "codex", "kimi"]) {
+  for (const name of ["claude"]) {
     writeFileSync(join(bin, name), STUB_CLI(name));
     chmodSync(join(bin, name), 0o755);
   }

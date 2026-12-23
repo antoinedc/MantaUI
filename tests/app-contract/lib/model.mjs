@@ -53,7 +53,8 @@ export function contractDecide(body) {
     if (afterTool) return { kind: "text", text: "question done" };
     const name = toolNames.find((n) => /^question$/i.test(n));
     if (name) {
-      return { kind: "tool", name, input: { questions: [{ question: "Which fruit do you prefer?", header: "Fruit", options: [{ label: "Apple", description: "red" }, { label: "Pear", description: "green" }] }] } };
+      const what = text.match(/ask which (\w+)/)?.[1] ?? "fruit"; // the box takes the same question asked again for one it already has
+      return { kind: "tool", name, input: { questions: [{ question: `Which ${what} do you prefer?`, header: what, options: [{ label: "Apple", description: "red" }, { label: "Pear", description: "green" }] }] } };
     }
   }
   const reply = text.match(/Reply with exactly(?: these words)?:\s*(.+)$/im);

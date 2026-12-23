@@ -95,10 +95,10 @@ export const cases = [
     title: "dismiss a question instead of answering it; the engine-level reply and reject refuse a question that is gone",
     surfaces: ["rpc:agents:question-dismiss", "rpc:opencode:question-reject", "rpc:opencode:question-reply"],
     async run(ctx) {
-      const t = await turn(ctx, "alpha/Chat two", "Use the question tool to ask which fruit", { step: "opencode:prompt (asks a question again)" });
+      const t = await turn(ctx, "alpha/Chat two", "Use the question tool to ask which colour", { step: "opencode:prompt (asks a question again)" });
       const sid = t.session.id;
       t.ev.close();
-      const q = await ctx.until(async () => ((await ctx.client.rpc("agents:questions")).body?.result ?? []).find((x) => x.questions?.[0]?.header === "Fruit") ?? null, { what: "the question" });
+      const q = await ctx.until(async () => ((await ctx.client.rpc("agents:questions")).body?.result ?? []).find((x) => x.questions?.[0]?.header === "colour") ?? null, { what: "the question" });
       const r = await ctx.rpc("agents:question-dismiss", [{ id: q.id }], { name: "dismiss the question", mode: "schema" });
       ctx.expect(r.status === 200, `question-dismiss answered ${r.status} ${JSON.stringify(r.body)}`);
       await ctx.rpc("opencode:question-reject", [{ requestId: "que_no_such", sessionId: sid }], { name: "reject a question that is gone", mode: "status" });

@@ -2,7 +2,7 @@
 // the outbox (send_file), media announcements. Bytes are compared by size and sha256.
 
 import { createHash } from "node:crypto";
-import { fixture, hiddenChat, readMessages, sleep, toolCall, turn } from "./_kit.mjs";
+import { fixture, readMessages, sleep, toolCall, turn } from "./_kit.mjs";
 
 export const cases = [
   {
@@ -82,13 +82,16 @@ export const cases = [
       await ctx.http("GET", "/widgets/not-a-widget-id", { auth: false, name: "fetch an unknown widget", mode: "status" });
       await ctx.http("POST", "/api/widgets", { body: { html: "" }, name: "a widget without html (refused)", mode: "status" });
 
-      // send_file from a project chat that the request tracker has enrolled is refused today: the tool part's input carries an extra `filePath`
-      // next to `path`, which the delivery check does not allow ("Couldn't verify this file/page call"). A chat the box does not track works.
-      // See the report: this looks like a product defect, so it is not recorded as the contract.
-      const hidden = await hiddenChat(ctx, "beta", "outbox sender");
-      const sent = await toolCall(ctx, hidden, "send_file", { path: `${ctx.fixture.uploadsDir}/notes.md`, ttlHours: 24, notify: false }, ["http:POST /api/outbox/push"], { expectStatus: "error", mask: [/\/\S+/g] });
-      ctx.expect(sent.output.includes("Couldn't verify this file/page call"), `send_file is refused by the delivery check today: ${sent.output}`);
-      await ctx.rpc("outbox:list", [hidden.id], { name: "the outbox of the chat (empty: nothing could be sent)", mode: "exact" });
+      // an agent hands the user a file: it is in the chat's outbox, and the apps are told
+      const ev = ctx.client.events({});
+      await ev.opened();
+      const sender = ctx.session("beta/Chat one");
+      await toolCall(ctx, "beta/Chat one", "send_file", { path: `${ctx.fixture.uploadsDir}/notes.md`, ttlHours: 24, notify: true }, ["http:POST /api/outbox/push"], { mask: [/\/\S+/g, /expires \S+/g] });
+      const box = await ctx.rpc("outbox:list", [sender.id], { name: "the outbox of the chat", mode: "schema" });
+      ctx.expect(box.result.length === 1 && JSON.stringify(box.result[0]).includes("notes.md"), `the file is in the outbox: ${JSON.stringify(box.result)?.slice(0, 200)}`);
+      await ev.waitFor((f) => f.kind === "agentFile", { what: "the apps to hear of the file" });
+      ctx.observeEvents("the file's announcement", ["event:agentFile"], ev.frames, { chain: [], only: (k) => k === "agentFile" });
+      ev.close();
       await ctx.http("POST", "/api/outbox/push", { body: { filePath: "/definitely/not/here", sessionID: sid }, name: "send a missing file (refused)", mode: "status" });
 
       // media announcements: save → begin → show

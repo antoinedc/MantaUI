@@ -209,17 +209,3 @@ const pick = (h, keys) => {
   for (const k of keys) if (h[k] !== undefined) out[k] = h[k];
   return out;
 };
-
-/** Schemas per surface from a case's steps (request body / args, response body). */
-export function schemasOfSteps(steps) {
-  const out = {};
-  for (const s of steps) {
-    if (!s.surface || s.mode === "events" || s.mode === "status" || !s.surface.match(/^(rpc|http):/)) continue;
-    out[s.surface] ??= {};
-    const rr = s.requestRaw ?? {};
-    const req = rr.body !== undefined ? rr.body : rr.args !== undefined ? rr.args : undefined;
-    if (req !== undefined) out[s.surface].requestSchema = inferSchema(req);
-    if (s.raw !== undefined && s.raw !== null && typeof s.raw === "object") out[s.surface].responseSchema = s.optional?.length ? stripRequired(inferSchema(s.raw), s.optional) : inferSchema(s.raw);
-  }
-  return out;
-}
