@@ -158,13 +158,15 @@ export type ArtifactRow = {
   ready: boolean;
 };
 
-export type ArtifactsReady = { rows: ArtifactRow[]; counts: { byProject: Record<string, number>; total: number } };
+export type ArtifactsReady = { rows: ArtifactRow[]; counts: { byProject: Record<string, number>; total: number }; projectNames?: Record<string, string> };
 
 export type ArtifactsAllInput = { projects?: string[]; kinds?: ArtifactKind[]; before?: string | null; limit?: number; includeOlder?: boolean };
 export type ArtifactsAll = {
   rows: ArtifactRow[];
   nextCursor: string | null;
   counts: { byProject: Record<string, number>; byKind: Record<string, number> };
+  /** The name of each project in `counts.byProject` and `rows`. Absent on a box that predates it, and when the box couldn't read them. */
+  projectNames?: Record<string, string>;
 };
 
 export type ArtifactAvailability = "available" | "expired" | "missing";

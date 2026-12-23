@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { openFixture, input } from "./artifactFixture.mjs";
 import { buildArtifactHandlers } from "./artifactRpc.mjs";
 import { ArtifactError } from "./artifactBook.mjs";
+import { createProjectNames } from "./statusReads.mjs";
 import { dispatch } from "../rpc.mjs";
 
 test("the channels read and write the book; each answers what the spec names", async () => {
@@ -63,5 +64,31 @@ test("a routine's report row carries its routine's name now; other rows, and a r
     assert.equal(rows.length, 3);
     assert.equal(rows.some((r) => "routineName" in r), false);
     assert.match(warnings.join("\n"), /routines\.json unreadable/);
+  } finally { fx.close(); }
+});
+
+test("rows and the filter carry the projects' names as the sidebar shows them, Manta's own work included; a failed name read keeps the list and is logged", async () => {
+  const fx = openFixture();
+  try {
+    const box = "box-26f8567f25";
+    for (const project of ["envie-e6", box, "gone-1"]) fx.book.record(input({ kind: "report", source: "deliver", forUser: true, project, payload: { bodyFile: `${project}.md` } }));
+    const h = buildArtifactHandlers(fx.book, { projectNames: createProjectNames(async () => [{ slug: "envie-e6", name: "envie" }, { slug: box, name: "Box" }]) });
+    for (const channel of ["artifacts:ready", "artifacts:all"]) {
+      const out = await dispatch(h, channel, [{}]);
+      assert.deepEqual(Object.fromEntries(out.rows.map((r) => [r.project, r.projectName])), { "envie-e6": "envie", [box]: "Manta", "gone-1": "gone-1" }, channel);
+    }
+    // a filter's page has rows of one project; the names cover every project the counts list
+    const one = await dispatch(h, "artifacts:all", [{ projects: ["envie-e6"] }]);
+    assert.deepEqual(one.rows.map((r) => r.project), ["envie-e6"]);
+    assert.deepEqual(one.projectNames, { "envie-e6": "envie", [box]: "Manta" });
+
+    assert.equal((await dispatch(h, "artifacts:get", [{ id: one.rows[0].id }])).row.projectName, "envie");
+
+    const warnings = [];
+    const broken = buildArtifactHandlers(fx.book, { warn: (...a) => warnings.push(a.join(" ")), projectNames: async () => { throw new Error("projects.json unreadable"); } });
+    const out = await dispatch(broken, "artifacts:all", [{}]);
+    assert.equal(out.rows.length, 3);
+    assert.equal("projectNames" in out, false);
+    assert.match(warnings.join("\n"), /projects\.json unreadable/);
   } finally { fx.close(); }
 });
