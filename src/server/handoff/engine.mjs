@@ -736,6 +736,13 @@ export function createHandoffEngine(deps = {}) {
     return Object.values(state.records).some((r) => r.successorId === sessionId && r.state === "starting");
   }
 
+  /** Every session `isSuccessor` answers true for, as one set: for a caller that asks about many sessions at once (a tree pass). */
+  function successorsStarting() {
+    const out = new Set(releasing);
+    for (const r of Object.values(state.records)) if (r.state === "starting" && r.successorId) out.add(r.successorId);
+    return out;
+  }
+
   /** The fact lines, split into the ones the size cap may never drop and the rest. `messages` = the transcript already read. */
   async function gatherFacts(sessionId, messages) {
     try {
@@ -2859,6 +2866,7 @@ export function createHandoffEngine(deps = {}) {
     hasPendingSend,
     withChainExclusive,
     isSuccessor,
+    successorsStarting,
     chainOf,
     successorOf,
     handoffInFlight,

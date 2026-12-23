@@ -54,14 +54,15 @@ const fileKey = (path) => {
 
 /**
  * @param {{ parse?: (text: string) => any, select?: (parsed: any) => any, validate?: (parsed: any) => boolean,
- *           freeze?: (v: any) => any, readText?: (path: string) => string, keyOf?: (path: string) => string }} [opts]
+ *           invalid?: string, freeze?: (v: any) => any, readText?: (path: string) => string, keyOf?: (path: string) => string }} [opts]
  *   `select` shapes what is shared (e.g. the `jobs` list out of the store object); `validate` says whether a parsed file is a
- *   well-formed store (only `getStrict` cares); `readText` / `keyOf` are test seams.
+ *   well-formed store (only `getStrict` cares) and `invalid` what its refusal adds; `readText` / `keyOf` are test seams.
  */
 export function createFileSnapshotCache({
   parse = JSON.parse,
   select = (parsed) => parsed,
   validate = () => true,
+  invalid = null,
   freeze = defaultFreeze,
   readText = (p) => readFileSync(p, "utf-8"),
   keyOf = fileKey,
@@ -71,6 +72,7 @@ export function createFileSnapshotCache({
   // One read path for both flavours: the lenient `get` answers `fallback` for any failure, the strict one throws it (a missing file
   // is the only failure that is "empty"). A file that parses but is not a well-formed store is cached for the lenient reader
   // (whatever `select` makes of it) and a failure for the strict one, from the same parse.
+  const refusal = (path) => new Error(`${path} is not a well-formed store${invalid ? `: ${invalid}` : ""}`);
   const read = (path, fallback, strict) => {
     let key;
     try {
@@ -83,7 +85,7 @@ export function createFileSnapshotCache({
     const hit = cache.get(path);
     if (hit && hit.key === key) {
       stats.hits++;
-      if (strict && !hit.valid) throw new Error(`${path} is not a well-formed store`);
+      if (strict && !hit.valid) throw refusal(path);
       return hit.value;
     }
     stats.reads++;
@@ -102,7 +104,7 @@ export function createFileSnapshotCache({
       return fallback;
     }
     cache.set(path, { key, value, valid });
-    if (strict && !valid) throw new Error(`${path} is not a well-formed store`);
+    if (strict && !valid) throw refusal(path);
     return value;
   };
   return {

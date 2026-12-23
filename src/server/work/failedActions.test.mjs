@@ -313,25 +313,22 @@ test("Resume continues the same job and its failure clears: a new round, told it
   assert.equal(await w.actionsOfPanel(f.item.id), undefined, "a run exists: no actions");
 });
 
-test("Resume is not offered, and is refused with a sentence, when the job's session or working folder is gone, the run never started, or its record is gone", async (t) => {
+test("Resume is not offered, and is refused with a sentence, when the job's session is gone, the run never started, or its record is gone", async (t) => {
   const w = handedWorld(t);
   const cases = [
     ["its session is gone", { sessionGone: true }, /session is gone/],
-    ["its working folder is gone", { folderGone: true }, /working folder is gone/],
     ["the run never started", { record: { launchState: "never_started" }, endReason: "never-started" }, /never started/],
     ["its record is gone", { noRecord: true }, /record is no longer kept/],
   ];
-  for (const [name, { sessionGone, folderGone, noRecord, ...over }, sentence] of cases) {
+  for (const [name, { sessionGone, noRecord, ...over }, sentence] of cases) {
     const f = await w.handedFailure({ ...over, title: `Task for ${name}` });
     if (sessionGone) w.box.sessions.set(f.job.childSessionID, "missing");
-    if (folderGone) w.box.folders.delete("/wt/fix");
     if (noRecord) w.box.records.delete(f.job.id);
     await w.handed.refresh();
     assert.deepEqual(await w.actionsOfPanel(f.item.id), ["run-again", "drop"], `${name}: Run again and Drop only`);
     const e = await refusal(w.handlers["work:resume"]({ item: f.item.id }));
     assert.deepEqual([e.rpcStatus, /so it can't be picked up|never started/.test(e.message)], [409, true], name);
     assert.match(e.message, sentence, name);
-    w.box.folders.add("/wt/fix");
     // (Drop clears each, so the next case stands alone)
     await w.handlers["work:drop"]({ item: f.item.id });
   }

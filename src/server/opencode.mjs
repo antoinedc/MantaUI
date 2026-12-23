@@ -1252,6 +1252,7 @@ export async function listRunningShells({ directory, timeoutMs = 4000 }) {
   const body = await ocCall("listRunningShells", (c, o) => c.shell.list({ location: { directory } }, o), {
     signal: AbortSignal.timeout(timeoutMs),
     onHttpError: (f) => {
+      if (locationNotFoundDirectory(f)) return { data: [] }; // the folder is gone (a removed worktree): nothing runs in it
       throw plainError("listRunningShells", f);
     },
   });
