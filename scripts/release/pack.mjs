@@ -24,8 +24,8 @@
 //                                    nodejs.org — same Node binary + npm the
 //                                    box will use, so node-pty's native ABI
 //                                    matches the runtime that runs it). On Linux
-//                                    it carries its own libatomic in lib/
-//                                    (bundle-libatomic.mjs; needs patchelf here)
+//                                    a Node that needs libatomic carries its own
+//                                    in lib/ (bundle-libatomic.mjs; needs patchelf here)
 //     src/, scripts/,                 the allowlisted box surface
 //     package.json, package-lock.json
 //     node_modules/                  prebuilt production deps (--omit=dev),
@@ -463,8 +463,8 @@ async function main() {
   await ensureNodeRuntime(cacheDir, stageDir, NODE_TARBALL);
   // Linux only (macOS Node doesn't use it). Before the deps step, so node-pty is probed with the binary that ships.
   if (args.arch !== "darwin-arm64") {
-    bundleLibatomic(join(stageDir, "runtime", "node"));
-    ok("libatomic bundled into the vendored Node.");
+    const bundled = bundleLibatomic(join(stageDir, "runtime", "node"));
+    ok(bundled ? "libatomic bundled into the vendored Node." : "vendored Node does not need libatomic; none bundled.");
   }
 
   // 4. Prebuilt production deps via the vendored npm/node. Runs BEFORE
