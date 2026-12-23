@@ -33,6 +33,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { currentRequestLaunch, currentUntrackedLaunch, outsideRequestLaunch, TRACKING_FIELDS } from "./requests/delivery.mjs";
 import { describeBase } from "./jobBase.mjs";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { statePath } from "../shared/paths.mjs";
@@ -103,6 +104,7 @@ import { parseWorktrees, worktreeRootFromEnv } from "./local.mjs";
 import { buildReport, bytesOf, instructionFiles, withPart, OUTSIDE_PROMPT_KINDS } from "./contextReport.mjs";
 import { TERMINAL_RETENTION_MS, MAX_TERMINAL_JOBS, keptRecord } from "./jobRetention.mjs";
 import { END_LINE_PREFIX, BEFORE_RUNNING_AGAIN, commandsLines, endLineOf, cutShellCallsOf, runningCommandsOf } from "../shared/jobEndFacts.mjs";
+import { decideEnd, ownCommands, WAIT_MS } from "../shared/jobEnd.mjs";
 import { waitingWords } from "../shared/jobQueue.mjs";
 import { shellCapMetadataOf, shellCapStampOf } from "./shellCapTrial.mjs";
 import { jobLockReason, jobLockJobId, parseWorktreeLocks, canonicalPath, lockJobWorktree, unlockMantaWorktree, markTaskWorktree } from "./worktreeLock.mjs";
@@ -4206,14 +4208,30 @@ function segmentEvidence(live, next, deps, nowMs, { settledBy = null, idleAt = n
 /**
  * The commands those sessions (default: the job's own) started that OpenCode lists as running. The list is per folder, so it is read for the folder
  * the job ran in (its worktree) and filtered by session. `null`: nothing can be read (no reader, no session, no folder). Throws on a failed read.
+ * `skipGone`: a folder that is verifiably gone is not asked about.
  */
-async function listJobShells(job, deps, sessions = new Set([job.childSessionID])) {
+async function listJobShells(job, deps, sessions = new Set([job.childSessionID]), { skipGone = false } = {}) {
   if (typeof deps.listRunningShells !== "function" || !job.childSessionID) return null;
   const dirs = [...new Set([job.executionDirectory, job.worktree].filter((d) => typeof d === "string" && d !== ""))];
   if (dirs.length === 0 && typeof job.parentDirectory === "string" && job.parentDirectory) dirs.push(job.parentDirectory);
   if (dirs.length === 0) return null;
-  const shells = (await Promise.all(dirs.map((d) => deps.listRunningShells(d)))).flat();
+  const asked = await Promise.all(dirs.map(async (d) => (skipGone && (await folderIsGone(d, deps)) ? [] : deps.listRunningShells(d))));
+  const shells = asked.flat();
   return shells.filter((x) => x?.status === "running" && sessions.has(x.sessionID));
+}
+
+/**
+ * Nothing is at the folder's path, on a disk that is there. Any doubt (the parent missing too, a path that can't be read, a link that points
+ * nowhere) is "no".
+ */
+async function folderIsGone(dir, deps) {
+  if ((await pathExistsVia(deps, dir)) || (await volumeInDoubt(dir, deps))) return false;
+  try {
+    await (deps.lstat ?? lstat)(dir);
+    return false;
+  } catch (e) {
+    return e?.code === "ENOENT";
+  }
 }
 
 /**
@@ -4229,7 +4247,8 @@ async function taskStillWorking(job, deps, { commandsOnly = false } = {}) {
     if (state !== "found" && state !== "missing") throw new Error("the session can't be read");
     const kids = state === "found" && typeof deps.listChildSessions === "function" ? await listDescendants(job.childSessionID, deps) : [];
     const sessions = new Set([job.childSessionID, ...kids.map((k) => k.id)]);
-    if ((await listJobShells(job, deps, sessions))?.length) return COMMANDS_RUNNING;
+    // (nothing can be removed from a folder that is gone, and a failed read about it, a loaded OpenCode's time limit, would keep the record for ever)
+    if ((await listJobShells(job, deps, sessions, { skipGone: true }))?.length) return COMMANDS_RUNNING;
     if (state === "missing" || commandsOnly) return null; // nothing can reply or wait in a session that is not there
     asking = SESSION_BUSY;
     if (typeof deps.listInbox === "function") {
@@ -4279,31 +4298,33 @@ async function readCommandsAtEnd(job, deps) {
 }
 
 // ---- a task waits for its own commands (docs/reviews/2026-12-23-fix-design-task-waits-for-its-commands.md) ----
-// A turn that ended well is not the end while a command of the task or of its subagents runs, a notice is on its way or the list can't be read
-// (`holdForCommands`, asked by the settle step). After an hour of waiting, and on Stop / time limit / stall, what is left is stopped
-// (`finishOwedStop`): the terminal write records that the stop is owed, so a crash in between is finished by the settle pass.
+// When a task is over is decided by `decideEnd` (src/shared/jobEnd.mjs, rules 1-8). Here: the reads it decides from, what the record keeps
+// between two looks (`commandWait`, its `waiting`), the one message of rule 6, and the stop. After the wait, and on Stop / time limit / stall,
+// what is left is stopped (`finishOwedStop`): the terminal write records that the stop is owed, so a crash in between is finished by the settle pass.
 
-export const COMMAND_WAIT_MS = 60 * 60_000;
-// A wait whose commands are gone and whose session never woke is told so, once this long has passed between two looks.
-const NO_WAKE_CONFIRM_MS = 30_000;
 // Removing a command wakes its session: it is interrupted until it was seen idle this many times in a row.
 const STOP_IDLE_LOOKS = 4;
 const STOP_LOOK_MS = 250;
 const STOP_MAX_LOOKS = 40;
 
-/** One command as the record keeps it: id, redacted first line, start. */
-async function namedCommands(shells, deps) {
-  const scanned = await scanCommands(shells, deps);
-  return scanned.flatMap((x) => runningCommandsOf([x], x.sessionID).map((line) => ({ id: x.id, ...line })));
+// (one per task and turn end: a second send is the same message)
+const noWakeId = (job, idleSince) => `msg_${createHash("sha256").update(`${job.id}:${idleSince}`).digest("hex").slice(0, 32)}`;
+
+/**
+ * The running commands of `sessions` among `shells`, as `decideEnd` and the record take them. Each command goes through the secret scanner
+ * first; one already `known` (by id) keeps the line it was given.
+ */
+async function ownedCommands(shells, sessions, deps, { known = [], startedBefore } = {}) {
+  const lines = new Map(known.map((c) => [c.id, c.command]));
+  const fresh = await scanCommands(shells.filter((x) => !lines.has(x.id)), deps);
+  for (const x of fresh) lines.set(x.id, x.command);
+  return ownCommands(shells.map((x) => ({ ...x, command: lines.get(x.id) })), sessions, { startedBefore });
 }
 
 const mergeById = (a, b) => [...new Map([...a, ...b].map((c) => [c.id, c])).values()];
 
-// (one per task and turn end: a second send is the same message)
-const noWakeId = (job, idleAt) => `msg_${createHash("sha256").update(`${job.id}:${idleAt}`).digest("hex").slice(0, 32)}`;
-
-/** `taskStillWorking`, with the running commands of the task and its subagents it saw on the way (null: they could not be read). */
-async function lookForCommands(job, idleAt, deps) {
+/** `taskStillWorking`, with the running commands and sessions of the task and its subagents it saw on the way (`shells` null: not read). */
+async function lookForCommands(job, idleSince, deps) {
   const limited = limitReads(deps);
   const sessions = new Set([job.childSessionID]);
   const shells = [];
@@ -4313,7 +4334,7 @@ async function lookForCommands(job, idleAt, deps) {
   // a notice is what OpenCode puts in an inbox. A person's (or an answer's) message left unread is the ending gate's to handle; only the box's own
   // "your commands are gone" message is waited for.
   if (typeof limited.listInbox === "function") {
-    seeing.listInbox = async (sid, opts) => ((await limited.listInbox(sid, opts)) ?? []).filter((i) => i?.type !== "user" || i.id === noWakeId(job, idleAt));
+    seeing.listInbox = async (sid, opts) => ((await limited.listInbox(sid, opts)) ?? []).filter((i) => i?.type !== "user" || i.id === noWakeId(job, idleSince));
   }
   if (typeof limited.listChildSessions === "function") {
     seeing.listChildSessions = async (sid, opts) => {
@@ -4336,8 +4357,8 @@ async function lookForCommands(job, idleAt, deps) {
     };
   }
   const still = await taskStillWorking(job, seeing);
-  const mine = shells.filter((x) => x?.status === "running" && sessions.has(x.sessionID));
-  return { still, shells: read && !failed ? [...new Map(mine.map((x) => [x.id, x])).values()] : null };
+  const unique = [...new Map(shells.map((x) => [x.id, x])).values()];
+  return { still, sessions, shells: read && !failed ? unique : null };
 }
 
 /** Keep what the wait knows on the record (`null`: not waiting), written only when it changes. */
@@ -4347,10 +4368,9 @@ async function noteCommandWait(job, wait, deps) {
   deps.jobViews?.notify(job.id);
 }
 
-/** The message for a wait nothing will wake: sent under one id per (job, turn end), so a second send is the same message. */
+/** Rule 6's message. `wait` (with `nudged`) is recorded once it is sent; until then the next pass sends it again, under the same id. */
 async function sendNoWake(job, wait, deps) {
   if (typeof deps.sendChildPrompt !== "function") return;
-  const messageID = noWakeId(job, wait.idleAt);
   const text =
     "Commands you started in the background are no longer running, and you were never told how they ended (OpenCode may have restarted).\n\n" +
     `${wait.commands.map((c) => `- ${c.command}`).join("\n")}\n\n${BEFORE_RUNNING_AGAIN}`;
@@ -4358,7 +4378,7 @@ async function sendNoWake(job, wait, deps) {
     const live = ((await peekJobs(deps)) ?? []).find((j) => j.id === job.id);
     if (live?.status !== "running") return;
     try {
-      await deps.sendChildPrompt({ sessionId: job.childSessionID, text, messageID, delivery: "steer" });
+      await deps.sendChildPrompt({ sessionId: job.childSessionID, text, messageID: noWakeId(job, wait.idleSince), delivery: "steer" });
     } catch (e) {
       // (409: opencode already holds a message under this id)
       if (e?.status !== 409) {
@@ -4366,45 +4386,34 @@ async function sendNoWake(job, wait, deps) {
         return;
       }
     }
-    await noteCommandWait(live, { ...wait, sentAt: clockOf(deps) }, deps);
+    await noteCommandWait(live, wait, deps);
   });
 }
 
 /**
- * A turn of a Manta task ended well. `{ hold: true }`: the task is not done (the settle step leaves it running). Otherwise `owed` is the stop its
- * end owes (null: nothing is left to stop). The hour runs from that turn's end (`idleAt`, opencode's own clock).
+ * A turn of a Manta task ended well, and nothing is running a turn. `{ hold: true }`: the task is not done (the settle step leaves it running).
+ * Otherwise `owed` is the stop its end owes (null: nothing is left to stop). `idleSince`: when that turn ended (opencode's own clock).
  */
-async function holdForCommands(job, idleAt, deps) {
-  if (idleAt == null) return { hold: false, owed: null };
-  const now = clockOf(deps);
-  const prev = job.commandWait?.idleAt === idleAt ? job.commandWait : null;
-  const unsent = prev?.sentAt ? [] : (prev?.commands ?? []);
-  const { still, shells } = await lookForCommands(job, idleAt, deps);
-  const overCeiling = job.startedAt != null && now - job.startedAt > withLivenessDefaults(job).ceilingMs;
-  if (now - idleAt >= COMMAND_WAIT_MS || overCeiling) {
-    const seen = shells ? await namedCommands(shells, deps) : [];
-    const commands = mergeById(unsent, seen);
-    return { hold: false, owed: shells === null || commands.length > 0 ? { why: "wait", commands } : null };
-  }
-  if (still) {
-    // (an unreadable list, or a notice on its way, keeps the names already known)
-    let commands = prev?.commands ?? (shells ? [] : null);
-    if (shells?.length) {
-      const known = new Map((prev?.commands ?? []).map((c) => [c.id, c]));
-      const fresh = await namedCommands(shells.filter((x) => !known.has(x.id)), deps);
-      commands = mergeById(shells.flatMap((x) => known.get(x.id) ?? []), fresh);
-    }
-    await noteCommandWait(job, { idleAt, commands, ...(prev?.sentAt ? { sentAt: prev.sentAt } : {}) }, deps);
-    return { hold: true };
-  }
-  // Nothing runs, nothing is on its way. Commands that were running and never woke the session: after a second look, it is told.
-  if (unsent.length > 0) {
-    if (prev.goneAt == null) await noteCommandWait(job, { ...prev, goneAt: now }, deps);
-    else if (now - prev.goneAt >= NO_WAKE_CONFIRM_MS) await sendNoWake(job, prev, deps);
-    return { hold: true };
-  }
-  // (a message just sent gets the same time to start its turn)
-  return prev?.sentAt && now - prev.sentAt < NO_WAKE_CONFIRM_MS ? { hold: true } : { hold: false, owed: null };
+async function holdForCommands(job, idleSince, deps) {
+  if (idleSince == null) return { hold: false, owed: null };
+  const waiting = job.commandWait ?? null;
+  const { still, shells, sessions } = await lookForCommands(job, idleSince, deps);
+  const end = decideEnd({
+    turnEnd: "succeeded",
+    active: false,
+    commands: await ownedCommands(shells ?? [], sessions, deps, { known: waiting?.commands ?? [] }),
+    inbox: still === SESSION_BUSY ? 1 : 0, // (a notice on its way, or a turn that has just started)
+    idleSince,
+    now: clockOf(deps),
+    ceilingAt: job.startedAt != null ? job.startedAt + withLivenessDefaults(job).ceilingMs : Infinity,
+    readable: shells !== null || still !== COMMANDS_RUNNING,
+    waiting,
+  });
+  if (end.action === "settle") return { hold: false, owed: null };
+  if (end.action === "stop") return { hold: false, owed: !end.checked || end.commands.length > 0 ? { why: "wait", commands: end.commands } : null };
+  await noteCommandWait(job, end.action === "nudge" ? { ...end.waiting, nudged: false } : end.waiting, deps);
+  if (end.action === "nudge") await sendNoWake(job, end.waiting, deps);
+  return { hold: true };
 }
 
 /** The stop a job's terminal write owes: `at` is when it is due. */
@@ -4414,7 +4423,7 @@ function stopOwedAtEnd(job, outcome, { endReason, blocked, waited, endedAt }) {
   if (waited) return { ...waited, at: endedAt };
   if (outcome.status === "stopped" || endReason === "stalled" || endReason === "time-limit") return { why: "with", at: endedAt };
   // failed by itself, cut off, or ended on a question: its commands may finish, for no longer than an hour
-  if (outcome.status === "failed" || blocked) return { why: "wait", at: endedAt + COMMAND_WAIT_MS };
+  if (outcome.status === "failed" || blocked) return { why: "wait", at: endedAt + WAIT_MS };
   return undefined;
 }
 
@@ -4447,8 +4456,10 @@ async function stopTaskCommands(job, deps) {
   const sessions = new Set([job.childSessionID, ...kids.map((k) => k.id)]);
   const inFolder = async (dir) => (await deps.listRunningShells(dir)).map((x) => ({ ...x, directory: dir }));
   const listed = (await listJobShells(job, { ...deps, listRunningShells: inFolder }, sessions)) ?? [];
-  const own = [...new Map(listed.filter((x) => x.id && !(x.startedAt > job.finishedAt)).map((x) => [x.id, x])).values()];
-  const commands = mergeById(job.stopOwed.commands ?? [], await namedCommands(own, deps));
+  const named = await ownedCommands(listed.filter((x) => x.id), sessions, deps, { startedBefore: job.finishedAt });
+  const ids = new Set(named.map((c) => c.id));
+  const own = [...new Map(listed.filter((x) => ids.has(x.id)).map((x) => [x.id, x])).values()];
+  const commands = mergeById(job.stopOwed.commands ?? [], named);
   for (const x of own) await deps.removeShell({ id: x.id, directory: x.directory });
   const interrupt = [...new Set([...(job.stopOwed.sessions ?? []), ...own.map((x) => x.sessionID), ...(own.length ? [job.childSessionID] : [])])];
   const commandsAtEnd = commands.length

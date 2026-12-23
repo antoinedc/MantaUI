@@ -9,6 +9,7 @@
 import { Plugin } from "@opencode/plugin";
 import { installBriefing } from "./lib/briefing.ts";
 import { recordPluginLoad } from "./lib/loadProbe.ts";
+import { createDefaultFileGuard, FILE_TOOLS, refuseFileTool } from "./lib/fileGuard.ts";
 import { createDefaultLead } from "./lib/lead.ts";
 import { createDefaultMergeGuard } from "./lib/mergeGuard.ts";
 import { createDefaultRetiredGuard } from "./lib/retiredGuard.ts";
@@ -53,6 +54,19 @@ export default Plugin.define({
       webGuardRegistered = false;
     }
 
+    // The file tools don't write in another project's folder or Manta's own (lib/fileGuard.ts), and write nothing when the box can't say.
+    // Fail closed like the web guard: with no hook, `edit` / `write` / `patch` are replaced by refusals in the transform below.
+    let fileGuardRegistered = false;
+    const fileGuard = createDefaultFileGuard(); // the event stream below tells it when a waiting call was interrupted
+    try {
+      if (typeof ctx?.tool?.hook === "function") {
+        await ctx.tool.hook("execute.before", (event: any) => fileGuard.beforeExecute(event));
+        fileGuardRegistered = true;
+      }
+    } catch (e) {
+      console.log(`[manta] file_guard_error ${String((e as any)?.message ?? e)}: the file tools refuse every write`);
+    }
+
     // The Code Mode trial (lib/codemode.ts): decided once, here, so the registration below and the hook agree for the life of this process.
     const codeModeTrial = trialEnabled();
 
@@ -60,6 +74,7 @@ export default Plugin.define({
     // synchronous registration over data captured here.
     await ctx.tool.transform((editor: any) => {
       if (!webGuardRegistered) for (const name of WEB_TOOLS) editor.update(name, refuseWebTool);
+      if (!fileGuardRegistered) for (const name of FILE_TOOLS) editor.update(name, refuseFileTool);
       for (const def of allTools) {
         // The rare tools (tools/codemode.ts) get a SECOND registration, reachable only through `execute` as `tools.manta.<name>`. Which copy
         // a session sees is lib/codemode.ts's call, per request; with the trial off there is no second copy and nothing changes.
@@ -136,6 +151,7 @@ export default Plugin.define({
           onEvent: (ev: any) => {
             lead.onEvent(ev);
             toolScope.onEvent(ev);
+            fileGuard.onEvent(ev);
           },
           onSessionCreated: (data: any) => lead.onSessionCreated(data),
         });

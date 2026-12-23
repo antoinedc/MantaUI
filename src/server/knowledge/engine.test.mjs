@@ -437,3 +437,26 @@ test("where a chat started is recorded and carried to its successor even with sh
   assert.deepEqual(await engine.chatOrigin("ses_b", "/somewhere/else"), origin);
   await engine.stop();
 });
+
+test("after a restart a chat's project is answered once the registry is open: it doesn't wait for the notes refresh", async () => {
+  let hold = null; // while set, the notes refresh (the briefings of the known projects) waits for it
+  const { engine, repo } = await rig({ over: { projectRules: async () => (await hold?.promise, []) } });
+  await engine.start();
+  await engine.observeRaw(started("ses_first")); // the box now lists the repository as a project
+  await engine.stop();
+  hold = Promise.withResolvers();
+  const restarted = engine.start();
+  try {
+    const answered = await Promise.race([
+      Promise.all([engine.chatOrigin("ses_next", repo), engine.inheritChatOrigin("ses_first", "ses_fork", repo)]).then(() => "answered"),
+      restarted.then(() => "the notes refresh finished first"),
+      new Promise((r) => setTimeout(() => r("waited"), 1000)),
+    ]);
+    assert.equal(answered, "answered", "what a chat's tools may change waited for the notes refresh");
+    assert.equal((await engine.chatOrigin("ses_fork", repo)).directory, repo);
+  } finally {
+    hold.resolve();
+    await restarted;
+    await engine.stop();
+  }
+});

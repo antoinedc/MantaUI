@@ -401,6 +401,16 @@ test("opencode:fork-session creates the new tmux window in the resolved defaultC
   assert.equal(call.chatMode, undefined, "3-arg call → chatMode undefined → defaults to false in tmux.mjs");
 });
 
+test("opencode:fork-session: the fork inherits the project of the chat it was forked from, before its window names it", async () => {
+  const { deps } = makeDeps([{ tmuxSession: "better-ui", defaultCwd: "/home/dev/projects/better-ui" }]);
+  const order = [];
+  deps.knowledge = { inheritChatOrigin: async (...a) => void order.push(["inherit", ...a]) };
+  deps.tmux.restampSessionId = async (...a) => void order.push(["restamp", ...a]);
+  const handlers = buildHandlers(deps);
+  await handlers["opencode:fork-session"]({ sessionId: "ses_old", sessionName: "better-ui", windowName: "fork-1", cwd: "" });
+  assert.deepEqual(order, [["inherit", "ses_old", "ses_forked"], ["restamp", "better-ui", 1, "ses_forked"]]);
+});
+
 // ---- BET-113: chatMode must reach the tmux layer with the oc client -------
 // The regression was the tmux:new-window / tmux:new-session handlers dropping
 // chatMode and never giving the tmux layer an opencode client to create a
