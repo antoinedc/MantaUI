@@ -15,7 +15,7 @@ const F = {
   accept: (jobId = "job-1") => mk("accept", { ...ids, jobId }),
   state: (state = "running") => mk("job.state", { ...ids, state, at: 1 }),
   progress: (at, jobId = "job-1", pad = "") => mk("job.progress", { ...ids, jobId, at, lastActivityAt: at, label: pad }),
-  usage: (n) => mk("job.usage", { ...ids, usageSeq: n, model: "m", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }),
+  usage: (n) => mk("job.usage", { ...ids, usageSeq: n, model: "m", tokens: { input: 1, output: 1, reasoning: 5, cacheRead: 0, cacheWrite: 0 } }),
   result: () => mk("job.result", { ...ids, outcome: "done", endCode: "completed", resultText: "ok", git: GIT, at: 2 }),
   part: (partId, rev, final, text = "t") => mk("conv.part", { convId: "c", sessionId: "s", messageId: "m", messageSeq: 1, ordinal: 1, partId, rev, final, part: { text } }),
   ask: (askId) => mk("conv.ask", { convId: "c", askId, kind: "question", body: {} }),
@@ -284,7 +284,7 @@ test("compaction drops superseded job.progress and non-final conv.part revisions
 
 test("chunked parts are superseded per chunk", async () => {
   const j = await open(memFs());
-  const chunk = (n, rev) => mk("conv.part", { convId: "c", sessionId: "s", messageId: "m", messageSeq: 1, ordinal: 1, partId: "p", rev, final: false, part: {}, chunk: n, of: 2 });
+  const chunk = (n, rev) => mk("conv.part", { convId: "c", sessionId: "s", messageId: "m", messageSeq: 1, ordinal: 1, partId: "p", rev, final: false, part: "{}", chunk: n, of: 2 });
   await j.append(chunk(0, 1));
   await j.append(chunk(1, 1));
   await j.append(chunk(0, 2));

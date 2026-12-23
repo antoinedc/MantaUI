@@ -274,6 +274,12 @@ function onCmd(s, fx, ev) {
   }
 }
 
+/**
+ * Is there work on the machine that exists nowhere else? Commits the coordinator doesn't have, files nobody committed, or nobody could
+ * look. Such a machine is kept, never deleted with the others, and nothing is ever committed for the agent (D16).
+ */
+export const workLeftOn = (git) => !git || (git.commits > 0 && !git.delivered) || git.uncommitted?.count !== 0;
+
 function onTimer(s, fx, ev) {
   if (!s.timers.includes(ev.name)) return; // stale timer, already cleared
   s.timers = s.timers.filter((t) => t !== ev.name);

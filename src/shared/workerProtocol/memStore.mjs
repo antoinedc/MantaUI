@@ -2,11 +2,14 @@
 // methods and must pass the same checks (storeContract.mjs). All methods are synchronous; writes happen inside `tx`.
 //
 //   tx(fn)                                    all of fn's writes land, or none (fn threw)
-//   workers() getWorker(id) putWorker(row)    { id, link, applied, records, build }      `link` = reduceWorker state
+//   workers() getWorker(id) putWorker(row)    { id, jobId, link, applied, records, build }      `link` = reduceWorker state
 //   getRun(key) putRun(row) liveRuns() runsOf(workerId)   { key, run, params, convId, workerId, startedAt }   `run` = reduceRun state
-//   getConv(id) putConv(row) convsOf(workerId)            { id, conv, runKey }           `conv` = reduceConv state
-//   putPart(body, { workerId, seq, records })  newest revision wins; a chunked part appears when all its chunks are there. → visible change?
-//   parts(convId)                             the visible parts, by (messageSeq, ordinal)
+//   getConv(id) putConv(row) convsOf(workerId)            { id, conv, runKey, parent?, title? }  `conv` = reduceConv state
+//   putPart(body, { workerId, seq, records, era })  → visible change? A chunked part appears when all its chunks are there (chunks of two
+//                                             workers never mix); chunks that aren't JSON throw BadPart. A part keeps the era it was first stored
+//                                             in while the same worker sends it, and its newest revision wins; between workers the later era wins
+//                                             (revisions of two machines can't be compared).
+//   parts(convId)                             the visible parts, by (writer.era, messageSeq, ordinal)
 //   putUsage(row) · putLate(row)
 //   putResult(key, row) · undelivered() · markDelivered(key)        the outbox: a result is delivered until the parent took it
 //   getCall(id) putCall(row) dropCalls(before)
@@ -54,20 +57,22 @@ export function memStore() {
       must();
       const id = `${body.convId}|${body.partId}`;
       const cur = d.parts[id];
-      if (cur && cur.rev > body.rev) return false;
+      const same = cur?.writer.workerId === writer.workerId;
+      if (cur && (same ? cur.rev > body.rev : cur.writer.era > writer.era)) return false;
       let part = body.part;
       if (body.of > 1) {
-        const c = d.chunks[id]?.rev === body.rev ? d.chunks[id] : (d.chunks[id] = { rev: body.rev, pieces: {} });
+        const known = d.chunks[id];
+        const c = known?.rev === body.rev && known.workerId === writer.workerId ? known : (d.chunks[id] = { rev: body.rev, workerId: writer.workerId, pieces: {} });
         c.pieces[body.chunk] = body.part;
         if (Object.keys(c.pieces).length < body.of) return false;
         part = joinChunks(Array.from({ length: body.of }, (_, i) => c.pieces[i]));
       }
       delete d.chunks[id];
       const { chunk: _c, of: _o, ...rest } = body;
-      d.parts[id] = clone({ ...rest, part, writer });
+      d.parts[id] = clone({ ...rest, part, writer: { ...writer, era: same ? cur.writer.era : (writer.era ?? 0) } });
       return true;
     },
-    parts: (convId) => clone(Object.values(d.parts).filter((p) => p.convId === convId).sort((a, b) => a.messageSeq - b.messageSeq || a.ordinal - b.ordinal)),
+    parts: (convId) => clone(Object.values(d.parts).filter((p) => p.convId === convId).sort((a, b) => a.writer.era - b.writer.era || a.messageSeq - b.messageSeq || a.ordinal - b.ordinal)),
     putUsage(row) {
       must();
       d.usage.push(clone(row));

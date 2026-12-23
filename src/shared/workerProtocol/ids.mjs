@@ -58,6 +58,12 @@ export function createUlid(opts = {}) {
   };
 }
 
+/**
+ * The conversation id of a subagent's session. Derived, so a worker can't choose one: it only ever names something under a conversation it
+ * holds. Every subagent hangs under the root conversation, however deep it was started; ids the coordinator makes have no "/".
+ */
+export const childConvId = (parentConvId, sessionId) => `${parentConvId.split("/")[0]}/${sessionId}`;
+
 const shared = createUlid();
 
 /**

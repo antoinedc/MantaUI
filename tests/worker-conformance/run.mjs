@@ -5,6 +5,7 @@ import './scenarios/jobs.test.mjs'
 import './scenarios/journal.test.mjs'
 import './scenarios/recovery.test.mjs'
 import './scenarios/services.test.mjs'
+import './scenarios/edges.test.mjs'
 
 const { values } = parseArgs({ options: {
   adapter: { type: 'string', default: 'reducers' }, seeds: { type: 'string', default: '50' },

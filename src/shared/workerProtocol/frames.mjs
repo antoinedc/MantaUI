@@ -1,12 +1,21 @@
 // Frame table, encode/decode/validate (Appendix A). Pure; no I/O.
-import { CLOSE, END_CODES, MAX_FRAME_BYTES, PROTOCOL, RPC_ERRORS } from "./constants.mjs";
-import { isUlid } from "./ids.mjs";
+import { CLOSE, END_CODES, MAX_CHUNKS, MAX_DRAFT_BYTES, MAX_FRAME_BYTES, PROTOCOL, RPC_ERRORS } from "./constants.mjs";
+import { childConvId, isUlid } from "./ids.mjs";
 
 export class FrameTooLarge extends Error {
   constructor(bytes) {
     super(`frame is ${bytes} bytes; the limit is ${MAX_FRAME_BYTES}`);
     this.name = "FrameTooLarge";
     this.bytes = bytes;
+  }
+}
+
+/** What a caller asked for can't travel (`code`: too_large | invalid). Thrown before anything is stored. */
+export class BadInput extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "BadInput";
+    this.code = code;
   }
 }
 
@@ -54,11 +63,17 @@ const shape = (req, opt = {}) => (v) => {
 const KINDS = ["freestyle-home", "freestyle-task", "byo", "local"];
 const CRED_MODES = ["edge", "local"];
 const JOB_STATES = ["preparing", "launching", "running", "pausing", "stopping", "finishing"];
+const CONV_STATES = ["idle", "busy", "retry", "error"];
+const TURN_ENDS = ["succeeded", "failed", "interrupted"];
+const ASK_KINDS = ["question", "permission"];
 const OUTCOMES = ["done", "failed", "stopped", "timed_out", "paused", "blocked"];
 const ids = { jobId: str, attempt: pint, epoch: pint };
 // `delivered`: the coordinator holds every commit up to headSha (the worker's upload was answered). Never "pushed to a forge":
 // a worker has no forge login; publishing stays the coordinator's (R1 D8).
-const gitShape = shape({ branch: nstr, baseSha: nstr, headSha: nstr, delivered: bool, commits: int });
+// `uncommitted`: files changed or new (not ignored) and not in a commit; `paths` names the first ones. Left out = nobody could look.
+const gitShape = shape({ branch: nstr, baseSha: nstr, headSha: nstr, delivered: bool, commits: int }, { uncommitted: shape({ count: int, paths: arrOf(str) }) });
+// Bytes that belong to a message but don't fit a frame, by hash; fetched from HTTP.attachment. A part names one as url `manta-attachment:<sha256>`.
+const attachments = arrOf(shape({ sha256: str, bytes: int }, { mime: str, name: str }));
 const commands = arrOf(shape({ id: str, command: str, startedAt: num }));
 const limitsShape = { ceilingMs: int, stallMs: int, waitMs: int, maxTokens: int, maxUsd: num };
 // Where the code comes from: "local" = a folder already on this machine (never cleaned up by the daemon unless it made it);
@@ -74,7 +89,7 @@ const offerParams = shape(
     projectId: str,
     workdir,
     // `id` is chosen by the coordinator: launching twice makes one session, and no two machines can pick the same one
-    session: shape({ id: str, agent: str, model: any, ruleset: any, prompt: shape({ messageId: str, text: str }) }, { title: str, parentId: str }),
+    session: shape({ id: str, agent: str, model: any, ruleset: any, prompt: shape({ messageId: str, text: str }, { attachments }) }, { title: str, parentId: str }),
     limits: shape({ ceilingMs: int, stallMs: int }, limitsShape),
     credMode: oneOf(...CRED_MODES),
   },
@@ -138,10 +153,11 @@ const DEFS = {
   withdraw: def("C2W", "", ids),
   "job.state": def("W2C", "d", { ...ids, state: oneOf(...JOB_STATES), at: num }),
   "job.progress": def("W2C", "d", { ...ids, at: num, lastActivityAt: num }, { label: str, todos: arr, milestones: arr, waiting: commands }),
+  // the five token counts don't overlap: `output` is without `reasoning`, `input` without what came from the cache
   "job.usage": def(
     "W2C",
     "d",
-    { ...ids, usageSeq: pint, model: str, tokens: shape({ input: int, output: int, cacheRead: int, cacheWrite: int }) },
+    { ...ids, usageSeq: pint, model: str, tokens: shape({ input: int, output: int, reasoning: int, cacheRead: int, cacheWrite: int }) },
     { usd: num },
   ),
   "job.result": def(
@@ -159,7 +175,7 @@ const DEFS = {
     { convId: str, sessionId: str, projectId: str, workdir, agent: str, model: any, ruleset: any },
     { env: obj },
   ),
-  "conv.prompt": def("C2W", "", { convId: str, messageId: str, parts: arr }),
+  "conv.prompt": def("C2W", "", { convId: str, messageId: str, parts: arr }, { attachments }),
   "conv.abort": def("C2W", "", { convId: str }),
   "conv.answer": def("C2W", "", { convId: str, askId: str, answer: any }),
   // send every finished part again (same ids and revisions, so storing them twice changes nothing): after the coordinator lost data
@@ -167,8 +183,8 @@ const DEFS = {
   "conv.status": def(
     "W2C",
     "d",
-    { convId: str, state: oneOf("idle", "busy", "retry", "error"), at: num },
-    { outcome: oneOf("succeeded", "failed", "interrupted"), running: commands, detail: any },
+    { convId: str, state: oneOf(...CONV_STATES), at: num },
+    { outcome: oneOf(...TURN_ENDS), running: commands, detail: any },
   ),
   "conv.part": def(
     "W2C",
@@ -176,19 +192,23 @@ const DEFS = {
     { convId: str, sessionId: str, messageId: str, messageSeq: int, partId: str, ordinal: int, rev: int, final: bool, part: any },
     { chunk: int, of: pint },
   ),
-  "conv.ask": def("W2C", "d", { convId: str, askId: str, kind: oneOf("question", "permission"), body: any }),
+  // a subagent's session, before its first frame. It is a conversation of its own: own positions, own read mark, own questions (D17)
+  "conv.child": def("W2C", "d", { convId: str, parentConvId: str, sessionId: str }, { title: str, agent: str }),
+  "conv.ask": def("W2C", "d", { convId: str, askId: str, kind: oneOf(...ASK_KINDS), body: any }),
   watch: def("C2W", "", { convIds: arrOf(str) }),
   unwatch: def("C2W", "", { convIds: arrOf(str) }),
   // one event of the engine, as it came, while the conversation is watched; a lost one is healed by the next conv.part / conv.status
   "conv.event": def("W2C", "e", { convId: str, event: obj }),
   // an agent's Manta tool: run by the coordinator, for this conversation only, from its allowlist. Not answered before every D-frame up
-  // to `afterSeq` is applied (the coordinator checks the call against the stored conversation). Idempotent by callId.
+  // to `afterSeq` is applied (the coordinator checks the call against the stored conversation). Idempotent by
+  // callId, which names ONE request: a new one for every request, also when one tool of the agent makes several. `run`: the attempt the
+  // agent works for (the worker core adds it), so a call left over from an earlier attempt is refused.
   "tool.call": def(
     "W2C",
     "r",
     { callId: str, convId: str, afterSeq: int, method: oneOf("GET", "POST", "DELETE"), path: str },
-    { payload: any },
-    rpcResp({ status: int, body: any }),
+    { payload: any, run: shape(ids) },
+    rpcResp({ status: int, body: nullable(any) }),
   ),
   exec: def(
     "C2W",
@@ -250,14 +270,14 @@ function checkBody(body, req, opt) {
  * @param {{ draft?: boolean, requireAck?: boolean }} [opts]
  *   draft: skip the sender-stamped envelope fields (id, seq, ack) — what reducers emit.
  *   requireAck: a coordinator→worker frame must carry `ack` (the receiving worker passes this).
- * @returns {{ok:true, frame:any} | {ok:true, unknown:true, type:string} | {ok:false, close:4400, error:string}}
+ * @returns {{ok:true, frame:any} | {ok:true, unknown:true, type:string, frame:any} | {ok:false, close:4400, error:string}}
  */
 export function validate(frame, opts = {}) {
   if (!isObj(frame)) return bad("frame must be a JSON object");
   if (frame.v !== PROTOCOL) return bad(`envelope v must be ${PROTOCOL}`);
   if (typeof frame.type !== "string" || frame.type === "") return bad("type is required");
   const d = DEFS[frame.type];
-  if (!d) return { ok: true, unknown: true, type: frame.type };
+  if (!d) return { ok: true, unknown: true, type: frame.type, frame };
   const t = frame.type;
   if (!opts.draft) {
     if (!isUlid(frame.id)) return bad(`${t}: id must be a ULID`);
@@ -278,13 +298,56 @@ export function validate(frame, opts = {}) {
     const e = checkBody(frame.body, d.response.req, d.response.opt);
     return e ? bad(`${t} response: ${e}`) : { ok: true, frame };
   }
-  const e = checkBody(frame.body, d.req, d.opt);
+  const e = checkBody(frame.body, d.req, d.opt) ?? RULES[t]?.(frame.body);
   return e ? bad(`${t}: ${e}`) : { ok: true, frame };
 }
 
+/** What a table of fields can't say. */
+const RULES = {
+  "conv.part": ({ chunk, of, part }) => {
+    if (chunk === undefined && of === undefined) return null;
+    if (!(of <= MAX_CHUNKS && chunk < of)) return `chunk ${chunk} of ${of} is not possible`;
+    return of > 1 && typeof part !== "string" ? "a chunk must be text" : null;
+  },
+  "conv.child": (b) => (b.sessionId.includes("/") || b.convId !== childConvId(b.parentConvId, b.sessionId) ? "convId is not the child's" : null),
+};
+
+/** A word this build doesn't know, from a newer worker, becomes the nearest one it does (D18). Only when reading: a sender is held to the list. */
+const NEAREST = {
+  "job.result": { outcome: [OUTCOMES, "failed"], endCode: [END_CODES, "other"] },
+  "job.state": { state: [JOB_STATES, "running"] },
+  "conv.status": { state: [CONV_STATES, "busy"], outcome: [TURN_ENDS, "failed"] },
+  "conv.ask": { kind: [ASK_KINDS, "question"] },
+};
+function understand(frame) {
+  const b = frame?.body;
+  if (!isObj(b)) return;
+  if (frame.re !== undefined && typeof b.error === "string" && !RPC_ERRORS.includes(b.error)) b.error = "failed";
+  for (const [field, [known, nearest]] of Object.entries(Object.hasOwn(NEAREST, frame.type) ? NEAREST[frame.type] : {})) {
+    const word = b[field];
+    if (typeof word !== "string" || known.includes(word)) continue;
+    b[field] = nearest;
+    if (field === "endCode") b.endReason = typeof b.endReason === "string" ? `${word}: ${b.endReason}` : word;
+  }
+}
+
+/** Can this draft travel? null, or a BadInput that says why not. `re`: it answers a request. */
+export function checkDraft(d, { re } = {}) {
+  let text;
+  try {
+    text = JSON.stringify(d);
+  } catch (e) {
+    return new BadInput("invalid", `${d.type}: ${e.message}`);
+  }
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > MAX_DRAFT_BYTES) return new BadInput("too_large", `${d.type}: ${bytes} bytes; the limit is ${MAX_DRAFT_BYTES}`);
+  const v = validate(re ? { ...d, re } : d, { draft: true });
+  return v.ok && !v.unknown ? null : new BadInput("invalid", v.error ?? `${d.type}: no such frame`);
+}
+
 /**
- * Parse and validate one text frame. Unknown `type` → `{ok:true, unknown:true, type}`: the
- * caller ignores it and logs once. Unknown body fields are kept in `frame` and ignored.
+ * Parse and validate one text frame. Unknown `type` → `{ok:true, unknown:true, type, frame}`: a worker
+ * ignores it; a coordinator hands it to its core like any other, which counts it (D18). Unknown body fields are kept in `frame` and ignored.
  * @param {string} text
  * @param {{ requireAck?: boolean }} [opts]
  */
@@ -297,6 +360,7 @@ export function decode(text, opts = {}) {
   } catch (e) {
     return bad(`invalid JSON: ${e.message}`);
   }
+  understand(parsed);
   return validate(parsed, opts);
 }
 

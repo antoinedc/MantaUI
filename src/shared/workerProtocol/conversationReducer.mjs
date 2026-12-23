@@ -1,3 +1,7 @@
+// Eras: a conversation that moves to another machine starts again at position 0 there, and two machines' revisions can't be compared. Each
+// stay on a machine is therefore an era, numbered here; history is ordered by (era, messageSeq, ordinal). A follow-up on the same machine in
+// the same session goes on in its era. The worker knows nothing of it: worker and session of a frame name the era.
+//
 // Conversation machine (Appendix B, "Conversation") with prompt/ask delivery bookkeeping.
 //
 //   open(worker) ↔ busy        open|busy ─worker lost→ detached (readable)
@@ -24,14 +28,17 @@ const attached = (s) => s.status === "open" || s.status === "busy";
  */
 export function initialConv({ workerId, ...open }) {
   // Without a worker yet (a task still queued) it is `detached`: prompts wait, and the first `rehome` places it.
-  return { convId: open.convId, status: workerId ? "open" : "detached", workerId: workerId ?? null, holders: workerId ? [workerId] : [], open, prompts: [], asks: [], needsRehome: false };
+  return { convId: open.convId, status: workerId ? "open" : "detached", workerId: workerId ?? null, holders: workerId ? [workerId] : [], eras: workerId ? [{ workerId, sessionId: open.sessionId }] : [], open, prompts: [], asks: [], needsRehome: false };
 }
+
+/** Which era a worker's part belongs to; -1: not a session this conversation ever had. */
+export const eraOf = (s, workerId, sessionId) => s.eras.findLastIndex((e) => e.workerId === workerId && e.sessionId === sessionId);
 
 function openFrame(s) {
   return { send: draft("conv.open", s.open) };
 }
 function promptFrame(s, p) {
-  return { send: draft("conv.prompt", { convId: s.convId, messageId: p.messageId, parts: p.parts }) };
+  return { send: draft("conv.prompt", { convId: s.convId, messageId: p.messageId, parts: p.parts, ...(p.attachments ? { attachments: p.attachments } : {}) }) };
 }
 function answerFrame(s, a) {
   return { send: draft("conv.answer", { convId: s.convId, askId: a.askId, answer: a.answer }) };
@@ -41,7 +48,7 @@ function onCmd(s, fx, ev) {
   switch (ev.name) {
     case "prompt":
       if (s.prompts.some((p) => p.messageId === ev.messageId)) return; // idempotent by messageId
-      s.prompts.push({ messageId: ev.messageId, parts: ev.parts, reported: false });
+      s.prompts.push({ messageId: ev.messageId, parts: ev.parts, ...(ev.attachments ? { attachments: ev.attachments } : {}), reported: false });
       if (attached(s)) fx.push(promptFrame(s, s.prompts[s.prompts.length - 1]));
       else {
         s.needsRehome = true;
@@ -75,6 +82,7 @@ function onCmd(s, fx, ev) {
       if (!s.holders.includes(ev.workerId)) s.holders = [...s.holders, ev.workerId];
       s.needsRehome = false;
       if (ev.sessionId) s.open = { ...s.open, sessionId: ev.sessionId };
+      if (s.eras.at(-1)?.workerId !== s.workerId || s.eras.at(-1).sessionId !== s.open.sessionId) s.eras = [...s.eras, { workerId: s.workerId, sessionId: s.open.sessionId }];
       fx.push(openFrame(s));
       for (const p of s.prompts) if (!p.reported) fx.push(promptFrame(s, p));
       for (const a of s.asks) if (a.answered) fx.push(answerFrame(s, a));
@@ -139,7 +147,7 @@ export function reduceWorkerConv(state, event) {
   const s = { ...state, prompts: state.prompts.map((p) => ({ ...p })), answers: state.answers.map((a) => ({ ...a })) };
   const fx = [];
   const out = { state: s, effects: fx };
-  const prompt = (p) => fx.push({ toOpencode: { op: "prompt", convId: s.convId, messageId: p.messageId, parts: p.parts } });
+  const prompt = (p) => fx.push({ toOpencode: { op: "prompt", convId: s.convId, messageId: p.messageId, parts: p.parts, ...(p.attachments ? { attachments: p.attachments } : {}) } });
   const answer = (a) => fx.push({ toOpencode: { op: "answer", convId: s.convId, askId: a.askId, answer: a.answer } });
   const trim = (list) => {
     while (list.length > WORKER_KEEP && list[0].sent) list.shift();
@@ -150,6 +158,7 @@ export function reduceWorkerConv(state, event) {
       if (p) {
         p.sent = true;
         delete p.parts;
+        delete p.attachments;
         delete p.answer;
       }
     } else if (event.name === "recover") {
@@ -173,7 +182,7 @@ export function reduceWorkerConv(state, event) {
     case "conv.prompt":
       if (!s.open) fx.push(log("warn", `conv ${s.convId}: prompt ${b.messageId} before conv.open, ignored (coordinator re-sends after welcome)`));
       else if (!s.prompts.some((p) => p.messageId === b.messageId)) {
-        s.prompts.push({ messageId: b.messageId, parts: b.parts, sent: false });
+        s.prompts.push({ messageId: b.messageId, parts: b.parts, ...(b.attachments ? { attachments: b.attachments } : {}), sent: false });
         prompt(s.prompts.at(-1));
         trim(s.prompts);
       }

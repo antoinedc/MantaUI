@@ -61,6 +61,7 @@ export async function simulate(seed, { steps = 250 } = {}) {
   // ---- coordinator ----
   const store = memStore();
   const wires = { w1: null, w2: null };
+  const conns = {};
   let C, cClock;
   const allRuns = () => JOBS.map((j) => store.getRun(`${j}:1`));
   function startCoordinator(first) {
@@ -106,7 +107,7 @@ export async function simulate(seed, { steps = 250 } = {}) {
   /** What the daemon does on every engine event: send the parts that changed. */
   async function flush(w) {
     const x = W[w];
-    for (const s of x.engine.sessions.values()) {
+    for (const [sessionId, s] of x.engine.sessions) {
       for (const [i, r] of s.records.entries()) {
         if (i <= (x.after?.get(s.convId) ?? -1)) continue;
         for (const p of [...splitRecord(r, i)].reverse()) {
@@ -116,7 +117,7 @@ export async function simulate(seed, { steps = 250 } = {}) {
           if (was?.text === text) continue;
           const rev = x.core.nextRev();
           x.sent.set(p.partId, { rev, text });
-          await x.core.emit("conv.part", { convId: s.convId, sessionId: "s", ...p, rev, final });
+          await x.core.emit("conv.part", { convId: s.convId, sessionId, ...p, rev, final });
         }
       }
     }
@@ -168,13 +169,13 @@ export async function simulate(seed, { steps = 250 } = {}) {
   function cut(w) {
     if (!wires[w]) return;
     wires[w] = null;
-    C.disconnected(w);
+    C.disconnected(conns[w]);
     W[w].core.offline();
   }
   function connect(w) {
     if (wires[w] || W[w].dead) return;
     wires[w] = { up: [], down: [] };
-    C.connected(w);
+    conns[w] = C.connected(w);
     wires[w].up.push(encode(W[w].core.hello()));
   }
   async function deliverOne(faults) {
@@ -189,7 +190,7 @@ export async function simulate(seed, { steps = 250 } = {}) {
     const r = decode(text, { requireAck: dir === "down" });
     assert.ok(r.ok && !r.unknown, `${text}: ${r.error}`);
     if (dir === "down") await W[w].core.onFrame(r.frame);
-    else C.onFrame(w, r.frame);
+    else C.onFrame(conns[w], r.frame);
     await settle();
     return true;
   }
@@ -243,7 +244,7 @@ export async function simulate(seed, { steps = 250 } = {}) {
     if (r < 0.2) {
       const n = usage.filter((u) => u.k === k).length + 1;
       usage.push({ k, n, run: runKey(j) });
-      await c.emit("job.usage", { ...base, usageSeq: n, model: "m", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } });
+      await c.emit("job.usage", { ...base, usageSeq: n, model: "m", tokens: { input: 1, output: 1, reasoning: 1, cacheRead: 0, cacheWrite: 0 } });
     } else if (r < 0.35) await c.emit("job.progress", { ...base, at: now, lastActivityAt: now });
     else if (r < 0.5) {
       const callId = `call-${asked.length}`;

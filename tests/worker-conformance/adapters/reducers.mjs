@@ -14,11 +14,13 @@ const build = { min: '1.0.0', max: '1.0.0' }
 const LONG_TOOL_MS = 90000
 
 // Load the package only when executing: `--list` needs no protocol. MANTA_PROTOCOL_DIR: the mutation runner's broken copy.
-export async function create({ workers, slots, seed, capBytes }) {
+export async function create({ workers, slots, seed, capBytes, tied = {} }) {
   const p = await import(process.env.MANTA_PROTOCOL_DIR ? `${process.env.MANTA_PROTOCOL_DIR}/index.mjs` : '../../../src/shared/workerProtocol/index.mjs')
   const queue = [], trail = [], events = [], sent = [], journalled = [], applied = [], arrived = []
   const gaps = [], duplicates = [], attempts = [], results = [], accepted = [], received = [], exported = [], effects = []
   const fleet = new Map(), store = p.memStore(), targets = new Map(), last = new Map()
+  const sessions = new Map(), scripts = new Map(), told = [], answers = [], positions = new Map()
+  let translate = f => f, refusals = 0
   let now = 0, spawns = 0, C, cTimers, restored = false
   const onSpawn = () => { spawns++ }
   const record = (kind, data) => events.push({ ...data, kind, at: now })
@@ -49,7 +51,7 @@ export async function create({ workers, slots, seed, capBytes }) {
     const w = fleet.get(id)
     w.offline = true
     w.core?.offline()
-    C.disconnected(id)
+    C.disconnected(w.conn)
   } })
   const uid = p.createUlid({ now: () => now, random: wire.random })
   const timers = () => {
@@ -66,8 +68,9 @@ export async function create({ workers, slots, seed, capBytes }) {
 
   function send(w, dir, f) {
     if (w.offline) return
-    const decoded = p.decode(p.encode(f), { requireAck: dir === 'C2W' })
+    const decoded = p.decode(p.encode(dir === 'W2C' ? translate(f) : f), { requireAck: dir === 'C2W' })
     assert.ok(decoded.ok && decoded.frame, `${f.type}: ${decoded.error}`)
+    const { conn } = w
     sent.push({ ...f, workerId: w.id, dir })
     if (f.type === 'offer') record('offer', { ...ids(f.body), workerId: w.id })
     if (dir === 'W2C' && p.isDurableType(f.type) && !journalled.some(j => j.workerId === w.id && j.seq === f.seq)) journalled.push({ ...f, workerId: w.id })
@@ -79,7 +82,7 @@ export async function create({ workers, slots, seed, capBytes }) {
       if (p.isDurableType(f.type)) arrived.push({ ...f, workerId: w.id })
       const before = store.getWorker(w.id)?.applied ?? 0
       const dup = p.isDurableType(f.type) && f.seq <= before && JSON.stringify(store.dump())
-      C.onFrame(w.id, decoded.frame)
+      C.onFrame(conn, decoded.frame)
       if (dup && dup !== JSON.stringify(store.dump())) applied.push({ ...f, workerId: w.id })
       if (!p.isDurableType(f.type)) return
       const after = store.getWorker(w.id).applied
@@ -106,13 +109,18 @@ export async function create({ workers, slots, seed, capBytes }) {
       log: (level, msg) => trail.push(`${now}:${level} ${msg}`),
       host: {
         pick: (workerId) => runs().filter(r => r.run.status === 'queued' && (targets.get(r.key) ?? workerId) === workerId && last.get(r.key) !== workerId).map(r => r.key),
+        onPart: b => told.push({ type: 'conv.part', ...b }),
+        onStatus: b => told.push({ type: 'conv.status', ...b }),
+        onAsk: b => told.push({ type: 'conv.ask', ...b }),
+        onChild: b => told.push({ type: 'conv.child', ...b }),
         onRun: (key, status) => { if (status === 'queued') schedule(0, place) }, // a run that comes back is placed at once, not at the next claim
         onResult: ({ key, ...r }) => {
+          if (refusals > 0) { refusals--; throw Error('the parent is not there') }
           // the parent takes the same result again only after a restart, when nobody can know whether it had arrived
           const same = results.some(x => x.key === key && JSON.stringify({ ...r, key }) === JSON.stringify({ ...x.raw, key }))
           if (!same || !events.some(e => e.kind === 'restart')) results.push({ key, raw: r, ...r })
         },
-        callTool: async c => { effects.push(c); await new Promise(resolve => schedule(20, resolve)); return { status: 200, body: { n: effects.length } } },
+        callTool: async c => { effects.push({ ...c, stored: store.parts(c.convId).length }); await new Promise(resolve => schedule(20, resolve)); if (c.path === '/api/empty') return { status: 204, body: undefined }; return { status: 200, body: { n: effects.length } } },
       },
     })
   }
@@ -162,21 +170,26 @@ export async function create({ workers, slots, seed, capBytes }) {
       const session = `${w.id}/${a.convId}`
       if (!w.engine.has(`${session}/${a.messageId}`)) { // the engine drops a message id it has
         w.engine.add(`${session}/${a.messageId}`)
-        received.push({ convId: a.convId, messageId: a.messageId, text: a.parts[0].text, workerId: w.id })
+        received.push({ convId: a.convId, messageId: a.messageId, text: a.parts[0].text, workerId: w.id, attachments: a.attachments })
         await producePart(a.convId, a.parts[0].text, true, a.messageId, undefined, 1, w.id)
       }
       await w.core.delivered(a.convId, { messageId: a.messageId })
+    })
+    if (a.op === 'answer') return later(1, () => {
+      answers.push({ convId: a.convId, askId: a.askId, answer: a.answer })
+      return w.core.delivered(a.convId, { askId: a.askId })
     })
     if (a.op === 'resync') return later(1, () => {
       // the daemon reads on only as fast as there is room; the clock must not wait for it
       void (async () => { for (const b of exported.filter(b => b.convId === a.convId && b.workerId === w.id && b.messageSeq > a.after)) await w.core.emit('conv.part', strip(b)) })().catch(() => {})
     })
     if (!a.step) return
-    const key = p.jobKey(a), run = p.runKey(a), ceiling = a.params.limits.ceilingMs
+    const key = p.jobKey(a), run = p.runKey(a), ceiling = a.params.limits.ceilingMs, script = scripts.get(a.jobId) ?? {}
     if (a.step === 'prepare') {
       if (!runningOn.has(run)) record('start', { ...ids(a), workerId: w.id, continuation: a.params.continuation })
       else if (runningOn.get(run) !== w.id) record('start', { ...ids(a), workerId: w.id })
       runningOn.set(run, w.id)
+      if (script.prepareMs > ceiling) return later(ceiling, () => w.core.job(key, 'limit', { which: 'ceiling' }))
       return later(soon(), () => w.core.job(key, 'prepared'))
     }
     if (a.step === 'launch') return later(soon(), async () => {
@@ -189,18 +202,25 @@ export async function create({ workers, slots, seed, capBytes }) {
       if (!(await w.core.job(key, 'outcome', { outcome: 'done', version }))) perform(w, a)
     })
     if (a.step === 'abort') return later(soon(), () => w.core.job(key, 'aborted'))
-    if (a.step === 'pauseAtBoundary') return later(soon(), () => w.core.job(key, 'boundary'))
+    if (a.step === 'pauseAtBoundary') return later(soon(), () => w.core.job(key, script.pause ?? 'boundary', script.pause === 'limit' ? { which: 'ceiling' } : { outcome: 'done' }))
     if (a.step === 'finish') return later(soon(), async () => {
-      await w.core.job(key, 'finished', { git, resultText: 'ok' })
+      await w.core.job(key, 'finished', { git: script.git ?? git, resultText: script.resultText ?? 'ok' })
       record('end', { ...ids(a), workerId: w.id })
     })
   }
   const strip = ({ workerId, ...body }) => body
-  let position = 0
-  async function producePart(convId, text, final, messageId = uid(), partId = `${messageId}:${uid()}`, rev = 1, workerId = 'w1') {
+  // the engine of each machine counts a session's records from 0
+  function place0(workerId, convId) {
+    const k = `${workerId}/${convId}`, n = positions.get(k) ?? 0
+    positions.set(k, n + 1)
+    return n
+  }
+  async function producePart(convId, text, final, messageId = uid(), partId = `${messageId}:${uid()}`, rev = 1, workerId = 'w1', { lost = false, firstChunkOnly = false } = {}) {
     const w = fleet.get(workerId)
-    const body = { convId, sessionId: convId, messageId, messageSeq: position++, partId, ordinal: 0, rev, final, part: { type: 'text', text } }
+    const body = { convId, sessionId: sessions.get(convId) ?? convId, messageId, messageSeq: place0(workerId, convId), partId, ordinal: 0, rev, final, part: { type: 'text', text } }
     exported.push({ ...body, workerId })
+    if (lost) return body // the engine has it; the daemon dies before it has read it
+    if (firstChunkOnly) return void w.core.emit('conv.part', p.chunkPart(body, 64)[0]).catch(() => {})
     // not awaited: with a full journal this lasts until the coordinator is back, and the engine's reader simply waits
     w.core.emit('conv.part', body).catch(() => {})
     return body
@@ -209,7 +229,8 @@ export async function create({ workers, slots, seed, capBytes }) {
     if (w.dead || !w.offline || w.refused) return
     w.offline = false
     wakeTick()
-    C.connected(w.id)
+    w.oldConn = w.conn
+    w.conn = C.connected(w.id)
     send(w, 'W2C', w.core.hello())
   }
   async function disconnect(id, ms) {
@@ -233,14 +254,17 @@ export async function create({ workers, slots, seed, capBytes }) {
     C.restore()
     for (const w of fleet.values()) schedule(1, () => connect(w))
   }
-  async function submitJob({ workerId, ceilingMs = 180000, previous } = {}) {
+  async function submitJob({ workerId, ceilingMs = 180000, previous, workdir = {}, ...script } = {}) {
     const jobId = previous?.jobId ?? uid(), attempt = (previous?.attempt ?? 0) + 1
-    const params = { kind: 'job', convId: jobId, projectId: 'project', workdir: { source: 'bundle', branch: 'test' }, credMode: 'local',
-      session: { id: `ses_${uid()}`, agent: 'dev', model: 'test', ruleset: 'job', prompt: { messageId: uid(), text: 'test' } },
+    if (!sessions.has(jobId)) sessions.set(jobId, `ses_${uid()}`)
+    if (!previous) scripts.set(jobId, script)
+    const params = { kind: 'job', convId: jobId, projectId: 'project', workdir: { source: 'bundle', branch: 'test', ...workdir }, credMode: 'local',
+      session: { id: sessions.get(jobId), // the same on every machine: the hard case for the order of the history
+        agent: 'dev', model: 'test', ruleset: 'job', prompt: { messageId: uid(), text: 'test' } },
       limits: { ceilingMs, stallMs: ceilingMs } }
     if (previous) params.continuation = { previousAttempt: previous.attempt, previousWorkerId: store.getRun(p.runKey(previous)).workerId, branchHeadSha: results.find(x => x.key === p.runKey(previous)).git?.headSha ?? null }
-    attempts.push({ jobId, attempt })
     const key = C.submit({ jobId, attempt, params })
+    attempts.push({ jobId, attempt })
     if (workerId) targets.set(key, workerId)
     schedule(0, place)
     return jobId
@@ -281,7 +305,7 @@ export async function create({ workers, slots, seed, capBytes }) {
   for (let i = 1; i <= workers; i++) {
     const w = { id: `w${i}`, fs: p.memFs(), engine: new Set(), offline: true }
     fleet.set(w.id, w)
-    C.addWorker({ id: w.id, kind: 'local' })
+    C.addWorker({ id: w.id, kind: 'local', jobId: tied[w.id] })
     await startWorker(w, 'alive')
     await connect(w)
   }
@@ -298,12 +322,27 @@ export async function create({ workers, slots, seed, capBytes }) {
       for (let i = 0; i < 2000 && (i < 3 || owed()); i++) { wakeTick(); await pump(now + 5000) }
       assert.ok(!owed(), 'did not settle')
     },
-    async prompt(convId, text) {
+    async prompt(convId, text, extra = {}) {
       await openChat(convId)
-      const body = { convId, messageId: uid(), parts: [{ type: 'text', text }] }
-      accepted.push(body)
+      const body = { messageId: uid(), parts: [{ type: 'text', text }], ...extra }
       C.conv(convId, 'prompt', body)
+      accepted.push({ convId, ...body })
     },
+    answer: (convId, askId, answer) => C.conv(convId, 'answer', { askId, answer }),
+    child: (id, parent, sessionId) => fleet.get(id).core.child(parent, { sessionId, agent: 'explore', title: 'look' }).then(c => (sessions.set(c, sessionId), c)),
+    /** A worker that doesn't use our core: the text goes on the wire as it is, with the next seq when it is durable. */
+    async hostile(id, type, body, extra = {}) {
+      const w = fleet.get(id)
+      const r = p.decode(JSON.stringify({ v: 1, type, id: uid(), ...(p.isDurableType(type) ? { seq: store.getWorker(id).applied + 1 } : {}), body, ...extra }))
+      if (r.ok) C.onFrame(w.conn, r.frame)
+      else C.bad(w.conn, r.error)
+    },
+    translate: fn => { translate = fn },
+    refuseResults: n => { refusals = n },
+    lateClose: id => C.disconnected(fleet.get(id).oldConn),
+    retarget: (id, workerId) => { targets.set(keyOf(id), workerId); last.delete(keyOf(id)); place() },
+    waiting: id => C.waitingMessages(id), attachments: id => C.attachments(keyOf(id)),
+    workLeftOn: p.workLeftOn, told: type => told.filter(x => x.type === type), answers: () => answers,
     stop: async id => { record('asked', { jobId: id, outcome: 'stopped' }); C.command(keyOf(id), 'stop') },
     pause: async id => C.command(keyOf(id), 'pause'),
     continue: (id, workerId) => submitJob({ previous: latest(id), workerId }),

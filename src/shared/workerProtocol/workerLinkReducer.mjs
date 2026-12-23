@@ -3,7 +3,7 @@
 //   creating → booting → online ↔ idle → pausing → paused → waking → online
 //   online|idle ─45 s silence→ unreachable ─hello→ online
 //   unreachable ─24 h (task VMs: ceiling + 30 min)→ lost
-//   any ─revoke→ revoked
+//   any ─revoke→ revoked;  any ─gone (the machine is deleted)→ revoked, reported as `lost`: nobody may come back with its credential
 //
 // Pure. `tick` events carry `now`; frames and timers may carry `now` too (the only clock).
 // Effects beyond the common set:
@@ -110,8 +110,9 @@ function onCmd(s, fx, ev) {
       return;
     case "gone":
       // the machine's provider says it no longer exists: no reason to wait for it (R1 D7)
-      if (s.status === "revoked" || s.status === "lost") return;
-      s.status = "lost";
+      if (s.status === "revoked") return;
+      if (s.status === "lost") return void (s.status = "revoked");
+      s.status = "revoked";
       s.timers = [];
       fx.push({ ...evt(s, "lost"), reason: ev.reason });
       return;

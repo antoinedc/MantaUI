@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CLOSE, FRAME_TYPES, FrameTooLarge, MAX_FRAME_BYTES, decode, draft, encode, stamp, validate } from "./index.mjs";
+import { CLOSE, FRAME_TYPES, FrameTooLarge, MAX_DRAFT_BYTES, MAX_FRAME_BYTES, checkDraft, decode, draft, encode, stamp, validate } from "./index.mjs";
 
 const load = (n) => JSON.parse(readFileSync(new URL(`./fixtures/${n}`, import.meta.url), "utf8"));
 const valid = load("frames.valid.json");
@@ -12,7 +12,7 @@ const clone = (x) => structuredClone(x);
 const APPENDIX_A = [
   "hello", "welcome", "refuse", "ping", "pong", "claim", "offer", "accept", "decline", "start", "withdraw",
   "job.state", "job.progress", "job.usage", "job.result", "job.cancel", "job.limits",
-  "conv.open", "conv.prompt", "conv.abort", "conv.answer", "conv.status", "conv.part", "conv.ask",
+  "conv.open", "conv.prompt", "conv.abort", "conv.answer", "conv.status", "conv.part", "conv.child", "conv.ask",
   "watch", "unwatch", "conv.event", "conv.resync", "ack", "tool.call", "exec", "fs.read", "fs.list", "fs.grep",
   "pty.open", "pty.in", "pty.resize", "pty.close", "pty.out", "pty.attach", "worker.idle", "revoke",
 ];
@@ -20,7 +20,7 @@ const APPENDIX_A = [
 test("the table has exactly the frame types of Appendix A, with the documented flags", () => {
   assert.deepEqual(Object.keys(FRAME_TYPES).sort(), [...APPENDIX_A].sort());
   const durable = Object.entries(FRAME_TYPES).filter(([, t]) => t.durable).map(([k]) => k).sort();
-  assert.deepEqual(durable, ["accept", "conv.ask", "conv.part", "conv.status", "decline", "job.progress", "job.result", "job.state", "job.usage", "worker.idle"]);
+  assert.deepEqual(durable, ["accept", "conv.ask", "conv.child", "conv.part", "conv.status", "decline", "job.progress", "job.result", "job.state", "job.usage", "worker.idle"]);
   const ephemeral = Object.entries(FRAME_TYPES).filter(([, t]) => t.ephemeral).map(([k]) => k).sort();
   assert.deepEqual(ephemeral, ["conv.event", "pty.out"]);
   const rpc = Object.entries(FRAME_TYPES).filter(([, t]) => t.rpc).map(([k]) => k).sort();
@@ -127,7 +127,7 @@ test("envelope: v, type, id, body, seq on D-frames, ack when required", () => {
 
 test("unknown type is reported as unknown, not an error; unknown body fields are kept", () => {
   const u = decode(JSON.stringify({ v: 1, type: "future.thing", id: valid.claim.id, body: { x: 1 } }));
-  assert.deepEqual(u, { ok: true, unknown: true, type: "future.thing" });
+  assert.deepEqual([u.ok, u.unknown, u.type, u.frame.body], [true, true, "future.thing", { x: 1 }]);
   const f = clone(valid["conv.status"]);
   f.body.extraField = { a: 1 };
   const r = decode(JSON.stringify(f));
@@ -173,6 +173,36 @@ test("enum and limit checks", () => {
     mut(f.body);
     assert.equal(validate(f).ok, false, type);
   }
+});
+
+test("reading understands a newer worker's words as the nearest one; writing is held to the list", () => {
+  for (const [type, field, nearest] of [["job.result", "outcome", "failed"], ["job.result", "endCode", "other"], ["job.state", "state", "running"], ["conv.status", "state", "busy"], ["conv.ask", "kind", "question"]]) {
+    const f = clone(valid[type]);
+    f.body[field] = "from-the-future";
+    assert.equal(validate(f).ok, false, `${type}.${field} written`);
+    assert.equal(decode(JSON.stringify(f)).frame.body[field], nearest, `${type}.${field} read`);
+  }
+});
+
+test("a chunk that can't be part of a whole, and a child under another name, are bad frames", () => {
+  const chunk = (x) => validate({ ...valid["conv.part"], body: { ...valid["conv.part"].body, part: "x", ...x } }).ok;
+  assert.equal(chunk({ chunk: 1, of: 2 }), true);
+  for (const x of [{ chunk: 2, of: 2 }, { chunk: 0 }, { of: 2 }, { chunk: 0, of: 257 }, { chunk: 0, of: 2, part: {} }]) assert.equal(chunk(x), false, JSON.stringify(x));
+  const child = (x) => validate({ ...valid["conv.child"], body: { ...valid["conv.child"].body, ...x } }).ok;
+  assert.equal(child({}), true);
+  assert.equal(child({ parentConvId: "conv-1/ses-9" }), true, "a subagent's subagent hangs under the root too");
+  for (const x of [{ convId: "chat" }, { sessionId: "ses-3" }, { sessionId: "a/b", convId: "conv-1/a/b" }]) assert.equal(child(x), false, JSON.stringify(x));
+});
+
+test("checkDraft: what fits passes, with its envelope; too much or the wrong shape is said before it is stored", () => {
+  const prompt = (n) => draft("conv.prompt", { convId: "c", messageId: "m", parts: ["x".repeat(n)] });
+  const overhead = Buffer.byteLength(JSON.stringify(prompt(0)));
+  const most = prompt(MAX_DRAFT_BYTES - overhead);
+  assert.equal(checkDraft(most), null);
+  encode(stamp(most, { id: valid.claim.id, seq: 2 ** 53, prev: 1, ack: 2 ** 53, re: valid.claim.id }));
+  assert.equal(checkDraft(prompt(MAX_DRAFT_BYTES)).code, "too_large");
+  assert.equal(checkDraft(draft("start", {})).code, "invalid");
+  assert.equal(checkDraft(draft("tool.call", { status: 204, body: null }), { re: "x" }), null, "an empty answer is an answer");
 });
 
 test("RPC responses carry `re` and a documented result, or an error", () => {

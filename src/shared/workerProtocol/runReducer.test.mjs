@@ -119,11 +119,11 @@ test("assigned|running ─job.result(e)→ terminal with exactly one deliverResu
 });
 
 test("job.usage is booked once per usageSeq, including a replay after terminal", () => {
-  const usage = (n) => fromW("job.usage", { ...ids(1), usageSeq: n, model: "m", tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, usd: 0.5 });
+  const usage = (n) => fromW("job.usage", { ...ids(1), usageSeq: n, model: "m", tokens: { input: 1, output: 2, reasoning: 5, cacheRead: 3, cacheWrite: 4 }, usd: 0.5 });
   let { state } = running();
   let out = step(state, usage(1));
   assert.equal(only(out.effects, "bookUsage").length, 1);
-  assert.deepEqual(only(out.effects, "bookUsage")[0], { jobId: "job-1", attempt: 1, epoch: 1, workerId: "w1", usageSeq: 1, model: "m", tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, usd: 0.5 });
+  assert.deepEqual(only(out.effects, "bookUsage")[0], { jobId: "job-1", attempt: 1, epoch: 1, workerId: "w1", usageSeq: 1, model: "m", tokens: { input: 1, output: 2, reasoning: 5, cacheRead: 3, cacheWrite: 4 }, usd: 0.5 });
   out = step(out.state, usage(1));
   assert.equal(only(out.effects, "bookUsage").length, 0, "duplicate");
   out = step(out.state, usage(2));
@@ -170,7 +170,7 @@ test("any frame with epoch < current: ignored + job.cancel (state, progress, usa
   for (const f of [
     fromW("job.state", { ...ids(1), state: "running", at: 1 }),
     fromW("job.progress", { ...ids(1), at: 1, lastActivityAt: 1 }),
-    fromW("job.usage", { ...ids(1), usageSeq: 1, model: "m", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }),
+    fromW("job.usage", { ...ids(1), usageSeq: 1, model: "m", tokens: { input: 1, output: 1, reasoning: 5, cacheRead: 0, cacheWrite: 0 } }),
   ]) {
     const out = step(base, f);
     assert.deepEqual(out.state, base);
@@ -342,7 +342,7 @@ test("reducer is pure: input state untouched, unknown cmd logs", () => {
 
 test("a frame counts only from the worker its epoch was offered to", () => {
   const before = running().state;
-  for (const f of [fromW("job.result", resultBody(1), "w2"), fromW("job.usage", { ...ids(1), usageSeq: 1, model: "m", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }, "w2"), { ...frame("job.result", resultBody(1)) }]) {
+  for (const f of [fromW("job.result", resultBody(1), "w2"), fromW("job.usage", { ...ids(1), usageSeq: 1, model: "m", tokens: { input: 1, output: 1, reasoning: 5, cacheRead: 0, cacheWrite: 0 } }, "w2"), { ...frame("job.result", resultBody(1)) }]) {
     const out = step(before, f);
     assert.deepEqual(out.state, before);
     assert.deepEqual(out.effects.map((e) => Object.keys(e)[0]), ["log"]);

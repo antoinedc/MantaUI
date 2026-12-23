@@ -238,6 +238,7 @@
    "tokens": {
     "input": 10,
     "output": 20,
+    "reasoning": 7,
     "cacheRead": 0,
     "cacheWrite": 5
    },
@@ -261,7 +262,13 @@
     "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "commits": 3,
-    "delivered": true
+    "delivered": true,
+    "uncommitted": {
+     "count": 1,
+     "paths": [
+      "notes.txt"
+     ]
+    }
    },
    "at": 1766000000000,
    "endCode": "completed"
@@ -324,6 +331,14 @@
     {
      "type": "text",
      "text": "hi"
+    }
+   ],
+   "attachments": [
+    {
+     "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+     "bytes": 2000000,
+     "mime": "image/png",
+     "name": "shot.png"
     }
    ]
   }
@@ -577,7 +592,25 @@
    "path": "/api/progress",
    "payload": {
     "label": "x"
+   },
+   "run": {
+    "jobId": "job-1",
+    "attempt": 1,
+    "epoch": 2
    }
+  }
+ },
+ "conv.child": {
+  "v": 1,
+  "type": "conv.child",
+  "id": "01KCPWTZ00GGGGGGGGGGGGGGH7",
+  "seq": 9,
+  "body": {
+   "convId": "conv-1/ses-2",
+   "parentConvId": "conv-1",
+   "sessionId": "ses-2",
+   "title": "look",
+   "agent": "explore"
   }
  }
 }

@@ -16,17 +16,22 @@
 //   fatal(error)        the journal can't be written: exit; the service manager restarts the daemon and `recover` takes over
 import { TIMERS } from "./constants.mjs";
 import { initialWorkerConv, reduceWorkerConv } from "./conversationReducer.mjs";
-import { draft, stamp } from "./frames.mjs";
-import { createUlid } from "./ids.mjs";
+import { BadInput, checkDraft, draft, stamp } from "./frames.mjs";
+import { childConvId, createUlid } from "./ids.mjs";
 import { JournalFull } from "./journal.mjs";
-import { helloEntry, holdsSlot, jobKey, reduceJob, respondToOffer, supersededBy } from "./workerJobReducer.mjs";
+import { helloEntry, holdsSlot, jobKey, reduceJob, respondToOffer, resultFrame, supersededBy } from "./workerJobReducer.mjs";
 
 const MAX_BATCH = 256;
+/** A refusal goes to the caller only: thrown inside the commit loop it would end the daemon. */
+const orThrow = (r) => {
+  if (r instanceof BadInput) throw r;
+  return r;
+};
 
 export function createWorkerCore({ journal, identity, slots, transmit, perform, request = () => {}, fatal, setTimer, clearTimer, now = Date.now, ulid = createUlid({ now }), log = () => {} }) {
   /** @type {Map<string, any>} job key → reducer state */
   const jobs = new Map();
-  /** @type {Map<string, {state:any, job:string|null}>} */
+  /** @type {Map<string, {state:any, job:string|null, child?:object}>} `child`: how a subagent's conversation is announced */
   const convs = new Map();
   const params = new Map();
   const watched = new Set();
@@ -166,10 +171,22 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
   }
 
   // ---- reducers ----
+  /** What the daemon said would make a frame that can't travel: now, or as the result that is already decided. */
+  const unsendable = ({ state, effects }) => [...effects.flatMap((e) => (e.send ? [e.send] : [])), ...(state.pending ? [resultFrame(state, { ...state.pending, at: 0 })] : [])].map((d) => checkDraft(d)).find(Boolean);
+
+  /** → undefined, or the BadInput for which nothing was changed. */
   function job(tx, key, event) {
     const cur = jobs.get(key);
     if (!cur) return;
-    const { state, effects } = reduceJob(cur, { now: now(), ...event });
+    let next = reduceJob(cur, { now: now(), ...event });
+    const wrong = unsendable(next);
+    if (wrong) {
+      // Journalled, it would end the daemon at every start. A task that is finishing still ends, with a result that says nothing about its folder.
+      log("error", `task ${key}: ${event.name}: ${wrong.message}`);
+      if (event.name !== "finished") return wrong;
+      next = reduceJob(cur, { now: now(), kind: "cmd", name: "finished", complete: false });
+    }
+    const { state, effects } = next;
     jobs.set(key, state);
     tx.dirty.add(`job:${key}`);
     if (state.status === "gone" || state.status === "discarded") {
@@ -211,11 +228,20 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     tx.dirty.add(`conv:${id}`);
     for (const e of effects) {
       if (e.toOpencode) {
-        const skip = !ready(next) || (next.job && e.toOpencode.op === "open"); // a task's session is opened by its launch step
+        const skip = !ready(next) || ((next.job || next.child) && e.toOpencode.op === "open"); // a task's session is opened by its launch step, a subagent's by the agent
         if (!skip) tx.after.push(() => deliver(e.toOpencode.op === "resync" ? { ...e.toOpencode, after: -1 } : e.toOpencode, next.job));
       } else if (e.log) log(e.log.level, e.log.msg);
     }
   }
+
+  /** A conversation frame into this batch, never ahead of one that is still waiting for room. */
+  function enqueue(tx, f) {
+    if (waiting.length && f.draft.type.startsWith("conv.")) {
+      waiting.push(f);
+      f.late = true;
+    } else push(tx, f);
+  }
+  const announce = (tx, id) => enqueue(tx, { draft: draft("conv.child", convs.get(id).child), late: false, taken: () => {} });
 
   const free = () => slots - [...jobs.values()].filter(holdsSlot).length;
   const sendNow = (d, extra = {}) => online && transmit(stamp(d, { id: ulid(), ...extra }));
@@ -281,6 +307,10 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
         case "conv.answer":
         case "conv.resync":
           conv(tx, b.convId, { kind: "frame", frame: f });
+          if (f.type === "conv.resync") for (const [id, c] of convs) if (c.child && id.startsWith(`${b.convId}/`)) {
+            announce(tx, id); // a store that lost data may not know its subagents
+            conv(tx, id, { kind: "frame", frame: draft("conv.resync", { convId: id }) });
+          }
           return;
         case "watch":
           b.convIds.forEach((id) => watched.add(id));
@@ -322,6 +352,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
       return op((tx) => {
         for (const key of [...jobs.keys()]) job(tx, key, { kind: "cmd", name: "recover", engine });
         for (const id of [...convs.keys()]) conv(tx, id, { kind: "cmd", name: "recover" });
+        for (const [id, c] of convs) if (c.child) announce(tx, id); // its first one may have been waiting for room when the process died
         boot += 1;
         rev = boot * 1e6;
         tx.dirty.add("boot");
@@ -338,7 +369,7 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
         capacity: { slots, ptys: identity.capacity?.ptys ?? 0 },
         lastAck: journal.ackedSeq(),
         runs: [...jobs.values()].map(helloEntry).filter(Boolean),
-        convs: [...convs].map(([convId, c]) => ({ convId, sessionId: c.state.open?.sessionId ?? "", state: c.state.open ? "open" : "new" })),
+        convs: [...convs].filter(([, c]) => !c.child).map(([convId, c]) => ({ convId, sessionId: c.state.open?.sessionId ?? "", state: c.state.open ? "open" : "new" })),
         ptys,
       }), { id: ulid() });
     },
@@ -349,9 +380,8 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     /** The daemon's answer about a task: prepared, launched, outcome, limit, aborted, boundary, opencodeLost, finished. */
     job: (key, name, args = {}) => op((tx) => {
       if (name === "outcome" && args.version !== undefined && args.version !== (versions.get(params.get(key)?.convId) ?? 0)) return false;
-      job(tx, key, { kind: "cmd", name, ...args });
-      return true;
-    }),
+      return job(tx, key, { kind: "cmd", name, ...args }) ?? true;
+    }).then(orThrow),
     /**
      * Read this BEFORE looking whether a task is over, and pass it as `version` with the outcome: a message that came in between makes the
      * core refuse the outcome (`false`), and the daemon looks again. Without it a message could land in a task that is already ending.
@@ -361,32 +391,56 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
     delivered: (convId, which) => op((tx) => conv(tx, convId, { kind: "cmd", name: "delivered", ...which })),
     /**
      * A durable report: conv.part, conv.status, conv.ask, job.progress, job.usage. Resolves once it is on disk; for a conversation frame
-     * that can take until the coordinator is back. Await it before reading more from the engine.
+     * that can take until the coordinator is back. Await it before reading more from the engine. A frame that can't travel (see `chunkPart`)
+     * is refused with a BadInput and nothing is stored: skip it and go on.
      */
     emit: (type, body) => new Promise((resolve, reject) => {
       const f = { draft: draft(type, body), late: false, taken: () => resolve(true) };
-      op((tx) => {
-        // never overtake a frame of the same kind that is still waiting
-        if (waiting.length && type.startsWith("conv.")) {
-          waiting.push(f);
-          f.late = true;
-        } else push(tx, f);
-      }).then(() => f.late || resolve(true), reject);
+      const wrong = checkDraft(f.draft);
+      if (wrong) return reject(wrong);
+      op((tx) => enqueue(tx, f)).then(() => f.late || resolve(true), reject);
     }),
+    /**
+     * A subagent's session, before its first part, status, question or tool call. → the id of its conversation, to use in all of them. Its
+     * records have their own positions and their own `resync`. Saying it again changes nothing.
+     */
+    child: (parentConvId, { sessionId, title, agent }) => op((tx) => {
+      const id = childConvId(parentConvId, sessionId);
+      const parent = convs.get(parentConvId);
+      const have = convs.get(id);
+      if (!parent) return new BadInput("invalid", `no conversation ${parentConvId}`);
+      if (have && have.job === parent.job) return id;
+      const child = { convId: id, parentConvId, sessionId, ...(title ? { title } : {}), ...(agent ? { agent } : {}) };
+      const wrong = checkDraft(draft("conv.child", child));
+      if (wrong) return wrong;
+      convs.set(id, { ...have, state: have?.state ?? { ...initialWorkerConv({ convId: id }), open: { convId: id, sessionId } }, job: parent.job, child });
+      tx.dirty.add(`conv:${id}`);
+      announce(tx, id);
+      return id;
+    }).then(orThrow),
     /** An engine event, sent only while someone watches; never stored. */
     event(convId, event) {
       if (watched.has(convId)) sendNow(draft("conv.event", { convId, event }));
     },
-    reply: (re, type, body) => sendNow(draft(type, body), { re }),
+    reply(re, type, body) {
+      const wrong = checkDraft(draft(type, body), { re });
+      return sendNow(draft(type, wrong ? { error: wrong.code === "too_large" ? "too_large" : "failed", message: wrong.message } : body), { re });
+    },
     claim,
     /**
      * Run an agent's Manta tool at the coordinator. Asked again after a reconnect with the same id, so it runs once. Never hangs:
-     * at the deadline the answer is `unreachable` (it never left) or `outcome_unknown` (it may have happened).
+     * at the deadline the answer is `unreachable` (it never left) or `outcome_unknown` (it may have happened). `callId`: a new one for every
+     * request of an add-on or tool, never the engine's id of the tool call (one of those can make several requests).
      */
     toolCall({ callId, convId, method, path, payload }, { deadlineMs = 2 * TIMERS.rpcTimeoutMs } = {}) {
       return new Promise((resolve) => {
         const id = ulid();
-        const frame = stamp(draft("tool.call", { callId, convId, afterSeq: journal.lastSeq(), method, path, ...(payload === undefined ? {} : { payload }) }), { id });
+        const task = jobs.get(convs.get(convId)?.job);
+        const run = task && { jobId: task.jobId, attempt: task.attempt, epoch: task.epoch };
+        const call = draft("tool.call", { callId, convId, afterSeq: journal.lastSeq(), method, path, ...(run ? { run } : {}), ...(payload === undefined ? {} : { payload }) });
+        const wrong = checkDraft(call);
+        if (wrong) return resolve({ error: wrong.code === "too_large" ? "too_large" : "failed", message: wrong.message });
+        const frame = stamp(call, { id });
         const done = (r) => {
           calls.delete(id);
           clearTimer(`call/${id}`);

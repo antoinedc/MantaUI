@@ -3,8 +3,8 @@
 //   ordinal 0      the record without its `content` (role, model, tokens, finish, times …)
 //   ordinal n ≥ 1  content[n - 1]
 //
-// A record without a `content` array (a user message, an idle marker) is one part. `messageSeq` is the record's place in the
-// conversation. The payload is never interpreted here: `hello.opencode.records` names its format and the reader picks its decoder.
+// A record without a `content` array (a user message, an idle marker) is one part. `messageSeq` is the record's place in its
+// engine's session; a conversation that moved to another machine is ordered by era first (conversationReducer.mjs, `eraOf`). The payload is never interpreted here: `hello.opencode.records` names its format and the reader picks its decoder.
 
 /** @returns {{ messageId:string, messageSeq:number, partId:string, ordinal:number, part:any }[]} */
 export function splitRecord(record, messageSeq) {
@@ -19,11 +19,11 @@ export function splitRecord(record, messageSeq) {
 export function joinRecords(parts) {
   const byMessage = new Map();
   for (const p of parts) {
-    if (!byMessage.has(p.messageId)) byMessage.set(p.messageId, { seq: p.messageSeq, parts: [] });
+    if (!byMessage.has(p.messageId)) byMessage.set(p.messageId, { era: p.writer?.era ?? 0, seq: p.messageSeq, parts: [] });
     byMessage.get(p.messageId).parts.push(p);
   }
   return [...byMessage.values()]
-    .sort((a, b) => a.seq - b.seq)
+    .sort((a, b) => a.era - b.era || a.seq - b.seq)
     .map(({ parts: ps }) => {
       ps.sort((a, b) => a.ordinal - b.ordinal);
       if (ps[0].ordinal !== 0) return { id: ps[0].messageId, content: ps.map((p) => p.part) };
@@ -42,4 +42,12 @@ export function chunkPart(body, max = 512 * 1024) {
   return pieces.map((piece, i) => ({ ...body, part: piece, chunk: i, of: pieces.length }));
 }
 
-export const joinChunks = (pieces) => JSON.parse(pieces.join(""));
+/** The chunks of a part don't make a record. The core closes that worker's link; a store lets it through (its transaction rolls back). */
+export class BadPart extends Error {}
+export function joinChunks(pieces) {
+  try {
+    return JSON.parse(pieces.join(""));
+  } catch {
+    throw new BadPart("the chunks of a part are not JSON");
+  }
+}

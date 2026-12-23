@@ -119,7 +119,7 @@ test("job.cancel before start: reports stopped/paused at once with an empty git 
     const r = step(initialJob(K), fr("job.cancel", { ...K, mode }));
     assert.equal(r.state.status, "reported");
     assert.deepEqual(sends(r.effects)[0].body, {
-      ...K, outcome, endCode: "cancelled-before-start", resultText: "", git: { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 }, at: 100,
+      ...K, outcome, endCode: "cancelled-before-start", resultText: "", git: { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0, uncommitted: { count: 0, paths: [] } }, at: 100,
     });
   }
 });

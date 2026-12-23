@@ -3,6 +3,12 @@
 export const PROTOCOL = 1;
 export const SUBPROTOCOL = "manta-worker.1";
 export const MAX_FRAME_BYTES = 1048576;
+/** What a frame's draft may weigh, so that id, seq, prev, ack and re still fit. Both cores check it BEFORE they store (D15). */
+export const MAX_DRAFT_BYTES = MAX_FRAME_BYTES - 1024;
+/** A result's text on the wire (as JSON); the whole text is in the conversation. */
+export const RESULT_TEXT_BYTES = 262144;
+/** One conversation part travels in at most this many chunks. */
+export const MAX_CHUNKS = 256;
 
 export const TIMERS = Object.freeze({
   heartbeatMs: 15000,
@@ -40,6 +46,7 @@ export const END_CODES = Object.freeze([
   "machine-lost", // the coordinator gave up on the machine (deleted, or silent past the grace)
   "worker-revoked",
   "worker-forgot", // the worker came back without any record of a running task
+  "other", // a code this build doesn't know, from a newer worker; the code itself is at the start of `endReason`
 ]);
 
 /** Typed answers of a request that failed. A request never hangs: no answer by its deadline is `timeout` for the asker. */
@@ -47,15 +54,18 @@ export const RPC_ERRORS = Object.freeze(["denied", "not_found", "too_large", "bu
 
 /**
  * Bulk bytes travel over HTTPS beside the socket, never as frames. Every path carries the run, and the worker's own credential
- * (`Authorization: Worker …`) must be the holder of that run.
+ * (`Authorization: Worker …`) must be the holder of that run NOW, and the run must be live (assigned or running).
  */
 export const HTTP = Object.freeze({
   enroll: "/worker/v1/enroll", // POST { code } → { workerId, credential }; a code works once and lives 10 minutes
   link: "/worker/v1",
   base: "/worker/v1/runs/:jobId/:attempt/base.bundle", // GET ?have=<sha>[,…]: the commits the machine lacks to reach baseSha
+  latest: "/worker/v1/runs/:jobId/:attempt/latest.bundle", // GET ?have=…: the default branch as the forge has it now (the box fetches it with its own login) and this run's branch
   work: "/worker/v1/runs/:jobId/:attempt/work.bundle", // PUT: the task's new commits; the coordinator moves only this run's branch, forward only
   pack: "/worker/v1/runs/:jobId/:attempt/pack/:sha256", // GET: one file of the run's `params.pack`
+  attachment: "/worker/v1/runs/:jobId/:attempt/attachments/:sha256", // GET: a file or picture of a message, named in its `attachments` (D15)
   file: "/worker/v1/runs/:jobId/:attempt/files/:sha256", // PUT: a file a tool hands to the user
+  log: "/worker/v1/runs/:jobId/:attempt/engine.log.gz", // PUT, before `finished`: the engine's own log, at most 20 MiB
 });
 
 // Appendix B gives these as prose and they need a name.

@@ -3,6 +3,8 @@
 //   accepted ─start→ preparing → launching → running ─outcome|limit→ finishing ─finished→ reported ─ack→ retained → gone
 //   job.cancel(stop)  → stopping ─aborted→ finishing(stopped)
 //   job.cancel(pause) → pausing  ─boundary→ finishing(paused)       (next tool boundary)
+//                       pausing  ─outcome→ finishing(that outcome)   the turn ended by itself first: there is nothing left to pause
+//                       pausing  ─limit→ stopping ─aborted→ finishing(paused, endReason limit:…)   the pause was asked for, so it is one
 //   no `start` within 120 s of a welcome that doesn't list it → discarded
 //   the engine died under a running task → finishing(failed, engine-lost); under one being stopped or paused → that stop or pause
 //
@@ -18,13 +20,14 @@
 // opencodeLost, recover, finished). Every event may carry `now` (ms) which stamps `at` on emitted frames.
 // Durable frames (accept, decline, job.state, job.result) are journalled by the caller before sending.
 
-import { JOB_RETAIN_MS, TIMERS } from "./constants.mjs";
+import { JOB_RETAIN_MS, RESULT_TEXT_BYTES, TIMERS } from "./constants.mjs";
 import { clearTimer, log, reduceWith, setTimer } from "./effects.mjs";
 import { draft } from "./frames.mjs";
 
 export const HELD_STATUSES = ["accepted", "preparing", "launching", "running", "pausing", "stopping", "finishing"];
 const ACTIVE = ["preparing", "launching", "running", "pausing", "stopping"];
 const EMPTY_GIT = { branch: null, baseSha: null, headSha: null, delivered: false, commits: 0 };
+const NOTHING_LEFT = { count: 0, paths: [] };
 
 export const jobKey = (b) => `${b.jobId}:${b.attempt}:${b.epoch}`;
 
@@ -75,20 +78,38 @@ function toFinishing(s, fx, ev, pending) {
   fx.push({ run: { step: "finish", ...ids(s) } }); // push the branch, flush the last parts
 }
 
+/** `text` in at most `max` bytes of JSON. */
+function clip(text, max) {
+  const size = (t) => Buffer.byteLength(JSON.stringify(t), "utf8");
+  if (typeof text !== "string" || size(text) <= max) return text;
+  const note = "\n[cut here: the whole text is in the conversation]";
+  let n = Math.floor((text.length * max) / size(text));
+  while (n > 0 && size(text.slice(0, n) + note) > max) n = Math.floor(n * 0.9);
+  return text.slice(0, n) + note;
+}
+
+/** The result as it travels. Whatever the engine or git said, it fits one frame (D15). */
+export function resultFrame(s, { outcome, endCode, endReason, resultText, git, at, complete, stoppedCommands }) {
+  const g = git ?? EMPTY_GIT;
+  const left = g.uncommitted;
+  return draft("job.result", {
+    ...ids(s),
+    outcome,
+    endCode,
+    ...(endReason ? { endReason: clip(endReason, 4096) } : {}),
+    resultText: clip(resultText ?? "", RESULT_TEXT_BYTES),
+    git: Array.isArray(left?.paths) ? { ...g, uncommitted: { ...left, paths: left.paths.slice(0, 100).map((p) => clip(p, 1024)) } } : g,
+    at,
+    ...(complete === false ? { complete } : {}),
+    ...(stoppedCommands?.length ? { stoppedCommands: stoppedCommands.slice(0, 50).map((c) => ({ ...c, command: clip(c.command, 1024) })) } : {}),
+  });
+}
+
 function report(s, fx, ev, { outcome, endCode, endReason, resultText, git, complete, stoppedCommands }) {
   s.status = "reported";
   s.pending = null;
-  s.result = {
-    outcome,
-    endCode,
-    ...(endReason ? { endReason } : {}),
-    resultText: resultText ?? "",
-    git: git ?? EMPTY_GIT,
-    at: nowOf(ev),
-    ...(complete === false ? { complete } : {}),
-    ...(stoppedCommands?.length ? { stoppedCommands } : {}),
-  };
-  fx.push({ send: draft("job.result", { ...ids(s), ...s.result }) });
+  s.result = resultFrame(s, { outcome, endCode, endReason, resultText, git, at: nowOf(ev), complete, stoppedCommands }).body;
+  fx.push({ send: draft("job.result", s.result) });
 }
 
 /** Stop the engine first; what the attempt will end as is decided now. */
@@ -111,7 +132,7 @@ function onFrame(s, fx, ev) {
         clearTimer(s, fx, "gc");
         s.status = "reported";
         s.resultSeq = null;
-        fx.push({ send: draft("job.result", { ...ids(s), ...s.result }) });
+        fx.push({ send: draft("job.result", s.result) });
       }
       return;
     }
@@ -158,6 +179,7 @@ function cancelJob(s, fx, ev, mode) {
     report(s, fx, ev, {
       outcome: mode === "pause" ? "paused" : "stopped",
       endCode: "cancelled-before-start",
+      git: { ...EMPTY_GIT, uncommitted: NOTHING_LEFT },
     });
     return;
   }
@@ -202,12 +224,12 @@ function onCmd(s, fx, ev) {
       return;
     case "outcome":
       // The turn ended and nothing it started still runs (or preparation / launch failed): the daemon decided the task is over.
-      if (s.status !== "preparing" && s.status !== "launching" && s.status !== "running") return;
+      if (!["preparing", "launching", "running", "pausing"].includes(s.status)) return;
       toFinishing(s, fx, ev, { outcome: ev.outcome, endCode: ev.endCode ?? DEFAULT_CODE[ev.outcome], endReason: ev.endReason ?? null, resultText: ev.resultText ?? "" });
       return;
     case "limit":
-      if (s.status !== "preparing" && s.status !== "launching" && s.status !== "running") return;
-      toStopping(s, fx, ev, { ...LIMITS[ev.which], endReason: `limit:${ev.which}` });
+      if (!LIMITS[ev.which] || !["preparing", "launching", "running", "pausing"].includes(s.status)) return;
+      toStopping(s, fx, ev, { ...(s.status === "pausing" ? s.pending : LIMITS[ev.which]), endReason: `limit:${ev.which}` });
       return;
     case "aborted":
     case "boundary":
