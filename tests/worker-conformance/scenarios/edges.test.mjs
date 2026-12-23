@@ -134,6 +134,101 @@ scenario('tool-of-an-earlier-round', async s => {
   await s.settle()
 })
 
+scenario('poison-depth', async s => {
+  const id = await s.submitJob({ workerId: 'w2' })
+  await s.reach(id, 'run', 'running')
+  const sessionId = s.sent('offer')[0].body.params.session.id
+  const half = 400000
+  const again = async () => {
+    for (const [chunk, part] of ['['.repeat(half), ']'.repeat(half)].entries()) await s.hostile('w2', 'conv.part', { convId: id, sessionId, messageId: 'm', messageSeq: 0, partId: 'm:0', ordinal: 0, rev: 1, final: true, part, chunk, of: 2 })
+    await s.flush()
+  }
+  await again()
+  assert.equal(s.storedParts(id).length, 0)
+  await s.restartCoordinator()
+  await s.settle()
+  assert.deepEqual(s.results().map(r => r.outcome), ['done'], 'the server lives, and so does the task')
+}, { workers: 2, forged: true })
+
+scenario('revoke-survives-a-rollback', async s => {
+  const mine = await s.submitJob({ workerId: 'w1' })
+  const id = await s.submitJob({ workerId: 'w2' })
+  await s.reach(id, 'run', 'running')
+  await s.reach(mine, 'run', 'running')
+  const sessionId = s.sent('offer').find(f => f.workerId === 'w2').body.params.session.id
+  const chunk = (n, part) => ({ convId: id, sessionId, messageId: 'm', messageSeq: 0, partId: 'm:0', ordinal: 0, rev: 1, final: true, part, chunk: n, of: 2 })
+  s.hostileBatch('w2', [
+    ['conv.status', { convId: mine, state: 'busy', at: 1 }, 1],
+    ['conv.part', chunk(0, '{no'), 2, 0],
+    ['conv.part', chunk(1, 'json'), 3],
+  ])
+  assert.equal(s.linkState('w2'), 'revoked')
+  await s.flush()
+  await s.restartCoordinator()
+  await s.flush()
+  assert.equal(s.linkState('w2'), 'revoked', 'the store knows it too')
+  assert.equal(await s.probe('w2'), 'revoked')
+  await s.settle()
+  assert.deepEqual(Object.fromEntries(s.results().map(r => [r.jobId, r.endCode])), { [mine]: 'completed', [id]: 'worker-revoked' })
+}, { workers: 2, forged: true })
+
+scenario('newer-worker-unknown-method', async s => {
+  const id = await s.submitJob()
+  await s.reach(id, 'run', 'running')
+  s.translate(f => f.type === 'tool.call' ? { ...f, body: { ...f.body, method: 'PATCH' } } : f)
+  for (const callId of ['a', 'b', 'c']) {
+    let answer
+    s.toolCall('w1', { callId, convId: id }).then(r => { answer = r })
+    await s.advance(100)
+    assert.equal(answer?.error, 'unsupported')
+  }
+  assert.equal(s.toolEffects().length, 0)
+  await s.settle()
+  assert.deepEqual(s.results().map(r => r.outcome), ['done'])
+})
+
+scenario('newer-worker-odd-type', async s => {
+  const id = await s.submitJob()
+  await s.reach(id, 'run', 'running')
+  await s.hostile('w1', 'constructor', {})
+  await s.hostile('w1', 'future.thing', {}, { seq: 0 })
+  await s.settle()
+  assert.deepEqual(s.results().map(r => r.outcome), ['done'])
+})
+
+for (const [name, type, extra] of [['number-beyond-counting', 'future.thing', { seq: 2 ** 53, prev: 0 }], ['deep-nesting', 'conv.part', {}]]) scenario(`bad-frame-${name}`, async s => {
+  const id = await s.submitJob()
+  await s.reach(id, 'run', 'running')
+  const sessionId = s.sent('offer')[0].body.params.session.id
+  await s.hostile('w1', type, { convId: id, sessionId, messageId: 'm', messageSeq: 0, partId: 'm:0', ordinal: 0, rev: 1, final: true, part: JSON.parse('['.repeat(150) + ']'.repeat(150)) }, extra)
+  assert.equal(s.storedParts(id).length, 0)
+  await s.settle()
+  assert.deepEqual(s.results().map(r => r.outcome), ['done'])
+})
+
+scenario('event-over-the-limit', async s => {
+  await s.prompt('chat', 'hello')
+  await s.settle()
+  s.watch('w1', 'chat')
+  await s.flush()
+  s.event('w1', 'chat', { type: 'big', text: 'x'.repeat(1200000) })
+  s.event('w1', 'chat', { type: 'small' })
+  await s.flush()
+  assert.deepEqual(s.told('conv.event').map(e => e.event.type), ['small'])
+})
+
+scenario('restored-copy-older-than-the-task', async s => {
+  const id = await s.submitJob({ workerId: 'w1' })
+  const copy = s.copyStore() // still queued here
+  await s.reach(id, 'run', 'running')
+  await s.restoreStore(copy)
+  await s.advance(1000)
+  assert.equal(s.linkState('w1'), 'revoked', 'it speaks of a task this store never gave it')
+  s.retarget(id, 'w2')
+  await s.settle()
+  assert.deepEqual(s.results().map(r => [r.outcome, r.workerId]), [['done', 'w2']])
+}, { workers: 2, needs: 'storeCopy', startsAgain: true })
+
 scenario('reply-reference-opens-nothing', async s => {
   const id = await s.submitJob({ workerId: 'w1' })
   await s.reach(id, 'run', 'running')

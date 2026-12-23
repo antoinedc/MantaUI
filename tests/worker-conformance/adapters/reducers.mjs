@@ -111,6 +111,7 @@ export async function create({ workers, slots, seed, capBytes, tied = {} }) {
         pick: (workerId) => runs().filter(r => r.run.status === 'queued' && (targets.get(r.key) ?? workerId) === workerId && last.get(r.key) !== workerId).map(r => r.key),
         onPart: b => told.push({ type: 'conv.part', ...b }),
         onStatus: b => told.push({ type: 'conv.status', ...b }),
+        onEvent: b => told.push({ type: 'conv.event', ...b }),
         onAsk: b => told.push({ type: 'conv.ask', ...b }),
         onChild: b => told.push({ type: 'conv.child', ...b }),
         onRun: (key, status) => { if (status === 'queued') schedule(0, place) }, // a run that comes back is placed at once, not at the next claim
@@ -337,6 +338,13 @@ export async function create({ workers, slots, seed, capBytes, tied = {} }) {
       if (r.ok) C.onFrame(w.conn, r.frame)
       else C.bad(w.conn, r.error)
     },
+    /** Several of them in one transaction, as a busy link's queue. */
+    hostileBatch(id, frames) {
+      const seq = store.getWorker(id).applied
+      C.onFrames(fleet.get(id).conn, frames.map(([type, body, n, prev]) => p.decode(JSON.stringify({ v: 1, type, id: uid(), seq: seq + n, ...(prev === undefined ? {} : { prev: seq + prev }), body })).frame))
+    },
+    event: (id, convId, event) => fleet.get(id).core.event(convId, event),
+    watch: (id, convId) => C.watch(id, [convId]),
     translate: fn => { translate = fn },
     refuseResults: n => { refusals = n },
     lateClose: id => C.disconnected(fleet.get(id).oldConn),

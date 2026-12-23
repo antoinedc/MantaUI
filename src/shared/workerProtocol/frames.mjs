@@ -1,5 +1,6 @@
 // Frame table, encode/decode/validate (Appendix A). Pure; no I/O.
-import { CLOSE, END_CODES, MAX_CHUNKS, MAX_DRAFT_BYTES, MAX_FRAME_BYTES, PROTOCOL, RPC_ERRORS } from "./constants.mjs";
+import { CLOSE, END_CODES, MAX_CHUNKS, MAX_DEPTH, MAX_DRAFT_BYTES, MAX_FRAME_BYTES, PROTOCOL, RPC_ERRORS } from "./constants.mjs";
+import { tooDeep } from "./depth.mjs";
 import { childConvId, isUlid } from "./ids.mjs";
 
 export class FrameTooLarge extends Error {
@@ -27,10 +28,10 @@ const nullable = (check) => {
   f.nullable = true;
   return f;
 };
-const int = (v) => (Number.isInteger(v) && v >= 0 ? null : "must be a non-negative integer");
-const pint = (v) => (Number.isInteger(v) && v >= 1 ? null : "must be a positive integer");
+const int = (v) => (Number.isSafeInteger(v) && v >= 0 ? null : "must be a non-negative integer");
+const pint = (v) => (Number.isSafeInteger(v) && v >= 1 ? null : "must be a positive integer");
 const nstr = nullable(str);
-const num = (v) => (typeof v === "number" && Number.isFinite(v) ? null : "must be a number");
+const num = (v) => (typeof v === "number" && Math.abs(v) <= Number.MAX_SAFE_INTEGER ? null : "must be a number in the safe range");
 const bool = (v) => (typeof v === "boolean" ? null : "must be a boolean");
 const any = () => null;
 const obj = (v) => (isObj(v) ? null : "must be an object");
@@ -65,6 +66,8 @@ const CRED_MODES = ["edge", "local"];
 const JOB_STATES = ["preparing", "launching", "running", "pausing", "stopping", "finishing"];
 const CONV_STATES = ["idle", "busy", "retry", "error"];
 const TURN_ENDS = ["succeeded", "failed", "interrupted"];
+/** Methods a `tool.call` may have. Reading, any other word passes and the coordinator answers `unsupported` (D18). */
+export const CALL_METHODS = Object.freeze(["GET", "POST", "DELETE"]);
 const ASK_KINDS = ["question", "permission"];
 const OUTCOMES = ["done", "failed", "stopped", "timed_out", "paused", "blocked"];
 const ids = { jobId: str, attempt: pint, epoch: pint };
@@ -112,6 +115,7 @@ function def(dir, flags, req, opt = {}, response = null) {
 const rpcResp = (req, opt = {}) => ({ req, opt });
 
 const DEFS = {
+  __proto__: null, // a type named like a member of every object ("constructor") is just unknown
   hello: def(
     "W2C",
     "",
@@ -207,7 +211,7 @@ const DEFS = {
   "tool.call": def(
     "W2C",
     "r",
-    { callId: str, convId: str, afterSeq: int, method: oneOf("GET", "POST", "DELETE"), path: str },
+    { callId: str, convId: str, afterSeq: int, method: str, path: str },
     { payload: any, run: shape(ids) },
     rpcResp({ status: int, body: nullable(any) }),
   ),
@@ -243,7 +247,7 @@ const DEFS = {
  * @type {Readonly<Record<string, {dir:"W2C"|"C2W"|"both", durable:boolean, rpc:boolean, ephemeral:boolean, required:string[], optional:string[], response?: {required:string[], optional:string[]}}>>}
  */
 export const FRAME_TYPES = Object.freeze(
-  Object.fromEntries(
+  Object.assign(Object.create(null), Object.fromEntries(
     Object.entries(DEFS).map(([type, d]) => {
       const row = {
         dir: d.dir,
@@ -256,10 +260,16 @@ export const FRAME_TYPES = Object.freeze(
       if (d.response) row.response = { required: Object.keys(d.response.req), optional: Object.keys(d.response.opt) };
       return [type, Object.freeze(row)];
     }),
-  ),
+  )),
 );
 
 const bad = (error) => ({ ok: false, close: CLOSE.badFrame, error });
+
+function seqError({ seq, prev }) {
+  const e = pint(seq);
+  if (e) return `durable frame needs seq, which ${e}`;
+  return prev !== undefined && (int(prev) || prev >= seq) ? `prev must be a seq before ${seq}` : null;
+}
 
 function checkBody(body, req, opt) {
   return shape(req, opt)(body);
@@ -278,14 +288,16 @@ export function validate(frame, opts = {}) {
   if (frame.v !== PROTOCOL) return bad(`envelope v must be ${PROTOCOL}`);
   if (typeof frame.type !== "string" || frame.type === "") return bad("type is required");
   const d = DEFS[frame.type];
-  if (!d) return { ok: true, unknown: true, type: frame.type, frame };
+  if (!d) {
+    const e = frame.seq === undefined ? null : seqError(frame); // the coordinator counts it, so it must be countable
+    return e ? bad(`${frame.type}: ${e}`) : { ok: true, unknown: true, type: frame.type, frame };
+  }
   const t = frame.type;
   if (!opts.draft) {
     if (!isUlid(frame.id)) return bad(`${t}: id must be a ULID`);
     if (d.durable) {
-      const e = pint(frame.seq);
-      if (e) return bad(`${t}: durable frame needs seq, which ${e}`);
-      if (frame.prev !== undefined && (int(frame.prev) || frame.prev >= frame.seq)) return bad(`${t}: prev must be a seq before ${frame.seq}`);
+      const e = seqError(frame);
+      if (e) return bad(`${t}: ${e}`);
     }
     if (d.dir === "C2W" && opts.requireAck && frame.ack === undefined) return bad(`${t}: ack is required on coordinator→worker frames`);
   }
@@ -299,12 +311,13 @@ export function validate(frame, opts = {}) {
     const e = checkBody(frame.body, d.response.req, d.response.opt);
     return e ? bad(`${t} response: ${e}`) : { ok: true, frame };
   }
-  const e = checkBody(frame.body, d.req, d.opt) ?? RULES[t]?.(frame.body);
+  const e = checkBody(frame.body, d.req, d.opt) ?? RULES[t]?.(frame.body, opts);
   return e ? bad(`${t}: ${e}`) : { ok: true, frame };
 }
 
 /** What a table of fields can't say. */
 const RULES = {
+  "tool.call": (b, { draft }) => (draft && !CALL_METHODS.includes(b.method) ? `method must be one of ${CALL_METHODS.join("|")}` : null),
   "conv.part": ({ chunk, of, part }) => {
     if (chunk === undefined && of === undefined) return null;
     if (!(of <= MAX_CHUNKS && chunk < of)) return `chunk ${chunk} of ${of} is not possible`;
@@ -342,6 +355,7 @@ export function checkDraft(d, { re } = {}) {
   }
   const bytes = Buffer.byteLength(text, "utf8");
   if (bytes > MAX_DRAFT_BYTES) return new BadInput("too_large", `${d.type}: ${bytes} bytes; the limit is ${MAX_DRAFT_BYTES}`);
+  if (tooDeep(text, MAX_DEPTH)) return new BadInput("invalid", `${d.type}: nested deeper than ${MAX_DEPTH}`);
   const v = validate(re ? { ...d, re } : d, { draft: true });
   return v.ok && !v.unknown ? null : new BadInput("invalid", v.error ?? `${d.type}: no such frame`);
 }
@@ -355,6 +369,7 @@ export function checkDraft(d, { re } = {}) {
 export function decode(text, opts = {}) {
   if (typeof text !== "string") return bad("frame must be text");
   if (Buffer.byteLength(text, "utf8") > MAX_FRAME_BYTES) return bad(`frame exceeds ${MAX_FRAME_BYTES} bytes`);
+  if (tooDeep(text)) return bad(`nested deeper than ${MAX_DEPTH}`);
   let parsed;
   try {
     parsed = JSON.parse(text);

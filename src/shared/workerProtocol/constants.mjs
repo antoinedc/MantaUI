@@ -7,6 +7,8 @@ export const MAX_FRAME_BYTES = 1048576;
 export const MAX_DRAFT_BYTES = MAX_FRAME_BYTES - 1024;
 /** A result's text on the wire (as JSON); the whole text is in the conversation. */
 export const RESULT_TEXT_BYTES = 262144;
+/** How deep JSON may nest in a frame or a joined part. A record has a handful of levels; hundreds of thousands overflow whoever copies them. */
+export const MAX_DEPTH = 100;
 /** One conversation part travels in at most this many chunks. */
 export const MAX_CHUNKS = 256;
 
@@ -68,6 +70,8 @@ export const HTTP = Object.freeze({
   log: "/worker/v1/runs/:jobId/:attempt/engine.log.gz", // PUT, before `finished`: the engine's own log, at most 20 MiB
 });
 
+/** On every answer of `latest`, 204 too: where the box has each branch now (refs.mjs). A machine moves its copy's branches by this alone. */
+export const REFS_HEADER = "x-manta-refs";
 /** On PUT `work`: the full commit id the bundle's one ref points at. */
 export const HEAD_HEADER = "x-manta-head";
 

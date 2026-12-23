@@ -1,6 +1,7 @@
 // The frozen API of the worker protocol package. Both the coordinator and the worker daemon import from here.
 export * from "./constants.mjs";
 export * from "./ids.mjs";
+export * from "./refs.mjs";
 export * from "./frames.mjs";
 export * from "./version.mjs";
 export * from "./ackTracker.mjs";

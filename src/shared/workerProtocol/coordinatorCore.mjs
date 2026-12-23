@@ -17,7 +17,7 @@ import { ACK_AFTER_FRAMES, ACK_AFTER_MS, CLOSE, PROTOCOL, TIMERS } from "./const
 import { createAckTracker } from "./ackTracker.mjs";
 import { admitCall, finishCall } from "./callLedger.mjs";
 import { eraOf, initialConv, reduceConv } from "./conversationReducer.mjs";
-import { BadInput, checkDraft, draft, FRAME_TYPES, isDurableType, stamp } from "./frames.mjs";
+import { BadInput, CALL_METHODS, checkDraft, draft, FRAME_TYPES, isDurableType, stamp } from "./frames.mjs";
 import { BadPart } from "./records.mjs";
 import { createUlid } from "./ids.mjs";
 import { initialRun, reconcileAction, reduceRun } from "./runReducer.mjs";
@@ -64,11 +64,15 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
   let tx = null;
   function unit(fn) {
     if (tx) return fn(tx);
-    const t = { out: [], after: [] };
+    const t = { out: [], after: [], links: new Map() };
     tx = t;
     let value;
     try {
       value = store.tx(() => fn(t));
+    } catch (e) {
+      // the store went back, and so must the link states: a revoke that only memory knew would never be stored
+      for (const [id, link] of t.links) link ? memory.set(id, link) : memory.delete(id);
+      throw e;
     } finally {
       tx = null;
     }
@@ -144,6 +148,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     const link = memory.get(workerId) ?? row.link;
     const { state, effects } = reduceWorker(link, { now: now(), ...event });
     // (the time of the last frame alone is not worth a write per frame: it starts over with the process anyway)
+    if (!t.links.has(workerId)) t.links.set(workerId, memory.get(workerId));
     memory.set(workerId, state);
     if (state.status !== link.status || event.name === "restore") store.putWorker({ ...row, link: state });
     for (const e of effects) {
@@ -419,6 +424,7 @@ export function createCoordinatorCore({ store, transmit, close, host, accept, de
     const b = f.body;
     const answer = (r) => sendNow(workerId, draft("tool.call", r), { re: f.id });
     if (l.tracker.ack() < b.afterSeq) return drop(workerId, CLOSE.gap, "a call ahead of its frames"); // comes again after the replay
+    if (!CALL_METHODS.includes(b.method)) return answer({ error: "unsupported", message: `this server doesn't know ${b.method}` }); // from a newer worker
     if (standing !== "ok") return answer({ error: "not_found" });
     const conv = store.getConv(b.convId);
     const run = conv.runKey ? store.getRun(conv.runKey).run : null;

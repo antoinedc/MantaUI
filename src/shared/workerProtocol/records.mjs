@@ -6,6 +6,9 @@
 // A record without a `content` array (a user message, an idle marker) is one part. `messageSeq` is the record's place in its
 // engine's session; a conversation that moved to another machine is ordered by era first (conversationReducer.mjs, `eraOf`). The payload is never interpreted here: `hello.opencode.records` names its format and the reader picks its decoder.
 
+import { MAX_DEPTH } from "./constants.mjs";
+import { tooDeep } from "./depth.mjs";
+
 /** @returns {{ messageId:string, messageSeq:number, partId:string, ordinal:number, part:any }[]} */
 export function splitRecord(record, messageSeq) {
   const base = { messageId: record.id, messageSeq };
@@ -32,21 +35,26 @@ export function joinRecords(parts) {
     });
 }
 
-/** Cut one `conv.part` body whose payload is over `max` bytes into chunks (the payload's JSON text, in order). */
+/** A part sits two levels down in its frame, so a joined one may be as deep as one that travelled whole. */
+const PART_DEPTH = MAX_DEPTH - 2;
+
+/** Cut one `conv.part` body whose payload is over `max` bytes into chunks (the payload's JSON text, in order). One that nests too deeply stays whole: `emit` refuses it. */
 export function chunkPart(body, max = 512 * 1024) {
   const text = JSON.stringify(body.part);
-  if (Buffer.byteLength(text) <= max) return [body];
+  if (Buffer.byteLength(text) <= max || tooDeep(text, PART_DEPTH)) return [body];
   const step = Math.floor(max / 4); // worst case 4 bytes per character, and JSON-in-JSON escaping stays under the frame limit
   const pieces = [];
   for (let i = 0; i < text.length; i += step) pieces.push(text.slice(i, i + step));
   return pieces.map((piece, i) => ({ ...body, part: piece, chunk: i, of: pieces.length }));
 }
 
-/** The chunks of a part don't make a record. The core closes that worker's link; a store lets it through (its transaction rolls back). */
+/** The chunks of a part don't make a record (not JSON, or nested so deep that copying it would overflow). The core closes that worker's link; a store lets it through (its transaction rolls back). */
 export class BadPart extends Error {}
 export function joinChunks(pieces) {
+  const text = pieces.join("");
+  if (tooDeep(text, PART_DEPTH)) throw new BadPart("the chunks of a part nest too deeply");
   try {
-    return JSON.parse(pieces.join(""));
+    return JSON.parse(text);
   } catch {
     throw new BadPart("the chunks of a part are not JSON");
   }

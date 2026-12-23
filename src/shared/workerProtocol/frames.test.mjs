@@ -156,7 +156,6 @@ test("enum and limit checks", () => {
   const cases = [
     ["job.result", (b) => (b.outcome = "exploded")],
     ["job.result", (b) => (b.endCode = "because")],
-    ["tool.call", (b) => (b.method = "PATCH")],
     ["job.limits", (b) => (b.limits.ceilingMs = "long")],
     ["conv.open", (b) => (b.workdir = { localPath: "/w" })],
     ["job.state", (b) => (b.state = "queued")],
@@ -203,6 +202,33 @@ test("checkDraft: what fits passes, with its envelope; too much or the wrong sha
   assert.equal(checkDraft(prompt(MAX_DRAFT_BYTES)).code, "too_large");
   assert.equal(checkDraft(draft("start", {})).code, "invalid");
   assert.equal(checkDraft(draft("tool.call", { status: 204, body: null }), { re: "x" }), null, "an empty answer is an answer");
+});
+
+test("decode refuses what would overflow or miscount, and a type named like an object's own member is just unknown", () => {
+  const raw = (over) => decode(JSON.stringify({ v: 1, type: "future.thing", id: valid.claim.id, body: {}, ...over }));
+  for (const over of [{ seq: 0 }, { seq: -1 }, { seq: 1.5 }, { seq: 2 ** 53 }, { seq: 3, prev: 3 }]) assert.equal(raw(over).ok, false, JSON.stringify(over));
+  assert.equal(raw({ seq: 3, prev: 1 }).unknown, true);
+  for (const type of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.equal(raw({ type }).unknown, true, type);
+    assert.equal(FRAME_TYPES[type], undefined, type);
+  }
+  const deep = (n) => `{"v":1,"type":"conv.event","id":"${valid.claim.id}","body":{"convId":"c","event":{"x":${"[".repeat(n)}${"]".repeat(n)}}}}`;
+  assert.equal(decode(deep(97)).ok, true);
+  assert.equal(decode(deep(98)).ok, false);
+  assert.equal(decode(deep(400000)).ok, false);
+  assert.equal(decode(deep(97).replace("[]", '["\\"[[[[[["]')).ok, true, "brackets in a text don't count");
+  for (const [type, field] of [["conv.part", "messageSeq"], ["conv.part", "rev"], ["job.usage", "usageSeq"], ["job.state", "at"]]) {
+    const f = clone(valid[type]);
+    f.body[field] = 2 ** 53;
+    assert.equal(decode(JSON.stringify(f)).ok, false, `${type}.${field}`);
+  }
+});
+
+test("a tool call's method: held to the list when written, any word when read", () => {
+  const f = clone(valid["tool.call"]);
+  f.body.method = "PATCH";
+  assert.equal(decode(JSON.stringify(f)).ok, true);
+  assert.equal(checkDraft(draft("tool.call", f.body)).code, "invalid");
 });
 
 test("RPC responses carry `re` and a documented result, or an error", () => {

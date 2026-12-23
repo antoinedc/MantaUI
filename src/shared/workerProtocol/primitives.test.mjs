@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { CLOSE, PROTOCOL, SUBPROTOCOL, TIMERS, createAckTracker, checkHello, compareSemver, createUlid, isUlid, ulid, admitCall, chunkPart, finishCall, joinChunks, joinRecords, splitRecord } from "./index.mjs";
+import { CLOSE, PROTOCOL, SUBPROTOCOL, TIMERS, createAckTracker, checkHello, compareSemver, createUlid, isUlid, ulid, admitCall, chunkPart, finishCall, joinChunks, joinRecords, splitRecord, BadPart, checkDraft, draft, formatRefs, parseRefs } from "./index.mjs";
 
 test("constants match Appendix A", () => {
   assert.equal(PROTOCOL, 1);
@@ -132,6 +132,24 @@ test("records: any record comes back exactly as it was, from parts in any order;
   assert.ok(chunks.length > 1 && chunks.every((c) => Buffer.byteLength(JSON.stringify(c)) < 900 * 1024));
   assert.deepEqual(joinChunks(chunks.map((c) => c.part)), body.part);
   assert.deepEqual(chunkPart({ part: 1 }), [{ part: 1 }]);
+});
+
+test("records: a part that nests too deeply is BadPart when joined, and is never cut into chunks", () => {
+  const deep = (n) => "[".repeat(n) + "]".repeat(n);
+  assert.throws(() => joinChunks([deep(200000).slice(0, 200000), deep(200000).slice(200000)]), BadPart);
+  assert.throws(() => joinChunks([deep(99)]), BadPart);
+  assert.doesNotThrow(() => structuredClone(joinChunks([deep(98)])));
+  const part = [JSON.parse(deep(150)), "x".repeat(600000)];
+  const pieces = chunkPart({ convId: "c", part });
+  assert.equal(pieces.length, 1);
+  assert.equal(checkDraft(draft("conv.part", pieces[0])).code, "invalid", "so the daemon hears of it");
+});
+
+test("refs: branch positions there and back; anything else is not usable", () => {
+  const refs = [{ sha: "a".repeat(40), ref: "refs/heads/main" }, { sha: "b".repeat(64), ref: "refs/heads/é,=x" }];
+  assert.deepEqual(parseRefs(formatRefs(refs)), refs);
+  assert.match(formatRefs(refs), /^[\x21-\x7e]+$/);
+  for (const t of [undefined, "", "x", `${"a".repeat(40)}=refs%2Ftags%2Fv1`, `${"a".repeat(40)}=%E0`, `${"a".repeat(39)}=refs%2Fheads%2Fm`]) assert.equal(parseRefs(t), null, String(t));
 });
 
 test("callLedger: one effect per call id, whatever is asked again", () => {

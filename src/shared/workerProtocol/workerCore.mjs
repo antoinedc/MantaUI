@@ -418,9 +418,13 @@ export function createWorkerCore({ journal, identity, slots, transmit, perform, 
       announce(tx, id);
       return id;
     }).then(orThrow),
-    /** An engine event, sent only while someone watches; never stored. */
+    /** An engine event, sent only while someone watches; never stored. One that can't travel is dropped: its finished part carries the same. */
     event(convId, event) {
-      if (watched.has(convId)) sendNow(draft("conv.event", { convId, event }));
+      if (!online || !watched.has(convId)) return;
+      const d = draft("conv.event", { convId, event });
+      const wrong = checkDraft(d);
+      if (wrong) log("info", wrong.message);
+      else sendNow(d);
     },
     reply(re, type, body) {
       const wrong = checkDraft(draft(type, body), { re });

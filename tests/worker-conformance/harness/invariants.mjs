@@ -5,9 +5,9 @@ const durable = f => `${f.workerId}/${f.seq}/${f.id}`
 
 // All ledgers are append-only and outlive both processes. Never derive expectations
 // from the post-recovery coordinator database or the post-trim journal.
-export function check(s, { slots, forged = false }) {
+export function check(s, { slots, forged = false, startsAgain = false }) {
   const started = s.starts().map(attempt)
-  assert.equal(new Set(started).size, started.length, 'I1 duplicate start')
+  if (!startsAgain) assert.equal(new Set(started).size, started.length, 'I1 duplicate start')
   const submitted = s.attempts().map(attempt).sort()
   assert.deepEqual(s.results().map(attempt).sort(), submitted, 'I2 parent deliveries')
   // Every frame a worker put on the wire was applied, and once; the only exception is one that a later frame made pointless.
@@ -38,7 +38,7 @@ export function check(s, { slots, forged = false }) {
         p.at >= e.at && p.at <= e.at + 1000), 'I5 credential not refused in time')
     }
     if (e.kind === 'restart') restarted = true
-    if (restarted && e.kind === 'offer') assert.ok(!running.has(attempt(e)), 'I6 re-offered started run')
+    if (restarted && !startsAgain && e.kind === 'offer') assert.ok(!running.has(attempt(e)), 'I6 re-offered started run')
     if (e.kind === 'grace') {
       assert.equal(s.results().find(r => attempt(r) === attempt(e))?.outcome, e.expected, 'I7 outcome changed')
     }
