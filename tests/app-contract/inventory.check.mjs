@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildInventory } from "./inventory.mjs";
+import { buildInventory, stable } from "./inventory.mjs";
 import { CASES } from "./cases/index.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -18,7 +18,7 @@ const recorded = JSON.parse(readFileSync(join(HERE, "inventory.json"), "utf8"));
 const { inventory, stale } = await buildInventory();
 
 test("inventory.json equals the inventory built from the code", () => {
-  assert.equal(JSON.stringify(inventory, null, 2) + "\n", readFileSync(join(HERE, "inventory.json"), "utf8"), "run: node tests/app-contract/inventory.mjs --write");
+  assert.equal(stable(inventory), readFileSync(join(HERE, "inventory.json"), "utf8"), "run: node tests/app-contract/inventory.mjs --write");
 });
 
 test("every surface has a case or a stated reason; every case claims surfaces that exist", () => {

@@ -105,28 +105,27 @@ export const cases = [
   {
     id: "chat-question",
     area: "chat",
-    title: "the seeded chat is waiting on a question: it is replayed on connect, listed, and answering resumes the turn",
-    surfaces: ["rpc:opencode:question-reply", "rpc:opencode:questions", "event:stream/questions", "event:stream/attention"],
+    title: "a chat asked a question: the turn went on, the box holds the question, and the answer reaches the chat as a message",
+    surfaces: ["rpc:agents:questions", "rpc:agents:question-answer", "rpc:opencode:questions", "event:taskQuestion"],
     async run(ctx) {
       await fixture(ctx);
       const sid = ctx.session("alpha/Chat two").id;
-      // a client that connects while a question is open is told about it at once (the sidebar badge and the card)
       const ev = ctx.client.events({});
       await ev.opened();
-      await ev.waitFor((f) => f.kind === "stream" && f.sub === "questions" && f.sessionId === sid, { what: "the open question replayed on connect" });
-      const listed = await ctx.rpc("opencode:questions", [sid], { name: "the open question" });
-      const q = listed.result.find((x) => x.sessionID === sid);
-      ctx.expect(q && q.questions?.[0]?.options?.length === 2, `the question lists its options, got ${JSON.stringify(listed.body)?.slice(0, 300)}`);
-      const answered = await ctx.rpc("opencode:question-reply", [{ requestId: q.id, answers: [["Apple"]], sessionId: sid }], { name: "answer the question" });
-      ctx.expect(answered.status === 200, `question-reply answered ${answered.status}`);
-      await ctx.until(async () => toolParts(await readMessages(ctx, sid), "question").at(-1)?.state?.status === "completed", { what: "the question tool to complete" });
+      const none = await ctx.rpc("opencode:questions", [sid], { name: "nothing is left waiting inside the turn" });
+      ctx.expect(none.result.length === 0, `the turn is not held by its question, got ${JSON.stringify(none.body)?.slice(0, 200)}`);
+      const listed = await ctx.rpc("agents:questions", [], { name: "the open question", mode: "schema" });
+      const q = listed.result.find((x) => x.questions?.[0]?.options?.length === 2);
+      ctx.expect(q, `the question lists its options, got ${JSON.stringify(listed.body)?.slice(0, 400)}`);
+      const before = (await readMessages(ctx, sid)).length;
+      const answered = await ctx.rpc("agents:question-answer", [{ id: q.id, answers: [["Apple"]] }], { name: "answer the question", mode: "schema" });
+      ctx.expect(answered.status === 200, `question-answer answered ${answered.status} ${JSON.stringify(answered.body)}`);
+      await ctx.until(async () => (await readMessages(ctx, sid)).slice(before).some((m) => JSON.stringify(m).includes("Apple")), { what: "the answer to arrive in the chat", timeoutMs: 60_000 });
       await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[sid]?.busy === false, { what: "the chat to go idle", timeoutMs: 60_000 });
-      await sleep(1000);
-      ctx.observeEvents("the /events stream around a question", ["event:stream/questions", "event:stream/attention"], framesFor(ev.frames, sid), { chain: [], only: (k) => ["stream/questions", "stream/attention", "stream/running", "stream/turnComplete"].includes(k) });
+      ctx.observeEvents("the /events stream around an answer", ["event:taskQuestion"], ev.frames, { chain: [], only: (k) => k === "taskQuestion" });
       ev.close();
-      const part = toolParts(await readMessages(ctx, sid), "question").at(-1);
-      ctx.expect(String(part.state.output).includes("Apple"), `the answer is in the question tool's output: ${JSON.stringify(part.state)?.slice(0, 300)}`);
-      await ctx.rpc("opencode:questions", [sid], { name: "no open question after the answer" });
+      const left = (await ctx.client.rpc("agents:questions")).body.result;
+      ctx.expect(!left.some((x) => x.id === q.id), "an answered question is no longer open");
     },
   },
   {

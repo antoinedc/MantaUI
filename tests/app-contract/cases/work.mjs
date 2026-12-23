@@ -47,7 +47,7 @@ export const cases = [
     title: "routines: create, read, update, run now to a report, read the run, mark read, memory, delete — and the tools' routes",
     surfaces: [
       "rpc:routines:summary", "rpc:routines:get", "rpc:routines:create", "rpc:routines:update", "rpc:routines:delete", "rpc:routines:run-now", "rpc:routines:run-get",
-      "rpc:routines:mark-read", "rpc:routines:memory-set", "rpc:routines:keep-in-sidebar", "rpc:routines:move-to-chat", "rpc:routines:move-to-routines",
+      "rpc:routines:mark-read", "rpc:routines:memory-set", "rpc:routines:move-to-chat", "rpc:routines:move-to-routines",
       "rpc:routines:convert-preview", "rpc:routines:convert-commit", "event:routines.updated",
       "http:GET /api/routines", "http:POST /api/routines", "http:PATCH /api/routines/:param", "http:DELETE /api/routines/:param", "http:POST /api/routines/:param/run", "http:POST /api/routines/report",
     ],
@@ -71,7 +71,6 @@ export const cases = [
       ctx.expect(got.result?.run?.status === "done" && got.result.run.report?.title === "Contract report", `the run ends done with the report the model filed, got ${JSON.stringify(got.result?.run)?.slice(0, 400)}`);
       await ctx.rpc("routines:mark-read", [[runId]], { name: "mark the run read", mode: "schema" });
       await ctx.rpc("routines:memory-set", [id, "contract memory"], { name: "set the routine's memory", mode: "schema" });
-      await ctx.rpc("routines:keep-in-sidebar", [runId], { name: "keep the run's session in the sidebar", mode: "status" });
       await ctx.rpc("routines:summary", [], { name: "the Routines page", mode: "schema" });
       const chat = ctx.session("alpha/Chat one");
       await ctx.rpc("routines:move-to-chat", [id, { type: "session", sessionID: chat.id }], { name: "move the routine into a chat", mode: "status" });

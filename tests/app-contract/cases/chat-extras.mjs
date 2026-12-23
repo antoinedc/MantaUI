@@ -92,17 +92,17 @@ export const cases = [
   {
     id: "chat-question-reject",
     area: "chat",
-    title: "reject a question instead of answering it",
-    surfaces: ["rpc:opencode:question-reject"],
+    title: "dismiss a question instead of answering it; the engine-level reply and reject refuse a question that is gone",
+    surfaces: ["rpc:agents:question-dismiss", "rpc:opencode:question-reject", "rpc:opencode:question-reply"],
     async run(ctx) {
-      const t = await turn(ctx, "alpha/Chat two", "Use the question tool to ask which fruit", { wait: false, step: "opencode:prompt (asks a question again)" });
+      const t = await turn(ctx, "alpha/Chat two", "Use the question tool to ask which fruit", { step: "opencode:prompt (asks a question again)" });
       const sid = t.session.id;
-      const q = (await ctx.until(async () => ((await ctx.client.rpc("opencode:questions", sid)).body?.result ?? []).filter((x) => x.sessionID === sid).at(-1) ?? null, { what: "the question" }));
-      const r = await ctx.rpc("opencode:question-reject", [{ requestId: q.id, sessionId: sid }], { name: "reject the question", mode: "status" });
-      ctx.expect(r.status === 200, `question-reject answered ${r.status} ${JSON.stringify(r.body)}`);
-      await ctx.until(async () => (await ctx.client.rpc("sessions:window-status")).body?.result?.[sid]?.busy === false, { what: "the chat to go idle after the rejection", timeoutMs: 60_000 });
       t.ev.close();
-      await ctx.rpc("opencode:questions", [sid], { name: "no question open after the rejection", mode: "schema" });
+      const q = await ctx.until(async () => ((await ctx.client.rpc("agents:questions")).body?.result ?? []).find((x) => x.questions?.[0]?.header === "Fruit") ?? null, { what: "the question" });
+      const r = await ctx.rpc("agents:question-dismiss", [{ id: q.id }], { name: "dismiss the question", mode: "schema" });
+      ctx.expect(r.status === 200, `question-dismiss answered ${r.status} ${JSON.stringify(r.body)}`);
+      await ctx.rpc("opencode:question-reject", [{ requestId: "que_no_such", sessionId: sid }], { name: "reject a question that is gone", mode: "status" });
+      await ctx.rpc("opencode:question-reply", [{ requestId: "que_no_such", answers: [["Apple"]], sessionId: sid }], { name: "answer a question that is gone", mode: "status" });
     },
   },
   {

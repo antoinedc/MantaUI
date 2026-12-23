@@ -33,11 +33,11 @@ export async function promptAndWait(c, sessionId, text, { timeoutMs = 60_000 } =
   }
 }
 
-/** Wait until an open question exists for the session (the scripted model asked one). */
+/** Wait until the box holds an open question of the session (it takes the question over, and the turn goes on without the answer). */
 export async function waitQuestion(c, sessionId, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const qs = (await c.rpc("opencode:questions", sessionId)).body?.result ?? [];
+    const qs = ((await c.rpc("agents:questions")).body?.result ?? []).filter((q) => q.askedBy?.sessionID === sessionId || q.sessionID === sessionId || q.parentSessionID === sessionId);
     if (qs.length) return qs[0];
     if (Date.now() > deadline) throw new Error(`no question appeared for ${sessionId}`);
     await sleep(400);
@@ -75,7 +75,7 @@ export async function seedFixture(c, fixture) {
   await promptAndWait(c, a1.sessionId, "Run exactly this shell command and nothing else: echo fixture-ok . Then reply with exactly: ran it");
 
   // an open question in alpha/Chat two
-  await prompt(c, a2.sessionId, "Use the question tool to ask which fruit");
+  await promptAndWait(c, a2.sessionId, "Use the question tool to ask which fruit");
   await waitQuestion(c, a2.sessionId);
 
   // Manta tool calls from beta/Chat one — each reaches the box as in production (tool → plugin → /api/…), carrying the call's own

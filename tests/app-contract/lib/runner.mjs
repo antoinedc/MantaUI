@@ -6,13 +6,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClient } from "./client.mjs";
 import { compareCase, toRecordedStep } from "./compare.mjs";
-import { CaseFailure, createContext, schemasOfSteps } from "./context.mjs";
+import { CaseFailure, createContext } from "./context.mjs";
 import { createNormalizer } from "./normalize.mjs";
 import { CASES } from "../cases/index.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const RECORDINGS_DIR = join(HERE, "..", "recordings");
-export const SCHEMAS_PATH = join(HERE, "..", "schemas.json");
 
 /**
  * What the cases need to know about the server's fixture: where the projects live and the box identity. For a server we booted this is
@@ -64,8 +63,9 @@ export function recordingPath(id) {
 
 export function writeRecording(testCase, result) {
   mkdirSync(RECORDINGS_DIR, { recursive: true });
-  const body = { id: testCase.id, area: testCase.area, title: testCase.title, surfaces: testCase.surfaces, steps: result.steps.map(toRecordedStep) };
-  writeFileSync(recordingPath(testCase.id), `${JSON.stringify(body, null, 2)}\n`);
+  // one line per step: a changed answer is one changed line in review, and the whole contract stays a few hundred lines
+  const steps = result.steps.map((s) => JSON.stringify(toRecordedStep(s))).join(",\n");
+  writeFileSync(recordingPath(testCase.id), `{"id":${JSON.stringify(testCase.id)},"area":${JSON.stringify(testCase.area)},"title":${JSON.stringify(testCase.title)},"steps":[\n${steps}\n]}\n`);
 }
 
 export function readRecording(id) {
@@ -78,11 +78,7 @@ export function recordedIds() {
   return existsSync(RECORDINGS_DIR) ? readdirSync(RECORDINGS_DIR).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)) : [];
 }
 
-export function mergeSchemas(into, add) {
-  for (const [k, v] of Object.entries(add)) into[k] = { ...(into[k] ?? {}), ...v };
-  return into;
-}
-export { schemasOfSteps, compareCase };
+export { compareCase };
 
 /** The error of a failed case as a readable block. */
 export function describeError(e) {

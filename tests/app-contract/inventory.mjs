@@ -14,12 +14,10 @@
 //                                                                 stream `case "sub"` routing, the /pty socket
 //   tools    docs/opencode-tools/*.ts + docs/opencode-plugins-v2/manta/{tools,lib}/*.ts — `call("METHOD", "/api/…")`
 //
-// A surface is `{id, surface, name, consumers, refs, requestSchema, responseSchema, case, notCovered?}`:
+// A surface is `{id, surface, name, consumers, refs, case, notCovered?}`:
 //   - `case`      the id of the case (cases/index.mjs) that exercises it, else null
 //   - `notCovered` a reason (notcovered.mjs) — REQUIRED when `case` is null: a surface with neither makes this script fail, so a
 //                  channel / route / event added to an app later cannot slip in without a case or a stated reason.
-//   - schemas     the shape recorded from today's server (schemas.json, written by record.mjs); null until recorded / for event
-//                  kinds whose payload is checked structurally by the case itself.
 //
 // Pure file reading: no network, no server, no tmux.
 
@@ -361,10 +359,6 @@ export async function buildInventory() {
   }
   // the desktop's terminal path: rpc pty:* + the `pty` event kind are already in (rpc:pty:spawn …, event:pty)
 
-  // schemas recorded from today's server
-  const schemasPath = join(HERE, "schemas.json");
-  const schemas = existsSync(schemasPath) ? JSON.parse(readFileSync(schemasPath, "utf8")) : {};
-
   // case linkage
   const { CASES } = await import("./cases/index.mjs");
   const { notCoveredReason } = await import("./notcovered.mjs");
@@ -378,9 +372,8 @@ export async function buildInventory() {
       surface: s.surface,
       name: s.name,
       consumers,
-      refs: s.refs.sort(),
-      requestSchema: schemas[s.id]?.requestSchema ?? null,
-      responseSchema: schemas[s.id]?.responseSchema ?? null,
+      // files only: a line number would make every edit of an app file fail this suite
+      refs: [...new Set(s.refs.map((r) => r.replace(/:\d+$/, "")))].sort(),
       case: caseOf.get(s.id) ?? null,
     };
     if (!out.case) {
@@ -410,8 +403,8 @@ export async function buildInventory() {
   return { inventory: { generatedBy: "tests/app-contract/inventory.mjs", summary, surfaces }, unmatched, stale };
 }
 
-function stable(o) {
-  return `${JSON.stringify(o, null, 2)}\n`;
+export function stable(o) {
+  return `{"generatedBy":${JSON.stringify(o.generatedBy)},\n"summary":${JSON.stringify(o.summary)},\n"surfaces":[\n${o.surfaces.map((x) => JSON.stringify(x)).join(",\n")}\n]}\n`;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

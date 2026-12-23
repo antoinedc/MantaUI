@@ -11,13 +11,16 @@ export function toRecordedStep(step) {
   if (step.volatile) rec.volatile = step.volatile;
   if (step.unordered) rec.unordered = step.unordered;
   rec.request = step.request;
-  rec.response = step.response;
+  // Only what `compareStep` reads is stored: a body nobody compares is weight, and churns with every record.
+  if (step.mode === "status") rec.response = { status: step.response.status, error: isErrorBody(step.response.body) };
+  else if (step.mode === "schema") rec.response = { status: step.response.status };
+  else rec.response = step.response;
   if (step.mode === "schema" && step.raw !== undefined) rec.schema = step.optional?.length ? stripRequired(inferSchema(step.raw), step.optional) : inferSchema(step.raw);
   if (step.optional) rec.optional = step.optional;
   return rec;
 }
 
-const isErrorBody = (b) => b && typeof b === "object" && !Array.isArray(b) && typeof b.error === "string";
+const isErrorBody = (b) => !!b && typeof b === "object" && !Array.isArray(b) && typeof b.error === "string";
 
 export function compareStep(recorded, actual) {
   const problems = [];
@@ -35,7 +38,7 @@ export function compareStep(recorded, actual) {
     return problems;
   }
   if (recorded.mode === "status") {
-    if (isErrorBody(r.body) !== isErrorBody(a.body)) problems.push(`error body: recorded ${isErrorBody(r.body) ? "an error" : "no error"}, actual ${isErrorBody(a.body) ? "an error" : "no error"}`);
+    if (r.error !== isErrorBody(a.body)) problems.push(`error body: recorded ${r.error ? "an error" : "no error"}, actual ${isErrorBody(a.body) ? "an error" : "no error"}`);
     return problems;
   }
   if (recorded.mode === "schema") {
