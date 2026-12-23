@@ -5,18 +5,18 @@
 #     it already has that major; otherwise the latest v<major>.x linux tarball is downloaded from nodejs.org, checked against that
 #     release's SHASUMS256.txt, unpacked outside the checkout and put first on PATH.
 #   - Packages (skipped when the checkout already has node_modules): the prepared snapshot's (scripts/fs-snapshot.sh, in
-#     /opt/mantaui-deps) are moved into the checkout. Same package.json and package-lock.json as the snapshot: nothing is
+#     /root/repo) are moved into the checkout. Same package.json and package-lock.json as the snapshot: nothing is
 #     installed. Otherwise the lockfile is checked against package.json (as `npm ci` would) and only the difference is installed.
 #     Without prepared packages for this Node major: `npm ci`, as CI runs it.
 #   - Pillow: `npm test` runs scripts/build-og-image.py, which imports PIL (CI installs it too).
 # Prints `[fs-prepare] node vX npm vY`. Returns 1 (the runner then does not run the job) on any failure or if the final Node major
 # differs from .nvmrc. Sourced, so no `set` options and no `exit`.
 # Test overrides: FSPREP_NODE_DIST (default https://nodejs.org/dist), FSPREP_NODE_DIR (default /opt/fs-node),
-# FSPREP_DEPS_DIR (default /opt/mantaui-deps).
+# FSPREP_DEPS_DIR (default /root/repo).
 
 fs_run_prepare() {
   local dist="${FSPREP_NODE_DIST:-https://nodejs.org/dist}" dir="${FSPREP_NODE_DIR:-/opt/fs-node}"
-  local deps="${FSPREP_DEPS_DIR:-/opt/mantaui-deps}"
+  local deps="${FSPREP_DEPS_DIR:-/root/repo}"
   local want have arch tmp sums line sha file
 
   want="$(tr -d '[:space:]' < .nvmrc 2>/dev/null | sed -E 's/^v//; s/\..*$//')"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and swap the prepared Freestyle snapshot this repo's VM checks start from (`fs-run.sh … dev-manta-base`).
-# It holds: the .nvmrc Node major as the default `node`; node_modules for this checkout's lockfile in /opt/mantaui-deps (which
+# It holds: the .nvmrc Node major as the default `node`; node_modules for this checkout's lockfile in /root/repo (which
 # scripts/fs-run-prepare.sh moves into the job's checkout); git, tmux, xvfb and Electron's libraries; the pinned OpenCode binary.
 # It is built from a clean public base image and only package manifests and two fetch scripts are sent to it: no source, no secret.
 #
@@ -27,7 +27,7 @@ print("".join(s["id"] for s in json.load(sys.stdin)["snapshots"] if s.get("slug"
 }
 
 build() {
-  local major vm tmp
+  local major vm tmp replaced
   major="$(tr -d '[:space:]' < "$ROOT/.nvmrc")"
   vm="dev-mantaui-snapshot-$(date +%s)"
   tmp="$(mktemp -d)"
@@ -57,7 +57,7 @@ bin="$(dirname "$(nvm which "$major")")"
 for tool in node npm npx corepack; do ln -sfn "$bin/$tool" "/usr/local/bin/$tool"; done
 hash -r
 
-deps=/opt/mantaui-deps
+deps=/root/repo
 mkdir -p "$deps"
 tar -xzf /root/in.tgz -C "$deps"
 rm /root/in.tgz
@@ -66,7 +66,8 @@ npm ci --no-audit --no-fund
 echo "$major" > node-major
 opencode="$(node scripts/opencode-v2/fetch-binary.mjs)"
 ln -sfn "$opencode" /usr/local/bin/opencode
-rm -rf scripts /root/.npm/_logs
+rm -rf scripts/opencode-v2 /root/.npm/_logs
+# /root/repo is where the previous snapshot had them, so a run from a branch without the prepare hook still finds them there.
 
 found="$(ls -d /root/.npmrc /etc/npmrc /root/.netrc /root/.git-credentials /root/.ssh/* /root/.manta* /root/.claude/.credentials.json \
   /root/.codex/auth.json /root/.local/share/opencode/auth.json /root/.config/gh /root/.aws /root/.docker/config.json 2>/dev/null || true)"
@@ -78,7 +79,10 @@ echo "node $(node --version), npm $(npm --version), opencode $(opencode --versio
 SETUP
   freestyle vm scp "$tmp/setup.sh" "$vm:/root/setup.sh"
   freestyle vm exec "$vm" --linux-user root --timeout-ms 1800000 -- bash -c "bash /root/setup.sh '$major' && rm /root/setup.sh && sync"
+  replaced="$(snapshot_id "$SLUG-next")"
   freestyle snapshot create "$vm" --slug "$SLUG-next" --replace-slug >/dev/null
+  # An earlier build that was never promoted has just lost its slug: delete it now, while we still know it is ours.
+  [ -z "$replaced" ] || freestyle snapshot delete "$replaced" >/dev/null
   echo "built $SLUG-next ($(snapshot_id "$SLUG-next")); prove it, then: scripts/fs-snapshot.sh promote"
 }
 
