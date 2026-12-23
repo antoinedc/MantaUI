@@ -432,7 +432,7 @@ export function findShareable(secrets, { key, project = null, sessionID = null }
 export const shareSecret = oneAtATime(shareSecretNow);
 async function shareSecretNow(
   id,
-  { key },
+  { key, updatedAt },
   { load = loadSecretsStrict, save = saveSecrets, publish, now = () => Date.now(), dir = SECRETS_DIR, log = console } = {},
 ) {
   let current;
@@ -442,6 +442,8 @@ async function shareSecretNow(
     if (idx === -1) return { ok: false, error: `The secret ${key} is no longer there, so nothing was changed` };
     if (secrets.some((s) => s.key === key && s.scope === "shared")) return { ok: false, error: sharedClash(key) };
     current = secrets[idx];
+    // `updatedAt`: when it was last changed as the user saw it (null: never recorded); left out, it isn't compared
+    if (updatedAt !== undefined && (current.updatedAt ?? null) !== updatedAt) return { ok: false, error: `The secret ${key} changed since you were asked, so nothing was changed` };
     secrets[idx] = { ...current, scope: "shared", sessionID: null, project: null, updatedAt: now() };
     await save(secrets);
   } catch {

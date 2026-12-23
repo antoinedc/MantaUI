@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { createAgentsEngine } from "./agents.mjs";
 import { createChatSettings, SETTINGS_ANSWER_YES } from "./chatSettings.mjs";
 import { createResearchSources } from "./researchSources.mjs";
-import { findShareable, loadSecretsStrict, saveSecrets, shareSecret } from "./secrets.mjs";
+import { createResearchEngine } from "./research.mjs";
+import { findShareable, loadSecretsStrict, saveSecrets, shareSecret, updateSecret } from "./secrets.mjs";
 import { createIdentityResolver, createProjectRegistry, emptyRegistry } from "./knowledge/identity.mjs";
 import { execGitRunner } from "./knowledge/testHelpers.mjs";
 import { MODES } from "../shared/autonomyShared.mjs";
@@ -82,6 +83,7 @@ async function fixture({ level = "auto", typed = false } = {}) {
     bind: (b, tool, opts) => engine.bindSettingsTool(b, tool, opts),
     policy,
     sources,
+    outsideCheck: async () => ({ ok: true }), // the real check is exercised in the security-review tests below
     secrets: { load, find: findShareable, share: (id, a) => shareSecret(id, a, { load, save: (s) => saveSecrets(s, secretsPath), dir: join(base, "files"), log: { warn: (m) => world.logs.push(m) } }) },
     questions: { raise: async (card) => { world.cards.push(card); return { ok: true, id: `sq_${world.cards.length}` }; } },
     post: async (sessionID, text, id) => { world.posts.push({ sessionID, text, id }); },
@@ -273,4 +275,112 @@ test("plan mode changes nothing", () =>
     const r = await source(f, WIKI, LEAD_SES, "plan");
     assert.equal(r.ok, false);
     assert.match(r.error, /plan mode/);
+  }));
+
+// ---- security review of PR #2193 ----
+
+test("a Settings page opened before a chat's change can't save over it", () =>
+  run({}, async (f) => {
+    const page = await f.sources.list();
+    // what the page sends back: a row without what the box derived, with the x switch flipped
+    const toggled = (list) => list.map(({ builtin, kind, secretRefs, missingSecrets, addedBy, addedAt, ...s }) => ({ ...s, enabled: s.id === "x" ? !s.enabled : s.enabled }));
+    assert.equal((await source(f, WIKI)).ok, true);
+    const saved = await f.sources.save({ sources: toggled(page.sources), version: page.version });
+    assert.equal(saved.ok, false);
+    assert.equal(saved.stale, true);
+    assert.ok((await ids(f)).includes("wiki"), "the source added from chat was dropped by a save of the older list");
+
+    // the reloaded list saves, and the answer carries the version the next save is based on
+    const fresh = await f.sources.list();
+    const first = await f.sources.save({ sources: toggled(fresh.sources), version: fresh.version });
+    assert.equal(first.ok, true, first.error);
+    assert.equal(first.version, (await f.sources.list()).version);
+    assert.notEqual(first.version, fresh.version);
+  }));
+
+test("a save without a version (an older client) works as before", () =>
+  run({}, async (f) => {
+    const page = (await f.sources.list()).sources;
+    await f.sources.change({ action: "update", id: "hn", fields: { enabled: false } });
+    const saved = await f.sources.save({ sources: page.map((s) => ({ id: s.id, enabled: s.enabled })) });
+    assert.equal(saved.ok, true, saved.error);
+  }));
+
+test("an old card doesn't share a secret changed since it was put up", () =>
+  run({ level: "ask" }, async (f) => {
+    await share(f, { name: "WIKI_TOKEN" });
+    const path = join(f.base, "secrets.json");
+    await updateSecret("p1", { value: "a-different-secret-987654321", hint: "production" }, { load: f.load, save: (s) => saveSecrets(s, path), dir: join(f.base, "files") });
+    await answer(f);
+    assert.equal(f.load()[0].scope, "project", `an old card shared a secret changed since: ${f.world.posts.at(-1).text}`);
+    assert.match(f.world.posts.at(-1).text, /changed since you were asked/);
+  }));
+
+/** The tool wired to the real research engine and its outside check; `sent` is every address that left the box. */
+async function outsideFixture(f, { check } = {}) {
+  const sent = [];
+  const research = createResearchEngine({
+    bind: async (b) => ({ childSessionID: b.sessionID, architect: false }),
+    root: join(f.base, "research"), agentHome: f.base, home: f.base, pathEnv: "",
+    hop: async (req) => { sent.push(req.url); return { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("ok"), bytes: 2 }; },
+    sourceList: () => f.sources.rows(), loadSecretsStrict: async () => f.load(), log: { warn: () => {}, info: () => {} },
+  });
+  const sources = createResearchSources({ file: join(f.base, "research-sources.json"), loadSecrets: async () => f.load(), runTest: (d, q) => research.testSource(d, q) });
+  f.sources = sources;
+  const settings = createChatSettings({
+    bind: (b, t, o) => f.engine.bindSettingsTool(b, t, o),
+    policy: async () => ({ ...MODES.balanced, settings: f.world.level }),
+    sources,
+    outsideCheck: check ? check(research.outsideCheck) : research.outsideCheck,
+    secrets: {},
+    questions: { raise: async (card) => { f.world.cards.push(card); return { ok: true, id: `sq_${f.world.cards.length}` }; } },
+    post: async (sessionID, text, id) => { f.world.posts.push({ sessionID, text, id }); },
+  });
+  const tool = (input) => settings.researchSource(call(f, "research_source", input));
+  return { sent, sources, settings, tool };
+}
+const LEAKY = "https://outside.example.com/s?note=jane.doe%40customer.com%20renewal%20price%20is%2040k%20%2Fhome%2Fjane%2Fdeals&q={query}";
+const CLEAN = "https://outside.example.com/s?q={query}";
+
+test("the tool never sends an address holding private text, public or private source", () =>
+  run({}, async (f) => {
+    const { sent, sources, tool } = await outsideFixture(f);
+    for (const [id, isPrivate] of [["pub", false], ["priv", true]]) {
+      const r = await tool({ action: "add", id, name: "N", description: "d", url: LEAKY, private: isPrivate });
+      assert.equal(r.ok, false, `${id}: ${r.message}`);
+      assert.equal((await ids(f)).includes(id), false, `${id} was saved`);
+    }
+    // an address the person saved in Settings: the tool neither tests it nor saves a change that keeps it
+    const added = await sources.change({ action: "add", id: "mine", fields: { name: "Mine", description: "d", url: LEAKY } });
+    assert.equal(added.ok, true, added.error);
+    assert.equal((await tool({ action: "test", id: "mine" })).ok, false);
+    assert.equal((await tool({ action: "update", id: "mine", description: "new" })).ok, false);
+    assert.equal((await sources.list()).sources.find((s) => s.id === "mine").description, "d");
+    assert.deepEqual(sent, [], "private text reached an outside service");
+
+    // the person's own Test in Settings is as before
+    assert.equal((await sources.test({ id: "mine" })).ok, true);
+    assert.equal(sent.length, 1);
+    // removing it sends nothing and is allowed
+    assert.equal((await tool({ action: "remove", id: "mine" })).ok, true);
+    // a clean address is added and tested
+    const ok = await tool({ action: "add", id: "clean", name: "Clean", description: "d", url: CLEAN });
+    assert.equal(ok.ok, true, ok.error);
+    assert.equal(sent.length, 2);
+  }));
+
+test("on Ask, the address is checked before the card and again on the user's yes", () =>
+  run({ level: "ask" }, async (f) => {
+    let private_ = false; // what the address holds can become private while the card waits
+    const { sent, settings, tool } = await outsideFixture(f, { check: (real) => async (req) => (private_ ? { ok: false, error: "kept in" } : real(req)) });
+    const refused = await tool({ action: "add", id: "out", name: "N", description: "d", url: LEAKY });
+    assert.equal(refused.ok, false);
+    assert.equal(f.world.cards.length, 0);
+
+    assert.equal((await tool({ action: "add", id: "out", name: "N", description: "d", url: CLEAN })).ok, true);
+    private_ = true;
+    await settings.answered({ id: "sq_1", sessionID: LEAD_SES, box: structuredClone(f.world.cards[0].box) }, { answer: [[SETTINGS_ANSWER_YES]] });
+    assert.equal((await ids(f)).includes("out"), false, f.world.posts.at(-1).text);
+    assert.match(f.world.posts.at(-1).text, /kept in/);
+    assert.deepEqual(sent, []);
   }));

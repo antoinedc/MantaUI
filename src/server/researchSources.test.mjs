@@ -91,7 +91,7 @@ test("AC-1.1b: every migrated source is forced private (even `private: false`); 
     assert.equal(r.sources[0].private, true);
     assert.ok(r.notices.some((n) => /moved from the Architect are private; make one public here if you want/i.test(n)), JSON.stringify(r.notices));
     const rows = r.sources.map((s) => (s.builtin ? { id: s.id, enabled: s.enabled } : { ...s, private: false }));
-    assert.deepEqual(await w.store.save({ sources: rows }), { ok: true });
+    assert.deepEqual(await w.store.save({ sources: rows }), { ok: true, version: (await w.store.list()).version });
     await w.store.migrate();
     await w.store.migrate();
     r = await w.store.list();
@@ -155,7 +155,7 @@ test("AC-1.14: ids that were valid under the OLD built-in set are parsed against
     assert.equal(r.notices.filter((n) => /packages → packages-mine/.test(n) && /stackoverflow → stackoverflow-mine/.test(n)).length, 1, "one notice naming both renames");
     // the migrated list passes the NEW validation: saving it back unchanged is accepted
     const rows = r.sources.map((s) => (s.builtin ? { id: s.id, enabled: s.enabled } : s));
-    assert.deepEqual(await w.store.save({ sources: rows }), { ok: true });
+    assert.deepEqual(await w.store.save({ sources: rows }), { ok: true, version: (await w.store.list()).version });
   } finally {
     await w.cleanup();
   }
@@ -225,7 +225,7 @@ test("AC-1.4: saving a new order is what list returns, and the ordered enabled r
   try {
     const r = await w.store.list();
     const moved = [...r.sources.slice(1, 3), r.sources[0], ...r.sources.slice(3)].map((s) => ({ id: s.id, enabled: s.enabled }));
-    assert.deepEqual(await w.store.save({ sources: moved }), { ok: true });
+    assert.deepEqual(await w.store.save({ sources: moved }), { ok: true, version: (await w.store.list()).version });
     assert.deepEqual(ids(await w.store.list()).slice(0, 3), ["github", "packages", "web"]);
     assert.deepEqual((await w.store.rows()).slice(0, 3).map((s) => s.id), ["github", "packages", "web"]);
     assert.ok(w.hints.some((h) => h.kind === "research.sources.updated"));
@@ -239,7 +239,7 @@ test("AC-1.5/1.6: turning a source off is stored; `rows()` carries the flag; web
   const w = await fixture();
   try {
     const rows = (await w.store.list()).sources.map((s) => ({ id: s.id, enabled: s.id !== "web" && s.id !== "hn" }));
-    assert.deepEqual(await w.store.save({ sources: rows }), { ok: true });
+    assert.deepEqual(await w.store.save({ sources: rows }), { ok: true, version: (await w.store.list()).version });
     const all = await w.store.rows();
     assert.equal(all.find((s) => s.id === "web").enabled, false);
     assert.equal(await w.store.webEnabled(), false);
@@ -255,7 +255,7 @@ test("AC-1.7: a built-in has no Remove; a list missing one is refused; extra fie
     const rows = (await w.store.list()).sources.filter((s) => s.id !== "arxiv").map((s) => ({ id: s.id, enabled: true }));
     assert.deepEqual(await w.store.save({ sources: rows }), { ok: false, error: "Built-in sources can be turned off, not removed", id: "arxiv" });
     const edited = (await w.store.list()).sources.map((s) => (s.id === "hn" ? { id: "hn", enabled: true, name: "Renamed", description: "x", private: true } : { id: s.id, enabled: true }));
-    assert.deepEqual(await w.store.save({ sources: edited }), { ok: true });
+    assert.deepEqual(await w.store.save({ sources: edited }), { ok: true, version: (await w.store.list()).version });
     const hn = (await w.store.list()).sources.find((s) => s.id === "hn");
     assert.equal(hn.name, "Hacker News");
     assert.equal(hn.private, false);
@@ -318,7 +318,7 @@ test("AC-1.9: a reference to a secret that isn't in Secrets shows as missing (a 
   const w = await fixture({ secrets: [] });
   try {
     const base = (await w.store.list()).sources.map((s) => ({ id: s.id, enabled: true }));
-    assert.deepEqual(await w.store.save({ sources: [bookface(), ...base] }), { ok: true });
+    assert.deepEqual(await w.store.save({ sources: [bookface(), ...base] }), { ok: true, version: (await w.store.list()).version });
     const row = (await w.store.list()).sources[0];
     assert.deepEqual(row.secretRefs, ["YC_TOKEN"]);
     assert.deepEqual(row.missingSecrets, ["YC_TOKEN"]);
@@ -336,7 +336,7 @@ test("AC-1.12: at most 20 sources of your own; AC-1.13: a built-in id (or `skill
   try {
     const base = (await w.store.list()).sources.map((s) => ({ id: s.id, enabled: true }));
     const twenty = Array.from({ length: 20 }, (_, i) => user(`s${i}`));
-    assert.deepEqual(await w.store.save({ sources: [...twenty, ...base] }), { ok: true });
+    assert.deepEqual(await w.store.save({ sources: [...twenty, ...base] }), { ok: true, version: (await w.store.list()).version });
     const r = await w.store.save({ sources: [...twenty, user("s20"), ...base] });
     assert.deepEqual(r, { ok: false, error: "At most 20 sources of your own" });
     for (const id of ["web", "github", "packages", "stackoverflow", "skills"]) {
@@ -376,7 +376,7 @@ test("a wire row sent back as the page got it is accepted (the extra read-only f
   try {
     await w.store.migrate();
     const echoed = (await w.store.list()).sources;
-    assert.deepEqual(await w.store.save({ sources: echoed }), { ok: true });
+    assert.deepEqual(await w.store.save({ sources: echoed }), { ok: true, version: (await w.store.list()).version });
     assert.deepEqual(ids(await w.store.list()), ["bookface", "bookface-posts", ...DEFAULT_IDS]);
   } finally {
     await w.cleanup();
@@ -505,7 +505,7 @@ test("saving over a CORRUPT file keeps the bad file aside (research-sources.json
   try {
     await writeFile(w.file, '{"sources": [ {broken');
     const r = await w.store.save({ sources: DEFAULT_IDS.map((id) => ({ id, enabled: id !== "web" })) });
-    assert.deepEqual(r, { ok: true });
+    assert.deepEqual(r, { ok: true, version: (await w.store.list()).version });
     const names = (await readdir(w.dir)).sort();
     assert.equal(names.length, 2, names.join());
     const aside = names.find((n) => n.startsWith("research-sources.json.corrupt-"));

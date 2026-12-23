@@ -20,6 +20,7 @@ import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
 import { createSecretScanner, MIN_SECRET_LENGTH } from "./knowledge/secretScan.mjs";
 import { readFile, rename, access } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 import {
   validateSource,
   parseSourceList,
@@ -45,6 +46,10 @@ const COULDNT_CHECK = "Couldn't check the sources for credentials; try again";
 const CORRUPT = "The saved research sources file is damaged, so research is paused. Settings → Research sources can start a new list; the damaged file is kept next to it";
 const UNREADABLE = "The saved research sources couldn't be read, so research is paused; check the permissions of ~/.manta/research-sources.json";
 const WIRE_ONLY_KEYS = ["builtin", "kind", "enabled", "secretRefs", "missingSecrets", "addedBy", "addedAt"];
+const STALE = "The list changed since this page loaded, so nothing was saved. It was reloaded; try again.";
+
+/** Which list a page was given: a save carrying another one was made from an older list. */
+const versionOf = (rows) => createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 16);
 
 /**
  * The store can't be read. A ResearchError so the search tools relay its sentence; `safe` lets the outside check relay it too; `rpcStatus`
@@ -207,11 +212,12 @@ export function createResearchSources({
     } catch {
       shared = null; // display only: unknown reads as "nothing missing"
     }
-    const sources = withBuiltins(doc.sources).map(expand).map((s) => {
+    const stored = withBuiltins(doc.sources);
+    const sources = stored.map(expand).map((s) => {
       const secretRefs = secretNamesOf(s);
       return { ...s, secretRefs, missingSecrets: shared ? secretRefs.filter((n) => !shared.has(n)) : [] };
     });
-    return { sources, notices: Array.isArray(doc.migration?.notices) ? [...doc.migration.notices] : [] };
+    return { sources, notices: Array.isArray(doc.migration?.notices) ? [...doc.migration.notices] : [], version: versionOf(stored) };
   }
 
   /** Move the damaged file next to itself as `<file>.corrupt-<time>` (never over an earlier copy), so it can be recovered by hand. */
@@ -359,7 +365,8 @@ export function createResearchSources({
   }
 
   /**
-   * `research:sources-save`: the whole ordered list. `{ ok: true }` or `{ ok: false, error, id? }`; nothing is written on a refusal.
+   * `research:sources-save`: the whole ordered list. `{ ok: true, version }` or `{ ok: false, error, id?, stale? }`; nothing is written on a
+   * refusal. `version` (optional: older clients send none) is the one `list` gave; a list that changed since is refused as `stale`.
    * A built-in row is `{ id, enabled }` (anything else on it is ignored); a user row is a source plus `enabled`. A save clears the
    * migration's notices (the page has shown them).
    */
@@ -386,6 +393,7 @@ export function createResearchSources({
         doc = { version: 1, migration: {}, sources: [] };
         damaged = true;
       }
+      if (input.version !== undefined && input.version !== versionOf(withBuiltins(doc.sources))) return { ...bad(STALE), stale: true };
       const before = new Map(doc.sources.filter(isPlain).map((r) => [r.id, r]));
       const next = [];
       const seen = new Set();
@@ -410,7 +418,7 @@ export function createResearchSources({
       if (refused) return bad(refused.error, refused.id);
       if (damaged) await keepAside();
       await writeDoc({ migration: { ...doc.migration, notices: [] }, sources: next });
-      return { ok: true };
+      return { ok: true, version: versionOf(withBuiltins(next)) };
     }).then(async (res) => {
       if (res.ok) await changed();
       return res;

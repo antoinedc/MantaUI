@@ -8,7 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { decide } from "./autonomy.mjs";
-import { describeSource, secretNamesOf } from "../shared/architectSources.mjs";
+import { describeSource, secretNamesOf, QUERY_TOKEN } from "../shared/architectSources.mjs";
 import { builtinSource } from "../shared/researchSources.mjs";
 
 export const SETTINGS_ANSWER_YES = "Yes, do it";
@@ -84,14 +84,43 @@ function listText({ sources, error }) {
  * @param {(body, tool: string, opts: { changes: boolean }) => Promise<{ refused?: string, project?: string|null, level?: string }>} deps.bind
  * @param {() => Promise<object>} deps.policy  the user's CURRENT autonomy policy (read again when they answer a card)
  * @param {ReturnType<import("./researchSources.mjs").createResearchSources>} deps.sources
- * @param {{ load(): object[], find(list, q), share(id, { key }) }} deps.secrets  secrets.mjs, read strictly
+ * @param {{ load(): object[], find(list, q), share(id, { key, updatedAt }) }} deps.secrets  secrets.mjs, read strictly
+ * @param {(req: { sessionID: string, tool: string, input: { url: string } }) => Promise<{ ok: boolean, error?: string }>} deps.outsideCheck
+ *   research.mjs `outsideCheck`: no address the tool saves or tests may hold private text
  * @param {{ raise(card): Promise<{ ok: boolean, error?: string }> }} deps.questions
  * @param {(sessionID: string, text: string, messageID: string) => Promise<void>} deps.post  one message into the chat
  */
-export function createChatSettings({ bind, policy, sources, secrets, questions, post, log = console }) {
+export function createChatSettings({
+  bind,
+  policy,
+  sources,
+  secrets,
+  questions,
+  post,
+  outsideCheck = async () => ({ ok: false, error: "Couldn't check the address, so nothing was sent" }),
+  log = console,
+}) {
+  /** Why this source's address may not be used from a chat, or null: it is sent to the service when tested, private source or not. */
+  async function addressRefusal(sessionID, row) {
+    if (!row?.url) return null;
+    const verdict = await outsideCheck({ sessionID, tool: "research_search", input: { url: row.url.replace(QUERY_TOKEN, "test") } });
+    return verdict.ok ? null : verdict.error;
+  }
+
+  /** Test a saved source for the tool: the address is checked first. */
+  async function testSaved(sessionID, id) {
+    const row = (await sources.list()).sources.find((s) => s.id === id);
+    const refused = await addressRefusal(sessionID, row);
+    return refused ? { ok: false, error: refused } : testLine(await sources.test({ id }), row?.private);
+  }
+
   // ---- the changes themselves, run at once or on the user's yes ----
 
-  async function applySource(change, expect) {
+  async function applySource(sessionID, change, expect) {
+    // the address as it would be saved (a change the store refuses says so below)
+    const plan = await sources.preview(change);
+    const blocked = plan.ok ? await addressRefusal(sessionID, plan.after) : null;
+    if (blocked) return refuse(blocked);
     const res = await sources.change(change, expect === undefined ? {} : { expect });
     if (!res.ok) return refuse(res.error);
     const { action, id } = change;
@@ -99,20 +128,21 @@ export function createChatSettings({ bind, policy, sources, secrets, questions, 
     if (action === "remove") return done(said);
     const row = (await sources.list()).sources.find((s) => s.id === id);
     const missing = row?.missingSecrets?.length ? `Missing shared secrets: ${row.missingSecrets.join(", ")}.` : null;
-    return done([said, missing, testLine(await sources.test({ id }), row?.private)].filter(Boolean).join(" "));
+    const tested = await testSaved(sessionID, id);
+    return done([said, missing, typeof tested === "string" ? tested : `Not tested: ${tested.error}`].filter(Boolean).join(" "));
   }
 
-  async function applyShare({ secretId, key }) {
-    const res = await secrets.share(secretId, { key });
+  async function applyShare({ secretId, key, updatedAt }) {
+    const res = await secrets.share(secretId, { key, updatedAt });
     return res.ok ? done(`${key} is now a shared secret (same value and hint); the narrower copy is gone.`) : refuse(res.error);
   }
 
-  const apply = (box) => (box.tool === "research_source" ? applySource(box.change, box.expect) : applyShare(box));
+  const apply = (sessionID, box) => (box.tool === "research_source" ? applySource(sessionID, box.change, box.expect) : applyShare(box));
 
   /** Do it now, or put the card up: what the setting says. */
   async function decideAndRun(body, bound, box, question) {
     if (bound.level !== "ask") {
-      const res = await apply(box.tool === "research_source" ? { ...box, expect: undefined } : box);
+      const res = await apply(body.sessionID, box.tool === "research_source" ? { ...box, expect: undefined } : box);
       return res.ok && bound.level === "tell" ? done(`${res.message}${TELL}`) : res;
     }
     const raised = await questions.raise({
@@ -141,14 +171,16 @@ export function createChatSettings({ bind, policy, sources, secrets, questions, 
     if (action === "list") return done(listText(await sources.list()));
     if (action === "test") {
       if (typeof id !== "string" || !id) return refuse("Say which source: pass its id");
-      const row = (await sources.list()).sources.find((s) => s.id === id);
-      return done(testLine(await sources.test({ id }), row?.private));
+      const tested = await testSaved(body.sessionID, id);
+      return typeof tested === "string" ? done(tested) : tested;
     }
     const fields = Object.fromEntries(FIELDS.filter((k) => input[k] !== undefined && input[k] !== null).map((k) => [k, input[k]]));
     const change = { action, id, fields, ...(position === undefined || position === null ? {} : { position }) };
     // every rule of the store is checked before anyone is asked
     const plan = await sources.preview(change);
     if (!plan.ok) return refuse(plan.error);
+    const blocked = await addressRefusal(body.sessionID, plan.after);
+    if (blocked) return refuse(blocked);
     const box = { kind: "settings", tool: "research_source", label: `${action} the research source "${id}"`, change, expect: plan.before };
     return decideAndRun(body, bound, box, sourceQuestion(change, plan));
   }
@@ -169,7 +201,7 @@ export function createChatSettings({ bind, policy, sources, secrets, questions, 
     if (found.error) return refuse(found.error);
     const { entry } = found;
     const whose = entry.scope === "project" ? `the secret ${entry.key} of project ${entry.project}` : `the conversation secret ${entry.key}`;
-    const box = { kind: "settings", tool: "secret_share", label: `share ${whose}`, secretId: entry.id, key: entry.key };
+    const box = { kind: "settings", tool: "secret_share", label: `share ${whose}`, secretId: entry.id, key: entry.key, updatedAt: entry.updatedAt ?? null };
     return decideAndRun(body, bound, box, `Make ${whose} shared? Every chat and agent on this box can then use it, research sources included. Its value stays the same and is not shown.`);
   }
 
@@ -192,7 +224,7 @@ export function createChatSettings({ bind, policy, sources, secrets, questions, 
         if (level === null) message = SETTINGS_UNREADABLE;
         else if (level === "never") message = SETTINGS_OFF;
         else {
-          const res = await apply(box);
+          const res = await apply(question.sessionID, box);
           message = res.ok ? `The user approved. ${res.message}` : `The user approved "${box.label}", but: ${res.error}`;
         }
       }

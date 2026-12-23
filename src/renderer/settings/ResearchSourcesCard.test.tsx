@@ -80,6 +80,13 @@ describe("Settings → Research sources", () => {
   const status = () => text(q('[data-testid="research-saved"]'));
   const announce = () => text(q('[data-testid="research-announce"]'));
 
+  const fillUrlSource = () => {
+    type(field("name"), "Team wiki");
+    type(field("desc"), "Our internal docs.");
+    act(() => [...dialog()!.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((b) => text(b) === "Web address")!.click());
+    type(field("url"), "https://wiki.example/api?q={query}");
+  };
+
   describe("the list", () => {
     it("ideal (AC-1.1): the migrated sources lead, labelled Private, above the eight defaults in order; the notice carries the exact sentence", async () => {
       await open();
@@ -221,6 +228,51 @@ describe("Settings → Research sources", () => {
     });
   });
 
+  describe("the box's list changed since the page loaded", () => {
+    const stale = "The list changed since this page loaded, so nothing was saved. It was reloaded; try again.";
+    const before: ResearchSourcesList = { ...migrated(), version: "v1" };
+    const after: ResearchSourcesList = { sources: [wiki(1), ...migrated().sources], notices: [], version: "v2" };
+    function box() {
+      let loads = 0;
+      const sent: (string | undefined)[] = [];
+      return {
+        sent,
+        list: () => Promise.resolve(loads++ === 0 ? before : after),
+        save: (input: { version?: string }) => {
+          sent.push(input.version);
+          return Promise.resolve(input.version === "v1" ? { ok: false, stale: true, error: stale } : { ok: true, version: `v${sent.length + 1}` });
+        },
+      };
+    }
+
+    it("a switch: refused with the box's sentence, the list reloads, and the next save is based on it", async () => {
+      const b = box();
+      await open(b.list, { researchSourcesSave: b.save });
+      await click(byLabel<HTMLButtonElement>(row("web"), "Search Web search"));
+      expect(status()).toBe(stale);
+      expect(ids()).toEqual(["wiki-1", "bookface", "bookface-posts", ...BUILTIN_IDS]);
+      await click(byLabel<HTMLButtonElement>(row("web"), "Search Web search"));
+      await click(byLabel<HTMLButtonElement>(row("github"), "Search GitHub"));
+      expect(b.sent).toEqual(["v1", "v2", "v3"]);
+      expect(status()).toBe("Saved");
+    });
+
+    it("the add form: the sentence shows in the form, what was typed stays, and the list behind it reloads", async () => {
+      const b = box();
+      await open(b.list, { researchSourcesSave: b.save });
+      await click(q(".manta-research-add"));
+      fillUrlSource();
+      await click(dialog()!.querySelector<HTMLButtonElement>('button[type="submit"]'));
+      expect(text(dialog())).toContain(stale);
+      expect(field("name")!.value).toBe("Team wiki");
+      expect(ids()).toContain("wiki-1");
+      await click(dialog()!.querySelector<HTMLButtonElement>('button[type="submit"]'));
+      expect(b.sent).toEqual(["v1", "v2"]);
+      expect(ids()).toContain("wiki-1");
+      expect(ids()).toContain("team-wiki");
+    });
+  });
+
   describe("on / off", () => {
     it("toggling calls save with that row's switch flipped, then says Saved and what it did", async () => {
       await open();
@@ -347,13 +399,6 @@ describe("Settings → Research sources", () => {
   });
 
   describe("Add", () => {
-    const fillUrlSource = () => {
-      type(field("name"), "Team wiki");
-      type(field("desc"), "Our internal docs.");
-      act(() => [...dialog()!.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((b) => text(b) === "Web address")!.click());
-      type(field("url"), "https://wiki.example/api?q={query}");
-    };
-
     it("adds at the top of the user's sources, sending the whole ordered list; the dialog says so", async () => {
       await open();
       await click(q('.manta-research-add'));

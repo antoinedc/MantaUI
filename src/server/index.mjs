@@ -3544,6 +3544,7 @@ const chatSettings = createChatSettings({
   bind: (b, tool, opts) => agentsEngine.bindSettingsTool(b, tool, opts),
   policy: autonomyPolicy,
   sources: researchSources,
+  outsideCheck: (req) => researchEngine.outsideCheck(req),
   secrets: { load: () => loadSecretsStrict(), find: findShareable, share: (id, a) => shareSecret(id, a, BUS_PUBLISH_DEPS) },
   questions: { raise: (card) => taskQuestions.raise(card) },
   post: async (sid, text, id) => {
