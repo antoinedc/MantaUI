@@ -3,13 +3,18 @@
 import { blendedPrice } from "../../shared/blendedPrice.mjs";
 
 /**
- * PURE. The eight most expensive priced models that no usage window covers.
+ * PURE. The eight most expensive priced models that no plan's usage window covers.
+ * A credit account is billed per token, so its models are listed, marked as such,
+ * even when it has a window (bought credits).
  * `models` are normalised provider models, `snapshots` the usage readers' latest
  * snapshots, `cacheShare` the summary's token totals (the price mix).
  */
 export function meteredRows({ models = [], snapshots = [], cacheShare = {} } = {}) {
   // A snapshot names its reader ("claude"); the models carry the provider ids that reader covers ("anthropic").
-  const covered = new Set(snapshots.filter((s) => s.windows?.length > 0).flatMap((s) => s.providerIDs ?? []));
+  const credit = new Set(snapshots.filter((s) => s.kind === "credit").flatMap((s) => s.providerIDs ?? []));
+  const covered = new Set(
+    snapshots.filter((s) => s.kind !== "credit" && s.windows?.length > 0).flatMap((s) => s.providerIDs ?? []),
+  );
   const cs = cacheShare ?? {};
   const denom = (cs.input ?? 0) + (cs.output ?? 0) + (cs.cacheRead ?? 0) + (cs.cacheWrite ?? 0);
   const mix =
@@ -37,7 +42,7 @@ export function meteredRows({ models = [], snapshots = [], cacheShare = {} } = {
     seen.add(key);
     rows.push({
       name: `${prov} · ${id}`,
-      role: "pay-per-token endpoint",
+      role: credit.has(prov) ? "pay-per-token endpoint · credit account" : "pay-per-token endpoint",
       price: `$${bp.price.toFixed(2)} / Mtok blended`,
       _price: bp.price,
     });

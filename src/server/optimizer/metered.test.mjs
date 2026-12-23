@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { meteredRows } from "./metered.mjs";
+import { readDescriptor } from "../../shared/accountDescriptor.mjs";
+import openrouter from "../accountDescriptors/openrouter.json" with { type: "json" };
 const model = (providerID, id) => ({ providerID, id, cost: { input: 2, output: 10 } });
 
 // The poller's snapshot shape: the reader's name plus the provider ids it covers.
@@ -36,5 +38,22 @@ test("a plan whose windows are all out of force still covers its models", () => 
 
 test("a balance-only account (no window) keeps its pay-per-token rows", () => {
   const snapshots = [{ provider: "openrouter", providerIDs: ["openrouter"], kind: "credit", windows: [], balance: 0 }];
-  assert.deepEqual(names(meteredRows({ models: [model("openrouter", "o")], snapshots })), ["openrouter · o"]);
+  const rows = meteredRows({ models: [model("openrouter", "o")], snapshots });
+  assert.deepEqual(names(rows), ["openrouter · o"]);
+  assert.equal(rows[0].role, "pay-per-token endpoint · credit account");
+});
+
+test("a credit account with credits bought is listed, marked, beside pay-per-token rows; plans stay out", () => {
+  // The shipped OpenRouter reader's own snapshot once credits are bought: a credit account WITH a window.
+  const funded = readDescriptor(openrouter, { data: { total_credits: 10, total_usage: 2 } });
+  assert.equal(funded.windows.length, 1);
+  const rows = meteredRows({
+    models: [model("openrouter", "o"), model("mistral", "m"), model("openai", "b")],
+    // A plan that also reports a credit balance (codex) is still a plan.
+    snapshots: [funded, snap("codex", ["openai"], { balance: 5 })],
+  });
+  assert.deepEqual(rows.map((r) => [r.name, r.role]), [
+    ["openrouter · o", "pay-per-token endpoint · credit account"],
+    ["mistral · m", "pay-per-token endpoint"],
+  ]);
 });
