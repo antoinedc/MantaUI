@@ -421,13 +421,18 @@ describe("the per-reply note rides on the message being answered, never in the s
   }
   const carriersOf = (e) => e.messages.filter((m) => m.role === "user" && m.content[0]?.text?.startsWith?.(BOX_NOTE_START));
 
-  test("past the per-chat cap the oldest half of the notes is dropped in ONE step: one history edit per half-cap of noted replies, never one per reply", async () => {
+  /** A lead whose topic turn-context is driven by `state.topic`, and a conversation on it — the shared setup for the note-cap tests. */
+  function capChat(sessionId) {
     const state = { notes: "", work: "", topic: "" };
     const { lead } = leadWith(
       { "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/topics/lead/turn-context": () => ({ body: { text: state.topic } }) },
       { topics: true },
     );
-    const c = conversation(lead, "ses_cap");
+    return { state, c: conversation(lead, sessionId) };
+  }
+
+  test("past the per-chat cap the oldest half of the notes is dropped in ONE step: one history edit per half-cap of noted replies, never one per reply", async () => {
+    const { state, c } = capChat("ses_cap");
     const half = MAX_NOTES_PER_SESSION / 2;
     const replies = 2 * MAX_NOTES_PER_SESSION + 10;
     const lasts = [];
@@ -449,12 +454,7 @@ describe("the per-reply note rides on the message being answered, never in the s
   });
 
   test("right after a drop, a reply whose state equals the newest carried note still adds none", async () => {
-    const state = { notes: "", work: "", topic: "" };
-    const { lead } = leadWith(
-      { "GET /api/agents/lead-brief": () => ({ body: { text: LEAD } }), "GET /api/topics/lead/turn-context": () => ({ body: { text: state.topic } }) },
-      { topics: true },
-    );
-    const c = conversation(lead, "ses_cap_dedupe");
+    const { state, c } = capChat("ses_cap_dedupe");
     for (let i = 0; i <= MAX_NOTES_PER_SESSION; i++) {
       state.topic = `state ${i}`;
       await c.reply(`m${i}`); // the last of these is the one that drops the oldest half
