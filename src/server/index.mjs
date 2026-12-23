@@ -305,7 +305,7 @@ import { createRunBinder } from "./work/runItem.mjs";
 import { createWorkVersions } from "./work/versions.mjs";
 import { createNeedsCounts } from "./work/needsCounts.mjs";
 import { createReadMemos } from "./work/needsMemo.mjs";
-import { createStatusReads } from "./work/statusReads.mjs";
+import { createProjectNames, createStatusReads } from "./work/statusReads.mjs";
 import { createRealProjects, workspaceFoldersOf } from "./work/realProjects.mjs";
 import { seedProjectMarks } from "./work/projectMark.mjs";
 import { createAgentTrials, projectCheckoutCandidates, TRIAL_PROGRESS_PREFIX, trialScratchRoot } from "./agentTrials.mjs";
@@ -3749,6 +3749,7 @@ rpcHandlers = buildHandlers({
   agents: agentsEngine,
   requests: requestsEngine,
   artifactBook: artifactWork.book,
+  artifactProjectNames: createProjectNames(workStatusProjects),
   pageShare: createPageShare({ book: artifactWork.book, store: artifactWork.pageStore, baseUrl: () => publicBaseUrl(), publish: BUS_PUBLISH_DEPS.publish }),
   projectOfSession: (sid) => artifactWork.projectOfSession(sid),
   contextText: contextWork.text,

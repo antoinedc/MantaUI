@@ -648,6 +648,8 @@ export function buildHandlers({
   requests = null,
   // The work-modes artifact record (src/server/work/artifactBook.mjs). Null when not wired (tests): its channels then answer 503.
   artifactBook = null,
+  // (slugs) => { slug: name }: the projects' names as the sidebar shows them, for the artifact lists. Null when not wired (tests): the rows then keep the slug.
+  artifactProjectNames = null,
   // Share link of a page (work/pageShare.mjs). Null when not wired (tests): `artifacts:share-page` then answers 503.
   pageShare = null,
   // The registry slug of the project a session belongs to (work/wiring.mjs `projectOfSession`), or null. Not wired (tests): `artifacts:list` then says nothing about it, as an older box does.
@@ -2916,7 +2918,7 @@ export function buildHandlers({
     ...buildKnowledgeChannels(knowledge),
     ...buildRequestHandlers(requests),
     // ---- the artifact record (work modes): what agents made for the person — Ready, the lists, seen, dismiss ----
-    ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
+    ...buildArtifactHandlers(artifactBook, { routineNames: routines ? (ids) => routines.routineNames(ids) : null, projectNames: artifactProjectNames, pages: artifactBook && pageShare ? { share: pageShare, ...createPageFeedback({ book: artifactBook, delegate }) } : null }),
     // ---- the context text of a Needs-you entry (work modes): what the 60 s pass wrote, never a model call ----
     ...buildContextHandlers(contextText),
     // ---- the project feed (work modes): Earlier / Now / Next, the activity page, the task panel ----

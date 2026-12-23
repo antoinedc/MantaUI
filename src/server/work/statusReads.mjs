@@ -59,6 +59,13 @@ const GATE_WAIT = Object.freeze({ budget: "budget", slots: "slots", other: "othe
 // the registry's slug for the Box pseudo-project: `slugFor(canonicalId, name)` of its fixed identity (`box-26f8567f25`), not the bare canonical id
 const BOX_SLUG = slugFor(BOX_ID, "Box");
 
+/** `(slugs) => { slug: name }` over the registry's projects. The Box pseudo-project is Manta's own work, and the sidebar calls it "Manta". A project the registry doesn't know is left out. */
+export const createProjectNames = (projects) => async (slugs) => {
+  const names = new Map((await projects()).map((p) => [p.slug, p.name]));
+  names.set(BOX_SLUG, "Manta");
+  return Object.fromEntries(slugs.filter((s) => names.has(s)).map((s) => [s, names.get(s)]));
+};
+
 /**
  * @param {object} deps
  * @param {{ all: Function, get: Function }} deps.handle the request store's `trackerHandle()`
