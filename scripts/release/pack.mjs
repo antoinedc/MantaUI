@@ -154,7 +154,8 @@ function parseArgs(argv) {
 // below so the box ships with production-only deps (no devDeps → smaller
 // tarball, no `.bin/` shells that would resolve to a missing node).
 const INCLUDE = [
-  "src",
+  "src", // includes the role folders: src/cli (the `manta` entry point), src/worker, src/migrate, src/coordinator, src/shared/workerProtocol
+  "bin", // bin/manta — the one entry point (coordinator | worker | migrate); its sha256 is in the manifest
   "scripts",
   "docs/opencode-tools", // GUIDANCE.md guidance only — the tools themselves are V2 plugins now
   "docs/opencode-plugins-v2",
@@ -441,6 +442,10 @@ async function main() {
     await cp(from, join(stageDir, rel), { recursive: true });
   }
 
+  // bin/manta is what a supervisor and the worker's self-update execute: it must ship executable.
+  if (!existsSync(join(stageDir, "bin", "manta"))) die("release tarball is missing bin/manta");
+  chmodSync(join(stageDir, "bin", "manta"), 0o755);
+
   // BET-640: self-update.sh sources the shared release helpers
   // (scripts/lib/release.sh) at runtime on the box. It ships inside the
   // `scripts` include (copied recursively above); fail LOUD here if it's ever
@@ -523,11 +528,16 @@ async function main() {
   //    box parsing this file sees no key and behaves exactly as before.
   log(`Writing manifest ${outManifest}…`);
   const tarSha = await sha256OfFile(outFile);
+  //    `sha256_bin_manta_<arch>` is the hash of bin/manta as shipped in this tarball, so a worker
+  //    that downloads a build can verify the entry point before running it (plan, Appendix A
+  //    "Versioning"). Extra keys are ignored by install.sh's manifest_get.
+  const binSha = await sha256OfFile(join(stageDir, "bin", "manta"));
   const manifest =
     `version=${version}\n` +
     (gitSha ? `git_sha=${gitSha}\n` : "") +
     `file_${ARCH_KEY}=${`manta-${version}-${ARCH}.tar.gz`}\n` +
-    `sha256_${ARCH_KEY}=${tarSha}\n`;
+    `sha256_${ARCH_KEY}=${tarSha}\n` +
+    `sha256_bin_manta_${ARCH_KEY}=${binSha}\n`;
   await writeFile(outManifest, manifest);
   ok(`manifest written: ${outManifest}`);
 

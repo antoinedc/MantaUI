@@ -309,3 +309,29 @@ test("the release stamp and the manifest key come from the same resolved value",
   assert.match(PACK_SRC, /git_sha: gitSha,/);
   assert.match(PACK_SRC, /gitSha \? `git_sha=\$\{gitSha\}\\n` : ""/);
 });
+
+// --- U13: one entry point, role folders, bin/manta in the manifest -------------------------------
+import { statSync } from "node:fs";
+
+test("the release ships bin/ (the manta entry point) and src/ (which carries src/cli and every role folder), and owns both on the box", () => {
+  const include = evalArrayLiteral("INCLUDE");
+  const owned = evalArrayLiteral("OWNED_ON_BOX", { INCLUDE: include });
+  for (const p of ["src", "bin", "scripts"]) {
+    assert.ok(include.includes(p), `INCLUDE must carry ${p}`);
+    assert.ok(owned.includes(p), `OWNED_ON_BOX must carry ${p}`);
+  }
+});
+
+test("bin/manta is committed executable and runs src/cli/manta.mjs", () => {
+  const shim = join(PACK_SCRIPT, "..", "..", "..", "bin", "manta");
+  assert.ok(statSync(shim).mode & 0o100, "bin/manta must be executable in the repo");
+  const text = readFileSync(shim, "utf8");
+  assert.match(text, /^#!\/bin\/sh\n/);
+  assert.match(text, /src\/cli\/manta\.mjs/);
+});
+
+test("pack.mjs makes bin/manta executable and records its sha256 in the per-arch manifest", () => {
+  assert.match(PACK_SRC, /chmodSync\(join\(stageDir, "bin", "manta"\), 0o755\)/);
+  assert.match(PACK_SRC, /const binSha = await sha256OfFile\(join\(stageDir, "bin", "manta"\)\);/);
+  assert.match(PACK_SRC, /`sha256_bin_manta_\$\{ARCH_KEY\}=\$\{binSha\}\\n`/);
+});

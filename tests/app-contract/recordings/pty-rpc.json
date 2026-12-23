@@ -1,0 +1,8 @@
+{"id":"pty-rpc","area":"terminals","title":"desktop terminals: pty:spawn / write / resize / kill over /rpc, output arrives as `pty` events on /events","steps":[
+{"n":0,"name":"pty:spawn","surface":"rpc:pty:spawn","mode":"exact","request":{"args":[{"sessionKey":"contract-desktop-pty","cwd":"<ROOT>/home/projects/beta","cols":90,"rows":28}]},"response":{"status":200,"body":{"result":null}}},
+{"n":1,"name":"pty:write","surface":"rpc:pty:write","mode":"exact","request":{"args":["contract-desktop-pty","echo RPCMARK-$((8*8)); stty size\n"]},"response":{"status":200,"body":{"result":null}}},
+{"n":2,"name":"pty:resize","surface":"rpc:pty:resize","mode":"exact","request":{"args":["contract-desktop-pty",110,36]},"response":{"status":200,"body":{"result":null}}},
+{"n":3,"name":"pty:write (size)","surface":"rpc:pty:write","mode":"exact","request":{"args":["contract-desktop-pty","stty size\n"]},"response":{"status":200,"body":{"result":null}}},
+{"n":4,"name":"pty:kill","surface":"rpc:pty:kill","mode":"exact","request":{"args":["contract-desktop-pty"]},"response":{"status":200,"body":{"result":null}}},
+{"n":5,"name":"the pty events of a desktop terminal","surface":"event:pty","mode":"events","surfaces":["event:pty"],"request":{"observe":"the pty events of a desktop terminal"},"response":{"status":0,"body":{"chain":[],"present":["pty"],"opencode":[],"shapes":{"pty":{"type":"object","properties":{"kind":{"type":["null","string"]},"payload":{"type":"object","properties":{"code":{"type":["null","number"]},"data":{"type":["null","string"]},"kind":{"type":["null","string"]},"sessionKey":{"type":["null","string"]}},"required":["kind","sessionKey"]}},"required":["kind","payload"]}}}}}
+]}

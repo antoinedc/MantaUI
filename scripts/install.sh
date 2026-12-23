@@ -489,6 +489,53 @@ launchd_agent_path() {
   printf '%s' "$base"
 }
 
+# install_worker_unit — `--with-worker` only (v3 plan, U13): write and enable the worker service
+# next to manta-server's. A no-op unless WITH_WORKER=1, so an install without the flag touches
+# nothing of it. The unit takes its environment (PATH, variables, private /tmp, memory limits,
+# drop-ins) from the CAPTURED environment of today's opencode service — a JSON file at
+# $MANTA_WORKER_CAPTURED_ENV (default $AUTH_DIR/worker-captured-env.json, written by the migration
+# pre-flight) — never from a default list. With no capture (a fresh install) the worker gets the
+# installing user's own PATH and nothing else. Needs $MANTA_HOME, $NODE, $UNIT_DIR, $AUTH_DIR.
+install_worker_unit() {
+  [ "${WITH_WORKER:-0}" = "1" ] || return 0
+  if [ "${DRY_RUN:-0}" = "1" ]; then
+    dry_log "would write and enable the worker service (--with-worker)"
+    return 0
+  fi
+  local render="$MANTA_HOME/scripts/install/render-worker-unit.mjs"
+  [ -f "$render" ] || die "missing worker unit renderer: $render"
+  local captured="${MANTA_WORKER_CAPTURED_ENV:-$AUTH_DIR/worker-captured-env.json}"
+  local source_args
+  if [ -f "$captured" ]; then
+    source_args=(--captured "$captured")
+    log "Installing the worker service with the captured agent environment…"
+  else
+    source_args=(--fresh-path "$(launchd_agent_path)")
+    log "Installing the worker service (no captured environment: fresh install, installing user's PATH)…"
+  fi
+  if [ "$IS_MACOS" = "1" ]; then
+    local agents_dir="$HOME/Library/LaunchAgents"
+    local plist="$agents_dir/com.mantaui.worker.plist"
+    "$NODE" "$render" --platform darwin --manta-home "$MANTA_HOME" --node-bin "$NODE" \
+      --auth-dir "$AUTH_DIR" --unit-out "$plist" "${source_args[@]}" \
+      || die "could not render the worker LaunchAgent"
+    launchctl bootout "gui/$(id -u)/com.mantaui.worker" >/dev/null 2>&1 || true
+    launchctl bootstrap "gui/$(id -u)" "$plist" \
+      || die "launchctl bootstrap com.mantaui.worker failed"
+  elif command -v systemctl >/dev/null 2>&1; then
+    mkdir -p "$UNIT_DIR"
+    "$NODE" "$render" --platform linux --manta-home "$MANTA_HOME" --node-bin "$NODE" \
+      --unit-out "$UNIT_DIR/manta-worker.service" "${source_args[@]}" \
+      || die "could not render the worker unit"
+    systemctl --user daemon-reload
+    systemctl --user enable --now manta-worker.service \
+      || die "systemctl --user enable --now manta-worker failed"
+  else
+    die "--with-worker needs systemd --user or launchd; neither is available here"
+  fi
+  ok "worker service installed (independent of manta-server)."
+}
+
 # read_box_id <lib-path> <node-path>
 # Echo the 32-hex box_id out of $MANTA_AUTH_FILE, or nothing when the file is
 # missing / half-written / corrupt. Single source of truth for the inline
@@ -848,10 +895,16 @@ main() {
   #    helpers) and by anyone previewing what a fresh install will do.
   # ---------------------------------------------------------------------------
   DRY_RUN=0
+  WITH_WORKER=0
   for arg in "$@"; do
     case "$arg" in
       --dry-run)
         DRY_RUN=1
+        ;;
+      --with-worker)
+        # Internal (v3 U13/U14): also install the worker service. Without it the
+        # install is exactly what it always was.
+        WITH_WORKER=1
         ;;
       --help|-h)
         printf 'install.sh — manta box self-install (curl -fsSL … | bash)\n'
@@ -1484,6 +1537,9 @@ main() {
     launchctl kickstart -k "gui/$(id -u)/com.mantaui.server" 2>/dev/null \
       || warn "launchctl kickstart com.mantaui.server failed — restart manually"
   fi
+
+  # --with-worker only: the worker service, independent of the server's.
+  install_worker_unit
 
   # The identity read + its bounded first-boot wait are top-level helpers
   # (read_box_id / wait_for_box_id, defined above main so install.test.mjs
