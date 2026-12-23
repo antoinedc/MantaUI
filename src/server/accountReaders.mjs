@@ -21,14 +21,14 @@
 // is deliberately no fallback path, no probe of conventional URLs: a connected
 // provider with no reader and no descriptor simply has no account state.
 //
-// SECURITY: `readProviderApiKey` resolves a LIVE credential. It is used only
+// SECURITY: `readProviderApiKeyOrThrow` resolves a LIVE credential. It is used only
 // inside the reader's detect()/fetch() to build the Bearer header; it is never
 // logged and never folded into an error message.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readProviderApiKey } from "./opencode.mjs";
+import { readProviderApiKeyOrThrow } from "./opencode.mjs";
 import { readDescriptor, validateDescriptor } from "../shared/accountDescriptor.mjs";
 import { httpError } from "./usageAdapters/httpError.mjs";
 
@@ -59,7 +59,9 @@ function authProviderID(descriptor) {
  */
 export function readerFromDescriptor(descriptor) {
   const providerId = authProviderID(descriptor);
-  const readKey = () => readProviderApiKey(providerId);
+  // Throws when the credential store cannot be read: a failed poll (the poller
+  // keeps the last reading), not "no key" (which drops it).
+  const readKey = () => readProviderApiKeyOrThrow(providerId);
   return {
     id: descriptor.id,
     providerIDs: descriptor.providerIDs,

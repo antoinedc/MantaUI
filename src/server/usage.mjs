@@ -276,8 +276,35 @@ export function rateLimitBackoffMs(retryAfterMs) {
  */
 export function carryForward(prevSnapshots, adapterId, nowMs, maxAgeMs = MAX_CARRY_FORWARD_MS, seatId = null) {
   const prev = (prevSnapshots ?? []).find((s) => s.provider === adapterId && (seatId === null || s.seatId === seatId));
-  if (!prev) return null;
-  return nowMs - prev.fetchedAt > maxAgeMs ? null : prev;
+  return prev && isCarryable(prev, nowMs, maxAgeMs) ? prev : null;
+}
+
+/**
+ * Is this reading still worth showing after `nowMs`? Young enough, OR it holds a
+ * used-up window whose reset is still ahead: that window stays used up until
+ * its reset whatever happens to the polls (#96 — a lost reading reads as "no
+ * limit", and Auto then picks the very provider that refuses work).
+ */
+function isCarryable(snap, nowMs, maxAgeMs = MAX_CARRY_FORWARD_MS) {
+  if (nowMs - snap.fetchedAt <= maxAgeMs) return true;
+  return snap.windows.some((w) => isUsageAtLimit([w]) && typeof w.resetsAt === "number" && w.resetsAt > nowMs);
+}
+
+/**
+ * The readings saved by an earlier run, reduced to what is still worth serving
+ * at `nowMs`. The file is the box's own, but a damaged one must never throw at
+ * boot: anything that is not a well-formed snapshot is skipped.
+ * @param {unknown} list
+ * @param {number} nowMs
+ * @returns {UsageSnapshot[]}
+ */
+function seedReadings(list, nowMs) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (s) =>
+      s && typeof s.provider === "string" && Array.isArray(s.windows) && s.windows.every((w) => w && typeof w === "object") &&
+      Number.isFinite(s.fetchedAt) && isCarryable(s, nowMs),
+  );
 }
 
 /**
@@ -373,14 +400,22 @@ export function createUsagePoller({
   // after a failed one (`message`: the provider's own sentence, when it sent one).
   // Best-effort — a throw never fails a poll. Null = no bookkeeping (tests, harness).
   onReading = null,
+  // The readings an earlier run saved, `{snapshots, seatSnapshots}`: served from
+  // the start (those still worth serving, see `seedReadings`) so the minutes
+  // before the first poll completes are not "no reading", which routing reads
+  // as "no limit". Null = start empty (tests, harness).
+  seed = null,
+  // Called after every tick with `{snapshots, seatSnapshots}` to save them for
+  // the next run's `seed`. A throw never fails a poll. Null = no saving.
+  persist = null,
   staleRetryMs = STALE_RETRY_MS,
   // Retry scheduling is injectable (BET-1485): tests queue armed retries and
   // fire them manually, so the re-poll count doesn't depend on 5ms real
   // timers surviving parallel test load.
   timers = { setTimeout, clearTimeout },
 } = {}) {
-  let snapshots = [];
-  let seatSnapshots = [];
+  let snapshots = seedReadings(seed?.snapshots, now());
+  let seatSnapshots = seedReadings(seed?.seatSnapshots, now());
   let lastContentKey = null;
   let inFlight = false;
   let stopped = false;
@@ -492,8 +527,9 @@ export function createUsagePoller({
     try {
       detected = await adapter.detect(deps);
     } catch (e) {
+      // The credential could not be READ: a failed poll, not "not connected".
       warnOnce(key, e);
-      return null;
+      return carried();
     }
     if (!detected) {
       failing.delete(key);
@@ -581,8 +617,12 @@ export function createUsagePoller({
         try {
           detected = await adapter.detect({ fetchImpl, now });
         } catch (e) {
-          // detect() must never throw out of the tick either.
+          // detect() must never throw out of the tick either. A throw means the
+          // credential could not be READ: a failed poll, so the last reading is
+          // carried (only `detect() === false`, no credential, drops it).
           warnOnce(adapter.id, e);
+          const carried = carryForward(snapshots, adapter.id, nowMs);
+          if (carried) entries.push({ snap: carried });
           continue;
         }
         if (!detected) {
@@ -707,6 +747,13 @@ export function createUsagePoller({
           }
         }
       }
+      if (typeof persist === "function") {
+        try {
+          persist({ snapshots: decorated, seatSnapshots: decoratedSeats });
+        } catch (e) {
+          console.warn("[usage] saving the readings failed:", e?.message ?? e);
+        }
+      }
     } finally {
       inFlight = false;
     }
@@ -732,7 +779,8 @@ export function createUsagePoller({
 // ---------------------------------------------------------------------------
 //
 // The poller's state is an in-memory cache (the cache TTL IS the poll
-// interval — no separate cache layer, no disk store), so unlike
+// interval — no separate cache layer; the last readings are saved only to seed
+// the next boot, see READINGS_PATH), so unlike
 // schedule.mjs/capabilities.mjs there is no `load()` for the RPC handler to
 // call. `listSnapshots()` reads the ONE poller instance `startUsagePoller`
 // creates in production; `usage.test.mjs` never touches it — it exercises
@@ -740,6 +788,12 @@ export function createUsagePoller({
 
 let activePoller = null;
 let activeAlerts = null;
+
+// The poller's last readings, saved after every tick and read back at boot as
+// its `seed` (#96): after a restart the router would otherwise see no reading
+// for any provider until the first poll finishes, and "no reading" means "no
+// limit". One small file, overwritten each tick — nothing accumulates.
+const READINGS_PATH = statePath("usage-readings.json");
 
 /**
  * @param {{ publish: (evt: object) => void }} bus
@@ -764,6 +818,11 @@ export function startUsagePoller(
     onSeatSignedOut,
     onSeatOk,
     onReading,
+    seed: readJsonSync(READINGS_PATH, null),
+    persist: (state) =>
+      writeJsonAtomic(READINGS_PATH, JSON.stringify(state)).catch((e) =>
+        console.warn("[usage] saving the readings failed:", e?.message ?? e),
+      ),
     // K calibration: one paired observation per fresh seat reading, every tick.
     onPolled: calibration ? (fresh) => calibration.onPolled(fresh) : null,
     observe: (results, seatResults) => {

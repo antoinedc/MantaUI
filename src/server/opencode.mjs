@@ -3183,13 +3183,27 @@ const pickCredential = (creds, providerId) => {
  * @param {{ listCredentials?: () => Promise<any[]> }} [opts]
  * @returns {Promise<string>}
  */
-export async function readProviderApiKey(providerId, { listCredentials: list = listCredentials } = {}) {
+export async function readProviderApiKey(providerId, opts) {
   try {
-    const v = pickCredential(await list(), providerId)?.value;
-    return v?.type === "key" && typeof v.key === "string" ? v.key : "";
+    return await readProviderApiKeyOrThrow(providerId, opts);
   } catch {
     return "";
   }
+}
+
+/**
+ * `readProviderApiKey` that tells "no key stored" (`""`) apart from "the store
+ * could not be read" (throws). The usage poller needs the difference: the first
+ * is a provider that is not connected, the second a failed poll that must keep
+ * the last reading. Same SECURITY note: never log or echo the key.
+ *
+ * @param {string} providerId
+ * @param {{ listCredentials?: () => Promise<any[]> }} [opts]
+ * @returns {Promise<string>}
+ */
+export async function readProviderApiKeyOrThrow(providerId, { listCredentials: list = listCredentials } = {}) {
+  const v = pickCredential(await list(), providerId)?.value;
+  return v?.type === "key" && typeof v.key === "string" ? v.key : "";
 }
 
 /**

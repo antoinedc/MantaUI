@@ -535,6 +535,144 @@ test("poller: detect() flips to false → snapshot dropped on the very next tick
   assert.equal(poller.snapshots.length, 0, "a missing credential clears the snapshot immediately");
 });
 
+// #96: a credential read that FAILED is not "not connected". detect() throwing is
+// a failed poll — the last reading is carried, with a warning — while detect()
+// answering false (no credential) still drops the reading at once (test above).
+test("poller: detect() throwing keeps the last reading (carried forward, warned) — it is not 'not connected'", async () => {
+  let nowMs = 1_000_000;
+  let detectThrows = false;
+  const adapter = makeAdapter("a", {
+    detect: async () => {
+      if (detectThrows) throw new Error("credential store unreachable");
+      return true;
+    },
+    fetch: async () => ({ windows: [{ kind: "weekly", label: "7d", pct: 100, resetsAt: nowMs + 86_400_000 }] }),
+  });
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...a) => warnings.push(a.join(" "));
+  try {
+    const poller = createUsagePoller({ adapters: [adapter], now: () => nowMs });
+    await poller.tick();
+    const first = poller.snapshots[0];
+    assert.equal(poller.snapshots.length, 1);
+
+    nowMs += 60_000;
+    detectThrows = true;
+    await poller.tick();
+    assert.equal(poller.snapshots.length, 1, "the reading survives a failed credential read");
+    assert.equal(poller.snapshots[0], first, "the SAME object is carried");
+    assert.equal(warnings.length, 1, "and the failure is warned about, not silent");
+    assert.match(warnings[0], /credential store unreachable/);
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test("poller: an exhausted window is carried until its reset, however long fetches keep failing", async () => {
+  const HOUR = 3_600_000;
+  let nowMs = 1_000_000;
+  let failing = false;
+  const resetsAt = nowMs + 72 * HOUR;
+  const adapter = makeAdapter("a", {
+    detect: async () => true,
+    fetch: async () => {
+      if (failing) throw new Error("boom");
+      return { windows: [{ kind: "weekly", label: "7d", pct: 100, resetsAt }] };
+    },
+  });
+  await withSilencedWarnings(async () => {
+    const poller = createUsagePoller({ adapters: [adapter], now: () => nowMs });
+    await poller.tick();
+    failing = true;
+
+    nowMs += 40 * HOUR; // far past the 30-minute cap
+    await poller.tick();
+    assert.equal(poller.snapshots.length, 1, "still carried: the window is used up until it resets");
+    assert.equal(poller.snapshots[0].windows[0].pct, 100);
+
+    nowMs = resetsAt + 1; // the reset instant has passed: the old reading says nothing any more
+    await poller.tick();
+    assert.equal(poller.snapshots.length, 0, "dropped once the window has reset");
+  });
+});
+
+test("poller: a window below its limit still ages out after 30 minutes (the exhausted rule is not a general extension)", async () => {
+  let nowMs = 1_000_000;
+  let failing = false;
+  const adapter = makeAdapter("a", {
+    detect: async () => true,
+    fetch: async () => {
+      if (failing) throw new Error("boom");
+      return { windows: [{ kind: "weekly", label: "7d", pct: 99, resetsAt: nowMs + 72 * 3_600_000 }] };
+    },
+  });
+  await withSilencedWarnings(async () => {
+    const poller = createUsagePoller({ adapters: [adapter], now: () => nowMs });
+    await poller.tick();
+    failing = true;
+    nowMs += 31 * 60_000;
+    await poller.tick();
+    assert.equal(poller.snapshots.length, 0);
+  });
+});
+
+// Boot: the poller starts from the last saved readings, so the router never
+// sees "no Go reading" in the seconds before the first full poll finishes.
+test("poller: seeded with saved readings, they are served before the first poll and replaced by it", async () => {
+  const HOUR = 3_600_000;
+  const T = 5_000_000_000;
+  const exhausted = {
+    provider: "a", providerIDs: ["a"], fetchedAt: T - 5 * HOUR,
+    windows: [{ kind: "weekly", label: "7d", pct: 100, resetsAt: T + 10 * HOUR }],
+  };
+  const seed = { snapshots: [exhausted], seatSnapshots: [] };
+  const adapter = makeAdapter("a", {
+    detect: async () => true,
+    fetch: async () => ({ windows: [{ kind: "weekly", label: "7d", pct: 20, resetsAt: T + 10 * HOUR }] }),
+  });
+  const poller = createUsagePoller({ adapters: [adapter], now: () => T, seed });
+  assert.equal(poller.snapshots.length, 1, "served before any tick");
+  assert.equal(poller.snapshots[0].windows[0].pct, 100);
+  await poller.tick();
+  assert.equal(poller.snapshots[0].windows[0].pct, 20, "the live reading replaces the saved one");
+});
+
+test("poller: a seed reading that is neither fresh nor exhausted-until-reset is not served", () => {
+  const HOUR = 3_600_000;
+  const T = 5_000_000_000;
+  const old = { provider: "a", providerIDs: ["a"], fetchedAt: T - 5 * HOUR, windows: [{ kind: "weekly", label: "7d", pct: 40, resetsAt: T + HOUR }] };
+  const reset = { provider: "b", providerIDs: ["b"], fetchedAt: T - 5 * HOUR, windows: [{ kind: "weekly", label: "7d", pct: 100, resetsAt: T - HOUR }] };
+  const junk = [null, 7, { provider: 3 }, { provider: "c", windows: "x", fetchedAt: T }];
+  const poller = createUsagePoller({ adapters: [], now: () => T, seed: { snapshots: [old, reset, ...junk], seatSnapshots: junk } });
+  assert.deepEqual(poller.snapshots, []);
+  assert.deepEqual(poller.seatSnapshots, []);
+});
+
+test("poller: every tick hands its readings to `persist`; a persist failure never fails the poll", async () => {
+  const adapter = makeAdapter("a", {
+    detect: async () => true,
+    fetch: async () => ({ windows: [{ kind: "session", label: "s", pct: 5 }] }),
+  });
+  const saved = [];
+  let fail = false;
+  const poller = createUsagePoller({
+    adapters: [adapter],
+    now: () => 1000,
+    persist: (state) => {
+      if (fail) throw new Error("disk full");
+      saved.push(state);
+    },
+  });
+  await poller.tick();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].snapshots[0].provider, "a");
+  assert.deepEqual(saved[0].seatSnapshots, []);
+  fail = true;
+  await withSilencedWarnings(() => poller.tick());
+  assert.equal(poller.snapshots.length, 1, "the poll itself still completed");
+});
+
 // Reviewer Block (cycle 1): a content-identical tick must still refresh
 // `fetchedAt` — the frozen typedef says it means "epoch ms of the
 // successful fetch", not "epoch ms of the last tick whose content changed".
