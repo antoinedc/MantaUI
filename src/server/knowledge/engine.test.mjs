@@ -460,3 +460,35 @@ test("after a restart a chat's project is answered once the registry is open: it
     await engine.stop();
   }
 });
+
+test("after a restart a task's notes are pinned and served once the registry is open: they don't wait for the notes refresh", async () => {
+  let hold = null; // while set, the notes refresh (the briefings of the known projects) waits for it
+  const { engine, repo } = await rig({ over: { projectRules: async () => (await hold?.promise, []) } });
+  await engine.start();
+  const { slug } = await engine.pinForTask({ sessionID: "ses_first", directory: repo, force: true }); // the box now lists the repository
+  await engine.stop();
+  hold = Promise.withResolvers();
+  const restarted = engine.start();
+  try {
+    const answered = await Promise.race([
+      (async () => {
+        const checked = await engine.checkForTask({ directory: repo });
+        const pinned = await engine.pinForTask({ sessionID: "ses_next", directory: repo, force: true });
+        return [checked.slug, pinned.slug];
+      })(),
+      restarted.then(() => "the notes refresh finished first"),
+      new Promise((r) => setTimeout(() => r("waited"), 5000)),
+    ]);
+    assert.deepEqual(answered, [slug, slug]);
+  } finally {
+    hold.resolve();
+    await restarted;
+    await engine.stop();
+  }
+});
+
+test("checkForTask and pinForTask mark a layer that failed to start as permanent", async () => {
+  const { engine, repo } = await rig({ over: { git: { run: async () => { throw new Error("git is broken"); } } } });
+  await assert.rejects(engine.checkForTask({ directory: repo }), (e) => e.permanent === true);
+  await assert.rejects(engine.pinForTask({ sessionID: "ses_x", directory: repo, force: true }), (e) => e.permanent === true);
+});

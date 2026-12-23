@@ -1297,3 +1297,266 @@ test("a tracked task sent back to the queue after it was reported started ends s
   assert.equal(w.calls.synth.filter((x) => x.sid === PARENT).length, 1);
   assert.equal(store.resolvePending(reply.operationId).status, "terminal");
 });
+
+// ---- the project's notes can't be loaded right now (a busy box, just after a restart): the task waits, it isn't ended --------
+
+const NOTES = "ronda-0f9e8d7c6b";
+const NOTES_ERROR = "Couldn't attach Ronda's notes to the task; nothing was sent to it";
+const notesInput = (extra = {}) => chatInput({ knowledgeProject: NOTES, project: { slug: NOTES, name: "Ronda" }, ...extra });
+const hang = () => new Promise(() => {});
+
+/** A world whose notes lookups do what `notes.check` / `notes.pin` say at the time they are asked. */
+function notesWorld(over = {}) {
+  const notes = { check: async () => ({ slug: NOTES }), pin: async () => ({ slug: NOTES }) };
+  const { extra, ...rest } = over;
+  // (`/repo` is not on this disk: the project folder is there unless a test says otherwise)
+  const w = world({ ...rest, extra: { pathExists: async () => true, pinTimeoutMs: 20, checkKnowledgeNotes: () => notes.check(), pinKnowledgeSession: () => notes.pin(), ...extra } });
+  return Object.assign(w, { notes });
+}
+
+test("notes: slow at a queued start, the task keeps its place with nothing made and no message, and starts once on a later try", async () => {
+  const w = notesWorld({ running: MAX_RUNNING_JOBS });
+  const first = (await startJob(notesInput(), w.deps)).job;
+  w.state.now += 1000;
+  const second = (await startJob(chatInput({ taskBrief: "Second", prompt: "Second", name: "second", title: "Second" }), w.deps)).job;
+  w.notes.check = hang;
+  w.jobs.splice(0, 2); // two slots free
+  await startQueued(w.deps);
+  await until(() => w.job(second.id).status === "running" && w.calls.send.length === 1);
+  assert.equal(w.job(first.id).status, "queued");
+  assert.equal(queuePositionOf(w.jobs, first.id), 1, "its old place");
+  assert.deepEqual(w.calls.create.map((c) => c.id), [second.childSessionID], "nothing was made for the task that waits; the one behind it isn't held up");
+  assert.equal(w.calls.addWorktree.length, 1);
+  assert.equal(w.calls.synth.length, 0, "the chat hears nothing");
+
+  w.notes.check = async () => ({ slug: NOTES });
+  await startQueued(w.deps);
+  assert.equal(w.job(first.id).status, "queued", "not asked again at once");
+  w.state.now += 60_000;
+  assert.equal(await startQueued(w.deps), 1);
+  assert.equal(w.job(first.id).status, "running");
+  assert.equal(w.job(first.id).launchState, "running");
+  assert.equal(w.calls.create.filter((c) => c.id === first.childSessionID).length, 1, "one session");
+  assert.equal(w.calls.addWorktree.length, 2, "one worktree each");
+  assert.equal(w.calls.send.length, 2);
+  assert.equal(w.calls.synth.length, 0);
+});
+
+test("notes: an immediate launch that may queue waits in the queue with nothing made; one that may not is refused as before", async () => {
+  const w = notesWorld();
+  w.notes.check = async () => { throw new Error("database is locked"); };
+  const res = await startJob(notesInput(), w.deps);
+  assert.deepEqual([res.ok, res.queued, res.position], [true, true, 1]);
+  noLaunch(w);
+  assert.equal(w.calls.synth.length, 0);
+
+  w.notes.pin = async () => { throw new Error("database is locked"); };
+  const now = await startJob(notesInput({ queueIfFull: false, taskBrief: "Other", prompt: "Other", name: "other", title: "Other" }), w.deps);
+  assert.deepEqual([now.ok, now.error], [false, NOTES_ERROR]);
+  assert.equal(w.calls.send.length, 0);
+});
+
+test("notes: a permanent problem ends a queued task as before, with the same message", async () => {
+  for (const [label, check, pin] of [
+    ["another project's notes", async () => ({ slug: "other-1a2b3c4d5e" }), async () => ({ slug: "other-1a2b3c4d5e" })],
+    ["the notes store never started", async () => { throw Object.assign(new Error("down"), { permanent: true }); }, async () => { throw Object.assign(new Error("down"), { permanent: true }); }],
+  ]) {
+    const w = notesWorld({ running: MAX_RUNNING_JOBS });
+    const queued = (await startJob(notesInput(), w.deps)).job;
+    Object.assign(w.notes, { check, pin });
+    w.jobs.splice(0, 1);
+    await startQueued(w.deps);
+    const ended = w.job(queued.id);
+    assert.deepEqual([ended.status, ended.endReason, ended.error], ["failed", "never-started", NOTES_ERROR], label);
+    assert.equal(w.calls.send.length, 0, label);
+    assert.equal(w.calls.synth.length, 1, `${label}: the chat gets its one result`);
+  }
+});
+
+test("notes: a restart between tries keeps the task waiting, and 24 h is still the limit, with the notes message", async () => {
+  const w = notesWorld();
+  w.notes.check = hang;
+  const a = (await startJob(notesInput(), w.deps)).job;
+  const restarted = { ...w.deps }; // the store is all that survives
+  w.state.now += 60_000;
+  await startQueued(restarted);
+  assert.equal(w.job(a.id).status, "queued");
+  noLaunch(w);
+  w.notes.check = async () => ({ slug: NOTES });
+  w.state.now += 60_000;
+  assert.equal(await startQueued({ ...w.deps }), 1);
+  assert.equal(w.calls.create.length, 1);
+
+  w.notes.check = hang;
+  const b = (await startJob(notesInput({ taskBrief: "Other", prompt: "Other", name: "other", title: "Other" }), w.deps)).job;
+  w.state.now += QUEUE_MAX_WAIT_MS + 1;
+  await startQueued(w.deps);
+  assert.deepEqual([w.job(b.id).status, w.job(b.id).error], ["failed", NOTES_ERROR]);
+});
+
+test("notes: found at the check but too slow at the send, the launch that was made is kept and sent once by a later pass", async () => {
+  const w = notesWorld({ running: MAX_RUNNING_JOBS });
+  const queued = (await startJob(notesInput(), w.deps)).job;
+  w.notes.pin = hang;
+  w.jobs.splice(0, 1);
+  await startQueued(w.deps);
+  assert.deepEqual([w.job(queued.id).status, w.job(queued.id).launchState], ["running", "uncertain"]);
+  assert.equal(w.calls.send.length, 0);
+  assert.equal(w.calls.del.length + w.calls.synth.length, 0);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(queued.id).status, "running", "still slow: still waiting");
+  w.notes.pin = async () => ({ slug: NOTES });
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(queued.id).launchState, "running");
+  assert.equal(w.calls.send.length, 1);
+  assert.deepEqual([w.calls.create.length, w.calls.addWorktree.length, w.calls.window.length], [1, 1, 1]);
+});
+
+test("notes: a follow-up round whose notes are slow waits in the queue, then runs once in the task's own session", async () => {
+  const w = notesWorld();
+  const first = (await startJob(notesInput(), w.deps)).job;
+  w.say(first.childSessionID, "done");
+  w.finish(first.childSessionID, "succeeded", T0 + 5);
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(first.id).status, "done");
+  w.notes.check = hang;
+  const next = await continueJob(first.id, { prompt: "another round", sessionID: PARENT, queueIfFull: true }, w.deps);
+  assert.deepEqual([next.ok, next.queued], [true, true], JSON.stringify(next));
+  await startQueued(w.deps);
+  assert.equal(w.calls.send.length, 1, "only the first round's prompt");
+
+  // the check passes, the send's own lookup doesn't: the round is kept and sent by a later pass
+  w.notes.check = async () => ({ slug: NOTES });
+  w.notes.pin = hang;
+  w.state.now += 60_000;
+  await startQueued(w.deps);
+  assert.deepEqual([w.job(next.job.id).status, w.job(next.job.id).launchState], ["running", "uncertain"]);
+  w.notes.pin = async () => ({ slug: NOTES });
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(next.job.id).launchState, "running");
+  assert.equal(w.calls.send.length, 2);
+  assert.equal(w.calls.send[1].sessionId, first.childSessionID);
+  assert.equal(w.calls.create.length, 1);
+});
+
+test("notes: a held task counts as held only until its retry is due, then newer work queues behind it", async () => {
+  const w = notesWorld();
+  w.notes.check = hang;
+  const held = (await startJob(notesInput(), w.deps)).job;
+  const early = await startJob(chatInput({ taskBrief: "Early", prompt: "Early", name: "early", title: "Early" }), w.deps);
+  assert.equal(early.queued, undefined, "not due yet: the newer task starts");
+  w.state.now += 60_000;
+  w.notes.check = async () => ({ slug: NOTES });
+  const late = await startJob(chatInput({ taskBrief: "Late", prompt: "Late", name: "late", title: "Late" }), w.deps);
+  assert.equal(late.queued, true, "due: the older task goes first");
+  await until(() => w.job(held.id).status === "running" && w.job(late.job.id).status === "running");
+});
+
+test("notes: once the check passes, a task that stays queued is waiting for a slot again", async () => {
+  const w = notesWorld({ running: MAX_RUNNING_JOBS - 1 });
+  w.notes.check = hang;
+  const a = (await startJob(notesInput(), w.deps)).job;
+  w.state.now += 60_000;
+  w.notes.check = async () => {
+    w.jobs.push(runningJob(50)); // the last slot goes while the notes are looked up
+    return { slug: NOTES };
+  };
+  await startQueued(w.deps);
+  assert.equal(w.job(a.id).status, "queued");
+  assert.equal(w.job(a.id).notesRetryAt, undefined);
+  w.state.now += QUEUE_MAX_WAIT_MS + 1;
+  await startQueued(w.deps);
+  assert.equal(w.job(a.id).error, "waited 24 h for a slot");
+});
+
+/** A notes world with machines on. `accept` says whether the machine takes what it is asked; `asked` lists what it was asked for. */
+function machineNotesWorld(over = {}, { accept = true } = {}) {
+  const asked = [];
+  const remote = { room: async () => "yes", launch: async (job) => (asked.push(job.id), accept ? { accepted: true, sessionId: job.childSessionID } : { accepted: false, why: "no" }), stop: async () => {}, remove: async () => {} };
+  const resolveJobBase = async () => ({ ref: "HEAD", sha: "abc123", source: "local" });
+  const w = notesWorld({ ...over, extra: { remote, resolveJobBase } });
+  return Object.assign(w, { asked });
+}
+
+test("notes, machines on: a full box offers no held task to a machine, at launch or in a pass, until its retry is due and the notes load", async () => {
+  const w = machineNotesWorld({ running: MAX_RUNNING_JOBS });
+  w.notes.check = hang;
+  const res = await startJob(notesInput({ isolation: "worktree" }), w.deps);
+  assert.equal(res.queued, true);
+  assert.deepEqual(w.asked, [], "not at launch");
+
+  w.notes.check = async () => ({ slug: NOTES });
+  await startQueued(w.deps);
+  assert.deepEqual(w.asked, [], "not before its retry is due");
+
+  w.state.now += 60_000;
+  w.notes.check = hang;
+  await startQueued(w.deps);
+  assert.deepEqual(w.asked, [], "due, but the notes still don't load");
+  assert.equal(w.job(res.job.id).status, "queued");
+
+  w.state.now += 60_000;
+  w.notes.check = async () => ({ slug: NOTES });
+  await startQueued(w.deps);
+  assert.deepEqual(w.asked, [res.job.id]);
+  assert.equal(w.job(res.job.id).status, "running");
+});
+
+test("notes, machines on: a task the machine refuses is kept on the box when its notes are slow at the send", async () => {
+  const w = machineNotesWorld({}, { accept: false });
+  w.notes.pin = hang;
+  const res = await startJob(notesInput({ isolation: "worktree" }), w.deps);
+  assert.equal(w.asked.length, 0, "the pin failed before the machine was asked");
+  assert.deepEqual([res.ok, w.job(res.job?.id)?.status, w.job(res.job?.id)?.launchState], [true, "running", "uncertain"], JSON.stringify(res));
+  w.notes.pin = async () => ({ slug: NOTES });
+  await reconcileV2Jobs(w.deps);
+  assert.equal(w.job(res.job.id).launchState, "running");
+  assert.equal(w.calls.send.length, 1);
+});
+
+test("notes: a missing project folder is refused at once, never kept waiting", async () => {
+  const gone = notesWorld({ extra: { pathExists: async (p) => p !== REPO } });
+  gone.notes.check = async () => null;
+  gone.notes.pin = async () => null;
+  const res = await startJob(notesInput(), gone.deps);
+  assert.deepEqual([res.ok, res.queued, res.error], [false, undefined, NOTES_ERROR]);
+
+  // the folder goes between the check and the send
+  let there = true;
+  const w = notesWorld({ extra: { pathExists: async (p) => p !== REPO || there } });
+  w.notes.pin = async () => ((there = false), null);
+  const later = await startJob(notesInput(), w.deps);
+  assert.deepEqual([later.ok, later.error], [false, NOTES_ERROR]);
+  assert.equal(w.calls.send.length, 0);
+});
+
+test("notes: a follow-up round that may already have been sent keeps its sent time while the notes can't be checked", async () => {
+  const w = notesWorld();
+  const first = (await startJob(notesInput(), w.deps)).job;
+  w.say(first.childSessionID, "done");
+  w.finish(first.childSessionID, "succeeded", T0 + 5);
+  await reconcileV2Jobs(w.deps);
+  w.state.now += 1000;
+  const send = w.deps.sendChildPrompt;
+  w.deps.sendChildPrompt = async () => { throw new Error("socket hang up"); }; // no answer: it may have arrived
+  const next = await continueJob(first.id, { prompt: "another round", sessionID: PARENT, queueIfFull: true }, w.deps);
+  const sentAt = w.job(next.job.id).submittedAt;
+  assert.equal(sentAt, w.state.now);
+  w.deps.sendChildPrompt = send;
+  w.notes.pin = hang;
+  w.state.now += 1000;
+  await reconcileV2Jobs(w.deps);
+  assert.deepEqual([w.job(next.job.id).launchState, w.job(next.job.id).submittedAt], ["uncertain", sentAt]);
+});
+
+test("notes: the pass a request-bound launch sets off starts a held task as itself", async (t) => {
+  let slow = true;
+  const extra = { pinTimeoutMs: 20, checkKnowledgeNotes: () => (slow ? hang() : Promise.resolve({ slug: NOTES })), pinKnowledgeSession: async () => ({ slug: NOTES }) };
+  const { w, delivery, body, launch, repo } = await trackedWorld(t, { running: 0, extra });
+  const other = await startJob({ ...untracked(repo), knowledgeProject: NOTES, project: { slug: NOTES, name: "Ronda" } }, w.deps);
+  assert.equal(other.queued, true);
+  slow = false;
+  w.state.now += 60_000;
+  const reply = await delivery.dispatch({ tool: "agent_handoff", input: body, launch });
+  await bothIntact(w, delivery, reply, other.job.id);
+});

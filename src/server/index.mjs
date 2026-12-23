@@ -1721,6 +1721,7 @@ const delegateEngine = createDelegateEngine({
   // A task that must be pinned to its project (an agent's conversation task) gets the boundary closed: `{disabled:true}` only when the layer is
   // explicitly off; "couldn't check" throws (the launch is refused, nothing is sent) — see knowledge `pinForTask`.
   pinKnowledgeSession: (args) => knowledgeEngine.pinForTask(args),
+  checkKnowledgeNotes: (args) => knowledgeEngine.checkForTask(args), // the same lookup, for a task that may still wait
   runCommandOnChild: (input) => oc.runCommand(input),
   deleteSession: (sid) => oc.deleteSessionRaw(sid),
   // N7 result to the parent: an admission like any other (§6.1) — a replaced
