@@ -168,22 +168,13 @@ export function createCore(d) {
     resultMessageId: j.completionMessageId && j.completionDelivery && !UNDELIVERED.has(j.completionDelivery) ? j.completionMessageId : null,
   });
 
-  /**
-   * Everything the summaries of one thread are built from, read once. The running/asking state may be a second or two old (`d.liveFacts` is shared);
-   * a caller that acts on it (closing a topic, posting a card) passes `fresh` and gets it read now (`d.liveFactsFresh`).
-   */
-  async function threadFacts(thread, { fresh = false } = {}) {
-    const read = (fresh ? d.liveFactsFresh : null) ?? d.liveFacts;
-    const [jobs, lf] = [await jobIndex(), read?.() ?? { running: new Set(), asks: new Map() }];
-    // THE rule Needs you uses for "a finished task waits on you for a decision"; a task that ended blocked without asking anything is an ordinary end
-    let isDecision = noDefaultTest;
-    try {
-      isDecision = (await d.openDecision?.()) ?? noDefaultTest;
-    } catch (e) {
-      warnOnce("openDecision", "[topics] which tasks wait on a decision couldn't be read; using the rule without the tasks marked Done:", e?.message ?? e);
-    }
-    const key = thread.key;
-    const liveSid = effectiveLive(thread);
+  /** Each thread's stored part of the facts, kept until its revision changes (or another process writes the store). */
+  const keptStored = new Map(); // thread key → { stamp, part }
+  function storedFacts(key, liveSid) {
+    // (read before the rows: a write that lands meanwhile leaves the stamp behind, so the next call reads again)
+    const stamp = `${live.revisionOf(key)}|${live.dataVersion()}|${liveSid}`;
+    const hit = keptStored.get(key);
+    if (hit?.stamp === stamp) return hit.part;
     const stats = new Map(live.statsOfThread(key).map((r) => [r.id, { n: Number(r.n), newest: r.newest ?? 0 }]));
     const group = (rows, f = (r) => r.topic_id) => {
       const m = new Map();
@@ -198,12 +189,10 @@ export function createCore(d) {
     const sessionRows = live.rowsOfSession(liveSid);
     const anchors = new Map();
     for (const r of [...sessionRows].sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || (a.message_id < b.message_id ? -1 : 1))) if (r.topic_id !== PLAIN && !anchors.has(r.topic_id)) anchors.set(r.topic_id, r.message_id);
-    // the turn running in the project chat belongs to the topic of the message the person sent last
-    const sent = lastSend.get(liveSid);
-    const newestRow = [...sessionRows].filter((r) => r.topic_id !== PLAIN).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
-    const attributed = sent ? sent.topicId : newestRow?.topic_id ?? null;
-    return {
-      thread, liveSid, jobs, lf, isDecision, stats, anchors, attributed,
+    const part = {
+      stats, anchors,
+      newestRow: [...sessionRows].filter((r) => r.topic_id !== PLAIN).sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0] ?? null,
+      topics: live.topicsOfThread(key),
       jobLinks: group(live.jobLinksOfThread(key)),
       holds: group(live.holdsOfThread(key)),
       outcomes: new Map(live.outcomesOfThread(key).map((o) => [o.topic_id, o])),
@@ -211,6 +200,30 @@ export function createCore(d) {
       notes: new Map(live.notesOfThread(key).map((n) => [n.topic_id, n])),
       sources: new Map(live.sourcesOfThread(key).reverse().map((s) => [s.topic_id, s.session_id])),
     };
+    keptStored.set(key, { stamp, part });
+    return part;
+  }
+
+  /**
+   * Everything the summaries of one thread are built from, read once. The running/asking state may be a second or two old (`d.liveFacts` is shared);
+   * a caller that acts on it (closing a topic, posting a card) passes `fresh` and gets it read now (`d.liveFactsFresh`).
+   */
+  async function threadFacts(thread, { fresh = false } = {}) {
+    const read = (fresh ? d.liveFactsFresh : null) ?? d.liveFacts;
+    const [jobs, lf] = [await jobIndex(), read?.() ?? { running: new Set(), asks: new Map() }];
+    // THE rule Needs you uses for "a finished task waits on you for a decision"; a task that ended blocked without asking anything is an ordinary end
+    let isDecision = noDefaultTest;
+    try {
+      isDecision = (await d.openDecision?.()) ?? noDefaultTest;
+    } catch (e) {
+      warnOnce("openDecision", "[topics] which tasks wait on a decision couldn't be read; using the rule without the tasks marked Done:", e?.message ?? e);
+    }
+    const liveSid = effectiveLive(thread);
+    const { newestRow, ...stored } = storedFacts(thread.key, liveSid);
+    // the turn running in the project chat belongs to the topic of the message the person sent last
+    const sent = lastSend.get(liveSid);
+    const attributed = sent ? sent.topicId : newestRow?.topic_id ?? null;
+    return { thread, liveSid, jobs, lf, isDecision, attributed, ...stored };
   }
 
   function summarize(topic, f) {
@@ -285,7 +298,7 @@ export function createCore(d) {
   /** The summaries of a thread's topics, newest first. */
   async function summaries(thread, opts) {
     const f = await threadFacts(thread, opts);
-    return { facts: f, list: live.topicsOfThread(thread.key).map((t) => summarize(t, f)).sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)) };
+    return { facts: f, list: f.topics.map((t) => summarize(t, f)).sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)) };
   }
 
   return { now, live, personTest, chainOf, endOfChain, rootOfChain, effectiveLive, lineageOf, threadOfSession, noteSend, lastSend, topicOfMessage, jobIndex, threadFacts, summarize, summaries, warnOnce, isWorking };

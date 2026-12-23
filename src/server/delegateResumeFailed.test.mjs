@@ -2,21 +2,8 @@
 // new, the prompt a message to the agent's own session. This is that, end to end over the real engine with every opencode / tmux / git call a fake over one in-memory world.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { roundWorld as world, CHILD } from "./fixtures/delegateRoundWorld.mjs";
-import { continueJob } from "./delegate.mjs";
-import { createHandedActions, resumePrompt } from "./work/handedActions.mjs";
-
-/** The box's handed-over actions over this world's real `continueJob`. */
-const actionsOf = (w) => createHandedActions({
-  jobOf: async (id) => w.job(id) ?? null,
-  readSession: async (sid) => { const r = await w.deps.readSession(sid); return { state: r.state, directory: r.session?.directory }; },
-  pathExists: (p) => w.folders.has(p),
-  samePath: (a, b) => a === b,
-  branchOf: async () => "job/fix-the-parser",
-  continueJob: (id, input) => continueJob(id, input, w.deps),
-  canRedispatch: () => false,
-  redispatch: async () => assert.fail("Resume never starts a new run"),
-}, { warn: () => {} });
+import { roundWorld as world, handedActionsOf as actionsOf, CHILD } from "./fixtures/delegateRoundWorld.mjs";
+import { resumePrompt } from "./work/handedActions.mjs";
 
 test("Resume continues the failed job: a new round in the SAME session, branch and worktree; no session, worktree or branch is made, and the prompt says it was interrupted", async () => {
   const w = world();
@@ -39,10 +26,9 @@ test("Resume continues the failed job: a new round in the SAME session, branch a
   assert.equal(round.requestedBy, "manta", "its result comes back to the chat that handed it over");
 });
 
-test("Resume is refused, and nothing is sent, when the job's session or worktree is gone or the run never started", async () => {
+test("Resume is refused, and nothing is sent, when the job's session is gone or moved, or the run never started", async () => {
   for (const [name, change, sentence] of [
     ["session gone", (w) => w.sessions.delete(CHILD), /session is gone/],
-    ["worktree gone", (w) => w.folders.clear(), /working folder is gone/],
     ["session moved to another folder", (w) => { w.sessions.get(CHILD).directory = "/somewhere/else"; }, /session now works in another folder/],
   ]) {
     const w = world();
@@ -54,6 +40,13 @@ test("Resume is refused, and nothing is sent, when the job's session or worktree
   const never = world({ launchState: "never_started", endReason: "never-started", submittedAt: null });
   await assert.rejects(actionsOf(never).resume("fail0001"), /never started/);
   assert.equal(never.calls.send.length, 0);
+});
+
+test("a worktree that is gone is not a refusal: Resume starts the round, which puts the folder back", async () => {
+  const w = world();
+  w.folders.clear();
+  assert.deepEqual(await actionsOf(w).resume("fail0001"), { queued: false });
+  assert.equal(w.calls.send.length, 1);
 });
 
 test("a round already started is not started twice: the second Resume finds the task superseded and sends nothing more", async () => {

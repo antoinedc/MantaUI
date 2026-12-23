@@ -777,7 +777,7 @@ test("Fleet carries the tracker's counts on its projects and the item a running 
   const row = out.running.find((r) => r.jobId === "job_run");
   assert.deepEqual(row.item, { number: 14, title: "Second confirmation email" });
   assert.equal(out.running.filter((r) => r.item).length, 1, "a task for no item carries none");
-}, { extra: { trackerFleetView: () => VIEW } }));
+}, { extra: { trackerFleetView: () => VIEW, trackerItemsOfJobs: (ids) => Object.fromEntries(Object.entries(VIEW.itemOfJob).filter(([job]) => ids.includes(job))) } }));
 
 const asked = [];
 const plan = { adapter: "claude", windows: [], paused: { reason: "level-cap", resumesAt: 5_000 } };

@@ -386,6 +386,9 @@ export async function gitAddWorktree({ cwd, name, base, fromRemote = false, lock
 //
 // `unlockManta` (set only by the background-job engine, for a run that has ended): lift Manta's own lock ("manta job <id> running")
 // before removing. Any other lock, and every caller that does not set it (the renderer, a person), meets git's refusal.
+/** Removing a big tree (node_modules) is slow: the box's own cleanups give git this long. A removal killed half way leaves a folder nothing finishes. */
+export const WORKTREE_REMOVE_TIMEOUT_MS = 5 * 60_000;
+
 export async function gitRemoveWorktree({ path: wtPath, force, keepUnreferenced = false }, { git = gitRun, unlockManta = false } = {}) {
   if (!wtPath || !wtPath.trim()) throw new Error("path is required");
   if (unlockManta) await unlockMantaWorktree(git, wtPath, wtPath);
@@ -414,7 +417,7 @@ export async function gitRemoveWorktree({ path: wtPath, force, keepUnreferenced 
   let removeErr = null;
   try {
     const args = ["worktree", "remove", ...(force ? ["--force"] : []), wtPath];
-    await git(["-C", wtPath, ...args]);
+    await git(["-C", wtPath, ...args], unlockManta ? { timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS } : undefined);
   } catch (err) {
     removeErr = err;
   }

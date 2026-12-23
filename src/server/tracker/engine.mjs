@@ -30,6 +30,7 @@ export const LABEL_REPEAT_LIMIT = 3; // the third time the same label would be a
 export const CHASES_BEFORE_STUCK = 2;
 export const DAY_MS = 24 * HOUR;
 const BACKOFF_MAX_MS = 10 * 60_000;
+const SLOT_HOLD_MS = 60_000; // how long a row already waiting for a slot is put off while there is none (a task's end makes it due at once)
 const BATCH_RETRY_MS = 30 * 60_000;
 /** After the background budget says wait, no model call (sorter or chaser) is made for this long; the items stay due. */
 export const BUDGET_RETRY_MS = 5 * 60_000;
@@ -135,6 +136,7 @@ export function createTrackerEngine({
   hasSeat = async () => true, // (project, slug) → does this agent hold a seat in that project
   ensureTrackerSession = async () => { throw new Error("no tracker conversation maker is wired"); },
   launch = async () => ({ ok: false, error: "launching is not wired" }),
+  slotFree = async () => true, // () → may a tracker task take a slot now? (`delegate.trackerSlotFree`: the launch's own cap rule, asked before a launch is prepared)
   jobById = async () => null,
   runningJobs = async () => new Set(), // () → the ids of the tasks live now, running or queued (`liveJobIds` over the job store); throws when it can't be read. A task a chat handed an item to (`linkWork`) keeps that item's queued launches from starting while it runs.
   // A handler's session is not finished while it has work running, and one that ends idle without naming what comes next is asked once.
@@ -605,11 +607,20 @@ export function createTrackerEngine({
    * whose label allows no next label is a terminal step: nothing is meant to follow it (work that shipped is closed out, not restarted), so it
    * is never sent to the sorter; the box's setup says which labels those are. An earlier due marker (the item was already due when the
    * terminal round began, e.g. filed and assigned straight away) is cleared too, or the sorter would re-label finished work before the
-   * landed check runs.
+   * landed check runs. Only an EARLIER one: a marker made after the terminal round began belongs to another round that ended meanwhile
+   * (parallel handlers, jobs settling out of order) and is that round's request for a next step, so it stays. `round`: the round that
+   * ended, when the caller knows it (else the latest round of each closed label).
    */
-  function markNoNextStep(itemId, closed) {
+  function markNoNextStep(itemId, closed, round = null) {
     if (![closed].flat().some((l) => l && parse(l.next).length > 0)) {
-      if (openLabels(itemId).length === 0) run("UPDATE item SET sort_due_at=NULL WHERE id=?", itemId);
+      if (openLabels(itemId).length === 0) {
+        const began = [closed].flat().filter(Boolean).map((l) => get(
+          `SELECT added_at AS at FROM item_label WHERE item_id=? AND label_id=? AND removed_at IS NOT NULL ${round == null ? "" : "AND round=?"} ORDER BY rowid DESC LIMIT 1`,
+          ...[itemId, l.id, ...(round == null ? [] : [round])])?.at);
+        // a round whose start can't be found clears as it always did
+        const since = began.length && began.every((at) => at != null) ? Math.max(...began) : Number.MAX_SAFE_INTEGER;
+        run("UPDATE item SET sort_due_at=NULL WHERE id=? AND sort_due_at<=?", itemId, since);
+      }
       return false;
     }
     const i = itemRow(itemId);
@@ -1195,6 +1206,25 @@ export function createTrackerEngine({
   /** Work for an item no person is behind (filed by an agent or a routine, no request linked) is background work; the rest is ordinary work. */
   const humanLinked = (itemId) => !!get("SELECT 1 AS x FROM item WHERE id=? AND filer_kind='user'", itemId) || !!get("SELECT 1 AS x FROM item_link WHERE item_id=? AND kind='request' LIMIT 1", itemId);
 
+  /**
+   * While no slot is free, the due rows already recorded as waiting for one are put off, so no launch is prepared only to be refused.
+   * Only their time changes (the reason, its "since" and the attempt count stay). A row with no recorded wait, or waiting for something
+   * else, is launched as usual and hears the refusal; the launch itself always asks again.
+   */
+  async function holdSlotWaits() {
+    let free;
+    try {
+      free = await slotFree();
+    } catch (e) {
+      log.warn?.(`[tracker] couldn't tell whether a task slot is free, so the waiting launches are tried: ${e?.message ?? e}`);
+      return;
+    }
+    if (free) return;
+    h.tx(() => run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at<=? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now() + SLOT_HOLD_MS, now(), WAIT_KINDS.SLOTS));
+  }
+  /** A slot freed: the rows refused for want of one are due now, not when their back-off (up to 10 minutes) runs out. In a transaction. */
+  const wakeSlotWaits = () => run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
+
   const dispatching = new Set();
   /** Launches what is due. Safe to call concurrently and from stale candidate lists: each row is claimed by `claimRow`, and the launch carries ids minted when the label committed. */
   async function dispatchDue() {
@@ -1202,12 +1232,14 @@ export function createTrackerEngine({
     await readRemoved();
     await applyLimits(); // a row whose handler's plan is at its limit waits for the reset: it is never launched to find out
     await readHandedOver();
+    await holdSlotWaits();
     for (const row of launchable()) {
       if (dispatching.has(row.id)) continue;
       const claim = claimRow(row.id);
       if (!claim) continue;
       dispatching.add(row.id);
       try { results.push(await launchRow(claim)); } finally { dispatching.delete(row.id); }
+      await holdSlotWaits(); // that launch may have taken the last slot
     }
     wrote({ kick: false });
     await tellLeads();
@@ -1479,11 +1511,15 @@ export function createTrackerEngine({
     return said.size;
   }
 
-  /** A task the dispatcher started has ended (idempotent: only the live launch of a row counts). */
+  /** A task ended (idempotent: for one the dispatcher started, only the live launch of a row counts). Any task's end frees a slot. */
   async function jobEnded(job) {
     const ref = job?.tracker;
     const d = (ref?.dispatchId ? get("SELECT * FROM dispatch WHERE id=?", ref.dispatchId) : null) ?? get("SELECT * FROM dispatch WHERE job_id=?", job?.id);
-    if (!d || d.job_id !== job.id || d.state === "ended" || d.state === "waiting") return { handled: false };
+    if (!d || d.job_id !== job.id || d.state === "ended" || d.state === "waiting") {
+      // a task someone else started: nothing to record, but its slot is free (the rows put off by `holdSlotWaits` would wait it out)
+      if (!job?.tracker) transact(wakeSlotWaits);
+      return { handled: false };
+    }
     const i = itemRow(d.item_id);
     const seats = await seatsFor(i.project_slug);
     let background = false;
@@ -1530,10 +1566,9 @@ export function createTrackerEngine({
       } else if (!stillOpen) {
         // the handler closed its round (with or without a next label, a code version's rule included): an item left with no label goes to the sorter.
         // A round still open here is settled by the flow above, which enrolls the item only when it ends with no label (see `label`, a late close)
-        markNoNextStep(i.id, lab);
+        markNoNextStep(i.id, lab, d.round);
       }
-      // a task's end frees a slot: a launch that was refused for want of one is tried now, not when its back-off (up to 10 minutes) runs out
-      run("UPDATE dispatch SET next_at=? WHERE state='waiting' AND next_at>? AND id IN (SELECT dispatch_id FROM tracker_wait WHERE kind=?)", now(), now(), WAIT_KINDS.SLOTS);
+      wakeSlotWaits();
       return { handled: true };
     });
     if (settle) await settleEnded(settle.dispatchId, { job, cause: settle.cause });
@@ -2605,7 +2640,8 @@ export function createTrackerEngine({
     // an item a chat handed over (`linkWork`) is worked on by that task while it runs, label or none
     const handedOver = new Set();
     if (runningJobIds?.size) {
-      for (const r of all("SELECT e.item_id AS itemId, json_extract(e.data,'$.jobId') AS jobId FROM item_event e JOIN item i ON i.id=e.item_id WHERE e.kind='work-started' AND json_extract(e.data,'$.handoff')=1 AND i.state_category IN ('open','active')")) if (runningJobIds.has(r.jobId)) handedOver.add(r.itemId);
+      // from the running tasks' links (a handoff writes the link with its event), not from every start the history holds
+      for (const r of all("SELECT DISTINCT e.item_id AS itemId FROM item_link l CROSS JOIN item i ON i.id=l.item_id CROSS JOIN item_event e INDEXED BY item_event_item ON e.item_id=l.item_id WHERE l.kind='job' AND l.ref IN (SELECT value FROM json_each(?)) AND i.state_category IN ('open','active') AND e.kind='work-started' AND json_extract(e.data,'$.handoff')=1 AND json_extract(e.data,'$.jobId')=l.ref", JSON.stringify([...runningJobIds]))) handedOver.add(r.itemId);
     }
     const labelsOf = new Map(); // item id → [label rows]
     for (const r of all("SELECT il.item_id AS itemId, l.* FROM item_label il JOIN label l ON l.id=il.label_id WHERE il.removed_at IS NULL ORDER BY il.rowid")) labelsOf.set(r.itemId, [...(labelsOf.get(r.itemId) ?? []), r]);
@@ -2618,6 +2654,8 @@ export function createTrackerEngine({
     // why a queued task hasn't started, and since when (only a launch that was refused has a reason): the oldest per project is told to the page
     const waitOf = new Map(); // item id → { since, kind } of its oldest refused waiting launch (a plan limit also says until when, and whose plan)
     for (const r of all("SELECT d.item_id AS itemId, w.since AS since, w.kind AS kind, tl.resets_at AS until, tl.provider_label AS label FROM tracker_wait w JOIN dispatch d ON d.id=w.dispatch_id LEFT JOIN tracker_limit tl ON tl.dispatch_id=w.dispatch_id WHERE d.state='waiting' ORDER BY w.since DESC")) waitOf.set(r.itemId, { since: Number(r.since), kind: r.kind, ...(r.kind === WAIT_KINDS.LIMIT && r.until != null ? { until: Number(r.until), label: r.label } : {}) });
+    // the items with a queued task that a person is behind (`humanLinked`), for all of them in one query
+    const personBehind = new Set(all("SELECT i.id AS id FROM item i WHERE i.id IN (SELECT item_id FROM dispatch WHERE state='waiting') AND (i.filer_kind='user' OR EXISTS (SELECT 1 FROM item_link l WHERE l.item_id=i.id AND l.kind='request'))").map((r) => r.id));
     const mantaLabel = new Map(); // label id → is it a label only Manta handles
     const isManta = (l) => { if (!mantaLabel.has(l.id)) mantaLabel.set(l.id, handlerOf(l, {}) === "manta"); return mantaLabel.get(l.id); };
     const out = {};
@@ -2636,7 +2674,7 @@ export function createTrackerEngine({
       else if (mantas.length > 0) { const m = (mantaBy[i.p] ??= new Map()); m.set(mantas[0].name, (m.get(mantas[0].name) ?? 0) + 1); }
       else if (labels.length > 0 || live.size > 0) {
         w.waiting += 1;
-        if (live.has("waiting") && !humanLinked(i.id)) w.waitingBackground += 1; // queued, not started: a task already launched (running, paused, just ended) is not held by the budget
+        if (live.has("waiting") && !personBehind.has(i.id)) w.waitingBackground += 1; // queued, not started: a task already launched (running, paused, just ended) is not held by the budget
         const waited = waitOf.get(i.id);
         if (waited && (!w.oldestWait || waited.since < w.oldestWait.since)) w.oldestWait = waited;
         const m = (marks[i.p] ??= new Map());
@@ -2651,11 +2689,21 @@ export function createTrackerEngine({
 
   /** Reasons whose sentence the screen words itself; the box's own text for them is left out of the wire so it isn't said twice. */
   const SCREEN_WORDED = new Set(["no-project", "duty-conflict"]);
+  /** The open item each of these tasks is for (the dispatcher's launch, or a handoff that named it): `{ jobId: { number, title } }`. */
+  function itemsOfJobs(jobIds) {
+    const ids = JSON.stringify(jobIds);
+    const out = {};
+    for (const r of all(`SELECT d.job_id AS job, i.number AS number, i.title AS title FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.job_id IN (SELECT value FROM json_each(?)) AND d.state IN ('claimed','launched') AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL
+      UNION SELECT l.ref, i.number, i.title FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND l.ref IN (SELECT value FROM json_each(?)) AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL`, ids, ids)) out[r.job] = { number: r.number, title: r.title };
+    return out;
+  }
+
   /**
-   * The read the Fleet page needs: per project how many items are open and where each stands (`work`); the item a running task is for; every question the
-   * tracker holds for the user. `runningJobIds`: the tasks running now (not paused, not ended), so an item whose task runs, or a chat handed over, is told apart from one nobody works on. Throws when the store can't be read (the caller then leaves the tracker out of the page).
+   * The read the Fleet page needs: per project how many items are open and where each stands (`work`), and every question the
+   * tracker holds for the user (`only: "waits"`, what Needs you shows: the questions alone). `runningJobIds`: the tasks running now (not paused, not ended), so an item whose task runs, or a chat handed over, is told apart from one nobody works on. Throws when the store can't be read (the caller then leaves the tracker out of the page).
    */
-  function fleetView({ runningJobIds = null } = {}) {
+  function fleetView({ runningJobIds = null, only = null } = {}) {
+    if (only === "waits") return { waits: userWaits() };
     const t = now();
     const projects = {};
     const entry = (p) => (projects[p] ??= { open: 0, active: 0, dueFollowUps: 0 });
@@ -2669,9 +2717,11 @@ export function createTrackerEngine({
     for (const r of all("SELECT DISTINCT project_slug AS p FROM item WHERE project_slug IS NOT NULL")) entry(r.p);
     const work = workSplit(t, runningJobIds);
     for (const [p, e] of Object.entries(projects)) e.work = work[p] ?? emptySplit();
-    const itemOfJob = {};
-    for (const r of all(`SELECT d.job_id AS job, i.number AS number, i.title AS title FROM dispatch d JOIN item i ON i.id=d.item_id WHERE d.state IN ('claimed','launched') AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL
-      UNION SELECT l.ref, i.number, i.title FROM item_link l JOIN item i ON i.id=l.item_id WHERE l.kind='job' AND i.state_category IN ('open','active') AND i.project_slug IS NOT NULL`)) itemOfJob[r.job] = { number: r.number, title: r.title };
+    return { projects, waits: userWaits() };
+  }
+
+  function userWaits() {
+    const t = now();
     // Only what the user can answer: a model's, an agent's or the lead's real ask (and the box's own "no project" question). Bookkeeping and a task's failure are the lead's.
     const waits = all("SELECT * FROM item WHERE state_category IN ('open','active') AND held IS NOT NULL ORDER BY json_extract(held,'$.since'), id").filter((i) => holdIsForUser(parse(i.held))).map((i) => {
       const held = parse(i.held);
@@ -2695,7 +2745,7 @@ export function createTrackerEngine({
         waitId: `duty:${n.project_slug}:${data.duty}`, holdSeq: Number(n.rid), question: "", choiceOnly: true, next: { kind: "apply" }, surfacedAt: n.at, refreshes: 0,
       });
     }
-    return { projects, itemOfJob, waits };
+    return waits;
   }
 
   /** What an agent does in the tracker, per project (the agent page's one line): `null` when nothing. Projects are slugs. */
@@ -2862,7 +2912,7 @@ export function createTrackerEngine({
     tools: { file, read, suggest, comment, label, set, duty },
     /** Needs you's inline answer and dismiss, and the View item read (the callers are the user's own `agents:*` calls, not tools). */
     answerWait: (input) => settleWait(input), dismissWait: (input) => settleWait(input, { dismiss: true }), itemDetail,
-    ensureProject, takeNotes, fleetView, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
+    ensureProject, takeNotes, fleetView, itemsOfJobs, agentLine, itemsOfRun, dispatchDue, claim: claimRow, stillWanted, mantaTurn, recover, jobEnded, linkWork, jobsOnItem, reconcileDuties, tick, sweep: tick,
     /** Boot: settle what a restart left, then run a pass (which re-arms the timer). */
     async start() { await tick(); },
     stop() { disposed = true; if (timer) { clearTimer(timer); timer = null; } },

@@ -320,10 +320,12 @@ test("isSuccessor: true for the minted successor while the start is in flight, f
   await p.reached;
   const succ = p.engine.get(r.id).successorId;
   assert.equal(p.engine.isSuccessor(succ), true, "busy and windowless until the commit restamps a window");
+  assert.deepEqual([...p.engine.successorsStarting()], [succ], "the same answer as one set");
   assert.equal(p.engine.isSuccessor("ses_p"), false, "the predecessor is not the successor");
   p.release();
   await start;
   assert.equal(p.engine.isSuccessor(succ), false, "committed and released");
+  assert.equal(p.engine.successorsStarting().size, 0, "a set taken after the release is not the earlier one");
 });
 
 test("a held message the successor definitively refuses at release is reported, removed, and the queue advances", async () => {

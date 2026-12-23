@@ -131,12 +131,29 @@ function namedBy(args, { short, long }) {
   return repos;
 }
 
+const LEADING = new Set(["then", "do", "if", "else", "!"]);
+
+/** Where the command itself starts: past assignments, the shell words that may stand before it, and a `case` arm's pattern. */
+function commandStart(words) {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i];
+    if (w === "case") {
+      const at = words.indexOf("in", i + 1);
+      if (at < 0) break;
+      i = at + 1;
+    } else if (LEADING.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || (w.endsWith(")") && w !== "$()")) i++;
+    else if (words[i + 1] === ")") i += 2;
+    else break;
+  }
+  return i;
+}
+
 /** `[{ cli: "gh"|"glab", repos: (string|null)[] }]`, one per merge command in the line; `repos` is what it names, if anything. */
 export function mergeCommands(line) {
   const found = [];
   for (const command of shellCommands(line)) {
-    const start = command.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
-    const words = start < 0 ? [] : command.slice(start);
+    const words = command.slice(commandStart(command));
     const kind = CLIS.find((c) => c.words.every((w, n) => words[n] === w));
     if (!kind) continue;
     const repos = namedBy(words.slice(3), kind);

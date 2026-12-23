@@ -656,3 +656,13 @@ test("worktree add under MANTA_WORKTREE_ROOT creates the missing root, lists it,
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("gitRemoveWorktree: the background-job engine's removal gets 5 minutes, so it isn't killed half way through a big folder", async () => {
+  const calls = [];
+  const git = async (args, opts) => {
+    calls.push([args, opts]);
+    return { stdout: args.includes("for-each-ref") ? "refs/heads/x\n" : "" };
+  };
+  await gitRemoveWorktree({ path: "/wt", force: false }, { git, unlockManta: true });
+  assert.equal(calls.find(([a]) => a.includes("remove"))[1]?.timeoutMs, 5 * 60_000);
+});

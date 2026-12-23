@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, utimesSync, rmSync, chmodSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveJobs, loadJobs, loadJobsStrictShared, loadJobsShared, jobsSnapshotStats, compactJobsStore, createDelegateEngine, sweepDelegateJobs } from "./delegate.mjs";
+import { saveJobs, loadJobs, loadJobsStrictShared, loadJobsShared, jobsSnapshotStats, compactJobsStore, createDelegateEngine, startJob, loadJobsStrict, sweepDelegateJobs } from "./delegate.mjs";
 
 const NOW = 1_700_000_000_000;
 const dir = () => mkdtempSync(join(tmpdir(), "jobs-diet-"));
@@ -180,5 +180,59 @@ test("a backup that can't be made means NO rewrite — by the boot compaction an
   const res2 = await compactJobsStore({ storePath: path, now: () => NOW });
   assert.equal(res2.skipped, undefined);
   assert.equal(JSON.parse(readFileSync(path, "utf-8")).jobs.length, 40);
+  rmSync(d, { recursive: true });
+});
+
+test("admitted launches parse the store only when it changed, and each still sees what is on disk", async () => {
+  const d = dir();
+  await saveJobs([rec("a")]); // the default store (the test sandbox's): where an admitted launch reads
+  const path = join(process.env.MANTA_STATE_HOME, ".manta", "delegate-jobs.json");
+  const parse = JSON.parse;
+  let parses = 0;
+  const reads0 = jobsSnapshotStats().reads;
+  const seen = [];
+  const wired = Object.fromEntries(["createChildSession", "moveSession", "sendChildPrompt", "newWindow", "listProjects"].map((k) => [k, async () => assert.fail(`${k}: a refused launch makes nothing`)]));
+  const launch = () => startJob({ parentSessionID: "ses_p", parentDirectory: d, prompt: "do it", admit: (jobs) => (seen.push(jobs.map((j) => j.id).join()), "not now") }, wired);
+  JSON.parse = (text, ...r) => (String(text).startsWith('{"jobs":') && parses++, parse(text, ...r));
+  try {
+    for (let i = 0; i < 20; i++) assert.equal((await launch()).error, "not now");
+  } finally {
+    JSON.parse = parse;
+  }
+  assert.ok(parses + jobsSnapshotStats().reads - reads0 <= 1, `${parses} parses and ${jobsSnapshotStats().reads - reads0} snapshot reads`);
+  // another process's write, a damaged file, a file without a list, no file
+  writeFileSync(path, JSON.stringify({ jobs: [rec("b")], gen: "other" }));
+  await launch();
+  assert.equal(seen.at(-1), "b", "a write by another process is seen on the next read");
+  const list = await loadJobsStrict();
+  list.push(rec("c"));
+  assert.equal((await loadJobsStrict()).length, 1, "the list is the caller's own");
+  writeFileSync(path, "{ torn");
+  assert.match((await launch()).error, /Couldn't read the task list/);
+  writeFileSync(path, JSON.stringify({ nothing: true }));
+  assert.match((await launch()).error, /Couldn't read the task list/);
+  rmSync(path);
+  await launch();
+  assert.equal(seen.at(-1), "", "a missing file is empty");
+  rmSync(d, { recursive: true });
+});
+
+test("trackerSlotFree: the box's cap, the tracker's share and a chat's queued task each say no", async () => {
+  const d = dir();
+  const path = join(d, "delegate-jobs.json");
+  const engine = createDelegateEngine({ storePath: path, publish: () => {}, now: () => NOW });
+  const running = (n, extra) => Array.from({ length: n }, (_, i) => rec(`r${i}`, { status: "running", ...extra }));
+  for (const [jobs, free] of [
+    [[], true],
+    [running(9), true],
+    [running(10), false],
+    [running(7, { tracker: { itemId: "i" } }), true],
+    [running(8, { tracker: { itemId: "i" } }), false], // the tracker's share is full, the box is not
+    [[rec("q", { status: "queued" })], false],
+    [[rec("q", { status: "queued", waitReason: "budget" })], true],
+  ]) {
+    await saveJobs(jobs, path);
+    assert.equal(await engine.trackerSlotFree(), free, JSON.stringify(jobs.map((j) => [j.id, j.status])));
+  }
   rmSync(d, { recursive: true });
 });

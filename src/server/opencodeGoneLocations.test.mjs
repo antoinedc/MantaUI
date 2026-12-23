@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listPermissions, listQuestions, listQuestionForms, _setOcTransport, _resetSessionDirectoryCache, _resetGoneLocations, moveSession } from "./opencode.mjs";
+import { listPermissions, listQuestions, listQuestionForms, listRunningShells, _setOcTransport, _resetSessionDirectoryCache, _resetGoneLocations, moveSession } from "./opencode.mjs";
 import { json, makeWithV2 } from "./fixtures/opencodeV2Router.mjs";
 
 const withV2 = makeWithV2({ setTransport: _setOcTransport, resetSessionDirectoryCache: _resetSessionDirectoryCache });
@@ -150,4 +150,16 @@ test("a strict read of one session's list says `sessionGone` for a 404 (session 
       assert.equal(await sessionGone(() => listPermissions(undefined, { strict: true })), false, "a box-wide read has no session to be gone");
     },
   );
+});
+
+test("the running-commands read of a folder that is gone answers 'none'; any other failure is still a failure", async () => {
+  const dir = gone();
+  let answer = notFound(dir);
+  await withV2({ "GET /api/shell": () => answer() }, async () => {
+    assert.deepEqual(await listRunningShells({ directory: dir }), []);
+    answer = () => json({ _tag: "SessionNotFoundError", message: "no" }, 404);
+    await assert.rejects(listRunningShells({ directory: dir }), /listRunningShells 404/);
+    answer = () => json({ message: "boom" }, 500);
+    await assert.rejects(listRunningShells({ directory: dir }), /listRunningShells 500/);
+  });
 });

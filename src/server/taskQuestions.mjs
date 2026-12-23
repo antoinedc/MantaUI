@@ -31,6 +31,7 @@ import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { statePath } from "../shared/paths.mjs";
 import { createMutex, writeJsonAtomic } from "./jsonStore.mjs";
+import { createFileSnapshotCache } from "./fileSnapshot.mjs";
 import { displayTitle } from "./jobTitle.mjs";
 import { acceptsFreeText, answerText, decisionFromForm, dismissText, PLACEHOLDER_ANSWER, settledText, subagentAnswerText, subagentDismissText } from "./taskDecision.mjs";
 
@@ -129,6 +130,9 @@ export function createTaskQuestions({
   log = console,
 } = {}) {
   const file = join(root, QUESTIONS_FILE);
+  // the parsed list the display reads share (frozen): parsed again only when the file changed
+  const shaped = (doc) => !!doc && typeof doc === "object" && !Array.isArray(doc) && Array.isArray(doc.questions) && doc.questions.every(plain);
+  const snapshot = createFileSnapshotCache({ select: (doc) => doc?.questions, validate: shaped });
   // cards the box itself put up (`raise`): `kind` → who takes the user's answer
   const boxHandlers = new Map();
   let cache = null; // the last list read or written, for the synchronous questions (hasOpen / openCountFor)
@@ -161,7 +165,7 @@ export function createTaskQuestions({
       if (strict) throw new StoreError(STORE_UNREADABLE);
       return null;
     }
-    if (!doc || typeof doc !== "object" || Array.isArray(doc) || !Array.isArray(doc.questions) || !doc.questions.every(plain)) {
+    if (!shaped(doc)) {
       if (strict) throw new StoreError(STORE_UNREADABLE);
       return null;
     }
@@ -191,7 +195,11 @@ export function createTaskQuestions({
       const { write, result } = fn(list);
       if (write) {
         const next = prune(list);
-        await writeJsonAtomic(file, `${JSON.stringify({ version: 1, questions: next }, null, 2)}\n`);
+        try {
+          await writeJsonAtomic(file, `${JSON.stringify({ version: 1, questions: next }, null, 2)}\n`);
+        } finally {
+          snapshot.invalidate(file); // an mtime can repeat within one clock tick
+        }
         cache = next;
       } else {
         cache = list;
@@ -202,7 +210,13 @@ export function createTaskQuestions({
 
   /** Display reads: anything unreadable is "nothing to show", and the last good picture stays for the synchronous reads. */
   async function readLoose() {
-    const list = await mutex.runExclusive(() => readStore());
+    const list = await mutex.runExclusive(() => {
+      try {
+        return snapshot.getStrict(file, []);
+      } catch {
+        return null;
+      }
+    });
     if (list) cache = list;
     return list ?? [];
   }
