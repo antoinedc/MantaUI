@@ -43,9 +43,6 @@ try {
     writeRecording(testCase, r);
     console.log(`  ok   ${testCase.id} — ${r.steps.length} steps, ${r.exercised.length} surfaces (${r.ms} ms)`);
   }
-  mkdirSync(new URL("./", import.meta.url).pathname, { recursive: true });
-  const sorted = Object.fromEntries(Object.keys(schemas).sort().map((k) => [k, schemas[k]]));
-  writeFileSync(`${JSON.stringify(sorted, null, 2)}\n`);
   stack.assertRealStateUntouched();
   log(`real ~/.manta untouched; recordings written for ${cases.length - failed}/${cases.length} cases`);
 } finally {

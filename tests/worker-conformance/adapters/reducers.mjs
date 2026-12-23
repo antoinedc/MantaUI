@@ -78,7 +78,9 @@ export async function create({ workers, slots, seed, capBytes }) {
       if (dir === 'C2W') return w.dead ? undefined : w.core.onFrame(decoded.frame)
       if (p.isDurableType(f.type)) arrived.push({ ...f, workerId: w.id })
       const before = store.getWorker(w.id)?.applied ?? 0
+      const dup = p.isDurableType(f.type) && f.seq <= before && JSON.stringify(store.dump())
       C.onFrame(w.id, decoded.frame)
+      if (dup && dup !== JSON.stringify(store.dump())) applied.push({ ...f, workerId: w.id })
       if (!p.isDurableType(f.type)) return
       const after = store.getWorker(w.id).applied
       if (after === f.seq && before < f.seq) applied.push({ ...f, workerId: w.id })
@@ -105,7 +107,11 @@ export async function create({ workers, slots, seed, capBytes }) {
       host: {
         pick: (workerId) => runs().filter(r => r.run.status === 'queued' && (targets.get(r.key) ?? workerId) === workerId && last.get(r.key) !== workerId).map(r => r.key),
         onRun: (key, status) => { if (status === 'queued') schedule(0, place) }, // a run that comes back is placed at once, not at the next claim
-        onResult: ({ key, ...r }) => { if (!results.some(x => x.key === key)) results.push({ key, jobId: r.jobId, attempt: r.attempt, ...r }) ; else record('redelivered', { key }) },
+        onResult: ({ key, ...r }) => {
+          // the parent takes the same result again only after a restart, when nobody can know whether it had arrived
+          const same = results.some(x => x.key === key && JSON.stringify({ ...r, key }) === JSON.stringify({ ...x.raw, key }))
+          if (!same || !events.some(e => e.kind === 'restart')) results.push({ key, raw: r, ...r })
+        },
         callTool: async c => { effects.push(c); await new Promise(resolve => schedule(20, resolve)); return { status: 200, body: { n: effects.length } } },
       },
     })
@@ -301,7 +307,7 @@ export async function create({ workers, slots, seed, capBytes }) {
     stop: async id => { record('asked', { jobId: id, outcome: 'stopped' }); C.command(keyOf(id), 'stop') },
     pause: async id => C.command(keyOf(id), 'pause'),
     continue: (id, workerId) => submitJob({ previous: latest(id), workerId }),
-    compact: id => fleet.get(id).journal.compact(),
+    compact: async id => { await fleet.get(id).core.settled(); await fleet.get(id).journal.compact() },
     // a durable report of an attempt the worker was once offered, as if it had worked on it all along
     injectResult: (offer, outcome, workerId = offer.workerId) => fleet.get(workerId).core.emit('job.result', { ...ids(offer.body), outcome, endCode: 'completed', resultText: 'old', git, at: now }),
     async revoke(id) {

@@ -143,3 +143,14 @@ scenario('store-restored-from-copy', async s => {
   assert.equal(s.persistedRuns()[0].status, 'terminal')
   assert.equal(s.persistedRuns()[0].outcome, 'done')
 }, { needs: 'storeCopy' })
+
+scenario('late-result', async s => {
+  const id = await s.submitJob()
+  await s.reach(id, 'run', 'running')
+  await s.disconnect('w1', 3 * 3600000) // longer than its limit plus the grace
+  await s.advance(2.9 * 3600000)
+  assert.deepEqual(s.results().map(r => [r.outcome, r.endCode]), [['failed', 'machine-lost']])
+  await s.advance(0.2 * 3600000)
+  assert.ok(s.appliedFrames().some(f => f.type === 'job.result'), 'the real result must really arrive')
+  assert.equal(s.results().length, 1, 'too late: kept, never delivered')
+})

@@ -97,13 +97,13 @@ scenario('journal-full-keeps-the-result', async s => {
   const id = await s.submitJob({ ceilingMs: 10000 })
   await s.reach(id, 'run', 'running')
   await s.disconnect('w1', 60000)
-  for (let i = 0; i < 40; i++) await s.producePart('chat', `${i}`.padEnd(1024, 'x'), true)
+  for (let i = 0; i < 100; i++) await s.producePart('chat', `${i}`.padEnd(100, 'x'), true) // small ones: what is left free is less than the ending needs
   await s.advance(12000)
   assert.ok(s.backlog('w1') > 0, 'the journal must really be full')
   assert.ok(s.journalled().some(f => f.type === 'job.result'), 'the result found its reserve')
   await s.settle()
   assert.equal(s.results()[0].outcome, 'timed_out')
-  assert.equal(s.storedParts('chat').length, 41, 'and every waiting part arrived')
+  assert.equal(s.storedParts('chat').length, 101, 'and every waiting part arrived')
 }, { capBytes: 24000 })
 
 scenario('message-while-ending', async s => {
