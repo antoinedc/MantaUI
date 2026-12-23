@@ -8,22 +8,22 @@ Read against `29504cd24f` and `origin/main` `e91bcc67c7`, plus this box's stores
 
 ## 1. What the real records show
 
-Failures that count today (12):
+Failures that count today (9):
 
 | Failure | Count | What really happened | With this spec |
 |---|---|---|---|
 | Routines, "Session folder … better-ui-debug-landing no longer exists" | 7 | The routines' own folder exists. The parent chat's folder is gone, and a new session starts in its parent's folder | Chat moved to the main folder, runs start |
 | Buildium outreach, 30 min limit | 1 | All 7 emails had gone out. The run was cut off 1 min before it filed its report, and the report was then refused | Check settles it, no question |
 | Ethernal #83, content refused | 1 | See below | One more try, then a question |
-| Tracker tasks cut off by a restart (#305, #333, Leasebot #384) | 3 | Not started again so far; why was not traced | Recovering, then a question |
 
+- **Not failures any more:** three tracker tasks cut off by a restart (#305, #333, Leasebot #384) had already left a commit, and their next step is waiting to start. The ledger must leave such work alone.
 - **Refusals:** all 7 logged since 1 Dec were signed by one Claude organisation (Bannerman). The three repeats on that organisation were refused again. The owner's approval is on the other one (Ronda).
 - **The refusal is typed.** OpenCode records `provider.content-filter`; our task record keeps only the sentence.
 - **Sending can't be recognised from the command.** The outreach ran `python3 campaign.py run`, detached from its shell. No command pattern finds that, and the process can outlive the task.
 - **A second actor woke the cut-off run.** 59 s after the time limit, the chat supervisor told the outreach session to "Keep going". It did no harm, but it could have sent twice.
 - **Neighbours of the folder case:** 9 routine failures on 15 to 17 Dec ("Box has no folder"), 1 on 21 Dec ("could not resolve the tmux session").
 
-Root causes: **CONFIRMED** for the folder, the refusals and the outreach (history, seat log, code). **NOT TRACED** for the three tracker tasks: brief 1 must explain them.
+Root causes: **CONFIRMED** for the folder, the refusals and the outreach (history, account log, code).
 
 ## 2. Decisions on the eight points
 
@@ -46,7 +46,7 @@ One ledger row per failing piece of work (its item, else its root task), not per
 | `recovering` | A new run of the work is live | `retrying` (drawn as a normal running row) |
 | `retrying` | That run succeeds / fails | `settled: fixed` / back to `recovering`, or `asking` if the clock has run out |
 | `recovering` | The check proves everything went out | `settled: already-done` |
-| `recovering` | The person or lead closes or restarts the item | `settled: superseded` |
+| `recovering` | The person or lead closes or restarts the item, or its next step is waiting or running | `settled: superseded` |
 | `recovering` | Clock out, or nothing left to try | `asking` |
 | `asking` | Answer sent | `acting` ("Manta is acting on your answer") |
 | `asking` | Dismissed | `settled: dismissed` |
@@ -177,7 +177,7 @@ Three tables in the request store's file, created beside `item_run` with `CREATE
 - `recovery_question`: id, group key, seq, options, tried options, state, answer. Unique open row per group key.
 - `account_refusal`: provider, organisation, kind, `refused_at`, `passed_at`.
 
-**At the update:** the sweep that catches missed ends also adopts failures of the last 24 h that today's rule still counts, once, marked `quiet`. Quiet rows recover and may ask, but send no notification. Older ones stay history. Expected here: 7 folder rows start (two at a time, today's routine limit), the outreach settles, #83 gets one more try, 3 tracker tasks go on.
+**At the update:** the sweep that catches missed ends also adopts failures of the last 24 h that today's rule still counts, once, marked `quiet`. Quiet rows recover and may ask, but send no notification. Older ones stay history. Expected here: 7 folder rows start (two at a time, today's routine limit), the outreach settles, #83 gets one more try.
 A routine whose next scheduled run is less than 15 min away is not also started again.
 
 **Rollback:** an older server ignores the tables and shows today's red rows.
@@ -217,12 +217,12 @@ npm data, 23 Dec 2026:
 | Task cut off by a restart | Same session continues once. A second cut-off that can't be continued asks |
 
 **Across the feature**
-- Replay the 12 failures above, the 27 of 22 Dec and the 25 routine failures of 12 to 23 Dec. Each ends recovering, asking, settled or waiting. Every difference from today is explained in a committed report.
+- Replay the 9 failures above, the 3 tracker tasks that had moved on, the 27 of 22 Dec and the 25 routine failures of 12 to 23 Dec. Each ends recovering, asking, settled or waiting. Every difference from today is explained in a committed report.
 - No automatic repeat happens without a `yes` from the gate: a test lists every caller that can start a repeat.
 - Box killed at each transition: no second run, no second question, no lost row.
 - Two devices answering at once: one wins, the other sees "Already settled".
 - An older desktop with a new box, and a new desktop with an older box, both work.
-- Adoption of 12 failures sends 0 notifications.
+- Adoption of the 9 failures sends 0 notifications.
 
 ## 14. Risks
 
@@ -253,10 +253,10 @@ Common to all: repo antoinedc/MantaUI, base `origin/main`, one pull request each
 1a and 1b run in parallel, as do 2a and 2b, and 5a and 5b.
 
 ### Brief 1: every failure has a readable cause
-- **Build:** `src/shared/failureCause.mjs` (§4); the three tables (§9); `failure` on the task record; `src/server/work/recovery/ledger.mjs`, which records a row at each failed end and by a sweep. It only records: no action, no screen change. Explain why the three tracker tasks (§1) were not started again, with evidence.
+- **Build:** `src/shared/failureCause.mjs` (§4); the three tables (§9); `failure` on the task record; `src/server/work/recovery/ledger.mjs`, which records a row at each failed end and by a sweep. It only records: no action, no screen change.
 - **Owned:** those files, `src/server/work/schema.mjs`, the end path in `src/server/delegate.mjs`, wiring in `src/server/index.mjs`.
 - **Forbidden:** renderer, `mobile/`, `failureRule.mjs`, the launch path in `delegate.mjs`.
-- **Checks:** the replay set gets the expected cause per row, `unknown` ones listed; a text match without its confirming fact is `unknown`; a sweep run twice adds nothing; `npm run test:file -- <each new test>`; server typecheck.
+- **Checks:** the replay set gets the expected cause per row, `unknown` ones listed; a text match without its confirming fact is `unknown`; a sweep run twice adds nothing; #305, #333 and #384 get no active row; `npm run test:file -- <each new test>`; server typecheck.
 
 ### Brief 2: a chat whose folder was deleted moves to the main folder (launch first)
 - **Build:** §6, in a new `src/server/parentFolder.mjs`, called where a child session is created and before a routine opens its chat.
