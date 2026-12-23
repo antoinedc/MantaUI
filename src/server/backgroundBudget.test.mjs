@@ -1043,8 +1043,3 @@ test("projectWeeklyPct: spanMs picks the weekly classification and the default w
   assert.equal(projectWeeklyPct({ ...base, spanMs: 5 * HOUR }), null);
   assert.equal(projectWeeklyPct({ ...base, spanMs: 4 * DAY, resetsAt: T0 + 2 * DAY }), 100, "start = resetsAt − spanMs");
 });
-
-test("the check for what already went out is essential work: the share cap doesn't hold it", () => {
-  assert.equal(WORK_CLASS["outside-check"], "essential");
-  assert.equal(WORK_BANDS["outside-check"], "balanced");
-});

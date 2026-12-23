@@ -3553,7 +3553,7 @@ settleCapturedRef.current = createCapturedSettler({
 });
 trackerJobEndedSink = (job) => trackerEngine.jobEnded(job);
 // The check for what already went out, and the gate every automatic repeat asks (src/server/work/recovery). It is never held back by the
-// background budget: a failure is settled now or asked about.
+// background share cap (booked as the tracker's essential work): a failure is settled now or asked about.
 repeatGateBuilt(createRepeatGate({
   loadJobs: () => delegateEngine.loadRecordsStrict(),
   readHistory: (sid) => oc.listRawTimeline(sid, { type: "assistant" }),
@@ -3565,7 +3565,7 @@ repeatGateBuilt(createRepeatGate({
       return r.unavailable ? null : r.text;
     },
     ask: async ({ instruction, directory, permissions }) => {
-      const out = await knowledgeRunner({ taskClass: "outside-check", context: [{ priority: 1, text: instruction }], directory: directory ?? "~", deps: { permissions } });
+      const out = await knowledgeRunner({ taskClass: "outside-check", workType: "tracker-triage", context: [{ priority: 1, text: instruction }], directory: directory ?? "~", deps: { permissions } });
       if (out.ok === false) throw new Error(`the check didn't run: ${out.code}`);
       return out.text;
     },
