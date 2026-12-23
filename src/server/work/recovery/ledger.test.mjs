@@ -200,3 +200,15 @@ test("the ledger's statements are answered from indexes", () => {
     assert.deepEqual(planProblems(r.fx.handle, SQL, { forbid: ["item_run", "item", "item_event", "recovery"] }), []);
   } finally { r.close(); }
 });
+
+test("a later sweep keeps the cause confirmed at the end, though the fact has since changed", async () => {
+  const folder = { exists: false, mounted: true };
+  const r = rig({ folder });
+  try {
+    r.run("job_a", r.item(), { job: { error: GONE } });
+    await r.ledger.jobEnded(r.jobs.at(-1));
+    folder.exists = true;
+    await r.ledger.sweep();
+    assert.equal(r.rows()[0].cause, "folder-missing");
+  } finally { r.close(); }
+});
